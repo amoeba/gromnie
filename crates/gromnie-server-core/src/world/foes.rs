@@ -453,7 +453,7 @@ mod tests {
         let mut player = enter(&world, 100.0, 1);
         assert_eq!(player.vitals().unwrap()[0], health);
         // The client only knew what was stored.
-        assert_eq!(fights(&mut player, 100.0), [Fight::OwnHealth(health)]);
+        assert_eq!(fights(&mut player, 100.0), [Fight::OwnVital(0, health)]);
         let state = world.lock();
         let fellow = state.fellowships.vitals_of(1);
         assert_eq!(fellow.unwrap()[0], health);

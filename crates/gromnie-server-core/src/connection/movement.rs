@@ -342,9 +342,13 @@ impl Connection {
 
     /// Tell the client whether its own character is ready to fight.
     pub(super) fn build_own_stance(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
+        self.build_own_motion(&state.motion.standing(), state)
+    }
+
+    /// Show the client what the server has its own character do from now on.
+    pub(super) fn build_own_motion(&mut self, motion: &Motion, state: &Snapshot) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
-        let motion = state.motion.standing();
-        let mut data = describe_motion(&motion, Vec::new(), state.sequences.movement, state);
+        let mut data = describe_motion(motion, Vec::new(), state.sequences.movement, state);
         data.autonomous = 0; // It's the server's doing.
         self.build_movement(id, MovementData::Type0(data))
     }

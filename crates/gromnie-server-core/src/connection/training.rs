@@ -237,13 +237,19 @@ impl Connection {
         self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
     }
 
-    /// Tell the client how much health its character has now.
-    pub(super) fn build_own_health(&mut self, health: u32) -> Vec<Vec<u8>> {
-        self.flow.health_sequence = self.flow.health_sequence.wrapping_add(1);
+    /// Tell the client how much of the vital at `index` (0..3) its character has now.
+    pub(super) fn build_own_vital(&mut self, index: usize, value: u32) -> Vec<Vec<u8>> {
+        let sequence = &mut self.flow.level_sequence[index];
+        *sequence = sequence.wrapping_add(1);
+        let sequence = *sequence;
         let payload = protocol::encode_message(&QualitiesPrivateUpdateAttribute2ndLevel {
-            sequence: self.flow.health_sequence,
-            key: CurVitalId::CurrentHealth,
-            value: health,
+            sequence,
+            key: match index {
+                0 => CurVitalId::CurrentHealth,
+                1 => CurVitalId::CurrentStamina,
+                _ => CurVitalId::CurrentMana,
+            },
+            value,
         });
         let opcode = S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel as u32;
         self.build_ui_message(opcode, &payload)

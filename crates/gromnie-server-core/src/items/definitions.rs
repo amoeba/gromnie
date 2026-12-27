@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, EquipMask, IconHighlight,
-    ItemType, ObjectDescriptionFlag, Usable,
+    AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, CurVitalId, EquipMask,
+    IconHighlight, ItemType, ObjectDescriptionFlag, Sound, Usable,
 };
 use serde::Deserialize;
 
@@ -84,12 +84,17 @@ pub struct Definition {
     pub quest: Option<String>,
     /// The number of the contract that using it gives: see `contracts`.
     pub contract: Option<u32>,
+    /// `CurVitalId`: what whoever eats or drinks it gets back, and how much at most.
+    pub vital: Option<u32>,
+    pub restores: Option<u32>,
+    /// `Sound`: what everyone near hears then, if it isn't that of eating.
+    pub use_sound: Option<u32>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 32] = [
+const COLUMNS: [(&str, Column); 35] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -121,6 +126,9 @@ const COLUMNS: [(&str, Column); 32] = [
     ("bonded", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
     ("contract", Column::OptionalNumber),
+    ("vital", Column::OptionalNumber),
+    ("restores", Column::OptionalNumber),
+    ("use_sound", Column::OptionalNumber),
     ("description", Column::OptionalText),
 ];
 
@@ -225,6 +233,9 @@ impl Definition {
             number(self.bonded.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), text),
             number(self.contract),
+            number(self.vital),
+            number(self.restores),
+            number(self.use_sound),
             self.description.as_deref().map_or("NULL".into(), text),
         ];
         values.join(", ")
@@ -234,7 +245,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 25] {
+pub(crate) fn temporary() -> [Definition; 28] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -267,7 +278,29 @@ pub(crate) fn temporary() -> [Definition; 25] {
         bonded: None,
         quest: None,
         contract: None,
+        vital: None,
+        restores: None,
+        use_sound: None,
         description: None,
+    };
+    let restoring = |vital: CurVitalId, restores, definition| Definition {
+        vital: Some(vital as u32),
+        restores: Some(restores),
+        ..definition
+    };
+    let drink = |definition| Definition {
+        use_sound: Some(Sound::Drink1 as u32),
+        ..definition
+    };
+    // TODO: retail's also had palettes, like the sacks.
+    let potion = |class, name: &str, plural: Option<&str>, icon, value, vital| {
+        let bottle = Definition {
+            kind: ItemType::MISC.bits(),
+            value,
+            burden: 15,
+            ..food(class, name, plural, icon, 0x0200_00AB)
+        };
+        drink(restoring(vital, 25, bottle))
     };
     let ingredient = |class, name: &str, plural: &str, icon, setup_id| Definition {
         kind: ItemType::CRAFT_COOKING_BASE.bits(),
@@ -329,12 +362,44 @@ pub(crate) fn temporary() -> [Definition; 25] {
         ..food(class, name, None, 0x6FD9, 0x0200_00D5)
     };
     [
-        food(258, "Apple", None, 0x1049, 0x0200_00EB),
-        Definition {
-            value: 5,
-            burden: 35,
-            ..food(259, "Bread", Some("Loaves of Bread"), 0x103F, 0x0200_0176)
-        },
+        restoring(
+            CurVitalId::CurrentStamina,
+            4,
+            food(258, "Apple", None, 0x1049, 0x0200_00EB),
+        ),
+        restoring(
+            CurVitalId::CurrentStamina,
+            6,
+            Definition {
+                value: 5,
+                burden: 35,
+                ..food(259, "Bread", Some("Loaves of Bread"), 0x103F, 0x0200_0176)
+            },
+        ),
+        potion(
+            377,
+            "Potion of Healing",
+            Some("Potions of Healing"),
+            0x32D6,
+            170,
+            CurVitalId::CurrentHealth,
+        ),
+        potion(
+            378,
+            "Stamina Potion",
+            None,
+            0x32DB,
+            75,
+            CurVitalId::CurrentStamina,
+        ),
+        potion(
+            379,
+            "Mana Potion",
+            None,
+            0x32E2,
+            170,
+            CurVitalId::CurrentMana,
+        ),
         Definition {
             kind: ItemType::MONEY.bits(),
             behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
@@ -384,10 +449,14 @@ pub(crate) fn temporary() -> [Definition; 25] {
             ..book(365, "Parchment", 0x1310, 0x0200_0155, 1)
         },
         // TODO: retail's water also has a palette and textures, like the sacks.
-        Definition {
-            value: 2,
-            ..food(4746, "Water", Some("Flasks of Water"), 0x1CA8, 0x0200_00AB)
-        },
+        drink(restoring(
+            CurVitalId::CurrentStamina,
+            4,
+            Definition {
+                value: 2,
+                ..food(4746, "Water", Some("Flasks of Water"), 0x1CA8, 0x0200_00AB)
+            },
+        )),
         Definition {
             value: 3,
             ..ingredient(4761, "Flour", "Bags of Flour", 0x1A07, 0x0200_0606)
@@ -406,11 +475,15 @@ pub(crate) fn temporary() -> [Definition; 25] {
             max_stack: 1,
             ..ingredient(4754, "Baking Pan", "", 0x1A29, 0x0200_0601)
         },
-        Definition {
-            value: 22,
-            burden: 75,
-            ..food(4709, "Apple Pie", Some("Apple Pies"), 0x19F6, 0x0200_060A)
-        },
+        restoring(
+            CurVitalId::CurrentStamina,
+            9,
+            Definition {
+                value: 22,
+                burden: 75,
+                ..food(4709, "Apple Pie", Some("Apple Pies"), 0x19F6, 0x0200_060A)
+            },
+        ),
         // TODO: retail's also had palettes and textures, which matter when they're
         // held or lie on the ground.
         Definition {

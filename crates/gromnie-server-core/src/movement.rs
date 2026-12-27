@@ -384,6 +384,8 @@ pub(crate) enum Forward {
     Pose(Pose),
 }
 
+const EATS: Forward = Forward::Pose(Pose::EATING);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Sidestep {
     Left,
@@ -1163,6 +1165,25 @@ impl Body {
     /// Clap while crafting. Returns the same as `gesture_by_server`.
     pub(crate) fn clap(&mut self, now: f64) -> Snapshot {
         self.gesture_by_server(now, Gestures::clap)
+    }
+
+    /// Stop, and eat or drink. Returns what to tell its own client.
+    pub(crate) fn eat(&mut self) -> Snapshot {
+        self.stand();
+        self.state.motion.forward = Some(EATS);
+        bump(&mut self.state.sequences.movement);
+        self.has_news = true;
+        self.take_control()
+    }
+
+    /// Stop eating, unless the character does something else already. Returns the same.
+    pub(crate) fn stop_eating(&mut self) -> Option<Snapshot> {
+        (self.state.motion.forward == Some(EATS)).then(|| {
+            self.stand();
+            bump(&mut self.state.sequences.movement);
+            self.has_news = true;
+            self.take_control()
+        })
     }
 
     /// Start to become a Player Killer Lite. Returns the same as `gesture_by_server`.

@@ -48,6 +48,7 @@ pub(crate) mod ground;
 pub(crate) mod holding;
 pub(crate) mod homes;
 mod killers;
+pub(crate) mod meals;
 mod monsters;
 mod npcs;
 mod oaths;
@@ -411,6 +412,8 @@ struct Session {
     swung_at: f64,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
+    /// While the character eats: whether it gets ready to fight after that.
+    fights_after_meal: Option<bool>,
     /// What the vitals were when they were last taken in order to store them.
     taken_vitals: Option<[u32; VITALS_COUNT]>,
     /// The monster or player that the player selected.
@@ -720,6 +723,7 @@ impl World {
                 fights: Vec::new(),
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
+                fights_after_meal: None,
                 taken_vitals: None,
                 attacks_once: stats.attacks_once,
                 watched: None,

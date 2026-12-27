@@ -181,7 +181,8 @@ impl Connection {
                 },
             ),
             Fight::Health { target, share } => self.build_health(target, share),
-            Fight::OwnHealth(health) => self.build_own_health(health),
+            Fight::OwnVital(index, value) => self.build_own_vital(index, value),
+            Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
             Fight::Missed(defender_name) => self.build_event(
                 GameEvent::CombatHandleEvasionAttackerNotificationEvent,
                 &CombatHandleEvasionAttackerNotificationEvent { defender_name },
@@ -196,7 +197,7 @@ impl Connection {
                 health,
             } => {
                 // In the order of the retail captures.
-                let mut outputs = self.build_own_health(health);
+                let mut outputs = self.build_own_vital(0, health);
                 outputs.extend(self.build_event(
                     GameEvent::CombatHandleDefenderNotificationEvent,
                     &CombatHandleDefenderNotificationEvent {

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use asheron_rs::enums::{AttackHeight, Command, DamageLocation, DamageType, WeenieError};
+use asheron_rs::enums::{AttackHeight, Command, DamageLocation, DamageType, Sound, WeenieError};
 
 use super::examine::roll;
 use super::monsters::share;
@@ -111,8 +111,8 @@ pub(crate) enum Fight {
     },
     /// The player evaded the attack of this monster.
     Evaded(String),
-    /// How much health the player's character has.
-    OwnHealth(u32),
+    /// How much the player's character has of one vital: health is 0, stamina 1, mana 2.
+    OwnVital(usize, u32),
     /// The player's swing is over, or didn't happen for this reason.
     Done(Option<WeenieError>),
     /// Something was hit. Everyone near sees that.
@@ -130,6 +130,11 @@ pub(crate) enum Fight {
     Health {
         target: u32,
         share: f32,
+    },
+    /// Someone near makes a sound, such as when they eat.
+    Sound {
+        by: u32,
+        sound: Sound,
     },
 }
 
@@ -156,7 +161,9 @@ impl Fight {
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
-            Self::Struck { target, .. } | Self::Health { target, .. } => {
+            Self::Struck { target, .. }
+            | Self::Health { target, .. }
+            | Self::Sound { by: target, .. } => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
                 *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
             }
@@ -250,7 +257,7 @@ impl Session {
     }
 
     pub(super) fn tell_own_health(&mut self) {
-        self.tell_own(Fight::OwnHealth(self.health().0));
+        self.tell_own(Fight::OwnVital(0, self.health().0));
     }
 
     /// How the character fights with what it holds. `Peace` if it can't.
@@ -265,6 +272,23 @@ impl Session {
     fn change_stance(&mut self, stance: Stance, is_forced: bool) {
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
+    }
+
+    /// Put the hands down for a while. The client stays in its mode.
+    pub(super) fn rest(&mut self) {
+        self.give_up();
+        self.change_stance(Stance::Peace, false);
+    }
+
+    /// Get ready to fight again after a meal, if the player still wants that and can.
+    /// Returns whether they are.
+    pub(super) fn finish_meal(&mut self) -> bool {
+        let wants_to = self.fights_after_meal.take() == Some(true);
+        let stance = self.stance_with_held();
+        if wants_to {
+            self.change_stance(stance, !stance.fights());
+        }
+        wants_to && stance.fights()
     }
 
     /// Stop attacking at once. The next swing is no sooner than after the whole one.
@@ -598,6 +622,10 @@ impl Presence {
     /// Get ready to fight with what the character holds, or stop that.
     pub(crate) fn change_stance(&self, now: f64, fights: bool) {
         self.in_fight(|session| {
+            if let Some(after_meal) = &mut session.fights_after_meal {
+                *after_meal = fights;
+                return;
+            }
             let stance = match fights {
                 true => session.stance_with_held(),
                 false => Stance::Peace,
