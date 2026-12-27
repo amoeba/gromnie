@@ -1297,7 +1297,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("monster_definitions", "war_magic"),
         ("spells", "loss"),
         ("monster_definitions", "falls_for"),
-        ("monster_definitions", "peaceful"),
+        ("monster_definitions", "idles_every"),
         ("recipes", "failed_text"),
         ("monster_drops", "own_values"),
     ];

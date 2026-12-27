@@ -12,9 +12,10 @@ use super::monsters::Living;
 use crate::monsters::Idle;
 use crate::movement::Position;
 
-/// A monster does something else after at least and at most this long, in seconds. Between
-/// what chickens did in the captures, it was mostly from 4 to 6. ACE World has 5.
-const INTERVAL: [f64; 2] = [4.0, 6.0];
+/// How much more or less than `Monster::idles_every` it takes until a monster does something
+/// else, in seconds. Between what chickens did in the captures, it was mostly from 4 to 6,
+/// and for The Chicken from 9 to 11.
+const SPREAD: f64 = 1.0;
 
 impl Living {
     /// Whether it's calm, and it's time for it to do something.
@@ -29,10 +30,10 @@ impl Living {
 impl State {
     /// Have calm monsters do something from time to time.
     pub(super) fn pass_time(&mut self, now: f64) {
-        let [least, most] = INTERVAL;
         let mut bored: Vec<(u32, Position)> = Vec::new();
         for living in self.monsters.all_mut().filter(|it| it.is_bored(now)) {
-            living.idles_at = now + least + roll() * (most - least);
+            let spread = (2.0 * roll() - 1.0) * SPREAD;
+            living.idles_at = now + living.monster.idles_every + spread;
             bored.push((living.monster.id, living.monster.position));
         }
         for (id, here) in bored {
@@ -74,6 +75,10 @@ impl State {
                 if living.may_go_to(&to) {
                     self.stroll(id, &to, now);
                 }
+                return;
+            }
+            Idle::Cross(offset) => {
+                self.cross(id, offset.map(f64::from), now);
                 return;
             }
         };
@@ -220,7 +225,7 @@ mod tests {
     /// A world with a chicken that looks north, and only goes toward a point this far north
     /// of its home.
     async fn with_chicken(north: f32, y: f32) -> (Arc<World>, u32) {
-        let [_, _, _, chicken, _] = temporary();
+        let [_, _, _, chicken, ..] = temporary();
         world_with(north, |monster| {
             *monster = MonsterRecord {
                 cell: monster.cell,

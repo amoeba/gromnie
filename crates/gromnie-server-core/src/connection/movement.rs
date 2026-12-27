@@ -227,7 +227,13 @@ fn describe_course(state: &Snapshot, course: Course) -> MovementData {
         Course::After { at, stops_at, .. } => (at, 0x0041_EFF0, stops_at, 0.1, 100.0),
         Course::Home(at) => (at, 0x0041_EE0F, 0.0, 0.0, f32::MAX),
         // The other flag is for looking to `desired_heading` at the end.
-        Course::Stroll(to) => (to, 0x0041_EE4F, STROLL_SPACE, 0.0, f32::MAX),
+        Course::Stroll(to) | Course::Crossing { to, .. } => {
+            (to, 0x0041_EE4F, STROLL_SPACE, 0.0, f32::MAX)
+        }
+    };
+    let desired_heading = match course {
+        Course::Crossing { back, .. } => back,
+        _ => 0.0,
     };
     let animation_speed = match course {
         Course::Stroll(_) => STROLL_SPEED,
@@ -245,7 +251,7 @@ fn describe_course(state: &Snapshot, course: Course) -> MovementData {
         fail_distance,
         animation_speed,
         walk_run_threshold: WALKING_RANGE,
-        desired_heading: 0.0,
+        desired_heading,
     };
     let (movement, control) = (state.sequences.movement, state.sequences.server_control);
     let stance = stance_mode(state.motion.stance);
@@ -261,7 +267,7 @@ fn describe_course(state: &Snapshot, course: Course) -> MovementData {
             move_to_params,
             my_run_rate: state.run_rate,
         }),
-        Course::Home(_) | Course::Stroll(_) => MovementData::Type7(MovementDataType7 {
+        _ => MovementData::Type7(MovementDataType7 {
             object_movement_sequence: movement,
             object_server_control_sequence: control,
             autonomous: 0,
