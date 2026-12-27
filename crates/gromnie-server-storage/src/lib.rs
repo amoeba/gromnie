@@ -36,7 +36,7 @@ use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::placements::{self, PlacementRecord};
-use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
+use gromnie_server_core::items::store::{self as item_store, ContainedItem, Moved, MovedRow};
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
@@ -567,10 +567,10 @@ impl SqliteStore {
             house,
             now,
             deal,
-            chests,
+            storage,
         } = purchase;
         let items = ownership::item_parameters(buyer, deal);
-        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(SHARD, chests);
+        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(SHARD, storage);
         let params = (buyer, house, now, &items[0], &items[1]);
         let claim = (&*claim, params);
         self.pay_for_house(
@@ -929,6 +929,30 @@ impl Store for SqliteStore {
                     place: row.get(4)?,
                     uses: row.get(5)?,
                 })
+            });
+            items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn list_items_of<'a>(
+        &'a self,
+        containers: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContainedItem>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let containers = serde_json::to_string(containers).map_err(err)?;
+            let conn = self.lock()?;
+            let sql = item_store::list_items_of(SHARD);
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let items = stmt.query_map([containers], |row| {
+                let item = ItemRecord {
+                    id: row.get(1)?,
+                    class: row.get(2)?,
+                    amount: row.get(3)?,
+                    container: row.get(4)?,
+                    place: row.get(5)?,
+                    uses: row.get(6)?,
+                };
+                Ok((row.get(0)?, item))
             });
             items.map_err(err)?.collect::<Result<_, _>>().map_err(err)
         })

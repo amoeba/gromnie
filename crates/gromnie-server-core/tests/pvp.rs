@@ -1002,7 +1002,7 @@ async fn everyone_reads_who_defeated_a_player_killer() {
     }
     let line = by_bo
         .iter()
-        .position(|it| it.0 == TEXT && !defeats(&[it.clone()]).is_empty());
+        .position(|it| it.0 == TEXT && !defeats(std::slice::from_ref(it)).is_empty());
     let own = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
     let fell = |it: &Received| !events(std::slice::from_ref(it), own).is_empty();
     assert!(line.unwrap() < by_bo.iter().position(fell).unwrap());

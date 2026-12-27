@@ -195,8 +195,9 @@ database_id = "00000000-0000-0000-0000-000000000003"
         while Instant::now() < deadline {
             if let Some(body) = self.health_check()
                 && body.contains("\"storage\":\"d1\"")
-                && body.contains("\"migrated\":true")
             {
+                // It would say the same again.
+                assert!(body.contains("\"migrated\":true"), "{body}");
                 return true;
             }
             if let Ok(Some(status)) = self.child.try_wait() {
@@ -1767,6 +1768,21 @@ async fn worker_d1_sells_a_house_once() {
         assert_eq!(owner_of(item), to);
         drop((client, worker));
     }
+
+    // What hangs on a hook is shown after a restart, too. The class and the icon behind
+    // the name are the hook's.
+    let hook = |it: &&fixtures::FixtureRecord| it.kind == 9 && it.cell == chest.cell;
+    let hook = fixtures.iter().find(hook).unwrap();
+    let sql = "INSERT INTO items (class, amount, owner) VALUES (314, 1, ?1)";
+    assert_eq!(shard.execute(sql, [hook.id]), Ok(1));
+    let (worker, port) = start("hooks");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    client.wait_for(b"\x06\0Dagger\xD6\x25\xC0\x20");
+    drop((client, worker));
+    // The steps after this count all items.
+    let sql = "DELETE FROM items WHERE owner = ?1";
+    assert_eq!(shard.execute(sql, [hook.id]), Ok(1));
     go(before.unwrap()); // To the crystal
     drop(shard);
 

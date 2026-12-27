@@ -413,7 +413,11 @@ impl World {
 
     /// Someone else owns a house now, or nobody does, or others can go in.
     fn change_home(&self, state: &mut State, house: u32, home: Option<Home>) {
+        let owners = state.homes.get(Some(house)).owners;
         state.homes.set(house, home);
+        if state.homes.get(Some(house)).owners != owners {
+            state.clear_hooks(house);
+        }
         for place in self.places_of(house) {
             state.tell_near([place; 2], None);
         }

@@ -50,7 +50,7 @@ use crate::items::books::{self, Page, PageChange};
 use crate::items::deals::Deal;
 use crate::items::inscriptions::{self, Inscription};
 use crate::items::placements::{self, PlacementRecord};
-use crate::items::store::{Items, Moved, has_all};
+use crate::items::store::{ContainedItem, Items, Moved, has_all};
 use crate::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
@@ -320,6 +320,13 @@ pub trait Store: Send + Sync + 'static {
         &self,
         character_id: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ItemRecord>, StoreError>> + Send + '_>>;
+
+    /// The same for several containers that aren't characters, each with the container
+    /// that it's in.
+    fn list_items_of<'a>(
+        &'a self,
+        containers: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContainedItem>, StoreError>> + Send + 'a>>;
 
     /// The definitions of these classes of items, in any order, without those
     /// that there aren't any of.
@@ -1244,6 +1251,26 @@ impl Store for MemoryStore {
         Box::pin(async move { Ok(lock(&self.items)?.list(character_id)) })
     }
 
+    fn list_items_of<'a>(
+        &'a self,
+        containers: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContainedItem>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let items = lock(&self.items)?;
+            let of = |id: &u32| {
+                items
+                    .list(*id)
+                    .into_iter()
+                    .map(|item| (*id, item))
+                    .collect()
+            };
+            Ok(containers
+                .iter()
+                .flat_map(|id| -> Vec<_> { of(id) })
+                .collect())
+        })
+    }
+
     fn item_definitions<'a>(
         &'a self,
         classes: &'a [u32],
@@ -1740,7 +1767,7 @@ impl Store for MemoryStore {
                 house,
                 now,
                 deal,
-                chests,
+                storage,
             } = purchase;
             let last = houses.purchases.get(&buyer.account);
             if houses.owned.contains_key(house)
@@ -1750,7 +1777,7 @@ impl Store for MemoryStore {
             {
                 return Ok(false);
             }
-            items.remove_owners(chests);
+            items.remove_owners(storage);
             houses.purchases.insert(buyer.account.clone(), *now);
             let owned = OwnedHouse {
                 house: *house,
