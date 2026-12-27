@@ -2,8 +2,9 @@
 //!
 //! They're in the world database, as two tables like those of NPCs:
 //! `monster_definitions` and `monster_placements`. How they attack is in a third one,
-//! `monster_attacks`. The server reads them once, so changes need a restart. What happens to a monster is only in memory: see
-//! `world::monsters`.
+//! `monster_attacks`, and what their corpses hold in a fourth, `monster_drops`. The server
+//! reads them once, so changes need a restart. What happens to a monster is only in
+//! memory: see `world::monsters`.
 //!
 //! They only stand still, and fight those who come close. TODO: How they look is one setup in one color:
 //! many of retail's also had other textures and body parts, or held something.
@@ -12,6 +13,8 @@ use asheron_rs::enums::{AttackHeight, Command, DamageType};
 use serde::Deserialize;
 
 use crate::combat::{Damage, Swing};
+use crate::items::NewItem;
+use crate::items::deals::PYREAL;
 use crate::movement::Position;
 use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
@@ -36,6 +39,8 @@ const MAX_SWING: f32 = 5.0;
 const MAX_FALL: f32 = 5.0;
 /// How many ways to attack a monster can have.
 const MAX_ATTACKS: usize = 32;
+/// How many kinds of items its corpse can hold.
+const MAX_DROPS: usize = 32;
 /// The first and the last of the client's commands for attacks without weapons.
 const ATTACKS: [Command; 2] = [Command::AttackHigh1, Command::AttackLow3];
 
@@ -76,6 +81,8 @@ pub struct MonsterRecord {
     /// The ways in which it attacks, in the order of their commands. Without any, it
     /// doesn't.
     pub attacks: Vec<AttackRecord>,
+    /// What its corpse holds, in the order of the classes.
+    pub drops: Vec<DropRecord>,
     /// What the client shows when the monster is selected, without the 0x06000000
     /// that such IDs start with.
     pub icon: u32,
@@ -124,6 +131,48 @@ pub struct AttackRecord {
     pub variance: f32,
     /// `DamageType`
     pub kind: u32,
+}
+
+/// What a monster leaves in its corpse, as it's stored: a row of `monster_drops`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DropRecord {
+    /// The class of the item.
+    pub item: u32,
+    /// At least and at most this many, in one stack. Each number is as likely.
+    pub least: u32,
+    pub most: u32,
+}
+
+/// What a monster leaves in its corpse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Drop {
+    item: u32,
+    least: u16,
+    most: u16,
+}
+
+impl DropRecord {
+    /// `None` if it makes no sense.
+    fn drop(&self) -> Option<Drop> {
+        let [least, most] = [self.least, self.most].map(|amount| u16::try_from(amount).ok());
+        let (least, most) = (least?, most?);
+        (1..=most).contains(&least).then_some(Drop {
+            item: self.item,
+            least,
+            most,
+        })
+    }
+}
+
+impl Drop {
+    /// `roll` is from 0 to 1, without 1.
+    fn item(&self, roll: f64) -> NewItem {
+        let kinds = f64::from(self.most - self.least) + 1.0;
+        NewItem {
+            class: self.item,
+            amount: self.least + (roll * kinds) as u16,
+        }
+    }
 }
 
 /// A way in which a monster attacks.
@@ -195,6 +244,7 @@ pub(crate) struct Monster {
     pub(crate) falls_for: f32,
     pub(crate) respawn: u32,
     pub(crate) attacks: Vec<Attack>,
+    drops: Vec<Drop>,
     pub(crate) icon: u32,
     pub(crate) setup: u32,
     pub(crate) motions: u32,
@@ -223,11 +273,15 @@ impl MonsterRecord {
             && self.respawn > 0
             && self.attacks.len() <= MAX_ATTACKS
             && (0.0..=MAX_HEIGHT).contains(&self.height)
+            && self.drops.len() <= MAX_DROPS
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
         let attacks = self.attacks.iter().map(AttackRecord::attack);
         let attacks: Option<Vec<Attack>> = attacks.collect();
         let attacks = attacks?;
+        let drops = self.drops.iter().map(DropRecord::drop);
+        let drops: Option<Vec<Drop>> = drops.collect();
+        let drops = drops?;
         let colors = [self.base_palette, self.palette];
         fits.then(|| Monster {
             id: self.id,
@@ -253,6 +307,7 @@ impl MonsterRecord {
             falls_for: self.falls_for,
             respawn: self.respawn,
             attacks,
+            drops,
             icon: self.icon,
             setup: self.setup,
             motions: self.motions,
@@ -282,6 +337,12 @@ impl MonsterRecord {
 /// How long they fall is from the motion tables, and fits the captures. That they come
 /// back after a minute is the maintainer's choice, for testing. In ACE World, that takes
 /// from 10 seconds to 40 minutes, and most often half an hour.
+///
+/// 12 of the 66 corpses of Drudge Skulkers that players opened in the captures from
+/// Solclaim, Verdantine and Morningthaw had pyreals: from 1 to 46. TODO: Here, all have
+/// some, as they'd be empty without the rest, which was random treasure and sometimes
+/// a Peppermint Stick or a Drudge Charm. Nobody opened the corpse of a Tan Rat there. In
+/// ACE World, those have random treasure too, and sometimes a tail.
 pub fn temporary() -> [MonsterRecord; 2] {
     let [high, medium, low] =
         [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low].map(|height| height as u32);
@@ -327,6 +388,11 @@ pub fn temporary() -> [MonsterRecord; 2] {
             kick,
             fist(Command::AttackMed2, medium, medium, 0.3, 0.9),
         ],
+        drops: vec![DropRecord {
+            item: PYREAL,
+            least: 1,
+            most: 46,
+        }],
         icon: 0x1035,
         setup: 0x0200_07DD,
         motions: 0x0900_0008,
@@ -366,6 +432,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
             bite(Command::AttackMed1, medium),
             bite(Command::AttackLow1, low),
         ],
+        drops: Vec::new(),
         icon: 0x103B,
         setup: 0x0200_003D,
         motions: 0x0900_000E,
@@ -394,6 +461,11 @@ impl Monster {
         } else {
             self.bludgeon
         }
+    }
+
+    /// What's in its corpse, by chance. `roll` gives numbers from 0 to 1, without 1.
+    pub(crate) fn leaves(&self, mut roll: impl FnMut() -> f64) -> Vec<NewItem> {
+        self.drops.iter().map(|drop| drop.item(roll())).collect()
     }
 }
 
@@ -448,6 +520,14 @@ const ATTACK_COLUMNS: [(&str, Column); 9] = [
     ("damage", Column::Real(0, MAX_DAMAGE as i32)),
     ("variance", Column::Real(0, 1)),
     ("kind", ANY),
+];
+
+/// The columns of `monster_drops`, apart from `temporary`.
+const DROP_COLUMNS: [(&str, Column); 4] = [
+    ("class", CLASS),
+    ("item", ANY),
+    ("least", Column::Number(1, 0xFFFF)),
+    ("most", Column::Number(1, 0xFFFF)),
 ];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -505,6 +585,19 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             )
         })
     });
+    let drops = monsters.iter().flat_map(|monster| {
+        let row = |drop: &DropRecord| {
+            let DropRecord { item, least, most } = drop;
+            format!("{}, {item}, {least}, {most}", monster.class)
+        };
+        monster.drops.iter().map(row)
+    });
+    let drops = table(
+        &table_name(prefix, "monster_drops"),
+        &DROP_COLUMNS,
+        2,
+        &drops.collect::<Vec<_>>(),
+    );
     let attacks = table(
         &table_name(prefix, "monster_attacks"),
         &ATTACK_COLUMNS,
@@ -523,16 +616,17 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         1,
         &placements,
     );
-    format!("{definitions} {placements} {attacks}")
+    format!("{definitions} {placements} {attacks} {drops}")
 }
 
 /// Selects `monster`: a `MonsterRecord` as JSON. Leaves out placements of a class
 /// that has no definition.
 pub fn list(prefix: Option<&str>) -> String {
-    let [definitions, placements, attacks] = [
+    let [definitions, placements, attacks, drops] = [
         "monster_definitions",
         "monster_placements",
         "monster_attacks",
+        "monster_drops",
     ]
     .map(|name| table_name(prefix, name));
     let of_placement = placement_columns();
@@ -543,11 +637,19 @@ pub fn list(prefix: Option<&str>) -> String {
         .map(|(table, name)| format!("'{name}', {table}.{name}"))
         .collect();
     let fields = fields.join(", ");
-    let of_attack = ATTACK_COLUMNS[1..].iter();
-    let of_attack = of_attack.map(|(name, _)| format!("'{name}', a.{name}"));
-    let of_attack = of_attack.collect::<Vec<_>>().join(", ");
+    // The rows of another table for this class, as a JSON array.
+    let list = |table: &str, columns: &[(&str, Column)], order: &str| {
+        let fields = columns[1..].iter();
+        let fields = fields.map(|(name, _)| format!("'{name}', t.{name}"));
+        let fields = fields.collect::<Vec<_>>().join(", ");
+        format!(
+            "json((SELECT json_group_array(json_object({fields})) FROM (SELECT * FROM {table} WHERE class = d.class ORDER BY {order}) t))"
+        )
+    };
+    let attacks = list(&attacks, &ATTACK_COLUMNS, "command, height");
+    let drops = list(&drops, &DROP_COLUMNS, "item");
     format!(
-        "SELECT json_object({fields}, 'attacks', json((SELECT json_group_array(json_object({of_attack})) FROM (SELECT * FROM {attacks} WHERE class = d.class ORDER BY command, height) a))) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'attacks', {attacks}, 'drops', {drops}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -569,7 +671,7 @@ mod tests {
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 33] = [
+        let changes: [fn(&mut MonsterRecord); 37] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -603,11 +705,30 @@ mod tests {
             |monster| monster.attacks[0].kind = 0,
             |monster| monster.attacks[0].kind = 3, // Two kinds at once
             |monster| monster.attacks = vec![monster.attacks[0].clone(); MAX_ATTACKS + 1],
+            |monster| monster.drops[0].least = 0,
+            |monster| monster.drops[0].least = monster.drops[0].most + 1,
+            |monster| monster.drops[0].most = 0x1_0000, // More than a stack can have
+            |monster| monster.drops = vec![monster.drops[0].clone(); MAX_DROPS + 1],
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut monster = good.clone();
             change(&mut monster);
             assert_eq!(monster.monster(), None, "change {i}");
         }
+    }
+
+    #[test]
+    fn a_corpse_has_each_amount_equally_often() {
+        let [drudge, rat] = temporary().map(|record| record.monster().unwrap());
+        let coins = |roll: f64| {
+            let left = drudge.leaves(|| roll);
+            let [NewItem { class, amount }] = left[..] else {
+                panic!("{left:?}");
+            };
+            assert_eq!(class, PYREAL);
+            amount
+        };
+        assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [1, 24, 46]);
+        assert_eq!(rat.leaves(|| 0.5), []);
     }
 }

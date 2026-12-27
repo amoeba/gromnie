@@ -521,6 +521,28 @@ async fn spells_can_kill() {
     mage.ari.wake().await;
     let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
     assert!(stats.total_experience > 1000, "{}", stats.total_experience);
+
+    // It leaves a corpse, which is the caster's to loot.
+    let mut corpses = Vec::new();
+    for _ in 0..5 {
+        mage.test.server.wait(1);
+        mage.test.server.world.expire(mage.test.server.now());
+        let created = mage.ari.pushed().into_iter();
+        let created = created.filter(|it| it.0 == S2CMessage::ItemCreateObject as u32);
+        corpses.extend(created.map(|(_, payload)| read::<ItemCreateObject>(&payload)));
+    }
+    let [corpse] = &corpses[..] else {
+        panic!("{corpses:?}");
+    };
+    assert_eq!(corpse.weenie_description.name, "Corpse of Drudge Skulker");
+    let open = action(GameAction::InventoryUseEvent, &[corpse.object_id.0]);
+    let refusal = "You do not yet have the right to loot the Corpse of Drudge Skulker.";
+    bo.pushed();
+    let refused = answers(&bo.send(open.clone()).await);
+    assert!(refused.contains(&Status(refusal.into())), "{refused:?}");
+    let opened = mage.send(open).await;
+    let contents = Other(GameEvent::ItemOnViewContents as u32);
+    assert_eq!(opened.first(), Some(&contents), "{opened:?}");
 }
 
 #[tokio::test]
@@ -839,15 +861,33 @@ async fn one_spell_at_a_time() {
     let busy = [Error(WeenieError::YoureTooBusy), Done(WeenieError::None)];
     assert_eq!(mage.cast(HARM_OTHER, monster.id).await, busy);
     assert_eq!(mage.cast(HEAL_SELF, mage.me).await, busy);
-    let recall = action(GameAction::CharacterTeleToMarketplace, &[]);
     let refused = [Error(WeenieError::YoureTooBusy)];
-    assert_eq!(mage.send(recall).await, refused);
+    for recall in [
+        GameAction::CharacterTeleToMarketplace,
+        GameAction::CharacterTeleToLifestone,
+    ] {
+        assert_eq!(mage.send(action(recall, &[])).await, refused);
+    }
 
     // Not while the character recovers either.
     let told = mage.wait(0.5).await;
     assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 40));
     assert_eq!(mage.cast(HARM_OTHER, monster.id).await, busy);
     assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn nobody_casts_while_they_recall() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let recall = action(GameAction::CharacterTeleToLifestone, &[]);
+    let told = mage.send(recall).await;
+    assert!(told.contains(&Stands(mage.me, PEACE)), "{told:?}");
+    let busy = Error(WeenieError::YoureTooBusy);
+    let told = mage.send(change_mode(CombatMode::MAGIC)).await;
+    assert!(told.contains(&busy), "{told:?}");
+    let refused = [busy, Done(WeenieError::None)];
+    assert_eq!(mage.cast(HEAL_SELF, mage.me).await, refused);
 }
 
 #[tokio::test]
@@ -1023,4 +1063,27 @@ async fn a_shock_wave_can_kill_only_once() {
         told = answers(&mage.ari.wake().await);
     }
     assert_eq!(told, [Bursts(second), Effect(second, 5, 0.0)]);
+}
+
+#[tokio::test]
+async fn what_a_bolt_kills_leaves_a_corpse() {
+    let mut monster = far_dummy();
+    monster.health = 3;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.launch(monster.id).await;
+    let told = answers(&mage.ari.wake().await);
+    assert!(told.contains(&Dies(monster.id)), "{told:?}");
+    let mut names = Vec::new();
+    for _ in 0..5 {
+        mage.test.server.wait(1);
+        mage.test.server.world.expire(mage.test.server.now());
+        mage.ari.woken().await;
+        for (opcode, payload) in mage.ari.pushed() {
+            if opcode == S2CMessage::ItemCreateObject as u32 {
+                let object: ItemCreateObject = read(&payload);
+                names.push(object.weenie_description.name);
+            }
+        }
+    }
+    assert_eq!(names, ["Corpse of Drudge Skulker"]);
 }

@@ -39,11 +39,11 @@ use crate::protocol::{
     GAME_ACTION_MERGE_STACKS, GAME_ACTION_MODIFY_ACCOUNT_SQUELCH,
     GAME_ACTION_MODIFY_CHARACTER_SQUELCH, GAME_ACTION_MODIFY_GLOBAL_SQUELCH,
     GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
-    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_OPEN_TRADE, GAME_ACTION_PUT_ITEM_IN_CONTAINER,
-    GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH, GAME_ACTION_REMOVE_FRIEND,
-    GAME_ACTION_REMOVE_PAGE, GAME_ACTION_REMOVE_SHORTCUT, GAME_ACTION_REMOVE_SPELL_FAVORITE,
-    GAME_ACTION_RESET_TRADE, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
-    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_NO_LONGER_VIEWING, GAME_ACTION_OPEN_TRADE,
+    GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
+    GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_REMOVE_PAGE, GAME_ACTION_REMOVE_SHORTCUT,
+    GAME_ACTION_REMOVE_SPELL_FAVORITE, GAME_ACTION_RESET_TRADE, GAME_ACTION_SET_AFK_MESSAGE,
+    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
     GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPELLBOOK_FILTER, GAME_ACTION_SPLIT_STACK,
     GAME_ACTION_SPLIT_TO_GROUND, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
     GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE,
@@ -810,11 +810,11 @@ impl Connection {
                 }
                 GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
-                    outputs.extend(self.handle_lifestone_recall(&name).await);
+                    outputs.extend(self.handle_lifestone_recall(&name));
                 }
                 GAME_ACTION_HOUSE_TELE_TO_HOUSE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
-                    outputs.extend(self.handle_house_recall(&name).await);
+                    outputs.extend(self.handle_house_recall(&name));
                 }
                 GAME_ACTION_HOUSE_BUY_HOUSE => {
                     outputs.extend(self.handle_buy_house(&action.action_data).await);
@@ -826,6 +826,9 @@ impl Connection {
                     outputs.extend(self.handle_query_lord(&action.action_data));
                 }
                 GAME_ACTION_HOUSE_QUERY_HOUSE => outputs.extend(self.handle_query_house()),
+                GAME_ACTION_NO_LONGER_VIEWING => {
+                    self.handle_no_longer_viewing(&action.action_data);
+                }
                 GAME_ACTION_USE => outputs.extend(self.handle_use(&action.action_data).await),
                 GAME_ACTION_ABANDON_CONTRACT => {
                     outputs.extend(self.handle_abandon_contract(&action.action_data).await);

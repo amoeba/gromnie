@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use super::moves::{ChangedItem, Inventory};
-use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, ON_GROUND, Stack};
+use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, Stack};
 use crate::experience::VITALS_COUNT;
 use crate::recipes::Outcome;
 
@@ -373,7 +373,7 @@ impl Inventory {
         let usable = self
             .items
             .iter()
-            .filter(|item| item.stack.class() == class && item.container != ON_GROUND)
+            .filter(|item| item.stack.class() == class && item.is_carried())
             .filter(|item| !self.kept.contains(&item.id) && may_use(item.id));
         let (main, rest): (Vec<_>, Vec<_>) = usable.partition(|item| item.container == 0);
         let mut missing = amount;

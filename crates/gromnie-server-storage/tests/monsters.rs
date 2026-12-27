@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gromnie_server_core::monsters::{AttackRecord, MonsterRecord, temporary};
+use gromnie_server_core::monsters::{AttackRecord, DropRecord, MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
@@ -107,6 +107,31 @@ async fn the_operator_can_change_how_monsters_attack() {
     assert_eq!(monsters(&dir.open()).await, [first, second]);
 }
 
+#[tokio::test]
+async fn the_operator_can_change_what_monsters_leave() {
+    let dir = TempDir::new("drops");
+    let [mut first, mut second] = temporary();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_drops SET most = 9, temporary = 0 WHERE class = {0};
+             INSERT INTO monster_drops (class, item, least, most) VALUES ({0}, 258, 2, 2), ({1}, 314, 1, 1);",
+            first.class, second.class
+        ))
+        .unwrap();
+    drop(world);
+    let drop = |item, amount| DropRecord {
+        item,
+        least: amount,
+        most: amount,
+    };
+    first.drops[0].most = 9;
+    first.drops.insert(0, drop(258, 2));
+    second.drops.push(drop(314, 1));
+    assert_eq!(monsters(&dir.open()).await, [first, second]);
+}
+
 #[test]
 fn the_database_refuses_what_a_server_could_not_read() {
     let dir = TempDir::new("checks");
@@ -127,6 +152,8 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_attacks SET lasts = 6.0",
         "UPDATE monster_attacks SET damage = -1.0",
         "UPDATE monster_attacks SET variance = 1.1",
+        "UPDATE monster_drops SET least = 0",
+        "UPDATE monster_drops SET most = 65536",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }

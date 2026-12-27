@@ -21,7 +21,9 @@ mod character_deletion;
 mod character_info;
 mod charter;
 mod combat;
+mod containers;
 mod contracts;
+mod corpses;
 mod crafting;
 mod effects;
 mod errands;
@@ -47,6 +49,7 @@ mod monsters;
 mod movement;
 mod npcs;
 mod portals;
+mod recalls;
 mod scrolls;
 mod shortcuts;
 mod skills;
@@ -130,6 +133,8 @@ pub struct Connection {
     meal: Option<meals::Meal>,
     /// While the character uses a healing kit.
     healing: Option<healing::Healing>,
+    /// While the character recalls to its lifestone or house.
+    recalling: Option<recalls::Recalling>,
     /// While the character becomes a Player Killer Lite.
     turning: Option<killers::Turning>,
     /// When to try again to store experience from fights, after that failed.
@@ -168,6 +173,7 @@ impl Connection {
             last_question: 0,
             meal: None,
             healing: None,
+            recalling: None,
             turning: None,
             earning_waits_until: 0.0,
             login: None,

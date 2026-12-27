@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use super::{Presence, State, World};
+use super::{State, World};
 use crate::movement::{Correction, Position};
 use crate::ownership::OwnedHouse;
 use crate::store::{Store, StoreError};
@@ -225,15 +225,5 @@ impl World {
         for house in free {
             self.change_home(&mut state, house, None);
         }
-    }
-}
-
-impl Presence {
-    /// Take the character to the crystal of this house. Returns what to tell the
-    /// client, or nothing if there's no such crystal.
-    pub(crate) fn recall_to_house(&self, now: f64, house: u32) -> Option<Correction> {
-        let crystal = self.world.crystal_of(house)?;
-        self.world()?
-            .teleport(now, self.character, crystal.position)
     }
 }

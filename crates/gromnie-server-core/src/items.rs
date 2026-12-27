@@ -61,6 +61,11 @@ pub(crate) const ON_GROUND: u32 = u32::MAX;
 /// either.
 pub(crate) const WORN: u32 = 2;
 
+/// As an item's container, while a move is planned: it's in something that isn't the
+/// character's, such as a corpse. In the store, such an item has the ID of that as its
+/// owner, and is in its main pack.
+pub(crate) const ELSEWHERE: u32 = 3;
+
 /// Where a character holds what's in these slots, and how. `None` if it's worn,
 /// so that it only changes the character's looks. This is what retail servers
 /// sent.
@@ -197,6 +202,12 @@ impl Item {
     /// The slots that it's worn or held in, if it is.
     pub(crate) fn worn_in(&self) -> Option<EquipMask> {
         (self.container == WORN).then(|| EquipMask::from_bits_retain(self.place))
+    }
+
+    /// Whether the character who plans a move with it has it. Otherwise, it's on the
+    /// ground, or in something that isn't theirs.
+    pub(crate) fn is_carried(&self) -> bool {
+        ![ON_GROUND, ELSEWHERE].contains(&self.container)
     }
 }
 

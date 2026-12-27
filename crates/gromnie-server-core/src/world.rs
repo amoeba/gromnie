@@ -40,7 +40,9 @@ use crate::time_played::Clock;
 
 pub(crate) mod casting;
 pub(crate) mod character_locks;
+pub(crate) mod containers;
 mod contracts;
+pub(crate) mod corpses;
 mod deaths;
 pub(crate) mod errands;
 pub(crate) mod examine;
@@ -62,6 +64,7 @@ mod npcs;
 mod oaths;
 pub(crate) mod player_deaths;
 mod portals;
+pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
 mod staff;
@@ -157,8 +160,9 @@ pub(crate) enum News {
     Fireworks(u32),
     /// Someone near uses this lifestone.
     Attunes(u32),
-    /// Someone near with this name becomes a Player Killer Lite.
-    LooksForFight(String),
+    /// Someone near starts something that takes a while, such as recalling. This is what
+    /// players read about it.
+    Starts(String),
     /// Players or items came, went or moved, or this player isn't hidden anymore. Use
     /// `Presence::look` to find out who.
     Players,
@@ -275,6 +279,7 @@ pub(crate) enum Sighting {
     NpcAppeared(Arc<Npc>),
     /// The number is that of its latest motion.
     MonsterAppeared(Arc<Monster>, u16),
+    CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
     FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy),
     /// Someone opened or closed this door, or it closed by itself.
@@ -333,6 +338,8 @@ struct State {
     trades: trades::Trades,
     monsters: monsters::Monsters,
     flights: flights::Flights,
+    corpses: corpses::Corpses,
+    opened: containers::Opened,
     doors: fixtures::Doors,
     homes: homes::Homes,
     sessions: HashMap<u32, Session>,
@@ -453,6 +460,8 @@ struct Session {
     /// The server took the character somewhere else, and its client doesn't know yet.
     displaced: Option<homes::Displaced>,
     life: player_deaths::Life,
+    /// Whether another player killed them, while they fall.
+    is_beaten: bool,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -469,6 +478,8 @@ impl Default for World {
                 trades: trades::Trades::default(),
                 monsters: monsters::Monsters::default(),
                 flights: flights::Flights::default(),
+                corpses: corpses::Corpses::default(),
+                opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
                 homes: homes::Homes::default(),
                 sessions: HashMap::new(),
@@ -535,6 +546,8 @@ impl World {
         state.go_on_with_bolts(now);
         state.go_on_with_the_dead(now);
         state.go_on_with_dead_players(now);
+        state.close_deserted(now);
+        state.go_on_with_corpses(now);
         state.go_on_with_monsters(now);
         state.regenerate(now);
         state.tell_health(now);
@@ -769,6 +782,7 @@ impl World {
                 passed_portal_at: None,
                 displaced: None,
                 life: Default::default(),
+                is_beaten: false,
                 behind: false,
             },
         );
@@ -789,6 +803,8 @@ impl World {
             seen_items: BTreeMap::new(),
             seen_npcs: BTreeMap::new(),
             seen_monsters: BTreeMap::new(),
+            seen_corpses: BTreeMap::new(),
+            contents: None,
             seen_swings: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
             seen_fixtures: BTreeMap::new(),
@@ -962,6 +978,10 @@ pub(crate) struct Presence {
     seen_npcs: BTreeMap<u32, Shown>,
     /// The same for monsters.
     seen_monsters: BTreeMap<u32, Shown>,
+    /// The same for corpses.
+    seen_corpses: BTreeMap<u32, Shown>,
+    /// What's in the container that the player looks into.
+    contents: Option<containers::Contents>,
     /// How many swings of each monster the client was told about, since the player
     /// entered the world. A client may still know a monster that it's told about
     /// again, so these go on then.
@@ -1433,6 +1453,7 @@ impl Presence {
         sightings.extend(held);
         sightings.extend(self.world.npcs.look(&viewer, &mut self.seen_npcs));
         sightings.extend(state.monsters.look(&viewer, &mut self.seen_monsters));
+        sightings.extend(state.corpses.look(&viewer, &mut self.seen_corpses));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         let fixtures = &self.world.fixtures;
         sightings.extend(fixtures.look(
@@ -1593,6 +1614,7 @@ mod tests {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster, _) => format!("monster {}", monster.id),
+            Sighting::CorpseAppeared(corpse) => format!("corpse {}", corpse.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),

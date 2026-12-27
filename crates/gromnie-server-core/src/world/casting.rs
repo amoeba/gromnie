@@ -10,6 +10,7 @@ use super::deaths::Hurt;
 use super::examine::roll;
 use super::fights::Fight;
 use super::flights::{Flying, Throw};
+use super::healing::{HEALTH, MANA};
 use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
 use crate::deaths::describe_kill;
@@ -23,10 +24,6 @@ use crate::store::{Store, StoreError};
 const TURNING_SPEED: f64 = 1.5;
 /// Someone who has to turn less than this already faces the target.
 const FACING: f64 = 0.01;
-
-/// The place of a vital in `Traits`.
-const HEALTH: usize = 0;
-const MANA: usize = 2;
 
 /// Mana for a spell that fizzles, as in ACE and GDLE.
 const FIZZLE_COST: u32 = 5;
@@ -146,7 +143,8 @@ impl Presence {
             .monsters
             .in_sight(&here, &self.seen_monsters, cast.target);
         let Some((monster, _)) = monster else {
-            // TODO: Players can't attack each other yet.
+            // TODO: Player killers can't cast spells at each other yet. That needs their
+            // Magic Defense, `State::is_shielded`, and what the target reads.
             let player = self.player_in_sight(state, &here, cast.target);
             let player = player.map(|player| player.avatar.name.clone());
             let own = state.sessions.get(&self.character).filter(|_| is_own);
@@ -161,7 +159,8 @@ impl Presence {
         if cast.effect == SpellEffect::HealSelf {
             return Err(Refusal::WrongTarget(monster.name.clone()));
         }
-        state.may_attack(self.character, cast.target)?;
+        let allowed = state.may_attack(self.character, cast.target);
+        allowed.map_err(|_| WeenieError::ActionCancelled)?;
         if !here.is_in_range(&monster.position, cast.spell.reach(cast.skill)) {
             return Err(WeenieError::MissileOutOfRange.into());
         }
@@ -236,16 +235,16 @@ impl Presence {
         }
         // They may have put the wand away.
         let is_ready = session.body.state().motion.stance == Stance::Magic;
-        let mana = session.details.traits.vitals[MANA].checked_sub(cast.cost());
+        let has_mana = session.details.traits.vitals[MANA] >= cast.cost();
         let here = *session.body.position();
-        state.leave_mana(now, self.character, mana.unwrap_or(0));
+        state.spend(now, self.character, MANA, cast.cost());
         let resisted = Fight::Sound {
             by: cast.target,
             sound: Sound::ResistSpell,
         };
         // It can die now.
         let there = state.monsters.place(cast.target);
-        let landing = if cast.fizzles || !is_ready || mana.is_none() {
+        let landing = if cast.fizzles || !is_ready || !has_mana {
             Landing::Fizzled(roll() as f32)
         } else {
             self.work(state, now, cast)
@@ -341,20 +340,5 @@ impl Session {
         } else {
             Ok(())
         }
-    }
-}
-
-impl State {
-    /// Leave a player's character this much mana. Its client and its fellows are told.
-    fn leave_mana(&mut self, now: f64, id: u32, mana: u32) {
-        let Some(session) = self.sessions.get_mut(&id) else {
-            return;
-        };
-        let vitals = &mut session.details.traits.vitals;
-        vitals[MANA] = mana;
-        let vitals = *vitals;
-        session.tell_own(Fight::OwnVital(MANA, mana));
-        let outbox = self.fellowships.set_vitals(now, id, vitals);
-        self.deliver(outbox);
     }
 }

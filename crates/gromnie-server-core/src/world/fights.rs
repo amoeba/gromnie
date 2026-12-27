@@ -1,4 +1,5 @@
-//! Fights between players and monsters: who swings when, and what that does.
+//! Fights of players with monsters and with each other: who swings when, and what that
+//! does.
 //!
 //! The server decides everything about an attack but its target, height and power.
 //! Nothing here runs by itself: `State::go_on_fighting` does what's due, and there's
@@ -11,14 +12,15 @@ use std::collections::BTreeMap;
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, ItemType, Sound,
-    WeenieError,
+    WeenieError, WeenieErrorWithString,
 };
 
 use super::errands::Manner;
 use super::examine::roll;
 use super::flights::Flying;
+use super::foes::Hit;
 use super::monsters::share;
-use super::player_deaths::Fall;
+use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::{Presence, Seen, Session, State};
 use crate::combat::{
@@ -26,6 +28,7 @@ use crate::combat::{
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon};
+use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Position, Sequences, Snapshot, Stance};
 use crate::skills::{QUICKNESS, STRENGTH};
 
@@ -134,7 +137,7 @@ pub(crate) enum Fight {
         state: Snapshot,
     },
     Missed(String),
-    /// A monster hit the player.
+    /// A monster or another player hit the player.
     Hurt {
         attacker: String,
         kind: DamageType,
@@ -146,8 +149,19 @@ pub(crate) enum Fight {
         /// How much the player has left.
         health: u32,
     },
+    /// The player can't attack this other player, or the other way around.
+    Refused {
+        error: WeenieErrorWithString,
+        name: String,
+    },
     /// The player's character died.
     Fell(Fall),
+    /// Another player killed them, so they aren't a player killer anymore. The number is
+    /// that of the change.
+    Pacified {
+        status: KillerStatus,
+        number: u8,
+    },
     /// A player died. Everyone near reads that, and they do too.
     PlayerDied {
         message: String,
@@ -160,7 +174,7 @@ pub(crate) enum Fight {
     Unprotected {
         by_acting: bool,
     },
-    /// The player evaded the attack of this monster.
+    /// The player evaded the attack of this monster or player.
     Evaded(String),
     /// How much the player's character has of a vital: its place in `Traits::vitals`, and
     /// the value.
@@ -276,6 +290,25 @@ impl Fight {
         }
         self
     }
+}
+
+/// Why someone can't attack someone now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Refusal {
+    /// One of them isn't there, or dead, or can't fight the other at all.
+    Impossible,
+    /// They're players of different kinds.
+    Mismatch(Mismatch),
+}
+
+/// Whom a player hits.
+struct Target {
+    name: String,
+    place: Position,
+    melee_defense: u32,
+    armor: f32,
+    resistance: f32,
+    max_health: u32,
 }
 
 /// What a player asked for.
@@ -480,28 +513,85 @@ impl State {
         }
     }
 
-    /// Whether `by` may attack `target` now, or what to tell them otherwise. Every kind
-    /// of attack asks this when it starts and again when it hits. It isn't about how
-    /// far away the target is, or whether the attacker knows about it.
-    ///
-    /// TODO: Players can't attack each other yet.
-    pub(super) fn may_attack(&self, by: u32, target: u32) -> Result<(), WeenieError> {
-        let is_living_monster = |id| self.monsters.is_alive(id);
-        let is_allowed = match self.sessions.get(&target) {
-            // Nobody can hurt someone whose client still loads.
-            Some(player) => {
-                is_living_monster(by) && !player.body.state().hidden && !player.is_falling()
-            }
-            None => {
-                let player = self.sessions.get(&by);
-                is_living_monster(target) && player.is_some_and(|it| !it.is_falling())
-            }
+    /// Whether `by` may attack `target` now, or why not. Every kind of attack asks this
+    /// when it starts and again when it hits. It isn't about how far away the target is,
+    /// or whether the attacker knows about it.
+    pub(super) fn may_attack(&self, by: u32, target: u32) -> Result<(), Refusal> {
+        let attacker = self.sessions.get(&by);
+        let player = self.sessions.get(&target);
+        let is_ready = match attacker {
+            Some(attacker) => !attacker.is_falling() && by != target,
+            None => self.monsters.is_alive(by),
         };
-        if is_allowed {
-            Ok(())
-        } else {
-            Err(WeenieError::ActionCancelled)
+        let is_there = match player {
+            // Nobody can hurt someone whose client still loads.
+            Some(player) => !player.body.state().hidden && !player.is_falling(),
+            None => attacker.is_some() && self.monsters.is_alive(target),
+        };
+        if !is_ready || !is_there {
+            return Err(Refusal::Impossible);
         }
+        match attacker.zip(player) {
+            Some((attacker, player)) => {
+                let status = attacker.avatar.killer_status;
+                let allowed = status.may_attack(player.avatar.killer_status);
+                allowed.map_err(Refusal::Mismatch)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Tell both players why an attack that would have hit did nothing. Retail did that
+    /// at the end of the swing.
+    pub(super) fn refuse_hit(&mut self, by: u32, target: u32, refusal: Refusal) {
+        let Refusal::Mismatch(mismatch) = refusal else {
+            return;
+        };
+        for (id, other, error) in [
+            (by, target, mismatch.for_attacker()),
+            (target, by, mismatch.for_target()),
+        ] {
+            let name = self.sessions.get(&other).map(|it| it.avatar.name.clone());
+            if let Some(name) = name
+                && let Some(session) = self.sessions.get_mut(&id)
+                && session.fights.len() < MAX_WAITING
+            {
+                session.tell_own(Fight::Refused { error, name });
+            }
+        }
+    }
+
+    /// Where a player or a living monster is.
+    fn place_of(&self, id: u32) -> Option<Position> {
+        let player = self.sessions.get(&id).map(|it| *it.body.position());
+        player.or_else(|| self.monsters.place(id))
+    }
+
+    /// Someone as this kind of damage finds them.
+    ///
+    /// TODO: What protects players from monsters doesn't exist yet, and neither does it
+    /// here: see `combat::monster_damage`.
+    fn target(&self, id: u32, kind: DamageType) -> Option<Target> {
+        if let Some(player) = self.sessions.get(&id) {
+            return Some(Target {
+                name: player.avatar.name.clone(),
+                place: *player.body.position(),
+                melee_defense: player.details.traits.melee_defense,
+                armor: 0.0,
+                resistance: 1.0,
+                max_health: player.health().1,
+            });
+        }
+        let monster = self.monsters.living(id)?;
+        let protection = monster.protection(kind);
+        Some(Target {
+            name: monster.name.clone(),
+            place: monster.position,
+            melee_defense: monster.melee_defense,
+            armor: protection.armor,
+            resistance: protection.resistance,
+            max_health: monster.max_health,
+        })
     }
 
     /// The health of a monster or a player, and the most that they can have.
@@ -556,7 +646,7 @@ impl State {
                 }
                 Stage::Swinging(None, at) if is_due(at, now) => {
                     let target = self.attack_of(id).map(|attack| attack.order.target);
-                    let is_over = target.is_none_or(|target| !self.monsters.is_alive(target));
+                    let is_over = target.is_none_or(|it| self.may_attack(id, it).is_err());
                     if let Some(session) = self.sessions.get_mut(&id) {
                         session.finish_swing(since(at, now), is_over);
                     }
@@ -578,6 +668,11 @@ impl State {
     /// one, or give up. The swing counts from `at`. Returns whether there can be more
     /// to do now.
     fn swing(&mut self, id: u32, at: f64, now: f64) -> bool {
+        let Some(target) = self.attack_of(id).map(|attack| attack.order.target) else {
+            return false;
+        };
+        let there = self.may_attack(id, target).ok();
+        let there = there.and_then(|()| self.place_of(target));
         let Some(session) = self.sessions.get_mut(&id) else {
             return false;
         };
@@ -594,8 +689,6 @@ impl State {
             }
             return false;
         }
-        let target = attack.order.target;
-        let there = self.monsters.place(target);
         let Some(there) = there.filter(|there| here.can_charge(there)) else {
             let Some(next) = attack.next.take() else {
                 session.give_up();
@@ -655,30 +748,23 @@ impl State {
 
     /// See whether the player hits the target, and what that does to it.
     fn land(&mut self, id: u32, now: f64) {
-        let Some(session) = self.sessions.get_mut(&id) else {
-            return;
-        };
         let Some(Order {
             target,
             height,
             power,
-        }) = session.attack.as_ref().map(|attack| attack.order.clone())
+        }) = self.attack_of(id).map(|attack| attack.order.clone())
         else {
             return;
         };
-        let here = *session.body.position();
-        if self.may_attack(id, target).is_err() {
+        if let Err(refusal) = self.may_attack(id, target) {
+            self.refuse_hit(id, target, refusal);
             return;
         }
-        let Some(session) = self.sessions.get_mut(&id) else {
+        let Some(session) = self.sessions.get(&id) else {
             return;
         };
-        let living = self.monsters.get_mut(target);
-        let Some(living) = living.filter(|it| here.can_charge(&it.monster.position)) else {
-            return;
-        };
-        let monster = living.monster.clone();
-        let name = monster.name.clone();
+        let here = *session.body.position();
+        let attacker = session.avatar.name.clone();
         let traits = &session.details.traits;
         let weapon = session.weapon();
         let skill = traits.melee_attack(weapon.as_ref().map(|weapon| weapon.skill));
@@ -686,9 +772,18 @@ impl State {
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
             (weapon.damage, weapon.kind)
         });
-        let protection = monster.protection(kind);
-        if roll() >= hit_chance(skill, monster.melee_defense) {
-            session.tell_own(Fight::Missed(name));
+        let hit = self.target(target, kind);
+        let Some(hit) = hit.filter(|it| here.can_charge(&it.place)) else {
+            return;
+        };
+        if self.is_shielded(target) {
+            return;
+        }
+        if roll() >= hit_chance(skill, hit.melee_defense) {
+            if let Some(session) = self.sessions.get_mut(&id) {
+                session.tell_own(Fight::Missed(hit.name));
+            }
+            self.tell_evaded(target, attacker);
             return;
         }
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
@@ -698,25 +793,40 @@ impl State {
             is_critical,
             power,
             strength,
-            protection.armor,
-            protection.resistance,
+            hit.armor,
+            hit.resistance,
         );
-        let share = f64::from(damage) / f64::from(monster.max_health);
-        let there = monster.position;
+        let share = f64::from(damage) / f64::from(hit.max_health.max(1));
+        if self.sessions.contains_key(&target) {
+            let blow = Blow {
+                by: id,
+                name: &attacker,
+                kind,
+                is_critical,
+            };
+            let hit = Hit {
+                damage,
+                whole: damage as f32,
+                height,
+                from: here,
+            };
+            self.strike_player(now, target, &blow, hit);
+            return;
+        }
         let struck = Fight::Struck {
             target,
             height,
-            side: there.side_of(&here),
+            side: hit.place.side_of(&here),
             blood: 1.0,
             wound: (share >= WOUND).then_some(kind),
         };
         let hurt = self.hurt_monster(now, id, target, damage);
         if let Some(session) = self.sessions.get_mut(&id) {
             session.tell_own(if hurt.is_fatal {
-                Fight::Killed(describe_kill(&name, kind, is_critical, roll()))
+                Fight::Killed(describe_kill(&hit.name, kind, is_critical, roll()))
             } else {
                 Fight::Hit {
-                    name,
+                    name: hit.name,
                     kind,
                     damage,
                     share,
@@ -724,7 +834,7 @@ impl State {
                 }
             });
         }
-        self.show_fight(&there, None, &struck);
+        self.show_fight(&hit.place, None, &struck);
     }
 
     /// Tell everyone near `place` about something, except for one character. Someone
@@ -777,30 +887,47 @@ impl Presence {
         session.is_some_and(|session| session.body.state().motion.stance.fights())
     }
 
-    /// Attack a monster that the client was told about, until the player stops.
+    /// Attack a monster or player that the client was told about, until the player stops.
     /// During an attack, this is what to do next.
     pub(crate) fn attack(&self, now: f64, target: u32, height: AttackHeight, power: f32) {
         let Some(mut state) = self.world() else {
             return;
         };
         let state = &mut *state;
+        let Some(session) = state.sessions.get(&self.character) else {
+            return;
+        };
+        let here = *session.body.position();
+        let monster = state.monsters.in_sight(&here, &self.seen_monsters, target);
+        let monster = monster.map(|(monster, _)| monster.position);
+        let player = self.player_in_sight(state, &here, target);
+        let there = monster.or_else(|| Some(*player?.body.position()));
+        let is_near = there.is_some_and(|there| here.can_charge(&there));
         let refusal = state.may_attack(self.character, target).err();
+        // Clients can send any ID, so this says nothing about those out of sight.
+        let mismatch = match refusal {
+            Some(Refusal::Mismatch(mismatch)) => Some(mismatch).zip(player),
+            _ => None,
+        };
+        let refused = mismatch.map(|(mismatch, player)| Fight::Refused {
+            error: mismatch.for_attacker(),
+            name: player.avatar.name.clone(),
+        });
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return;
         };
         let body = session.body.state();
-        let here = &body.position;
-        let monster = state.monsters.in_sight(here, &self.seen_monsters, target);
-        let is_near = monster.is_some_and(|(monster, _)| here.can_charge(&monster.position));
         let can_fight = body.motion.stance.mode() == CombatMode::MELEE
             && !body.hidden
             && session.leaves_at.is_none();
         if refusal.is_some() || !is_near || !can_fight {
+            if let Some(refused) = refused {
+                session.tell_own(refused);
+            }
             if session.attack.is_some() {
                 session.stop_attacking();
             } else {
-                let reason = refusal.unwrap_or(WeenieError::ActionCancelled);
-                session.tell_own(Fight::Done(Some(reason)));
+                session.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
             }
             return;
         }
@@ -1295,5 +1422,62 @@ mod tests {
         world.expire(202.0);
         player.attack(204.0, id, AttackHeight::High, 0.0);
         assert_eq!(count(&fights(&mut other, 204.0), is_swing), 1);
+    }
+
+    /// Two Player Killers Lite next to each other. The first is ready to fight.
+    fn rivals() -> (Arc<World>, Presence, Presence) {
+        let world = Arc::new(World::new());
+        let mut players = [enter(&world, 1), enter(&world, 2)];
+        for (id, player) in (1..).zip(&mut players) {
+            player.look(0.0);
+            set_status(&world, id, KillerStatus::Lite);
+        }
+        let [mut player, mut other] = players;
+        player.change_stance(0.0, CombatMode::MELEE);
+        player.look(0.0);
+        other.look(0.0);
+        (world, player, other)
+    }
+
+    fn set_status(world: &World, id: u32, status: KillerStatus) {
+        let mut state = world.lock();
+        state.sessions.get_mut(&id).unwrap().avatar.killer_status = status;
+    }
+
+    #[tokio::test]
+    async fn both_hear_why_a_hit_on_a_player_did_nothing() {
+        let (world, mut player, mut other) = rivals();
+        player.attack(0.0, 2, AttackHeight::High, 0.0);
+        assert!(only_begins(&mut player, 0.0));
+        other.look(0.0);
+        set_status(&world, 2, KillerStatus::Harmless);
+        world.expire(1.0);
+        let refused = |error, name: &str| {
+            let name = name.into();
+            [Fight::Refused { error, name }]
+        };
+        let error = WeenieErrorWithString::YouFailToAffectTheyAreNotPK;
+        assert_eq!(fights(&mut player, 1.0), refused(error, "Player 2"));
+        let error = WeenieErrorWithString::FailsToAffectYouYouAreNotPK;
+        assert_eq!(fights(&mut other, 1.0), refused(error, "Player 1"));
+        // And there's no other swing.
+        world.expire(1.4);
+        assert_eq!(fights(&mut player, 1.4), [Fight::Done(None)]);
+        world.expire(5.0);
+        assert_eq!(count(&fights(&mut player, 5.0), is_swing), 0);
+    }
+
+    #[tokio::test]
+    async fn an_attack_ends_when_the_other_player_leaves() {
+        let (world, mut player, other) = rivals();
+        player.attack(0.0, 2, AttackHeight::High, 0.0);
+        drop(other);
+        assert!(!world.has(2));
+        world.expire(1.0);
+        world.expire(1.4);
+        world.expire(5.0);
+        let seen = fights(&mut player, 5.0);
+        assert_eq!(count(&seen, is_swing), 1);
+        assert_eq!(count(&seen, |it| matches!(it, Fight::Done(None))), 1);
     }
 }
