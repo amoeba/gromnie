@@ -307,3 +307,30 @@ async fn a_house_has_up_to_128_guests() {
     let full = "Your guest list has already reached the maximum limit (128)";
     assert_eq!(texts(&received), [full]);
 }
+
+/// A character with the same name was removed for good before.
+#[tokio::test]
+async fn removing_a_guest_removes_everyone_with_that_name() {
+    let settlement = Settlement::new();
+    let ari = settlement.owner("Ari").await;
+    let bo = settlement.add("Bo", "Bo", 1, ROAD).await;
+    let before = Access::default();
+    let mut access = before.clone();
+    for (id, name) in [(1, "Bo"), (2, "Cy"), (bo, "Bo")] {
+        access.guests.insert(id, name.into());
+    }
+    let set = (settlement.store).set_house_access(NUMBER, ari.id, &before, &access);
+    assert!(set.await.unwrap());
+    let settlement = settlement.restarted();
+    let (mut ari, _) = settlement.enter("Ari", ari.id).await;
+    let (mut bo, _) = settlement.enter("Bo", bo).await;
+    ari.pushed();
+    let received = ari.act_on(REMOVE, "Bo").await;
+    assert_eq!(texts(&received), ["Bo removed from your guest list."]);
+    let removed = "Ari has removed you from their house guest list.";
+    assert_eq!(texts(&bo.pushed()), [removed]);
+    assert_eq!(texts(&walk_in(&mut bo, &settlement).await), [BOOTED]);
+    let houses = settlement.store.owned_houses().await.unwrap();
+    let guests: Vec<_> = houses[0].access.guests.keys().collect();
+    assert_eq!(guests, [&2]);
+}

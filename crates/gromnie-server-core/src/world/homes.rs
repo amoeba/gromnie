@@ -227,13 +227,6 @@ impl World {
         state.evict_all(now, inside)
     }
 
-    /// The name of a character who's in the world.
-    pub(crate) fn name_online(&self, name: &str) -> Option<String> {
-        let state = self.lock();
-        let mut names = state.sessions.values().map(|session| &session.avatar.name);
-        names.find(|it| it.eq_ignore_ascii_case(name)).cloned()
-    }
-
     /// Whether a character is in this house or its yard.
     pub(crate) fn is_at_home(&self, home: &Home, character: u32) -> bool {
         let state = self.lock();

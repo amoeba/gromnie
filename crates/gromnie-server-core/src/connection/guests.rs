@@ -122,20 +122,22 @@ impl Connection {
         outputs
     }
 
-    /// As in ACE, a guest who's in the house has to leave.
+    /// As in ACE, a guest who's in the house has to leave. Someone who was removed for good
+    /// can have had the same name, so this can be more than one.
     async fn remove_guest(&mut self, home: &Arc<Home>, name: &str) -> Vec<Vec<u8>> {
         if home.house.owner_name.eq_ignore_ascii_case(name) {
             return self.build_textbox_string("You have permanent access to your house.");
         }
         let mut access = home.house.access.clone();
-        let mut guests = access.guests.iter();
-        let found = guests.find(|(_, guest)| guest.eq_ignore_ascii_case(name));
-        let Some((id, name)) = found.map(|(id, name)| (*id, name.clone())) else {
+        let is_meant = |guest: &String| guest.eq_ignore_ascii_case(name);
+        let mut removed = access.guests.clone();
+        removed.retain(|_, guest| is_meant(guest));
+        access.guests.retain(|_, guest| !is_meant(guest));
+        // The one who was created last
+        let Some(name) = removed.values().next_back().cloned() else {
             let text = format!("{name} is not on your guest list.");
             return self.build_textbox_string(&text);
         };
-        access.guests.remove(&id);
-        let removed = BTreeMap::from([(id, name.clone())]);
         let Some(booted) = self.dismiss(home, access, &removed).await else {
             return Vec::new();
         };
@@ -241,7 +243,8 @@ impl Connection {
     }
 
     fn boot(&mut self, home: &Arc<Home>, name: &str) -> Vec<Vec<u8>> {
-        let Some(name) = self.world.name_online(name) else {
+        let online = self.world.find(name).into_iter().next();
+        let Some((name, _)) = online else {
             return self.build_textbox_string(&format!("{name} is not online."));
         };
         let (id, _) = self.actor_identity();
