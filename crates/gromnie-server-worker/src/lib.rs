@@ -17,6 +17,7 @@
 
 mod d1_store;
 mod relay;
+mod schema;
 mod udp;
 mod world_object;
 
