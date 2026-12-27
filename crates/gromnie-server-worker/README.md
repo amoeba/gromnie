@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), Training Shortbow (12741) and its Arrow (31717), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993), Training Shortbow (12741) and its Arrow (31717), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -142,6 +142,11 @@ One item can also differ from others of its class: put that in its `own_values`,
 whole numbers. `material` is retail's number for it, such as 57 for brass. The rest is as
 in its definition. Items that come in stacks can't have any, and players don't see an item
 whose `own_values` make no sense, but keep it.
+
+Bags of salvage also have `items`, which is how many items went into them. Their
+`workmanship` is then that of all these items together, and the column `uses` has the
+units, up to 100: `value=1681;material=64;workmanship=6;items=1` with 5 `uses` is
+"Salvage (5)". A bag without `own_values` can't be combined with others.
 
 What kinds of items there are is in the `item_definitions` table of the
 `gromnie-world` database. The rows with `temporary` = 1 come with the server,
