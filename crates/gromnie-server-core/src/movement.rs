@@ -957,8 +957,8 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
-                // The client starts to read or walk any moment.
-                let reads_on = is_late && self.reads();
+                // If it's late, the client starts to read or walk any moment.
+                let reads_on = self.reads() && !self.is_taken_over_by(report);
                 let motion = match self.walks_on && is_late {
                     _ if reads_on => self.state.motion,
                     true => motion.standing(),

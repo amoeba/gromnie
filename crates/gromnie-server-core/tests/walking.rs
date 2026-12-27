@@ -609,21 +609,22 @@ async fn the_end_of_reading_does_not_stop_a_walk() {
     assert_eq!(without_motions(received), [DONE, said]);
 }
 
-/// The client starts to read when it hears about that, whatever it did before.
+/// The client starts to read when it hears about that, whatever it did before. Letting
+/// go of a key later doesn't end that either.
 #[tokio::test]
-async fn what_the_player_did_before_the_client_heard_of_the_reading_does_not_end_it() {
-    for key in [None, Some(WALK_FORWARD)] {
+async fn old_reports_and_letting_go_of_a_key_do_not_end_the_reading() {
+    for (key, late) in [(None, 1), (Some(WALK_FORWARD), 1), (None, 0)] {
         let (test, mut ari, _, scroll) = ready_to_read().await;
         let bo = test.server.add("bob", "Bo").await;
         let mut bob = test.server.enter("bob", bo).await;
         ari.pushed();
         let control = control(&ari.send(use_it(scroll)).await, test.ari);
         bob.pushed();
-        press(&mut ari, 1, key, control - 1).await;
+        press(&mut ari, 1, key, control - late).await;
         test.server.wait(1);
-        assert_eq!(motions(&bob.pushed(), test.ari).len(), 0, "{key:?}");
-        assert!(stops(&ari.wake().await, test.ari), "{key:?}");
-        assert!(stops(&bob.pushed(), test.ari), "{key:?}");
+        assert_eq!(motions(&bob.pushed(), test.ari).len(), 0, "{key:?} {late}");
+        assert!(stops(&ari.wake().await, test.ari), "{key:?} {late}");
+        assert!(stops(&bob.pushed(), test.ari), "{key:?} {late}");
     }
 }
 
