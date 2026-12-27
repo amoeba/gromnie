@@ -23,7 +23,7 @@ use crate::protocol::{
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
-use crate::world::errands::{ITEM_RADIUS, Manner};
+use crate::world::errands::{HEALING_RADIUS, ITEM_RADIUS, Manner};
 use crate::world::fights::Strike;
 use crate::world::{Avatar, Changes, Presence};
 
@@ -181,6 +181,8 @@ fn describe_approach(
         Manner::Enter => (0x0041_EA4F, portals::USE_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::Give => (0x0041_EE4F, ITEM_RADIUS, 0.0, 100.0, 1.0),
         Manner::Trade => (0x0041_EE4F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
+        // From the only walk with a kit in the captures. The player stopped 0.96 m away.
+        Manner::Heal => (0x0041_EE0F, HEALING_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::PickUp => (0x0041_EE0F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
     };
     MovementDataType6 {

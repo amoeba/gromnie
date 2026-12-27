@@ -27,7 +27,6 @@ pub(crate) enum Refusal {
     Because(WeenieError),
     /// One of them is a player killer, and the other isn't.
     OtherKind(String),
-    TooFar,
     IsHealthy(String),
 }
 
@@ -84,7 +83,8 @@ impl Presence {
         is_there.then_some(patient)
     }
 
-    /// Whether the character can heal this one now. The order is ACE's.
+    /// Whether the character can heal this one now, once they're near enough. The order
+    /// is ACE's.
     fn check_patient(&self, state: &State, id: u32) -> Result<(), Refusal> {
         let healer = state.sessions.get(&self.character);
         let healer = healer.ok_or(Refusal::Because(WeenieError::YoureTooBusy))?;
@@ -102,14 +102,16 @@ impl Presence {
         if status != healer.avatar.killer_status && status != KillerStatus::Harmless {
             return Err(Refusal::OtherKind(name()));
         }
-        if !body.position.can_reach(patient.body.position()) {
-            return Err(Refusal::TooFar);
-        }
         let (health, max) = patient.health();
         if health >= max {
             return Err(Refusal::IsHealthy(name()));
         }
         Ok(())
+    }
+
+    /// Why the character can't heal this one, wherever they are, if that's so.
+    pub(crate) fn refuses_to_heal(&self, patient: u32) -> Option<Refusal> {
+        self.check_patient(&*self.world()?, patient).err()
     }
 
     /// Start to use a healing kit on a player, who can be this one. Everyone near sees
@@ -119,6 +121,10 @@ impl Presence {
         let mut state = self.world()?;
         if let Err(refusal) = self.check_patient(&state, patient) {
             return Some(Err(refusal));
+        }
+        let place = |id| Some(*state.sessions.get(&id)?.body.position());
+        if !place(self.character)?.can_reach(&place(patient)?) {
+            return Some(Err(Refusal::Because(WeenieError::CantGetThere)));
         }
         let session = state.sessions.get_mut(&self.character)?;
         session.drop_attack();

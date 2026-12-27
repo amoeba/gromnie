@@ -474,19 +474,23 @@ async fn healing_takes_training() {
     assert_eq!(ari.sleeps(), None);
 }
 
-/// Until the server walks players to others.
+/// What would be refused anyway is refused before the walk.
 #[tokio::test]
-async fn someone_too_far_away_is_not_healed() {
+async fn nobody_walks_to_someone_whom_they_cannot_heal() {
     let (test, kit) = hospital(Skill::Perfect).await;
-    let (bo, mut bob) = test.patient([10, 60, 60]).await;
+    let (bo, mut bob) = test.patient([60, 60, 60]).await;
     let mut ari = test.lie_down().await;
     let [x, y, z] = SPAWN;
     test.server.wait(10);
     bob.send(stand_at(1, [x - 8.0, y, z])).await;
     ari.pushed();
-    let expected = [text("You're too far away."), done(WeenieError::None)];
+    let error = WeenieErrorWithString::IsAtFullHealth;
+    let expected = [
+        Item(Told::Error(error, "Bo".into())),
+        done(WeenieError::None),
+    ];
     assert_eq!(seen(&ari.send(use_on(kit, bo)).await), expected);
-    assert_eq!(test.uses().await, [(kit, None)]);
+    assert_eq!(ari.sleeps(), None);
 }
 
 /// Those are in the captures.
@@ -576,7 +580,7 @@ async fn leaving_ends_the_healing_and_keeps_the_kit() {
 async fn a_kit_that_is_offered_in_a_trade_cannot_be_used() {
     let (test, kit) = hospital(Skill::Perfect).await;
     test.hurt(test.ari, [10, 60, 60]).await;
-    let (_, mut bob) = test.patient([10, 60, 60]).await;
+    let (bo, mut bob) = test.patient([10, 60, 60]).await;
     let mut ari = test.lie_down().await;
     let offer = action(GameAction::TradeAddToTrade, &[kit, 0]);
     let trade = action(GameAction::TradeOpenTradeNegotiations, &[test.ari]);
@@ -588,6 +592,12 @@ async fn a_kit_that_is_offered_in_a_trade_cannot_be_used() {
     let refused = [done(WeenieError::TradeItemBeingTraded)];
     assert_eq!(seen(&ari.wake().await), refused);
     assert_eq!(seen(&ari.send(use_on(kit, test.ari)).await), refused);
+    // Nor does the player walk to someone for it, which could end the trade.
+    let [x, y, z] = SPAWN;
+    test.server.wait(10);
+    bob.send(stand_at(1, [x - 4.0, y, z])).await;
+    ari.pushed();
+    assert_eq!(seen(&ari.send(use_on(kit, bo)).await), refused);
     assert_eq!(ari.sleeps(), None);
     assert_eq!(test.uses().await, [(kit, None)]);
 }

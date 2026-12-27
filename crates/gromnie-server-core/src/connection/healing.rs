@@ -4,14 +4,15 @@
 //! for about 25,000 uses in the captures. What isn't in those is from ACE (`Healer.cs` at
 //! 5929bee4). How much a heal gives is in `crate::healing`.
 //!
-//! TODO: Retail walked players up to those they wanted to heal. It also had kits for
-//! stamina and mana, and heals counted as practice for the skill.
+//! TODO: Retail also had kits for stamina and mana, and heals counted as practice for the
+//! skill.
 
 use std::time::Duration;
 
 use asheron_rs::enums::{PropertyInt, WeenieError, WeenieErrorWithString};
 
 use super::Connection;
+use super::errands::Task;
 use super::waking::time_left;
 use crate::healing::{EXPERT_CHANCE, Healer, Kit, limit};
 use crate::items::{Item, is_item_id};
@@ -63,13 +64,23 @@ fn describe_rest(kit: &Item) -> String {
 }
 
 impl Connection {
-    /// Start to use a healing kit on someone. Returns `None` if it isn't one that the
-    /// character has.
-    pub(super) async fn start_healing(
-        &mut self,
-        kit_id: u32,
-        patient: u32,
-    ) -> Option<Vec<Vec<u8>>> {
+    /// Use a healing kit on someone, once the character has walked there. Returns `None`
+    /// if it isn't one that the character has.
+    pub(super) async fn start_healing(&mut self, kit: u32, patient: u32) -> Option<Vec<Vec<u8>>> {
+        // Nobody walks there for nothing, and that could end the trade that the kit is in.
+        if let Err(refused) = self.healer_with(kit).await? {
+            return Some(refused);
+        }
+        let presence = self.presence.as_ref();
+        if let Some(refusal) = presence.and_then(|it| it.refuses_to_heal(patient)) {
+            return Some(self.refuse_to_heal(refusal));
+        }
+        Some(self.go_and_do(Task::Heal { kit, patient }).await)
+    }
+
+    /// How good the character is with this kit, or what the client is told if they can't
+    /// use it now. `None` if it isn't one that they have.
+    async fn healer_with(&mut self, kit_id: u32) -> Option<Result<Healer, Vec<Vec<u8>>>> {
         if !self.has_character() || !is_item_id(kit_id) {
             return None;
         }
@@ -80,18 +91,23 @@ impl Connection {
         if self.is_busy() {
             let mut outputs = self.build_status("You're not ready yet!");
             outputs.extend(self.build_use_done(WeenieError::None));
-            return Some(outputs);
+            return Some(Err(outputs));
         }
         if self.is_traded(kit_id) {
-            return Some(self.build_use_done(WeenieError::TradeItemBeingTraded));
+            return Some(Err(self.build_use_done(WeenieError::TradeItemBeingTraded)));
         }
-        let healer = match self.healer(character_id, kit).await {
-            Ok(healer) => healer,
-            Err(reason) => return Some(self.build_use_done(reason)),
+        let healer = self.healer(character_id, kit).await;
+        Some(healer.map_err(|reason| self.build_use_done(reason)))
+    }
+
+    /// The character is near enough. This checks everything again.
+    pub(super) async fn do_start_healing(&mut self, kit: u32, patient: u32) -> Vec<Vec<u8>> {
+        let healer = match self.healer_with(kit).await {
+            Some(Ok(healer)) => healer,
+            Some(Err(refused)) => return refused,
+            None => return self.build_use_done(WeenieError::None),
         };
-        // The client stops walking for the motion.
-        let mut outputs = self.end_errand();
-        outputs.extend(self.drain_mailbox());
+        let mut outputs = self.drain_mailbox();
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let started = presence.and_then(|it| it.start_healing(now, patient));
@@ -99,14 +115,14 @@ impl Connection {
             Some(Ok(start)) => start,
             Some(Err(refusal)) => {
                 outputs.extend(self.refuse_to_heal(refusal));
-                return Some(outputs);
+                return outputs;
             }
             None => {
                 outputs.extend(self.build_use_done(WeenieError::None));
-                return Some(outputs);
+                return outputs;
             }
         };
-        let is_self = patient == character_id;
+        let is_self = patient == self.actor_identity().0;
         let time = match (is_self, start.state.motion.stance.fights()) {
             (true, false) => SELF_TIME,
             (true, true) => SELF_FIGHTING_TIME,
@@ -114,7 +130,7 @@ impl Connection {
             (false, true) => OTHER_FIGHTING_TIME,
         };
         self.healing = Some(Healing {
-            kit: kit_id,
+            kit,
             patient,
             healer,
             from: start.from,
@@ -123,7 +139,7 @@ impl Connection {
         outputs.extend(self.build_own_healing(&start.state, is_self));
         // It says that the attack is over.
         outputs.extend(self.drain_mailbox());
-        Some(outputs)
+        outputs
     }
 
     /// How good the character is with this kit, or what to tell the client if they can't
@@ -149,7 +165,6 @@ impl Connection {
                 let error = WeenieErrorWithString::YouFailToAffectNotSamePKType;
                 self.build_error_about(error, &name)
             }
-            Refusal::TooFar => self.build_textbox_string("You're too far away."),
             Refusal::IsHealthy(name) => {
                 self.build_error_about(WeenieErrorWithString::IsAtFullHealth, &name)
             }
