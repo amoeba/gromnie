@@ -39,6 +39,7 @@ mod gifts;
 mod guests;
 mod hand_ins;
 mod healing;
+mod hooks;
 mod houses;
 mod inscriptions;
 mod items;

@@ -93,6 +93,18 @@ pub fn list_items(prefix: Option<&str>) -> String {
     )
 }
 
+/// An item, and the ID of the container or character that has it.
+pub type ContainedItem = (u32, ItemRecord);
+
+/// Parameter: the IDs of the containers, as a JSON array. Selects the container and then
+/// the same as `list_items`.
+pub fn list_items_of(prefix: Option<&str>) -> String {
+    let items = table(prefix, "items");
+    format!(
+        "SELECT owner, id, class, amount, container, place, uses FROM {items} WHERE owner IN (SELECT value FROM json_each(?1)) ORDER BY owner, id"
+    )
+}
+
 /// Parameters: the character's name, in any case, the class, the amount, and
 /// whether it takes the place of a pack. Returns the item's `id`, or nothing if there's no such
 /// character or their main pack is full. Older databases can have the same name

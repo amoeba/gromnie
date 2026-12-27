@@ -1,4 +1,4 @@
-//! Looking into containers that aren't a player's own, such as corpses and chests.
+//! Looking into containers that aren't a player's own, such as corpses, chests and hooks.
 //!
 //! What's in one is in the store, as items whose owner is the ID of the container, in the
 //! main pack. So nobody can take the same item twice, whatever happens in between. The
@@ -18,6 +18,7 @@ use super::errands::Manner;
 use super::ground::OutOfReach;
 use super::{Presence, State};
 use crate::chests::Capacity;
+use crate::hooks::{self, Hook};
 use crate::items::Item;
 use crate::movement::Position;
 
@@ -27,6 +28,13 @@ pub(super) struct Container {
     pub(super) position: Position,
     /// How near someone has to be to use it, in meters.
     pub(super) radius: f32,
+}
+
+impl Container {
+    /// Whether someone here is near enough to use it and what's in it.
+    fn is_near(&self, here: &Position) -> bool {
+        here.can_reach(&self.position) || here.is_beside(&self.position, self.radius)
+    }
 }
 
 /// What came of using a container.
@@ -44,6 +52,8 @@ pub(crate) enum Opening {
     Locked(String),
     /// The same, as it's in someone else's house.
     Denied(String),
+    /// It's a hook that isn't at their house, and that has this on it.
+    NotTheirs(Option<String>),
     TooFar,
 }
 
@@ -61,6 +71,8 @@ pub(crate) struct Reached {
     pub(crate) container: u32,
     /// How much fits in, if the player can put something there.
     pub(crate) room: Option<Capacity>,
+    /// What it is, if it's a hook, and how many more items the house can have on them.
+    pub(crate) hook: Option<(Hook, usize)>,
 }
 
 /// Who looks into a container: a character, and the token of its connection.
@@ -113,7 +125,8 @@ impl State {
     /// The container with this ID, if there's one.
     fn container(&self, id: u32) -> Option<Container> {
         let corpse = self.corpses.container(id);
-        corpse.or_else(|| self.chests.container(id))
+        let corpse = corpse.or_else(|| self.chests.container(id));
+        corpse.or_else(|| self.hooks.container(id))
     }
 
     /// Whether this character may open a container that nobody else looks into, or what
@@ -121,21 +134,43 @@ impl State {
     fn may_open(&self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
         self.corpses.may_loot(now, character, id)?;
         self.chests.may_open(now, character, id)?;
-        if self.may_store(character, id) == Some(false) {
-            let name = self.container(id).map_or(String::new(), |it| it.name);
-            let text = format!("You do not have permission to access {name}");
-            return Err(Opening::Denied(text));
-        }
         Ok(())
     }
 
-    /// Whether this character may use a chest in a house. `None` if it isn't one.
+    /// What this character is told if they use a chest or a hook of a house that they have
+    /// no right to use.
+    fn denies(&self, character: u32, id: u32) -> Option<Opening> {
+        if self.may_store(character, id) != Some(false) {
+            return None;
+        }
+        if self.hooks.hook(id).is_some() {
+            return Some(self.hooks.refusal(id));
+        }
+        let name = self.container(id)?.name;
+        let text = format!("You do not have permission to access {name}");
+        Some(Opening::Denied(text))
+    }
+
+    /// Whether this character may use a chest or a hook of a house. `None` if it isn't
+    /// one. Hooks are only for the owner's account, as in ACE (`Hook.cs`).
     fn may_store(&self, character: u32, id: u32) -> Option<bool> {
-        let (house, _) = self.chests.storage(id)?;
+        let hook = self.hooks.hook(id);
+        let house = match hook {
+            Some(hook) => hook.house,
+            None => self.chests.storage(id)?.0,
+        };
         let session = self.sessions.get(&character);
-        let home = self.homes.get(house).home;
-        let known = session.zip(home);
-        Some(known.is_some_and(|(it, home)| home.shares_storage(&it.account, character)))
+        let known = session.zip(self.homes.get(house).home);
+        Some(known.is_some_and(|(it, home)| match hook {
+            Some(_) => home.house.account == it.account,
+            None => home.shares_storage(&it.account, character),
+        }))
+    }
+
+    /// How much fits into a container, if players can put something there.
+    fn room(&self, id: u32) -> Option<Capacity> {
+        let hook = self.hooks.hook(id).map(|_| hooks::CAPACITY);
+        hook.or_else(|| Some(self.chests.storage(id)?.1))
     }
 
     /// Nobody looks into this container anymore. `is_empty` is `None` if the last one to
@@ -217,8 +252,10 @@ impl Presence {
             state.close(now, id);
             return Some(Opening::Closed);
         }
-        let refusal = if !here.can_reach(&container.position) {
+        let refusal = if !container.is_near(&here) {
             Some(Opening::TooFar)
+        } else if let Some(denied) = state.denies(self.character, id) {
+            Some(denied)
         } else if state.opened.has(id) {
             Some(Opening::in_use(&container.name))
         } else {
@@ -267,6 +304,7 @@ impl Presence {
         if state.opened.is_by(container, viewer) {
             state.opened.shows(container, viewer, is_empty);
             state.chest_opened(container);
+            state.hang(container, items.first());
         }
         drop(state);
         self.contents = Some(Contents { container, items });
@@ -292,17 +330,31 @@ impl Presence {
             return None;
         }
         let here = state.sessions.get(&self.character)?.body.position();
-        let is_near = here.can_reach(&state.container(id)?.position);
+        let is_near = state.container(id)?.is_near(here);
         let reached = Reached {
             container: id,
-            room: state.chests.storage(id).map(|(_, capacity)| capacity),
+            room: state.room(id),
+            hook: state
+                .hooks
+                .hook(id)
+                .map(|hook| (hook, state.hooks.left(id))),
         };
         Some(is_near.then_some(reached).ok_or(OutOfReach::TooFar))
+    }
+
+    /// How many more items the hooks of a house can have, if the player looks at one.
+    pub(crate) fn hooks_left(&self) -> Option<usize> {
+        let id = self.contents.as_ref()?.container;
+        let state = self.world()?;
+        state.hooks.hook(id)?;
+        Some(state.hooks.left(id))
     }
 
     /// The player took something out of a container, or put something in. It has `items`
     /// now.
     pub(crate) fn has_changed(&mut self, container: u32, items: Vec<Item>) {
+        // Even if they closed it since then
+        self.world.lock().hang(container, items.first());
         let contents = self.contents.as_mut();
         let Some(contents) = contents.filter(|it| it.container == container) else {
             return;

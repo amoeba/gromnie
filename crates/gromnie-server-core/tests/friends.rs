@@ -166,6 +166,13 @@ impl Store for TestStore {
         })
     }
 
+    fn list_items_of<'a>(
+        &'a self,
+        containers: &'a [u32],
+    ) -> StoreFuture<'a, Vec<(u32, ItemRecord)>> {
+        self.inner.list_items_of(containers)
+    }
+
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
         self.inner.item_definitions(classes)
     }

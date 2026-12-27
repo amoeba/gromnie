@@ -20,6 +20,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::examine::{int, properties, texts, with_bools};
+use super::hooks;
 use super::items::{ANIMATION_FRAME, BURDEN, VALUE};
 use super::npcs::{
     CONTAINERS_CAPACITY, Creature, EFFECT_TABLE, ITEMS_CAPACITY, MOTION_TABLE, POSITION,
@@ -35,10 +36,11 @@ use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol;
 use crate::world::Door;
 use crate::world::homes::{Home, Tenancy};
+use crate::world::hooks::Hung;
 
 // Which fields a PublicWeenieDesc has, from ACProtocol's protocol.xml. See those for
 // NPCs.
-const OWNER: u32 = 0x200_0000;
+pub(super) const OWNER: u32 = 0x200_0000;
 const RESTRICTIONS: u32 = 0x400_0000;
 const PHYSICS_SCRIPT: u32 = 0x800_0000;
 /// A motion has a forward command: ACE's MovementStateFlag.ForwardCommand.
@@ -100,7 +102,12 @@ pub(super) fn encode_pose(command: Command) -> PackableList<u8> {
     }
 }
 
-fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObject {
+pub(super) fn describe(
+    fixture: &Fixture,
+    door: Door,
+    tenancy: &Tenancy,
+    hung: &Hung,
+) -> ItemCreateObject {
     let home = tenancy.home.as_deref();
     let name = house_name(fixture, home);
     let mut object = describe_creature(Creature {
@@ -209,6 +216,7 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             desc.value = Some(fixture.value);
             desc.burden = Some(fixture.burden as u16);
         }
+        Kind::Hook(hook) => hooks::describe_hook(fixture, *hook, hung, body, desc),
         Kind::Altar(altar) => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE;
             body.state |= PhysicsState::GRAVITY;
@@ -328,6 +336,22 @@ pub(super) fn describe_examined(
             let usage = format!("Use this item to {does} it.");
             with_bools(fixture.id, bools, vec![(PropertyString::Use, usage)])
         }
+        // What's on it says more: see `hooks::describe_examined`.
+        Kind::Hook(_) => {
+            let bools = [(PropertyBool::Open, false)];
+            let usage = "Use this item to open it and see its contents.";
+            let strings = vec![
+                (PropertyString::LongDesc, hooks::owned_by(tenancy)),
+                (PropertyString::Use, usage.into()),
+            ];
+            let others = properties(fixture.id, worth(), vec![]);
+            let answer = with_bools(fixture.id, bools, strings);
+            ItemSetAppraiseInfo {
+                flags: answer.flags | others.flags,
+                int_properties: others.int_properties,
+                ..answer
+            }
+        }
         // TODO: retail also counted what's in it as its burden.
         Kind::Chest(Chest::Storage { .. }) => {
             let bools = [
@@ -444,8 +468,9 @@ impl Connection {
         fixture: &Fixture,
         door: Door,
         tenancy: &Tenancy,
+        hung: &Hung,
     ) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(fixture, door, tenancy));
+        let payload = protocol::encode_message(&describe(fixture, door, tenancy, hung));
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
@@ -501,8 +526,8 @@ impl Connection {
     pub(super) fn use_fixture(&mut self, now: f64, fixture: &Fixture) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         match &fixture.kind {
-            // Chests are in `containers`.
-            Kind::Sign | Kind::House(_) | Kind::Chest(_) => {}
+            // Chests and hooks are in `containers`.
+            Kind::Sign | Kind::House(_) | Kind::Chest(_) | Kind::Hook(_) => {}
             Kind::Lifestone => return self.start_attuning(now, fixture),
             Kind::Altar(altar) => return self.start_praying(now, fixture, *altar),
             Kind::Door => {
@@ -575,7 +600,7 @@ mod tests {
         let mut fixtures = crate::fixtures::temporary().into_iter();
         let fixture = fixtures.find(|it| it.id == retail.object_id.0).unwrap();
         let fixture = fixture.fixture(&items).unwrap();
-        let mut ours = describe(&fixture, door, &Tenancy::default());
+        let mut ours = describe(&fixture, door, &Tenancy::default(), &Hung::default());
         let theirs = &retail.physics_description;
         let body = &mut ours.physics_description;
         body.object_position_sequence = theirs.object_position_sequence;
