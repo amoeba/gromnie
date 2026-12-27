@@ -27,6 +27,7 @@ fn drudge() -> MonsterRecord {
         cell: 0xA9B4_0019,
         x: SPAWN[0],
         y: SPAWN[1] + 9.0,
+        z: SPAWN[2],
         ..drudge
     }
 }

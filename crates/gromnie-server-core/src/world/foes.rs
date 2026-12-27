@@ -379,6 +379,7 @@ mod tests {
         monster.home_radius = 0.0;
         monster.x = Position::HOLTBURG.origin[0] + 1.0;
         monster.y = Position::HOLTBURG.origin[1];
+        monster.z = Position::HOLTBURG.origin[2];
         monster.melee_attack = 1000;
         change(&mut monster);
         let store = MemoryStore::new().with_monsters(vec![monster]);

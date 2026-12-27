@@ -379,10 +379,10 @@ impl MonsterRecord {
     }
 }
 
-/// TODO: These are temporary, until there's data for real ones. They live about 130 m
-/// southwest of where new characters arrive in Holtburg, where the ground is flat for
-/// 24 m around each, according to client_cell_1.dat. What they're
-/// like is from retail captures. How well they fight is from ACE World 0.9.296, with
+/// TODO: These are temporary, until there's data for real ones. They live on the plain
+/// about 300 m northwest of where new characters arrive in Holtburg. The ground there is flat
+/// for 24 m around each, according to client_cell_1.dat, and nothing is in the way, according
+/// to the client. Closer to the town, there's no such place. What they're like is from retail captures. How well they fight is from ACE World 0.9.296, with
 /// the armor of an average part of the body.
 ///
 /// The ways to attack, their heights and how long they take are from the client's
@@ -471,12 +471,13 @@ pub fn temporary() -> [MonsterRecord; 2] {
         scale: 0.95,
         base_palette: 0x0400_0F6C,
         palette: 0x0400_0F71,
-        cell: 0xA9B3_000C,
-        x: 24.0,
-        y: 90.0,
-        z: 94.005,
-        qw: 0.922905,
-        qz: -0.385027,
+        cell: 0xA8B5_0034,
+        x: 150.0,
+        y: 84.0,
+        z: 28.005,
+        // To the southeast, where the town is
+        qw: 0.385027,
+        qz: -0.922905,
         respawn: 60,
         home_radius: 24.0,
     };
@@ -518,7 +519,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         scale: 2.5,
         base_palette: 0x0400_01B4,
         palette: 0x0400_0AEE,
-        y: 78.0,
+        y: 72.0,
         ..drudge.clone()
     };
     [drudge, rat]
@@ -749,13 +750,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_temporary_monsters_are_in_sight_of_where_players_start_but_leave_them_alone() {
+    fn the_temporary_monsters_leave_those_alone_who_arrive() {
         for record in temporary() {
             let monster = record.monster().unwrap();
             let way = Position::HOLTBURG.distance(&monster.position);
             let legs = monster.legs;
             assert!(way > 2.0 * f64::from(legs.awareness + legs.home_radius));
-            assert!(Position::HOLTBURG.can_see(&monster.position, false));
         }
     }
 

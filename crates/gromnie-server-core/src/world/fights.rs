@@ -1160,6 +1160,7 @@ mod tests {
         monster.cell = Position::HOLTBURG.cell;
         monster.x = Position::HOLTBURG.origin[0] + 1.0;
         monster.y = Position::HOLTBURG.origin[1];
+        monster.z = Position::HOLTBURG.origin[2];
         monster.melee_defense = 0;
         monster.attacks.clear();
         monster.health = 100_000; // It survives these tests.
@@ -1453,6 +1454,7 @@ mod tests {
                 cell: Position::HOLTBURG.cell,
                 x: Position::HOLTBURG.origin[0] + distance,
                 y: Position::HOLTBURG.origin[1],
+                z: Position::HOLTBURG.origin[2],
                 attacks: Vec::new(),
                 ..monster
             }

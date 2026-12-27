@@ -27,6 +27,7 @@ fn prey() -> MonsterRecord {
     let [drudge, _] = temporary();
     MonsterRecord {
         cell: 0xA9B4_0019,
+        z: SPAWN[2],
         x: SPAWN[0],
         y: SPAWN[1] + 1.0,
         health: 1,
