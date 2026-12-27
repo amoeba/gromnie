@@ -1495,5 +1495,21 @@ async fn containers_are_filled_and_looted() {
         assert!(store.move_items(CHEST, &clear).await.unwrap().is_some());
         assert_eq!(store.list_items(CHEST).await.unwrap(), []);
         assert_eq!(store.list_items(ari).await.unwrap(), has);
+
+        // Items with values of their own make room for the next ones, too.
+        let values = Values {
+            armor: Some(87),
+            ..Values::default()
+        };
+        let shield = NewItem {
+            own: Own::new(values),
+            ..NewItem::new(BUCKLER, 1)
+        };
+        for new in [&[shield.clone()][..], &[shield], &[]] {
+            let fill = Move::fill(store.list_items(CHEST).await.unwrap(), new);
+            assert!(store.move_items(CHEST, &fill).await.unwrap().is_some());
+            let left = store.list_items(CHEST).await.unwrap();
+            assert_eq!(left.len(), new.len());
+        }
     }
 }
