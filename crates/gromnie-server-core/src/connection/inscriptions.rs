@@ -115,8 +115,8 @@ fn is_inscription(text: &str) -> bool {
 
 /// What retail sent about items of the kinds that there are.
 ///
-/// TODO: It also sent how to use other things than scrolls, what eating them does and
-/// whether a pack is open. Item definitions don't have those yet.
+/// TODO: It also sent how to use most other things, which can be in `Definition::use_text`,
+/// what eating them does and whether a pack is open.
 pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let mut ints = vec![
         (PropertyInt::EncumbranceVal, int(sheet.burden)),
