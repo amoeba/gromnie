@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    AttackHeight, CharacterErrorType, ChatFragmentType, CombatMode, Command, GameAction, GameEvent,
-    ObjectDescriptionFlag, PropertyInt, Sound, WeenieError, WeenieErrorWithString,
+    AttackHeight, CharacterErrorType, ChatFragmentType, CombatMode, Command, CurVitalId,
+    GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage, Sound, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -23,8 +24,8 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::messages::s2c::{
     CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
-    EffectsSoundEvent, ItemSetState, MovementSetObjectMovement, QualitiesPrivateUpdateInt,
-    QualitiesUpdateInt,
+    EffectsSoundEvent, ItemSetState, MovementSetObjectMovement,
+    QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt, QualitiesUpdateInt,
 };
 use asheron_rs::types::MovementData;
 use common::allegiance::{events, words};
@@ -509,6 +510,31 @@ async fn killers_fight_each_other() {
     let after = ari.woken().await;
     let gains = by_ari.iter().chain(&after);
     assert_eq!(gains.filter(|(opcode, _)| *opcode == INT64).count(), 0);
+}
+
+/// Only for those who are ready to fight, as with monsters.
+#[tokio::test]
+async fn being_attacked_by_a_killer_costs_stamina() {
+    for is_ready in [true, false] {
+        let server = Server::new();
+        let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+        if is_ready {
+            bo.send(change_mode(CombatMode::MELEE)).await;
+        }
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.send(attack(bo_id)).await;
+        let [_, by_bo] = pass(&server, 20, [&mut ari, &mut bo]);
+        let stamina = by_bo.iter().filter_map(|(opcode, payload)| {
+            let is_vital = *opcode == S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel as u32;
+            let vital = is_vital
+                .then(|| read::<QualitiesPrivateUpdateAttribute2ndLevel>(payload))
+                .filter(|vital| vital.key == CurVitalId::CurrentStamina);
+            vital.map(|vital| vital.value)
+        });
+        let stamina: Vec<u32> = stamina.collect();
+        // It comes back too, so it only goes down if attacks take some.
+        assert_eq!(!stamina.is_sorted(), is_ready, "{stamina:?}");
+    }
 }
 
 /// As in ACE, unlike those that a monster kills.

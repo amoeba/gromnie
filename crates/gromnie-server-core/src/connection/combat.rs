@@ -190,6 +190,7 @@ impl Connection {
             ),
             Fight::Health { target, share } => self.build_health(target, share),
             Fight::OwnVital(index, value) => self.build_own_vital(index, value),
+            Fight::Exhausted => self.build_status("You're exhausted!"),
             Fight::Healed { healer, amount } => self.build_healed(&healer, amount),
             Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
             Fight::Magic(text) => self.build_typed_textbox_string(&text, ChatFragmentType::Magic),
