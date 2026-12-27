@@ -27,7 +27,9 @@ gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
-`ItemDeleteObject` and the messages of Examining players too. Books are opened with
+`ItemDeleteObject` and the messages of Examining players too. The spellbook and spell bars also use
+`LoginPlayerDescription`, which is the only message that tells clients about them.
+Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
 `EffectsPlayerTeleport` from Recall commands, `MovementPositionEvent`, and
@@ -60,6 +62,7 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
+| Spellbook and spell bars | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -150,7 +153,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent` |
-| Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSetDesiredComponentLevel`, `CharacterSpellbookFilterEvent` |
+| Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |

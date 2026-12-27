@@ -138,7 +138,7 @@ async fn impossible_shortcuts_change_nothing() {
         (1, bo, 0),
         (1, 0, 0),
         (1, others + 1, 0),
-        // Spells aren't supported.
+        // Spells go on bars of their own.
         (1, bread, 1),
         (1, 0, 1),
     ] {

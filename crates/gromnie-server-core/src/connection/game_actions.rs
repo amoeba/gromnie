@@ -18,8 +18,8 @@ use crate::protocol;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
 use crate::protocol::{
     GAME_ACTION_ACCEPT_TRADE, GAME_ACTION_ADD_FRIEND, GAME_ACTION_ADD_PAGE,
-    GAME_ACTION_ADD_SHORTCUT, GAME_ACTION_ADD_TO_TRADE, GAME_ACTION_APPRAISE,
-    GAME_ACTION_BOOK_PAGE, GAME_ACTION_CHANNEL_BROADCAST,
+    GAME_ACTION_ADD_SHORTCUT, GAME_ACTION_ADD_SPELL_FAVORITE, GAME_ACTION_ADD_TO_TRADE,
+    GAME_ACTION_APPRAISE, GAME_ACTION_BOOK_PAGE, GAME_ACTION_CHANNEL_BROADCAST,
     GAME_ACTION_CHARACTER_LOGIN_COMPLETE_NOTIFICATION, GAME_ACTION_CHARACTER_REQUEST_PING,
     GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE, GAME_ACTION_CHARACTER_TELE_TO_MARKETPLACE,
     GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA, GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA,
@@ -37,12 +37,12 @@ use crate::protocol::{
     GAME_ACTION_MOVEMENT_JUMP, GAME_ACTION_MOVEMENT_MOVE_TO_STATE, GAME_ACTION_OPEN_TRADE,
     GAME_ACTION_PUT_ITEM_IN_CONTAINER, GAME_ACTION_QUERY_AGE, GAME_ACTION_QUERY_BIRTH,
     GAME_ACTION_REMOVE_FRIEND, GAME_ACTION_REMOVE_PAGE, GAME_ACTION_REMOVE_SHORTCUT,
-    GAME_ACTION_RESET_TRADE, GAME_ACTION_SET_AFK_MESSAGE, GAME_ACTION_SET_AFK_MODE,
-    GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
-    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPLIT_STACK, GAME_ACTION_SPLIT_TO_GROUND,
-    GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND, GAME_ACTION_TRAIN_SKILL,
-    GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE, GAME_ACTION_USE_ON,
-    GAME_ACTION_WEAR_ITEM, GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE,
+    GAME_ACTION_REMOVE_SPELL_FAVORITE, GAME_ACTION_RESET_TRADE, GAME_ACTION_SET_AFK_MESSAGE,
+    GAME_ACTION_SET_AFK_MODE, GAME_ACTION_SET_CHARACTER_OPTION, GAME_ACTION_SET_CHARACTER_OPTIONS,
+    GAME_ACTION_SET_DISPLAY_TITLE, GAME_ACTION_SPELLBOOK_FILTER, GAME_ACTION_SPLIT_STACK,
+    GAME_ACTION_SPLIT_TO_GROUND, GAME_ACTION_TRAIN_ATTRIBUTE, GAME_ACTION_TRAIN_ATTRIBUTE_2ND,
+    GAME_ACTION_TRAIN_SKILL, GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS, GAME_ACTION_USE,
+    GAME_ACTION_USE_ON, GAME_ACTION_WEAR_ITEM, GAME_ACTION_WHOLE_BOOK, GAME_ACTION_WRITE_PAGE,
     OPCODE_COMMUNICATION_HEAR_EMOTE, OPCODE_COMMUNICATION_HEAR_SOUL_EMOTE,
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
     OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
@@ -50,6 +50,7 @@ use crate::protocol::{
 use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_QUERY_HEALTH, GAME_ACTION_SELL};
 use crate::protocol::{ParsedCharGenResult, ParsedOrderedGameAction};
 use crate::skills::Skills;
+use crate::spells::Spellbook;
 use crate::squelch::{Kinds, Person, Squelches};
 use crate::store::{AddCharacter, CharacterKey};
 use crate::titles::Titles;
@@ -602,8 +603,18 @@ impl Connection {
                     return;
                 }
             };
+            let spells = match self.store.spells().await {
+                Ok(spells) => Spellbook::starting(&skills, spells),
+                Err(err) => {
+                    self.log(&format!("STORE_ERROR spells: {err}"));
+                    // ACE's DatabaseDown
+                    outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt0x0006));
+                    return;
+                }
+            };
             let stats = CharacterStats {
                 skills,
+                spells,
                 titles: Titles::starting(parsed.heritage_group, parsed.template),
                 looks: Some(looks),
                 starting_town,
@@ -769,6 +780,15 @@ impl Connection {
                     outputs.extend(self.handle_trade(opcode, &action.action_data).await);
                 }
                 GAME_ACTION_ADD_SHORTCUT => self.handle_add_shortcut(&action.action_data).await,
+                GAME_ACTION_ADD_SPELL_FAVORITE => {
+                    self.handle_add_spell_favorite(&action.action_data).await;
+                }
+                GAME_ACTION_REMOVE_SPELL_FAVORITE => {
+                    self.handle_remove_spell_favorite(&action.action_data).await;
+                }
+                GAME_ACTION_SPELLBOOK_FILTER => {
+                    self.handle_spellbook_filter(&action.action_data).await;
+                }
                 GAME_ACTION_REMOVE_SHORTCUT => {
                     self.handle_remove_shortcut(&action.action_data).await;
                 }

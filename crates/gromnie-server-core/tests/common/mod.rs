@@ -40,6 +40,7 @@ use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -162,6 +163,8 @@ pub struct FlakyStore {
     pub failing_monsters: AtomicBool,
     /// Only for reading the recipes.
     pub failing_recipes: AtomicBool,
+    /// Only for reading the spells.
+    pub failing_spells: AtomicBool,
     /// Only for reading the portals.
     pub failing_portals: AtomicBool,
     /// Only for moving items.
@@ -600,6 +603,13 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.recipes())
+    }
+
+    fn spells(&self) -> StoreFuture<'_, Vec<SpellRecord>> {
+        if self.failing_spells.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.spells())
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {

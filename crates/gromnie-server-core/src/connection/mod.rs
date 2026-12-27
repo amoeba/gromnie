@@ -37,6 +37,7 @@ mod npcs;
 mod portals;
 mod shortcuts;
 mod skills;
+mod spells;
 mod staff;
 mod state;
 mod titles;
