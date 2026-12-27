@@ -53,7 +53,6 @@ const FELLOW_CHANNEL: u32 = 0x800;
 
 const FELLOWSHIP_CONFIRMATION: u32 = 4;
 
-const TARGET_IS_A_MEMBER: u32 = 0x41A;
 const RECRUIT_BUSY: u32 = 0x41C;
 const MUST_BE_LEADER: u32 = 0x41D;
 const FULL: u32 = 0x41E;
@@ -75,6 +74,8 @@ const LEFT_CHANNEL: u32 = 0x51C;
 const GENERAL: u32 = 2;
 const TRADE: u32 = 3;
 const LISTEN_TO_GENERAL: u32 = 0x23;
+/// `IgnoreFellowshipRequests` in ACE's CharacterOption
+const IGNORE_INVITATIONS: u32 = 0x02;
 
 // Kinds of messages that can be squelched.
 const ALL_MESSAGES: u32 = 1;
@@ -197,6 +198,8 @@ enum Seen {
     Error(u32),
     ErrorAbout(u32, String),
     Text(String),
+    /// Text of another kind than the usual one, which gives it another color.
+    ColoredText(u32, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,8 +246,9 @@ impl Inbox {
             0xF7E0 => {
                 let text = read_string(&mut reader).unwrap();
                 return Some(match read_u32(&mut reader).unwrap() {
+                    0 => Seen::Text(text),
                     4 => Seen::Told(text),
-                    _ => Seen::Text(text),
+                    kind => Seen::ColoredText(kind, text),
                 });
             }
             TURBINE_CHAT => {
@@ -413,10 +417,11 @@ impl Server {
         .with_world(self.world.clone())
     }
 
-    /// Log in and enter the world as the account's first character.
+    /// Log in and enter the world as the account's first character, whom others can invite.
     async fn enter(&self, account: &str) -> Player {
         let mut player = self.log_in(account).await;
         player.enter(account).await;
+        assert_eq!(player.set_option(IGNORE_INVITATIONS, false).await, []);
         player
     }
 
@@ -795,7 +800,9 @@ async fn recruiting_has_rules() {
     assert_eq!(leader.recruit(0xDEAD).await, unavailable);
     assert_eq!(
         leader.recruit(other.id).await,
-        [Seen::Error(TARGET_IS_A_MEMBER)]
+        [Seen::Text(
+            "other is already a member of a Fellowship.".into()
+        )]
     );
     assert_eq!(leader.recruit(leader.id).await.len(), 1);
 
@@ -805,6 +812,12 @@ async fn recruiting_has_rules() {
     let mut thief = server.enter("thief").await;
     assert_eq!(thief.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
     only_update(&friend.answer(context, true).await);
+    leader.pushed();
+    assert_eq!(
+        leader.recruit(friend.id).await,
+        [Seen::Text("friend is already in your fellowship.".into())]
+    );
+    assert_eq!(friend.pushed(), []);
 
     // The fellowship is closed, so only its leader can recruit.
     assert_eq!(
@@ -812,6 +825,38 @@ async fn recruiting_has_rules() {
         [Seen::Error(MUST_BE_LEADER)]
     );
     assert_eq!(thief.pushed(), []);
+}
+
+#[tokio::test]
+async fn new_characters_ignore_invitations() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    leader.create("Roadhouse").await;
+    let mut friend = server.log_in("friend").await;
+    friend.enter("friend").await;
+    leader.pushed();
+    let refusal = [Seen::Text(
+        "friend is not accepting Fellowship requests.".into(),
+    )];
+    assert_eq!(leader.recruit(friend.id).await, refusal);
+    assert_eq!(friend.pushed(), []);
+
+    // They can be invited once they want that, also after they come back.
+    friend.set_option(IGNORE_INVITATIONS, false).await;
+    let context = friend.invited_by(&mut leader).await;
+    friend.answer(context, false).await;
+    drop(friend);
+    server.wait(31);
+    let mut friend = server.log_in("friend").await;
+    friend.enter("friend").await;
+    leader.pushed();
+    let context = friend.invited_by(&mut leader).await;
+    only_update(&friend.answer(context, true).await);
+
+    // Whoever ignores them doesn't tell whether they're in a fellowship.
+    friend.set_option(IGNORE_INVITATIONS, true).await;
+    leader.pushed();
+    assert_eq!(leader.recruit(friend.id).await, refusal);
 }
 
 #[tokio::test]

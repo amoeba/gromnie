@@ -25,7 +25,7 @@ use super::movement::write_position;
 use super::shortcuts;
 use super::skills::write_skill_table;
 use super::{enchantments, spells, vitae};
-use super::{gifts, permits, trade};
+use super::{fellowship, gifts, permits, trade};
 use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::items::moves::Inventory;
@@ -215,6 +215,7 @@ pub(crate) fn encode_login_player_description(
         | deceives
         | gifts::to_client_options(stats)
         | trade::to_client_options(stats)
+        | fellowship::to_client_options(stats)
         | combat::to_client_options(stats)
         | crafting::to_client_options(stats)
         | permits::to_client_options(stats))

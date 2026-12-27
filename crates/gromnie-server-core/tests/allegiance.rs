@@ -145,6 +145,8 @@ async fn an_oath_does_not_answer_an_invitation_to_a_fellowship() {
     players[0]
         .send(game_action(FELLOWSHIP_CREATE, &create))
         .await;
+    // Others can invite this one: IgnoreFellowshipRequests in ACE's CharacterOption
+    players[1].option(0x02, false).await;
     let recruit = game_action(FELLOWSHIP_RECRUIT, &words(&[ids[1]]));
     players[0].send(recruit).await;
     players[0].swear(ids[1]).await;
@@ -319,7 +321,7 @@ async fn players_can_refuse_all_offers() {
     let description = &events(&received, PLAYER_DESCRIPTION)[0];
     let options = word(description, description.len() - 4 * (2 + 2 + 8 + 1));
     // IgnoreAllegianceRequests, as well as what's on at first: see options.rs
-    assert_eq!(options, 0x50C4_A542 | 0x4);
+    assert_eq!(options, 0x50C4_A54A | 0x4);
     let told = texts(&players[0].swear(ids[3]).await);
     assert_eq!(told, ["Char d isn't accepting offers."]);
     players[3].option(IGNORE_REQUESTS, false).await;

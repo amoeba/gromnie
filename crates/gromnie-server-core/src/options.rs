@@ -11,10 +11,9 @@ type Second = CharacterOptions2;
 /// The options kept here, with the numbers that clients use to change a single one. Those
 /// are from ACE's `CharacterOption`.
 ///
-/// TODO: Some do something in ACE: ignoring and accepting invitations to fellowships,
-/// sharing loot, and showing the number of deaths and the ranks to others.
-const KEPT: [(u32, First, Second); 35] = [
-    first(0x02, First::IGNORE_FELLOWSHIP_REQUESTS),
+/// TODO: Some do something in ACE: accepting all invitations to fellowships, sharing
+/// loot, and showing the number of deaths and the ranks to others.
+const KEPT: [(u32, First, Second); 34] = [
     first(0x04, First::DISABLE_MOST_WEATHER_EFFECTS),
     second(0x05, Second::PERSISTENT_AT_DAY),
     first(0x07, First::VIEW_COMBAT_TARGET),
@@ -67,11 +66,12 @@ pub struct ClientOptions {
 }
 
 impl Default for ClientOptions {
-    /// What retail told all 93 new characters in the captures from January 2017, except that
-    /// others can invite them to a fellowship: the server doesn't know that option yet.
+    /// What retail told all 93 new characters in the captures from January 2017.
     fn default() -> Self {
-        let first = First::from_bits_retain(0x50C4_A54A) - First::IGNORE_FELLOWSHIP_REQUESTS;
-        Self::new(first, Second::from_bits_retain(0x0294_8700))
+        Self::new(
+            First::from_bits_retain(0x50C4_A54A),
+            Second::from_bits_retain(0x0294_8700),
+        )
     }
 }
 
@@ -122,8 +122,8 @@ mod tests {
             together = together.with(number, true).unwrap();
         }
         assert_eq!(together, all, "none is there twice");
-        // AutoRepeatAttacks, ListenToPKDeathMessages, and one that doesn't exist
-        for number in [0x00, 0x34, 0x35] {
+        // AutoRepeatAttacks, IgnoreFellowshipRequests, ListenToPKDeathMessages, and one that doesn't exist
+        for number in [0x00, 0x02, 0x34, 0x35] {
             assert_eq!(none.with(number, true), None);
         }
     }
