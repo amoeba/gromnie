@@ -635,7 +635,7 @@ impl Session {
     }
 
     /// Stop attacking. A swing that began goes on.
-    fn stop_attacking(&mut self) {
+    pub(super) fn stop_attacking(&mut self) {
         match &mut self.attack {
             Some(attack) if attack.stage.has_begun() => {
                 attack.is_cancelled = true;

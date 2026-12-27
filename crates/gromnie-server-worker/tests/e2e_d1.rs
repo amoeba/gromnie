@@ -55,9 +55,15 @@ fn require_worker() {
     assert!(npx.is_ok(), "npx isn't installed: {npx:?}");
 }
 
+/// A port for the server. Clients use the next one for the world, so it's never the last.
 fn free_udp_port() -> u16 {
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    socket.local_addr().unwrap().port()
+    loop {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        if port < u16::MAX {
+            return port;
+        }
+    }
 }
 
 fn free_http_port() -> u16 {
