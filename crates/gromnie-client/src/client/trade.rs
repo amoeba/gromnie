@@ -35,13 +35,6 @@ impl PendingTradeState {
             ClientEvent::Protocol(ProtocolEvent::GameEvent(event)) => {
                 Self::follow_game_event(trade, &event.event);
             }
-            ClientEvent::Protocol(ProtocolEvent::Parsed(parsed))
-                if parsed.message_type == "TradeClearTradeAcceptance" =>
-            {
-                if let Some(trade) = trade {
-                    trade.clear();
-                }
-            }
             ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::CharacterLogOff))
             // A new session starts with this one.
             | ClientEvent::System(
@@ -94,16 +87,15 @@ impl PendingTradeState {
             GameEventMsg::TradeDeclined { object_id } if *object_id == open.partner_id => {
                 open.partner_accepted = false;
             }
-            GameEventMsg::TradeReset => open.clear(),
+            // TradeClearTradeAcceptance doesn't do this: the retail client only empties the
+            // window then.
+            GameEventMsg::TradeReset => {
+                open.items.clear();
+                open.partner_items.clear();
+                open.partner_accepted = false;
+            }
             _ => {}
         }
-    }
-
-    /// Nobody offers anything anymore, but the trade stays open.
-    pub(super) fn clear(&mut self) {
-        self.items.clear();
-        self.partner_items.clear();
-        self.partner_accepted = false;
     }
 
     /// What the retail client sends to accept the trade as it is now
