@@ -33,6 +33,7 @@ use crate::allegiance;
 use crate::enchantments::Enchantments;
 use crate::examine::Disclosure;
 use crate::looks::Looks;
+use crate::options::ClientOptions;
 use crate::shortcuts::Shortcuts;
 use crate::skills::{RaiseError, Skills};
 use crate::spells::Spellbook;
@@ -306,6 +307,9 @@ pub struct CharacterStats {
     /// can still say no. Like retail's new characters, they don't at first.
     #[serde(default)]
     pub shows_chance: bool,
+    /// What only matters to the client.
+    #[serde(default)]
+    pub client_options: ClientOptions,
     /// The shortcut bar.
     #[serde(default)]
     pub shortcuts: Shortcuts,

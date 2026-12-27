@@ -19,6 +19,7 @@ use crate::components;
 use crate::experience::CharacterStats;
 use crate::items::starting_items;
 use crate::name::format_character_name;
+use crate::options::ClientOptions;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
@@ -364,7 +365,8 @@ impl Connection {
 
     /// Change one option. Only those for chat channels, allegiances, gifts, trades,
     /// attacks, crafting, defeats, looting corpses, being examined and appearing offline do
-    /// something. Returns what the client is told.
+    /// something here. The others are only stored: see `options`. Returns what the client is
+    /// told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -386,6 +388,16 @@ impl Connection {
             || self.handle_defeat_option(option, on).await
             || self.handle_permit_option(option, on).await
         {
+            return Vec::new();
+        }
+        // Whether it's one of those doesn't depend on what's stored.
+        if ClientOptions::default().with(option, on).is_some() {
+            self.save(|stats| {
+                if let Some(changed) = stats.client_options.with(option, on) {
+                    stats.client_options = changed;
+                }
+            })
+            .await;
             return Vec::new();
         }
         let index = option.checked_sub(LISTEN_TO_GENERAL);
@@ -434,6 +446,8 @@ impl Connection {
         self.set_craft_option(first).await;
         self.set_permit_option(first).await;
         self.set_defeat_option(options).await;
+        let kept = ClientOptions::new(first, options);
+        self.save(|stats| stats.client_options = kept).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels

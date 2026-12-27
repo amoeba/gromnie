@@ -209,7 +209,9 @@ pub(crate) fn encode_login_player_description(
     let shortcuts = shortcuts::to_client(&stats.shortcuts);
     let option_flags = 0x40 | 0x20 | 0x400 | shortcuts.as_ref().map_or(0, |_| SHORTCUTS);
     let (deceives, shown) = examine::to_client_options(stats.disclosure);
+    let (kept, kept_too) = stats.client_options.sets();
     let first_options = (to_client_options(stats.allegiance)
+        | kept
         | deceives
         | gifts::to_client_options(stats)
         | trade::to_client_options(stats)
@@ -227,7 +229,7 @@ pub(crate) fn encode_login_player_description(
     for bar in stats.spells.bars() {
         out.extend(protocol::encode_message(&spells::bar_to_client(bar)));
     }
-    let mut options = shown;
+    let mut options = shown | kept_too;
     for (channel, _) in OPEN_CHANNELS {
         options.set(
             listen_option(channel),
