@@ -562,9 +562,14 @@ impl SqliteStore {
     }
 
     fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
-        let Purchase { house, now, deal } = purchase;
+        let Purchase {
+            house,
+            now,
+            deal,
+            chests,
+        } = purchase;
         let items = ownership::item_parameters(buyer, deal);
-        let [claim, pay, clean_up, note, unmark] = ownership::buy(SHARD);
+        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(SHARD, chests);
         let params = (buyer, house, now, &items[0], &items[1]);
         let claim = (&*claim, params);
         self.pay_for_house(
@@ -573,7 +578,7 @@ impl SqliteStore {
             &items,
             claim,
             [&pay, &clean_up],
-            &[&note, &unmark],
+            &[&empty, &note, &unmark],
         )
     }
 

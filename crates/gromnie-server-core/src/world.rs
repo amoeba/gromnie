@@ -183,7 +183,7 @@ pub(crate) enum News {
     /// The owner of a house made this player a guest, or changed their mind.
     Guest {
         owner: String,
-        is_welcome: bool,
+        news: homes::GuestNews,
     },
 }
 

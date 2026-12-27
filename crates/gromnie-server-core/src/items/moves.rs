@@ -15,6 +15,7 @@ use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
     Spot, Stack, WORN, hand,
 };
+use crate::chests::Capacity;
 use crate::stamps::StampChange;
 
 /// Rings and bracelets, which go on one of two sides.
@@ -80,7 +81,7 @@ pub struct ChangedItem {
 }
 
 /// Another character who takes part in a move, or a container that something is taken
-/// out of.
+/// out of or put into.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipient {
     pub(crate) id: u32,
@@ -184,6 +185,8 @@ pub struct Inventory {
     spot: Option<Spot>,
     /// What has the items that are `ELSEWHERE`.
     from: Option<Recipient>,
+    /// How much fits into that, if something can be put there.
+    room: Option<Capacity>,
     /// The packs that nothing new can go into.
     closed: Vec<u32>,
     /// What can't be spent.
@@ -225,6 +228,7 @@ impl Inventory {
             items,
             spot: None,
             from: None,
+            room: None,
             closed: Vec::new(),
             kept: Vec::new(),
             stamp: None,
@@ -259,13 +263,16 @@ impl Inventory {
         self.spot = Some(spot);
     }
 
-    /// Also use this item, which is in the container `id`. That isn't the character's,
-    /// and has `contents`.
-    pub fn reach_into(&mut self, id: u32, contents: &Self, item: Item) {
-        self.items.push(Item {
+    /// Also use what's in the container `id`. That isn't the character's, and has
+    /// `contents`. Something can be put there if it has `room`: `ELSEWHERE` for `put` and
+    /// `split`.
+    pub fn reach_into(&mut self, id: u32, contents: &Self, room: Option<Capacity>) {
+        let inside = contents.contents(0).cloned();
+        self.items.extend(inside.map(|item| Item {
             container: ELSEWHERE,
             ..item
-        });
+        }));
+        self.room = room;
         self.from = Some(Recipient {
             id,
             before: contents.records.clone(),
@@ -294,17 +301,43 @@ impl Inventory {
         self.after_with(planned, new_ids, &[])
     }
 
+    /// What has the items that are `ELSEWHERE`, and those after a move.
+    pub(crate) fn elsewhere_after(
+        &self,
+        planned: &Move,
+        new_ids: &[u32],
+    ) -> Option<(u32, Vec<Item>)> {
+        let id = self.from.as_ref()?.id;
+        let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
+        let stay = self.contents(ELSEWHERE).filter(is_same);
+        let stay = stay.map(|item| Item {
+            container: 0,
+            ..item.clone()
+        });
+        let mut items: Vec<Item> = stay.collect();
+        items.extend(self.changed(planned, new_ids, &[], true));
+        items.sort_by_key(|item| (item.place, item.id));
+        Some((id, items))
+    }
+
     /// The same, if some of them are of kinds that there weren't before, but that
     /// `others` have.
     pub(super) fn after_with(&self, planned: &Move, new_ids: &[u32], others: &[Item]) -> Vec<Item> {
         let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
         let mut items: Vec<Item> = self.items.iter().filter(is_same).cloned().collect();
+        items.extend(self.changed(planned, new_ids, others, false));
+        items
+    }
+
+    /// The changed items that aren't gone: the character's, or `theirs`.
+    fn changed(&self, planned: &Move, new_ids: &[u32], others: &[Item], theirs: bool) -> Vec<Item> {
+        let mut items = Vec::new();
         let mut new_ids = new_ids.iter().copied();
         for new in &planned.changed {
             let mut known = self.items.iter().chain(others);
             let known = known.find(|item| item.stack.class() == new.class);
             let id = new.id.or_else(|| new_ids.next());
-            let (Some(known), Some(id), false) = (known, id, new.theirs) else {
+            let (Some(known), Some(id), true) = (known, id, new.theirs == theirs) else {
                 continue;
             };
             let Some(amount) = u16::try_from(new.amount).ok().filter(|n| *n > 0) else {
@@ -355,6 +388,16 @@ impl Inventory {
         }
     }
 
+    /// Whether the character can put this somewhere else. It doesn't matter for what's
+    /// there already.
+    fn check_put(&self, item: &Item, container: u32) -> Result<(), Refusal> {
+        if container == ELSEWHERE && item.container != ELSEWHERE {
+            self.loose(item.id)?;
+            self.check_empty(item.id)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
         // What's left there stays where it was.
         let stored = |item: ChangedItem| match item.container {
@@ -376,8 +419,11 @@ impl Inventory {
 
     /// Put an item in a pack, in front of the one at `position` there. The end
     /// is fine too, and so is everything after it.
+    ///
+    /// TODO: undecided: a pack has to be empty to go `ELSEWHERE`, as in `drop`.
     pub fn put(&self, id: u32, container: u32, position: u32) -> Result<(Move, Position), Refusal> {
         let item = self.get(id)?.clone();
+        self.check_put(&item, container)?;
         let (place, position, mut changed) =
             self.make_room(Some(id), &item.stack, container, position)?;
         if (item.container, item.place) != (container, place) {
@@ -393,7 +439,9 @@ impl Inventory {
     /// Move some of a stack to another one. Returns how many both have then.
     pub fn merge(&self, from: u32, to: u32, amount: u32) -> Result<(Move, [Item; 2]), Refusal> {
         let [mut from, mut to] = [self.get(from)?.clone(), self.get(to)?.clone()];
-        if from.id != to.id {
+        if to.container == ELSEWHERE && self.room.is_some() {
+            self.check_put(&from, ELSEWHERE)?;
+        } else if from.id != to.id {
             self.carried(to.id)?;
         }
         let max = to.stack.definition.max_stack;
@@ -424,6 +472,7 @@ impl Inventory {
         amount: u32,
     ) -> Result<(Move, Item, Item, Position), Refusal> {
         let (mut item, stack) = self.take(id, amount)?;
+        self.check_put(&item, container)?;
         let (place, position, mut changed) = self.make_room(None, &stack, container, position)?;
         // It could be one of those that made room.
         if let Some(moved) = changed.iter_mut().find(|other| other.id == Some(id)) {
@@ -716,6 +765,10 @@ impl Inventory {
         let capacity = match container {
             0 if is_pack => MAX_SIDE_PACKS,
             0 => MAX_PACK_ITEMS,
+            ELSEWHERE => {
+                let room = self.room.ok_or(Refusal::BadContainer)?;
+                if is_pack { room.packs } else { room.items }
+            }
             _ => {
                 let pack = self.carried(container).map_err(|_| Refusal::BadContainer)?;
                 let capacity = pack.stack.capacity().filter(|_| !is_pack);
@@ -755,7 +808,12 @@ impl Inventory {
     /// How many items in a pack nobody sees now. They could be back later, and
     /// need room then.
     fn hidden(&self, container: u32) -> usize {
-        let hidden = self.records.iter().filter(|record| {
+        let theirs = self.from.as_ref().map(|from| &from.before[..]);
+        let (records, container) = match container {
+            ELSEWHERE => (theirs.unwrap_or_default(), 0),
+            _ => (&self.records[..], container),
+        };
+        let hidden = records.iter().filter(|record| {
             record.container == container && self.items.iter().all(|item| item.id != record.id)
         });
         hidden.count()
@@ -878,9 +936,8 @@ mod tests {
     /// What the character has, who reaches for the first item of the container.
     fn reaches(items: &Items, chest: u32) -> (Inventory, u32) {
         let (contents, _) = Inventory::new(items.list(chest), &by_class(temporary().into()));
-        let first = contents.items()[0].clone();
-        let (id, mut inventory) = (first.id, has(items));
-        inventory.reach_into(chest, &contents, first);
+        let (id, mut inventory) = (contents.items()[0].id, has(items));
+        inventory.reach_into(chest, &contents, None);
         (inventory, id)
     }
 
@@ -970,6 +1027,65 @@ mod tests {
         for container in [CHEST, ELSEWHERE] {
             assert_eq!(inventory.put(own, container, 0).err(), full);
         }
+    }
+
+    /// Whatever is moved between a character and a chest, nothing is lost or created, and
+    /// both can tell what there is then.
+    #[test]
+    fn a_chest_with_room_loses_and_creates_nothing() {
+        let room = Capacity { items: 4, packs: 1 };
+        let mut items = filled(&[(APPLE, 60), (BREAD, 9), (DAGGER, 1)]);
+        for (class, amount) in [(SACK, 1), (SACK, 1), (APPLE, 90), (BREAD, 90), (SHIRT, 1)] {
+            items.give(OWNER, stack(class, amount)).unwrap();
+        }
+        let all = |items: &Items| {
+            let mut sums = totals(items);
+            for (class, amount) in listed(items, CHEST) {
+                *sums.entry(class).or_default() += amount;
+            }
+            sums
+        };
+        let before = all(&items);
+        let mut random = Random(11);
+        let mut done = [0; 3];
+        for _ in 0..5_000 {
+            let (contents, _) = Inventory::new(items.list(CHEST), &by_class(temporary().into()));
+            let mut inventory = has(&items);
+            inventory.reach_into(CHEST, &contents, Some(room));
+            let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
+            let mut any = || ids[random.below(ids.len() as u32) as usize];
+            let (id, other) = (any(), any());
+            let to = [0, ELSEWHERE, ELSEWHERE, other][random.below(4) as usize];
+            let kind = random.below(3);
+            let position = random.below(5);
+            let planned = match kind {
+                0 => inventory.put(id, to, position).map(|it| it.0),
+                1 => inventory
+                    .split(id, to, position, 1 + random.below(30))
+                    .map(|it| it.0),
+                _ => inventory
+                    .merge(id, other, 1 + random.below(30))
+                    .map(|it| it.0),
+            };
+            let Ok(planned) = planned else { continue };
+            let moved = items.change(OWNER, &planned).unwrap().unwrap();
+            done[kind as usize] += 1;
+            assert_eq!(all(&items), before);
+            let (_, there) = inventory.elsewhere_after(&planned, &moved.new_ids).unwrap();
+            let mut there: Vec<_> = there
+                .iter()
+                .map(|it| (it.id, u32::from(it.stack.amount), it.place))
+                .collect();
+            there.sort_unstable();
+            let stored = items.list(CHEST).into_iter();
+            assert!(stored.clone().all(|it| it.container == 0));
+            let stored: Vec<_> = stored.map(|it| (it.id, it.amount, it.place)).collect();
+            assert_eq!(there, stored);
+            let packs = listed(&items, CHEST);
+            let packs = packs.iter().filter(|(class, _)| *class == SACK).count();
+            assert!(packs <= 1 && stored.len() - packs <= 4);
+        }
+        assert!(done.iter().all(|done| *done > 50), "{done:?}");
     }
 
     /// Whatever a client asks for, everything stays where it can be, and there's

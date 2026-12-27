@@ -1,16 +1,16 @@
-//! The guests of a house, opening it to everyone, and booting.
+//! The guests of a house, what they can use, opening it to everyone, and booting.
 //!
 //! What the owner reads, the order, and the guest list are from an owner in the retail
 //! captures of January 2017 who tried nearly all of this. Five new guests and four booted
 //! players are in there, too. ACE's texts are used where there's no capture:
-//! `Player_House.cs`. What's said about allegiances and storage isn't supported yet.
+//! `Player_House.cs`. What's said about allegiances isn't supported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{ChatFragmentType, GameEvent, WeenieError};
-use asheron_rs::gameactions::HouseSetOpenHouseStatus;
+use asheron_rs::gameactions::{HouseChangeStoragePermission, HouseSetOpenHouseStatus};
 use asheron_rs::gameevents::HouseUpdateHAR;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{GuestInfo, HAR, ObjectId, PackableHashTable, PackableList};
@@ -20,8 +20,8 @@ use super::fixtures::{OPEN_HOUSE, RESTRICTIONS_VERSION};
 use super::friends::MAX_NAME_LENGTH;
 use crate::ownership::Access;
 use crate::protocol;
-use crate::store::CharacterKey;
-use crate::world::homes::Home;
+use crate::store::{CharacterKey, CharacterRecord};
+use crate::world::homes::{GuestNews, Home};
 
 /// ACE's `House.MaxGuests`. The longest list in the captures had 100.
 const MAX_GUESTS: usize = 128;
@@ -35,6 +35,12 @@ pub(super) enum Order {
     Remove(String),
     RemoveAll,
     SetOpen(bool),
+    /// Whether a guest can use the chest
+    ChangeStorage(String, bool),
+    /// All guests can use it.
+    ShareStorage,
+    /// No guest can.
+    KeepStorage,
     Boot(String),
     BootAll,
     List,
@@ -46,12 +52,21 @@ impl Order {
         status.ok().map(|it| Self::SetOpen(it.open_house))
     }
 
+    pub(super) fn change_storage(action_data: &[u8]) -> Option<Self> {
+        let change = HouseChangeStoragePermission::read(&mut Cursor::new(action_data)).ok()?;
+        let name = Self::name(&change.guest_name);
+        Some(Self::ChangeStorage(name, change.has_permission))
+    }
+
     /// An order that only takes a name.
     pub(super) fn with_name(action_data: &[u8], order: fn(String) -> Self) -> Option<Self> {
         let name = protocol::parse_name(action_data)?;
-        // Longer ones don't exist, and are said back to the owner.
-        let name = name.trim().chars().take(MAX_NAME_LENGTH).collect();
-        Some(order(name))
+        Some(order(Self::name(&name)))
+    }
+
+    /// Longer ones don't exist, and are said back to the owner.
+    fn name(name: &str) -> String {
+        name.trim().chars().take(MAX_NAME_LENGTH).collect()
     }
 }
 
@@ -80,6 +95,10 @@ impl Connection {
             Order::Remove(name) => self.remove_guest(&home, &name).await,
             Order::RemoveAll => self.remove_guests(&home).await,
             Order::SetOpen(is_open) => self.set_open(&home, is_open).await,
+            Order::ChangeStorage(name, true) => self.allow_storage(&home, &name).await,
+            Order::ChangeStorage(name, false) => self.refuse_storage(&home, &name).await,
+            Order::ShareStorage => self.share_storage(&home).await,
+            Order::KeepStorage => self.keep_storage(&home).await,
             Order::Boot(name) => self.boot(&home, &name),
             Order::BootAll => self.boot_all(&home),
             Order::List => self.build_guests(&home),
@@ -87,14 +106,9 @@ impl Connection {
     }
 
     async fn add_guest(&mut self, home: &Home, name: &str) -> Vec<Vec<u8>> {
-        self.remove_deleted().await; // They could have the name.
-        let guest = match self.store.find_character(CharacterKey::Name(name)).await {
-            Ok(Some(guest)) => guest,
-            Ok(None) => return self.build_textbox_string(&format!("{name} not found")),
-            Err(err) => {
-                self.log(&format!("STORE_ERROR find_character: {err}"));
-                return Vec::new();
-            }
+        let guest = match self.find_guest(name).await {
+            Ok(guest) => guest,
+            Err(outputs) => return outputs,
         };
         let access = &home.house.access;
         if guest.id == home.house.owner {
@@ -105,9 +119,7 @@ impl Connection {
             return self.build_textbox_string(&text);
         }
         if access.guests.len() >= MAX_GUESTS {
-            let text =
-                format!("Your guest list has already reached the maximum limit ({MAX_GUESTS})");
-            return self.build_textbox_string(&text);
+            return self.build_too_many_guests();
         }
         let mut access = access.clone();
         access.guests.insert(guest.id, guest.name.clone());
@@ -115,7 +127,7 @@ impl Connection {
             return Vec::new();
         }
         self.world
-            .tell_guest(guest.id, &home.house.owner_name, true);
+            .tell_guest(guest.id, &home.house.owner_name, GuestNews::Added);
         let text = format!("{} has been added to your guest list.", guest.name);
         let mut outputs = self.build_textbox_string(&text);
         outputs.extend(self.drain_mailbox());
@@ -133,6 +145,7 @@ impl Connection {
         let mut removed = access.guests.clone();
         removed.retain(|_, guest| is_meant(guest));
         access.guests.retain(|_, guest| !is_meant(guest));
+        access.storage.retain(|id| access.guests.contains_key(id));
         // The one who was created last
         let Some(name) = removed.values().next_back().cloned() else {
             let text = format!("{name} is not on your guest list.");
@@ -155,6 +168,7 @@ impl Connection {
         }
         let access = Access {
             guests: BTreeMap::new(),
+            storage: BTreeSet::new(),
             ..home.house.access
         };
         let Some(booted) = self.dismiss(home, access, removed).await else {
@@ -181,9 +195,141 @@ impl Connection {
         let now = (self.now_fn)();
         for (guest, name) in removed {
             booted.extend(self.world.boot(now, home, id, Some(name)));
-            self.world.tell_guest(*guest, &home.house.owner_name, false);
+            let owner = &home.house.owner_name;
+            self.world.tell_guest(*guest, owner, GuestNews::Removed);
         }
         Some(booted)
+    }
+
+    /// The character with this name, or what the owner is told if there's none.
+    async fn find_guest(&mut self, name: &str) -> Result<CharacterRecord, Vec<Vec<u8>>> {
+        self.remove_deleted().await; // They could have the name.
+        match self.store.find_character(CharacterKey::Name(name)).await {
+            Ok(Some(guest)) => Ok(guest),
+            Ok(None) => Err(self.build_textbox_string(&format!("{name} not found"))),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR find_character: {err}"));
+                Err(Vec::new())
+            }
+        }
+    }
+
+    fn build_too_many_guests(&mut self) -> Vec<Vec<u8>> {
+        let text = format!("Your guest list has already reached the maximum limit ({MAX_GUESTS})");
+        self.build_textbox_string(&text)
+    }
+
+    /// As in ACE, someone who isn't a guest becomes one.
+    async fn allow_storage(&mut self, home: &Home, name: &str) -> Vec<Vec<u8>> {
+        let guest = match self.find_guest(name).await {
+            Ok(guest) => guest,
+            Err(outputs) => return outputs,
+        };
+        if guest.id == home.house.owner {
+            let text = "You have permanent access to your house storage.";
+            return self.build_textbox_string(text);
+        }
+        let mut access = home.house.access.clone();
+        let is_new = !access.guests.contains_key(&guest.id);
+        if home.residents.contains(&guest.id) || !access.storage.insert(guest.id) {
+            let text = format!("{} already has access to your home's storage.", guest.name);
+            return self.build_textbox_string(&text);
+        }
+        if is_new && access.guests.len() >= MAX_GUESTS {
+            return self.build_too_many_guests();
+        }
+        access.guests.insert(guest.id, guest.name.clone());
+        if self.change_access(home, access).await.is_none() {
+            return Vec::new();
+        }
+        let news = GuestNews::CanStore { is_new };
+        let owner = &home.house.owner_name;
+        self.world.tell_guest(guest.id, owner, news);
+        // Both pairs of spaces are retail's.
+        let text = format!(
+            "You have granted {} access to your home's storage.  This is denoted by  the asterisk next to their name in the guest list.",
+            guest.name
+        );
+        let mut outputs = self.build_textbox_string(&text);
+        outputs.extend(self.drain_mailbox());
+        outputs
+    }
+
+    /// Someone who was removed for good can have had the same name, as in `remove_guest`.
+    async fn refuse_storage(&mut self, home: &Home, name: &str) -> Vec<Vec<u8>> {
+        let mut access = home.house.access.clone();
+        let guests = access.guests.iter();
+        let meant = guests.filter(|(_, guest)| guest.eq_ignore_ascii_case(name));
+        let meant: BTreeMap<u32, String> = meant.map(|(id, name)| (*id, name.clone())).collect();
+        let had = access.storage.clone();
+        access.storage.retain(|id| !meant.contains_key(id));
+        let Some(guest) = meant.values().next_back().filter(|_| access.storage != had) else {
+            let (name, what) = match meant.values().next_back() {
+                Some(guest) => (guest.as_str(), " storage"),
+                None => (name, ""),
+            };
+            let text = format!("{name} doesn't have access to your house{what}.");
+            return self.build_textbox_string(&text);
+        };
+        if !self.end_storage(home, access).await {
+            return Vec::new();
+        }
+        self.build_textbox_string(&format!(
+            "{guest} no longer has access to your house storage."
+        ))
+    }
+
+    async fn share_storage(&mut self, home: &Home) -> Vec<Vec<u8>> {
+        let mut access = home.house.access.clone();
+        if access.guests.is_empty() {
+            return self.build_textbox_string("Your house guest list is empty.");
+        }
+        let had = std::mem::take(&mut access.storage);
+        access.storage = access.guests.keys().copied().collect();
+        let new: Vec<u32> = access.storage.difference(&had).copied().collect();
+        if new.is_empty() {
+            let text = "Your house guests already have access to your storage.";
+            return self.build_textbox_string(text);
+        }
+        if self.change_access(home, access).await.is_none() {
+            return Vec::new();
+        }
+        for guest in new {
+            let news = GuestNews::CanStore { is_new: false };
+            let owner = &home.house.owner_name;
+            self.world.tell_guest(guest, owner, news);
+        }
+        self.build_textbox_string("You grant item storage permission to all your guests")
+    }
+
+    async fn keep_storage(&mut self, home: &Home) -> Vec<Vec<u8>> {
+        let mut access = home.house.access.clone();
+        if access.guests.is_empty() {
+            return self.build_textbox_string("Your house guest list is empty.");
+        }
+        if access.storage.is_empty() {
+            return self.build_textbox_string("Your house guests don't have storage access.");
+        }
+        access.storage.clear();
+        if !self.end_storage(home, access).await {
+            return Vec::new();
+        }
+        self.build_textbox_string("You remove item storage permission from all your guests")
+    }
+
+    /// Store that some can't use the chest anymore, and tell them. Returns whether it
+    /// changed.
+    async fn end_storage(&mut self, home: &Home, access: Access) -> bool {
+        let had = &home.house.access.storage;
+        let lost: Vec<u32> = had.difference(&access.storage).copied().collect();
+        if self.change_access(home, access).await.is_none() {
+            return false;
+        }
+        for guest in lost {
+            let owner = &home.house.owner_name;
+            self.world.tell_guest(guest, owner, GuestNews::CannotStore);
+        }
+        true
     }
 
     /// As in ACE, only the guests can stay when it's closed.
@@ -276,16 +422,27 @@ impl Connection {
         outputs
     }
 
-    /// Tell a player that they're a guest now, or not anymore. The first is retail's, and
-    /// the second ACE's.
-    pub(super) fn build_guest_news(&mut self, owner: &str, is_welcome: bool) -> Vec<Vec<u8>> {
-        if is_welcome {
-            let text = format!(
-                "{owner} has added you to their home's guest list.  You now have access to their home."
-            );
-            return self.build_typed_textbox_string(&text, ChatFragmentType::Tell);
-        }
-        let text = format!("{owner} has removed you from their house guest list.");
+    /// Tell a player what the owner of a house lets them do now. The first is retail's, and
+    /// the others ACE's.
+    pub(super) fn build_guest_news(&mut self, owner: &str, news: GuestNews) -> Vec<Vec<u8>> {
+        let text = match news {
+            GuestNews::Added => {
+                let text = format!(
+                    "{owner} has added you to their home's guest list.  You now have access to their home."
+                );
+                return self.build_typed_textbox_string(&text, ChatFragmentType::Tell);
+            }
+            GuestNews::Removed => {
+                format!("{owner} has removed you from their house guest list.")
+            }
+            GuestNews::CanStore { is_new } => {
+                let and = if is_new { "and " } else { "" };
+                format!("{owner} has granted you access to their house {and}storage.")
+            }
+            GuestNews::CannotStore => {
+                format!("{owner} has revoked access to their house storage.")
+            }
+        };
         self.build_textbox_string(&text)
     }
 
@@ -293,7 +450,7 @@ impl Connection {
         let access = &home.house.access;
         let guests = access.guests.iter().map(|(id, name)| {
             let guest = GuestInfo {
-                has_storage_permission: false,
+                has_storage_permission: access.storage.contains(id),
                 guest_name: name.clone(),
             };
             (ObjectId(*id), guest)

@@ -55,7 +55,7 @@ A mechanic that isn't listed is **undecided**.
 | Passive regeneration | Health, stamina and mana come back over time, every 5 seconds. For someone with nothing special, that's 0.3 health, 3 stamina and 1 mana each time. Those with a lot of strength and endurance get more health, and those who fight or run get half as much health and stamina. The player sees it at once, and so do their fellows and whoever selected them. Nothing comes back while a character isn't in the world. Monsters get health back too, 1 in about 75 seconds | Resting, which gave more, spells and augmentations, and other rates for other monsters |
 | Player Killer Lite | Players become one with `/pklite`. Everyone near sees the motion and reads that they're looking for a fight, and 15 seconds later sees the new status: on the radar, and when examining them. It doesn't work for someone who's more than 5 m from where they started by then, and nobody can recall, craft or get ready to fight during it. It ends when they log off, or when another player kills them.<br>They can attack each other in melee like they attack monsters, and it's the same calculation. Both read about each hit, critical hit and evaded attack. Whoever wins reads one of retail's texts about the kill, but gets no experience. The other one comes back like everyone who dies, isn't a killer anymore, and loses nothing. Nobody can attack a player who isn't one, or attack players without being one: the attacker reads why | Spells at players, which are refused even between killers, and shots at them. A corpse for whoever loses: the captures aren't clear about it. Refusing to recall, use portals or log off right after a fight. Whether retail let players recall during the 15 seconds: as in ACE, it's refused |
 | Portals | Players near a portal see it, on the radar too, and can examine it: where it leads, and from which level to which it takes players. Walking or jumping into it takes them to its destination, and so does using it, which walks them into it, if their level fits and they didn't go through another in the last 10 seconds, as in retail. A trade ends then. They come from the world database, which is read once: changes need a restart. The first two lead into the Cave of Alabree, west of Holtburg, for levels 1 to 20, and back out | Undecided: other portals, and all other limits that retail's had, such as quests. Summoning portals and recalling to one are part of spellcasting |
-| Signs, doors and houses | The 8 cottages of Evensong Settlement, 1.7 km east of Holtburg, can be [bought](#houses). Until then, anyone can walk in. Using a cottage's crystal shows what it costs, how much its rent is and which level a buyer needs, as in retail. Players can open and close its door, which everyone near sees. An open door closes after 5 minutes, as in retail; after a restart, all are closed. Signs, doors, crystals and houses can be examined. They come from the world database, which is read once: changes need a restart | The chests and hooks in the cottages: see Housing below. Undecided: other doors and signs, and how hard a lock is to pick when examining a door |
+| Signs, doors and houses | The 8 cottages of Evensong Settlement, 1.7 km east of Holtburg, can be [bought](#houses). Until then, anyone can walk in. Using a cottage's crystal shows what it costs, how much its rent is and which level a buyer needs, as in retail. Players can open and close its door, which everyone near sees. An open door closes after 5 minutes, as in retail; after a restart, all are closed. Signs, doors, crystals and houses can be examined. They come from the world database, which is read once: changes need a restart | The hooks in the cottages: see Housing below. Undecided: other doors and signs, and how hard a lock is to pick when examining a door |
 | Vendors | An NPC can be a vendor. Using one also shows what it sells, at which prices, and what it would buy. Players can buy any amount, for pyreals from any of their packs, if it fits in their main pack and isn't too heavy: up to three times what the character can carry without slowing down. Prices are rounded up. They can also sell what they carry, in whole or in part, if the vendor buys that kind of item, except for coins and packs that aren't empty. The vendor pays in pyreals, rounded down, but at least 1. All of that comes from the world database, with the NPCs. The one in Holtburg sells apples, bread, sacks, flour, water, baking pans, the three potions and Handy Healing Kits, and is temporary. It sells for 1.35 times the value and pays 0.9 times, like Shopkeeper Renald the Elder, who sold the same ingredients in the retail captures. Potions and kits were for sale at healers there | Undecided: what vendors should sell and at which rates, vendors that run out of things, resell what players sold them or take something else than pyreals, services, promissory notes, buying into other packs when the main one is full, whether players who carry too much can sell things (retail refused a few times, but it isn't clear from which burden on), and what vendors say or do when players buy, come and go |
 | Simple quests | An NPC can want an item. It takes one from a player who gives it, says a few lines to that player alone, with pauses, and gives experience. The experience is safe at once, even if the player leaves before the NPC mentions it. While an NPC talks, it takes nothing else, from anyone, as in retail. It leaves whatever it doesn't want with the player. How often someone can do that isn't limited, but quests can limit how often they get the item.<br><br>An NPC can also have a script for players who use it. Besides saying lines, scripts can show server texts and pop-ups, and give experience, items and coins. What an NPC does can depend on whether the player did a quest, and it can give them the stamp for one. A quest can have a wait, and a limit to how often someone can ever do it. Everything that the player gets is saved at once, together with the stamp. If an item doesn't fit or is too heavy, the player reads that the NPC "tries to give" it and never gets it, but the rest counts. Most likely, that's what retail did. Using an NPC that's still talking does nothing. What NPCs want and do is in the world database (`npc_emotes`), in the shape of ACE's data. A vendor can't do any of this, as the client sells what players drop on one. The quests so far are [Brogord's Axe](#brogords-axe) and the [first steps in Holtburg](#first-steps-in-holtburg) | Undecided: which other quests there should be, taking packs that aren't empty (now refused), how fast players may hand in items (now the limit for moving items: 30 at once, then 1 a second), quests that want more than one item at once, what others see when someone reaches a level, and what else NPCs do when they get something, such as turning to the player, playing a sound or speaking to everyone near |
 | Contracts | NPCs can give players a contract, which the client shows on its list with how far they got. That follows from their stamps, so other NPCs move it on. Players can abandon a contract, and keep the others when they log in again. Two come from Alcott and Buckminster: see [First steps in Holtburg](#first-steps-in-holtburg). Three more come from items that are used up for them: Contract for Drudge Hideout, Contract for Holtburg Redoubt and Contract for Facilty Hub, as retail spelled it. As in retail, an item is also used up if the player has its contract already. Only the operator can hand these items out, and nobody can do their quests yet. Players can have 100 contracts at most, as in retail. After that, an item stays, and an NPC does everything else that it would, without the contract. What retail did then isn't known | Contracts that count something, such as monsters killed, or that can be done again after a time; the 2 seconds that retail's players had to wait between two such items. For what's still to come, see [below](#in-but-not-built-yet) |
@@ -126,6 +126,9 @@ What's still missing:
 - The NPCs turning to the player, their clothes, and the sound of getting something.
 
 ### Chests
+
+This is about chests with something in them. Those in houses keep what players put in,
+see [Houses](#houses).
 
 There's one, beside Pathwarden Thorolf in Holtburg. It's locked. His key opens it once,
 and is used up. In the chest are a hauberk, leggings, sollerets, gauntlets, a helm, a
@@ -198,21 +201,40 @@ Players can own the 8 cottages of Evensong Settlement:
   They can come back if they're welcome. Guests who are removed are booted, too, and so is
   everyone but the guests when the house is closed. Retail's captures show that for
   removing all guests, and ACE does it in the other cases.
+- **Chest:** there's one in each cellar, where the retail captures of January 2017 have
+  it. It holds 26 items and one pack, also as in retail, and is never locked. Players
+  look into it in the same way as into a corpse, one at a time, and can put items in,
+  take them out, and split and merge stacks across it. What's in it stays there, also
+  after a restart, until the house has a new owner. Attuned items can't go in.
+- **Who can use the chest:** the characters of the owner's account, and the guests who the
+  owner lets. The owner can give and take that right by name, or for all guests at
+  once. Someone who isn't a guest yet becomes one that way, as in ACE. An open house
+  doesn't open the chest. Whoever loses the right while they look into it can't move
+  anything anymore.
 - **Rent:** 30,000 pyreals every 30 days, as in retail. The first period starts when the
   house is bought. Anyone who gets to the crystal can pay, also in parts, but not for
   the next period yet. An account whose rent isn't paid is warned whenever it enters the
   world. After 30 days, the rent is collected, or the owner loses the house and
-  everything in it, and reads about that at once or at the next login. That also counts
+  what's in its chest, and reads about that at once or at the next login. That also counts
   for the time when the server was off. There's no timer: the server checks it when
   someone enters the world, uses or examines a crystal, or does something else about a
   house.
 - **Giving it up:** the owner can do that with `/house abandon`. The price isn't
-  returned. A house is also free again when its owner's character is removed for good.
+  returned, and what's in the chest is lost. A house is also free again when its owner's
+  character is removed for good.
 - **Going home:** `/house recall` takes all of the account's characters to the
   crystal.
 
 Retail also warned a few players again after they had entered, some of them every hour.
-When it did that isn't known, so it's left out. The deed that retail gave to buyers is left out.
+When it did that isn't known, so it's left out. The deed that retail gave to buyers is
+left out.
+
+What's still missing about the chest:
+
+- Packs that aren't empty can't go in. In retail, they could.
+- Whoever examines it doesn't see how much its contents weigh.
+- The client isn't told when a player loses the right to use it while they look into it.
+  It still shows the contents until they close it, but they can't move anything.
 
 ### Looks
 
@@ -277,7 +299,7 @@ need the maintainer first.
 | PvP | Player killers, with retail's altars in Hotel Swank, and no recalls, portals or quick logging off after a fight between players. Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |
 | Advanced crafting | Tinkering, salvage and imbues, with the chance shown first. Skill checks, failures and the dialog work already, see Basic crafting above | Random loot, augmentations, dyes, tailoring, lockpicking |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
-| Housing | Everything else about the cottages of Evensong Settlement, which players can [buy and pay rent for](#houses) already: storage, and which guests can use it. Whoever doesn't pay the rent also loses what's stored. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
+| Housing | The hooks in the cottages of Evensong Settlement. Everything else about these [works already](#houses) | Villas, mansions, apartments, access for allegiances |
 | Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 
 ## Out

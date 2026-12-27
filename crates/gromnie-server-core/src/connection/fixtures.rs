@@ -25,7 +25,7 @@ use super::npcs::{
     RADAR_BEHAVIOR, RADAR_COLOR, SCALE, SETUP, SOUND_TABLE, USABLE, USE_RADIUS, describe_creature,
 };
 use super::portals::{MOVEMENT, stands};
-use crate::chests;
+use crate::chests::Chest;
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::{Cost, Offer};
 use crate::looks::tables::plain_description;
@@ -180,7 +180,7 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             desc.header |= USE_RADIUS;
             desc.type_ = ItemType::empty();
         }
-        Kind::Chest(_) => {
+        Kind::Chest(chest) => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE | EFFECT_TABLE;
             body.state |= PhysicsState::REPORT_COLLISION | PhysicsState::GRAVITY;
             body.movement_buffer = Some(encode_pose(switch(door.is_open)));
@@ -194,8 +194,9 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             desc.type_ = ItemType::CONTAINER;
             let can_open = !door.is_locked;
             desc.behavior.set(ObjectDescriptionFlag::OPENABLE, can_open);
-            desc.items_capacity = Some(chests::ITEMS);
-            desc.container_capacity = Some(chests::PACKS);
+            let capacity = chest.capacity();
+            desc.items_capacity = Some(capacity.items);
+            desc.container_capacity = Some(capacity.packs);
             desc.useability = Some(Usable::SOURCE_VIEWED | Usable::SOURCE_REMOTE);
             desc.value = Some(fixture.value);
             desc.burden = Some(fixture.burden as u16);
@@ -241,7 +242,13 @@ pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
     let residents = home.map_or(&[][..], |home| &home.residents);
     let residents = residents.iter().map(|id| (ObjectId(*id), WITH_STORAGE));
     let guests = access.guests.keys();
-    let guests = guests.map(|id| (ObjectId(*id), WITHOUT_STORAGE));
+    let guests = guests.map(|id| {
+        let right = match access.storage.contains(id) {
+            true => WITH_STORAGE,
+            false => WITHOUT_STORAGE,
+        };
+        (ObjectId(*id), right)
+    });
     let table: HashMap<_, _> = residents.chain(guests).collect();
     RestrictionDB {
         version: RESTRICTIONS_VERSION,
@@ -292,8 +299,32 @@ pub(super) fn describe_examined(
             let usage = format!("Use this item to {does} it.");
             with_bools(fixture.id, bools, vec![(PropertyString::Use, usage)])
         }
+        // TODO: retail also counted what's in it as its burden.
+        Kind::Chest(Chest::Storage { .. }) => {
+            let bools = [
+                (PropertyBool::Open, door.is_open),
+                (PropertyBool::Locked, false),
+            ];
+            let does = match door.is_open {
+                true => "close it",
+                false => "open it and see its contents",
+            };
+            let owner = tenancy.home.as_ref();
+            let owner = owner.map(|home| format!("Owned by {}\n", home.house.owner_name));
+            let strings = vec![
+                (PropertyString::LongDesc, owner.unwrap_or_default()),
+                (PropertyString::Use, format!("Use this item to {does}.")),
+            ];
+            let others = properties(fixture.id, worth(), vec![]);
+            let answer = with_bools(fixture.id, bools, strings);
+            ItemSetAppraiseInfo {
+                flags: answer.flags | others.flags,
+                int_properties: others.int_properties,
+                ..answer
+            }
+        }
         // TODO: how likely the player could pick the lock, once that's possible.
-        Kind::Chest(chest) => {
+        Kind::Chest(Chest::Treasure(chest)) => {
             let mut ints = worth();
             ints.push((PropertyInt::ResistLockpick, int(chest.resistance)));
             ints.push((PropertyInt::AppraisalLockpickSuccessPercent, 0));
@@ -445,35 +476,51 @@ mod tests {
     /// Pathwarden Thorolf's chest in the retail captures, without the opcode.
     const CHEST: &str = "72409B7A1100000003980100180400000C00000000003D00020000000C000000000000002200B4A90000C6420000EC410000BC420000803F00000000000000000000000004000009210000202B0000347C00000216000C000000000000000C0000000000B45F00003E0020001800416C757669616E205061746877617264656E204368657374000000804983201000020000140000000000780AC4090000300000000000803F1C3E";
 
-    #[test]
-    fn chests_look_as_in_retail() {
-        let bytes: Vec<u8> = (0..CHEST.len())
+    /// The chest in a cottage of Evensong Settlement that nobody owned, with
+    /// nothing in it, from the same.
+    const STORAGE: &str = "10302B7B1100000003980100180400000C00000000003D00020000000C000000000000000601B3B2993B1E424EA219438300E04208D44FBF0000000000000000277A153F04000009210000202B000034970A000200000200000000000000020000000000775300003E002000070053746F72616765000000D7258D2100020000150000001A01C8000000300000000000803F7017";
+
+    /// How this looks to a client, and what a retail server sent for the same object.
+    /// Each server counts how often it changed, so those numbers are made the same.
+    fn compare(retail: &str, door: Door) -> (ItemCreateObject, ItemCreateObject) {
+        let bytes: Vec<u8> = (0..retail.len())
             .step_by(2)
-            .map(|at| u8::from_str_radix(&CHEST[at..at + 2], 16).unwrap())
+            .map(|at| u8::from_str_radix(&retail[at..at + 2], 16).unwrap())
             .collect();
-        let mut retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
+        let retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
         let items = definitions::by_class(definitions::temporary().to_vec());
         let mut fixtures = crate::fixtures::temporary().into_iter();
-        let chest = fixtures.find(|it| it.id == retail.object_id.0).unwrap();
-        let chest = chest.fixture(&items).unwrap();
-        let locked = Door {
-            is_locked: true,
-            ..Door::default()
-        };
-        // Each server counts how often it changed.
+        let fixture = fixtures.find(|it| it.id == retail.object_id.0).unwrap();
+        let fixture = fixture.fixture(&items).unwrap();
+        let mut ours = describe(&fixture, door, &Tenancy::default());
         let theirs = &retail.physics_description;
-        let mut ours = describe(&chest, locked, &Tenancy::default());
         let body = &mut ours.physics_description;
         body.object_position_sequence = theirs.object_position_sequence;
         body.object_movement_sequence = theirs.object_movement_sequence;
         body.object_server_control_sequence = theirs.object_server_control_sequence;
         body.object_instance_sequence = theirs.object_instance_sequence;
+        (ours, retail)
+    }
+
+    #[test]
+    fn chests_look_as_in_retail() {
+        let locked = Door {
+            is_locked: true,
+            ..Door::default()
+        };
+        let (ours, mut retail) = compare(CHEST, locked);
         assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
 
         // They could be opened after that.
-        let ours = describe(&chest, Door::default(), &Tenancy::default());
+        let (ours, _) = compare(CHEST, Door::default());
         retail.weenie_description.behavior |= ObjectDescriptionFlag::OPENABLE;
         assert_eq!(ours.weenie_description, retail.weenie_description);
+    }
+
+    #[test]
+    fn the_chest_in_a_house_looks_as_in_retail() {
+        let (ours, retail) = compare(STORAGE, Door::default());
+        assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
     }
 
     #[test]

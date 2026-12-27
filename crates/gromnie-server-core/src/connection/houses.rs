@@ -122,6 +122,7 @@ impl Connection {
             house: offer.number,
             now,
             deal: payment.deal.clone(),
+            chests: self.world.chests_of(offer.number),
         };
         let bought = self.store.buy_house(id, &purchase).await;
         let bought = bought.map_err(|it| failed(it, "buy_house"));
@@ -544,7 +545,7 @@ impl Connection {
         fixture: &Fixture,
         tenancy: &Tenancy,
     ) -> Vec<Vec<u8>> {
-        if let Kind::Crystal(_) = &fixture.kind {
+        if !matches!(fixture.kind, Kind::House(_)) {
             return Vec::new();
         }
         let rules = protocol::encode_message(&HouseUpdateRestrictions {

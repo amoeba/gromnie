@@ -79,7 +79,7 @@ async fn everyone_near_sees_who_bought_it() {
     let others = bo.player.pushed();
     for (who, received) in [("the buyer", own), ("a neighbour", others)] {
         let owners = all(&received, OWNER);
-        let expected = [HOUSE, CRYSTAL].map(|object| {
+        let expected = [CHEST, HOUSE, CRYSTAL].map(|object| {
             let key = PropertyInstanceId::HouseOwner as u32;
             words(&[object, key, ari.id])
         });
@@ -244,7 +244,7 @@ async fn an_owner_abandons_a_house() {
 
     let seen = bo.player.pushed();
     let owners = all(&seen, OWNER);
-    assert_eq!(owners.len(), 2);
+    assert_eq!(owners.len(), 3);
     assert!(owners.iter().all(|it| word(it, 9) == 0));
     let name = &all(&seen, NAME)[0];
     assert!(name.ends_with(&string_bytes("Cottage")));
@@ -382,7 +382,7 @@ async fn a_removed_character_leaves_its_house() {
     settlement.server.wait(61);
     settlement.server.log_in("Ari").await;
     assert_eq!(settlement.owned().await, []);
-    assert_eq!(all(&bo.player.pushed(), OWNER).len(), 2);
+    assert_eq!(all(&bo.player.pushed(), OWNER).len(), 3);
 }
 
 #[tokio::test]
@@ -533,7 +533,7 @@ async fn owners_are_right_again_after_an_answer_was_lost() {
     assert_refused(&ari.buy(CRYSTAL, &items).await, "nobody knows");
     lost.store(false, Ordering::Relaxed);
     assert_eq!(settlement.owned().await, [(NUMBER, ari.id)]);
-    assert_eq!(all(&bo.player.pushed(), OWNER).len(), 2);
+    assert_eq!(all(&bo.player.pushed(), OWNER).len(), 3);
     let received = ari.act(QUERY_HOUSE, &[]).await;
     assert_eq!(home(&received), Some(CRYSTAL_PLACE));
 
@@ -555,7 +555,7 @@ async fn owners_are_right_again_after_an_answer_was_lost() {
 fn assert_free(received: &[Received], why: &str) {
     let owners = all(received, OWNER);
     let owners: Vec<u32> = owners.iter().map(|it| word(it, 9)).collect();
-    assert_eq!(owners, [0, 0], "{why}");
+    assert_eq!(owners, [0, 0, 0], "{why}");
 }
 
 #[tokio::test]

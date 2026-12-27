@@ -1390,8 +1390,8 @@ async fn containers_are_filled_and_looted() {
         let reach = async |id: u32| {
             let contents = inventory(&*store, CHEST).await;
             let mut has = inventory(&*store, ari).await;
-            let item = contents.items().iter().find(|item| item.id == id);
-            has.reach_into(CHEST, &contents, item.unwrap().clone());
+            assert!(contents.items().iter().any(|item| item.id == id));
+            has.reach_into(CHEST, &contents, None);
             has
         };
         let planned = reach(dagger).await.put(dagger, 0, 0).unwrap().0;

@@ -11,6 +11,7 @@ use super::chests::Chests;
 use super::homes::{self, Homes};
 use super::view::{Outlook, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
+use crate::chests::Chest;
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::Grounds;
 use crate::items::definitions::by_class;
@@ -208,11 +209,25 @@ impl World {
                     && !self.lock().monsters.has(id);
                 match record.fixture(&definitions).filter(|_| is_free) {
                     Some(fixture) => {
-                        fixtures.insert(id, Arc::new(fixture));
+                        fixtures.insert(id, fixture);
                     }
                     None => problems.push(format!("UNUSABLE_FIXTURE 0x{id:08X}")),
                 }
             }
+            let grounds = fixtures.values().filter_map(|it| match &it.kind {
+                Kind::House(grounds) => grounds.clone(),
+                _ => None,
+            });
+            let grounds: Vec<Grounds> = grounds.collect();
+            for fixture in fixtures.values_mut() {
+                let cell = fixture.position.cell;
+                if let Kind::Chest(Chest::Storage { house }) = &mut fixture.kind {
+                    let around = grounds.iter().find(|it| it.cells.contains(&cell));
+                    *house = around.map(|it| it.house);
+                }
+            }
+            let fixtures = fixtures.into_iter().map(|(id, it)| (id, Arc::new(it)));
+            let fixtures: BTreeMap<u32, Arc<Fixture>> = fixtures.collect();
             let homes = homes::load(store).await?;
             let chests = Chests::new(fixtures.values());
             let mut state = self.lock();
@@ -248,6 +263,13 @@ impl World {
         let crystal =
             parts.find(|it| matches!(&it.kind, Kind::Crystal(offer) if offer.number == house));
         crystal.cloned()
+    }
+
+    /// The chests in a house.
+    pub(crate) fn chests_of(&self, house: u32) -> Vec<u32> {
+        let parts = self.fixtures.all().filter(|it| it.house() == Some(house));
+        let chests = parts.filter(|it| matches!(it.kind, Kind::Chest(_)));
+        chests.map(|it| it.id).collect()
     }
 
     /// The house that this cell belongs to.

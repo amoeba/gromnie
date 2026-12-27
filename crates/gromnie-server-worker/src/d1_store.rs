@@ -659,10 +659,15 @@ impl D1Store {
     }
 
     async fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
-        let Purchase { house, now, deal } = purchase;
-        let [claim, pay, clean_up, note, unmark] = ownership::buy(None);
+        let Purchase {
+            house,
+            now,
+            deal,
+            chests,
+        } = purchase;
+        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(None, chests);
         let claim = (claim, &[buyer, *house, *now][..]);
-        let after = vec![note, unmark];
+        let after = vec![empty, note, unmark];
         self.pay_for_house(buyer, *house, deal, claim, [pay, clean_up], after)
             .await
     }

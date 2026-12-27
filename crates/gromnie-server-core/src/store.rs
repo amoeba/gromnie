@@ -1703,7 +1703,12 @@ impl Store for MemoryStore {
             let Some(buyer) = characters.find(|it| it.id == character_id) else {
                 return Ok(false);
             };
-            let Purchase { house, now, deal } = purchase;
+            let Purchase {
+                house,
+                now,
+                deal,
+                chests,
+            } = purchase;
             let last = houses.purchases.get(&buyer.account);
             if houses.owned.contains_key(house)
                 || houses.owned.values().any(|it| it.account == buyer.account)
@@ -1712,6 +1717,7 @@ impl Store for MemoryStore {
             {
                 return Ok(false);
             }
+            items.remove_owners(chests);
             houses.purchases.insert(buyer.account.clone(), *now);
             let owned = OwnedHouse {
                 house: *house,

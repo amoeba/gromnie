@@ -230,6 +230,7 @@ mod tests {
     use crate::killers::KillerStatus;
     use crate::movement::{Forward, Position};
     use crate::store::Played;
+    use crate::world::containers::Reached;
     use crate::world::fights::MAX_WAITING;
     use crate::world::{Sighting, World};
 
@@ -330,7 +331,11 @@ mod tests {
             place: 0,
         };
         player.look_into(corpse, vec![apple]);
-        assert_eq!(player.reach_into(5), Some(Ok(corpse)));
+        let reached = Reached {
+            container: corpse,
+            room: None,
+        };
+        assert_eq!(player.reach_into(5), Some(Ok(reached)));
         hurt(&world, 0.3, u32::MAX);
         world.expire(0.4);
         assert!(!world.lock().opened.has(corpse));

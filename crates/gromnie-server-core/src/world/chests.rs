@@ -1,4 +1,5 @@
-//! Chests that players unlock with a key, and then look into: see `containers`.
+//! Chests that players look into: see `containers`. Some have to be unlocked with a key
+//! first, and in those in houses, players keep their things.
 //!
 //! In the captures, the chest in Holtburg locked again whenever somebody closed it, and
 //! had everything in it again the next time.
@@ -14,7 +15,7 @@ use asheron_rs::enums::WeenieError;
 use super::containers::{Container, Opening};
 use super::fixtures::Door;
 use super::{Presence, State};
-use crate::chests::Chest;
+use crate::chests::{Capacity, Chest, Treasure};
 use crate::fixtures::{Fixture, Kind};
 use crate::items::NewItem;
 
@@ -24,7 +25,7 @@ const KEPT_FOR: f64 = 10.0;
 
 struct Placed {
     fixture: Arc<Fixture>,
-    /// Who unlocked it, and when. `None` if it's locked.
+    /// Who unlocked it, and when. `None` if it's locked. Those in houses never are.
     unlocked: Option<(u32, f64)>,
     is_open: bool,
     /// How often it was opened or closed.
@@ -37,9 +38,10 @@ struct Placed {
 }
 
 impl Placed {
-    fn chest(&self) -> Option<&Chest> {
+    /// `None` if it's in a house.
+    fn treasure(&self) -> Option<&Treasure> {
         match &self.fixture.kind {
-            Kind::Chest(chest) => Some(chest),
+            Kind::Chest(chest) => chest.treasure(),
             _ => None,
         }
     }
@@ -76,7 +78,7 @@ impl Chests {
         Some(Door {
             is_open: placed.is_open,
             moves: placed.moves,
-            is_locked: placed.unlocked.is_none(),
+            is_locked: placed.treasure().is_some() && placed.unlocked.is_none(),
             turns: placed.turns,
         })
     }
@@ -90,8 +92,19 @@ impl Chests {
         })
     }
 
+    /// The house that a chest is in, if players keep their things in it, or `None` within
+    /// that if it isn't in one.
+    pub(super) fn storage(&self, id: u32) -> Option<(Option<u32>, Capacity)> {
+        match &self.0.get(&id)?.fixture.kind {
+            Kind::Chest(chest @ Chest::Storage { house }) => Some((*house, chest.capacity())),
+            _ => None,
+        }
+    }
+
+    /// Whether its lock lets them.
     pub(super) fn may_open(&self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
-        let Some(placed) = self.0.get(&id) else {
+        let placed = self.0.get(&id).filter(|it| it.treasure().is_some());
+        let Some(placed) = placed else {
             return Ok(());
         };
         let name = &placed.fixture.name;
@@ -104,10 +117,11 @@ impl Chests {
         }
     }
 
-    /// What it should have, unless the store has it already.
+    /// What it should have, unless the store has it already. What's in a house is always
+    /// only in the store.
     pub(super) fn unstored(&self, id: u32) -> Option<Vec<NewItem>> {
         let placed = self.0.get(&id).filter(|it| !it.is_filled)?;
-        Some(placed.chest()?.contents.clone())
+        Some(placed.treasure()?.contents.clone())
     }
 
     pub(super) fn has_stored(&mut self, id: u32) {
@@ -145,8 +159,10 @@ impl State {
             if chest.is_open {
                 chest.is_open = false;
                 chest.moves = chest.moves.wrapping_add(1);
-                chest.is_filled = false;
-                chest.turn(None);
+                if chest.treasure().is_some() {
+                    chest.is_filled = false;
+                    chest.turn(None);
+                }
             }
         });
     }
@@ -162,12 +178,14 @@ impl Presence {
         let session = state.sessions.get(&self.character);
         let here = session.map(|session| *session.body.position());
         let seen = here.and_then(|here| self.fixture_in_sight(&here, id));
-        let Some(placed) = state.chests.0.get(&id).filter(|_| seen.is_some()) else {
+        let placed = state.chests.0.get(&id).filter(|_| seen.is_some());
+        let placed = placed.and_then(|it| Some((it, it.treasure()?)));
+        let Some((placed, treasure)) = placed else {
             return Some(WeenieError::YouCannotLockOrUnlockThat);
         };
         if placed.is_open || state.opened.has(id) {
             Some(WeenieError::YouCannotLockWhatIsOpen)
-        } else if !placed.chest().is_some_and(|chest| chest.opens_with(key)) {
+        } else if !treasure.opens_with(key) {
             Some(WeenieError::KeyDoesntFitThisLock)
         } else if placed.unlocked.is_some() {
             Some(WeenieError::LockAlreadyUnlocked)
