@@ -25,7 +25,8 @@ impl Connection {
         let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
         let bolt = bolt.map(Duration::from_secs_f64);
         let earned = self.earned_in(now);
-        let actions = craft.into_iter().chain(meal).chain(healing);
+        let loss = self.may_have_lost_house.then_some(Duration::ZERO);
+        let actions = craft.into_iter().chain(loss).chain(meal).chain(healing);
         let actions = actions
             .chain(turning)
             .chain(reading)
@@ -45,6 +46,10 @@ impl Connection {
         outputs.extend(self.hear_of_death());
         outputs.extend(self.go_on_with_bolts());
         let now = (self.now_fn)();
+        if self.may_have_lost_house {
+            outputs.extend(self.finish_loss().await);
+            return outputs;
+        }
         let reading = self.reading.take_if(|it| it.time_left(now).is_zero());
         if let Some(reading) = reading {
             if self.is_in_world() {

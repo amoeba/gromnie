@@ -177,6 +177,8 @@ pub(crate) enum News {
         from: String,
         gift: String,
     },
+    /// Something happened to this player's house.
+    Rent(homes::RentNews),
 }
 
 /// Chat that everyone near, or in a channel, gets.
