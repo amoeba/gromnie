@@ -105,14 +105,8 @@ pub(crate) fn starting(heritage: u32, skills: &Skills) -> Vec<NewItem> {
         return Vec::new();
     }
     vec![
-        NewItem {
-            class: TRAINING_SHORTBOW,
-            amount: 1,
-        },
-        NewItem {
-            class: TRAINING_ARROW,
-            amount: 250,
-        },
+        NewItem::new(TRAINING_SHORTBOW, 1),
+        NewItem::new(TRAINING_ARROW, 250),
     ]
 }
 

@@ -80,6 +80,8 @@ struct Lying {
     corpse: Arc<Corpse>,
     /// Who may open it first: whoever killed the monster, or the player whose it is.
     first: Option<u32>,
+    /// If a player killed a Player Killer: who may do that too.
+    looter: Option<u32>,
     /// How long only they may, in seconds, unless they had closed it again. `None` is for
     /// as long as it's there.
     kept_for: Option<f64>,
@@ -151,14 +153,18 @@ impl Corpses {
         let is_kept = lying
             .kept_for
             .is_none_or(|kept_for| (0.0..kept_for).contains(&age));
-        let is_theirs = lying.first.is_none_or(|first| first == character);
+        let is_theirs =
+            lying.first.is_none_or(|first| first == character) || lying.looter == Some(character);
         if is_theirs || lying.is_looted || !is_kept {
             return Ok(());
         }
         let name = lying.corpse.name();
-        Err(Opening::Refused(format!(
-            "You do not yet have the right to loot the {name}."
-        )))
+        Err(Opening::Refused(match lying.looter {
+            Some(_) => format!(
+                "You may not loot the {name} because the death was caused by a player killer."
+            ),
+            None => format!("You do not yet have the right to loot the {name}."),
+        }))
     }
 
     pub(super) fn closed(&mut self, now: f64, id: u32, is_empty: Option<bool>) {
@@ -208,6 +214,7 @@ impl State {
         let lying = Lying {
             corpse: Arc::new(corpse),
             first: killer,
+            looter: None,
             kept_for: Some(KEPT_FOR),
             since: now,
             until: now + lasts,
@@ -230,6 +237,7 @@ impl State {
         let lying = Lying {
             corpse: Arc::new(corpse),
             first: Some(record.character_id),
+            looter: record.looter,
             // As in ACE, others can't until then.
             kept_for: None,
             since: record.since,
@@ -430,6 +438,7 @@ mod tests {
             heritage_group: 1,
             gender: 1,
             killer: "Tan Rat".into(),
+            looter: None,
             place: Position::HOLTBURG.to_text(),
             since: 10_000.0,
             until: 13_600.0,

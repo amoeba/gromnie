@@ -21,16 +21,16 @@ pub(super) enum Fate {
     Dead(f64),
 }
 
-/// How much of a monster's health each player took.
+/// How much of the health of a monster, or of a player, each player took.
 #[derive(Debug, Default)]
 pub(super) struct Harm(BTreeMap<u32, f64>);
 
 impl Harm {
-    fn add(&mut self, by: u32, damage: u32) {
+    pub(super) fn add(&mut self, by: u32, damage: u32) {
         *self.0.entry(by).or_default() += f64::from(damage);
     }
 
-    /// The monster got this much back of what it was `missing`. That counts against
+    /// It got this much back of what it was `missing`. That counts against
     /// everyone alike, as in ACE (`OnHealInternal` in `DamageHistory.cs`).
     pub(super) fn heal(&mut self, healed: u32, missing: u32) {
         if healed >= missing {
@@ -44,7 +44,7 @@ impl Harm {
     }
 
     /// Who did it the most damage.
-    fn most(&self) -> Option<u32> {
+    pub(super) fn most(&self) -> Option<u32> {
         let mut all = self.0.iter();
         let first = all.next()?;
         let most = all.fold(
@@ -85,7 +85,11 @@ enum Event {
     Death {
         /// Player Killers Lite lose nothing to each other.
         is_weaker: bool,
+        /// If a player killed a Player Killer: see `CharacterStats::respite_until`.
+        respite_until: Option<u32>,
     },
+    /// It killed a Player Killer at this time, in seconds.
+    Kill(u64),
 }
 
 impl Earned {
@@ -97,8 +101,15 @@ impl Earned {
         }
     }
 
-    pub(super) fn die(&mut self, is_weaker: bool) {
-        self.0.push(Event::Death { is_weaker });
+    pub(super) fn die(&mut self, is_weaker: bool, respite_until: Option<u32>) {
+        self.0.push(Event::Death {
+            is_weaker,
+            respite_until,
+        });
+    }
+
+    pub(super) fn kill(&mut self, at: u64) {
+        self.0.push(Event::Kill(at));
     }
 
     pub(super) fn has_died(&self) -> bool {
@@ -117,7 +128,7 @@ impl Earned {
         self.has_died() && stats.enchantments.purge()
     }
 
-    /// Only the part about deaths, apart from the spells.
+    /// Only the part about deaths and kills, apart from the spells.
     pub(super) fn weaken(&self, stats: &mut CharacterStats) {
         for event in &self.0 {
             event.weaken(stats);
@@ -127,8 +138,18 @@ impl Earned {
 
 impl Event {
     fn weaken(&self, stats: &mut CharacterStats) {
-        if let Self::Death { is_weaker: true } = self {
-            stats.weaken();
+        match self {
+            Self::Death {
+                is_weaker,
+                respite_until,
+            } => {
+                if *is_weaker {
+                    stats.weaken();
+                }
+                stats.respite_until = respite_until.or(stats.respite_until);
+            }
+            Self::Kill(at) => stats.killed_at = Some(*at),
+            Self::Experience(_) => {}
         }
     }
 }
@@ -237,6 +258,18 @@ impl World {
         let state = self.lock();
         let session = state.sessions.get(&character);
         session.is_some_and(|session| session.leaves_at.is_none())
+    }
+
+    /// The respite of a character whose death isn't stored yet: see
+    /// `CharacterStats::respite_until`.
+    pub(crate) fn unstored_respite(&self, character: u32) -> Option<u32> {
+        let state = self.lock();
+        let events = state.earned.get(&character)?.0.iter();
+        let mut respites = events.rev().filter_map(|event| match event {
+            Event::Death { respite_until, .. } => *respite_until,
+            _ => None,
+        });
+        respites.next()
     }
 
     /// Take what happened to a character in fights and isn't stored.

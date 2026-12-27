@@ -27,7 +27,7 @@ use crate::bolts::HUMAN;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, damage, free_defense_chance,
     hit_chance, hit_location, natural_resistance, stamina_cost, strength_factor, swing,
-    swing_speed,
+    swing_damage, swing_speed,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
@@ -191,12 +191,15 @@ pub(crate) enum Fight {
     Fell(Fall),
     /// Dying made the player's character weaker.
     Weakened(Toll),
-    /// Another player killed them, so they aren't a player killer anymore. The number is
-    /// that of the change.
-    Pacified {
+    /// The player isn't a player killer anymore, or is one again, as another one killed
+    /// them. The number is that of the change.
+    Became {
         status: KillerStatus,
         number: u8,
+        reason: WeenieError,
     },
+    /// A player killed a Player Killer. Everyone in the world reads that.
+    Defeat(String),
     /// A player died. Everyone near reads that, and they do too.
     PlayerDied {
         message: String,
@@ -872,7 +875,8 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return false;
         };
-        let weapon_time = session.weapon().map_or(UNARMED_TIME, |weapon| weapon.time);
+        let weapon = session.weapon();
+        let weapon_time = weapon.as_ref().map_or(UNARMED_TIME, |weapon| weapon.time);
         let Some(attack) = &mut session.attack else {
             return false;
         };
@@ -908,6 +912,7 @@ impl State {
         }
         let swing = swing(
             state.motion.stance,
+            weapon.map(|weapon| weapon.kind),
             &attack.order.height,
             attack.order.power,
         );
@@ -976,8 +981,11 @@ impl State {
             return;
         };
         let here = *session.body.position();
+        let stance = session.body.state().motion.stance;
+        // As the swing looked, which may have taken the last stamina
+        let kind_of = |weapon: DamageType| swing_damage(weapon, stance, power);
         // In the captures, the exhausted hit as with an empty power bar.
-        let power = if session.is_exhausted() { 0.0 } else { power };
+        let hit_power = if session.is_exhausted() { 0.0 } else { power };
         let traits = &session.details.traits;
         let weapon = session.weapon();
         let skill = traits.melee_attack(weapon.as_ref().map(|weapon| weapon.skill));
@@ -992,7 +1000,7 @@ impl State {
                     most,
                     ..weapon.damage
                 },
-                weapon.kind,
+                kind_of(weapon.kind),
             )
         });
         let attempt = Attempt {
@@ -1003,7 +1011,7 @@ impl State {
             is_missile: false,
             weapon: whole,
             kind,
-            power,
+            power: hit_power,
             attribute: strength_factor(strength),
             from: here,
         };
@@ -1280,6 +1288,7 @@ mod tests {
     use crate::monsters::{MonsterRecord, temporary};
     use crate::movement::Jump;
     use crate::store::MemoryStore;
+    use crate::world::tests::held_dagger;
     use crate::world::{Sighting, World};
 
     /// A world with this monster 1 m from a player who's ready to fight.
@@ -1484,32 +1493,59 @@ mod tests {
         assert_eq!(defense(0), 0);
     }
 
+    /// What a player's swings and hits with the whole power bar are like, while they always
+    /// have this much stamina.
+    async fn hits_with(held: &[Item], stamina: u32) -> (Vec<Command>, Vec<(DamageType, u32)>) {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.hold(held);
+        player.change_stance(0.0, CombatMode::MELEE);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
+        let (mut swings, mut hits) = (Vec::new(), Vec::new());
+        for step in 0..500 {
+            {
+                let mut state = world.lock();
+                let details = &mut state.sessions.get_mut(&1).unwrap().details;
+                details.traits.vitals[STAMINA] = stamina;
+            }
+            let now = f64::from(step);
+            world.expire(now);
+            for fight in fights(&mut player, now) {
+                match fight {
+                    Fight::Swing(strike) => swings.push(strike.command),
+                    Fight::Hit { kind, damage, .. } => hits.push((kind, damage)),
+                    _ => {}
+                }
+            }
+        }
+        (swings, hits)
+    }
+
     #[tokio::test]
     async fn the_exhausted_hit_as_with_an_empty_power_bar() {
         for (stamina, most) in [(0, 20), (60, 60)] {
-            let (world, mut player, id) = ready(|_| {}).await;
-            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
-            let mut hits = Vec::new();
-            for step in 0..500 {
-                {
-                    let mut state = world.lock();
-                    let details = &mut state.sessions.get_mut(&1).unwrap().details;
-                    details.traits.vitals[1] = stamina;
-                }
-                let now = f64::from(step);
-                world.expire(now);
-                hits.extend(
-                    fights(&mut player, now)
-                        .iter()
-                        .filter_map(|fight| match fight {
-                            Fight::Hit { damage, .. } => Some(*damage),
-                            _ => None,
-                        }),
-                );
-            }
-            let top = hits.iter().max().copied().unwrap_or_default();
+            let (_, hits) = hits_with(&[], stamina).await;
+            let top = hits.iter().map(|hit| hit.1).max().unwrap_or_default();
             assert!((most / 2..=most).contains(&top), "{top} with {stamina}");
         }
+    }
+
+    /// The kind of damage is that of the swing that everyone saw.
+    #[tokio::test]
+    async fn the_exhausted_still_slash() {
+        let mut tops = Vec::new();
+        for stamina in [0, 60] {
+            let (swings, hits) = hits_with(&[held_dagger()], stamina).await;
+            assert!(!swings.is_empty());
+            assert!(swings.iter().all(|it| *it == Command::SlashHigh));
+            assert!(hits.iter().all(|hit| hit.0 == DamageType::SLASHING));
+            tops.push(hits.iter().map(|hit| hit.1).max().unwrap_or_default());
+        }
+        // The most is a critical hit, whose damage isn't left to chance. An empty power bar
+        // leaves a third of what a full one does.
+        assert!(
+            tops[0] > 0 && tops[1].abs_diff(3 * tops[0]) <= 3,
+            "{tops:?}"
+        );
     }
 
     /// Whether a swing began at `now`, and didn't hit or miss yet.

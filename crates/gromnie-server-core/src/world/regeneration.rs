@@ -26,6 +26,10 @@ impl State {
             if vitals == before {
                 continue;
             }
+            if vitals[0] > before[0] {
+                let missing = traits.max_vitals[0].saturating_sub(before[0]);
+                session.harm.heal(vitals[0] - before[0], missing);
+            }
             for (index, vital) in vitals.into_iter().enumerate() {
                 if vital != before[index] {
                     session.tell_own(Fight::OwnVital(index, vital));

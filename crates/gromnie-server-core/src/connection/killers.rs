@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use asheron_rs::enums::{PropertyInt, Sound, WeenieError};
+use asheron_rs::enums::{CharacterOptions2, PropertyInt, Sound, WeenieError};
 use asheron_rs::messages::s2c::QualitiesUpdateInt;
 use asheron_rs::types::ObjectId;
 
@@ -13,6 +13,10 @@ use super::waking::time_left;
 use crate::killers::{KillerStatus, TURNING_TIME};
 use crate::movement::Position;
 use crate::protocol::{OPCODE_QUALITIES_UPDATE_INT, encode_message};
+
+/// The number of the option to read who defeated which Player Killer, from ACE's
+/// CharacterOption (`ListenToPKDeathMessages`). Clients leave out those lines without it.
+const READ_DEFEATS: u32 = 0x34;
 
 /// Someone who becomes a Player Killer Lite in a moment.
 #[derive(Debug)]
@@ -71,6 +75,26 @@ impl Connection {
             }
             Some(Err(reason)) => self.build_error(reason),
             None => Vec::new(),
+        }
+    }
+
+    /// Change the option to read who was defeated, if it's that one. Returns whether it is.
+    pub(super) async fn handle_defeat_option(&self, option: u32, on: bool) -> bool {
+        if option == READ_DEFEATS {
+            self.read_defeats(on).await;
+        }
+        option == READ_DEFEATS
+    }
+
+    pub(super) async fn set_defeat_option(&self, all: CharacterOptions2) {
+        self.read_defeats(all.contains(CharacterOptions2::HEAR_PKDEATH))
+            .await;
+    }
+
+    async fn read_defeats(&self, on: bool) {
+        // Only if no other connection plays the character by now.
+        if self.presence.as_ref().is_some_and(|it| !it.is_replaced()) {
+            self.save(|stats| stats.ignores_defeats = !on).await;
         }
     }
 

@@ -96,7 +96,9 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
 `LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`, and for fights
 `CommunicationWeenieErrorWithString` and the messages of Fighting monsters in melee,
-Casting spells and Players who die.
+Casting spells and Players who die. Player Killers use the same messages, and those of the
+corpses of players. The option to read who was defeated uses the same as the one to accept
+gifts, and `LoginPlayerDescription`.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |

@@ -21,10 +21,7 @@ fn stores() -> [Box<dyn Store>; 2] {
 /// A new character with this many books.
 async fn add(store: &dyn Store, name: &str, books: usize) -> u32 {
     store.create_account(name, "pw", 0.0).await.unwrap();
-    let book = NewItem {
-        class: PARCHMENT,
-        amount: 1,
-    };
+    let book = NewItem::new(PARCHMENT, 1);
     let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
     let books = vec![book; books];
     let created = store.create_character(name, name, setup, 0.0, Some(&stats), &books);
