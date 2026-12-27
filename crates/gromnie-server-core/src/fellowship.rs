@@ -482,6 +482,8 @@ impl Fellowships {
         self.membership.insert(actor, id);
         self.decide_sharing(id);
         let mut outbox = self.request_update(actor, true);
+        // In a capture, the others weren't told either that this changed how they share. Their
+        // clients found out with the next full update.
         if let Some(fellow) = self.online.get(&actor).cloned().map(Arc::new) {
             let tell = |member: &u32| (*member, Event::Joined(fellow.clone()));
             outbox.extend(others.iter().map(tell));
@@ -918,6 +920,36 @@ mod tests {
         f.act(NOW, 2, Action::Quit { disband: false });
         assert_eq!(f.shares(1), [(1, 1.0)]);
         assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::Nothing);
+    }
+
+    #[test]
+    fn whoever_joins_can_change_how_fellows_share() {
+        for (level, sharing, shares) in [
+            (25, Sharing::Evenly, 2),
+            (28, Sharing::ByLevel, 2),
+            (31, Sharing::Nothing, 1),
+        ] {
+            let mut f = Fellowships::default();
+            for (id, level) in [(1, 20), (2, level)] {
+                f.enter(Fellow {
+                    level,
+                    ..fellow(id)
+                });
+            }
+            f.act(NOW, 1, create("F"));
+            assert_eq!(f.shares(1), [(1, 1.0)]);
+            let invite = f.act(NOW, 1, Action::Recruit { target: 2 });
+            let [(2, Event::Invite { context, .. })] = invite[..] else {
+                panic!("{invite:?}");
+            };
+            let accept = true;
+            let told = f.act(NOW, 2, Action::Answer { context, accept });
+            let [(2, Event::Update(update)), (1, Event::Joined(_))] = &told[..] else {
+                panic!("{told:?}");
+            };
+            assert_eq!(update.sharing, sharing);
+            assert_eq!(f.shares(1).len(), shares);
+        }
     }
 
     #[test]
