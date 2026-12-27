@@ -29,6 +29,7 @@ mod gifts;
 mod hand_ins;
 mod inscriptions;
 mod items;
+mod killers;
 mod log_off;
 mod looks;
 mod moderation;
@@ -66,6 +67,7 @@ use asheron_rs::readers::ACDataType;
 use crate::appearance::Appearance;
 use crate::fellowship::Fellow;
 use crate::fragments::FragmentAssembler;
+use crate::killers::KillerStatus;
 use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
 use crate::passwords::Passwords;
@@ -103,6 +105,8 @@ pub struct Connection {
     waiting: Option<books::Waiting>,
     /// While the character claps.
     crafting: Option<crafting::Crafting>,
+    /// While the character becomes a Player Killer Lite.
+    turning: Option<killers::Turning>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -130,6 +134,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            turning: None,
             login: None,
             trusts_sender: false,
         }
@@ -727,6 +732,7 @@ impl Connection {
                             id: parsed_enter.character_id,
                             name: name.clone(),
                             appearance: Appearance { setup, look },
+                            killer_status: KillerStatus::default(),
                         };
                         let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();

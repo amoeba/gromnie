@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use asheron_rs::enums::{
     ACBaseQualitiesFlags, ACQualitiesFlags, CharacterOptions2, ChatFragmentType, GameMessageGroup,
-    PropertyDataId, PropertyInt, PropertyInt64, PropertyString,
+    ObjectDescriptionFlag, PropertyDataId, PropertyInt, PropertyInt64, PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
 use asheron_rs::types::ObjectId;
@@ -29,6 +29,7 @@ use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::items::moves::Inventory;
 use crate::items::{MAX_PACK_ITEMS, MAX_SIDE_PACKS};
+use crate::killers::KillerStatus;
 use crate::movement::{INSTANCE_SEQUENCE, Snapshot};
 use crate::protocol;
 use crate::protocol::{
@@ -88,7 +89,7 @@ pub(crate) fn encode_login_player_description(
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
-    let int_props: [(u32, i32); 8] = [
+    let int_props: [(u32, i32); 9] = [
         (PropertyInt::TotalSkillCredits as u32, total_credits as i32),
         (
             PropertyInt::AvailableSkillCredits as u32,
@@ -100,6 +101,11 @@ pub(crate) fn encode_login_player_description(
             setup.heritage_group as i32,
         ),
         (PropertyInt::Gender as u32, setup.gender as i32),
+        // Nobody is anything else when they enter.
+        (
+            PropertyInt::PlayerKillerStatus as u32,
+            KillerStatus::default().number(),
+        ),
         // Retail sends it even if it's 0.
         (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
         (
@@ -328,7 +334,11 @@ pub(crate) fn encode_player_create_object(avatar: &Avatar, state: &Snapshot) -> 
     write_packed(&mut out, 1); // WeenieClassId
     write_packed(&mut out, 0); // Icon
     write_u32s(&mut out, &[0x10]); // ItemType::CREATURE
-    write_u32s(&mut out, &[0x04 | 0x08 | 0x10]); // STUCK|PLAYER|ATTACKABLE
+    let behavior = ObjectDescriptionFlag::STUCK
+        | ObjectDescriptionFlag::PLAYER
+        | ObjectDescriptionFlag::ATTACKABLE
+        | avatar.killer_status.flags();
+    write_u32s(&mut out, &[behavior.bits()]);
     align4(&mut out);
     write_u8_into(&mut out, MAX_PACK_ITEMS); // ItemsCapacity
     write_u8_into(&mut out, MAX_SIDE_PACKS); // ContainersCapacity

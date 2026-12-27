@@ -30,11 +30,6 @@ const CREATURE_PROFILE: u32 = 0x0100;
 /// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.
 const SHOW_ATTRIBUTES: u32 = 0x8;
 
-/// Someone who isn't a player killer, and can't be attacked by other players:
-/// ACE's PlayerKillerStatus.NPK, which is also what retail sent about most
-/// players.
-const NOT_A_PLAYER_KILLER: i32 = 0x2;
-
 /// Someone whom players can't attack: ACE's PlayerKillerStatus.RubberGlue, which
 /// is what retail sent about NPCs.
 const CANNOT_BE_ATTACKED: i32 = 0x10;
@@ -189,10 +184,13 @@ fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
             creature_type(sheet.heritage) as i32,
         ),
         // Retail only left this out if the player didn't see through a player
-        // killer, and there are none here.
+        // killer.
         (PropertyInt::Level, int(sheet.level)),
         (PropertyInt::Gender, int(sheet.gender)),
-        (PropertyInt::PlayerKillerStatus, NOT_A_PLAYER_KILLER),
+        (
+            PropertyInt::PlayerKillerStatus,
+            sheet.killer_status.number(),
+        ),
         (PropertyInt::HeritageGroup, int(sheet.heritage)),
         (PropertyInt::CharacterTitleId, int(traits.title)),
         // Retail sent it even if it's 0.

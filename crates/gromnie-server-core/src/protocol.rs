@@ -88,6 +88,7 @@ pub const OPCODE_EFFECTS_SOUND_EVENT: u32 = message_opcode!(EffectsSoundEvent);
 pub const OPCODE_EFFECTS_PLAY_SCRIPT_TYPE: u32 = message_opcode!(EffectsPlayScriptType);
 pub const OPCODE_ITEM_OBJ_DESC_EVENT: u32 = message_opcode!(ItemObjDescEvent);
 pub const OPCODE_ITEM_SET_STATE: u32 = message_opcode!(ItemSetState);
+pub const OPCODE_QUALITIES_UPDATE_INT: u32 = message_opcode!(QualitiesUpdateInt);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
@@ -122,6 +123,7 @@ macro_rules! action_opcode {
     };
 }
 
+pub const GAME_ACTION_ENTER_PK_LITE: u32 = action_opcode!(CharacterEnterPKLite);
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);

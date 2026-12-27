@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
+use crate::killers::KillerStatus;
 use crate::skills::{self, ASSESS_PERSON, DECEPTION};
 
 /// What a player chose about being examined. It's all off for new characters, as
@@ -81,6 +82,7 @@ pub(crate) struct Sheet {
     pub(crate) level: u32,
     pub(crate) heritage: u32,
     pub(crate) gender: u32,
+    pub(crate) killer_status: KillerStatus,
     pub(crate) traits: Traits,
     pub(crate) fellowship: Option<String>,
     pub(crate) allegiance: Option<Bond>,

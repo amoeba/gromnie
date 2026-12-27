@@ -826,6 +826,11 @@ impl Player {
             let milliseconds = time.as_micros().div_ceil(1000) as u64;
             self.now.fetch_add(milliseconds, Ordering::Relaxed);
         }
+        self.woken().await
+    }
+
+    /// The same, but without waiting for that time.
+    pub async fn woken(&mut self) -> Vec<Received> {
         let pushes = self.conn.wake().await;
         self.read(pushes)
     }
