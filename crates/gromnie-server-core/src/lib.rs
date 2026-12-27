@@ -98,6 +98,7 @@ pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;
 pub mod squelch;
+pub mod stamps;
 pub mod store;
 mod throttle;
 mod time_played;

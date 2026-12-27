@@ -20,6 +20,10 @@ pub(super) struct ItemSheet {
     /// when the book is opened, as in retail.
     pub(super) pages: Option<(u32, u32)>,
     pub(super) inscription: Option<Inscription>,
+    /// `BondedStatus` and `AttunedStatus`
+    pub(super) bonded: Option<u8>,
+    pub(super) attuned: Option<u8>,
+    pub(super) description: Option<String>,
 }
 
 /// Whether players can inscribe this. The client only offers it for items with
@@ -51,13 +55,19 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::AppraisalPages, int(pages)));
         ints.push((PropertyInt::AppraisalMaxPages, int(max_pages)));
     }
-    let strings = sheet.inscription.map(|inscription| {
-        [
-            (PropertyString::Inscription, inscription.text),
-            (PropertyString::ScribeName, inscription.scribe),
-        ]
-    });
-    properties(target, ints, strings.into_iter().flatten().collect())
+    let bonds = [
+        (PropertyInt::Bonded, sheet.bonded),
+        (PropertyInt::Attuned, sheet.attuned),
+    ];
+    let bonds = bonds.into_iter();
+    ints.extend(bonds.filter_map(|(key, status)| Some((key, status?.into()))));
+    let description = sheet.description;
+    let mut strings = Vec::from_iter(description.map(|text| (PropertyString::LongDesc, text)));
+    if let Some(inscription) = sheet.inscription {
+        strings.push((PropertyString::Inscription, inscription.text));
+        strings.push((PropertyString::ScribeName, inscription.scribe));
+    }
+    properties(target, ints, strings)
 }
 
 impl Connection {
@@ -96,6 +106,9 @@ impl Connection {
             burden,
             pages: book.map(|book| (book.pages.len() as u32, book.max_pages)),
             inscription,
+            bonded: stack.definition.bonded,
+            attuned: stack.definition.attuned,
+            description: stack.definition.description.clone(),
         })
     }
 
@@ -167,7 +180,15 @@ mod tests {
         let all = temporary().into_iter();
         let mut inscribable: Vec<_> = all.filter(is_inscribable).collect();
         let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
-        let wearable = ["Dagger", "Buckler", "Cloth Cap", "Shirt", "Pants", "Shoes"];
+        let wearable = [
+            "Dagger",
+            "Buckler",
+            "Cloth Cap",
+            "Shirt",
+            "Pants",
+            "Shoes",
+            "Brogord's Axe",
+        ];
         assert_eq!(
             names,
             [&["Sack", "Book", "Parchment"][..], &wearable].concat()
