@@ -1,10 +1,9 @@
 //! End-to-end tests for the Cloudflare Worker driver with D1 storage.
 //!
 //! Each test boots `wrangler dev` (local D1) and drives the worker with the
-//! real `gromnie-client` over UDP. Tests are gated behind
-//! `GROMNIE_E2E_WORKER=1` — they need `wrangler` on PATH, a built worker
-//! (`build/index.js`; run `worker-build --release --panic-unwind` first) and
-//! take ~30-60s each. `GROMNIE_E2E_WORKER=workerd` uses workerd with
+//! real `gromnie-client` over UDP. They need `npx` and a built worker, so they
+//! only run with `--ignored`. Build it again after each change: the tests can't
+//! tell whether it's an old one. `GROMNIE_E2E_WORKER=workerd` uses workerd with
 //! `workerd.capnp` instead, which is how to self-host it.
 
 use std::io::{Cursor, Read, Write};
@@ -36,27 +35,20 @@ use gromnie_server_core::{monsters, npcs, portals};
 /// The ID of the first character on a new server.
 const FIRST_ID: u32 = 0x5000_0001;
 
-fn gate() -> bool {
-    if std::env::var("GROMNIE_E2E_WORKER").is_err() {
-        eprintln!("skipping worker e2e (set GROMNIE_E2E_WORKER=1)");
-        return false;
-    }
-    if Command::new("npx")
-        .arg("wrangler@latest")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping worker e2e (npx wrangler not available)");
-        return false;
-    }
-    if !std::path::Path::new("build/index.js").exists() {
-        eprintln!(
-            "skipping worker e2e (build/index.js missing — run `worker-build --release --panic-unwind`)"
-        );
-        return false;
-    }
-    true
+/// Whether to run the worker with workerd instead of `wrangler dev`.
+fn uses_workerd() -> bool {
+    std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime == "workerd")
+}
+
+/// Fail if there's nothing to test. If the tests only skipped themselves, they'd
+/// look like they passed.
+fn require_worker() {
+    assert!(
+        Path::new("build/index.js").exists(),
+        "there's no worker in build/. Run `worker-build --release --panic-unwind` in crates/gromnie-server-worker first"
+    );
+    let npx = Command::new("npx").arg("--version").output();
+    assert!(npx.is_ok(), "npx isn't installed: {npx:?}");
 }
 
 fn free_udp_port() -> u16 {
@@ -126,7 +118,7 @@ database_id = "00000000-0000-0000-0000-000000000003"
         let log = std::fs::File::create(temp_dir.join("wrangler.log")).unwrap();
         let log2 = log.try_clone().unwrap();
         let mut cmd = Command::new("npx");
-        if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime == "workerd") {
+        if uses_workerd() {
             std::fs::create_dir_all(persist).unwrap();
             cmd.args(["--yes", "workerd@latest", "serve", "--experimental"])
                 .args(["--verbose", "workerd.capnp"])
@@ -258,10 +250,9 @@ fn kill_tree(pid: u32) {
 use std::os::unix::process::CommandExt;
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_flow_and_durability() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -347,10 +338,9 @@ async fn worker_d1_flow_and_durability() {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_chat_echo() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -441,10 +431,9 @@ fn login_request_with(account: &str, password: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_accepts_several_new_accounts() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -473,10 +462,9 @@ async fn worker_d1_accepts_several_new_accounts() {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_registers_a_name_with_one_password() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -541,10 +529,9 @@ fn is_let_in(socket: &UdpSocket) -> Option<bool> {
 
 /// The real client's login has to fail at once, and say why.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_explains_a_wrong_password() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port = free_udp_port();
     let persist = std::env::temp_dir().join(format!(
@@ -585,10 +572,9 @@ fn auth_database(dir: &std::path::Path) -> Option<rusqlite::Connection> {
 
 /// Older versions stored passwords as plain text.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_refuses_accounts_from_an_older_version() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-plain",
@@ -717,10 +703,9 @@ impl SkillClient {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_stores_skills() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     const HEALING: usize = 21;
     const COOKING: u32 = 39;
@@ -772,10 +757,9 @@ async fn worker_d1_stores_skills() {
 
 /// Anyone can send a login that seems to come from a player's address.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn other_logins_do_not_keep_a_player_out() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (port_udp, port_http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -866,10 +850,9 @@ async fn sees(client: &GromnieClient, expected: &[&str], timeout: Duration) {
 
 /// Each player has their own UDP flow, and so their own worker invocation.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn players_meet_across_worker_invocations() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -994,10 +977,9 @@ impl QuietClient {
 }
 
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn held_back_movement_is_told_when_nobody_sends_anything() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let port_udp = free_udp_port();
     let port_http = free_http_port();
@@ -1061,10 +1043,9 @@ fn file_with(dir: &Path, table: &str) -> Option<PathBuf> {
 
 /// Characters whose IDs are from before those were in retail's range.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_refuses_old_character_ids() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-ids",
@@ -1104,10 +1085,9 @@ async fn worker_d1_refuses_old_character_ids() {
 /// A new character has items, and the operator gives them another with the SQL in
 /// the README. This also shows that D1 allows what the schema does to number items.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-items",
@@ -1251,7 +1231,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     drop(worker);
 
     // workerd without wrangler has no way to run SQL from outside.
-    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+    if !uses_workerd() {
         let has = inventory(&file, owner).await;
         let merge = statements(owner, &has.merge(newest, new, 2).unwrap().0);
         let split = statements(owner, &has.split(new, 0, 0, 1).unwrap().0);
@@ -1347,10 +1327,9 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
 
 /// What's in books is in the world database, line breaks included.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_opens_books_and_keeps_what_is_written() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     const GUIDE: u32 = 29328;
     const BOOK: u32 = 0x8000_0100;
@@ -1424,7 +1403,7 @@ async fn worker_d1_opens_books_and_keeps_what_is_written() {
     drop(worker);
 
     // Pages go with their book. workerd without wrangler can't run this.
-    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+    if !uses_workerd() {
         let count = || {
             let sql = "SELECT COUNT(*) FROM item_pages";
             shard
@@ -1440,10 +1419,9 @@ async fn worker_d1_opens_books_and_keeps_what_is_written() {
 
 /// D1 has to accept the schemas for NPCs and monsters, and give all of them back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_shows_the_npcs_and_monsters() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1477,10 +1455,9 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
 
 /// D1 has to accept the schema for portals, and give them back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_shows_portals() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-portals",
@@ -1526,10 +1503,9 @@ async fn worker_d1_shows_portals() {
 
 /// D1 has to store where characters are, and give it back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_remembers_where_characters_left() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let persist = std::env::temp_dir().join(format!(
         "gromnie-worker-e2e-state-{}-places",
@@ -1572,10 +1548,9 @@ async fn worker_d1_remembers_where_characters_left() {
 
 /// Inscriptions are in the shard database, and go with their item.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_keeps_inscriptions() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     const SACK: u32 = 166;
     const ITEM: u32 = 0x8000_0100;
@@ -1619,7 +1594,7 @@ async fn worker_d1_keeps_inscriptions() {
     drop(worker);
 
     // workerd without wrangler can't run this.
-    if std::env::var("GROMNIE_E2E_WORKER").is_ok_and(|runtime| runtime != "workerd") {
+    if !uses_workerd() {
         let count = || {
             let sql = "SELECT COUNT(*) FROM item_inscriptions";
             let count = shard.query_row(sql, [], |row| row.get::<_, u32>(0));
@@ -1634,10 +1609,9 @@ async fn worker_d1_keeps_inscriptions() {
 
 /// A deal changes and adds several items in one transaction.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_makes_deals_with_vendors() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1687,10 +1661,9 @@ async fn worker_d1_makes_deals_with_vendors() {
 
 /// The recipes are in the world database, and what they make in the shard one.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_makes_things_out_of_items() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1767,10 +1740,9 @@ async fn wait_for_items(file: &Path, expected: &[(u32, u32)]) {
 
 /// A quest changes items, stats and what the character did in one transaction.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_completes_quests_once() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1822,7 +1794,7 @@ async fn worker_d1_completes_quests_once() {
 
     // As if that was a day ago.
     let day_ago = "UPDATE character_quests SET completed_at = completed_at - 86400";
-    run_on_d1(&persist, day_ago);
+    change_shard(&file, day_ago);
     client.send(0xF7B1, &request);
     become_state([Some(3), Some(150), Some(1400), Some(2)]).await;
     drop(worker);
@@ -1848,10 +1820,9 @@ async fn wait_for_placed_items(file: &Path) {
 /// Taking an item of a quest moves it and stamps the character in one transaction.
 /// Then another one comes back.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_gives_the_items_of_quests_once() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1909,7 +1880,7 @@ async fn worker_d1_gives_the_items_of_quests_once() {
 
     // As if that was a day ago.
     let day_ago = "UPDATE character_stamps SET stamped_at = stamped_at - 86400";
-    run_on_d1(&persist, day_ago);
+    change_shard(&file, day_ago);
     take(second);
     become_state(&|state| state == (None, 2, Some(2))).await;
     drop(worker);
@@ -1919,10 +1890,9 @@ async fn worker_d1_gives_the_items_of_quests_once() {
 /// D1 has to say whether it did what a moderator wants, or whether they lost the
 /// right to it meanwhile.
 #[tokio::test]
+#[ignore = "needs a built worker, see the README"]
 async fn worker_d1_checks_moderators_when_it_stores() {
-    if !gate() {
-        return;
-    }
+    require_worker();
 
     let (udp, http) = (free_udp_port(), free_http_port());
     let persist = std::env::temp_dir().join(format!(
@@ -1992,6 +1962,14 @@ fn statements(owner: u32, planned: &Move) -> String {
     sql.replace("?1", &format!("'{owners}'"))
         .replace("?2", &format!("'{before}'"))
         .replace("?3", &format!("'{changed}'"))
+}
+
+/// Change one row of the shard database while the server runs, which works with
+/// wrangler and with workerd.
+fn change_shard(file: &Path, sql: &str) {
+    let shard = rusqlite::Connection::open(file).unwrap();
+    shard.busy_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(shard.execute(sql, []), Ok(1));
 }
 
 /// Run statements on the shard database, in D1 itself. Returns the rows of the

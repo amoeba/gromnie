@@ -204,6 +204,7 @@ counts at once.
 ## Test it
 
 ```bash
-GROMNIE_E2E_WORKER=1 cargo test --test e2e_d1 -- --test-threads=1        # wrangler dev
-GROMNIE_E2E_WORKER=workerd cargo test --test e2e_d1 -- --test-threads=1  # workerd
+worker-build --release --panic-unwind  # again after each change
+cargo test --test e2e_d1 -- --ignored --test-threads=1                             # wrangler dev
+GROMNIE_E2E_WORKER=workerd cargo test --test e2e_d1 -- --ignored --test-threads=1  # workerd
 ```
