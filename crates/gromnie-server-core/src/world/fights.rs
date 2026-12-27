@@ -281,8 +281,8 @@ impl State {
                 if is_recent { at } else { now }
             };
             let goes_on = match stage {
-                Stage::Waiting(at) if is_due(at, now) => self.swing(id, since(at)),
-                Stage::Approaching => self.swing(id, now),
+                Stage::Waiting(at) if is_due(at, now) => self.swing(id, since(at), now),
+                Stage::Approaching => self.swing(id, now, now),
                 Stage::Swinging(Some(at), end) if is_due(at, now) => {
                     self.land(id);
                     if let Some(attack) = self.attack_of(id) {
@@ -309,8 +309,9 @@ impl State {
     }
 
     /// Swing at the target, or walk up to it first. If it's gone, go on with the next
-    /// one, or give up. Returns whether there can be more to do now.
-    fn swing(&mut self, id: u32, at: f64) -> bool {
+    /// one, or give up. The swing counts from `at`. Returns whether there can be more
+    /// to do now.
+    fn swing(&mut self, id: u32, at: f64, now: f64) -> bool {
         let Some(session) = self.sessions.get_mut(&id) else {
             return false;
         };
@@ -321,6 +322,9 @@ impl State {
         let here = state.position;
         // Nobody swings in the air. They do when they land.
         if state.jump.is_some() {
+            if let Stage::Waiting(due) = &mut attack.stage {
+                *due = now;
+            }
             return false;
         }
         let target = attack.order.target;
@@ -330,7 +334,7 @@ impl State {
                 session.give_up();
                 return false;
             };
-            attack.stage = Stage::Waiting(session.swung_at + f64::from(next.power));
+            attack.stage = Stage::Waiting(at.max(session.swung_at + f64::from(next.power)));
             attack.order = next;
             return true;
         };
@@ -519,7 +523,8 @@ impl Presence {
                 *attack = Some(Attack {
                     order,
                     next: None,
-                    stage: Stage::Waiting(full),
+                    // Nor does a swing count from before they asked for it.
+                    stage: Stage::Waiting(full.max(now)),
                     is_repeated: false,
                     is_cancelled: false,
                 });
@@ -559,6 +564,7 @@ mod tests {
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::monsters::{MonsterRecord, temporary};
+    use crate::movement::Jump;
     use crate::store::MemoryStore;
     use crate::world::{Sighting, World};
 
@@ -678,6 +684,56 @@ mod tests {
         }
         // Each takes 1.1 s, and then 1 s for the power.
         assert_eq!(swings, 5);
+    }
+
+    /// Whether a swing began at `now`, and didn't hit or miss yet.
+    fn only_begins(player: &mut Presence, now: f64) -> bool {
+        let seen = fights(player, now);
+        let lands = |fight: &Fight| matches!(fight, Fight::Hit { .. } | Fight::Missed(_));
+        count(&seen, is_swing) == 1 && count(&seen, lands) == 0
+    }
+
+    #[tokio::test]
+    async fn a_swing_does_not_count_from_before_the_player_asked() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.attack_once(true);
+        player.attack(0.0, id, AttackHeight::High, 0.0);
+        // It lasts 1.305 s.
+        world.expire(1.4);
+        fights(&mut player, 1.4);
+        player.attack(2.2, id, AttackHeight::High, 0.0);
+        assert!(only_begins(&mut player, 2.2));
+        world.expire(3.4);
+        let is_done = |fight: &Fight| matches!(fight, Fight::Done(_));
+        assert_eq!(count(&fights(&mut player, 3.4), is_done), 0);
+        world.expire(3.6);
+        assert_eq!(count(&fights(&mut player, 3.6), is_done), 1);
+    }
+
+    #[tokio::test]
+    async fn a_swing_after_a_jump_counts_from_the_landing() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        let jump = |player: &Presence, jump: Option<Jump>| {
+            let mut state = player.world().unwrap();
+            state.sessions.get_mut(&1).unwrap().body.set_jump(jump);
+        };
+        let in_the_air = Jump {
+            takeoff: Position::HOLTBURG,
+            velocity: [0.0, 0.0, 5.0],
+            movement_sequence: 0,
+            gestures: 0,
+            needs_position: 0,
+        };
+        jump(&player, Some(in_the_air));
+        player.attack(0.0, id, AttackHeight::High, 0.0);
+        for step in 0..5 {
+            let now = f64::from(step) * 0.2;
+            world.expire(now);
+            assert_eq!(count(&fights(&mut player, now), is_swing), 0);
+        }
+        jump(&player, None);
+        world.expire(0.9);
+        assert!(only_begins(&mut player, 0.9));
     }
 
     fn swings_at(player: &mut Presence, now: f64) -> Vec<u32> {

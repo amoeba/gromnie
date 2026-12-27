@@ -986,6 +986,11 @@ impl Body {
         self.has_news = true;
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_jump(&mut self, jump: Option<Jump>) {
+        self.state.jump = jump;
+    }
+
     /// Stop, but stay ready to fight.
     fn stand(&mut self) {
         self.state.motion = self.state.motion.standing();
