@@ -79,6 +79,8 @@ pub(super) struct Told {
     moves: u16,
     /// `Tenancy::changes`
     tenancies: u16,
+    /// `Tenancy::owners`
+    owners: u16,
 }
 
 impl Fixtures {
@@ -111,6 +113,7 @@ impl Fixtures {
                 _ => Told {
                     moves: door.moves,
                     tenancies: tenancy.changes,
+                    owners: tenancy.owners,
                 },
             };
             seen.extend(shown.map(|shown| (id, Seen { shown, told: news })));
@@ -123,8 +126,10 @@ impl Fixtures {
                     if told.moves != news.moves {
                         sightings.push(Sighting::DoorMoved(id, door));
                     }
-                    if told.tenancies != news.tenancies {
+                    if told.owners != news.owners {
                         sightings.push(Sighting::TenancyChanged(fixture.clone(), tenancy));
+                    } else if told.tenancies != news.tenancies {
+                        sightings.push(Sighting::AccessChanged(fixture.clone(), tenancy));
                     }
                 }
                 _ => {}

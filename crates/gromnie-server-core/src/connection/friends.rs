@@ -15,7 +15,7 @@ use asheron_rs::types::{FriendData, ObjectId, PackableList};
 /// How many friends a player can have in the retail game.
 const MAX_FRIENDS: u32 = 50;
 /// The longest name that a character can have. Nobody has a longer one.
-const MAX_NAME_LENGTH: usize = 32;
+pub(super) const MAX_NAME_LENGTH: usize = 32;
 /// The number of the option to appear offline.
 pub(super) const APPEAR_OFFLINE: u32 = 0x27;
 
