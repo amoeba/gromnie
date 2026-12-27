@@ -569,9 +569,15 @@ async fn character_creation_sends_roster() {
         t.codes(&replies),
         vec![
             0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
-            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0x2CF, 0x2CF
+            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0xF745, 0x2CF,
+            0x2CF
         ]
     );
+    let has_token = messages(&replies).iter().any(|(opcode, payload)| {
+        *opcode == asheron_rs::enums::S2CMessage::ItemCreateObject as u32
+            && payload.windows(16).any(|name| name == b"Pathwarden Token")
+    });
+    assert!(has_token, "one of the starting items");
 }
 
 #[tokio::test]
