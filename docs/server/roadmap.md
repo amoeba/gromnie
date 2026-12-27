@@ -78,11 +78,10 @@ sharing loot. New messages are only needed for items' mana.
 
 ### Phases
 
-Each one is useful alone. "Bryce" marks those that need his decision, mostly because they touch
-something that `mechanics.md` calls undecided.
+Each one is useful alone. The last column marks those that need a decision by the maintainer,
+mostly because they touch something that `mechanics.md` calls undecided.
 
-
-| # | Phase | Size | Needs | Bryce |
+| # | Phase | Size | Needs | Decision |
 | --- | --- | --- | --- | --- |
 | 1 | Drops with a chance | Small, 1 PR | #410 | Yes, coins only |
 | 2 | Sharing loot in a fellowship | Small, 1 PR | | |
