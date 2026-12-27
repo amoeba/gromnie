@@ -1,0 +1,130 @@
+//! Walking up to something that a player wants to do something with.
+//!
+//! The server only tells the client to walk there, and then goes by where the client
+//! says that its character is. It doesn't know about walls.
+
+use super::fights::Fight;
+use super::{Presence, State};
+use crate::movement::Position;
+
+/// How close players have to be to NPCs to use them, in meters. It's what retail
+/// said for most of them.
+pub(crate) const NPC_RADIUS: f32 = 3.0;
+/// The same for picking something up. Retail walked players this close to any item.
+pub(crate) const ITEM_RADIUS: f32 = 0.6;
+
+/// What a player needs to be near for something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Goal {
+    /// To use this
+    Use(u32),
+    /// To pick up this item
+    PickUp(u32),
+}
+
+/// Why someone walks up to something. The client gets other numbers for each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Manner {
+    Attack,
+    /// They want to use it, from this many meters away.
+    Use(f32),
+    PickUp,
+}
+
+/// How far someone got.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Progress {
+    pub(crate) here: Position,
+    /// Whether they're as near as the client was told to go.
+    pub(crate) is_near: bool,
+    /// Whether they could do it from here too, if they don't get any nearer.
+    pub(crate) is_in_reach: bool,
+}
+
+/// Where a goal is.
+struct Way {
+    target: u32,
+    at: Position,
+    manner: Manner,
+    progress: Progress,
+}
+
+impl Presence {
+    /// `None` if the client can't know of such a thing, or it's gone.
+    fn way_to(&self, state: &State, goal: Goal) -> Option<Way> {
+        let here = *state.sessions.get(&self.character)?.body.position();
+        let (target, at, manner, radius) = match goal {
+            Goal::Use(id) => {
+                let at = self.npc_in_sight(&here, id)?.position;
+                (id, at, Manner::Use(NPC_RADIUS), NPC_RADIUS)
+            }
+            Goal::PickUp(id) => {
+                let at = self.lying_in_sight(state, id)?.position;
+                (id, at, Manner::PickUp, ITEM_RADIUS)
+            }
+        };
+        Some(Way {
+            target,
+            at,
+            manner,
+            progress: Progress {
+                here,
+                is_near: here.is_beside(&at, radius),
+                is_in_reach: here.can_reach(&at),
+            },
+        })
+    }
+
+    /// `None` if the goal is gone.
+    pub(crate) fn progress_to(&self, goal: Goal) -> Option<Progress> {
+        let state = self.world()?;
+        Some(self.way_to(&state, goal)?.progress)
+    }
+
+    /// Have the character walk up to something. Returns whether it has to: not if
+    /// it's near already, or if there's nothing to walk to.
+    pub(crate) fn set_out(&self, now: f64, goal: Goal) -> bool {
+        let Some(mut state) = self.world() else {
+            return false;
+        };
+        let Some(way) = self
+            .way_to(&state, goal)
+            .filter(|way| !way.progress.is_near)
+        else {
+            return false;
+        };
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return false;
+        };
+        session.give_up();
+        let here = *session.body.position();
+        let (own, others) = session.body.approach(now);
+        let approach = |state| Fight::Approach {
+            by: self.character,
+            state,
+            target: way.target,
+            at: way.at,
+            manner: way.manner,
+        };
+        session.tell_own(approach(own));
+        if let Some(others) = others {
+            state.show_fight(&here, Some(self.character), &approach(others));
+        }
+        true
+    }
+
+    /// Have the character stop where it is.
+    pub(crate) fn halt(&self, now: f64) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        if let Some(session) = state.sessions.get_mut(&self.character) {
+            let own = session.body.halt();
+            session.tell_own(Fight::Stance {
+                state: own,
+                is_forced: false,
+            });
+            state.announce(self.character, now);
+        }
+    }
+}

@@ -95,6 +95,7 @@ impl Connection {
         self.logging_off = None;
         self.waiting = None;
         self.crafting = None;
+        self.errand = None;
         self.turning = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
@@ -111,6 +112,7 @@ impl Connection {
         self.waiting = None;
         // Nothing has been used up yet.
         self.crafting = None;
+        self.errand = None;
         self.turning = None;
         self.count_time();
         let played = self.take_played();

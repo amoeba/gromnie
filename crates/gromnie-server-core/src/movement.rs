@@ -22,10 +22,16 @@ use crate::skills;
 
 /// How far speech and emotes carry, in meters. It's ACE's value.
 const HEARING_RANGE: f64 = 96.0;
-/// How close players have to be to deal with each other, in meters. In ACE,
-/// the server walks a player to within 2 m. This one doesn't walk anyone, and
-/// it can be behind on where they are.
+/// How close players have to be to deal with each other or with anything else, in
+/// meters. In ACE, the server walks a player to within 2 m. This one can be behind on
+/// where they are.
 const REACH: f64 = 5.0;
+/// How far apart the centers of two things can be that touch, in meters. The client
+/// walks up to something until there's only so much space in between, and the server
+/// doesn't know how wide everything is. In the retail captures from Darktide, about 90% of
+/// the players who had been walked somewhere stood no further away than this and the
+/// distance that they were sent to.
+const TOUCHING: f64 = 1.5;
 /// How far someone who becomes a Player Killer Lite can be from where they started, in
 /// meters. It's GDLE's limit for recalls (`SetupRecall` in `UseManager.cpp`). In the
 /// retail captures, 3.68 m was near enough and 5.67 m wasn't.
@@ -251,6 +257,12 @@ impl Position {
 
     pub(crate) fn can_reach(&self, other: &Self) -> bool {
         self.is_within(REACH, other)
+    }
+
+    /// Whether there's no more than `radius` between someone here and something at
+    /// `other`.
+    pub(crate) fn is_beside(&self, other: &Self, radius: f32) -> bool {
+        self.is_within(f64::from(radius) + TOUCHING, other)
     }
 
     /// Whether someone who became a Player Killer Lite here was near enough to where
@@ -510,6 +522,9 @@ pub(crate) struct Report {
     /// `None` if there can't be such a position.
     position: Option<Position>,
     instance: u16,
+    /// The last time the client heard that the server moves the character. In the
+    /// captures, that's always the latest, except within moments after one.
+    server_control: u16,
     teleport: u16,
     force_position: u16,
     airborne: bool,
@@ -608,13 +623,14 @@ impl Reader<'_> {
     fn report(mut self, sequence: u32, kind: Kind) -> Option<Report> {
         let position = self.position()?;
         let instance = self.u16()?;
-        self.u16()?; // Server control, which ACE ignores too
+        let server_control = self.u16()?;
         let mut report = Report {
             kind,
             gestures: Vec::new(),
             sequence,
             position,
             instance,
+            server_control,
             teleport: self.u16()?,
             force_position: self.u16()?,
             airborne: false,
@@ -651,6 +667,16 @@ impl Report {
         let (motion, gestures) = reader.motion()?;
         let report = reader.report(sequence, Kind::Motion(motion))?;
         Some(Self { gestures, ..report })
+    }
+
+    /// Whether the player does something that ends what the server has the character
+    /// do. Letting go of a key doesn't.
+    fn takes_over(&self) -> bool {
+        match self.kind {
+            Kind::Position => false,
+            Kind::Motion(motion) => !motion.is_standing(),
+            Kind::Jump(_) => true,
+        }
     }
 
     /// Movement_Jump. ACE and asheron-rs expect the sequence numbers right
@@ -777,6 +803,10 @@ pub(crate) struct Body {
     /// When to tell others how it moves after a jump, if it hasn't landed by
     /// then.
     resumes_at: Option<f64>,
+    /// Whether the server has it walk somewhere, until something else moves or stops it.
+    /// Others know that already, so standing isn't news when it lands, or when the
+    /// player lets go of a key.
+    walks_on: bool,
 }
 
 impl Body {
@@ -818,6 +848,7 @@ impl Body {
             hidden_since: None,
             needs_position: 0,
             resumes_at: None,
+            walks_on: false,
         }
     }
 }
@@ -850,8 +881,20 @@ impl Body {
         &self.announced
     }
 
+    /// Whether the client sent this before it heard what the server has the character do.
+    fn is_late(&self, report: &Report) -> bool {
+        let latest = self.state.sequences.server_control;
+        (1..0x8000).contains(&latest.wrapping_sub(report.server_control))
+    }
+
+    /// Whether the player does something that ends what the server has the character do.
+    pub(crate) fn is_taken_over_by(&self, report: &Report) -> bool {
+        report.takes_over() && !self.is_late(report)
+    }
+
     /// Do what the client says that the character does, if it's plausible.
     pub(crate) fn follow(&mut self, now: f64, report: &Report) -> Option<Correction> {
+        let is_late = self.is_late(report);
         if !self.is_next(report) || report.instance != INSTANCE_SEQUENCE {
             return None;
         }
@@ -892,7 +935,9 @@ impl Body {
         if landed {
             self.resumes_at = None;
             // Others saw the character stop for the jump.
-            bump(&mut self.state.sequences.movement);
+            if !self.walks_on {
+                bump(&mut self.state.sequences.movement);
+            }
         }
         let silent = self.state.jump.is_some() && self.can_hide(now);
         // Someone who came during a jump saw the character in the air, so
@@ -912,13 +957,20 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
+                let motion = match self.walks_on && is_late {
+                    true => motion.standing(), // The client starts to walk any moment.
+                    false => motion,
+                };
+                self.walks_on &= motion.is_standing();
+                let gestures = self.state.sequences.gestures;
                 self.state.motion = Motion {
                     stance: self.state.motion.stance,
                     ..motion
                 };
                 self.state.run_rate = self.run_rate;
                 self.gesture(now, &report.gestures);
-                if self.resumes_at.is_none() {
+                let is_known = self.walks_on && self.state.sequences.gestures == gestures;
+                if self.resumes_at.is_none() && !is_known {
                     bump(&mut self.state.sequences.movement);
                     self.has_news = true;
                 }
@@ -1021,6 +1073,7 @@ impl Body {
         }
         self.hidden_since.get_or_insert(now);
         self.resumes_at = Some(now + RESUME_DELAY);
+        self.walks_on = false;
         let [x, y, up] = velocity.map(f64::from);
         let slower = (MAX_SPEED / x.hypot(y)).min(1.0);
         let [x, y] = self.state.position.turn([x * slower, y * slower]);
@@ -1043,13 +1096,15 @@ impl Body {
 
     /// Stop, but stay ready to fight.
     fn stand(&mut self) {
+        self.walks_on = false;
         self.state.motion = self.state.motion.standing();
     }
 
     /// Get ready to fight, or stop that. Returns what to tell its own client, which
     /// needs to hear it even if nothing changed.
     pub(crate) fn fight(&mut self, stance: Stance) -> Snapshot {
-        if self.state.motion.stance != stance {
+        // Its client also stops walking.
+        if self.state.motion.stance != stance || self.walks_on {
             self.state.motion.stance = stance;
             bump(&mut self.state.sequences.movement);
             self.has_news = true;
@@ -1071,14 +1126,24 @@ impl Body {
     /// others if they heard too much already: a client can ask for this at any time.
     pub(crate) fn approach(&mut self, now: f64) -> (Snapshot, Option<Snapshot>) {
         self.stand_for_fight();
+        self.resumes_at = None;
         self.state.run_rate = self.run_rate;
         let own = self.take_control();
+        self.walks_on = true;
         if self.news.spend(now, 1.0) {
             (own, Some(self.state))
         } else {
             self.has_news = true;
             (own, None)
         }
+    }
+
+    /// Stop walking up to something. Returns what to tell its own client.
+    pub(crate) fn halt(&mut self) -> Snapshot {
+        self.stand();
+        bump(&mut self.state.sequences.movement);
+        self.has_news = true;
+        self.take_control()
     }
 
     /// Stop for something in a fight that others are told with where it is.
@@ -1093,6 +1158,7 @@ impl Body {
     /// The server says how the character moves now. Returns what to tell its client,
     /// with the numbers of the motion and the action.
     fn take_control(&mut self) -> Snapshot {
+        self.walks_on = false;
         bump(&mut self.own_movement);
         bump(&mut self.state.sequences.server_control);
         let mut state = self.state;
@@ -1277,6 +1343,7 @@ mod tests {
             sequence,
             position: Position::new(Position::HOLTBURG.cell, origin, [1.0, 0.0, 0.0, 0.0]),
             instance: INSTANCE_SEQUENCE,
+            server_control: 0,
             teleport: 0,
             force_position: 0,
             airborne: false,

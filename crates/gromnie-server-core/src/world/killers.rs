@@ -68,11 +68,12 @@ impl Presence {
 
     /// Keep the player from getting ready to fight, and tell their client, which
     /// believes that they are.
-    pub(crate) fn stay_calm(&self) {
+    pub(crate) fn stay_calm(&self, now: f64) {
         if let Some(mut state) = self.world()
             && let Some(session) = state.sessions.get_mut(&self.character)
         {
             session.calm_down();
+            state.announce(self.character, now);
         }
     }
 }

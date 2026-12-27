@@ -33,19 +33,27 @@ impl Connection {
         if self.turning.is_some() || self.crafting.is_some() {
             return self.build_error(WeenieError::YoureTooBusy);
         }
+        // The client stops walking for the motion.
+        let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         let started = self.presence.as_ref().and_then(|it| it.start_pk_lite(now));
         let start = match started {
             Some(Ok(start)) => start,
-            Some(Err(reason)) => return self.build_error(reason),
-            None => return self.drain_mailbox(),
+            Some(Err(reason)) => {
+                outputs.extend(self.build_error(reason));
+                return outputs;
+            }
+            None => {
+                outputs.extend(self.drain_mailbox());
+                return outputs;
+            }
         };
         self.turning = Some(Turning {
             from: start.from,
             ends_at: now + TURNING_TIME,
         });
         // If they were ready to fight, the client is told first that they aren't.
-        let mut outputs = self.drain_mailbox();
+        outputs.extend(self.drain_mailbox());
         outputs.extend(self.build_own_turning(&start.state));
         let (_, name) = self.actor_identity();
         outputs.extend(self.build_looks_for_fight(&name));
