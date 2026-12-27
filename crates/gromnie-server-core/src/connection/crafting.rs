@@ -125,7 +125,10 @@ enum Decision<'a> {
 impl Connection {
     /// Whether the character does something that has to be over before anything like it.
     pub(super) fn is_busy(&self) -> bool {
-        self.crafting.is_some() || self.turning.is_some() || self.reading.is_some()
+        self.crafting.is_some()
+            || self.meal.is_some()
+            || self.turning.is_some()
+            || self.reading.is_some()
     }
 
     /// Use an item on another. The client waits until it's told that this is done,

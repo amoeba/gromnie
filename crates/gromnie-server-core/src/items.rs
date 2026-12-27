@@ -261,7 +261,11 @@ mod tests {
 
     #[test]
     fn stacks_have_at_least_one_and_at_most_as_many_as_fit() {
-        let [apple, _, pyreal, ..] = temporary();
+        let class = |class| {
+            let mut all = temporary().into_iter();
+            all.find(|it| it.class == class).unwrap()
+        };
+        let [apple, pyreal] = [258, 273].map(class);
         for (definition, amount, valid) in [
             (&apple, 0, false),
             (&apple, 1, true),

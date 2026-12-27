@@ -809,6 +809,9 @@ pub(crate) struct Body {
     /// Others know that already, so standing isn't news when it lands, or when the
     /// player lets go of a key.
     walks_on: bool,
+    /// Whether its client was told to show it eating or reading, until something else
+    /// moves it.
+    poses: bool,
 }
 
 impl Body {
@@ -851,6 +854,7 @@ impl Body {
             needs_position: 0,
             resumes_at: None,
             walks_on: false,
+            poses: false,
         }
     }
 }
@@ -959,12 +963,14 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
-                // If it's late, the client starts to read or walk any moment.
-                let reads_on = self.reads() && !self.is_taken_over_by(report);
-                let motion = match self.walks_on && is_late {
-                    _ if reads_on => self.state.motion,
-                    true => motion.standing(),
-                    false => motion,
+                self.poses &= !self.is_taken_over_by(report);
+                // If it's late, the client starts to eat, read or walk any moment.
+                let motion = if self.poses {
+                    self.state.motion
+                } else if self.walks_on && is_late {
+                    motion.standing()
+                } else {
+                    motion
                 };
                 self.walks_on &= motion.is_standing();
                 let gestures = self.state.sequences.gestures;
@@ -974,14 +980,23 @@ impl Body {
                 };
                 self.state.run_rate = self.run_rate;
                 self.gesture(now, &report.gestures);
-                let goes_on = self.walks_on || reads_on;
+                let goes_on = self.walks_on || self.poses;
                 let is_known = goes_on && self.state.sequences.gestures == gestures;
                 if self.resumes_at.is_none() && !is_known {
                     bump(&mut self.state.sequences.movement);
                     self.has_news = true;
                 }
             }
-            Kind::Jump(velocity) => self.jump(now, velocity),
+            Kind::Jump(velocity) => {
+                if self.poses && !is_late {
+                    self.poses = false;
+                    self.state.motion = self.state.motion.standing();
+                    // Others have to know, even if the jump is refused.
+                    bump(&mut self.state.sequences.movement);
+                    self.has_news = true;
+                }
+                self.jump(now, velocity);
+            }
         }
         self.answer(now).map(Correction::Unneeded)
     }
@@ -1115,13 +1130,17 @@ impl Body {
             bump(&mut self.state.sequences.movement);
             self.has_news = true;
         }
-        self.take_control()
+        // Someone who reads goes on with that.
+        let poses = self.poses;
+        let own = self.take_control();
+        self.poses = poses;
+        own
     }
 
     /// Swing at something. Returns what to tell its own client, and what to tell
     /// others, who also hear where it is.
     pub(crate) fn strike(&mut self) -> [Snapshot; 2] {
-        self.stand_for_fight();
+        self.stand_here();
         self.state.gestures.skip();
         self.state.sequences.gestures = self.state.gestures.count();
         bump(&mut self.own_actions);
@@ -1131,7 +1150,7 @@ impl Body {
     /// Walk up to something to hit it. Returns the same as `strike`, but nothing for
     /// others if they heard too much already: a client can ask for this at any time.
     pub(crate) fn approach(&mut self, now: f64) -> (Snapshot, Option<Snapshot>) {
-        self.stand_for_fight();
+        self.stand_here();
         self.resumes_at = None;
         self.state.run_rate = self.run_rate;
         let own = self.take_control();
@@ -1152,8 +1171,8 @@ impl Body {
         self.take_control()
     }
 
-    /// Stop for something in a fight that others are told with where it is.
-    fn stand_for_fight(&mut self) {
+    /// Stop for something that others are told with where it is.
+    fn stand_here(&mut self) {
         self.stand();
         bump(&mut self.state.sequences.movement);
         bump(&mut self.state.sequences.position);
@@ -1165,6 +1184,7 @@ impl Body {
     /// with the numbers of the motion and the action.
     fn take_control(&mut self) -> Snapshot {
         self.walks_on = false;
+        self.poses = false;
         bump(&mut self.own_movement);
         bump(&mut self.state.sequences.server_control);
         let mut state = self.state;
@@ -1248,36 +1268,36 @@ impl Body {
         self.gesture_by_server(now, Gestures::clap)
     }
 
+    /// Stop, and eat or read until `end_pose`. Returns what to tell its own client.
+    pub(crate) fn pose(&mut self, pose: Pose) -> Snapshot {
+        let own = self.take_pose(Some(pose));
+        self.poses = true;
+        own
+    }
+
+    /// Stop eating or reading, unless the character does something else already. Returns
+    /// the same.
+    pub(crate) fn end_pose(&mut self) -> Option<Snapshot> {
+        // Its client goes on even if a teleport stopped it for everyone else.
+        self.poses.then(|| self.take_pose(None))
+    }
+
+    fn take_pose(&mut self, pose: Option<Pose>) -> Snapshot {
+        if self.hidden_since.is_some() {
+            // Others don't know where it is while it jumps.
+            self.stand_here();
+        } else {
+            self.stand();
+            bump(&mut self.state.sequences.movement);
+        }
+        self.state.motion.forward = pose.map(Forward::Pose);
+        self.has_news = true;
+        self.take_control()
+    }
+
     /// Start to become a Player Killer Lite. Returns the same as `gesture_by_server`.
     pub(crate) fn start_pk_lite(&mut self, now: f64) -> Snapshot {
         self.gesture_by_server(now, Gestures::enter_pk_lite)
-    }
-
-    /// Stop, and start to read a scroll. Returns what to tell its own client.
-    pub(crate) fn read(&mut self) -> Snapshot {
-        self.stand();
-        self.pose(Some(Forward::Pose(Pose::READING)))
-    }
-
-    /// The character read enough. Returns what to tell its own client, unless the player
-    /// had it do something else meanwhile.
-    pub(crate) fn finish_reading(&mut self) -> Option<Snapshot> {
-        // The client may still read if something else ended that here, such as a portal.
-        let stays = !self.walks_on && self.state.motion.is_standing();
-        (self.reads() || stays).then(|| self.pose(None))
-    }
-
-    fn reads(&self) -> bool {
-        self.state.motion.forward == Some(Forward::Pose(Pose::READING))
-    }
-
-    fn pose(&mut self, forward: Option<Forward>) -> Snapshot {
-        self.state.motion.forward = forward;
-        bump(&mut self.state.sequences.movement);
-        bump(&mut self.state.sequences.position);
-        self.needs_position = self.state.sequences.position;
-        self.has_news = true;
-        self.take_control()
     }
 
     /// Have the character make a gesture. If that happens too often, others don't see
@@ -1397,6 +1417,96 @@ mod tests {
         assert_eq!(drudge.side_of(&player), [false, false]);
         let east = place(111.2, 158.8, [0.5_f32.sqrt(), -(0.5_f32.sqrt())]);
         assert_eq!(east.side_of(&place(115.0, 157.0, [1.0, 0.0])), [true, true]);
+    }
+
+    #[test]
+    fn only_a_player_who_heard_about_the_meal_can_end_it() {
+        let still = Motion::default();
+        let runs = Motion {
+            forward: Some(Forward::Run),
+            ..still
+        };
+        // What the client says, whether it heard about the meal, and whether that goes on
+        for (motion, has_heard, goes_on) in [
+            (still, false, true),
+            (runs, false, true),
+            (still, true, true),
+            (runs, true, false),
+        ] {
+            let mut body = loaded_body();
+            let told = body.pose(Pose::EATING);
+            let mut report = report(1, Kind::Motion(motion), Position::HOLTBURG.origin);
+            if has_heard {
+                report.server_control = told.sequences.server_control;
+            }
+            body.follow(1.0, &report);
+            let eats = body.state().motion.forward == Some(Forward::Pose(Pose::EATING));
+            assert_eq!(eats, goes_on, "{motion:?} {has_heard}");
+            assert_eq!(body.end_pose().is_some(), goes_on);
+        }
+    }
+
+    #[test]
+    fn everyone_who_jumps_stops_eating() {
+        for has_heard in [false, true] {
+            let mut body = loaded_body();
+            let told = body.pose(Pose::EATING);
+            let jump = Kind::Jump([0.0, 0.0, 5.0]);
+            let mut report = report(1, jump, Position::HOLTBURG.origin);
+            if has_heard {
+                report.server_control = told.sequences.server_control;
+            }
+            body.follow(1.0, &report);
+            // Its client goes on eating if it jumped before it heard about the meal.
+            assert_eq!(body.end_pose().is_some(), !has_heard);
+            assert!(body.state().motion.is_standing());
+        }
+    }
+
+    #[test]
+    fn others_see_the_meal_end_even_if_the_jump_is_refused() {
+        let mut body = loaded_body();
+        while body.jumps.spend(1.0, 1.0) {}
+        let told = body.pose(Pose::EATING);
+        let before = body.state().sequences.movement;
+        let jump = Kind::Jump([0.0, 0.0, 5.0]);
+        let mut report = report(1, jump, Position::HOLTBURG.origin);
+        report.server_control = told.sequences.server_control;
+        body.follow(1.0, &report);
+        assert!(body.state().jump.is_none());
+        assert!(body.state().motion.is_standing());
+        assert_ne!(body.state().sequences.movement, before);
+    }
+
+    #[test]
+    fn others_hear_where_someone_poses_only_during_a_jump() {
+        for jumps in [false, true] {
+            let mut body = loaded_body();
+            if jumps {
+                body.jump(1.0, [0.0, 0.0, 5.0]);
+            }
+            let before = body.state().sequences.position;
+            body.pose(Pose::READING);
+            assert_eq!(body.state().sequences.position != before, jumps);
+        }
+    }
+
+    #[test]
+    fn someone_who_gets_ready_to_fight_reads_on() {
+        let mut body = loaded_body();
+        body.pose(Pose::READING);
+        body.fight(Stance::default());
+        assert!(body.end_pose().is_some());
+    }
+
+    #[test]
+    fn someone_who_is_teleported_stops_eating_too() {
+        let mut body = loaded_body();
+        body.pose(Pose::EATING);
+        body.teleport(1.0, Position::HOLTBURG);
+        let told = body.end_pose().expect("its client still shows it eating");
+        assert!(told.motion.is_standing());
+        assert_eq!(body.end_pose(), None);
     }
 
     #[test]
@@ -1849,15 +1959,5 @@ mod tests {
             };
             assert_eq!(visibility, before.next(!loaded));
         }
-    }
-
-    /// A portal can take someone away who reads.
-    #[test]
-    fn the_client_hears_that_reading_is_over_after_a_teleport() {
-        let mut body = loaded_body();
-        body.read();
-        body.teleport(0.0, Position::HOLTBURG);
-        let over = body.finish_reading().map(|state| state.motion.forward);
-        assert_eq!(over, Some(None));
     }
 }

@@ -185,6 +185,7 @@ impl Connection {
             ),
             Fight::Health { target, share } => self.build_health(target, share),
             Fight::OwnVital(index, value) => self.build_own_vital(index, value),
+            Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
             Fight::Killed(message) => self.build_event(
                 GameEvent::CombatHandleVictimNotificationEventOther,
                 &CombatHandleVictimNotificationEventOther { message },

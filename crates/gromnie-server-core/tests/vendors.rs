@@ -116,6 +116,9 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_0003, 4761, "Flour", Some(3), Some(1)),
             (0x7F00_0004, 4746, "Water", Some(2), Some(1)),
             (0x7F00_0005, 4754, "Baking Pan", Some(50), None),
+            (0x7F00_0006, 377, "Potion of Healing", Some(170), Some(1)),
+            (0x7F00_0007, 378, "Stamina Potion", Some(75), Some(1)),
+            (0x7F00_0008, 379, "Mana Potion", Some(170), Some(1)),
         ]
     );
 }
