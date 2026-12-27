@@ -1,6 +1,7 @@
 //! Bolts and arrows on their way. What they do is decided when they arrive.
 //!
-//! The connection of whoever threw them wakes up for that. `World::expire` does the rest.
+//! The connection of whoever threw them wakes up for that, or of the target if it was a
+//! monster. `World::expire` does the rest.
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use super::fights::{Fight, MAX_WAITING, is_due};
 use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
-use crate::bolts::{BOLT, Ballistics, Bolt, Path, path};
+use crate::bolts::{BOLT, Ballistics, Bolt, Build, HUMAN, Path, path};
 use crate::combat::splatter;
 use crate::items::{Definition, LAST_ITEM_ID};
 use crate::movement::Position;
@@ -50,7 +51,7 @@ enum Stage {
     Burst(f64),
 }
 
-/// Someone who throws a bolt, and what they need for that.
+/// A player or a monster who throws a bolt, and what they need for that.
 #[derive(Debug)]
 pub(super) struct Throw {
     pub(super) by: u32,
@@ -131,7 +132,13 @@ impl State {
         let flying = Flying {
             id: FIRST_ID + self.flights.count % IDS,
             missile: load.missile(),
-            path: path(here, &target.place, target.height, load.ballistics()),
+            path: path(
+                here,
+                self.build_of(by),
+                &target.place,
+                target.height,
+                load.ballistics(),
+            ),
         };
         self.flights.count = self.flights.count.wrapping_add(1);
         let mut watchers = vec![by];
@@ -183,6 +190,14 @@ impl State {
         is_any
     }
 
+    /// How big a player or a monster is.
+    fn build_of(&self, id: u32) -> Build {
+        self.monsters.living(id).map_or(HUMAN, |monster| {
+            let height = f64::from(monster.height * monster.scale);
+            Build::new(height, monster.legs.radius)
+        })
+    }
+
     fn tell_watchers(&mut self, flight: &Flight, fight: &Fight) {
         for id in &flight.watchers {
             if let Some(session) = self.sessions.get_mut(id) {
@@ -197,14 +212,15 @@ impl State {
     fn hit(&mut self, now: f64, throw: &Throw, from: &Position) {
         let Throw { by, target, .. } = *throw;
         let kind = throw.bolt.kind;
-        let (Some(session), Some(hit)) = (self.sessions.get(&by), self.target(now, target, kind))
-        else {
+        let monster = || Some(&self.monsters.living(by)?.name);
+        let session = self.sessions.get(&by);
+        let caster = session.map(|it| &it.avatar.name).or_else(monster);
+        let (Some(caster), Some(hit)) = (caster.cloned(), self.target(now, target, kind)) else {
             return;
         };
         if !from.can_see(&hit.place, true) {
             return;
         }
-        let caster = session.avatar.name.clone();
         let (name, there) = (hit.name, hit.place);
         if let Err(refusal) = self.may_attack(by, target) {
             self.refuse_hit(by, target, refusal);
@@ -265,11 +281,15 @@ impl State {
 }
 
 impl Presence {
-    /// How many seconds it is until the next of the player's bolts or arrows arrives.
+    /// How many seconds it is until the next bolt or arrow arrives that the player sent, or
+    /// that a monster sent to them.
     pub(crate) fn next_hit(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
         let own = state.flights.all.iter();
-        let own = own.filter(|flight| flight.load.by() == self.character);
+        let own = own.filter(|flight| {
+            let (by, target) = (flight.load.by(), flight.load.target());
+            by == self.character || target == self.character && !state.sessions.contains_key(&by)
+        });
         let times = own.filter_map(|flight| match flight.stage {
             Stage::Flies(at) if is_due(at, now) => Some(0.0),
             Stage::Flies(at) => Some(at - now),

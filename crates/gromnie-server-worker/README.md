@@ -220,6 +220,12 @@ to `most` of an `item`, by its class. `own_values` makes such an item different 
 its class, in the same way as in `items`. It's empty for all others, and only works if
 `most` is 1. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
+`monster_spells` has what a monster casts instead of an attack: `spell` is a number in
+`spells`, of one that throws a bolt, and `chance` how likely that is each time, from 0 to 1.
+The bolt leaves after `lands` seconds, and the monster goes on after `lasts`. `war_magic` is
+how good it is at that. `monster_textures` has the textures that a monster has instead of
+those of its setup: on this `part` of the body, `new` takes the place of `old`. The IDs are
+without the 0x05000000 that they start with.
 `missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
 two thirds of it.

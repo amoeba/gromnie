@@ -24,7 +24,7 @@ use super::store::{quote, table};
 use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
 use crate::chests::PATHWARDEN_LOCK;
-use crate::combat::Damage;
+use crate::combat::{Damage, SLASHES_AND_PIERCES};
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -294,10 +294,14 @@ impl Definition {
 
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
     ///
-    /// TODO: Weapons that thrust, or strike more than once at a time, and those that use
+    /// TODO: Weapons that only thrust, or strike more than once at a time, and those that use
     /// Finesse Weapons, which coordination makes stronger instead of strength.
     pub(crate) fn weapon(&self) -> Option<Weapon> {
-        let kinds = [DamageType::SLASHING, DamageType::BLUDGEONING];
+        let kinds = [
+            DamageType::SLASHING,
+            DamageType::BLUDGEONING,
+            SLASHES_AND_PIERCES,
+        ];
         let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons].map(|it| it as u32);
         let weapon = self.any_weapon()?;
         let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
@@ -1343,7 +1347,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
     )
 }
 
@@ -1417,7 +1421,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_weapons_that_slash_or_crush_in_one_hand_can_be_used() {
+    fn only_some_weapons_for_one_hand_can_be_used() {
         let find = |class| temporary().into_iter().find(|it| it.class == class);
         let axe = find(5027).unwrap();
         let expected = Weapon {
@@ -1430,11 +1434,13 @@ mod tests {
             time: 60,
         };
         assert_eq!(axe.weapon(), Some(expected));
-        assert_eq!(find(314).unwrap().weapon(), None, "the dagger");
+        let dagger = find(314).unwrap();
+        assert!(dagger.weapon().is_some());
+        assert_eq!(dagger.weapon(), dagger.any_weapon());
         let changes: [fn(&mut Definition); 6] = [
             |it| it.damage = None,
             |it| it.damage_type = Some(DamageType::PIERCING.bits()),
-            |it| it.damage_type = Some((DamageType::SLASHING | DamageType::PIERCING).bits()),
+            |it| it.damage_type = Some((DamageType::SLASHING | DamageType::FIRE).bits()),
             |it| it.weapon_skill = Some(46), // Finesse Weapons
             |it| it.weapon_time = None,
             |it| it.slots = Some(EquipMask::SHIELD.bits()),
