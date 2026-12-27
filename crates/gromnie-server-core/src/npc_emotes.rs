@@ -712,28 +712,41 @@ mod tests {
         assert_eq!((all.wants.len(), all.unusable), (1, vec![lost]));
     }
 
+    fn first(emotes: &mut [EmoteRecord], action: EmoteType) -> &mut EmoteRecord {
+        let action = action as u32;
+        let mut emotes = emotes.iter_mut();
+        emotes.find(|emote| emote.action == action).unwrap()
+    }
+
     /// Someone could get a reward again and again, or only a part of it.
     #[test]
     fn one_emote_that_does_not_work_leaves_out_all_that_lead_to_it() {
-        // The first is what he asks, and the others are in the order of `buckminster`.
+        // The first emote is what he asks.
         let changes: [fn(&mut Vec<EmoteRecord>); 11] = [
             |emotes| emotes[0].max_solves = None, // No such quest
             |emotes| emotes[0].delay = 1.0,
             |emotes| emotes[0].item = 258,
             |emotes| emotes[0].quest = "Quest".into(),
-            |emotes| emotes[6].min_delta = None,
-            |emotes| emotes[5] = emotes[6].clone(), // Two stamps
-            |emotes| emotes[8].gift = 1,            // Unknown
-            |emotes| emotes[8].amount = 0,
-            |emotes| emotes[8].amount = 25_001, // More than a stack
-            |emotes| emotes[9].text = String::new(),
+            |emotes| first(emotes, EmoteType::StampQuestEmoteType).min_delta = None,
+            |emotes| {
+                let second = first(emotes, EmoteType::StampQuestEmoteType).clone();
+                emotes.push(second);
+            },
+            |emotes| first(emotes, EmoteType::GiveEmoteType).gift = 1, // Unknown
+            |emotes| first(emotes, EmoteType::GiveEmoteType).amount = 0,
+            |emotes| first(emotes, EmoteType::GiveEmoteType).amount = 25_001, // More than a stack
+            |emotes| first(emotes, EmoteType::PopUpEmoteType).text = String::new(),
             // It would never end.
             |emotes| {
-                emotes[11] = EmoteRecord {
-                    category: emotes[11].category,
-                    quest: emotes[11].quest.clone(),
-                    ..emotes[0].clone()
-                }
+                let asks = emotes[0].clone();
+                let done = EmoteCategory::QuestSuccessEmoteCategory as u32;
+                let again = emotes.iter_mut().find(|emote| emote.category == done);
+                let again = again.unwrap();
+                *again = EmoteRecord {
+                    category: done,
+                    quest: again.quest.clone(),
+                    ..asks
+                };
             },
         ];
         for (i, change) in changes.into_iter().enumerate() {
