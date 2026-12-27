@@ -504,6 +504,7 @@ mod tests {
 
     use gromnie_server_core::items::{GiveItem, Stack};
     use gromnie_server_core::npcs::{self, NpcRecord};
+    use gromnie_server_core::recipes;
     use gromnie_server_core::store::{AddCharacter, MemoryStore, Played};
 
     fn login_request(account: &str) -> Vec<u8> {
@@ -775,7 +776,10 @@ mod tests {
     #[tokio::test]
     async fn crafting_takes_a_second_whatever_else_the_client_sends() {
         let started = std::time::Instant::now();
-        let store = Arc::new(MemoryStore::new());
+        // This character can't cook, and nothing should fail by chance.
+        let [mut dough, ..] = recipes::temporary();
+        dough.skill = 0;
+        let store = Arc::new(MemoryStore::new().with_recipes(vec![dough]));
         let ctx = ConnectionCtx {
             store: store.clone(),
             now: Arc::new(move || started.elapsed().as_secs_f64()),
