@@ -23,6 +23,9 @@ use gromnie_server_core::store::Store;
 /// The class of the Scroll of Harm Other.
 const SCROLL: u32 = 1554;
 const HARM_OTHER: u16 = 7;
+/// The class of the scroll called Aura of Blood Drinker Self.
+const BLOOD_DRINKER_SCROLL: u32 = 1588;
+const BLOOD_DRINKER: u16 = 35;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Answer {
@@ -143,6 +146,29 @@ async fn a_scroll_teaches_its_spell_and_is_used_up() {
         send(&mut ari, use_it(scroll)).await,
         [Done(WeenieError::None)]
     );
+}
+
+#[tokio::test]
+async fn a_scroll_teaches_a_spell_that_nobody_starts_with() {
+    let test = Test::new().await;
+    let scroll = test.give(BLOOD_DRINKER_SCROLL, 1).await;
+    let mut ari = play(&test).await;
+    let text = "Inscribed spell: Aura of Blood Drinker Self I\nIncreases a weapon's damage value by 2 points.";
+    let using = "Use this item to attempt to learn its spell.";
+    let strings = [
+        (PropertyString::LongDesc, text),
+        (PropertyString::Use, using),
+    ];
+    let mut seen = Seen::new(&[(VALUE, 1), (BURDEN, 30)], &strings);
+    seen.flags |= 0x10; // It has a spell
+    seen.spells = vec![BLOOD_DRINKER];
+    assert_eq!(examine(&mut ari, scroll).await, seen);
+
+    let told = finish(&mut ari, scroll).await;
+    let learned = "You learn the Aura of Blood Drinker Self I spell.".into();
+    assert!(told.contains(&Learns(BLOOD_DRINKER)), "{told:?}");
+    assert!(told.contains(&Says(ChatFragmentType::Default, learned)));
+    assert_eq!(known(&test).await, [BLOOD_DRINKER]);
 }
 
 #[tokio::test]

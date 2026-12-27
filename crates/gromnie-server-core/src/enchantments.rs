@@ -5,9 +5,9 @@
 //! character's own points, and spells come on top of what's left.
 //!
 //! TODO: Several spells of the same category at once, of which only the strongest one
-//! works. Players only have one that lasts yet.
+//! works. No two of the spells so far share one.
 
-use asheron_rs::enums::EnchantmentTypeFlags;
+use asheron_rs::enums::{EnchantmentTypeFlags, PropertyInt};
 use serde::{Deserialize, Serialize};
 
 use crate::spells::SpellRecord;
@@ -17,7 +17,7 @@ use crate::spells::SpellRecord;
 pub struct Change {
     /// The bits of `EnchantmentTypeFlags`.
     pub kind: u32,
-    /// For a skill, its number.
+    /// For a skill, its number. For a number of an item, that of `PropertyInt`.
     pub key: u32,
     pub points: i32,
 }
@@ -36,6 +36,14 @@ impl Change {
         const ARMOR: EnchantmentTypeFlags =
             EnchantmentTypeFlags::BODY_ARMOR_VALUE.union(EnchantmentTypeFlags::ADDITIVE);
         self.kind().contains(ARMOR)
+    }
+
+    /// The same for the damage of the character's weapon.
+    pub(crate) fn is_of_weapon(&self) -> bool {
+        const NUMBER: EnchantmentTypeFlags = EnchantmentTypeFlags::INT
+            .union(EnchantmentTypeFlags::SINGLE_STAT)
+            .union(EnchantmentTypeFlags::ADDITIVE);
+        self.kind().contains(NUMBER) && self.key == PropertyInt::WeaponAuraDamage as u32
     }
 
     pub(crate) fn kind(&self) -> EnchantmentTypeFlags {
@@ -128,11 +136,21 @@ impl Enchantments {
 
     /// How good someone is at a skill who has this many points without enchantments.
     pub(crate) fn skill(&self, id: u32, points: u32) -> u32 {
-        let changes = self.spells.iter().map(|it| it.change);
-        let changes = changes.filter(|it| it.is_of_skill() && it.key == id);
-        let more: i64 = changes.map(|it| i64::from(it.points)).sum();
+        let more = self.sum(|it| it.is_of_skill() && it.key == id);
         let level = i64::from(self.after_vitae(points)) + more;
         u32::try_from(level.max(0)).unwrap_or(u32::MAX)
+    }
+
+    /// What they add to the most damage that the character's weapon can do.
+    pub(crate) fn weapon_damage(&self) -> f32 {
+        self.sum(Change::is_of_weapon) as f32
+    }
+
+    /// The points of all changes like this.
+    fn sum(&self, is_one: impl Fn(&Change) -> bool) -> i64 {
+        let changes = self.spells.iter().map(|it| it.change);
+        let changes = changes.filter(|it| is_one(it));
+        changes.map(|it| i64::from(it.points)).sum()
     }
 
     /// The highest that a vital can be which has this many points without enchantments.
@@ -168,6 +186,19 @@ mod tests {
         assert!(enchantments.add(&invulnerability(), 1, 50).1);
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110, "only once");
         assert_eq!(enchantments.next_end(), Some(1850));
+    }
+
+    #[test]
+    fn an_aura_only_changes_weapons() {
+        let aura = temporary().into_iter().find(|it| it.id == 35).unwrap();
+        let mut enchantments = Enchantments::default();
+        enchantments.add(&invulnerability(), 1, 0);
+        assert_eq!(enchantments.weapon_damage(), 0.0);
+        enchantments.add(&aura, 1, 0);
+        assert_eq!(enchantments.weapon_damage(), 2.0);
+        assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110);
+        // There's no such skill, but a store could have anything.
+        assert_eq!(enchantments.skill(aura.stat_key, 100), 100);
     }
 
     #[test]

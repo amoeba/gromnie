@@ -42,7 +42,7 @@ async fn spells(store: &dyn Store) -> Vec<SpellRecord> {
 #[tokio::test]
 async fn every_store_has_the_temporary_spells() {
     let memory = spells(&MemoryStore::new()).await;
-    assert_eq!(memory.len(), 19);
+    assert_eq!(memory.len(), 20);
     assert_eq!(spells(&SqliteStore::in_memory().unwrap()).await, memory);
 }
 
@@ -56,7 +56,7 @@ async fn the_operator_can_replace_and_add_spells() {
             "UPDATE spells SET name = 'It''s mine', place = 0, temporary = 0 WHERE id = 27;
              UPDATE spells SET name = 'This one is not' WHERE id = 86;
              INSERT INTO spells
-                 VALUES (35, 'Mine too', 32, 3, 20, 0, 0, 0, 0, 0, 0, '', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);",
+                 VALUES (36, 'Mine too', 32, 3, 20, 0, 0, 0, 0, 0, 0, '', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);",
         )
         .unwrap();
     drop(world);
@@ -65,7 +65,7 @@ async fn the_operator_can_replace_and_add_spells() {
     expected[0].name = "It's mine".into(); // Flame Bolt
     expected[0].place = 0;
     expected.push(SpellRecord {
-        id: 35,
+        id: 36,
         name: "Mine too".into(),
         skill: 32,
         training: 3,

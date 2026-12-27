@@ -8,16 +8,16 @@ use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
+    AttackHeight, ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
     EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent, ItemType, MovementOption,
-    PhysicsState, S2CMessage, SkillId, Sound, SpellCategory, StanceMode, WeenieError,
+    PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory, StanceMode, WeenieError,
     WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
-    CombatHandleAttackDoneEvent, CombatHandleVictimNotificationEventOther,
-    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
-    ItemUseDone, LoginPlayerDescription, MagicPurgeEnchantments, MagicRemoveEnchantment,
-    MagicUpdateEnchantment,
+    CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
+    CombatHandleVictimNotificationEventOther, CommunicationTransientString,
+    CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemUseDone,
+    LoginPlayerDescription, MagicPurgeEnchantments, MagicRemoveEnchantment, MagicUpdateEnchantment,
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
@@ -26,6 +26,7 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, SpellId};
+use common::allegiance::events;
 use common::items::*;
 use common::*;
 use gromnie_server_core::enchantments::Enchantments;
@@ -39,13 +40,15 @@ const WAND: u32 = 12748;
 const LEAD_SCARAB: u32 = 691;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
+const FOCI_OF_ARTIFICE: u32 = 15269;
 const FOCI_OF_VERDANCY: u32 = 15270;
 const FOCI_OF_STRIFE: u32 = 15271;
 /// What it takes for all spells here.
-const COMPONENTS: [(u32, u32); 5] = [
+const COMPONENTS: [(u32, u32); 6] = [
     (LEAD_SCARAB, 5),
     (PRISMATIC_TAPER, 25),
     (FOCI_OF_ENCHANTMENT, 1),
+    (FOCI_OF_ARTIFICE, 1),
     (FOCI_OF_VERDANCY, 1),
     (FOCI_OF_STRIFE, 1),
 ];
@@ -55,6 +58,7 @@ const DRAIN_HEALTH: u32 = 1237;
 const SHOCK_WAVE: u32 = 64;
 const INVULNERABILITY: u32 = 18;
 const IMPERIL: u32 = 25;
+const BLOOD_DRINKER: u32 = 35;
 /// Flame Bolt I, which nobody can cast yet.
 const FLAME_BOLT: u32 = 27;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -214,27 +218,38 @@ fn answer((opcode, payload): &Received) -> Answer {
     }
 }
 
-/// Everything but the times is what retail sent for Invulnerability Self I.
+/// Everything but the times is what retail sent for these spells.
 fn enchanted(enchantment: &Enchantment) -> Answer {
     let spell = u32::from(enchantment.id.id.0);
-    assert_eq!((spell, enchantment.id.layer), (INVULNERABILITY, 1));
-    assert_eq!(
-        enchantment.spell_category,
-        SpellCategory::MeleeDefenseRaising
-    );
+    let (category, kind, key, value) = match spell {
+        INVULNERABILITY => (
+            SpellCategory::MeleeDefenseRaising,
+            EnchantmentTypeFlags::SKILL,
+            SkillId::MeleeDefense as u32,
+            10.0,
+        ),
+        BLOOD_DRINKER => (
+            SpellCategory::DamageRaising,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::WeaponAuraDamage as u32,
+            2.0,
+        ),
+        other => panic!("{other}"),
+    };
+    assert_eq!(enchantment.id.layer, 1);
+    assert_eq!(enchantment.spell_category, category);
     assert_eq!(enchantment.power_level, 1);
     assert_eq!(enchantment.has_equipment_set, 1);
     assert_eq!(enchantment.equipment_set, Some(EquipmentSet::None));
     let degrades = (enchantment.degrade_modifier, enchantment.degrade_limit);
     assert_eq!(degrades, (0.0, -666.0));
     let change = &enchantment.stat_mod;
-    let kind = EnchantmentTypeFlags::SKILL
+    let kind = kind
         | EnchantmentTypeFlags::SINGLE_STAT
         | EnchantmentTypeFlags::ADDITIVE
         | EnchantmentTypeFlags::BENEFICIAL;
     assert_eq!(change.type_, kind);
-    let melee_defense = SkillId::MeleeDefense as u32;
-    assert_eq!((change.key, change.value), (melee_defense, 10.0));
+    assert_eq!((change.key, change.value), (key, value));
     Enchanted(spell, enchantment.duration, -enchantment.start_time)
 }
 
@@ -270,7 +285,16 @@ fn wizard() -> CharacterStats {
     let creature_magic = skills::info(SkillId::CreatureEnchantment as u32).unwrap();
     let price = creature_magic.training_cost;
     stats.train_skill(creature_magic, price, 1).unwrap();
-    let others = [FLAME_BOLT, SHOCK_WAVE, INVULNERABILITY, IMPERIL];
+    let item_magic = skills::info(SkillId::ItemEnchantment as u32).unwrap();
+    let price = item_magic.training_cost;
+    stats.train_skill(item_magic, price, 1).unwrap();
+    let others = [
+        FLAME_BOLT,
+        SHOCK_WAVE,
+        INVULNERABILITY,
+        IMPERIL,
+        BLOOD_DRINKER,
+    ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
         .chain(others)
@@ -1546,6 +1570,79 @@ async fn invulnerability_self_lasts_for_half_an_hour() {
 
     let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
     assert_eq!(stats.enchantments, Default::default());
+}
+
+/// Brogord's Axe
+const AXE: u32 = 5027;
+
+impl Mage {
+    /// Hit the monster until a hit is critical. Returns the damage of the others, and
+    /// that of the critical one.
+    async fn strike(&mut self, target: u32) -> (Vec<u32>, u32) {
+        self.ari.send(change_mode(CombatMode::MELEE)).await;
+        let how = [target, AttackHeight::Medium as u32, 0.9_f32.to_bits()];
+        let attack = action(GameAction::CombatTargetedMeleeAttack, &how);
+        let mut received = self.ari.send(attack).await;
+        let mut others = Vec::new();
+        for _ in 0..1500 {
+            let hits = events(
+                &received,
+                GameEvent::CombatHandleAttackerNotificationEvent as u32,
+            );
+            for hit in hits {
+                let hit: CombatHandleAttackerNotificationEvent = read(&hit);
+                if hit.critical {
+                    return (others, hit.damage);
+                }
+                others.push(hit.damage);
+            }
+            self.test.server.wait(1);
+            self.test.server.world.expire(self.test.server.now());
+            received = self.ari.pushed();
+        }
+        panic!("nothing was critical");
+    }
+}
+
+#[tokio::test]
+async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
+    let monster = MonsterRecord {
+        health: 1_000_000,
+        melee_defense: 0,
+        ..dummy()
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let axe = mage.test.give(AXE, 1).await;
+    let me = mage.me;
+    let words = Words(me, "Malar Aeril".into());
+    let begins = [words, Gesture(me, Command::MagicSelfHead)];
+    assert_eq!(mage.cast(BLOOD_DRINKER, me).await, begins);
+    let lands = [
+        Vital(CurVitalId::CurrentMana, 40),
+        Enchanted(BLOOD_DRINKER, 1800.0, 0.0),
+        Says(
+            MAGIC,
+            "You cast Aura of Blood Drinker Self I on yourself".into(),
+        ),
+        Effect(me, 0x39, 0.0),
+        Stands(me, StanceMode::Magic),
+    ];
+    assert_eq!(mage.wait(0.45).await, lands);
+    assert_eq!(mage.wait(1.08).await, [Done(WeenieError::None)]);
+
+    // As in ACE, it does nothing for bare hands: 0.5 to 2, or 4. The power bar makes it
+    // 1.4 times as much, and the drudge's armor of 5 and its resistance take some.
+    let (wand, bag) = (mage.wand, mage.me);
+    mage.ari.send(put(wand, bag, 0)).await;
+    let (hits, critical) = mage.strike(monster.id).await;
+    assert!(hits.iter().all(|it| (1..=3).contains(it)), "{hits:?}");
+    assert_eq!(critical, 5);
+
+    // 7.5 to 15 instead of 6.5 to 13, and 30 instead of 26
+    mage.ari.send(wear(axe, HAND)).await;
+    let (hits, critical) = mage.strike(monster.id).await;
+    assert!(hits.iter().all(|it| (9..=17).contains(it)), "{hits:?}");
+    assert_eq!(critical, 34);
 }
 
 /// They don't run out while the character isn't in the world.

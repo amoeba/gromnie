@@ -25,7 +25,7 @@ use super::view::Shown;
 use super::{Presence, Seen, Session, State};
 use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
-    CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
+    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon};
@@ -780,8 +780,18 @@ impl State {
         let weapon = session.weapon();
         let skill = traits.melee_attack(weapon.as_ref().map(|weapon| weapon.skill));
         let strength = traits.attributes[STRENGTH];
+        // Spells add to weapons only, and before the variance (ACE's `BaseDamageMod.cs`).
+        // TODO: Weapons that no spell can change (`ResistMagic`). There are none yet.
+        let bonus = traits.weapon_damage;
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
-            (weapon.damage, weapon.kind)
+            let most = (weapon.damage.most + bonus).max(0.0);
+            (
+                Damage {
+                    most,
+                    ..weapon.damage
+                },
+                weapon.kind,
+            )
         });
         let hit = self.target(now, target, kind);
         let Some(hit) = hit.filter(|it| here.can_charge(&it.place)) else {
