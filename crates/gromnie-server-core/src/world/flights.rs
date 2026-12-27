@@ -256,9 +256,9 @@ mod tests {
         for session in state.sessions.values_mut() {
             session.avatar.killer_status = KillerStatus::Lite;
         }
-        let spells = temporary().into_iter();
-        let spell = spells.filter_map(|it| it.bolt().map(|bolt| (it, bolt)));
-        let (spell, bolt) = spell.last().unwrap();
+        let mut spells = temporary().into_iter();
+        let spell = spells.find_map(|it| Some((it.bolt()?, it)));
+        let (bolt, spell) = spell.unwrap();
         let throw = Throw {
             by: 1,
             target: 2,
