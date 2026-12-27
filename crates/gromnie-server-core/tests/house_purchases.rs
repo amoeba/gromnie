@@ -12,7 +12,7 @@ use asheron_rs::enums::{
     WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::messages::s2c::{ItemCreateObject, QualitiesUpdateString};
+use asheron_rs::messages::s2c::ItemCreateObject;
 use common::allegiance::{events, texts, word, words};
 use common::items::read;
 use common::*;
@@ -315,12 +315,12 @@ async fn everyone_near_sees_who_bought_it() {
 
         let names = all(&received, NAME);
         assert_eq!(names.len(), 1, "{who}");
-        // TODO: Retail had the property before the object, but the library has it after
-        // it. Compare the bytes once that's fixed.
-        let update: QualitiesUpdateString = read(&names[0]);
-        assert_eq!(update.object_id.0, CRYSTAL, "{who}");
-        assert_eq!(update.key, PropertyString::Name, "{who}");
-        assert_eq!(update.value, "Ari's Cottage", "{who}");
+        // Unlike above, retail had the property before the object. The string starts at
+        // a multiple of 4 bytes, with the opcode.
+        let mut expected = words(&[PropertyString::Name as u32, CRYSTAL]);
+        expected.extend([0; 3]);
+        expected.extend(b"\x0D\0Ari's Cottage\0");
+        assert_eq!(names[0][1..], expected, "{who}");
 
         let rules = all(&received, RESTRICTIONS);
         let mut retail = bytes("009630AA7C02000010000000000000000000000003");
