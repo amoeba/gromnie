@@ -41,6 +41,7 @@ use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::experience::CharacterStats;
+use crate::fixtures::{self, FixtureRecord};
 use crate::hand_ins::HandIn;
 use crate::items::books::{self, Page, PageChange};
 use crate::items::deals::Deal;
@@ -541,6 +542,11 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>>;
 
+    /// All fixtures, in the order of their IDs.
+    fn fixtures(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>>;
+
     /// What characters of a heritage and gender can look like. `None` if the
     /// operator didn't import that, which only they can.
     fn look_table(
@@ -678,10 +684,11 @@ pub fn save_played_sql(prefix: Option<&str>) -> String {
 }
 
 /// Canonical schema for the world database (world info, looks, what kinds of items
-/// there are, recipes, spells, NPCs, monsters, portals, quests, and items that lie in a
+/// there are, recipes, spells, NPCs, monsters, portals, fixtures,
+/// houses, quests, and items that lie in a
 /// place). The default rows are inserted by the schema migration; customize by
 /// updating them afterwards. See `items::definitions`, `items::placements`, `npcs`,
-/// `monsters`, `portals`, `recipes`, `spells` and `stamps`.
+/// `monsters`, `portals`, `fixtures`, `houses`, `recipes`, `spells` and `stamps`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
@@ -695,10 +702,11 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let npcs = npcs::schema(prefix);
     let monsters = monsters::schema(prefix);
     let portals = portals::schema(prefix);
+    let fixtures = fixtures::schema(prefix);
     let quests = stamps::world_schema(prefix);
     let placements = placements::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {spells} {npcs} {monsters} {portals} {quests} {placements}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {spells} {npcs} {monsters} {portals} {fixtures} {quests} {placements}"
     )
 }
 
@@ -728,6 +736,7 @@ pub struct MemoryStore {
     recipes: Option<Arc<Vec<RecipeRecord>>>,
     placements: Arc<Vec<PlacementRecord>>,
     portals: Arc<Vec<PortalRecord>>,
+    fixtures: Arc<Vec<FixtureRecord>>,
 }
 
 #[derive(Clone, Debug)]
@@ -765,6 +774,13 @@ impl MemoryStore {
     pub fn with_placements(mut self, mut placements: Vec<PlacementRecord>) -> Self {
         placements.sort_by_key(|placement| placement.id);
         self.placements = Arc::new(placements);
+        self
+    }
+
+    /// Have these fixtures. Without this, there are none.
+    pub fn with_fixtures(mut self, mut fixtures: Vec<FixtureRecord>) -> Self {
+        fixtures.sort_by_key(|fixture| fixture.id);
+        self.fixtures = Arc::new(fixtures);
         self
     }
 
@@ -1414,6 +1430,12 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.portals.to_vec()) })
+    }
+
+    fn fixtures(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(self.fixtures.to_vec()) })
     }
 
     fn look_table(

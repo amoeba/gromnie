@@ -37,7 +37,9 @@ Books are opened with
 Portals use those two and the messages of Examining players as well,
 `EffectsPlayerTeleport` from Recall commands, `MovementPositionEvent`, and
 `CommunicationWeenieError` to say why they refuse someone.
-Vendors use those two as well, `EffectsSoundEvent`, and the messages of Carrying
+Signs, doors and empty houses also use those two, `ItemCreateObject`,
+`ItemDeleteObject`, `MovementSetObjectMovement` and the messages of Examining players.
+Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
 `QualitiesPrivateUpdateInt64` from Attribute training, `CommunicationWeenieError`,
@@ -116,6 +118,8 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Basic crafting | Action | `InventoryUseWithTargetEvent` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
+| Signs, doors and empty houses | Action | `HouseQueryHouse` |
+| Signs, doors and empty houses | Event | `HouseHouseProfile`, `HouseHouseStatus` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
 | Teleport and training effects | S2C | `ItemSetState`, `EffectsSoundEvent`, `EffectsPlayScriptType` |
@@ -168,9 +172,9 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Death | S2C | `CombatHandlePlayerDeathEvent` |
 | Contracts | Action | `SocialAbandonContract` |
 | Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |
-| Housing | Action | `HouseBuyHouse`, `HouseQueryHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
+| Housing | Action | `HouseBuyHouse`, `HouseAbandonHouse`, `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseQueryLord`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | S2C | `HouseUpdateRestrictions` |
-| Housing | Event | `HouseHouseProfile`, `HouseHouseData`, `HouseHouseStatus`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
+| Housing | Event | `HouseHouseData`, `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseHouseTransaction`, `HouseAvailableHouses` |
 
 ## Undecided
 

@@ -1,0 +1,212 @@
+//! What fixtures are to players: which ones they see, and the doors that they
+//! open and close.
+
+use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+use tokio::sync::OnceCell;
+
+use super::{Presence, Sighting, State, World};
+use crate::fixtures::{Fixture, Kind};
+use crate::items::definitions::by_class;
+use crate::movement::Position;
+use crate::store::{Store, StoreError};
+
+/// How long doors stay open, in seconds. In the retail captures from Thistledown,
+/// 212 of 226 doors that closed did so after that long. Most of the others were
+/// closed by somebody. ACE has 30.
+const OPEN_TIME: f64 = 300.0;
+
+/// All fixtures, by ID. They're loaded once, and don't change after that.
+///
+/// A panic can't leave this half set, so it's fine to use after one.
+#[derive(Default)]
+pub(super) struct Fixtures(AssertUnwindSafe<OnceCell<BTreeMap<u32, Arc<Fixture>>>>);
+
+/// How a door is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Door {
+    /// When it closes by itself, if it's open.
+    closes_at: Option<f64>,
+    /// How often it was opened or closed. Clients only follow motions with a
+    /// higher number than the last.
+    pub(crate) moves: u16,
+}
+
+impl Door {
+    pub(crate) fn is_open(&self) -> bool {
+        self.closes_at.is_some()
+    }
+
+    fn moved(self, closes_at: Option<f64>) -> Self {
+        Self {
+            closes_at,
+            moves: self.moves.wrapping_add(1),
+        }
+    }
+}
+
+/// The doors that somebody used, by ID. All others are closed.
+#[derive(Default)]
+pub(super) struct Doors(BTreeMap<u32, Door>);
+
+impl Doors {
+    pub(super) fn get(&self, id: u32) -> Door {
+        self.0.get(&id).copied().unwrap_or_default()
+    }
+
+    fn close_due(&mut self, now: f64) -> Vec<u32> {
+        // If the clock was set back, it can be further ahead than possible.
+        let stays = |at: f64| at > now && at <= now + OPEN_TIME;
+        let open = self.0.iter_mut();
+        let due = open.filter(|(_, door)| door.closes_at.is_some_and(|at| !stays(at)));
+        due.map(|(id, door)| {
+            *door = door.moved(None);
+            *id
+        })
+        .collect()
+    }
+}
+
+impl Fixtures {
+    fn all(&self) -> impl Iterator<Item = &Arc<Fixture>> {
+        self.0.get().into_iter().flat_map(BTreeMap::values)
+    }
+
+    fn get(&self, id: u32) -> Option<&Arc<Fixture>> {
+        self.0.get()?.get(&id)
+    }
+
+    /// What changed in what someone at `here` sees, who saw `seen` before: how
+    /// often each had moved by then.
+    pub(super) fn look(
+        &self,
+        here: &Position,
+        doors: &Doors,
+        seen: &mut BTreeMap<u32, u16>,
+    ) -> Vec<Sighting> {
+        let mut sightings = Vec::new();
+        for fixture in self.all() {
+            let id = fixture.id;
+            let told = seen.get(&id).copied();
+            let door = doors.get(id);
+            match (told, here.can_see(&fixture.position, told.is_some())) {
+                (Some(_), false) => {
+                    seen.remove(&id);
+                    sightings.push(Sighting::Left(id));
+                }
+                (None, true) => {
+                    seen.insert(id, door.moves);
+                    sightings.push(Sighting::FixtureAppeared(fixture.clone(), door));
+                }
+                (Some(moves), true) if moves != door.moves => {
+                    seen.insert(id, door.moves);
+                    sightings.push(Sighting::DoorMoved(id, door));
+                }
+                _ => {}
+            }
+        }
+        sightings
+    }
+}
+
+impl World {
+    /// Load the fixtures unless the world has them already. Without the NPCs,
+    /// monsters and portals, this does nothing, as it isn't clear which IDs are free
+    /// then. Returns what's wrong with those that are left out, as lines for the
+    /// log.
+    pub(crate) async fn load_fixtures(&self, store: &dyn Store) -> Result<Vec<String>, StoreError> {
+        let mut problems = Vec::new();
+        if !(*self.monsters_known.lock().await && self.portals.are_loaded()) {
+            return Ok(problems);
+        }
+        let mut is_new = false;
+        let load = async {
+            let records = store.fixtures().await?;
+            let costs = records.iter().filter_map(|it| it.house.as_ref());
+            let costs = costs.flat_map(|house| &house.costs);
+            let mut classes: Vec<u32> = costs.map(|cost| cost.item).collect();
+            classes.sort_unstable();
+            classes.dedup();
+            let definitions = match classes.is_empty() {
+                true => Vec::new(),
+                false => store.item_definitions(&classes).await?,
+            };
+            let definitions = by_class(definitions);
+            let mut fixtures = BTreeMap::new();
+            for record in records {
+                let id = record.id;
+                let is_free = self.npcs.get(id).is_none()
+                    && !self.portals.has(id)
+                    && !self.lock().monsters.has(id);
+                match record.fixture(&definitions).filter(|_| is_free) {
+                    Some(fixture) => {
+                        fixtures.insert(id, Arc::new(fixture));
+                    }
+                    None => problems.push(format!("UNUSABLE_FIXTURE 0x{id:08X}")),
+                }
+            }
+            is_new = true;
+            Ok(fixtures)
+        };
+        self.fixtures.0.get_or_try_init(|| load).await?;
+        if is_new {
+            // If this failed before, there can be players already.
+            for session in self.lock().sessions.values_mut() {
+                session.tell_about_players();
+            }
+        }
+        Ok(problems)
+    }
+
+    /// Close the doors that were open for long enough.
+    pub(super) fn close_doors(&self, state: &mut State, now: f64) {
+        for id in state.doors.close_due(now) {
+            if let Some(fixture) = self.fixtures.get(id) {
+                state.tell_near([fixture.position; 2], None);
+            }
+        }
+    }
+}
+
+impl Presence {
+    /// Open a door, or close it if it's open.
+    pub(crate) fn use_door(&self, now: f64, fixture: &Fixture) {
+        if fixture.kind == Kind::Door
+            && let Some(mut state) = self.world()
+        {
+            let door = state.doors.get(fixture.id);
+            let closes_at = (!door.is_open()).then_some(now + OPEN_TIME);
+            state.doors.0.insert(fixture.id, door.moved(closes_at));
+            state.tell_near([fixture.position; 2], None);
+        }
+    }
+
+    /// The fixture with this ID, if the client was told about it and it's in sight
+    /// of someone at `here`.
+    pub(super) fn fixture_in_sight(&self, here: &Position, id: u32) -> Option<Arc<Fixture>> {
+        let fixture = self.world.fixtures.get(id)?;
+        let sees = self.seen_fixtures.contains_key(&id) && here.can_see(&fixture.position, true);
+        sees.then(|| fixture.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doors_close_when_their_time_is_over_or_the_clock_was_set_back() {
+        let mut doors = Doors::default();
+        doors.0.insert(1, Door::default().moved(Some(400.0)));
+        assert!(doors.close_due(399.0).is_empty());
+        assert!(doors.get(1).is_open());
+        assert_eq!(doors.close_due(400.0), [1]);
+        assert_eq!((doors.get(1).is_open(), doors.get(1).moves), (false, 2));
+        assert!(doors.close_due(500.0).is_empty());
+        doors.0.insert(1, doors.get(1).moved(Some(400.0)));
+        assert_eq!(doors.close_due(50.0), [1]);
+        assert!(!doors.get(2).is_open(), "nobody used it");
+    }
+}
