@@ -35,6 +35,8 @@ const AT_CHEST: (u32, [f32; 3]) = (0xB2B3_010F, [80.9, 159.9, 112.005]);
 const APPLE: u32 = 258;
 const BREAD: u32 = 259;
 const PACK: u32 = 166;
+/// Attuned
+const LETTER: u32 = 30492;
 
 const DENIED: &str = "You do not have permission to access Storage";
 
@@ -185,6 +187,22 @@ async fn stacks_can_be_split_and_merged_across_the_chest() {
     ari.act(MERGE, &[inside, apples, 3]).await;
     assert_eq!(stored(&settlement, CHEST).await, []);
     assert_eq!(stored(&settlement, ari.id).await, [(APPLE, 5)]);
+}
+
+/// Retail refused some items with this error, 24 times in the captures.
+#[tokio::test]
+async fn attuned_items_stay_with_their_owner() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let items = settlement.give("Ari", &[(LETTER, 1), (APPLE, 1)]).await;
+    go_to_chest(&mut ari, &settlement).await;
+    open(&mut ari, &settlement).await;
+    let received = put(&mut ari, &settlement, items[0], CHEST).await;
+    assert_eq!(failures(&received), [WeenieError::AttunedItem as u32]);
+    let received = put(&mut ari, &settlement, items[1], CHEST).await;
+    assert_eq!(failures(&received), []);
+    assert_eq!(stored(&settlement, ari.id).await, [(LETTER, 1)]);
+    assert_eq!(stored(&settlement, CHEST).await, [(APPLE, 1)]);
 }
 
 /// In the captures, no chest had more than this.

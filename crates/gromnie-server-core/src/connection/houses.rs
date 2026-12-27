@@ -509,7 +509,7 @@ impl Connection {
     /// The retail client doesn't show a crystal's new name before the crystal appears
     /// again.
     ///
-    /// TODO: Retail also said this about doors, chests and hooks.
+    /// TODO: Retail also said this about doors and hooks.
     pub(super) fn build_tenancy(&mut self, fixture: &Fixture, tenancy: &Tenancy) -> Vec<Vec<u8>> {
         // Retail numbered each kind of message on its own.
         let sequence = tenancy.changes as u8;

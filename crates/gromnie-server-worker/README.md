@@ -249,9 +249,6 @@ theirs and haven't read so yet.
 `player_corpses` has the corpses of players. What's in one is in `items`, with the
 corpse's ID as its `owner`.
 
-`player_corpses` has the corpses of players. What's in one is in `items`, with the
-corpse's ID as its `owner`.
-
 ## Spells
 
 `spells` in the world database has the spells that players can know. `id` is the
