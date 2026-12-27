@@ -25,6 +25,7 @@ use crate::items::deals::NoDeal;
 use crate::items::moves::Inventory;
 use crate::protocol;
 use crate::recipes::{Outcome, Recipe, describe};
+use crate::world::Presence;
 use crate::world::examine::roll;
 
 /// The number of the option to see the chance first, from ACE's CharacterOption.
@@ -130,6 +131,40 @@ impl Connection {
             || self.healing.is_some()
             || self.turning.is_some()
             || self.reading.is_some()
+            || self.is_falling()
+    }
+
+    /// End everything that takes the character some time, as it died. Nothing has been used
+    /// up yet. Returns what the client is told, which waits for that.
+    pub(super) fn end_actions(&mut self) -> Vec<Vec<u8>> {
+        let mut outputs = self.forget_errand();
+        self.turning = None;
+        let uses = [
+            self.crafting.take().is_some(),
+            self.meal.take().is_some(),
+            self.healing.take().is_some(),
+            self.reading.take().is_some(),
+        ];
+        if uses.contains(&true) {
+            outputs.extend(self.build_use_done(WeenieError::ActionCancelled));
+        }
+        outputs
+    }
+
+    /// If the character died and its client doesn't know yet, tell it now. That ends what
+    /// the character was doing, so do this before going on with any of that.
+    pub(super) fn hear_of_death(&mut self) -> Vec<Vec<u8>> {
+        let presence = self.presence.as_ref();
+        if presence.is_some_and(Presence::has_news_of_death) {
+            self.drain_mailbox()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether the character just died, and can't do anything until it's back.
+    pub(super) fn is_falling(&self) -> bool {
+        self.presence.as_ref().is_some_and(Presence::is_falling)
     }
 
     /// Use an item on another. The client waits until it's told that this is done,
@@ -174,24 +209,27 @@ impl Connection {
         &mut self,
         answer: &CharacterConfirmationResponse,
     ) -> Vec<Vec<u8>> {
+        let mut outputs = self.hear_of_death();
         let is_asked = |it: &mut Crafting| match it.waits_for {
             WaitsFor::Answer(number) => number == answer.context,
             WaitsFor::Clap(_) => false,
         };
         let Some(crafting) = self.crafting.take_if(is_asked) else {
             self.log(&format!("UNEXPECTED_CRAFT_ANSWER {}", answer.context));
-            return Vec::new();
+            return outputs;
         };
         if !answer.accepted {
-            let mut outputs = self.build_error(WeenieError::YouChickenOut);
+            outputs.extend(self.build_error(WeenieError::YouChickenOut));
             outputs.extend(self.build_use_done(WeenieError::YouChickenOut));
             return outputs;
         }
         // ACE checks this again too.
-        if self.is_ready_to_fight() {
-            return self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade);
-        }
-        self.finish_craft(crafting, true).await
+        outputs.extend(if self.is_ready_to_fight() {
+            self.build_use_done(WeenieError::YouMustBeInPeaceModeToTrade)
+        } else {
+            self.finish_craft(crafting, true).await
+        });
+        outputs
     }
 
     fn is_ready_to_fight(&self) -> bool {

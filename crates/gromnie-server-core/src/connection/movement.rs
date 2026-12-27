@@ -295,7 +295,7 @@ impl Connection {
         go: impl FnOnce(&Presence, f64) -> Option<Correction>,
     ) -> Vec<Vec<u8>> {
         // As in ACE
-        if self.turning.is_some() || self.reading.is_some() {
+        if self.turning.is_some() || self.reading.is_some() || self.is_falling() {
             return self.build_error(WeenieError::YoureTooBusy);
         }
         let (id, actor_name) = self.actor_identity();

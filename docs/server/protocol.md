@@ -137,6 +137,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Fighting monsters in melee | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent` |
 | Fighting monsters in melee | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Monsters that die | Event | `CombatHandleVictimNotificationEventOther` |
+| Players who die | Event | `CombatHandleVictimNotificationEventSelf` |
+| Players who die | S2C | `CombatHandlePlayerDeathEvent` |
 | Passive regeneration | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Player Killer Lite | Action | `CharacterEnterPKLite` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
@@ -202,8 +204,7 @@ need messages from the other tables. Whoever builds one adds what else it needs.
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
 | Death | Action | `InventoryNoLongerViewingContents` |
-| Death | Event | `CombatHandleVictimNotificationEventSelf`, `ItemStopViewingObjectContents` |
-| Death | S2C | `CombatHandlePlayerDeathEvent` |
+| Death | Event | `ItemStopViewingObjectContents` |
 | Housing | Action | `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseAvailableHouses` |
 

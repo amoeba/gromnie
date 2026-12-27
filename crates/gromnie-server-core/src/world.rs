@@ -57,6 +57,7 @@ pub(crate) mod meals;
 mod monsters;
 mod npcs;
 mod oaths;
+pub(crate) mod player_deaths;
 mod portals;
 mod recipes;
 mod regeneration;
@@ -261,7 +262,7 @@ pub(crate) enum TellError {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
     /// The player had to leave a house.
-    Evicted(homes::Evicted),
+    Displaced(homes::Displaced),
     /// The player's own character isn't hidden anymore.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
@@ -425,6 +426,8 @@ struct Session {
     mode_after_meal: Option<CombatMode>,
     /// What the vitals were when they were last taken in order to store them.
     taken_vitals: Option<[u32; VITALS_COUNT]>,
+    /// The same for where it was.
+    taken_place: Option<Position>,
     regeneration: Regeneration,
     /// The monster or player that the player selected.
     watched: Option<fights::Watched>,
@@ -440,8 +443,9 @@ struct Session {
     leaves_at: Option<f64>,
     /// When the character last went through a portal.
     passed_portal_at: Option<f64>,
-    /// The character had to leave a house, and its client doesn't know yet.
-    evicted: Option<homes::Evicted>,
+    /// The server took the character somewhere else, and its client doesn't know yet.
+    displaced: Option<homes::Displaced>,
+    life: player_deaths::Life,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -520,6 +524,7 @@ impl World {
         state.finish_leaving(now);
         state.go_on_fighting(now);
         state.go_on_with_the_dead(now);
+        state.go_on_with_dead_players(now);
         state.go_on_with_monsters(now);
         state.regenerate(now);
         state.tell_health(now);
@@ -601,9 +606,11 @@ impl World {
                 session.clock.put_back(progress.seconds);
             }
             _ => {
-                // If there are vitals here, they're from after it began to leave.
-                let newer = state.unsaved.get(&character).and_then(|it| it.vitals);
-                progress.vitals = newer.or(progress.vitals);
+                // If there are vitals or a place here, they're from after it began to
+                // leave.
+                let newer = state.unsaved.get(&character).copied().unwrap_or_default();
+                progress.vitals = newer.vitals.or(progress.vitals);
+                progress.place = newer.place.or(progress.place);
                 state.keep_played(character, progress);
             }
         }
@@ -738,6 +745,7 @@ impl World {
                 swung_at: f64::NEG_INFINITY,
                 mode_after_meal: None,
                 taken_vitals: None,
+                taken_place: None,
                 regeneration: Regeneration::default(),
                 attacks_once: stats.attacks_once,
                 watched: None,
@@ -747,7 +755,8 @@ impl World {
                 has_allegiance_news: false,
                 leaves_at: None,
                 passed_portal_at: None,
-                evicted: None,
+                displaced: None,
+                life: Default::default(),
                 behind: false,
             },
         );
@@ -802,10 +811,17 @@ impl Drop for Hold {
 impl Session {
     /// What there is to store about it. The time counts once.
     fn take_played(&mut self) -> Played {
-        self.taken_vitals = Some(self.details.traits.vitals);
+        // Whoever dies and leaves comes back as if they had waited.
+        let (place, vitals) = if self.is_falling() {
+            (self.body.home, self.vitals_after_death())
+        } else {
+            (self.body.ground(), self.details.traits.vitals)
+        };
+        self.taken_place = Some(place);
+        self.taken_vitals = Some(vitals);
         Played {
             seconds: self.clock.take(),
-            place: Some(self.body.ground()),
+            place: self.taken_place,
             vitals: self.taken_vitals,
         }
     }
@@ -891,13 +907,13 @@ impl State {
     fn leave(&mut self, character: u32) {
         self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
-            let taken = session.taken_vitals;
+            let (place, vitals) = (session.taken_place, session.taken_vitals);
             let mut progress = session.take_played();
             if session.leaves_at.is_some() {
-                // Whoever logged it off stores that. But monsters can hit it until it's
-                // gone.
-                progress.place = None;
-                progress.vitals = progress.vitals.filter(|_| progress.vitals != taken);
+                // Whoever logged it off stores that. But monsters can hit and kill it until
+                // it's gone.
+                progress.place = progress.place.filter(|_| progress.place != place);
+                progress.vitals = progress.vitals.filter(|_| progress.vitals != vitals);
             }
             self.keep_played(character, progress);
             self.watch.leave(character, &session.friends);
@@ -1249,8 +1265,8 @@ impl Presence {
         let here = *session.body.position();
         let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
-        let evicted = session.evicted.take().map(Sighting::Evicted);
-        let mut sightings: Vec<_> = evicted
+        let displaced = session.displaced.take().map(Sighting::Displaced);
+        let mut sightings: Vec<_> = displaced
             .into_iter()
             .chain(own.map(Sighting::Shown))
             .collect();
@@ -1569,7 +1585,7 @@ mod tests {
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Turned(id, ..) => format!("!{id}"),
-            Sighting::Evicted(_) => "evicted".into(),
+            Sighting::Displaced(_) => "displaced".into(),
             Sighting::Shown(_) => "shown".into(),
             Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),

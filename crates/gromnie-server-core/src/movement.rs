@@ -1263,6 +1263,15 @@ impl Body {
         self.has_news |= std::mem::take(&mut self.state.hidden);
     }
 
+    /// Stop, and fall down dead in the stance that it's in. Returns what to tell its own
+    /// client.
+    pub(crate) fn fall(&mut self) -> Snapshot {
+        self.stop();
+        self.poses = false;
+        self.state.motion.forward = Some(Forward::Dead);
+        self.take_control()
+    }
+
     /// Clap while crafting. Returns the same as `gesture_by_server`.
     pub(crate) fn clap(&mut self, now: f64) -> Snapshot {
         self.gesture_by_server(now, Gestures::clap)

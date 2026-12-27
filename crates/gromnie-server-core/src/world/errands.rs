@@ -140,7 +140,8 @@ impl Presence {
         else {
             return false;
         };
-        let Some(session) = state.sessions.get_mut(&self.character) else {
+        let session = state.sessions.get_mut(&self.character);
+        let Some(session) = session.filter(|it| !it.is_falling()) else {
             return false;
         };
         session.give_up();
@@ -165,7 +166,9 @@ impl Presence {
         let Some(mut state) = self.world() else {
             return;
         };
-        if let Some(session) = state.sessions.get_mut(&self.character) {
+        let session = state.sessions.get_mut(&self.character);
+        // Whoever just died doesn't get up.
+        if let Some(session) = session.filter(|it| !it.is_falling()) {
             let own = session.body.halt();
             session.tell_own(Fight::Stance {
                 state: own,
