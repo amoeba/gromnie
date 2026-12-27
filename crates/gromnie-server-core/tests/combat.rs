@@ -1119,6 +1119,9 @@ async fn found_fellowship(leader: &mut Player, other: &mut Player, id: u32, shar
     data.extend(words(&[shares.into()]));
     let create = GameAction::FellowshipCreate as u32;
     leader.send(game_action(create, &data)).await;
+    // IgnoreFellowshipRequests in ACE's CharacterOption, which is on at first
+    let option = GameAction::CharacterPlayerOptionChangedEvent as u32;
+    other.send(game_action(option, &words(&[0x02, 0]))).await;
     let recruit = GameAction::FellowshipRecruit as u32;
     leader.send(game_action(recruit, &words(&[id]))).await;
     let asked = events(

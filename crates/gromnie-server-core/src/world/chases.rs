@@ -21,6 +21,7 @@ use super::fights::{Fight, is_due};
 use super::foes::Stage;
 use super::monsters::Living;
 use crate::combat::pick;
+use crate::monsters::Legs;
 use crate::movement::{Body, Position, Snapshot};
 
 /// How often clients hear where a monster is while it's on its way, in seconds. It's what
@@ -40,12 +41,18 @@ const ROUNDING: f64 = 0.01;
 /// How much space a monster leaves to the point that it strolls toward, in meters. It's
 /// what retail told clients about chickens.
 pub(crate) const STROLL_SPACE: f32 = 2.0;
+/// How far from its point The Chicken stopped at a run, in meters: from 2.48 to 2.60 in the
+/// captures.
+const CROSSING_SPACE: f64 = 2.55;
 /// How much faster than in their animation monsters walk on a stroll. It's what retail told
 /// clients about chickens, and how fast those were in the captures.
 pub(crate) const STROLL_SPEED: f32 = 2.0;
 /// The same for how they turn: clients add half of it to turns while something runs. That
 /// fits how long chickens took in the captures.
-const STROLL_TURN: f64 = 1.5 * STROLL_SPEED as f64;
+const STROLL_TURN: f64 = RUNNING_TURN * STROLL_SPEED as f64;
+/// How much faster than in their animation monsters turn when they run. The rate of their run
+/// counts too: that fits how The Chicken turned in the captures.
+const RUNNING_TURN: f64 = 1.5;
 /// How much longer a stroll takes if there's any way to walk, in seconds: to start and to
 /// stop. It's how much longer chickens took in the captures than their way and their turns.
 const STOPPING: f64 = 1.0;
@@ -67,6 +74,27 @@ pub(crate) enum Course {
     Home(Position),
     /// Toward this point, just to pass the time. At the end, it looks north.
     Stroll(Position),
+    /// The same at a run, for The Chicken. At the end, it looks back to where it came from.
+    Crossing {
+        to: Position,
+        /// Where that is, in degrees clockwise from north.
+        back: f32,
+    },
+}
+
+impl Course {
+    fn passes_time(&self) -> bool {
+        matches!(self, Self::Stroll(_) | Self::Crossing { .. })
+    }
+
+    /// How fast a monster turns on its way, in radians per second.
+    fn turn_speed(&self, legs: &Legs) -> f64 {
+        let faster = match self {
+            Self::Crossing { .. } => RUNNING_TURN * f64::from(legs.run_rate),
+            _ => STROLL_TURN,
+        };
+        legs.turn_speed * faster
+    }
 }
 
 /// A monster that's on its way.
@@ -86,7 +114,7 @@ pub(super) struct Walk {
     space: f64,
     /// How long it takes to stop after a stroll, in seconds.
     stops_for: f64,
-    /// When a stroll is over. It only turns to the north until then.
+    /// When a stroll is over. It only turns until then.
     ends_at: Option<f64>,
 }
 
@@ -262,18 +290,47 @@ impl State {
         }
     }
 
+    /// Run toward the point that's this far to the right and ahead of the monster's home, or
+    /// back if it's there already.
+    ///
+    /// In the captures, each point was as far from where The Chicken stood, so it went
+    /// somewhere else each time. Here, it always stops at the same two places.
+    pub(super) fn cross(&mut self, id: u32, offset: [f64; 2], now: f64) {
+        let Some(living) = self.monsters.get(id) else {
+            return;
+        };
+        let (here, home) = (living.monster.position, living.placed.position);
+        let legs = &living.monster.legs;
+        let point = home.beside(offset, 0.0);
+        let far_end = home.facing(&point);
+        let far_end = far_end.ahead(home.distance(&point) - CROSSING_SPACE, 0.0);
+        let is_there = here.distance(&far_end) < here.distance(&home);
+        let end = if is_there { home } else { far_end };
+        if !living.may_go_to(&end) {
+            return;
+        }
+        let way = here.facing(&end);
+        let to = way.ahead(here.distance(&end) + CROSSING_SPACE, 0.0);
+        let back = (way.degrees() + 180.0).rem_euclid(360.0) as f32;
+        let speed = legs.run_speed;
+        self.set_out(id, Course::Crossing { to, back }, &to, speed, now);
+    }
+
     fn set_out(&mut self, id: u32, course: Course, to: &Position, speed: f64, now: f64) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
         let before = living.monster.position;
-        let strolls = matches!(course, Course::Stroll(_));
+        let strolls = course.passes_time();
         let turning = if strolls {
-            before.angle_to(to) / (living.monster.legs.turn_speed * STROLL_TURN)
+            before.angle_to(to) / course.turn_speed(&living.monster.legs)
         } else {
             0.0
         };
-        let space = f64::from(STROLL_SPACE) + living.monster.legs.radius;
+        let space = match course {
+            Course::Crossing { .. } => CROSSING_SPACE,
+            _ => f64::from(STROLL_SPACE) + living.monster.legs.radius,
+        };
         let (left, [shortest, least]) = (before.distance(to), SHORT_WAYS);
         let way = if left - space > shortest {
             (left - space).max(least)
@@ -338,9 +395,9 @@ impl State {
                 (self.chased(id, target), space)
             }
             Course::Home(home) => (Some(home), 0.0),
-            Course::Stroll(to) => (Some(to), walk.space),
+            Course::Stroll(to) | Course::Crossing { to, .. } => (Some(to), walk.space),
         };
-        let strolls = matches!(course, Course::Stroll(_));
+        let strolls = course.passes_time();
         let is_alone = strolls && self.noticed_by(id).is_empty();
         if is_alone && self.is_turning(id, now) {
             return;
@@ -381,7 +438,7 @@ impl State {
                 self.fight_someone(id, None, now, now);
                 return;
             }
-            Course::Stroll(_) if !is_alone => {
+            _ if strolls && !is_alone => {
                 if self.is_archer(id) || self.in_reach_of(id).is_empty() {
                     self.get_ready(id, now);
                 } else {
@@ -390,8 +447,8 @@ impl State {
                 }
                 return;
             }
-            Course::Stroll(_) if has_arrived => {
-                self.turn_north(id, now);
+            _ if strolls && has_arrived => {
+                self.look_up(id, now);
                 self.is_turning(id, now);
                 return;
             }
@@ -424,14 +481,22 @@ impl State {
         true
     }
 
-    /// The end of a stroll.
-    fn turn_north(&mut self, id: u32, now: f64) {
+    /// The end of a stroll: turn to where it looks then.
+    fn look_up(&mut self, id: u32, now: f64) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
         let here = living.monster.position;
-        let turning = here.angle_to_north() / (living.monster.legs.turn_speed * STROLL_TURN);
-        living.goes_to(here.heading_to(0.0));
+        let Some(Stage::Walking(walk)) = &living.stage else {
+            return;
+        };
+        let degrees = match walk.course {
+            Course::Crossing { back, .. } => back,
+            _ => 0.0,
+        };
+        let turning = here.angle_to_heading(degrees);
+        let turning = turning / walk.course.turn_speed(&living.monster.legs);
+        living.goes_to(here.heading_to(degrees));
         if let Some(Stage::Walking(walk)) = &mut living.stage {
             walk.ends_at = Some(now + turning + walk.stops_for);
         }

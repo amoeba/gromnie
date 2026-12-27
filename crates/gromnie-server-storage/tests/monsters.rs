@@ -52,7 +52,7 @@ async fn every_store_has_the_temporary_monsters() {
 #[tokio::test]
 async fn the_operator_can_replace_and_move_monsters() {
     let dir = TempDir::new("replace");
-    let [first, second, third, chicken, child] = temporary();
+    let [first, second, third, chicken, child, road] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -78,14 +78,14 @@ async fn the_operator_can_replace_and_move_monsters() {
     let moved = MonsterRecord { x: 1.0, ..second };
     assert_eq!(
         monsters(&dir.open()).await,
-        [mine, moved, third, chicken, child, copy]
+        [mine, moved, third, chicken, child, road, copy]
     );
 }
 
 #[tokio::test]
 async fn the_operator_can_change_how_monsters_attack() {
     let dir = TempDir::new("attacks");
-    let [mut first, mut second, third, chicken, child] = temporary();
+    let [mut first, mut second, third, chicken, child, road] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -112,14 +112,14 @@ async fn the_operator_can_change_how_monsters_attack() {
     second.idles.clear();
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child]
+        [first, second, third, chicken, child, road]
     );
 }
 
 #[tokio::test]
 async fn the_operator_can_change_what_monsters_leave() {
     let dir = TempDir::new("drops");
-    let [mut first, mut second, third, chicken, child] = temporary();
+    let [mut first, mut second, third, chicken, child, road] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -145,14 +145,14 @@ async fn the_operator_can_change_what_monsters_leave() {
     });
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child]
+        [first, second, third, chicken, child, road]
     );
 }
 
 #[tokio::test]
 async fn the_operator_can_change_what_monsters_cast_hold_and_look_like() {
     let dir = TempDir::new("spells");
-    let [mut first, second, mut third, chicken, child] = temporary();
+    let [mut first, second, mut third, chicken, child, road] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -178,14 +178,14 @@ async fn the_operator_can_change_what_monsters_cast_hold_and_look_like() {
     first.holds = [12741, 31717].map(|item| HoldRecord { item }).to_vec();
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child]
+        [first, second, third, chicken, child, road]
     );
 }
 
 #[tokio::test]
 async fn the_operator_can_change_what_calm_monsters_do() {
     let dir = TempDir::new("idles");
-    let [first, mut second, third, mut chicken, child] = temporary();
+    let [first, mut second, third, mut chicken, child, road] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -208,7 +208,7 @@ async fn the_operator_can_change_what_calm_monsters_do() {
     chicken.idles[20].x = -2.5;
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child]
+        [first, second, third, chicken, child, road]
     );
 }
 
@@ -242,6 +242,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_drops SET most = 65536",
         "UPDATE monster_drops SET own_values = NULL",
         "UPDATE monster_definitions SET peaceful = 2",
+        "UPDATE monster_definitions SET idles_every = 1.0",
         "UPDATE monster_idles SET chance = 1.1",
         "UPDATE monster_idles SET command = 65536",
         "UPDATE monster_idles SET heading = -1.0",

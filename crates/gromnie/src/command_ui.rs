@@ -779,6 +779,14 @@ impl App {
                         "Closing the fellowship…".into()
                     }
                 }
+                FellowCommand::Ignore(on) => {
+                    client.ignore_fellowship_requests(on).await?;
+                    if on {
+                        "Nobody can invite you to a fellowship now.".into()
+                    } else {
+                        "Others can invite you to a fellowship now.".into()
+                    }
+                }
             };
             Ok(Outcome::Done(message))
         }));
@@ -1161,11 +1169,15 @@ enum FellowCommand {
     Show,
     Create(String),
     Invite(u32),
-    Answer { accept: bool },
+    Answer {
+        accept: bool,
+    },
     Leave,
     Disband,
     Kick(u32),
     SetOpen(bool),
+    /// Whether nobody can invite this character.
+    Ignore(bool),
     Say(String),
 }
 
@@ -1192,10 +1204,13 @@ fn parse_fellow_command(
         }
         ("open", "") => FellowCommand::SetOpen(true),
         ("close", "") => FellowCommand::SetOpen(false),
+        ("ignore", "on") => FellowCommand::Ignore(true),
+        ("ignore", "off") => FellowCommand::Ignore(false),
         _ => {
             return Err(
                 "Use /fellow to list members, or /fellow with create NAME, invite NAME or ID, \
-                        accept, decline, leave, disband, kick NAME or ID, open, or close."
+                        accept, decline, leave, disband, kick NAME or ID, open, close, \
+                        or ignore on or off."
                     .into(),
             );
         }
@@ -1260,7 +1275,7 @@ fn describe_players(nearby: &[NearbyPlayer]) -> String {
 fn describe_fellowship(fellowship: Option<&FellowshipInfo>, own_id: u32) -> String {
     let Some(fellowship) = fellowship else {
         return format!(
-            "You are not in a fellowship. Others who see you can invite you by name, or by your ID, 0x{own_id:08X}."
+            "You are not in a fellowship. Others who see you can invite you by name, or by your ID, 0x{own_id:08X}. If they can't, use /fellow ignore off."
         );
     };
     let count = fellowship.members.len();
@@ -2109,6 +2124,8 @@ mod tests {
             ("kick bob the bold", Kick(2)),
             ("open", SetOpen(true)),
             ("close", SetOpen(false)),
+            ("ignore on", Ignore(true)),
+            ("ignore off", Ignore(false)),
         ] {
             assert_eq!(
                 parse_fellow_command(input, Some(&roster), &[]),
@@ -2123,6 +2140,7 @@ mod tests {
             ("invite Bob", "Use /who"),
             ("leave now", "Use /fellow"),
             ("dance", "Use /fellow"),
+            ("ignore", "ignore on or off"),
             ("kick", "Use /fellow"),
             ("kick Dee", "No member"),
             ("kick Cy", "More than one"),

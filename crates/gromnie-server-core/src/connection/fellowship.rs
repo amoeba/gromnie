@@ -1,6 +1,6 @@
 //! Fellowship game actions and events, as ACE encodes them.
 
-use asheron_rs::enums::{Channel, FellowUpdateType, Sound};
+use asheron_rs::enums::{Channel, CharacterOptions1, FellowUpdateType, Sound};
 use asheron_rs::gameevents::{
     CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit, FellowshipUpdateFellow,
 };
@@ -11,7 +11,8 @@ use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
-use crate::fellowship::{Action, Error, Event, Fellow, Sharing, Snapshot};
+use crate::experience::CharacterStats;
+use crate::fellowship::{Action, Error, Event, Fellow, NotInvited, Sharing, Snapshot};
 use crate::protocol::{CONFIRMATION_TYPE_FELLOWSHIP, encode_message};
 use crate::world::{News, Presence, Sighting};
 
@@ -32,17 +33,39 @@ const NOW_CLOSED: u32 = 0x050C;
 const NOW_LEADER: u32 = 0x050D;
 const PASSED_LEADERSHIP: u32 = 0x050E;
 
+/// `IgnoreFellowshipRequests` in ACE's CharacterOption, which asheron-rs has no name for.
+const IGNORE_INVITATIONS: u32 = 0x02;
+
+/// The first set of all of a player's options, with only the one about invitations.
+pub(super) fn to_client_options(stats: &CharacterStats) -> CharacterOptions1 {
+    let mut all = CharacterOptions1::empty();
+    all.set(
+        CharacterOptions1::IGNORE_FELLOWSHIP_REQUESTS,
+        !stats.accepts_invitations,
+    );
+    all
+}
+
+/// What the inviter reads in the retail captures of January 2017. ACE has the first with a
+/// small f, and errors next to them, which weren't there in retail.
+fn describe_not_invited(reason: NotInvited, name: &str) -> String {
+    match reason {
+        NotInvited::Unwilling => format!("{name} is not accepting Fellowship requests."),
+        NotInvited::OwnFellow => format!("{name} is already in your fellowship."),
+        NotInvited::OthersFellow => format!("{name} is already a member of a Fellowship."),
+    }
+}
+
 /// The WeenieError code for an error, or a text if there is none.
 fn error_code(error: Error) -> Result<u32, &'static str> {
     Ok(match error {
-        Error::TargetInFellowship => 0x041A, // FellowshipMember
-        Error::TargetBusy => 0x041C,         // FellowshipRecruitBusy
-        Error::MustBeLeader => 0x041D,       // YouMustBeLeaderOfFellowship
-        Error::Full => 0x041E,               // YourFellowshipIsFull
-        Error::NameNotPermitted => 0x041F,   // FellowshipNameIsNotPermitted
-        Error::Declined => 0x04DB,           // FellowshipDeclined
-        Error::TimedOut => 0x04DC,           // FellowshipTimeout
-        Error::NotInFellowship => 0x050F,    // YouDoNotBelongToAFellowship
+        Error::TargetBusy => 0x041C,       // FellowshipRecruitBusy
+        Error::MustBeLeader => 0x041D,     // YouMustBeLeaderOfFellowship
+        Error::Full => 0x041E,             // YourFellowshipIsFull
+        Error::NameNotPermitted => 0x041F, // FellowshipNameIsNotPermitted
+        Error::Declined => 0x04DB,         // FellowshipDeclined
+        Error::TimedOut => 0x04DC,         // FellowshipTimeout
+        Error::NotInFellowship => 0x050F,  // YouDoNotBelongToAFellowship
         Error::AlreadyInFellowship => return Err("You are already in a fellowship."),
         Error::TargetIsSelf => return Err("You can't do that to yourself."),
         Error::TargetUnavailable => return Err("That player isn't available."),
@@ -129,6 +152,26 @@ impl Connection {
             presence.act(now, action);
         }
         self.drain_mailbox()
+    }
+
+    /// Change the option to ignore invitations, if it's that one. Returns whether it is.
+    pub(super) async fn handle_invitation_option(&self, option: u32, on: bool) -> bool {
+        if option == IGNORE_INVITATIONS {
+            self.accept_invitations(!on).await;
+        }
+        option == IGNORE_INVITATIONS
+    }
+
+    pub(super) async fn set_invitation_option(&self, all: CharacterOptions1) {
+        self.accept_invitations(!all.contains(CharacterOptions1::IGNORE_FELLOWSHIP_REQUESTS))
+            .await;
+    }
+
+    async fn accept_invitations(&self, on: bool) {
+        let presence = self.presence.as_ref();
+        if presence.is_some_and(|presence| presence.accept_invitations(on)) {
+            self.save(|stats| stats.accepts_invitations = on).await;
+        }
     }
 
     /// Build the packets for all that the world has for this client so far.
@@ -312,6 +355,9 @@ impl Connection {
             }
             Event::Chat { sender, message } => {
                 return self.build_channel_broadcast(Channel::FELLOW, &sender, &message);
+            }
+            Event::NotInvited(reason, name) => {
+                return self.build_textbox_string(&describe_not_invited(reason, &name));
             }
             Event::Error(error) => match error_code(error) {
                 Ok(code) => (EVENT_COMMUNICATION_WEENIE_ERROR, encode_weenie_error(code)),

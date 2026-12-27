@@ -365,9 +365,9 @@ impl Connection {
     }
 
     /// Change one option. Only those for chat channels, allegiances, gifts, trades,
-    /// attacks, crafting, defeats, looting corpses, being examined and appearing offline do
-    /// something here. The others are only stored: see `options`. Returns what the client is
-    /// told.
+    /// invitations to fellowships, attacks, crafting, defeats, looting corpses, being
+    /// examined and appearing offline do something here. The others are only stored: see
+    /// `options`. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
             self.log(&format!("UNPARSEABLE_OPTION size={}", action_data.len()));
@@ -384,6 +384,7 @@ impl Connection {
         if self.handle_disclosure_option(action_data).await
             || self.handle_gift_option(option, on).await
             || self.handle_trade_option(option, on).await
+            || self.handle_invitation_option(option, on).await
             || self.handle_attack_option(option, on).await
             || self.handle_craft_option(option, on).await
             || self.handle_defeat_option(option, on).await
@@ -443,6 +444,7 @@ impl Connection {
         self.set_disclosure_options(first, options).await;
         self.set_gift_option(first).await;
         self.set_trade_option(first).await;
+        self.set_invitation_option(first).await;
         self.set_attack_option(first).await;
         self.set_craft_option(first).await;
         self.set_permit_option(first).await;

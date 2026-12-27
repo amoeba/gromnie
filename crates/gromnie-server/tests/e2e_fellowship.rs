@@ -33,7 +33,7 @@ struct Player {
 
 impl Player {
     /// Log in to a new account and enter the world as a new character, which
-    /// is named after the account.
+    /// is named after the account. Others can invite it.
     async fn enter(server: &TestServer, account: &str) -> Self {
         let client = GromnieClient::builder()
             .with_server(format!("127.0.0.1:{}", server.port))
@@ -48,13 +48,19 @@ impl Player {
         client.enter_world(&name).await.expect("enter the world");
         assert!(matches!(client.scene(), Scene::InWorld(_)));
         let id = character.character_id.0;
-        Self {
+        let mut player = Self {
             client,
             events,
             id,
             name,
             fellowship: FellowshipInfo::default(),
-        }
+        };
+        let client = &player.client;
+        client.ignore_fellowship_requests(false).await.unwrap();
+        // Once this is answered, the server knows about the option.
+        client.tell("Nobody", "Psst").await.unwrap();
+        player.error(CHARACTER_NOT_AVAILABLE).await;
+        player
     }
 
     fn follow_fellowship(&mut self, event: &GameEventMsg) {

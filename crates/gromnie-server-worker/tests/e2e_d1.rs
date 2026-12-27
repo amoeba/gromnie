@@ -922,6 +922,15 @@ async fn players_meet_across_worker_invocations() {
     // Nothing that this client does brings it this news, so it's pushed.
     sees(&leader, &["Bo"], soon).await;
 
+    // Others can't invite new characters at first. Once the tell is answered, the server
+    // knows about the option. The code is `WeenieError::CharacterNotAvailable`.
+    friend.ignore_fellowship_requests(false).await.unwrap();
+    friend.tell("Nobody", "Psst").await.unwrap();
+    game_event(&mut friend_events, "an answer", |event| {
+        matches!(event, GameEventMsg::WeenieError { code: 0x052B }).then_some(())
+    })
+    .await;
+
     leader.create_fellowship("Cloud", true).await.unwrap();
     leader.recruit_fellow(friend_id).await.unwrap();
     let context = game_event(&mut friend_events, "an invitation", |event| match event {
@@ -1492,7 +1501,7 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     let world = file_with(&persist, "monster_placements").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
     let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, temporary = 0";
-    assert_eq!(world.execute(sql, []), Ok(5));
+    assert_eq!(world.execute(sql, []), Ok(6));
     drop(world);
 
     let (worker, port) = start("near");

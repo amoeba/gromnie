@@ -248,11 +248,14 @@ stays where it is. `walk_speed` and `run_speed` are those of its animations, in 
 it leaves between itself and a player. `turn_speed` is how fast it turns in its animation, in
 radians per second. A monster with 1 as `peaceful` only fights those who attacked it.
 
-`monster_idles` has what each class does every few seconds while it's calm. `chance` is how
-likely that is, and with what's left of 1, it does nothing. `kind` is 5 for a gesture, with
-its `command`, 11 for a turn to a `heading` in degrees, and 6 for a walk toward the point
-that's `x` and `y` meters away from its home, seen in the direction in which it was placed.
-Both can be up to 5. It stops about 2 m before that point.
+`monster_idles` has what each class does while it's calm, about every `idles_every` seconds: a
+second more or less. `chance` is how likely that is, and with what's left of 1, it does
+nothing. `kind` is 5 for a gesture, with its `command`, 11 for a turn to a `heading` in
+degrees, and 6 for a walk toward the point that's `x` and `y` meters away from its home, seen
+in the direction in which it was placed. Both can be up to 5. It stops about 2 m before that
+point. If it's more than 17 m away, plus the monster's radius, and both are up to 20, the
+monster runs there instead, and back the next time. The place where it stops, 2.55 m before
+the point, has to be within `home_radius`.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which

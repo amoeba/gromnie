@@ -866,7 +866,7 @@ impl World {
             session.tell_own_vitals();
         }
         state.enter_allegiance(character, &fellow.name, fellow.level);
-        state.fellowships.enter(fellow);
+        state.fellowships.enter(fellow, stats.accepts_invitations);
         state.tell_near([place; 2], Some(character));
         state.watch.note(character);
         drop(state);
@@ -1171,6 +1171,15 @@ impl Presence {
             }
             state.deliver(outbox);
         }
+    }
+
+    /// Set whether others can invite the player to a fellowship. Returns whether it was
+    /// still theirs to change.
+    pub(crate) fn accept_invitations(&self, on: bool) -> bool {
+        let state = self.world();
+        state
+            .map(|mut state| state.fellowships.accept_invitations(self.character, on))
+            .is_some()
     }
 
     /// Get `News::PageDue` when the world is next kept current.
@@ -1650,7 +1659,10 @@ mod tests {
             fellow,
             setup,
             String::new(),
-            CharacterStats::new(),
+            CharacterStats {
+                accepts_invitations: true,
+                ..CharacterStats::new()
+            },
             crate::store::Played::default(),
         )
     }
