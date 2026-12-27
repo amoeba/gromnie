@@ -162,6 +162,7 @@ impl World {
         // Nobody listens to this one, so the other connection finds out.
         session.mailbox = mpsc::channel(1).0;
         // That one can't store this anymore.
+        session.clock.advance(now);
         let played = session.take_played();
         state.keep_played(character, played);
         state.log_off(now, character);
@@ -268,17 +269,18 @@ mod tests {
         bo.count_time(0.0);
         bo.count_time(10.0);
         hurt(&world, 10.0, 1, 2, 1);
-        assert!(world.keeps_out(10.0, 2));
+        // Its client has been silent for a while.
+        assert!(world.keeps_out(14.0, 2));
         assert!(!bo.is_current());
         while bo.try_next().is_some() {}
         assert!(bo.is_replaced(), "its connection finds out");
         drop(bo);
-        assert!(world.keeps_out(29.0, 2));
-        assert!(!world.keeps_out(30.0, 2), "only the animation is left");
+        assert!(world.keeps_out(33.0, 2));
+        assert!(!world.keeps_out(34.0, 2), "only the animation is left");
         assert!(world.has(2));
-        world.expire(35.0);
-        let left = world.take_played(2, 35.0);
-        assert_eq!(left.seconds, 10);
+        world.expire(39.0);
+        let left = world.take_played(2, 39.0);
+        assert_eq!(left.seconds, 14);
         assert!(left.place.is_some() && left.vitals.is_some());
     }
 }
