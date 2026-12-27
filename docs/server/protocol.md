@@ -46,8 +46,11 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `QualitiesPrivateUpdateAttribute2ndLevel`, and those of Carrying items and
 `QualitiesPrivateUpdateInt` for the components. Bolts also use `ItemCreateObject`,
 `ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
-Bows use the messages of Wearing and holding items, `CombatChangeCombatMode`,
-`MovementSetObjectMovement`, `InventoryPickupEvent` and `CommunicationTransientString`.
+Bows also use the messages of Wearing and holding items, those of Fighting monsters in melee
+apart from `CombatTargetedMeleeAttack`, `MovementSetObjectMovement`, `InventoryPickupEvent`,
+`CommunicationWeenieError`, `EffectsSoundEvent` and `EffectsPlayScriptType`, and those of
+Carrying items for the arrows that are left. Arrows also use `ItemCreateObject` and
+`ItemDeleteObject`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
@@ -166,6 +169,7 @@ Casting spells and Players who die.
 | Fighting monsters in melee | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
 | Fighting monsters in melee | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CommunicationTransientString` |
 | Fighting monsters in melee | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
+| Bows | Action | `CombatTargetedMissileAttack` |
 | Monsters that die | Event | `CombatHandleVictimNotificationEventOther` |
 | Players who die | Event | `CombatHandleVictimNotificationEventSelf` |
 | Players who die | S2C | `CombatHandlePlayerDeathEvent` |
@@ -178,7 +182,7 @@ Casting spells and Players who die.
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList` |
-| Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString` |
+| Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString`, `ItemUpdateObject` |
 | Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime`, `HouseUpdateHAR` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
@@ -213,7 +217,7 @@ needs messages from the other tables. Whoever builds that adds what else it need
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |
-| Seeing players | S2C | `ItemUpdateObject`, `CharacterSetPlayerVisualDesc` |
+| Seeing players | S2C | `CharacterSetPlayerVisualDesc` |
 | Fellowships | Event | `FellowshipFellowStatsDone` |
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel` |
 | Local chat | S2C | `CommunicationHearRangedSpeech` |
@@ -228,7 +232,6 @@ needs messages from the other tables. Whoever builds that adds what else it need
 | Admin and moderation | Action | `AdvocateTeleport`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
-| Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |

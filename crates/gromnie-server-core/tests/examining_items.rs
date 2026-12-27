@@ -6,9 +6,11 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{GameAction, PropertyInt, PropertyString};
+use asheron_rs::enums::{
+    DamageType, GameAction, PropertyFloat, PropertyInt, PropertyString, SkillId,
+};
 use asheron_rs::gameactions::WritingSetInscription;
-use asheron_rs::types::ObjectId;
+use asheron_rs::types::{ObjectId, WeaponProfile};
 use common::examining::*;
 use common::items::*;
 use common::vendors::{customer, vendor};
@@ -200,4 +202,57 @@ async fn players_examine_what_vendors_in_sight_sell() {
     walk(&test, &mut ari, &mut steps, AWAY).await;
     walk(&test, &mut ari, &mut steps, [-160.0]).await;
     assert_eq!(examine(&mut ari, GOODS).await, nothing());
+}
+
+/// Retail sent this about Brogord's Axe, a Dagger of the same value and the Training
+/// Shortbow, apart from what the bow is for.
+#[tokio::test]
+async fn examining_a_weapon_shows_how_it_hurts() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    let axe = WeaponProfile {
+        damage_type: DamageType::SLASHING,
+        speed: 60,
+        skill: SkillId::LightWeapons,
+        damage: 13,
+        variance: 0.5,
+        modifier: 1.0,
+        length: 0.0,
+        max_velocity: 0.0,
+        offsense: 1.0,
+        max_velocity_estimated: 0,
+    };
+    let dagger = WeaponProfile {
+        damage_type: DamageType::SLASHING | DamageType::PIERCING,
+        speed: 20,
+        damage: 4,
+        variance: 0.75,
+        ..axe.clone()
+    };
+    let bow = WeaponProfile {
+        damage_type: DamageType::empty(),
+        speed: 40,
+        skill: SkillId::MissleWeapons,
+        damage: 0,
+        variance: 0.0,
+        modifier: 0.8_f32.into(),
+        max_velocity: 22.5,
+        ..axe.clone()
+    };
+    // The axe has a description too. The other parts are numbers and the weapon.
+    for (class, flags, kind, weapon) in [
+        (5027, 0x2D, 3, axe),
+        (DAGGER, 0x25, 6, dagger),
+        (12741, 0x25, 8, bow),
+    ] {
+        let item = test.give(class, 1).await;
+        let info = appraise(&mut ari, item).await;
+        assert_eq!(info.flags, flags);
+        assert_eq!(info.weapon_profile, Some(weapon));
+        let ints = info.int_properties.unwrap().table;
+        assert_eq!(ints[&PropertyInt::WeaponType], kind);
+        let floats = info.float_properties.unwrap().table;
+        assert_eq!(floats.len(), 1);
+        assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.0);
+    }
 }

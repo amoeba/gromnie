@@ -1,0 +1,589 @@
+//! Integration tests for shooting with a bow. The messages and their order are those that
+//! retail servers sent in January 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::sync::atomic::Ordering;
+
+use asheron_rs::enums::{
+    AttackHeight, CombatMode, Command, CurVitalId, DamageType, EquipMask, GameAction, GameEvent,
+    PhysicsState, Placement, SkillId, Sound, StanceMode, WeenieError,
+};
+use asheron_rs::gameevents::{
+    CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
+    CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
+    CommunicationTransientString, CommunicationWeenieError,
+};
+use asheron_rs::messages::s2c::{
+    EffectsPlayScriptType, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
+    ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize,
+    MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
+};
+use asheron_rs::types::{MovementData, ObjectId};
+use common::allegiance::events;
+use common::items::*;
+use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::skills;
+use gromnie_server_core::store::{MemoryStore, Store};
+
+const BOW: u32 = 12741;
+const ARROW: u32 = 31717;
+
+/// ACE's `PlayScript.Launch`
+const LAUNCH: i32 = 4;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    /// This character starts to turn to something.
+    Turns(u32, u32),
+    /// It does this.
+    Does(u32, Command),
+    Stands(u32, StanceMode),
+    /// A shot after the first one begins.
+    Began,
+    Sound(u32, Sound, f32),
+    /// An arrow flies.
+    Flies(u32),
+    Effect(u32, i32),
+    /// Something isn't in the world anymore.
+    Taken(u32),
+    Gone(u32),
+    /// So many are left of a stack.
+    Left(u32, u32),
+    UsedUp(u32),
+    Nocked(u32),
+    Hit(DamageType, u32),
+    Missed,
+    Stamina(u32),
+    Status(String),
+    Error(WeenieError),
+    Done(u32),
+}
+use Seen::*;
+
+fn seen(received: &[Received]) -> Vec<Seen> {
+    received.iter().filter_map(one).collect()
+}
+
+fn one((opcode, payload): &Received) -> Option<Seen> {
+    Some(match *opcode {
+        0xF74C => {
+            let motion: MovementSetObjectMovement = read(payload);
+            let id = motion.object_id.0;
+            match motion.movement_data {
+                MovementData::Type0(data) => {
+                    if !data.state.commands.is_empty() {
+                        return None;
+                    }
+                    match data.state.forward_command {
+                        Some(command) => Does(id, command),
+                        None => Stands(id, data.stance),
+                    }
+                }
+                MovementData::Type8(data) => {
+                    assert_eq!(data.stance, StanceMode::BowCombat);
+                    let how = data.turn_to_params;
+                    assert_eq!((how.bitmember, how.animation_speed), (0x1F09_EE0F, 1.0));
+                    Turns(id, data.target_id.0)
+                }
+                MovementData::Type6(_) => return None, // A monster runs to them.
+                other => panic!("{other:?}"),
+            }
+        }
+        0xF750 => {
+            let sound: EffectsSoundEvent = read(payload);
+            Sound(sound.object_id.0, sound.sound_type, sound.volume)
+        }
+        0xF745 => {
+            let object: ItemCreateObject = read(payload);
+            object.physics_description.velocity.as_ref()?;
+            check_arrow(&object);
+            Flies(object.object_id.0)
+        }
+        0xF755 => {
+            let effect: EffectsPlayScriptType = read(payload);
+            Effect(effect.object_id.0, effect.script_type)
+        }
+        0xF74A => Taken(read::<InventoryPickupEvent>(payload).object_id.0),
+        0xF747 => Gone(read::<ItemDeleteObject>(payload).object_id.0),
+        0x0197 => {
+            let stack: ItemUpdateStackSize = read(payload);
+            Left(stack.object_id.0, stack.amount)
+        }
+        0x0024 => UsedUp(read::<ItemServerSaysRemove>(payload).object_id.0),
+        0xF749 => Nocked(read::<ItemParentEvent>(payload).child_id.0),
+        0x02E9 => {
+            let vital: QualitiesPrivateUpdateAttribute2ndLevel = read(payload);
+            if vital.key != CurVitalId::CurrentStamina {
+                return None;
+            }
+            Stamina(vital.value)
+        }
+        GAME_EVENT => return event(payload),
+        _ => return None,
+    })
+}
+
+fn event(payload: &[u8]) -> Option<Seen> {
+    let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+    let payload = &payload[12..];
+    let is = |other: GameEvent| event == other as u32;
+    Some(if is(GameEvent::CombatHandleCommenceAttackEvent) {
+        Began
+    } else if is(GameEvent::CombatHandleAttackerNotificationEvent) {
+        let hit: CombatHandleAttackerNotificationEvent = read(payload);
+        assert!(["Drudge Skulker", "Bo"].contains(&&*hit.defender_name));
+        Hit(hit.type_, hit.damage)
+    } else if is(GameEvent::CombatHandleEvasionAttackerNotificationEvent) {
+        read::<CombatHandleEvasionAttackerNotificationEvent>(payload);
+        Missed
+    } else if is(GameEvent::CommunicationTransientString) {
+        Status(read::<CommunicationTransientString>(payload).message)
+    } else if is(GameEvent::CommunicationWeenieError) {
+        Error(read::<CommunicationWeenieError>(payload).type_)
+    } else if is(GameEvent::CombatHandleAttackDoneEvent) {
+        Done(read::<CombatHandleAttackDoneEvent>(payload).number)
+    } else {
+        return None;
+    })
+}
+
+/// Everything but the numbers of the flight is what retail sent for such an arrow.
+fn check_arrow(object: &ItemCreateObject) {
+    let body = &object.physics_description;
+    assert_eq!(body.flags, 0x0002_9B05);
+    assert_eq!(body.state.bits(), 0x0002_0748);
+    assert!(body.state.contains(PhysicsState::GRAVITY));
+    assert_eq!(body.animation_frame, Some(Placement::MissileFlight as u32));
+    assert_eq!((body.friction, body.elasticity), (Some(1.0), Some(0.0)));
+    let about = &object.weenie_description;
+    // Without the one for hooks in houses
+    assert_eq!(about.header, 0x0021_3318);
+    assert_eq!(about.name, "Arrow");
+    assert_eq!(about.stack_size, Some(1));
+    assert_eq!(about.container_id, None::<ObjectId>);
+    assert_eq!(about.valid_slots, Some(EquipMask::AMMUNITION));
+}
+
+/// A drudge that stands this far north of where characters enter the world, who look that
+/// way. Every arrow hits it. It doesn't fight back.
+fn dummy(meters: f32) -> MonsterRecord {
+    let [drudge, _] = temporary();
+    MonsterRecord {
+        cell: 0xA9B4_0019,
+        x: SPAWN[0],
+        y: SPAWN[1] + meters,
+        z: SPAWN[2],
+        home_radius: 0.0,
+        qw: 1.0,
+        qz: 0.0,
+        health: 100_000,
+        missile_defense: 0,
+        attacks: Vec::new(),
+        ..drudge
+    }
+}
+
+/// Someone who's so good at it that no arrow misses a dummy.
+fn marksman() -> CharacterStats {
+    let mut stats = CharacterStats::new();
+    stats.attributes[3].innate = 4000; // Coordination
+    let bows = skills::info(SkillId::MissleWeapons as u32).unwrap();
+    stats.train_skill(bows, bows.training_cost, 1).unwrap();
+    stats
+}
+
+fn loaded() -> Vec<u8> {
+    action(GameAction::CharacterLoginCompleteNotification, &[])
+}
+
+fn change_mode(mode: CombatMode) -> Vec<u8> {
+    action(GameAction::CombatChangeCombatMode, &[mode.bits()])
+}
+
+fn shoot(target: u32, accuracy: f32) -> Vec<u8> {
+    let height = AttackHeight::Medium as u32;
+    action(
+        GameAction::CombatTargetedMissileAttack,
+        &[target, height, accuracy.to_bits()],
+    )
+}
+
+/// Ari with a bow in the hand and an arrow on it.
+struct Archer {
+    test: Test,
+    ari: Player,
+    me: u32,
+    arrows: u32,
+}
+
+impl Archer {
+    async fn new(monsters: &[MonsterRecord], arrows: u32) -> Self {
+        let store = MemoryStore::new().with_monsters(monsters.to_vec());
+        let test = Test::with_store(store).await;
+        let me = test.ari;
+        let saved = test.store.inner.save_stats(me, &marksman()).await;
+        saved.unwrap();
+        let bow = test.give(BOW, 1).await;
+        let arrows = test.give(ARROW, arrows).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        // New characters don't look exactly north.
+        ari.send(stand_at(1, SPAWN)).await;
+        ari.send(wear(bow, EquipMask::MISSILE_WEAPON)).await;
+        ari.send(wear(arrows, EquipMask::AMMUNITION)).await;
+        ari.send(change_mode(CombatMode::MISSLE)).await;
+        let mut archer = Self {
+            test,
+            ari,
+            me,
+            arrows,
+        };
+        let ready = archer.pass(1.5).await;
+        assert!(ready.contains(&Nocked(arrows)), "{ready:?}");
+        archer
+    }
+
+    async fn send(&mut self, message: Vec<u8>) -> Vec<Seen> {
+        let mut received = self.ari.send(message).await;
+        received.extend(self.ari.pushed());
+        seen(&received)
+    }
+
+    /// Let time pass in steps of 10 ms, as a host does.
+    async fn pass(&mut self, seconds: f64) -> Vec<Seen> {
+        let mut all = Vec::new();
+        for _ in 0..(seconds * 100.0).round() as u32 {
+            self.test.server.wait_millis(10);
+            self.test.server.world.expire(self.test.server.now());
+            all.extend(self.ari.pushed());
+            if self.ari.conn.wakes_in().is_some_and(|it| it.is_zero()) {
+                all.extend(self.ari.woken().await);
+            }
+        }
+        // Without what regeneration does
+        seen(&all)
+    }
+
+    /// Someone else enters the world at the same place.
+    async fn enter(&mut self, account: &str, name: &str, stats: &CharacterStats) -> Player {
+        let id = self.test.server.add(account, name).await;
+        let saved = self.test.store.inner.save_stats(id, stats).await;
+        saved.unwrap();
+        let mut player = self.test.server.enter(account, id).await;
+        player.send(loaded()).await;
+        player.pushed();
+        self.ari.pushed();
+        player
+    }
+
+    async fn arrows_left(&self) -> u32 {
+        let has = self.test.has().await;
+        let left = has.iter().find(|(id, ..)| *id == self.arrows);
+        left.map_or(0, |(_, amount, _)| *amount)
+    }
+}
+
+/// The parts of a shot come at the times and in the order of the captures.
+#[tokio::test]
+async fn an_archer_hits_a_monster() {
+    let dummy = dummy(15.0);
+    let mut archer = Archer::new(std::slice::from_ref(&dummy), 250).await;
+    let (me, arrows) = (archer.me, archer.arrows);
+
+    // They face it already, but the arrow falls on its way.
+    let aims = archer.send(shoot(dummy.id, 0.0)).await;
+    assert_eq!(aims[0], Does(me, Command::AimHigh15));
+    assert!(matches!(aims[1..], [Stamina(_)]), "{aims:?}");
+
+    assert_eq!(archer.pass(0.09).await, []);
+    let shot = archer.pass(0.02).await;
+    let Some(Flies(arrow)) = shot.iter().find(|it| matches!(it, Flies(_))) else {
+        panic!("{shot:?}");
+    };
+    let arrow = *arrow;
+    let expected = [
+        Does(me, Command::Reload),
+        Sound(me, Sound::BowRelease, 1.0),
+        Flies(arrow),
+        Effect(arrow, LAUNCH),
+        Taken(arrows),
+        Left(arrows, 249),
+    ];
+    assert_eq!(shot, expected);
+    assert_eq!(archer.arrows_left().await, 249);
+
+    // It flies about 0.7 s, and the next one is ready before.
+    let landed = archer.pass(1.0).await;
+    let ready = [Stands(me, StanceMode::BowCombat), Nocked(arrows)];
+    assert_eq!(landed[..2], ready);
+    let [
+        sound,
+        Hit(DamageType::PIERCING, damage),
+        struck,
+        blood,
+        gone,
+    ] = &landed[2..]
+    else {
+        panic!("{landed:?}");
+    };
+    assert_eq!(*sound, Sound(arrow, Sound::Collision, 1.0));
+    assert_eq!(*struck, Sound(dummy.id, Sound::HitFlesh1, 0.5));
+    assert!(matches!(blood, Effect(id, _) if *id == dummy.id));
+    assert!(*damage > 0);
+    assert_eq!(*gone, Gone(arrow));
+
+    let done = archer.pass(0.3).await;
+    // They go on until they stop.
+    assert_eq!(done[..2], [Done(0), Began]);
+}
+
+/// It's at home 22 m away, where an arrow would fly for 1 s, and comes closer by 1 m/s.
+#[tokio::test]
+async fn an_arrow_hits_a_monster_where_it_has_run_to() {
+    let [drudge, _] = temporary();
+    let runner = MonsterRecord {
+        awareness: 24.0,
+        home_radius: 24.0,
+        run_speed: 0.5,
+        attacks: drudge.attacks,
+        ..dummy(22.0)
+    };
+    let mut archer = Archer::new(std::slice::from_ref(&runner), 250).await;
+    archer.pass(10.0).await;
+    let me = archer.me;
+    let aims = archer.send(shoot(runner.id, 0.0)).await;
+    assert!(matches!(aims[0], Does(id, _) if id == me), "{aims:?}");
+    let shot = archer.pass(0.12).await;
+    assert!(shot.iter().any(|it| matches!(it, Flies(_))), "{shot:?}");
+    let landed = archer.pass(0.75).await;
+    let hit = |it: &Seen| matches!(it, Hit(DamageType::PIERCING, _));
+    assert!(landed.iter().any(hit), "{landed:?}");
+}
+
+#[tokio::test]
+async fn an_archer_turns_first_and_goes_on_until_they_stop() {
+    let behind = dummy(-5.0);
+    let mut archer = Archer::new(std::slice::from_ref(&behind), 250).await;
+    let me = archer.me;
+    assert_eq!(
+        archer.send(shoot(behind.id, 0.5)).await,
+        [Turns(me, behind.id)]
+    );
+    // Half a turn takes 2.1 s.
+    assert_eq!(archer.pass(2.0).await, []);
+    let aims = archer.pass(0.12).await;
+    assert!(aims.contains(&Does(me, Command::AimLevel)), "{aims:?}");
+
+    // The next shot begins by itself, after the accuracy bar has filled again.
+    let first = archer.pass(1.2).await;
+    assert!(first.contains(&Done(0)), "{first:?}");
+    assert!(!first.contains(&Began), "{first:?}");
+    let second = archer.pass(0.6).await;
+    let begins = [Began, Does(me, Command::AimLevel)];
+    let begins = second.windows(2).any(|part| part == begins);
+    assert!(begins, "{second:?}");
+    archer
+        .send(action(GameAction::CombatCancelAttack, &[]))
+        .await;
+    let rest = archer.pass(4.0).await;
+    assert!(rest.contains(&Done(0)), "{rest:?}");
+    assert!(!rest.contains(&Began), "{rest:?}");
+    assert_eq!(archer.arrows_left().await, 248);
+}
+
+#[tokio::test]
+async fn everyone_near_sees_a_shot() {
+    let dummy = dummy(-5.0);
+    let mut archer = Archer::new(std::slice::from_ref(&dummy), 250).await;
+    let (me, arrows) = (archer.me, archer.arrows);
+    let mut bo = archer.enter("bo", "Bo", &CharacterStats::new()).await;
+    archer.send(shoot(dummy.id, 1.0)).await;
+    let mut received = Vec::new();
+    for _ in 0..40 {
+        archer.pass(0.1).await;
+        received.extend(bo.pushed());
+    }
+    let seen = seen(&received);
+    let Some(Flies(arrow)) = seen.iter().find(|it| matches!(it, Flies(_))) else {
+        panic!("{seen:?}");
+    };
+    let expected = [
+        Turns(me, dummy.id),
+        Does(me, Command::AimLevel),
+        Sound(me, Sound::BowRelease, 1.0),
+        Flies(*arrow),
+        Effect(*arrow, LAUNCH),
+        Does(me, Command::Reload),
+        Taken(arrows),
+        Sound(*arrow, Sound::Collision, 1.0),
+        Sound(dummy.id, Sound::HitFlesh1, 0.5),
+        Gone(*arrow),
+        Stands(me, StanceMode::BowCombat),
+    ];
+    for expected in expected {
+        assert!(seen.contains(&expected), "{expected:?}: {seen:?}");
+    }
+}
+
+/// Whoever isn't a killer reads why not, and the arrow stays on the bow.
+#[tokio::test]
+async fn killers_can_shoot_each_other() {
+    let mut archer = Archer::new(&[], 250).await;
+    // One who survives a hit
+    let mut stats = CharacterStats::new();
+    stats.vitals[0].innate = 100_000;
+    stats.vitals[0].current = 100_000;
+    let mut bo = archer.enter("bo", "Bo", &stats).await;
+    let target = archer.test.store.find("Bo").await;
+    let refused = archer.send(shoot(target, 0.5)).await;
+    assert_eq!(refused, [Done(WeenieError::ActionCancelled as u32)]);
+
+    let lite = || action(GameAction::CharacterEnterPKLite, &[]);
+    archer.send(change_mode(CombatMode::NON_COMBAT)).await;
+    archer.send(lite()).await;
+    bo.send(lite()).await;
+    archer.pass(15.0).await;
+    bo.woken().await;
+    archer.send(change_mode(CombatMode::MISSLE)).await;
+    archer.pass(1.5).await;
+    bo.pushed();
+    archer.send(shoot(target, 1.0)).await;
+    archer.pass(8.0).await;
+    let hurt = events(
+        &bo.pushed(),
+        GameEvent::CombatHandleDefenderNotificationEvent as u32,
+    );
+    let hurt: CombatHandleDefenderNotificationEvent = read(hurt.first().unwrap());
+    assert_eq!(hurt.attacker_name, "Ari");
+    assert_eq!(hurt.type_, DamageType::PIERCING);
+    // Nobody gets away for a while after that.
+    let recall = action(GameAction::CharacterTeleToLifestone, &[]);
+    let told = seen(&bo.send(recall).await);
+    let refused = [WeenieError::YouHaveBeenInPKBattleTooRecently];
+    assert_eq!(told, refused.map(Error));
+}
+
+/// The shot is called off, but they still turn.
+#[tokio::test]
+async fn an_archer_who_stops_while_turning_keeps_the_arrow() {
+    let behind = dummy(-5.0);
+    let mut archer = Archer::new(std::slice::from_ref(&behind), 5).await;
+    archer.send(shoot(behind.id, 0.0)).await;
+    archer.pass(1.0).await;
+    let stop = action(GameAction::CombatCancelAttack, &[]);
+    assert_eq!(archer.send(stop).await, []);
+    let cancelled = Done(WeenieError::ActionCancelled as u32);
+    let rest = archer.pass(3.0).await;
+    assert!(rest.contains(&cancelled), "{rest:?}");
+    assert!(!rest.iter().any(|it| matches!(it, Does(..))), "{rest:?}");
+    assert_eq!(archer.arrows_left().await, 5);
+}
+
+/// As in ACE.
+#[tokio::test]
+async fn whoever_shoots_the_last_arrow_stands_at_peace() {
+    let dummy = dummy(5.0);
+    let mut archer = Archer::new(std::slice::from_ref(&dummy), 1).await;
+    archer.send(shoot(dummy.id, 0.0)).await;
+    let rest = archer.pass(2.0).await;
+    let text = Status("You are out of ammunition!".into());
+    let expected = [
+        text,
+        UsedUp(archer.arrows),
+        Stands(archer.me, StanceMode::NonCombat),
+        Done(WeenieError::ActionCancelled as u32),
+    ];
+    for expected in expected {
+        assert!(rest.contains(&expected), "{expected:?}: {rest:?}");
+    }
+    let hits = rest.iter().any(|it| matches!(it, Hit(..)));
+    assert!(hits, "{rest:?}");
+    assert_eq!(archer.arrows_left().await, 0);
+}
+
+/// The first is as in ACE. The bow's arrows get 51.7 m far.
+#[tokio::test]
+async fn arrows_only_get_so_far() {
+    for (meters, is_possible) in [(53.0, false), (51.0, true)] {
+        let far = dummy(meters);
+        let mut archer = Archer::new(std::slice::from_ref(&far), 5).await;
+        let told = archer.send(shoot(far.id, 0.0)).await;
+        if is_possible {
+            assert!(matches!(told[0], Does(..)), "{told:?}");
+        } else {
+            let refused = [Error(WeenieError::MissileOutOfRange), Done(0)];
+            assert_eq!(told, refused);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_arrow_can_miss() {
+    let nimble = MonsterRecord {
+        missile_defense: 100_000,
+        ..dummy(10.0)
+    };
+    let mut archer = Archer::new(std::slice::from_ref(&nimble), 5).await;
+    archer.send(shoot(nimble.id, 1.0)).await;
+    let seen = archer.pass(2.5).await;
+    assert!(seen.contains(&Missed), "{seen:?}");
+}
+
+/// The store doesn't take the arrow, so there's none to shoot.
+#[tokio::test]
+async fn no_arrow_flies_that_is_not_paid_for() {
+    let dummy = dummy(10.0);
+    let mut archer = Archer::new(std::slice::from_ref(&dummy), 5).await;
+    archer.send(shoot(dummy.id, 0.0)).await;
+    archer
+        .test
+        .store
+        .failing_moves
+        .store(true, Ordering::Relaxed);
+    let seen = archer.pass(1.0).await;
+    let flies = seen.iter().any(|it| matches!(it, Flies(_)));
+    assert!(!flies, "{seen:?}");
+    let cancelled = Done(WeenieError::ActionCancelled as u32);
+    assert!(seen.contains(&cancelled), "{seen:?}");
+}
+
+/// Until a trade ends, everything has to stay as the other one saw it.
+#[tokio::test]
+async fn nobody_shoots_arrows_that_they_offer() {
+    let dummy = dummy(5.0);
+    let mut archer = Archer::new(std::slice::from_ref(&dummy), 5).await;
+    let mut bo = archer.enter("bo", "Bo", &CharacterStats::new()).await;
+    let bo_id = archer.test.store.find("Bo").await;
+    let open = |with| action(GameAction::TradeOpenTradeNegotiations, &[with]);
+    bo.send(open(archer.me)).await;
+    archer.send(open(bo_id)).await;
+    let offer = action(GameAction::TradeAddToTrade, &[archer.arrows, 0]);
+    let offered = archer.ari.send(offer).await;
+    assert!(!events(&offered, GameEvent::TradeAddToTrade as u32).is_empty());
+    archer.send(change_mode(CombatMode::MISSLE)).await;
+    archer.pass(1.5).await;
+    archer.send(shoot(dummy.id, 0.0)).await;
+    let seen = archer.pass(1.0).await;
+    assert!(!seen.iter().any(|it| matches!(it, Flies(_))), "{seen:?}");
+    assert_eq!(archer.arrows_left().await, 5);
+}
+
+/// Melee attacks need another stance, and shots this one.
+#[tokio::test]
+async fn attacks_have_to_fit_the_stance() {
+    let dummy = dummy(1.0);
+    let mut archer = Archer::new(std::slice::from_ref(&dummy), 5).await;
+    let cancelled = [Done(WeenieError::ActionCancelled as u32)];
+    let height = AttackHeight::Medium as u32;
+    let punch = action(
+        GameAction::CombatTargetedMeleeAttack,
+        &[dummy.id, height, 0],
+    );
+    assert_eq!(archer.send(punch).await, cancelled);
+    archer.send(change_mode(CombatMode::NON_COMBAT)).await;
+    assert_eq!(archer.send(shoot(dummy.id, 0.0)).await, cancelled);
+}

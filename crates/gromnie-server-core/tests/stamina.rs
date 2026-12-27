@@ -192,8 +192,11 @@ async fn being_attacked_costs_stamina_too() {
     let (server, mut ari) = ari(&monster, 30).await;
     get_ready(&mut ari).await;
     let told = pass(&server, &mut ari, 4);
-    let first = told.iter().position(|it| *it == Attacked).unwrap();
-    assert!(told[..first].contains(&Stamina(29)), "{told:?}");
+    // The client only hears the latest value, so two attacks at once cost 2.
+    let attacks = told.iter().filter(|it| **it == Attacked).count() as u32;
+    assert!(attacks > 0);
+    let left = told.iter().rfind(|it| matches!(it, Stamina(_)));
+    assert_eq!(left, Some(&Stamina(30 - attacks)), "{told:?}");
 }
 
 #[tokio::test]

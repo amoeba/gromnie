@@ -212,8 +212,9 @@ NPC. `monster_attacks` has the ways in which each class attacks. Without any, a 
 doesn't fight back. `monster_drops` has what each class leaves in its corpse: from `least`
 to `most` of an `item`, by its class. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
-`magic_defense` is how good it is at resisting spells. `height` is that of its setup in
-meters, before `scale`, and bolts fly to the middle of it.
+`missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
+spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
+two thirds of it.
 
 `awareness` is from how far away a monster notices players, and `home_radius` how far it
 goes from where it was placed. The server doesn't know where walls, trees and hills are, so
@@ -231,10 +232,14 @@ monster, and its `setup` has to be one of `SETUPS` in
 Signs, doors, lifestones, chests, altars and houses work the same way, with
 `fixture_definitions` and `fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2
 for the object that stands for a house, 3 for the crystal that sells one, 4 for a
-lifestone, 5 for a chest with a lock, 6 for a chest that keeps what players put in, for
-whoever may use the house whose cells it's in, 7 for an altar that makes Player Killers,
-and 8 for one that takes that away. `text` is what a sign or an altar says when players
-examine it. The client knows each house's object
+lifestone, 5 for a chest with a lock, 6 for a chest that keeps what players put in, 7 for
+an altar that makes Player Killers, 8 for one that takes that away, and 9 to 12 for a hook
+on a wall, on the floor, on the ceiling and in the yard. `text` is what a sign or an altar
+says when players examine it. Chests of kind 6 and hooks belong to the house whose cells
+they're in: its owner's account can use both, and guests who may use the storage only the
+chests. `hooks` in `item_definitions` says which hooks an item can hang on,
+as the sum of the client's numbers: 1 for floors, 2 for walls, 4 for ceilings and 8 for
+yards. The client knows each house's object
 by its ID, and lets nobody in without it, so keep retail's IDs.
 A `cell` indoors has to be the room that has these coordinates in the last client's
 `client_cell_1.dat`, or players see nothing there. ACE-World has outdated numbers for
@@ -252,8 +257,8 @@ that the client's own data reserves for it, so there's no point in changing them
 
 `owned_houses` in the shard database says who owns a house, and `house_purchases` when
 each account last bought one: it can't buy another for 30 days. To free a house, stop
-the server and delete its row in `owned_houses`. What's in its chest are the rows of
-`items` with the chest's ID as their `owner`. The next purchase deletes them.
+the server and delete its row in `owned_houses`. What's in its chest and on its hooks are the
+rows of `items` with the ID of the chest or the hook as their `owner`. The next purchase deletes them.
 `rent_since` in there is when the current 30 days of rent started, in seconds, and
 `rent_paid` how many pyreals of it are paid. `lost_houses` has the owners who lost
 theirs and haven't read so yet.

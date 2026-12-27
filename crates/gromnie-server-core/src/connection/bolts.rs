@@ -1,18 +1,25 @@
-//! Showing bolts to the client: when they start, when they hit, and when they're gone.
+//! Showing bolts and arrows to the client: when they start, when they hit, and when they're
+//! gone.
 //!
 //! All of this is what retail servers sent for them in January 2017.
 
-use asheron_rs::enums::{ItemType, ObjectDescriptionFlag, PhysicsState, RadarBehavior, Usable};
+use std::sync::Arc;
+
+use asheron_rs::enums::{
+    ItemType, ObjectDescriptionFlag, PhysicsState, Placement, RadarBehavior, Usable,
+};
 use asheron_rs::messages::s2c::{ItemCreateObject, ItemSetState};
-use asheron_rs::types::{ObjectId, SpellId, Vector3};
+use asheron_rs::types::{ObjectId, PhysicsDesc, SpellId, Vector3};
 
 use super::Connection;
-use super::items::SPELL;
+use super::items::{ANIMATION_FRAME, Place, SPELL, describe as describe_item};
 use super::npcs::{Creature, EFFECT_TABLE, POSITION, SETUP, SOUND_TABLE, describe_creature};
+use crate::bolts::{Bolt, Path};
+use crate::items::{Definition, Item, ON_GROUND, Stack};
 use crate::looks::tables::plain_description;
 use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol::{OPCODE_ITEM_CREATE_OBJECT, OPCODE_ITEM_SET_STATE, encode_message};
-use crate::world::flights::Flying;
+use crate::world::flights::{Flying, Missile};
 
 // Which other fields a PhysicsDesc has. asheron-rs has no names for them. These are from
 // ACE's PhysicsDescriptionFlag.cs.
@@ -38,7 +45,14 @@ const STATE: PhysicsState = PhysicsState::MISSLE
     .union(PhysicsState::SCRIPTED_COLLISION);
 
 fn describe(flying: &Flying) -> ItemCreateObject {
-    let Flying { bolt, path, .. } = flying;
+    match &flying.missile {
+        Missile::Bolt(bolt, spell) => describe_bolt(flying, bolt, *spell),
+        Missile::Arrow(arrow) => describe_arrow(flying, arrow),
+    }
+}
+
+fn describe_bolt(flying: &Flying, bolt: &Bolt, spell: u16) -> ItemCreateObject {
+    let path = &flying.path;
     let mut object = describe_creature(Creature {
         id: flying.id,
         class: bolt.class,
@@ -63,7 +77,6 @@ fn describe(flying: &Flying) -> ItemCreateObject {
         radar_color: None,
     });
     // It's no creature.
-    let [x, y, z] = path.velocity;
     let body = &mut object.physics_description;
     body.flags = SETUP
         | VELOCITY
@@ -75,9 +88,7 @@ fn describe(flying: &Flying) -> ItemCreateObject {
         | DEFAULT_SCRIPT_INTENSITY
         | POSITION;
     body.motion_id = None;
-    body.friction = Some(1.0);
-    body.elasticity = Some(0.0);
-    body.velocity = Some(Vector3 { x, y, z });
+    set_in_motion(body, path);
     body.default_script = Some(PROJECTILE_COLLISION);
     body.default_script_intensity = Some(1.0);
     let about = &mut object.weenie_description;
@@ -87,8 +98,43 @@ fn describe(flying: &Flying) -> ItemCreateObject {
     about.container_capacity = None;
     about.useability = None;
     about.radar_enum = None;
-    about.spell_id = Some(SpellId(flying.spell));
+    about.spell_id = Some(SpellId(spell));
     object
+}
+
+/// It's the same object as in someone's pack, but there's only one of it, and it falls. In the
+/// captures, it had no script of its own either.
+fn describe_arrow(flying: &Flying, arrow: &Arc<Definition>) -> ItemCreateObject {
+    let item = Item {
+        id: flying.id,
+        stack: Stack {
+            definition: arrow.clone(),
+            amount: 1,
+            uses: None,
+        },
+        container: ON_GROUND,
+        place: 0,
+    };
+    let path = &flying.path;
+    let mut object = describe_item(&item, Place::At(path.start, 0), 0);
+    let body = &mut object.physics_description;
+    body.flags |= VELOCITY | FRICTION | ELASTICITY | ANIMATION_FRAME;
+    body.animation_frame = Some(Placement::MissileFlight as u32);
+    body.state = PhysicsState::REPORT_COLLISION
+        | PhysicsState::MISSLE
+        | PhysicsState::ALIGN_PATH
+        | PhysicsState::PATH_CLIPPED
+        | PhysicsState::GRAVITY
+        | PhysicsState::INELASTIC;
+    set_in_motion(body, path);
+    object
+}
+
+fn set_in_motion(body: &mut PhysicsDesc, path: &Path) {
+    let [x, y, z] = path.velocity;
+    body.friction = Some(1.0);
+    body.elasticity = Some(0.0);
+    body.velocity = Some(Vector3 { x, y, z });
 }
 
 impl Connection {

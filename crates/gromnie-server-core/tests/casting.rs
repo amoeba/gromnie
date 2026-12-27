@@ -10,8 +10,8 @@ use std::sync::atomic::Ordering;
 use asheron_rs::enums::{
     AttackHeight, ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
     EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent, ItemType, MovementOption,
-    PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory, StanceMode, WeenieError,
-    WeenieErrorWithString,
+    PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory, StanceMode,
+    WeaponHighlightMask, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -27,6 +27,7 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, SpellId};
 use common::allegiance::events;
+use common::examining::appraise;
 use common::items::*;
 use common::*;
 use gromnie_server_core::enchantments::Enchantments;
@@ -1651,6 +1652,38 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     let (hits, critical) = mage.strike(monster.id).await;
     assert!(hits.iter().all(|it| (9..=17).contains(it)), "{hits:?}");
     assert_eq!(critical, 34);
+}
+
+/// In the captures, an axe that someone with such spells held had their damage, and showed
+/// that they changed it and that it was better.
+#[tokio::test]
+async fn examining_a_weapon_shows_the_damage_with_the_spells_of_whoever_holds_it() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let axe = mage.test.give(AXE, 1).await;
+    let bo_id = mage.test.server.add("bob", "Bo").await;
+    let mut bo = mage.test.server.enter("bob", bo_id).await;
+    mage.cast(BLOOD_DRINKER, mage.me).await;
+    mage.wait(0.45).await;
+    mage.wait(1.08).await;
+    let better = Some(WeaponHighlightMask::DAMAGE);
+
+    let info = appraise(&mut mage.ari, axe).await;
+    assert_eq!(info.flags, 0x2D);
+    assert_eq!(info.weapon_profile.unwrap().damage, 13, "in the pack");
+    assert_eq!(info.weapon_highlight, None);
+
+    let (wand, bag) = (mage.wand, mage.me);
+    mage.ari.send(put(wand, bag, 0)).await;
+    mage.ari.send(wear(axe, HAND)).await;
+    mage.ari.pushed();
+    bo.pushed();
+    for player in [&mut mage.ari, &mut bo] {
+        let info = appraise(player, axe).await;
+        assert_eq!(info.flags, 0x82D);
+        assert_eq!(info.weapon_profile.unwrap().damage, 15);
+        assert_eq!(info.weapon_highlight, better);
+        assert_eq!(info.weapon_color, better);
+    }
 }
 
 /// They don't run out while the character isn't in the world.

@@ -16,6 +16,7 @@ use asheron_rs::enums::{CombatMode, HoldKey};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::RawMotionState;
 
+use crate::bows::Aim;
 use crate::emotes::{Gesture, Gestures, Pose};
 use crate::experience::CharacterStats;
 use crate::skills;
@@ -497,7 +498,9 @@ pub(crate) enum Forward {
     Run,
     Back,
     Pose(Pose),
-    /// It puts an arrow on its bow, this fast.
+    /// It aims with its bow.
+    Aim(Aim),
+    /// It puts an arrow on it, this fast.
     Reload(f32),
     /// It falls down and dies.
     Dead,
@@ -1270,7 +1273,7 @@ impl Body {
             // There are no gestures for spells in other stances, and nothing to reload.
             let stops = match self.state.motion.forward {
                 Some(Forward::Pose(pose)) => pose.is_casting(),
-                Some(Forward::Reload(_)) => true,
+                Some(Forward::Aim(_) | Forward::Reload(_)) => true,
                 _ => false,
             };
             if stops {
@@ -1447,6 +1450,10 @@ impl Body {
         self.do_until_end_pose(Forward::Reload(speed))
     }
 
+    pub(crate) fn aim(&mut self, aim: Aim) -> Snapshot {
+        self.do_until_end_pose(Forward::Aim(aim))
+    }
+
     fn do_until_end_pose(&mut self, forward: Forward) -> Snapshot {
         let own = self.take_pose(Some(forward));
         self.poses = true;
@@ -1460,10 +1467,11 @@ impl Body {
         self.poses.then(|| self.take_pose(None))
     }
 
-    /// Stop reloading. Gestures and jumps end other poses early, but the character would go
-    /// on with this. Returns the same as `end_pose`.
+    /// Stop aiming or reloading. Gestures and jumps end other poses early, but the character
+    /// would go on with this. Returns the same as `end_pose`.
     pub(crate) fn end_reload(&mut self) -> Option<Snapshot> {
-        let reloads = matches!(self.state.motion.forward, Some(Forward::Reload(_)));
+        let forward = self.state.motion.forward;
+        let reloads = matches!(forward, Some(Forward::Aim(_) | Forward::Reload(_)));
         (reloads || self.poses).then(|| self.take_pose(None))
     }
 

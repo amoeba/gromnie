@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     AmmoType, AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, CurVitalId,
-    DamageType, EquipMask, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Sound, Usable,
+    DamageType, EquipMask, HookType, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId,
+    Sound, Usable, WeaponType,
 };
 use serde::Deserialize;
 
@@ -121,6 +122,12 @@ pub struct Definition {
     pub weapon_skill: Option<u32>,
     /// The higher, the slower.
     pub weapon_time: Option<u32>,
+    /// `WeaponType`, which players see when they examine it.
+    pub weapon_type: Option<u32>,
+    /// What a bow multiplies the damage of its arrows by.
+    pub damage_factor: Option<f32>,
+    /// How fast it shoots them, in m/s.
+    pub missile_speed: Option<f32>,
     /// `AmmoType`: what it shoots, or what it is if something else shoots it.
     pub ammunition_type: Option<u16>,
     /// How well it protects whoever wears it, if it's armor or a shield, and what that's
@@ -133,6 +140,9 @@ pub struct Definition {
     pub armor_fire: Option<f32>,
     pub armor_acid: Option<f32>,
     pub armor_lightning: Option<f32>,
+    /// `HookType`: which hooks it can hang on, all of them together. The client checks
+    /// that, too.
+    pub hooks: Option<u16>,
 }
 
 /// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
@@ -148,7 +158,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 54] = [
+const COLUMNS: [(&str, Column); 58] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -194,6 +204,9 @@ const COLUMNS: [(&str, Column); 54] = [
     ("damage_type", Column::OptionalNumber),
     ("weapon_skill", Column::OptionalNumber),
     ("weapon_time", Column::OptionalNumber),
+    ("weapon_type", Column::OptionalNumber),
+    ("damage_factor", Column::OptionalLength),
+    ("missile_speed", Column::OptionalLength),
     ("ammunition_type", Column::OptionalShort),
     ("armor", Column::OptionalNumber),
     ("armor_slashing", Column::OptionalLength),
@@ -203,6 +216,7 @@ const COLUMNS: [(&str, Column); 54] = [
     ("armor_fire", Column::OptionalLength),
     ("armor_acid", Column::OptionalLength),
     ("armor_lightning", Column::OptionalLength),
+    ("hooks", Column::OptionalShort),
 ];
 
 #[derive(Clone, Copy)]
@@ -285,7 +299,16 @@ impl Definition {
     pub(crate) fn weapon(&self) -> Option<Weapon> {
         let kinds = [DamageType::SLASHING, DamageType::BLUDGEONING];
         let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons].map(|it| it as u32);
-        let weapon = Weapon {
+        let weapon = self.any_weapon()?;
+        let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
+            && kinds.contains(&weapon.kind)
+            && skills.contains(&weapon.skill);
+        can_use.then_some(weapon)
+    }
+
+    /// What it does as a weapon, also if nobody can fight with it yet.
+    pub(crate) fn any_weapon(&self) -> Option<Weapon> {
+        Some(Weapon {
             damage: Damage {
                 most: self.damage? as f32,
                 variance: self.damage_variance?,
@@ -293,11 +316,19 @@ impl Definition {
             kind: DamageType::from_bits(self.damage_type?)?,
             skill: self.weapon_skill?,
             time: self.weapon_time?,
+        })
+    }
+
+    /// What it does when it's shot, and the kind of damage. `None` for anything else than
+    /// ammunition.
+    pub(crate) fn missile_damage(&self) -> Option<(Damage, DamageType)> {
+        let damage = Damage {
+            most: self.damage? as f32,
+            variance: self.damage_variance?,
         };
-        let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
-            && kinds.contains(&weapon.kind)
-            && skills.contains(&weapon.skill);
-        can_use.then_some(weapon)
+        let kind = DamageType::from_bits(self.damage_type?)?;
+        let is_ammunition = self.slots == Some(EquipMask::AMMUNITION.bits());
+        is_ammunition.then_some((damage, kind))
     }
 
     /// What more than one are called. Without a plural of their own, retail's server
@@ -357,6 +388,9 @@ impl Definition {
             number(self.damage_type),
             number(self.weapon_skill),
             number(self.weapon_time),
+            number(self.weapon_type),
+            length(self.damage_factor),
+            length(self.missile_speed),
             number(self.ammunition_type.map(Into::into)),
             number(self.armor),
             length(self.armor_slashing),
@@ -366,6 +400,7 @@ impl Definition {
             length(self.armor_fire),
             length(self.armor_acid),
             length(self.armor_lightning),
+            number(self.hooks.map(Into::into)),
         ];
         values.join(", ")
     }
@@ -421,6 +456,9 @@ pub(crate) fn temporary() -> [Definition; 50] {
         damage_type: None,
         weapon_skill: None,
         weapon_time: None,
+        weapon_type: None,
+        damage_factor: None,
+        missile_speed: None,
         ammunition_type: None,
         armor: None,
         armor_slashing: None,
@@ -430,6 +468,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
         armor_fire: None,
         armor_acid: None,
         armor_lightning: None,
+        hooks: None,
     };
     let restoring = |vital: CurVitalId, restores, definition| Definition {
         vital: Some(vital as u32),
@@ -440,12 +479,14 @@ pub(crate) fn temporary() -> [Definition; 50] {
         use_sound: Some(Sound::Drink1 as u32),
         ..definition
     };
+    let on_walls_and_ground = HookType::WALL | HookType::FLOOR | HookType::YARD;
     // TODO: retail's also had palettes, like the sacks.
     let potion = |class, name: &str, plural: Option<&str>, icon, value, vital| {
         let bottle = Definition {
             kind: ItemType::MISC.bits(),
             value,
             burden: 15,
+            hooks: Some(on_walls_and_ground.bits()),
             ..food(class, name, plural, icon, 0x0200_00AB)
         };
         drink(restoring(vital, 25, bottle))
@@ -724,7 +765,14 @@ pub(crate) fn temporary() -> [Definition; 50] {
         Definition {
             value: 40,
             burden: 135,
+            damage: Some(4),
+            damage_variance: Some(0.75),
+            damage_type: Some((DamageType::SLASHING | DamageType::PIERCING).bits()),
+            weapon_skill: Some(SkillId::LightWeapons as u32),
+            weapon_time: Some(20),
+            weapon_type: Some(WeaponType::Dagger as u32),
             combat_use: Some(CombatUse::Melee as u8),
+            hooks: Some(HookType::WALL.bits()),
             ..wearable(
                 314,
                 "Dagger",
@@ -739,6 +787,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
             value: 1100,
             burden: 420,
             combat_use: Some(CombatUse::Shield as u8),
+            hooks: Some(HookType::WALL.bits()),
             ..protecting(
                 10,
                 [1.0, 0.8, 1.2, 0.6, 0.6, 1.0, 0.6],
@@ -841,8 +890,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
             },
         ),
         // TODO: retail's also had an inscription by the one who made it, "Crafted by
-        // my own hand in the third year of our exile.". What it does as a weapon is from
-        // ACE World.
+        // my own hand in the third year of our exile.".
         Definition {
             value: 0,
             burden: 940,
@@ -851,6 +899,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
             damage_type: Some(DamageType::SLASHING.bits()),
             weapon_skill: Some(SkillId::LightWeapons as u32),
             weapon_time: Some(60),
+            weapon_type: Some(WeaponType::Axe as u32),
             combat_use: Some(CombatUse::Melee as u8),
             ..bound(
                 stamps::AXE_QUEST,
@@ -875,12 +924,20 @@ pub(crate) fn temporary() -> [Definition; 50] {
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
             )
         },
-        // TODO: retail's also had palettes, textures and parts. The bow's time is from ACE
-        // World, which says that it weighs 400.
+        // TODO: retail's also had palettes, textures and parts. ACE World says that
+        // the bow weighs 400, and that it doesn't change the damage of its arrows. What an
+        // arrow does is from there too.
         Definition {
             value: 25,
             burden: 100,
+            damage: Some(0),
+            damage_variance: Some(0.0),
+            damage_type: Some(DamageType::empty().bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
             weapon_time: Some(40),
+            weapon_type: Some(WeaponType::Bow as u32),
+            damage_factor: Some(0.8),
+            missile_speed: Some(22.5),
             combat_use: Some(CombatUse::Missile as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
             ..wearable(
@@ -897,6 +954,9 @@ pub(crate) fn temporary() -> [Definition; 50] {
             value: 1,
             burden: 7,
             max_stack: 1000,
+            damage: Some(9),
+            damage_variance: Some(0.25),
+            damage_type: Some(DamageType::PIERCING.bits()),
             combat_use: Some(CombatUse::Ammo as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
             ..wearable(
@@ -1233,7 +1293,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 8') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
     )
 }
 

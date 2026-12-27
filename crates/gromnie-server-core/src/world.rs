@@ -61,6 +61,7 @@ pub(crate) mod ground;
 pub(crate) mod healing;
 pub(crate) mod holding;
 pub(crate) mod homes;
+pub(crate) mod hooks;
 mod killers;
 mod lifestones;
 pub(crate) mod meals;
@@ -73,6 +74,7 @@ mod portals;
 pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
+pub(crate) mod shots;
 mod staff;
 pub(crate) mod trades;
 mod view;
@@ -298,7 +300,9 @@ pub(crate) enum Sighting {
     MonsterAppeared(Arc<Monster>, chases::Bearing),
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
-    FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy),
+    FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy, hooks::Hung),
+    /// Something else hangs on this hook now, or nothing.
+    HookChanged(Arc<Fixture>, homes::Tenancy, hooks::Hung),
     /// Someone opened or closed this door or chest, or it closed by itself.
     DoorMoved(u32, Door),
     /// This chest was locked or unlocked.
@@ -367,6 +371,7 @@ struct State {
     opened: containers::Opened,
     doors: fixtures::Doors,
     chests: chests::Chests,
+    hooks: hooks::Hooks,
     altars: altars::Altars,
     homes: homes::Homes,
     sessions: HashMap<u32, Session>,
@@ -517,6 +522,7 @@ impl Default for World {
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
                 chests: chests::Chests::default(),
+                hooks: hooks::Hooks::default(),
                 altars: altars::Altars::default(),
                 homes: homes::Homes::default(),
                 sessions: HashMap::new(),
@@ -1649,6 +1655,7 @@ mod tests {
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),
+            Sighting::HookChanged(fixture, ..) => format!("hook {}", fixture.id),
             Sighting::AltarUsed(id, _) => format!("altar {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
@@ -2019,7 +2026,7 @@ mod tests {
             let sightings = watcher.look(now).into_iter();
             sightings
                 .filter_map(|sighting| match sighting {
-                    Sighting::FixtureAppeared(_, door, _) => Some((true, door.moves)),
+                    Sighting::FixtureAppeared(_, door, ..) => Some((true, door.moves)),
                     Sighting::DoorMoved(_, door) => Some((false, door.moves)),
                     _ => None,
                 })

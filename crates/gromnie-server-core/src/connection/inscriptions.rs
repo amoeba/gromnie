@@ -1,18 +1,22 @@
 //! Inscribing items, and what an item looks like up close.
 
-use asheron_rs::enums::{ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString};
+use asheron_rs::enums::{
+    ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString, SkillId, WeaponHighlightMask,
+};
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::types::{ArmorProfile, PackableList};
+use asheron_rs::types::{ArmorProfile, PackableList, WeaponProfile};
 
 use super::Connection;
-use super::examine::{ARMOR_PROFILE, SPELL_BOOK, int, properties, with_floats};
+use super::examine::{
+    ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties, with_floats,
+};
 use super::items::parse;
 use super::spells::layered;
 use crate::armor::Armor;
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
-use crate::items::{Definition, Stack, is_item_id};
+use crate::items::{Definition, Stack, Weapon, is_item_id};
 use crate::protocol;
 
 /// What retail said about using every scroll.
@@ -40,6 +44,44 @@ pub(super) struct ItemSheet {
     pub(super) spell: Option<u16>,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
+    pub(super) weapon: Option<WeaponSheet>,
+}
+
+/// What a weapon does.
+pub(super) struct WeaponSheet {
+    weapon: Weapon,
+    /// `WeaponType`
+    kind: Option<u32>,
+    /// What it multiplies the damage of what it shoots by, and how fast it shoots that.
+    factor: f32,
+    missile_speed: f32,
+    /// What spells on whoever holds it add to its damage.
+    bonus: f32,
+}
+
+impl WeaponSheet {
+    /// `None` for skills that the client doesn't know.
+    fn profile(&self) -> Option<WeaponProfile> {
+        let Weapon {
+            damage,
+            kind,
+            skill,
+            time,
+        } = &self.weapon;
+        Some(WeaponProfile {
+            damage_type: *kind,
+            speed: *time,
+            skill: SkillId::try_from(i32::try_from(*skill).ok()?).ok()?,
+            damage: (damage.most + self.bonus).max(0.0) as u32,
+            variance: damage.variance.into(),
+            modifier: self.factor.into(),
+            length: 0.0, // For all weapons in the captures
+            max_velocity: self.missile_speed.into(),
+            // TODO: Weapons that make it easier or harder to hit.
+            offsense: 1.0,
+            max_velocity_estimated: 0,
+        })
+    }
 }
 
 /// Whether players can inscribe this. The client only offers it for items with
@@ -81,6 +123,11 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(armor) = &sheet.armor {
         ints.push((PropertyInt::ArmorLevel, int(armor.level)));
     }
+    let weapon = sheet.weapon.as_ref();
+    let profile = weapon.and_then(WeaponSheet::profile);
+    if let Some(kind) = weapon.and_then(|weapon| weapon.kind) {
+        ints.push((PropertyInt::WeaponType, int(kind)));
+    }
     let bonds = [
         (PropertyInt::Bonded, sheet.bonded),
         (PropertyInt::Attuned, sheet.attuned),
@@ -96,10 +143,13 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if sheet.spell.is_some() {
         strings.push((PropertyString::Use, READ.into()));
     }
-    let factor = sheet
-        .kit
-        .map(|kit| (PropertyFloat::HealkitMod, kit.factor.into()));
-    let mut info = with_floats(properties(target, ints, strings), Vec::from_iter(factor));
+    let kit = sheet.kit.iter();
+    let mut floats = Vec::from_iter(kit.map(|kit| (PropertyFloat::HealkitMod, kit.factor.into())));
+    if profile.is_some() {
+        // TODO: Weapons that make it easier or harder to evade attacks.
+        floats.push((PropertyFloat::WeaponDefense, 1.0));
+    }
+    let mut info = with_floats(properties(target, ints, strings), floats);
     if let Some(spell) = sheet.spell {
         info.flags |= SPELL_BOOK;
         info.spell_book = Some(PackableList {
@@ -120,6 +170,21 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
             prot_nether: 1.0, // For all armor in the captures
             prot_lightning: lightning,
         });
+    }
+    if profile.is_some() {
+        info.flags |= WEAPON_PROFILE;
+        info.weapon_profile = profile;
+        let bonus = sheet.weapon.map_or(0.0, |weapon| weapon.bonus);
+        if bonus != 0.0 {
+            let changed = WeaponHighlightMask::DAMAGE;
+            info.flags |= WEAPON_HIGHLIGHT;
+            info.weapon_highlight = Some(changed);
+            // Only what's better than without spells.
+            info.weapon_color = Some(match bonus > 0.0 {
+                true => changed,
+                false => WeaponHighlightMask::empty(),
+            });
+        }
     }
     info
 }
@@ -149,15 +214,21 @@ impl Connection {
     /// Look closely at an item. `None` if the player may not.
     pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
         let (stack, burden) = self.find_item(id).await?;
+        let sheet = self.examine_stack(id, &stack).await;
+        Some(ItemSheet { burden, ..sheet })
+    }
+
+    /// The same for one that the player is known to see.
+    pub(super) async fn examine_stack(&self, id: u32, stack: &Stack) -> ItemSheet {
         let book = self.load_book(id, &stack.definition).await.ok().flatten();
         // What vendors sell isn't an item yet, so nobody wrote on it.
         let inscription = match is_item_id(id) {
             true => self.load_inscription(id).await,
             false => None,
         };
-        Some(ItemSheet {
+        ItemSheet {
             value: stack.value(),
-            burden,
+            burden: stack.burden(),
             pages: book.map(|book| (book.pages.len() as u32, book.max_pages)),
             uses: stack.uses(),
             kit: Kit::of(&stack.definition),
@@ -167,7 +238,14 @@ impl Connection {
             description: stack.definition.description.clone(),
             spell: stack.definition.spell,
             armor: Armor::of(&stack.definition),
-        })
+            weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
+                weapon,
+                kind: stack.definition.weapon_type,
+                factor: stack.definition.damage_factor.unwrap_or(1.0),
+                missile_speed: stack.definition.missile_speed.unwrap_or(0.0),
+                bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
+            }),
+        }
     }
 
     /// Items can be used without their inscription, so a failure only leaves it

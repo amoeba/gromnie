@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{GameEvent, PropertyInt, PropertyString, WeenieError};
+use asheron_rs::enums::{GameEvent, PropertyInt, PropertyString, WeaponType, WeenieError};
 use asheron_rs::gameevents::WritingBookPageDataResponse;
 use common::examining::*;
 use common::items::*;
@@ -272,6 +272,7 @@ async fn the_letter_can_be_read_and_both_are_described() {
         &[&bound[..], &[(BURDEN, 940)]].concat(),
         &[(PropertyString::LongDesc, text)],
     );
+    let expected = expected.weapon(WeaponType::Axe);
     assert_eq!(examine(&mut alice, axe).await, expected);
     let pages = [
         (PropertyInt::AppraisalPages, 1),
