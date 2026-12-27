@@ -13,7 +13,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{AttackHeight, DamageLocation};
 
 use super::State;
-use super::chases::{GETTING_READY, Walk};
+use super::chases::{GETTING_READY, Walk, Whereabouts};
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
 use super::monsters::Living;
@@ -115,9 +115,9 @@ impl State {
             self.monsters.all_mut().for_each(Living::settle);
             return;
         }
-        let places = self.sessions.values().map(|it| it.body.footing());
-        let places: Vec<Position> = places.collect();
-        let busy = self.monsters.in_a_fight_or_near(&places);
+        let players = self.sessions.values().map(|it| Whereabouts::of(&it.body));
+        let players: Vec<Whereabouts> = players.collect();
+        let busy = self.monsters.in_a_fight_or_near(&players);
         for id in busy {
             self.go_on_with_monster(id, now);
         }
@@ -142,10 +142,7 @@ impl State {
                 }
                 Some(Stage::Waiting { until, last }) if is_due(*until, now) => {
                     let (at, last) = (since(*until, now), *last);
-                    match pick(&self.in_reach_of(id), roll()).copied() {
-                        Some(target) => self.swing_at(id, target, at),
-                        None => self.chase_someone(id, last, now),
-                    }
+                    self.fight_someone(id, last, at, now);
                 }
                 Some(Stage::Walking(_)) => {
                     self.go_on_walking(id, now);
@@ -179,6 +176,14 @@ impl State {
     pub(super) fn wait(&mut self, id: u32, until: f64, last: Option<u32>) {
         if let Some(living) = self.monsters.get_mut(id) {
             living.stage = Some(Stage::Waiting { until, last });
+        }
+    }
+
+    /// Swing at someone in reach, or run after someone.
+    pub(super) fn fight_someone(&mut self, id: u32, last: Option<u32>, at: f64, now: f64) {
+        match pick(&self.in_reach_of(id), roll()).copied() {
+            Some(target) => self.swing_at(id, target, at),
+            None => self.chase_someone(id, last, now),
         }
     }
 

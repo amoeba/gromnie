@@ -218,7 +218,12 @@ impl Connection {
                 GameEvent::CombatHandleVictimNotificationEventOther,
                 &CombatHandleVictimNotificationEventOther { message },
             ),
-            Fight::Died { monster, state } => self.build_monster_motion(monster, &state),
+            Fight::Died { monster, state } => {
+                // It may have been on its way.
+                let mut outputs = self.build_position(monster, &state);
+                outputs.extend(self.build_monster_motion(monster, &state));
+                outputs
+            }
             Fight::Missed(defender_name) => self.build_event(
                 GameEvent::CombatHandleEvasionAttackerNotificationEvent,
                 &CombatHandleEvasionAttackerNotificationEvent { defender_name },

@@ -21,7 +21,7 @@ use super::fights::Fight;
 use super::foes::Stage;
 use super::monsters::Living;
 use crate::combat::pick;
-use crate::movement::{Position, Snapshot};
+use crate::movement::{Body, Position, Snapshot};
 
 /// How often clients hear where a monster is while it's on its way, in seconds. It's what
 /// retail did.
@@ -55,6 +55,8 @@ pub(crate) enum Course {
 #[derive(Clone, Debug)]
 pub(super) struct Walk {
     pub(super) course: Course,
+    /// Where it runs to now: a player can move.
+    to: Position,
     /// In m/s
     speed: f64,
     /// When it was where it is.
@@ -69,6 +71,22 @@ pub(crate) struct Bearing {
     pub(crate) state: Snapshot,
     /// Where it goes at the moment.
     pub(crate) course: Option<Course>,
+}
+
+/// Where a player is.
+pub(super) struct Whereabouts {
+    position: Position,
+    /// The same, or where they jumped.
+    footing: Position,
+}
+
+impl Whereabouts {
+    pub(super) fn of(body: &Body) -> Self {
+        Self {
+            position: *body.position(),
+            footing: body.footing(),
+        }
+    }
 }
 
 impl Living {
@@ -87,18 +105,19 @@ impl Living {
         radius > 0.0 && self.placed.position.is_in_range(there, radius)
     }
 
-    /// Whether it sees someone at this place, or can hit them from where it stands.
-    fn notices(&self, there: &Position) -> bool {
+    /// Whether it can hit this player from where it stands, or sees them and can run to them.
+    fn notices(&self, player: &Whereabouts) -> bool {
         let here = &self.monster.position;
+        let Whereabouts { position, footing } = player;
         let awareness = self.monster.legs.awareness;
-        here.can_strike(there) || here.is_in_range(there, awareness) && self.may_go_to(there)
+        here.can_strike(position) || here.is_in_range(footing, awareness) && self.may_go_to(footing)
     }
 
-    /// Whether it's worth a look at what it could do, with someone at each of `places`.
-    pub(super) fn is_busy(&self, places: &[Position]) -> bool {
+    /// Whether it's worth a look at what it could do, with players at these places.
+    pub(super) fn is_busy(&self, players: &[Whereabouts]) -> bool {
         let attacks = !self.monster.attacks.is_empty();
         self.is_alive()
-            && (self.stage.is_some() || attacks && places.iter().any(|it| self.notices(it)))
+            && (self.stage.is_some() || attacks && players.iter().any(|it| self.notices(it)))
     }
 
     /// Be back at home right away, and calm.
@@ -129,7 +148,7 @@ impl State {
             return Vec::new();
         };
         let sessions = self.sessions.iter();
-        let near = sessions.filter(|(_, it)| living.notices(&it.body.footing()));
+        let near = sessions.filter(|(_, it)| living.notices(&Whereabouts::of(&it.body)));
         let near = near.map(|(player, _)| *player);
         near.filter(|player| self.may_attack(id, *player).is_ok())
             .collect()
@@ -189,6 +208,7 @@ impl State {
         living.goes_to(living.monster.position.facing(to));
         living.stage = Some(Stage::Walking(Walk {
             course,
+            to: *to,
             speed,
             moved_at: now,
             told_at: now,
@@ -225,21 +245,11 @@ impl State {
         let (to, space) = match course {
             Course::After {
                 target, stops_at, ..
-            } => match self.chased(id, target) {
-                Some(there) => (there, f64::from(stops_at) + legs.radius + PLAYER_RADIUS),
-                None => {
-                    self.chase_someone(id, None, now);
-                    return;
-                }
-            },
-            Course::Home(home) => {
-                if !self.noticed_by(id).is_empty() {
-                    // It's ready to fight already.
-                    self.wait(id, now, None);
-                    return;
-                }
-                (home, 0.0)
+            } => {
+                let space = f64::from(stops_at) + legs.radius + PLAYER_RADIUS;
+                (self.chased(id, target), space)
             }
+            Course::Home(home) => (Some(home), 0.0),
         };
         let Some(living) = self.monsters.get_mut(id) else {
             return;
@@ -247,6 +257,8 @@ impl State {
         let Some(Stage::Walking(walk)) = &mut living.stage else {
             return;
         };
+        // It ran on to where the player was last.
+        walk.to = to.unwrap_or(walk.to);
         // If the clock was set back, it stands still for a moment.
         let far = walk.speed * (now - walk.moved_at).max(0.0);
         walk.moved_at = now;
@@ -254,23 +266,42 @@ impl State {
         if is_news {
             walk.told_at = now;
         }
+        let there = walk.to;
         let here = living.monster.position;
-        let left = here.distance(&to) - space;
-        let here = here.facing(&to).toward(&to, far.min(left).max(0.0));
+        let left = here.distance(&there) - space;
+        let here = here.facing(&there).toward(&there, far.min(left).max(0.0));
         living.goes_to(here);
         let has_arrived = left - far < ROUNDING;
-        if has_arrived && let Course::After { target, .. } = course {
-            // Clients hear where it is with that.
-            self.swing_at(id, target, now);
-            return;
+        // Clients hear where it is with whatever it does next.
+        match course {
+            Course::After { .. } if to.is_none() => {
+                self.chase_someone(id, None, now);
+                return;
+            }
+            Course::After { target, .. } if has_arrived => {
+                self.swing_at(id, target, now);
+                return;
+            }
+            Course::Home(_) if !self.noticed_by(id).is_empty() => {
+                // It's ready to fight already.
+                self.fight_someone(id, None, now, now);
+                return;
+            }
+            _ => {}
         }
         if is_news || has_arrived {
-            living.positions = living.positions.wrapping_add(1);
-            let state = living.state();
-            self.show_walk(&here, &Fight::OnItsWay { monster: id, state });
+            self.tell_where(id);
         }
         if has_arrived {
             self.calm_down(id);
+        }
+    }
+
+    fn tell_where(&mut self, id: u32) {
+        if let Some(living) = self.monsters.get_mut(id) {
+            living.positions = living.positions.wrapping_add(1);
+            let (here, state) = (living.monster.position, living.state());
+            self.show_walk(&here, &Fight::OnItsWay { monster: id, state });
         }
     }
 
@@ -365,15 +396,57 @@ mod tests {
         pass(&world, id, 0.0, 5.0);
         // To the other side, out of the circle
         put(&world, &mut player, 5.0, 60.0);
-        let way = pass(&world, id, 5.0, 11.0);
+        let way = pass(&world, id, 5.0, 10.0);
         let [first, .., last] = way[..] else {
             panic!("{way:?}");
         };
         // It has less than 15 m to go, so it walks 0.84 m/s.
         assert!(first[0] > last[0] && last[0] > 2.0, "{first:?} {last:?}");
-        put(&world, &mut player, 11.0, 0.0);
-        let way = pass(&world, id, 11.0, 14.0);
+        put(&world, &mut player, 10.0, 0.0);
+        let way = pass(&world, id, 10.0, 13.0);
         assert!(way.last().unwrap()[1] < 3.0, "{way:?}");
+    }
+
+    /// Clients have it run on until they hear about something else, so it doesn't jump back.
+    #[tokio::test]
+    async fn nothing_of_the_way_is_lost_when_a_monster_turns_back() {
+        let (world, id, mut player) = world(9.0).await;
+        // It starts after 1.4 s, and runs for half a second.
+        let way = pass(&world, id, 0.0, 1.8);
+        let [ran, _] = *way.last().unwrap();
+        put(&world, &mut player, 1.8, 60.0);
+        world.expire(2.0);
+        let state = world.lock();
+        let living = state.monsters.get(id).unwrap();
+        assert!(
+            matches!(&living.stage, Some(Stage::Walking(walk)) if matches!(walk.course, Course::Home(_)))
+        );
+        let turns = living.monster.position.distance(&living.placed.position);
+        let step = living.monster.legs.run_speed * 0.2;
+        assert!((turns - ran - step).abs() < 0.01, "{ran} {turns}");
+    }
+
+    /// Someone who jumps next to a monster, but outside of its circle, is out of reach in the
+    /// air. It can't run after them either.
+    #[tokio::test]
+    async fn nobody_can_hold_a_monster_up_by_jumping() {
+        let (world, id, mut player) = world(9.0).await;
+        pass(&world, id, 0.0, 5.0);
+        put(&world, &mut player, 5.0, 60.0);
+        // It finishes its swing first.
+        pass(&world, id, 5.0, 8.0);
+        {
+            let mut state = world.lock();
+            let living = state.monsters.get_mut(id).unwrap();
+            // Its circle is so small now that the player is outside, 3 m away from it.
+            let monster = Arc::make_mut(&mut living.monster);
+            monster.legs.home_radius = 1.0;
+            let below = monster.position;
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.body.jump_from(below, 6.0);
+        }
+        let way = pass(&world, id, 8.0, 10.0);
+        assert!(way.windows(2).all(|two| two[1][0] < two[0][0]), "{way:?}");
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::chases::Whereabouts;
 use super::deaths::{Fate, Harm};
 use super::enchantments::Imperiled;
 use super::fights::Watched;
@@ -84,10 +85,10 @@ impl Monsters {
         Some((living.health, living.monster.max_health))
     }
 
-    /// The monsters that do something, and those that could, as someone at one of `places`
-    /// is close enough.
-    pub(super) fn in_a_fight_or_near(&self, places: &[Position]) -> Vec<u32> {
-        let busy = self.0.iter().filter(|(_, living)| living.is_busy(places));
+    /// The monsters that do something, and those that could, as one of `players` is
+    /// close enough.
+    pub(super) fn in_a_fight_or_near(&self, players: &[Whereabouts]) -> Vec<u32> {
+        let busy = self.0.iter().filter(|(_, living)| living.is_busy(players));
         busy.map(|(id, _)| *id).collect()
     }
 

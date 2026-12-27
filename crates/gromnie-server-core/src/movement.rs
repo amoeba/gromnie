@@ -1238,6 +1238,19 @@ impl Body {
         self.has_news = true;
     }
 
+    /// Be this high in the air after a jump from `place`.
+    #[cfg(test)]
+    pub(crate) fn jump_from(&mut self, place: Position, up: f64) {
+        self.state.position = place.ahead(0.0, up);
+        self.state.jump = Some(Jump {
+            takeoff: place,
+            velocity: [0.0; 3],
+            movement_sequence: 0,
+            gestures: 0,
+            needs_position: 0,
+        });
+    }
+
     #[cfg(test)]
     pub(crate) fn set_jump(&mut self, jump: Option<Jump>) {
         self.state.jump = jump;
