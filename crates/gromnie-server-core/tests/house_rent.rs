@@ -241,6 +241,29 @@ async fn an_owner_who_is_there_hears_that_the_house_is_lost() {
     assert!(!has_text(&received, LOST), "they know");
 }
 
+/// The old house is lost by buying the new one.
+#[tokio::test]
+async fn an_owner_who_moves_too_late_has_the_new_house() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    ari.player.log_off().await;
+    settlement.place(ari.id, OTHER_FRONT).await;
+    let items = settlement.give("Ari", &price()).await;
+    let (mut ari, _) = settlement.enter("Ari", ari.id).await;
+    settlement.server.wait(30 * DAY);
+    let mut received = ari.buy(OTHER_CRYSTAL, &items).await;
+    assert!(bought(&received), "{:?}", texts(&received));
+    received.extend(ari.player.pushed());
+    received.extend(ari.player.wake().await);
+    assert!(has_text(&received, LOST));
+    let about = [HOUSE_DATA, STATUS].map(u32::to_le_bytes);
+    let last = received.iter().rev().find_map(|(opcode, payload)| {
+        let event: [u8; 4] = payload.get(8..12)?.try_into().ok()?;
+        (*opcode == GAME_EVENT && about.contains(&event)).then_some(u32::from_le_bytes(event))
+    });
+    assert_eq!(last, Some(HOUSE_DATA), "the panel has to show the new one");
+}
+
 /// The database took the house away, but the answer was lost.
 #[tokio::test]
 async fn an_owner_who_could_not_be_told_hears_it_at_the_next_login() {

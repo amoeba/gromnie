@@ -353,7 +353,8 @@ impl Connection {
     fn build_loss(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.build_house_status(WeenieError::HouseEvicted);
         outputs.extend(self.build_textbox_string("Your house has reverted due to non-payment of the maintenance costs.  All items stored in the house have been lost."));
-        outputs.extend(self.build_house_status(WeenieError::BadParam));
+        // They may have bought another since.
+        outputs.extend(self.build_home());
         outputs
     }
 
@@ -423,6 +424,10 @@ impl Connection {
     /// those without a house, retail always answered with this number.
     pub(super) async fn handle_query_house(&mut self) -> Vec<Vec<u8>> {
         self.settle_rents().await;
+        self.build_home()
+    }
+
+    fn build_home(&mut self) -> Vec<Vec<u8>> {
         let account = self.flow.account.clone().unwrap_or_default();
         if let Some(home) = self.world.home_of(&account)
             && let Some(crystal) = self.world.crystal_of(home.house.house)
