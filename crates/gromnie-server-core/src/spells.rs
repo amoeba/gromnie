@@ -71,6 +71,11 @@ pub(crate) enum SpellEffect {
     DrainHealth = 3,
 }
 
+/// `HealthUpRed` and `HealthDownRed` in ACE's `PlayScript`. asheron-rs has no names for
+/// these.
+const HEALTH_UP: u32 = 0x1F;
+const HEALTH_DOWN: u32 = 0x20;
+
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
 /// How far away the target of any spell can be, in meters: ACE's
@@ -265,7 +270,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             gesture: Command::MagicSelfHeart as u32,
             lands: 0.37,
             recovers: 1.21,
-            script: 0x1F, // HealthUpRed
+            script: HEALTH_UP,
             least: 10,
             most: 25,
             ..spell
@@ -279,7 +284,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             gesture: Command::MagicHarm as u32,
             lands: 0.5,
             recovers: 0.86,
-            script: 0x20, // HealthDownRed
+            script: HEALTH_DOWN,
             least: 4,
             most: 6,
             ..spell
@@ -293,7 +298,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             gesture: Command::MagicTransfer as u32,
             lands: 0.53,
             recovers: 1.07,
-            script: 0x20,
+            script: HEALTH_DOWN,
             most: 60,
             share: 0.25,
             returns: 2.0,
