@@ -21,7 +21,7 @@ use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::placements::{self, PlacementRecord};
-use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
+use gromnie_server_core::items::store::{self as item_store, ContainedItem, Moved, MovedRow};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
@@ -50,6 +50,8 @@ use worker::{
     send::SendFuture,
     wasm_bindgen::JsValue,
 };
+
+use crate::schema::statements;
 
 /// Expected binding names in `wrangler.toml` (`[[d1_databases]]`).
 pub const BINDING_AUTH: &str = "AUTH";
@@ -189,6 +191,14 @@ struct ItemRow {
     uses: Option<u16>,
 }
 
+/// A row of `list_items_of`.
+#[derive(serde::Deserialize)]
+struct OwnedItemRow {
+    owner: u32,
+    #[serde(flatten)]
+    item: ItemRow,
+}
+
 impl From<ItemRow> for ItemRecord {
     fn from(row: ItemRow) -> Self {
         Self {
@@ -312,6 +322,22 @@ async fn count(database: &D1Database, sql: String) -> Result<u32, StoreError> {
     found.ok_or_else(|| StoreError::new("a count returned nothing"))
 }
 
+/// Apply a schema completely or not at all: D1 runs a batch as one transaction. It also
+/// counts as one query, of which there's a limit per invocation.
+async fn apply(database: &D1Database, schema: &str) -> Result<(), StoreError> {
+    let statements = statements(schema).into_iter();
+    let batch = statements.map(|sql| database.prepare(sql)).collect();
+    let results = SendFuture::new(database.batch(batch)).await.map_err(err)?;
+    match results.iter().find(|result| !result.success()) {
+        None => Ok(()),
+        Some(failed) => Err(StoreError::new(
+            failed
+                .error()
+                .unwrap_or_else(|| "the batch failed".to_string()),
+        )),
+    }
+}
+
 impl D1Store {
     /// Build a store from the bindings on `env`; `None` if any binding is
     /// missing (callers fall back to in-memory storage in that case).
@@ -336,15 +362,9 @@ impl D1Store {
         }
         let old = count(&self.world, definitions::count_old_tables(None)).await?;
         definitions::check_old_tables(old)?;
-        SendFuture::new(self.auth.exec(&auth_schema(None)))
-            .await
-            .map_err(err)?;
-        SendFuture::new(self.shard.exec(&shard_schema(None)))
-            .await
-            .map_err(err)?;
-        SendFuture::new(self.world.exec(&world_schema(None)))
-            .await
-            .map_err(err)?;
+        apply(&self.auth, &auth_schema(None)).await?;
+        apply(&self.shard, &shard_schema(None)).await?;
+        apply(&self.world, &world_schema(None)).await?;
         shard_sql::check_ids(count(&self.shard, shard_sql::count_wrong_ids(None)).await?)?;
         item_store::check_tables(count(&self.shard, item_store::count_tables(None)).await?)
     }
@@ -664,9 +684,9 @@ impl D1Store {
             house,
             now,
             deal,
-            chests,
+            storage,
         } = purchase;
-        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(None, chests);
+        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(None, storage);
         let claim = (claim, &[buyer, *house, *now][..]);
         let after = vec![empty, note, unmark];
         self.pay_for_house(buyer, *house, deal, claim, [pay, clean_up], after)
@@ -1009,6 +1029,24 @@ impl Store for D1Store {
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<ItemRow> = result.results().map_err(err)?;
             Ok(rows.into_iter().map(Into::into).collect())
+        })
+    }
+
+    fn list_items_of<'a>(
+        &'a self,
+        containers: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContainedItem>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let containers = serde_json::to_string(containers).map_err(err)?;
+            let stmt = self
+                .shard
+                .prepare(item_store::list_items_of(None))
+                .bind(&[JsValue::from_str(&containers)])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<OwnedItemRow> = result.results().map_err(err)?;
+            let rows = rows.into_iter();
+            Ok(rows.map(|row| (row.owner, row.item.into())).collect())
         })
     }
 
