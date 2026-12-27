@@ -49,6 +49,8 @@ commands.
 Lifestones use the same messages as doors, `EffectsSoundEvent`,
 `CommunicationTextboxString`, `QualitiesPrivateUpdateAttribute2ndLevel` from Fighting
 monsters in melee, and `CommunicationWeenieError`.
+Recall commands also use `MovementSetObjectMovement`, `CommunicationTextboxString`,
+`QualitiesPrivateUpdateAttribute2ndLevel` and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,

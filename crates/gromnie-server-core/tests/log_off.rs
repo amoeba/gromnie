@@ -328,7 +328,7 @@ async fn two(server: &Server) -> (Player, u32, Player) {
 }
 
 const LOGIN_COMPLETE: u32 = 0xA1;
-const RECALL: u32 = 0x63;
+const RECALL: u32 = 0x28D; // To the marketplace, which takes no time
 const MOVE_TO_STATE: u32 = 0xF61C;
 
 #[tokio::test]

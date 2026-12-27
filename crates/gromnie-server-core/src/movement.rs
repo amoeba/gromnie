@@ -1327,11 +1327,6 @@ impl Body {
         self.take_control()
     }
 
-    /// Start to become a Player Killer Lite. Returns the same as `gesture_by_server`.
-    pub(crate) fn start_pk_lite(&mut self, now: f64) -> Snapshot {
-        self.gesture_by_server(now, Gestures::enter_pk_lite)
-    }
-
     /// Start to use a lifestone. Returns the same as `gesture_by_server`.
     pub(crate) fn attune(&mut self, now: f64) -> Snapshot {
         self.gesture_by_server(now, Gestures::attune)
@@ -1349,7 +1344,11 @@ impl Body {
 
     /// Have the character make a gesture. If that happens too often, others don't see
     /// each time. Returns what to tell its own client.
-    fn gesture_by_server(&mut self, now: f64, add: fn(&mut Gestures)) -> Snapshot {
+    pub(crate) fn gesture_by_server(
+        &mut self,
+        now: f64,
+        add: impl FnOnce(&mut Gestures),
+    ) -> Snapshot {
         if self.gestures.spend(now, 1.0) {
             add(&mut self.state.gestures);
             self.state.sequences.gestures = self.state.gestures.count();

@@ -167,7 +167,7 @@ impl Connection {
                 }
             }
             News::Attunes(lifestone) => self.build_sound_of(lifestone, Sound::LifestoneOn, 1.0),
-            News::LooksForFight(name) => self.build_looks_for_fight(&name),
+            News::Starts(text) => self.build_starts(&text),
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
             News::Friends => self.build_changed_friends(),

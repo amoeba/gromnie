@@ -1,6 +1,6 @@
 //! Movement game actions, and telling clients who moved and how.
 
-use asheron_rs::enums::{Command, MovementOption, StanceMode, WeenieError};
+use asheron_rs::enums::{Command, MovementOption, StanceMode};
 use asheron_rs::messages::s2c::{MovementSetObjectMovement, MovementVectorUpdate};
 use asheron_rs::types::{
     InterpretedMotionState, LandcellId, MoveToMovementParameters, MovementData, MovementDataType0,
@@ -11,7 +11,7 @@ use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
 use crate::emotes::{
     BY_PLAYER, Pose, attune_command, clap_command, heal_other_command, heal_self_command,
-    log_out_command, pk_lite_command,
+    log_out_command,
 };
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
@@ -25,7 +25,7 @@ use crate::protocol::{
 };
 use crate::world::errands::{HEALING_RADIUS, ITEM_RADIUS, Manner};
 use crate::world::fights::Strike;
-use crate::world::{Avatar, Changes, Presence};
+use crate::world::{Avatar, Changes};
 
 /// Factors for walking backwards and sideways, from ACE and the client.
 const BACKWARDS_SPEED: f32 = 0.65;
@@ -282,36 +282,6 @@ impl Connection {
         outputs
     }
 
-    /// Take the character to the town where it started, instead of a place that isn't in
-    /// the world. Returns what the client is told.
-    pub(super) async fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
-        self.recall_with(name, Presence::recall).await
-    }
-
-    /// The same, but `go` takes the character away.
-    pub(super) async fn recall_with(
-        &mut self,
-        name: &str,
-        go: impl FnOnce(&Presence, f64) -> Option<Correction>,
-    ) -> Vec<Vec<u8>> {
-        // As in ACE
-        if self.is_occupied() {
-            return self.build_error(WeenieError::YoureTooBusy);
-        }
-        let (id, actor_name) = self.actor_identity();
-        self.log(&format!("Teleporting {actor_name} ({id}) via {name}"));
-        let mut outputs = self.end_errand();
-        let now = (self.now_fn)();
-        let presence = self.presence.as_ref();
-        let correction = presence.and_then(|presence| go(presence, now));
-        if let Some(correction) = correction {
-            outputs.extend(self.build_correction(correction));
-        }
-        self.load_rooms().await;
-        outputs.extend(self.drain_mailbox());
-        outputs
-    }
-
     /// Have the world know which rooms can be seen from the one that the character
     /// is in, if it is. Until that works, players see what's near. Do this whenever
     /// the character moved, before `drain_mailbox`.
@@ -461,11 +431,6 @@ impl Connection {
         self.build_own_gesture(&state, clap_command)
     }
 
-    /// Show the client that its own character becomes a Player Killer Lite.
-    pub(super) fn build_own_turning(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
-        self.build_own_gesture(state, pk_lite_command)
-    }
-
     /// Show the client that its own character uses a lifestone.
     pub(super) fn build_own_attuning(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
         self.build_own_gesture(state, attune_command)
@@ -483,10 +448,10 @@ impl Connection {
 
     /// Show the client what the server has its own character do. Whatever else the
     /// character does goes on.
-    fn build_own_gesture(
+    pub(super) fn build_own_gesture(
         &mut self,
         state: &Snapshot,
-        command: fn(u16) -> PackedMotionCommand,
+        command: impl FnOnce(u16) -> PackedMotionCommand,
     ) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let Sequences {

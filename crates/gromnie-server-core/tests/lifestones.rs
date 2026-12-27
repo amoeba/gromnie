@@ -41,9 +41,12 @@ const NEAR: [f32; 3] = [83.5, 10.5, 94.005];
 enum Told {
     /// This character attunes itself.
     Attunes(u32),
+    /// This character starts to recall.
+    Recalls(u32),
     Walks(u32, f32),
     Sound(u32, Sound),
     Stamina(u32),
+    Mana(u32),
     Says(ChatFragmentType, String),
     Mistake(WeenieError),
     Done(WeenieError),
@@ -68,13 +71,14 @@ fn told(received: &[Received]) -> Vec<Told> {
                         return None;
                     };
                     assert_eq!((data.autonomous, &data.stance), (0, &StanceMode::NonCombat));
-                    assert_eq!(
-                        (&command.command_id, command.speed),
-                        (&Command::Sanctuary, 1.0)
-                    );
+                    assert_eq!(command.speed, 1.0);
                     // It isn't the player's doing.
                     assert_eq!(command.packed_sequence & 0x8000, 0);
-                    Some(Attunes(id))
+                    match &command.command_id {
+                        Command::Sanctuary => Some(Attunes(id)),
+                        Command::LifestoneRecall => Some(Recalls(id)),
+                        other => panic!("{other:?}"),
+                    }
                 }
                 other => panic!("{other:?}"),
             };
@@ -86,8 +90,11 @@ fn told(received: &[Received]) -> Vec<Told> {
         }
         if is(S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel) {
             let vital: QualitiesPrivateUpdateAttribute2ndLevel = read(payload);
-            let is_stamina = vital.key == CurVitalId::CurrentStamina;
-            return is_stamina.then_some(Stamina(vital.value));
+            return match vital.key {
+                CurVitalId::CurrentStamina => Some(Stamina(vital.value)),
+                CurVitalId::CurrentMana => Some(Mana(vital.value)),
+                _ => None,
+            };
         }
         if is(S2CMessage::CommunicationTextboxString) {
             let text: CommunicationTextboxString = read(payload);
@@ -146,7 +153,8 @@ impl Visitor {
 
     /// Where `/lifestone` leads.
     async fn recall(&mut self) -> Vec<Told> {
-        told(&self.act(RECALL, &[]).await)
+        self.act(RECALL, &[]).await;
+        told(&self.player.wake().await)
     }
 }
 
@@ -341,7 +349,7 @@ async fn nobody_recalls_or_gets_ready_to_fight_meanwhile() {
     let (mut ari, _) = town.visit("Ari", NEAR, 9).await;
     ari.act(USE, &[LIFESTONE]).await;
     let busy = WeenieError::YoureTooBusy;
-    assert_eq!(ari.recall().await, [Mistake(busy.clone())]);
+    assert_eq!(told(&ari.act(RECALL, &[]).await), [Mistake(busy.clone())]);
     let again = told(&ari.act(USE, &[LIFESTONE]).await);
     assert_eq!(again, [Done(busy.clone())]);
     let mode = [CombatMode::MELEE.bits()];
@@ -376,5 +384,70 @@ async fn other_recalls_do_not_lead_to_it() {
         ari.attune().await;
         let led = told(&ari.act(recall, &[]).await);
         assert_eq!(led, [At(HOLTBURG, START)]);
+    }
+}
+
+fn recalling(name: &str) -> Told {
+    let text = format!("{name} is recalling to the lifestone.");
+    Says(ChatFragmentType::Recall, text)
+}
+
+/// In the captures, too. The time is the median of 319 recalls, and the mana is rounded
+/// down in all of them.
+#[tokio::test]
+async fn recalling_takes_15_seconds_and_half_of_the_mana() {
+    let town = Town::new();
+    let (mut ari, _) = town.visit("Ari", NEAR, 9).await;
+    let (mut bo, _) = town.visit("Bo", START, 10).await;
+    ari.player.pushed();
+    let begins = told(&ari.act(RECALL, &[]).await);
+    // It was 5.
+    assert_eq!(begins, [Mana(2), Recalls(ari.id), recalling("Ari")]);
+    let mut seen = told(&bo.player.pushed());
+    seen.sort_by_key(|it| !matches!(it, Recalls(_)));
+    assert_eq!(seen, [Recalls(ari.id), recalling("Ari")]);
+
+    let time = ari.player.conn.wakes_in().unwrap().as_secs_f64();
+    assert!((time - 15.0).abs() < 0.001, "{time}");
+    assert_eq!(told(&ari.player.wake().await), [At(HOLTBURG, START)]);
+    assert_eq!(ari.player.conn.wakes_in(), None);
+}
+
+#[tokio::test]
+async fn nobody_does_anything_else_while_recalling() {
+    let town = Town::new();
+    let (mut ari, _) = town.visit("Ari", NEAR, 9).await;
+    ari.act(RECALL, &[]).await;
+    let busy = WeenieError::YoureTooBusy;
+    let again = [Mistake(busy.clone())];
+    assert_eq!(told(&ari.act(RECALL, &[]).await), again);
+    let other = GameAction::CharacterTeleToMarketplace;
+    assert_eq!(told(&ari.act(other, &[]).await), again);
+    assert_eq!(told(&ari.act(USE, &[LIFESTONE]).await), [Done(busy)]);
+    let melee = CombatMode::MELEE.bits();
+    let fight = GameAction::CombatChangeCombatMode;
+    assert_eq!(told(&ari.act(fight, &[melee]).await), again);
+    assert_eq!(told(&ari.player.wake().await), [At(HOLTBURG, START)]);
+}
+
+/// In the captures, someone went 5.86 m away, came back, and still got there.
+#[tokio::test]
+async fn whoever_is_somewhere_else_by_the_end_does_not_recall() {
+    let away = [NEAR[0] + 6.0, NEAR[1], NEAR[2]];
+    for comes_back in [true, false] {
+        let town = Town::new();
+        let (mut ari, _) = town.visit("Ari", NEAR, 9).await;
+        ari.act(RECALL, &[]).await;
+        town.server.wait(5);
+        ari.go(away).await;
+        town.server.wait(5);
+        if comes_back {
+            ari.go(NEAR).await;
+        }
+        let end = match comes_back {
+            true => At(HOLTBURG, START),
+            false => Mistake(WeenieError::YouHaveMovedTooFar),
+        };
+        assert_eq!(told(&ari.player.wake().await), [end]);
     }
 }

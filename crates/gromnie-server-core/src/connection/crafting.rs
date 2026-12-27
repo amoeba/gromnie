@@ -134,7 +134,10 @@ impl Connection {
     /// The same, but not for crafting, eating and healing. This also keeps the character
     /// from recalling and from getting ready to fight, as in ACE.
     pub(super) fn is_occupied(&self) -> bool {
-        self.turning.is_some() || self.reading.is_some() || self.attuning.is_some()
+        self.turning.is_some()
+            || self.reading.is_some()
+            || self.attuning.is_some()
+            || self.recalling.is_some()
     }
 
     /// Use an item on another. The client waits until it's told that this is done,

@@ -59,6 +59,7 @@ mod monsters;
 mod npcs;
 mod oaths;
 mod portals;
+pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
 mod staff;
@@ -153,8 +154,9 @@ pub(crate) enum News {
     Fireworks(u32),
     /// Someone near uses this lifestone.
     Attunes(u32),
-    /// Someone near with this name becomes a Player Killer Lite.
-    LooksForFight(String),
+    /// Someone near starts something that takes a while, such as recalling. This is what
+    /// players read about it.
+    Starts(String),
     /// Players or items came, went or moved, or this player isn't hidden anymore. Use
     /// `Presence::look` to find out who.
     Players,

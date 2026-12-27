@@ -32,8 +32,9 @@ const RUN: u32 = 24;
 
 /// To the PKL arena, the PK arena, the lifestone, the house, the mansion and
 /// the marketplace.
-const RECALLS: [u32; 6] = [0x26, 0x27, 0x63, 0x262, 0x278, 0x28D];
-const RECALL: u32 = 0x63;
+/// Those that take no time.
+const RECALLS: [u32; 5] = [0x26, 0x27, 0x262, 0x278, 0x28D];
+const RECALL: u32 = 0x28D;
 
 // PlayScript.WeddingBliss in ACE. It's what the retail captures have.
 const FIREWORKS: i32 = 0x8D;

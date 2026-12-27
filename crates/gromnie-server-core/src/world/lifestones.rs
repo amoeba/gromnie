@@ -5,17 +5,9 @@ use asheron_rs::enums::WeenieError;
 use super::healing::STAMINA;
 use super::{News, Presence};
 use crate::fixtures::Fixture;
-use crate::movement::{Correction, Position, Snapshot};
+use crate::movement::{Position, Snapshot};
 
 impl Presence {
-    /// Take the character to where it comes back after dying. Returns the same as
-    /// `recall`.
-    pub(crate) fn recall_to_lifestone(&self, now: f64) -> Option<Correction> {
-        let mut state = self.world()?;
-        let place = state.sessions.get(&self.character)?.body.comes_back_to();
-        state.teleport(now, self.character, place)
-    }
-
     /// Start to use a lifestone. Everyone near sees and hears that. Someone who's ready to
     /// fight stops that first, as in ACE. Returns what to tell their own client about the
     /// motion, or `None` if they can't do it now.
@@ -56,7 +48,7 @@ impl Presence {
         let place = session.body.ground();
         session.body.set_lifestone(Some(place));
         let stamina = session.details.traits.vitals[STAMINA];
-        state.tire(now, self.character, stamina.div_ceil(2));
+        state.spend(now, self.character, STAMINA, stamina.div_ceil(2));
         Some(Ok(()))
     }
 }

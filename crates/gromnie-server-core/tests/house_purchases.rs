@@ -8,11 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    GameAction, GameEvent, PropertyInstanceId, PropertyInt, PropertyString, S2CMessage,
-    WeenieError, WeenieErrorWithString,
+    ChatFragmentType, Command, GameAction, GameEvent, PropertyInstanceId, PropertyInt,
+    PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::messages::s2c::ItemCreateObject;
+use asheron_rs::messages::s2c::{
+    CommunicationTextboxString, ItemCreateObject, MovementSetObjectMovement,
+};
+use asheron_rs::types::MovementData;
 use common::allegiance::{events, texts, word, words};
 use common::items::read;
 use common::*;
@@ -560,9 +563,29 @@ async fn players_recall_to_their_house() {
     settlement.place(ari.id, far).await;
     let settlement = settlement.restarted();
     let (mut ari, _) = settlement.enter("Ari", ari.id).await;
+    ari.act(LOADED, &[]).await;
+    // As in retail, that takes 15 seconds, but no mana.
     let received = ari.act(RECALL, &[]).await;
+    assert_eq!(place_of(&received, ari.id), None);
+    let is_vital =
+        |it: &&Received| it.0 == S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel as u32;
+    assert_eq!(received.iter().find(is_vital), None);
+    let texts = all(&received, S2CMessage::CommunicationTextboxString as u32);
+    let text: CommunicationTextboxString = read(&texts[0]);
     assert_eq!(
-        place_of(&received, ari.id),
+        (text.text.as_str(), text.type_),
+        ("Ari is recalling home.", ChatFragmentType::Recall)
+    );
+    let motions = all(&received, S2CMessage::MovementSetObjectMovement as u32);
+    let motion: MovementSetObjectMovement = read(motions.last().unwrap());
+    let MovementData::Type0(data) = motion.movement_data else {
+        panic!("not a motion");
+    };
+    assert_eq!(data.state.commands[0].command_id, Command::HouseRecall);
+    let time = ari.player.conn.wakes_in().unwrap().as_secs_f64();
+    assert!((time - 15.0).abs() < 0.001, "{time}");
+    assert_eq!(
+        place_of(&ari.player.wake().await, ari.id),
         Some((0xB2B3_001F, CRYSTAL_PLACE))
     );
 

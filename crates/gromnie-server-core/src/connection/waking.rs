@@ -19,10 +19,15 @@ impl Connection {
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let attuning = self.attuning.as_ref().map(|it| it.time_left(now));
+        let recalling = self.recalling.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let earned = self.earned_in(now);
         let actions = craft.into_iter().chain(meal).chain(healing);
-        let actions = actions.chain(turning).chain(reading).chain(attuning);
+        let actions = actions
+            .chain(turning)
+            .chain(reading)
+            .chain(attuning)
+            .chain(recalling);
         let actions = actions.chain(errand).chain(earned);
         talks.chain(actions).min()
     }
@@ -44,6 +49,11 @@ impl Connection {
         let attuning = self.attuning.take_if(|it| it.time_left(now).is_zero());
         if let Some(attuning) = attuning {
             outputs.extend(self.finish_attuning(&attuning).await);
+            return outputs;
+        }
+        let recalling = self.recalling.take_if(|it| it.time_left(now).is_zero());
+        if let Some(recalling) = recalling {
+            outputs.extend(self.finish_recall(recalling).await);
             return outputs;
         }
         let errand = self.errand.as_ref().map(|it| it.time_left(now));

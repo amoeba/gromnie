@@ -250,17 +250,6 @@ impl Connection {
         }
     }
 
-    /// Go to the crystal of the account's house, or like other recalls without one.
-    pub(super) async fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
-        let account = self.flow.account.clone().unwrap_or_default();
-        let house = self.world.home_of(&account).map(|home| home.house.house);
-        self.recall_with(name, |presence, now| {
-            let moved = house.and_then(|house| presence.recall_to_house(now, house));
-            moved.or_else(|| presence.recall(now))
-        })
-        .await
-    }
-
     /// Tell the client that its character had to leave a house. The text is retail's.
     pub(super) fn build_evicted(&mut self, evicted: Evicted) -> Vec<Vec<u8>> {
         let text = format!("You have been booted out of {}'s house!", evicted.owner);

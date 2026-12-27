@@ -20,7 +20,8 @@ use gromnie_server_core::skills;
 use gromnie_server_core::store::{Played, Store};
 
 const JUMP: u32 = GameAction::MovementJump as u32;
-const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
+/// This one takes no time.
+const RECALL: u32 = GameAction::CharacterTeleToMarketplace as u32;
 const DONE: Told = Told::Used(WeenieError::None);
 /// In the captures, uses that didn't happen ended with one of these before `DONE`: the
 /// first when the player moved, the other when they did something else.
