@@ -1478,7 +1478,7 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     let world = file_with(&persist, "monster_placements").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
     let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, temporary = 0";
-    assert_eq!(world.execute(sql, []), Ok(2));
+    assert_eq!(world.execute(sql, []), Ok(3));
     drop(world);
 
     let (worker, port) = start("near");
@@ -2060,7 +2060,7 @@ async fn worker_d1_keeps_the_corpses_of_players() {
     assert_eq!(shard.execute(sql, (id, stats)), Ok(1));
     let world = file_with(&persist, "monster_placements").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
-    let [drudge, _] = monsters::temporary();
+    let [drudge, ..] = monsters::temporary();
     let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 84.0, y = 8.1, z = 94.005, temporary = 0 WHERE id = ?1";
     assert_eq!(world.execute(sql, [drudge.id]), Ok(1));
     let sql =

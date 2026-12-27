@@ -84,6 +84,9 @@ fn describe_motion(
         Forward::Pose(pose) => (pose.command(), pose.speed()),
         Forward::Aim(aim) => (aim.command(), 1.0),
         Forward::Reload(speed) => (Command::Reload, speed),
+        // Mud Golems did it this fast in the captures, and ACE has all monsters do that
+        // (`PreCastSpeed` in `Monster_Magic.cs`).
+        Forward::Cast => (Command::CastSpell, 2.0),
         Forward::Dead => (Command::Dead, 1.0),
     });
     let sidestep = motion.sidestep.map(|sidestep| match sidestep {

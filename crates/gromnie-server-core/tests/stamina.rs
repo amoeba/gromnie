@@ -62,7 +62,7 @@ fn one((opcode, payload): &Received) -> Option<Told> {
 /// A drudge that stands 1 m north of where characters enter the world, never evades and
 /// lives long. It doesn't fight back.
 fn dummy() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
         cell: 0xA9B4_0019,
         z: SPAWN[2],
@@ -78,7 +78,7 @@ fn dummy() -> MonsterRecord {
 
 /// The same drudge, but it fights back.
 fn fighter() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
         attacks: drudge.attacks,
         ..dummy()

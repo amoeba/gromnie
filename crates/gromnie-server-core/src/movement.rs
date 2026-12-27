@@ -502,6 +502,8 @@ pub(crate) enum Forward {
     Aim(Aim),
     /// It puts an arrow on it, this fast.
     Reload(f32),
+    /// A monster holds its arms out to cast a spell.
+    Cast,
     /// It falls down and dies.
     Dead,
 }

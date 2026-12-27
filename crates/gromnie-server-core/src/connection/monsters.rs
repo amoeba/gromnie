@@ -7,7 +7,7 @@
 use asheron_rs::enums::{GameEvent, ObjectDescriptionFlag, PhysicsState, RadarBehavior, Usable};
 use asheron_rs::gameevents::CombatQueryHealthResponse;
 use asheron_rs::messages::s2c::ItemCreateObject;
-use asheron_rs::types::{ObjDesc, ObjectId, Subpalette};
+use asheron_rs::types::{ObjDesc, ObjectId, Subpalette, TextureMapChange};
 
 use super::Connection;
 use super::npcs::{Creature, describe_creature};
@@ -18,7 +18,17 @@ use crate::protocol;
 use crate::world::chases::Bearing;
 
 pub(super) fn looks(monster: &Monster) -> ObjDesc {
-    let plain = plain_description();
+    let changes = monster.textures.iter().map(|texture| TextureMapChange {
+        part_index: texture.part,
+        old_tex_id: without_type(texture.old),
+        new_tex_id: without_type(texture.new),
+    });
+    let changes: Vec<_> = changes.collect();
+    let plain = ObjDesc {
+        texture_count: changes.len() as u8, // `MAX_TEXTURES` fits.
+        tm_changes: changes,
+        ..plain_description()
+    };
     let Some([base_palette, palette]) = monster.colors else {
         return plain;
     };
