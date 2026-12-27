@@ -1483,15 +1483,7 @@ impl Presence {
         sightings.extend(state.corpses.look(&viewer, &mut self.seen_corpses));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         let fixtures = &self.world.fixtures;
-        sightings.extend(fixtures.look(
-            &viewer,
-            &state.doors,
-            &state.chests,
-            &state.altars,
-            &state.homes,
-            &mut self.seen_fixtures,
-            &mut self.pace,
-        ));
+        sightings.extend(fixtures.look(&viewer, &state, &mut self.seen_fixtures, &mut self.pace));
         sightings
     }
 
