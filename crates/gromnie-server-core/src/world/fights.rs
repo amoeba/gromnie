@@ -571,7 +571,7 @@ impl State {
     ///
     /// TODO: What protects players from monsters doesn't exist yet, and neither does it
     /// here: see `combat::monster_damage`.
-    fn target(&self, id: u32, kind: DamageType) -> Option<Target> {
+    fn target(&self, now: f64, id: u32, kind: DamageType) -> Option<Target> {
         if let Some(player) = self.sessions.get(&id) {
             return Some(Target {
                 name: player.avatar.name.clone(),
@@ -588,7 +588,7 @@ impl State {
             name: monster.name.clone(),
             place: monster.position,
             melee_defense: monster.melee_defense,
-            armor: protection.armor,
+            armor: protection.armor + self.monsters.more_armor(id, now),
             resistance: protection.resistance,
             max_health: monster.max_health,
         })
@@ -772,7 +772,7 @@ impl State {
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
             (weapon.damage, weapon.kind)
         });
-        let hit = self.target(target, kind);
+        let hit = self.target(now, target, kind);
         let Some(hit) = hit.filter(|it| here.can_charge(&it.place)) else {
             return;
         };
@@ -1422,6 +1422,38 @@ mod tests {
         world.expire(202.0);
         player.attack(204.0, id, AttackHeight::High, 0.0);
         assert_eq!(count(&fights(&mut other, 204.0), is_swing), 1);
+    }
+
+    #[tokio::test]
+    async fn imperiled_monsters_lose_more_health() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        let spells = crate::spells::temporary();
+        let mut spell = spells.into_iter().find(|it| it.id == 25).unwrap();
+        // So much that it doesn't depend on luck
+        spell.points = -10_000.0;
+        let mut hits = Vec::new();
+        for start in [0.0, 20.0] {
+            player.attack(start, id, AttackHeight::High, 1.0);
+            for step in 0..50 {
+                let now = start + f64::from(step) * 0.2;
+                world.expire(now);
+                for fight in fights(&mut player, now) {
+                    if let Fight::Hit { damage, .. } = fight {
+                        hits.push((start, damage));
+                    }
+                }
+            }
+            player.stop_attacking();
+            let mut state = world.lock();
+            state
+                .monsters
+                .get_mut(id)
+                .unwrap()
+                .imperil(start + 19.0, &spell);
+        }
+        let of = |start: f64| hits.iter().filter(move |it| it.0 == start).map(|it| it.1);
+        let (most, least) = (of(0.0).max().unwrap(), of(20.0).min().unwrap());
+        assert!(least > 10 * most, "{hits:?}");
     }
 
     /// Two Player Killers Lite next to each other. The first is ready to fight.

@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::allegiance;
+use crate::enchantments::Enchantments;
 use crate::examine::Disclosure;
 use crate::looks::Looks;
 use crate::shortcuts::Shortcuts;
@@ -297,6 +298,9 @@ pub struct CharacterStats {
     /// The spells that it knows, and the spell bars. Older characters have none.
     #[serde(default)]
     pub spells: Spellbook,
+    /// Spells that last, and what the character lost by dying.
+    #[serde(default)]
+    pub enchantments: Enchantments,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,
@@ -387,9 +391,14 @@ impl CharacterStats {
         )
     }
 
-    /// The most that the vital at `index` can be, which is what the client
-    /// shows. Attributes add to it.
+    /// The most that the vital at `index` can be now.
     pub fn max_vital(&self, index: usize) -> u32 {
+        self.enchantments.max_vital(self.base_max_vital(index))
+    }
+
+    /// The same without enchantments, which the client adds itself. Attributes add to
+    /// it.
+    pub(crate) fn base_max_vital(&self, index: usize) -> u32 {
         const ENDURANCE: usize = 1;
         const SELF: usize = 5;
         let from_attributes = match index {

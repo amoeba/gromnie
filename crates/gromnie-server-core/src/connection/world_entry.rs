@@ -25,7 +25,7 @@ use super::items::{content_profile, total_burden, total_coins, worn_items};
 use super::movement::write_position;
 use super::shortcuts;
 use super::skills::write_skill_table;
-use super::spells;
+use super::{enchantments, spells};
 use super::{gifts, trade};
 use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
@@ -85,6 +85,7 @@ pub(super) fn push_u16(out: &mut Vec<u8>, value: u16) {
 pub(crate) fn encode_login_player_description(
     name: &str,
     stats: &CharacterStats,
+    age: u32,
     setup: CharacterSetup,
     allegiance_rank: u32,
     items: &Inventory,
@@ -176,6 +177,8 @@ pub(crate) fn encode_login_player_description(
     let spellbook = spells::to_client(&stats.spells);
     let mut vector_flags = ACQualitiesFlags::ATTRIBUTES | ACQualitiesFlags::SKILLS;
     vector_flags.set(ACQualitiesFlags::SPELL_BOOK, spellbook.is_some());
+    let enchantments = enchantments::registry(&stats.enchantments, age);
+    vector_flags.set(ACQualitiesFlags::ENCHANTMENTS, enchantments.is_some());
     write_u32s(&mut out, &[vector_flags.bits(), 1]);
 
     // AttributeCache.Full: six attributes + three vitals.
@@ -198,6 +201,9 @@ pub(crate) fn encode_login_player_description(
     write_skill_table(&mut out, stats);
     if let Some(spellbook) = spellbook {
         out.extend(spellbook);
+    }
+    if let Some(enchantments) = enchantments {
+        out.extend(protocol::encode_message(&enchantments));
     }
 
     // PlayerModule: option flags, CharacterOptions1, shortcuts, 8 spell bars,
@@ -385,11 +391,18 @@ impl Connection {
         character_id: u32,
         name: &str,
         stats: &CharacterStats,
+        age: u32,
         setup: CharacterSetup,
         items: &Inventory,
     ) -> Vec<Vec<u8>> {
-        let payload =
-            encode_login_player_description(name, stats, setup, self.flow.allegiance_rank, items);
+        let payload = encode_login_player_description(
+            name,
+            stats,
+            age,
+            setup,
+            self.flow.allegiance_rank,
+            items,
+        );
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }
 

@@ -20,7 +20,6 @@ use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::Appearance;
-use crate::examine::Traits;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::fixtures::Fixture;
@@ -43,7 +42,8 @@ pub(crate) mod character_locks;
 pub(crate) mod containers;
 mod contracts;
 pub(crate) mod corpses;
-mod deaths;
+pub(crate) mod deaths;
+mod enchantments;
 pub(crate) mod errands;
 pub(crate) mod examine;
 pub(crate) mod fights;
@@ -353,7 +353,7 @@ struct State {
     unsaved: HashMap<u32, Played>,
     /// Experience from fights that isn't stored, by character. It's stored as soon as
     /// the character's connection gets to it, even if that's the next one.
-    earned: HashMap<u32, u64>,
+    earned: HashMap<u32, deaths::Earned>,
     /// When `keep_current` last did something.
     kept_current_at: f64,
     watch: friends::Watch,
@@ -719,7 +719,7 @@ impl World {
         }
         fellow.vitals = stats.current_vitals();
         let has_other_vitals = fellow.vitals != known;
-        let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
+        let details = examine::Details::new(stats.clone());
         let mut body = Body::enter(now, town, place);
         body.set_lifestone(unsaved.lifestone.or(stored.lifestone));
         body.run_rate = stats.run_rate();
