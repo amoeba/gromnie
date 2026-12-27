@@ -813,7 +813,7 @@ impl Connection {
                 }
                 GAME_ACTION_HOUSE_TELE_TO_HOUSE => {
                     let name = name_of_game_action_opcode(action.action_opcode);
-                    outputs.extend(self.handle_house_recall(&name).await);
+                    outputs.extend(self.handle_house_recall(&name));
                 }
                 GAME_ACTION_HOUSE_BUY_HOUSE => {
                     outputs.extend(self.handle_buy_house(&action.action_data).await);

@@ -597,11 +597,12 @@ async fn players_recall_to_their_house() {
     assert_eq!(errors(&received), [WeenieError::YoureTooBusy as u32]);
     assert_eq!(place_of(&received, ari.id), None);
 
-    // Without a house, this goes where other recalls go.
     let mut bo = settlement.visitor("Bo", FRONT).await;
     let received = bo.act(RECALL, &[]).await;
-    let (cell, _) = place_of(&received, bo.id).unwrap();
-    assert_eq!(cell, 0xA9B4_0019);
+    let error = WeenieError::YouMustOwnHouseToUseCommand as u32;
+    assert_eq!(errors(&received), [error]);
+    assert_eq!(place_of(&received, bo.id), None);
+    assert_eq!(bo.player.conn.wakes_in(), None);
 }
 
 #[tokio::test]

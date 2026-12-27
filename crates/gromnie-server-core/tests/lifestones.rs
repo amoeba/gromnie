@@ -376,7 +376,6 @@ async fn other_recalls_do_not_lead_to_it() {
         GameAction::CharacterTeleToMarketplace,
         GameAction::CharacterTeleToPKArena,
         GameAction::CharacterTeleToPKLArena,
-        GameAction::HouseTeleToHouse,
         GameAction::HouseTeleToMansion,
     ] {
         let town = Town::new();

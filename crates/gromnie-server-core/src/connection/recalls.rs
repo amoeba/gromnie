@@ -50,15 +50,15 @@ impl Connection {
         self.start_recall(name, Presence::recall_to_lifestone)
     }
 
-    /// Start to go to the crystal of the account's house. Without one, this is like the
-    /// recalls to places that aren't in the world.
-    pub(super) async fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+    /// Start to go to the crystal of the account's house. As in retail, that's refused
+    /// without one.
+    pub(super) fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         let account = self.flow.account.clone().unwrap_or_default();
         let house = self.world.home_of(&account).map(|home| home.house.house);
-        match house.filter(|house| self.world.crystal_of(*house).is_some()) {
-            Some(house) => self.start_recall(name, |it, now| it.recall_to_house(now, house)),
-            None => self.handle_recall(name).await,
-        }
+        self.start_recall(name, |presence, now| match house {
+            Some(house) => presence.recall_to_house(now, house),
+            None => Some(Err(WeenieError::YouMustOwnHouseToUseCommand)),
+        })
     }
 
     fn start_recall(
@@ -73,18 +73,19 @@ impl Connection {
         let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         let started = self.presence.as_ref().and_then(|it| start(it, now));
+        // Before the mailbox is read, as news of their death in it ends the recall.
+        if let Some(Ok(recall)) = &started {
+            self.recalling = Some(Recalling {
+                name: name.into(),
+                from: recall.start.from,
+                to: recall.to,
+                ends_at: now + RECALL_TIME,
+            });
+        }
         // If they were ready to fight, the client is told first that they aren't.
         outputs.extend(self.drain_mailbox());
         match started {
-            Some(Ok(recall)) => {
-                self.recalling = Some(Recalling {
-                    name: name.into(),
-                    from: recall.start.from,
-                    to: recall.to,
-                    ends_at: now + RECALL_TIME,
-                });
-                outputs.extend(self.build_start(&recall.start));
-            }
+            Some(Ok(recall)) => outputs.extend(self.build_start(&recall.start)),
             Some(Err(reason)) => outputs.extend(self.build_error(reason)),
             None => {}
         }
