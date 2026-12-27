@@ -92,6 +92,10 @@ You need:
   `du` count it in full. Your own prefix isn't changed, so you can play while
   the harness runs.
 
+- **Processor use:** in each clone, `start` sets `csmt` to 0 under
+  `HKCU\Software\Wine\Direct3D`. That turns off Wine's separate Direct3D thread,
+  which keeps more than half a core busy per client even while it waits.
+
 ## Limits
 
 - Each checkout has one server. To run two checkouts at once, give the second
