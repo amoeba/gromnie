@@ -50,7 +50,7 @@ const SOUND_TABLE: u32 = 0x800;
 const EFFECT_TABLE: u32 = 0x1000;
 const PARENT: u32 = 0x20;
 const POSITION: u32 = 0x8000;
-const ANIMATION_FRAME: u32 = 0x2_0000;
+pub(super) const ANIMATION_FRAME: u32 = 0x2_0000;
 
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
 // These are from ACProtocol's protocol.xml, and ACE's WeenieHeaderFlag has the same.

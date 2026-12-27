@@ -17,7 +17,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::examine::{int, properties, with_bools};
-use super::items::{BURDEN, VALUE};
+use super::items::{ANIMATION_FRAME, BURDEN, VALUE};
 use super::npcs::{
     Creature, EFFECT_TABLE, MOTION_TABLE, POSITION, SCALE, SETUP, SOUND_TABLE, USABLE, USE_RADIUS,
     describe_creature,
@@ -30,9 +30,6 @@ use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol;
 use crate::world::Door;
 
-/// Which field a PhysicsDesc has, from ACE's PhysicsDescriptionFlag.cs. See those
-/// for NPCs.
-const ANIMATION_FRAME: u32 = 0x2_0000;
 // Which fields a PublicWeenieDesc has, from ACProtocol's protocol.xml. See those for
 // NPCs.
 const RESTRICTIONS: u32 = 0x400_0000;
