@@ -45,10 +45,8 @@ async fn walk_to(test: &Test, player: &mut Player, number: u32, meters: f32) -> 
 /// The number that a client reports once it heard about this. In the captures, all did.
 fn control(received: &[Received], id: u32) -> u16 {
     let motions = received.iter().filter(|(opcode, _)| *opcode == MOTION);
-    let motions = motions.map(|(_, payload)| read::<MovementSetObjectMovement>(payload));
-    let last = motions
-        .filter(|motion| motion.object_id.0 == id)
-        .next_back();
+    let mut motions = motions.map(|(_, payload)| read::<MovementSetObjectMovement>(payload));
+    let last = motions.rfind(|motion| motion.object_id.0 == id);
     match last.unwrap().movement_data {
         MovementData::Type0(motion) => motion.object_server_control_sequence,
         MovementData::Type6(walk) => walk.object_server_control_sequence,
