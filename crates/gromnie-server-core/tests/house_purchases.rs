@@ -26,6 +26,7 @@ const ABANDON: u32 = GameAction::HouseAbandonHouse as u32;
 const QUERY_HOUSE: u32 = GameAction::HouseQueryHouse as u32;
 const QUERY_LORD: u32 = GameAction::HouseQueryLord as u32;
 const RECALL: u32 = GameAction::HouseTeleToHouse as u32;
+const LOADED: u32 = GameAction::CharacterLoginCompleteNotification as u32;
 const EXAMINE: u32 = GameAction::ItemAppraise as u32;
 const HOUSE_DATA: u32 = GameEvent::HouseHouseData as u32;
 const PROFILE: u32 = GameEvent::HouseHouseProfile as u32;
@@ -555,6 +556,7 @@ async fn players_recall_to_their_house() {
     );
 
     // Like other recalls, it has to wait for someone who's about to be a killer.
+    ari.act(LOADED, &[]).await;
     ari.act(GameAction::CharacterEnterPKLite as u32, &[]).await;
     let received = ari.act(RECALL, &[]).await;
     assert_eq!(errors(&received), [WeenieError::YoureTooBusy as u32]);
