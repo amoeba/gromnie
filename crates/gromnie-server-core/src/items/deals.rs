@@ -356,11 +356,16 @@ impl Inventory {
         self.exchange(taken, &[])
     }
 
+    /// Whether the character has something of this class, and isn't about to give it away.
+    pub(crate) fn can_use(&self, class: u32) -> bool {
+        self.usable(class, |_| true).next().is_some()
+    }
+
     /// Use up one of each of these classes, unless the character has none of it. `None` if
     /// that's nothing.
     pub(crate) fn use_up(&self, classes: &[u32]) -> Option<Exchange> {
         let classes = classes.iter().copied();
-        let has = classes.filter(|class| self.usable(*class, |_| true).next().is_some());
+        let has = classes.filter(|class| self.can_use(*class));
         let costs: Vec<_> = has.map(|class| (class, 1)).collect();
         let all: Vec<u32> = self
             .items

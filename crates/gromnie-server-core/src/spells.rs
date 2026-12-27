@@ -368,6 +368,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         18 => SpellRecord {
             effect: EnchantSelf as u32,
             mana: 15,
+            loss: 0.0, // Also in the client's table
             power: 1,
             words: "Malar Ozael".into(),
             gesture: Command::MagicSelfHead as u32,

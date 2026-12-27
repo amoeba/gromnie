@@ -81,7 +81,7 @@ impl Connection {
             outputs.extend(self.build_use_done(WeenieError::MagicInvalidSpellType));
             return outputs;
         };
-        let Some(items) = self.load_items(own).await else {
+        let Some(items) = self.load_payment(own).await else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
         if !components::has_all(&items, spell.skill) {

@@ -479,6 +479,27 @@ async fn spells_use_up_components() {
     assert_eq!(mage.cast(HEAL_SELF, mage.me).await, refused);
 }
 
+/// Someone else may be about to get them.
+#[tokio::test]
+async fn offered_components_do_not_count() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let bo = mage.watcher().await;
+    let items = mage.test.store.inner.list_items(mage.me).await.unwrap();
+    let tapers = items.iter().find(|item| item.class == PRISMATIC_TAPER);
+    let tapers = tapers.unwrap().id;
+    mage.send(trading::open(mage.test.ari + 1)).await;
+    mage.send(trading::offer(tapers)).await;
+    let refused = [
+        Error(WeenieError::YouDontHaveAllTheComponents),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(mage.cast(HEAL_SELF, mage.me).await, refused);
+    mage.send(trading::close()).await;
+    let told = mage.cast(HEAL_SELF, mage.me).await;
+    assert_eq!(told[0], Words(mage.me, "Malar Zhapaj".into()));
+    drop(bo);
+}
+
 /// The spell works anyway, but nothing is used up.
 #[tokio::test]
 async fn components_are_kept_if_the_store_fails() {

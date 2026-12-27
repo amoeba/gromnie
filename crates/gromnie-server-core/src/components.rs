@@ -62,16 +62,14 @@ impl Component {
     }
 }
 
-/// Whether a character with these items can cast spells of this school.
+/// Whether a character with these items can cast spells of this school. What they offer
+/// in a trade doesn't count.
 pub(crate) fn has_all(inventory: &Inventory, school: u32) -> bool {
-    let carries = |class| {
-        let mut items = inventory.items().iter();
-        items.any(|item| item.stack.class() == class && item.is_carried())
-    };
     let focus = FOCI
         .iter()
         .find(|(skill, _)| skill.clone() as u32 == school);
-    focus.is_some_and(|(_, class)| carries(*class)) && COMPONENTS.iter().all(|it| carries(it.class))
+    focus.is_some_and(|(_, class)| inventory.can_use(*class))
+        && COMPONENTS.iter().all(|it| inventory.can_use(it.class))
 }
 
 /// What a new character with these skills has for casting spells. This is from ACE's
