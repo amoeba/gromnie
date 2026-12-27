@@ -56,8 +56,6 @@ so T is right only where they agree with it.
 
 ### Where we are
 
-"In work" means that it isn't on `main` yet.
-
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | Each monster always leaves the same rows of `monster_drops`; only amounts are random (`monsters.rs`, `leaves`) | Chances, trophies |
@@ -83,7 +81,8 @@ sharing loot. New messages are only needed for items' mana.
 ### Phases
 
 Each one is useful alone. The last column marks those that need a decision by the maintainer,
-mostly because they touch something that `mechanics.md` calls undecided.
+mostly because random loot is for later, or because they touch something else that
+`mechanics.md` calls undecided.
 
 | # | Phase | Size | Needs | Decision |
 | --- | --- | --- | --- | --- |
