@@ -91,7 +91,7 @@ impl Attempts {
 }
 
 /// A random number from 0 to 1, without 1.
-pub(super) fn roll() -> f64 {
+pub(crate) fn roll() -> f64 {
     // This is the standard library's only source of randomness.
     let bits = RandomState::new().hash_one(0) >> 11; // As many as an f64 can have
     bits as f64 / (1u64 << 53) as f64

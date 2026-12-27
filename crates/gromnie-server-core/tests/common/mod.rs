@@ -145,6 +145,8 @@ pub struct FlakyStore {
     pub failing: AtomicBool,
     /// Whether to wait before reading stats.
     pub hanging_reads: AtomicBool,
+    /// Only for reading stats.
+    pub failing_reads: AtomicBool,
     /// Whether to wait before replacing stats.
     pub hanging_stats: AtomicBool,
     /// Only for replacing stats.
@@ -302,6 +304,9 @@ pub async fn interrupt<T, U>(first: Later<'_, T>, then: impl Future<Output = U>)
 
 impl Store for FlakyStore {
     fn get_stats(&self, id: u32) -> StoreFuture<'_, Option<CharacterStats>> {
+        if self.failing_reads.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
         let result = self.unless_failing(self.inner.get_stats(id));
         Box::pin(async move {
             while self.hanging_reads.load(Ordering::Relaxed) {

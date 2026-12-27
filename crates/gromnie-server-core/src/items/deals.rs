@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::moves::{ChangedItem, Inventory};
 use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, ON_GROUND, Stack};
-use crate::recipes::Recipe;
+use crate::recipes::Outcome;
 
 /// The class of coins, each of which is worth 1. Nothing else counts as money.
 pub const PYREAL: u32 = 273;
@@ -194,14 +194,19 @@ impl Inventory {
         self.exchange(taken, &gifts.collect::<Vec<_>>())
     }
 
-    /// Use up as much of both items as the recipe says, by their IDs, for what it
-    /// makes. That's always a new item, as in retail.
-    pub fn craft(&self, source: u32, target: u32, recipe: &Recipe) -> Result<Exchange, NoDeal> {
+    /// Use up as much of both items as this says, by their IDs, for what it makes, if
+    /// anything. That's always a new item, as in retail.
+    pub(crate) fn craft(
+        &self,
+        source: u32,
+        target: u32,
+        outcome: &Outcome,
+    ) -> Result<Exchange, NoDeal> {
         if source == target {
             return Err(NoDeal::BadRequest);
         }
         let mut taken = Vec::new();
-        for (id, used) in [(source, recipe.source_used), (target, recipe.target_used)] {
+        for (id, used) in [(source, outcome.source_used), (target, outcome.target_used)] {
             let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
             let left = item.stack.amount.checked_sub(used);
             item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
@@ -214,8 +219,9 @@ impl Inventory {
                 taken.push(item);
             }
         }
-        let result = &recipe.result;
-        self.exchange(taken, &[(result.definition.clone(), result.amount.into())])
+        let result = outcome.result.iter();
+        let result = result.map(|it| (it.definition.clone(), it.amount.into()));
+        self.exchange(taken, &result.collect::<Vec<_>>())
     }
 
     /// Take these, which have what's left of each, and give the others instead.
@@ -691,11 +697,11 @@ mod tests {
         assert!(sell(&items, terms(0.9), &[(apples, 5)]).is_ok());
     }
 
-    fn recipe(source_used: u16, target_used: u16, class: u32, amount: u16) -> Recipe {
-        Recipe {
+    fn recipe(source_used: u16, target_used: u16, class: u32, amount: u16) -> Outcome {
+        Outcome {
             source_used,
             target_used,
-            result: stack(class, amount),
+            result: Some(stack(class, amount)),
             text: "You make it.".into(),
         }
     }

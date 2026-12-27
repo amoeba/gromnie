@@ -38,7 +38,7 @@ use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
 mod contracts;
-mod examine;
+pub(crate) mod examine;
 pub(crate) mod fights;
 mod fixtures;
 mod foes;
@@ -412,6 +412,8 @@ struct Session {
     /// What the character has in its hands.
     held: Vec<Item>,
     ignores_trades: bool,
+    /// Whether the player sees the chance before crafting something that can fail.
+    shows_chance: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// When the character is gone, if it's logging off. Its connection may be
@@ -709,6 +711,7 @@ impl World {
                 watched: None,
                 held: Vec::new(),
                 ignores_trades: stats.ignores_trades,
+                shows_chance: stats.shows_chance,
                 has_allegiance_news: false,
                 leaves_at: None,
                 passed_portal_at: None,

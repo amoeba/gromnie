@@ -981,6 +981,7 @@ async fn a_late_page_does_not_block_what_the_player_does_next() {
         let mut has_paused = false;
         for uses in 0.. {
             let test = Test::new().await;
+            test.learn_cooking().await;
             let book = test.give(BOOK, 1).await;
             let flour = test.give(FLOUR, 1).await;
             let water = test.give(WATER, 1).await;

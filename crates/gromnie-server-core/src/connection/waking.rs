@@ -10,7 +10,7 @@ impl Connection {
     /// call `wake` then. This changes with every datagram.
     pub fn wakes_in(&self) -> Option<Duration> {
         let now = (self.now_fn)();
-        let craft = self.crafting.as_ref().map(|it| it.time_left(now));
+        let craft = self.crafting.as_ref().and_then(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         talks.chain(craft).chain(turning).min()
@@ -22,10 +22,12 @@ impl Connection {
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
         let now = (self.now_fn)();
-        let craft = self.crafting.take_if(|it| it.time_left(now).is_zero());
+        let craft = self
+            .crafting
+            .take_if(|it| it.time_left(now) == Some(Duration::ZERO));
         outputs.extend(match craft {
             // Another connection may play the character now.
-            Some(craft) if self.is_in_world() => self.finish_craft(&craft).await,
+            Some(craft) if self.is_in_world() => self.finish_craft(craft, false).await,
             Some(_) => Vec::new(),
             None => match self.turning.take_if(|it| it.time_left(now).is_zero()) {
                 Some(turning) => self.finish_turning(&turning),

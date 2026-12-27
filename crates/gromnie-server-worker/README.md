@@ -236,7 +236,10 @@ characters shouldn't get it, set `place` to 0 as well, as a deleted row comes ba
 `recipes` in the world database says what players can make: using the item `source`
 on the item `target` makes `amount` of the item `result`, and tells the player
 `text`. All three are classes of items. `source_used` and `target_used` are how many
-of each that uses up, or 0 to keep them. It doesn't work the other way around,
+of each that uses up, or 0 to keep them. `skill` is the number of the skill that it
+needs, such as 39 for Cooking, and `difficulty` how hard it is. If either is 0, it
+always works. If it fails, `failed_source_used` and `failed_target_used` are used up
+instead, and the player is told `failed_text`. It doesn't work the other way around,
 unless there's a recipe for that too. The server reads them once, when someone first
 crafts, so changes need a restart. The three that are there are temporary, like the
 NPCs. `crates/gromnie-server-core/src/recipes.rs` says where they come from.

@@ -105,8 +105,10 @@ pub struct Connection {
     logging_off: Option<log_off::LoggingOff>,
     /// What the client still has to get to turn the pages of a book.
     waiting: Option<books::Waiting>,
-    /// While the character claps.
+    /// While the character claps, or the player is asked whether to go on.
     crafting: Option<crafting::Crafting>,
+    /// The number of the last dialog about that.
+    last_question: u32,
     /// While the character becomes a Player Killer Lite.
     turning: Option<killers::Turning>,
     /// The account's place among those that are logged in.
@@ -136,6 +138,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            last_question: 0,
             turning: None,
             login: None,
             trusts_sender: false,
