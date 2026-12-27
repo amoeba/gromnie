@@ -124,6 +124,11 @@ macro_rules! action_opcode {
 }
 
 pub const GAME_ACTION_ENTER_PK_LITE: u32 = action_opcode!(CharacterEnterPKLite);
+pub const GAME_ACTION_PERMIT: u32 = action_opcode!(CharacterAddPlayerPermission);
+pub const GAME_ACTION_REVOKE_PERMIT: u32 = action_opcode!(CharacterRemovePlayerPermission);
+pub const GAME_ACTION_REMOVE_CONSENT: u32 = action_opcode!(CharacterRemoveFromPlayerConsentList);
+pub const GAME_ACTION_LIST_CONSENT: u32 = action_opcode!(CharacterDisplayPlayerConsentList);
+pub const GAME_ACTION_CLEAR_CONSENT: u32 = action_opcode!(CharacterClearPlayerConsentList);
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);

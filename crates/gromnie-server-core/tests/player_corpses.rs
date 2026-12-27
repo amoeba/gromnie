@@ -4,6 +4,7 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
@@ -85,7 +86,7 @@ async fn pass(server: &Server, player: &mut Player, seconds: u64) -> Vec<Receive
 /// told.
 async fn die(test: &Test, player: &mut Player) -> Vec<Received> {
     let mut received = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..100 {
         received.extend(pass(&test.server, player, 1).await);
         let is_back = |it: &Received| it.0 == S2CMessage::EffectsPlayerTeleport as u32;
         if received.iter().any(is_back) {
@@ -391,4 +392,88 @@ async fn nobody_loses_anything_while_the_store_fails() {
         }
         assert_eq!(left, 7);
     }
+}
+
+/// The world after a restart, without the drudge, which would kill others too. Ari is
+/// there, and Bo and Cid, who can loot the corpses of those who let them.
+async fn looters(test: &Test) -> (Server, [Player; 3]) {
+    let store = test.store.inner.clone().with_monsters(Vec::new());
+    let server = Server::with_store(Arc::new(store));
+    server.wait((test.server.now() - server.now()) as u64 + 1);
+    let mut players = vec![server.enter("alice", test.ari).await];
+    for (account, name) in [("bo", "Bo"), ("cid", "Cid")] {
+        let id = server.add(account, name).await;
+        players.push(server.enter(account, id).await);
+    }
+    for player in &mut players {
+        player.send(loaded()).await;
+        // `AcceptCorpseLootingPermissions` in ACE's CharacterOption
+        let option = GameAction::CharacterPlayerOptionChangedEvent;
+        player.send(action(option, &[0x10, 1])).await;
+        pass(&server, player, 1).await;
+    }
+    (server, players.try_into().ok().unwrap())
+}
+
+fn permit(name: &str) -> Vec<u8> {
+    let permit = GameAction::CharacterAddPlayerPermission as u32;
+    game_action(permit, &string_bytes(name))
+}
+
+/// Whether the player opens this corpse. If not, they read why.
+async fn opens(server: &Server, player: &mut Player, corpse: u32) -> bool {
+    // Nobody can use things all the time.
+    server.wait(1);
+    player.pushed();
+    let told = news(&player.send(use_object(corpse)).await);
+    let refusal = "You do not yet have the right to loot the Corpse of Ari.";
+    let is_open = matches!(told[..], [Told::Holds(..), DONE]);
+    let is_refused = told == [Told::Status(refusal.into()), DONE];
+    assert!(is_open || is_refused, "{told:?}");
+    is_open
+}
+
+#[tokio::test]
+async fn others_can_loot_one_corpse_if_its_owner_lets_them() {
+    let (test, mut ari) = ari(20).await;
+    test.give(PYREAL, 20).await;
+    let first = corpse(&die(&test, &mut ari).await);
+    let second = corpse(&die(&test, &mut ari).await);
+    drop(ari);
+    let (server, [mut ari, mut bo, mut cid]) = looters(&test).await;
+    assert!(!opens(&server, &mut bo, first).await);
+    ari.send(permit("Bo")).await;
+    assert!(!opens(&server, &mut cid, first).await);
+    assert!(opens(&server, &mut bo, first).await);
+    bo.send(use_object(first)).await; // This closes it.
+
+    // As in ACE, it's only free for everyone once its owner has closed it, and Bo can open
+    // it again.
+    assert!(!opens(&server, &mut cid, first).await);
+    assert!(opens(&server, &mut bo, first).await);
+    let store = &test.store;
+    let lost = store.inner.list_items(first).await.unwrap()[0].id;
+    let bo_id = store.find("Bo").await;
+    bo.send(put(lost, bo_id, 0)).await;
+    let taken = store.inner.list_items(bo_id).await.unwrap();
+    assert!(taken.iter().any(|item| item.id == lost));
+    bo.send(use_object(first)).await;
+
+    // The permission is used up.
+    assert!(!opens(&server, &mut bo, second).await);
+}
+
+#[tokio::test]
+async fn a_permission_to_loot_a_corpse_lasts_an_hour() {
+    let (test, mut ari) = ari(20).await;
+    test.give(PYREAL, 7).await;
+    let id = corpse(&die(&test, &mut ari).await);
+    drop(ari);
+    let (server, [mut ari, mut bo, _cid]) = looters(&test).await;
+    ari.send(permit("Bo")).await;
+    server.wait(3600);
+    assert!(!opens(&server, &mut bo, id).await);
+    ari.send(permit("Bo")).await;
+    server.wait(3500);
+    assert!(opens(&server, &mut bo, id).await);
 }

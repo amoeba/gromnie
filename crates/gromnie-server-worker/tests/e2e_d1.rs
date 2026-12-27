@@ -767,6 +767,10 @@ async fn worker_d1_stores_skills_and_spells() {
     let train = words(&[0, 0x47, COOKING, 4]);
     client.send(0xF7B1, &train);
     client.wait_for(b"Cooking trained. You now have 27 credits available.");
+    // Let others give permissions to loot their corpses. The number is from ACE's
+    // CharacterOption (`AcceptCorpseLootingPermissions`).
+    let option = GameAction::CharacterPlayerOptionChangedEvent as u32;
+    client.send(0xF7B1, &words(&[0, option, 0x10, 1]));
     // Take the first spell off the first bar.
     client.send(0xF7B1, &words(&[0, 0x1E4, FLAME_BOLT, 0]));
     // The answer to this comes after that.
@@ -787,6 +791,10 @@ async fn worker_d1_stores_skills_and_spells() {
     client.send(0xF7B1, &train);
     client.wait_for(b"Failed to train Cooking! You now have 27 credits available.");
     drop(worker);
+    let file = shard_file(&persist).expect("a shard database");
+    let sql = "SELECT json_extract(stats, '$.accepts_permits') FROM character_stats";
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    assert_eq!(shard.query_row(sql, [], |row| row.get(0)), Ok(true));
     let _ = std::fs::remove_dir_all(&persist);
 }
 
