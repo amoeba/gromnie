@@ -124,10 +124,10 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), three
 books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), Scroll of Harm Other (1554), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any food or ingredient;
-sacks, books, baking pans and contracts don't stack. The main pack has room for 7 packs
+sacks, books, baking pans, scrolls and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
@@ -237,6 +237,9 @@ The spells that are there are temporary, like the NPCs: the server puts them bac
 when it starts. To keep a change to one, also set its `temporary` to 0. If new
 characters shouldn't get it, set `place` to 0 as well, as a deleted row comes back.
 `crates/gromnie-server-core/src/spells.rs` says where they come from.
+
+Players also learn a spell from an item whose `spell` in `item_definitions` is its
+number. That uses the item up. The spell has to be in `spells`.
 
 ## Recipes
 

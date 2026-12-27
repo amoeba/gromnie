@@ -115,6 +115,9 @@ impl Pose {
         (id >> 16 == kind).then_some(Self(pose))
     }
 
+    /// Reading a scroll. That's the server's doing, so no client can ask for it.
+    pub(crate) const READING: Self = Self(&Command::Reading);
+
     pub(crate) fn command(self) -> Command {
         self.0.clone()
     }

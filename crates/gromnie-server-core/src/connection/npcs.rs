@@ -266,7 +266,11 @@ impl Connection {
             }
             Ok(None) => match self.use_contract_item(target).await {
                 Ok(Some(outputs)) => outputs,
-                Ok(None) => self.go_and_do(Task::Use(target)).await,
+                Ok(None) => match self.use_scroll(target).await {
+                    Ok(Some(outputs)) => outputs,
+                    Ok(None) => self.go_and_do(Task::Use(target)).await,
+                    Err(reason) => self.build_use_done(reason),
+                },
                 Err(reason) => self.build_use_done(reason),
             },
             Err(reason) => self.build_use_done(reason),
