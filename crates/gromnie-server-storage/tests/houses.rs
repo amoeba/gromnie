@@ -1,0 +1,143 @@
+//! Houses have to be bought and abandoned in the same way in every store: completely or
+//! not at all, one for each account, and nobody pays for a house that they don't get.
+
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::{ItemRecord, NewItem};
+use gromnie_server_core::ownership::{Purchase, WAIT};
+use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
+use gromnie_server_storage::SqliteStore;
+
+const APPLE: u32 = 258;
+const NOON: u32 = 1_798_286_400;
+const HOUSE: u32 = 127;
+
+fn stores() -> [Box<dyn Store>; 2] {
+    let sqlite = SqliteStore::in_memory().unwrap();
+    [Box::new(MemoryStore::new()), Box::new(sqlite)]
+}
+
+async fn add_character(store: &dyn Store, account: &str, name: &str) -> u32 {
+    let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
+    let apples = [NewItem {
+        class: APPLE,
+        amount: 5,
+    }];
+    let added = store.create_character(account, name, setup, 0.0, Some(&stats), &apples);
+    match added.await.unwrap() {
+        AddCharacter::Added(id) => id,
+        other => panic!("couldn't add {name}: {other:?}"),
+    }
+}
+
+async fn add(store: &dyn Store, name: &str) -> u32 {
+    store.create_account(name, "pw", 0.0).await.unwrap();
+    add_character(store, name, name).await
+}
+
+/// A purchase of this house for 2 apples.
+async fn plan(store: &dyn Store, id: u32, house: u32, now: u32) -> Purchase {
+    let items = store.list_items(id).await.unwrap();
+    let apples: Vec<u32> = items.iter().map(|item| item.id).collect();
+    let known = by_class(store.item_definitions(&[APPLE]).await.unwrap());
+    let (inventory, _) = Inventory::new(items, &known);
+    let deal = inventory.spend(&apples, &[(APPLE, 2)]).unwrap().deal;
+    Purchase { house, now, deal }
+}
+
+async fn buy(store: &dyn Store, id: u32, house: u32, now: u32) -> bool {
+    let purchase = plan(store, id, house, now).await;
+    store.buy_house(id, &purchase).await.unwrap()
+}
+
+async fn apples(store: &dyn Store, id: u32) -> u32 {
+    let items: Vec<ItemRecord> = store.list_items(id).await.unwrap();
+    items.iter().map(|item| item.amount).sum()
+}
+
+/// House, owner and when it was bought
+async fn owned(store: &dyn Store) -> Vec<(u32, u32, u32)> {
+    let houses = store.owned_houses().await.unwrap().into_iter();
+    houses
+        .map(|it| (it.house, it.owner, it.bought_at))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_house_is_paid_once_and_has_one_owner() {
+    for store in stores() {
+        let store = &*store;
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        let planned = plan(store, ari, HOUSE, NOON).await;
+        assert!(store.buy_house(ari, &planned).await.unwrap());
+        assert_eq!(owned(store).await, [(HOUSE, ari, NOON)]);
+        assert_eq!(apples(store, ari).await, 3);
+        let bought = &store.owned_houses().await.unwrap()[0];
+        assert_eq!((&*bought.owner_name, &*bought.account), ("Ari", "Ari"));
+
+        // The same again, as if the client had asked twice, and with a new plan.
+        assert!(!store.buy_house(ari, &planned).await.unwrap());
+        assert!(!buy(store, ari, HOUSE, NOON).await);
+        // Someone else, who was a moment too late.
+        assert!(!buy(store, bo, HOUSE, NOON).await);
+        assert_eq!((apples(store, ari).await, apples(store, bo).await), (3, 5));
+        assert_eq!(owned(store).await, [(HOUSE, ari, NOON)]);
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_bought_if_the_items_changed() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari").await;
+        let outdated = plan(store, ari, HOUSE, NOON).await;
+        let items = store.list_items(ari).await.unwrap();
+        let known = by_class(store.item_definitions(&[APPLE]).await.unwrap());
+        let (inventory, _) = Inventory::new(items.clone(), &known);
+        let eaten = inventory.spend(&[items[0].id], &[(APPLE, 1)]).unwrap();
+        assert!(store.make_deal(ari, &eaten.deal).await.unwrap().is_some());
+        assert!(!store.buy_house(ari, &outdated).await.unwrap());
+        assert_eq!((owned(store).await, apples(store, ari).await), (vec![], 4));
+        assert_eq!(store.last_house_purchase("Ari").await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn an_account_has_one_house_and_waits_30_days_for_the_next() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari").await;
+        let alt = add_character(store, "Ari", "Alt").await;
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        let later = NOON + WAIT;
+        assert!(!buy(store, alt, 128, later).await, "one for each account");
+
+        assert_eq!(store.abandon_house(alt).await.unwrap(), None, "not theirs");
+        assert_eq!(store.abandon_house(ari).await.unwrap(), Some(HOUSE));
+        assert_eq!(store.abandon_house(ari).await.unwrap(), None);
+        assert!(owned(store).await.is_empty());
+        assert_eq!(store.last_house_purchase("Ari").await.unwrap(), Some(NOON));
+
+        assert!(!buy(store, alt, HOUSE, later - 1).await);
+        assert_eq!(apples(store, alt).await, 5);
+        assert!(buy(store, alt, HOUSE, later).await);
+        assert_eq!(owned(store).await, [(HOUSE, alt, later)]);
+        assert_eq!(store.last_house_purchase("Ari").await.unwrap(), Some(later));
+    }
+}
+
+#[tokio::test]
+async fn a_house_is_free_again_when_its_owner_is_removed() {
+    for store in stores() {
+        let store = &*store;
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        assert!(store.delete_character("Ari", ari, 100.0).await.unwrap());
+        assert_eq!(owned(store).await.len(), 1, "they could still come back");
+        assert_eq!(store.remove_deleted(100.0).await.unwrap(), [ari]);
+        assert!(owned(store).await.is_empty());
+        assert!(buy(store, bo, HOUSE, NOON).await);
+    }
+}

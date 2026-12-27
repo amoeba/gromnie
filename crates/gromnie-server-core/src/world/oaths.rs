@@ -120,14 +120,16 @@ impl World {
     ) -> Result<(), StoreError> {
         let mut known = self.turn().await;
         let before = std::mem::take(&mut *known);
-        let removed = store.remove_deleted(now).await?;
+        let removed = store.remove_deleted(now).await;
+        let removed = removed.inspect_err(|_| self.doubt_homes())?;
+        self.forget_owners(&removed);
         // Otherwise, the next one to need the oaths loads them without these.
         if !removed.is_empty() && before {
             self.lock().remove_members(&removed);
             self.prune_charters(store).await?;
         }
         *known = before;
-        Ok(())
+        self.refresh_homes(store, now).await
     }
 }
 

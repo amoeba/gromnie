@@ -29,6 +29,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
+use gromnie_server_core::ownership::{self, OwnedHouse, Purchase};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::rooms::Rooms;
@@ -547,6 +548,35 @@ impl D1Store {
         let marked: Vec<serde_json::Value> = marked.results().map_err(err)?;
         let moved: Vec<MovedRow> = moved.results().map_err(err)?;
         hand_ins::handed_in(hand_in, !marked.is_empty(), &moved)
+    }
+
+    /// Buy a house, completely or not at all.
+    async fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
+        let statements = {
+            let items = ownership::item_parameters(buyer, purchase);
+            let [owners, before, changed] = items.map(JsValue::from);
+            let numbers = [buyer, purchase.house, purchase.now];
+            let [buyer, house, now] = numbers.map(|it| JsValue::from_f64(it.into()));
+            let [claim, pay, clean_up, note, unmark] = ownership::buy(None);
+            let bind = |sql, params: &[&JsValue]| {
+                let params: Vec<_> = params.iter().copied().cloned().collect();
+                self.shard.prepare(sql).bind(&params).map_err(err)
+            };
+            vec![
+                bind(claim, &[&buyer, &house, &now, &owners, &before])?,
+                bind(pay, &[&house, &owners, &before, &changed])?,
+                self.shard.prepare(clean_up),
+                bind(note, &[&house])?,
+                bind(unmark, &[&house])?,
+            ]
+        };
+        let results = self.run_batch(statements).await?;
+        let [claimed, paid, ..] = &results[..] else {
+            return Err(StoreError::new("a batch returned nothing"));
+        };
+        let claimed: Vec<serde_json::Value> = claimed.results().map_err(err)?;
+        let paid: Vec<MovedRow> = paid.results().map_err(err)?;
+        ownership::bought(purchase, !claimed.is_empty(), &paid)
     }
 }
 
@@ -1341,6 +1371,49 @@ impl Store for D1Store {
                 .collect())
         })
     }
+    fn owned_houses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<OwnedHouse>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(ownership::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            result.results().map_err(err)
+        })
+    }
+
+    fn last_house_purchase<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(ownership::last_purchase(None));
+            let stmt = stmt.bind(&[JsValue::from_str(account)]).map_err(err)?;
+            let found = SendFuture::new(stmt.first(Some("bought_at"))).await;
+            found.map_err(err)
+        })
+    }
+
+    fn buy_house<'a>(
+        &'a self,
+        character_id: u32,
+        purchase: &'a Purchase,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(self.finish_purchase(character_id, purchase))
+    }
+
+    fn abandon_house(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(ownership::abandon(None));
+            let id = JsValue::from_f64(character_id.into());
+            let stmt = stmt.bind(&[id]).map_err(err)?;
+            let house = SendFuture::new(stmt.first(Some("house"))).await;
+            house.map_err(err)
+        })
+    }
+
     fn fixtures(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<FixtureRecord>, StoreError>> + Send + '_>> {

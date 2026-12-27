@@ -40,6 +40,7 @@ use gromnie_server_core::looks::tables::LookTable;
 use gromnie_server_core::moderation::{Record, Report, Role, Sanctions};
 use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::ownership::{OwnedHouse, Purchase};
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
@@ -189,6 +190,8 @@ pub struct FlakyStore {
     pub failing_hand_ins: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
+    /// The same for buying and abandoning houses, and for removing characters.
+    pub lost_houses: AtomicBool,
     /// Only for inscriptions.
     pub failing_inscriptions: AtomicBool,
     pub failing_page_changes: AtomicBool,
@@ -210,6 +213,16 @@ impl FlakyStore {
     pub async fn find(&self, name: &str) -> u32 {
         let found = self.inner.find_character(CharacterKey::Name(name)).await;
         found.unwrap().unwrap().id
+    }
+
+    fn unless_lost<'a, T: Send + 'a>(&'a self, change: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
+        Box::pin(async move {
+            let changed = change.await?;
+            if self.lost_houses.load(Ordering::Relaxed) {
+                return Err(StoreError::new("connection lost"));
+            }
+            Ok(changed)
+        })
     }
 
     fn unless_failing<'a, T: 'a>(&'a self, result: StoreFuture<'a, T>) -> StoreFuture<'a, T> {
@@ -430,7 +443,7 @@ impl Store for FlakyStore {
     }
 
     fn remove_deleted(&self, now: f64) -> StoreFuture<'_, Vec<u32>> {
-        self.unless_failing(self.inner.remove_deleted(now))
+        self.unless_failing(self.unless_lost(self.inner.remove_deleted(now)))
     }
 
     fn allegiance_members(&self) -> StoreFuture<'_, Vec<MemberRecord>> {
@@ -661,6 +674,22 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.fixtures())
+    }
+
+    fn owned_houses(&self) -> StoreFuture<'_, Vec<OwnedHouse>> {
+        self.unless_failing(self.inner.owned_houses())
+    }
+
+    fn last_house_purchase<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Option<u32>> {
+        self.unless_failing(self.inner.last_house_purchase(account))
+    }
+
+    fn buy_house<'a>(&'a self, id: u32, purchase: &'a Purchase) -> StoreFuture<'a, bool> {
+        self.unless_failing(self.unless_lost(self.inner.buy_house(id, purchase)))
+    }
+
+    fn abandon_house(&self, id: u32) -> StoreFuture<'_, Option<u32>> {
+        self.unless_failing(self.unless_lost(self.inner.abandon_house(id)))
     }
 
     fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {

@@ -29,6 +29,7 @@ mod friends;
 mod game_actions;
 mod gifts;
 mod hand_ins;
+mod houses;
 mod inscriptions;
 mod items;
 mod killers;
@@ -712,6 +713,7 @@ impl Connection {
                         self.load_monsters().await;
                         self.load_portals().await;
                         self.load_fixtures().await;
+                        self.world.add_resident(&account, parsed_enter.character_id);
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.
                         if !hold.is_current() {

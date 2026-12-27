@@ -46,6 +46,7 @@ mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
 pub(crate) mod holding;
+pub(crate) mod homes;
 mod killers;
 mod monsters;
 mod npcs;
@@ -252,6 +253,8 @@ pub(crate) enum TellError {
 /// A change in what a player sees.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
+    /// The player had to leave a house.
+    Evicted(homes::Evicted),
     /// The player's own character isn't hidden anymore.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
@@ -259,9 +262,11 @@ pub(crate) enum Sighting {
     /// The number is that of its latest motion.
     MonsterAppeared(Arc<Monster>, u16),
     PortalAppeared(Arc<Portal>),
-    FixtureAppeared(Arc<Fixture>, Door),
+    FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy),
     /// Someone opened or closed this door, or it closed by itself.
     DoorMoved(u32, Door),
+    /// Someone bought this house or abandoned it: its crystal, or its own object.
+    TenancyChanged(Arc<Fixture>, homes::Tenancy),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -314,6 +319,7 @@ struct State {
     trades: trades::Trades,
     monsters: monsters::Monsters,
     doors: fixtures::Doors,
+    homes: homes::Homes,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -421,6 +427,8 @@ struct Session {
     leaves_at: Option<f64>,
     /// When the character last went through a portal.
     passed_portal_at: Option<f64>,
+    /// The character had to leave a house, and its client doesn't know yet.
+    evicted: Option<homes::Evicted>,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -437,6 +445,7 @@ impl Default for World {
                 trades: trades::Trades::default(),
                 monsters: monsters::Monsters::default(),
                 doors: fixtures::Doors::default(),
+                homes: homes::Homes::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -650,6 +659,11 @@ impl World {
         clock.put_back(unsaved.seconds);
         // The session before it can have moved after `place` was stored.
         let place = unsaved.place.or(place).unwrap_or(home);
+        // The house may have been sold since.
+        let place = match self.eviction(&state, &account, &place) {
+            Some(order) => order.exit,
+            None => place,
+        };
         let known = stats.current_vitals();
         if let Some(vitals) = unsaved.vitals {
             stats.set_vitals(vitals);
@@ -715,6 +729,7 @@ impl World {
                 has_allegiance_news: false,
                 leaves_at: None,
                 passed_portal_at: None,
+                evicted: None,
                 behind: false,
             },
         );
@@ -904,7 +919,7 @@ pub(crate) struct Presence {
     seen_swings: BTreeMap<u32, u16>,
     /// The same for portals.
     seen_portals: BTreeMap<u32, Shown>,
-    /// The same for fixtures.
+    /// The same for fixtures, and what the client was told about each.
     seen_fixtures: BTreeMap<u32, fixtures::Seen>,
     attempts: examine::Attempts,
 }
@@ -1216,7 +1231,11 @@ impl Presence {
         let here = *session.body.position();
         let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
-        let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
+        let evicted = session.evicted.take().map(Sighting::Evicted);
+        let mut sightings: Vec<_> = evicted
+            .into_iter()
+            .chain(own.map(Sighting::Shown))
+            .collect();
         let deliveries = std::mem::take(&mut session.deliveries);
         let fights = std::mem::take(&mut session.fights);
         // These come first, as whoever swings can move on afterwards.
@@ -1367,7 +1386,12 @@ impl Presence {
         sightings.extend(state.monsters.look(&viewer, &mut self.seen_monsters));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         let fixtures = &self.world.fixtures;
-        sightings.extend(fixtures.look(&viewer, &state.doors, &mut self.seen_fixtures));
+        sightings.extend(fixtures.look(
+            &viewer,
+            &state.doors,
+            &state.homes,
+            &mut self.seen_fixtures,
+        ));
         sightings
     }
 
@@ -1521,11 +1545,13 @@ mod tests {
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster, _) => format!("monster {}", monster.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
-            Sighting::FixtureAppeared(fixture, _) => format!("fixture {}", fixture.id),
+            Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
+            Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Turned(id, ..) => format!("!{id}"),
+            Sighting::Evicted(_) => "evicted".into(),
             Sighting::Shown(_) => "shown".into(),
             Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),
@@ -1888,7 +1914,7 @@ mod tests {
             let sightings = watcher.look(now).into_iter();
             sightings
                 .filter_map(|sighting| match sighting {
-                    Sighting::FixtureAppeared(_, door) => Some((true, door.moves)),
+                    Sighting::FixtureAppeared(_, door, _) => Some((true, door.moves)),
                     Sighting::DoorMoved(_, door) => Some((false, door.moves)),
                     _ => None,
                 })
