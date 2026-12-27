@@ -272,7 +272,7 @@ async fn the_letter_can_be_read_and_both_are_described() {
         &[&bound[..], &[(BURDEN, 940)]].concat(),
         &[(PropertyString::LongDesc, text)],
     );
-    let expected = expected.weapon(WeaponType::Axe);
+    let expected = expected.weapon(WeaponType::Axe, 4);
     assert_eq!(examine(&mut alice, axe).await, expected);
     let pages = [
         (PropertyInt::AppraisalPages, 1),

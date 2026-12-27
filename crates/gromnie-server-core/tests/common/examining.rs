@@ -52,11 +52,12 @@ impl Seen {
         }
     }
 
-    /// The same for a weapon of this kind.
-    pub fn weapon(mut self, kind: WeaponType) -> Self {
+    /// The same for a weapon of this kind, with the `AttackType`s that it has.
+    pub fn weapon(mut self, kind: WeaponType, attacks: i32) -> Self {
         self.flags |= FLOATS | WEAPON;
         self.ints
             .insert(PropertyInt::WeaponType as u32, kind as i32);
+        self.ints.insert(PropertyInt::AttackType as u32, attacks);
         self.floats.insert(PropertyFloat::WeaponDefense as u32, 1.0);
         self
     }
