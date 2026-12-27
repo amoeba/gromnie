@@ -26,7 +26,7 @@ const EXPLODE: i32 = 5;
 /// A Mud Golem that lives north of where characters enter the world. It always casts, and
 /// nobody resists.
 fn golem(away: f32) -> MonsterRecord {
-    let [.., mut golem] = temporary();
+    let [_, _, mut golem, _] = temporary();
     golem.spells[0].chance = 1.0;
     MonsterRecord {
         cell: SPAWN_CELL,
