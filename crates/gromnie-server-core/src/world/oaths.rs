@@ -121,6 +121,7 @@ impl World {
         let mut known = self.turn().await;
         let before = std::mem::take(&mut *known);
         let removed = store.remove_deleted(now).await?;
+        self.forget_owners(&removed);
         // Otherwise, the next one to need the oaths loads them without these.
         if !removed.is_empty() && before {
             self.lock().remove_members(&removed);

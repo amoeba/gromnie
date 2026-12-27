@@ -384,7 +384,9 @@ impl Connection {
             Some(Examined::Npc(npc)) => describe_npc(&npc),
             Some(Examined::Monster(monster, health)) => describe_monster(&monster, health),
             Some(Examined::Portal(portal)) => describe_portal(&portal),
-            Some(Examined::Fixture(fixture, door)) => describe_examined(&fixture, door),
+            Some(Examined::Fixture(fixture, door, tenancy)) => {
+                describe_examined(&fixture, door, &tenancy)
+            }
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);

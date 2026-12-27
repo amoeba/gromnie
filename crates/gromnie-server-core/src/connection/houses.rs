@@ -1,0 +1,325 @@
+//! Buying a house, abandoning it, and what its owner and others are told about that.
+//!
+//! The messages and their order are those of 8 purchases, 10 refusals and 2 abandoned
+//! houses in the retail captures of January 2017.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use asheron_rs::enums::{
+    GameEvent, PropertyInstanceId, PropertyInt, PropertyString, S2CMessage, WeenieError,
+    WeenieErrorWithString,
+};
+use asheron_rs::gameactions::{HouseBuyHouse, HouseQueryLord};
+use asheron_rs::gameevents::{HouseHouseData, HouseHouseStatus, HouseHouseTransaction};
+use asheron_rs::messages::s2c::{
+    HouseUpdateRestrictions, QualitiesUpdateInstanceId, QualitiesUpdateString,
+};
+use asheron_rs::readers::ACDataType;
+use asheron_rs::types::{HouseData, ObjectId};
+
+use super::Connection;
+use super::examine::int;
+use super::fixtures::{house_name, payments, profile, restrictions};
+use super::npcs::wire_position;
+use crate::fixtures::{Fixture, Kind};
+use crate::houses::Offer;
+use crate::items::Item;
+use crate::ownership::{OwnedHouse, Purchase, WAIT};
+use crate::protocol;
+use crate::world::Used;
+use crate::world::homes::{Home, Tenancy};
+
+/// Why someone can't buy a house. Retail's captures only have refusals without a reason.
+/// The reasons are ACE's.
+enum Refused {
+    WithoutReason,
+    HasOne,
+    TooLowLevel(u32),
+    TooSoon,
+}
+
+impl Connection {
+    /// Buy the house of a crystal with the items that the client offers.
+    pub(super) async fn handle_buy_house(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let Ok(request) = HouseBuyHouse::read(&mut Cursor::new(action_data)) else {
+            self.log(&format!(
+                "UNPARSEABLE_HOUSE_PURCHASE size={}",
+                action_data.len()
+            ));
+            return self.build_house_transaction(WeenieError::HouseBuyFailed);
+        };
+        let offered: Vec<u32> = request.items.list.iter().map(|id| id.0).collect();
+        let bought = if self.flow.item_moves.allow((self.now_fn)(), "") {
+            self.buy_house(request.object_id.0, &offered).await
+        } else {
+            Err(Refused::WithoutReason)
+        };
+        let reason = match bought {
+            Ok(outputs) => return outputs,
+            Err(reason) => reason,
+        };
+        let mut outputs = match reason {
+            Refused::WithoutReason => Vec::new(),
+            Refused::HasOne => self.build_textbox_string("You already own a house!"),
+            Refused::TooLowLevel(level) => self.build_error_about(
+                WeenieErrorWithString::YouMustBeAboveLevelToBuyHouse,
+                &level.to_string(),
+            ),
+            Refused::TooSoon => self.build_error(WeenieError::YouMustWaitToPurchaseHouse),
+        };
+        outputs.extend(self.build_house_transaction(WeenieError::HouseBuyFailed));
+        outputs
+    }
+
+    async fn buy_house(&mut self, crystal: u32, offered: &[u32]) -> Result<Vec<Vec<u8>>, Refused> {
+        let crystal = self.crystal(crystal).ok_or(Refused::WithoutReason)?;
+        let Kind::Crystal(offer) = &crystal.kind else {
+            return Err(Refused::WithoutReason);
+        };
+        let account = self.flow.account.clone().ok_or(Refused::WithoutReason)?;
+        let (id, name) = self.actor_identity();
+        if self.world.home_of(&account).is_some() {
+            return Err(Refused::HasOne);
+        }
+        if self.world.tenancy(offer.number).home.is_some() {
+            return Err(Refused::WithoutReason);
+        }
+        let failed = |error, what: &str| {
+            self.log(&format!("STORE_ERROR {what}({id}): {error}"));
+            Refused::WithoutReason
+        };
+        let stats = self.store.get_stats(id).await;
+        let level = stats.map_err(|it| failed(it, "get_stats"))?;
+        if level.map_or(1, |stats| stats.level) < offer.min_level {
+            return Err(Refused::TooLowLevel(offer.min_level));
+        }
+        let now = (self.now_fn)() as u32;
+        let last = self.store.last_house_purchase(&account).await;
+        let last = last.map_err(|it| failed(it, "last_house_purchase"))?;
+        if last.is_some_and(|at| at.saturating_add(WAIT) > now) {
+            return Err(Refused::TooSoon);
+        }
+        let characters = self.store.list_characters(&account).await;
+        let characters = characters.map_err(|it| failed(it, "list_characters"))?;
+
+        let locks = self.lock_items(None).await;
+        let _locks = locks.ok_or(Refused::WithoutReason)?;
+        let inventory = self.load_items(id).await;
+        let mut inventory = inventory.ok_or(Refused::WithoutReason)?;
+        // Someone else may be about to get those.
+        let ids = inventory.items().iter().map(|item| item.id);
+        inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
+        let price = offer.price.iter().map(|cost| (cost.item, cost.amount));
+        let payment = inventory.spend(offered, &price.collect::<Vec<_>>());
+        let payment = payment.map_err(|_| Refused::WithoutReason)?;
+        let purchase = Purchase {
+            house: offer.number,
+            now,
+            deal: payment.deal.clone(),
+        };
+        let bought = self.store.buy_house(id, &purchase).await;
+        if !bought.map_err(|it| failed(it, "buy_house"))? {
+            self.log(&format!("OUTDATED_HOUSE_PURCHASE of {id}"));
+            return Err(Refused::WithoutReason);
+        }
+
+        let home = Home {
+            house: OwnedHouse {
+                house: offer.number,
+                owner: id,
+                owner_name: name.clone(),
+                account,
+                bought_at: now,
+            },
+            residents: characters
+                .iter()
+                .map(|it| it.id)
+                .filter(|it| *it != id)
+                .collect(),
+        };
+        self.world.set_home(offer.number, Some(home.clone()));
+        self.log(&format!("{name} ({id}) bought house {}", offer.number));
+
+        let received = self.presence.as_mut().map(|it| it.take_deliveries());
+        let after = payment.after(&inventory, &[]);
+        let received = received.unwrap_or_default();
+        let (mut outputs, _) = self.build_received(received, inventory.items(), &after);
+        outputs.extend(self.build_payment(&payment.taken));
+        outputs.extend(self.build_item_total(PropertyInt::HousePurchaseTimestamp, int(now)));
+        outputs.extend(self.build_textbox_string("Congratulations!  You now own this dwelling."));
+        outputs.extend(self.build_house_data(&home, &crystal, offer));
+        outputs.extend(self.build_house_profile(&crystal, offer));
+        outputs.extend(self.drain_mailbox());
+        Ok(outputs)
+    }
+
+    fn build_payment(&mut self, taken: &[Item]) -> Vec<Vec<u8>> {
+        let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
+        let mut outputs = self.build_item_total(PropertyInt::EncumbranceVal, burden);
+        outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        for item in taken {
+            outputs.extend(match item.stack.amount {
+                0 => self.build_item_gone(item.id),
+                _ => self.build_stack_size(item),
+            });
+        }
+        outputs
+    }
+
+    /// The crystal with this ID, if the player is close enough to use it.
+    fn crystal(&self, id: u32) -> Option<Arc<Fixture>> {
+        match self.presence.as_ref()?.use_object(id)? {
+            Used::Fixture(fixture) => Some(fixture),
+            _ => None,
+        }
+    }
+
+    /// Give up the house. Only its owner can, not the account's other characters.
+    pub(super) async fn handle_abandon_house(&mut self) -> Vec<Vec<u8>> {
+        let (id, name) = self.actor_identity();
+        let account = self.flow.account.clone().unwrap_or_default();
+        let Some(home) = self.world.home_of(&account) else {
+            return self.build_error(WeenieError::YouMustOwnHouseToUseCommand);
+        };
+        if home.house.owner != id {
+            return self.build_error(WeenieError::OnlyHouseOwnerCanUseCommand);
+        }
+        let Some(_locks) = self.lock_items(None).await else {
+            return Vec::new();
+        };
+        match self.store.abandon_house(id).await {
+            Ok(Some(house)) => self.world.set_home(house, None),
+            // Another connection did it already.
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR abandon_house({id}): {err}"));
+                return Vec::new();
+            }
+        }
+        self.log(&format!(
+            "{name} ({id}) abandoned house {}",
+            home.house.house
+        ));
+        let mut outputs = self.build_textbox_string("You abandon your house!");
+        outputs.extend(self.build_house_status(WeenieError::BadParam));
+        outputs.extend(self.drain_mailbox());
+        outputs
+    }
+
+    /// Answer which house the account has. The client asks when it enters the world. For
+    /// those without a house, retail always answered with this number.
+    pub(super) fn handle_query_house(&mut self) -> Vec<Vec<u8>> {
+        let account = self.flow.account.clone().unwrap_or_default();
+        if let Some(home) = self.world.home_of(&account)
+            && let Some(crystal) = self.world.crystal_of(home.house.house)
+            && let Kind::Crystal(offer) = &crystal.kind
+        {
+            return self.build_house_data(&home, &crystal, offer);
+        }
+        self.build_house_status(WeenieError::BadParam)
+    }
+
+    /// Answer what a house costs. The client asks again after a refused purchase.
+    pub(super) fn handle_query_lord(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let request = HouseQueryLord::read(&mut Cursor::new(action_data)).ok();
+        let crystal = request.and_then(|it| self.crystal(it.object_id.0));
+        match crystal.as_ref().map(|it| (it, &it.kind)) {
+            Some((crystal, Kind::Crystal(offer))) => self.build_house_profile(crystal, offer),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Go to the crystal of the account's house, or like other recalls without one.
+    pub(super) fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+        let account = self.flow.account.clone().unwrap_or_default();
+        let home = self.world.home_of(&account);
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref();
+        let moved = home.and_then(|it| presence?.recall_to_house(now, it.house.house));
+        let Some(correction) = moved else {
+            return self.handle_recall(name);
+        };
+        let mut outputs = self.build_correction(correction);
+        outputs.extend(self.drain_mailbox());
+        outputs
+    }
+
+    pub(super) fn build_house_profile(&mut self, crystal: &Fixture, offer: &Offer) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let home = self.world.tenancy(offer.number).home;
+        let payload = protocol::encode_message(&profile(crystal.id, offer, home.as_deref()));
+        self.build_ordered_game_event(id, GameEvent::HouseHouseProfile as u32, &payload)
+    }
+
+    fn build_house_data(&mut self, home: &Home, crystal: &Fixture, offer: &Offer) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&HouseHouseData {
+            data: HouseData {
+                buy_time: home.house.bought_at,
+                // TODO: this is when the current period started, once there's rent.
+                rent_time: home.house.bought_at,
+                type_: offer.kind.clone(),
+                maintenance_free: false,
+                buy: payments(&offer.price, true),
+                rent: payments(&offer.rent, false),
+                position: wire_position(&crystal.position),
+            },
+        });
+        self.build_ordered_game_event(id, GameEvent::HouseHouseData as u32, &payload)
+    }
+
+    fn build_house_status(&mut self, status: WeenieError) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&HouseHouseStatus {
+            notice_type: status as u32,
+        });
+        self.build_ordered_game_event(id, GameEvent::HouseHouseStatus as u32, &payload)
+    }
+
+    fn build_house_transaction(&mut self, notice: WeenieError) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&HouseHouseTransaction {
+            notice_type: notice as u32,
+        });
+        self.build_ordered_game_event(id, GameEvent::HouseHouseTransaction as u32, &payload)
+    }
+
+    /// Show the client that a house has another owner, or none anymore. For the house's
+    /// own object, this also changes who can go in.
+    ///
+    /// TODO: Retail also said this about doors, chests and hooks.
+    pub(super) fn build_tenancy(&mut self, fixture: &Fixture, tenancy: &Tenancy) -> Vec<Vec<u8>> {
+        // Retail numbered each kind of message on its own.
+        let sequence = tenancy.changes as u8;
+        let object_id = ObjectId(fixture.id);
+        let home = tenancy.home.as_deref();
+        let owner = protocol::encode_message(&QualitiesUpdateInstanceId {
+            sequence,
+            object_id,
+            key: PropertyInstanceId::HouseOwner,
+            value: ObjectId(home.map_or(0, |home| home.house.owner)),
+        });
+        let mut outputs =
+            self.build_ui_message(S2CMessage::QualitiesUpdateInstanceId as u32, &owner);
+        if let Kind::Crystal(_) = &fixture.kind {
+            let name = protocol::encode_message(&QualitiesUpdateString {
+                sequence,
+                object_id,
+                key: PropertyString::Name,
+                value: house_name(fixture, home),
+            });
+            outputs.extend(self.build_ui_message(S2CMessage::QualitiesUpdateString as u32, &name));
+            outputs.extend(self.build_pose(fixture.id, home.is_some(), tenancy.changes));
+        } else {
+            let rules = protocol::encode_message(&HouseUpdateRestrictions {
+                sequence,
+                sender_id: object_id,
+                restrictions: restrictions(home),
+            });
+            let opcode = S2CMessage::HouseUpdateRestrictions as u32;
+            outputs.extend(self.build_ui_message(opcode, &rules));
+        }
+        outputs
+    }
+}

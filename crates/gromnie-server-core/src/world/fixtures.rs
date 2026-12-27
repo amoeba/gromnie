@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
+use super::homes::{self, Homes};
 use super::{Presence, Sighting, State, World};
 use crate::fixtures::{Fixture, Kind};
 use crate::items::definitions::by_class;
@@ -69,6 +70,15 @@ impl Doors {
     }
 }
 
+/// What a client was told about a fixture last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Told {
+    /// `Door::moves`
+    moves: u16,
+    /// `Tenancy::changes`
+    tenancies: u16,
+}
+
 impl Fixtures {
     fn all(&self) -> impl Iterator<Item = &Arc<Fixture>> {
         self.0.get().into_iter().flat_map(BTreeMap::values)
@@ -78,31 +88,41 @@ impl Fixtures {
         self.0.get()?.get(&id)
     }
 
-    /// What changed in what someone at `here` sees, who saw `seen` before: how
-    /// often each had moved by then.
+    /// What changed in what someone at `here` sees, who saw `seen` before.
     pub(super) fn look(
         &self,
         here: &Position,
         doors: &Doors,
-        seen: &mut BTreeMap<u32, u16>,
+        homes: &Homes,
+        seen: &mut BTreeMap<u32, Told>,
     ) -> Vec<Sighting> {
         let mut sightings = Vec::new();
         for fixture in self.all() {
             let id = fixture.id;
             let told = seen.get(&id).copied();
             let door = doors.get(id);
+            let tenancy = homes.get(fixture.house());
+            let news = Told {
+                moves: door.moves,
+                tenancies: tenancy.changes,
+            };
             match (told, here.can_see(&fixture.position, told.is_some())) {
                 (Some(_), false) => {
                     seen.remove(&id);
                     sightings.push(Sighting::Left(id));
                 }
                 (None, true) => {
-                    seen.insert(id, door.moves);
-                    sightings.push(Sighting::FixtureAppeared(fixture.clone(), door));
+                    seen.insert(id, news);
+                    sightings.push(Sighting::FixtureAppeared(fixture.clone(), door, tenancy));
                 }
-                (Some(moves), true) if moves != door.moves => {
-                    seen.insert(id, door.moves);
-                    sightings.push(Sighting::DoorMoved(id, door));
+                (Some(told), true) if told != news => {
+                    seen.insert(id, news);
+                    if told.moves != news.moves {
+                        sightings.push(Sighting::DoorMoved(id, door));
+                    }
+                    if told.tenancies != news.tenancies {
+                        sightings.push(Sighting::TenancyChanged(fixture.clone(), tenancy));
+                    }
                 }
                 _ => {}
             }
@@ -147,6 +167,8 @@ impl World {
                     None => problems.push(format!("UNUSABLE_FIXTURE 0x{id:08X}")),
                 }
             }
+            let homes = homes::load(store).await?;
+            self.lock().set_homes(homes);
             is_new = true;
             Ok(fixtures)
         };
@@ -158,6 +180,19 @@ impl World {
             }
         }
         Ok(problems)
+    }
+
+    /// Where the objects of this house are that show who owns it.
+    pub(super) fn places_of(&self, house: u32) -> Vec<Position> {
+        let parts = self.fixtures.all().filter(|it| it.house() == Some(house));
+        parts.map(|it| it.position).collect()
+    }
+
+    pub(crate) fn crystal_of(&self, house: u32) -> Option<Arc<Fixture>> {
+        let mut parts = self.fixtures.all();
+        let crystal =
+            parts.find(|it| matches!(&it.kind, Kind::Crystal(offer) if offer.number == house));
+        crystal.cloned()
     }
 
     /// Close the doors that were open for long enough.

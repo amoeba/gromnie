@@ -114,11 +114,26 @@ fn describe(npc: &Npc) -> ItemCreateObject {
     })
 }
 
+pub(super) fn wire_position(position: &Position) -> WirePosition {
+    let [x, y, z] = position.origin;
+    let [w, facing_z] = position.heading;
+    WirePosition {
+        landcell: LandcellId(position.cell),
+        frame: Frame {
+            origin: Vector3 { x, y, z },
+            orientation: Quaternion {
+                w,
+                x: 0.0,
+                y: 0.0,
+                z: facing_z,
+            },
+        },
+    }
+}
+
 pub(super) fn describe_creature(creature: Creature) -> ItemCreateObject {
     let Creature { effects, scale, .. } = creature;
     let when = |there: bool, flag: u32| if there { flag } else { 0 };
-    let [x, y, z] = creature.position.origin;
-    let [facing_w, facing_z] = creature.position.heading;
     ItemCreateObject {
         object_id: ObjectId(creature.id),
         object_description: creature.looks,
@@ -133,18 +148,7 @@ pub(super) fn describe_creature(creature: Creature) -> ItemCreateObject {
             movement_buffer: None,
             autonomous: None,
             animation_frame: None,
-            position: Some(WirePosition {
-                landcell: LandcellId(creature.position.cell),
-                frame: Frame {
-                    origin: Vector3 { x, y, z },
-                    orientation: Quaternion {
-                        w: facing_w,
-                        x: 0.0,
-                        y: 0.0,
-                        z: facing_z,
-                    },
-                },
-            }),
+            position: Some(wire_position(creature.position)),
             motion_id: Some(DataId(creature.motions)),
             sound_id: Some(DataId(creature.sounds)),
             physics_script_id: effects.map(DataId),

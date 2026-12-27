@@ -4,7 +4,8 @@
 //! the same class sell on the same terms: `house_terms` and `house_costs`. See
 //! `fixtures` for where the crystals and the houses are.
 //!
-//! TODO: Nobody can buy one yet.
+//! `house_objects` says which object stands for which house. See `ownership` for who
+//! owns them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -108,6 +109,10 @@ const HOUSES: [(&str, Column); 2] = [
     ("crystal", Column::Number(FIRST_NPC_ID, LAST_NPC_ID)),
     ("number", ANY),
 ];
+const OBJECTS: [(&str, Column); 2] = [
+    ("object", Column::Number(FIRST_NPC_ID, LAST_NPC_ID)),
+    ("house", ANY),
+];
 const TERMS: [(&str, Column); 3] = [
     ("class", CLASS),
     (
@@ -142,12 +147,25 @@ pub(crate) fn schema(prefix: Option<&str>, fixtures: &[FixtureRecord]) -> String
             costs.push(format!("{class}, {rent}, {place}, {item}, {amount}"));
         }
     }
+    let objects = fixtures
+        .iter()
+        .filter_map(|it| Some((it.id, it.stands_for?)));
+    let objects = objects.map(|(id, number)| format!("{id}, {number}"));
+    let objects: Vec<_> = objects.collect();
     [
+        table(&table_name(prefix, "house_objects"), &OBJECTS, 1, &objects),
         table(&table_name(prefix, "houses"), &HOUSES, 1, &numbers),
         table(&table_name(prefix, "house_terms"), &TERMS, 1, &terms),
         table(&table_name(prefix, "house_costs"), &COSTS, 3, &costs),
     ]
     .join(" ")
+}
+
+/// An expression: the number of the house that the object with the ID `id` stands for, or
+/// null.
+pub(crate) fn select_number(prefix: Option<&str>, id: &str) -> String {
+    let objects = table_name(prefix, "house_objects");
+    format!("(SELECT house FROM {objects} WHERE object = {id})")
 }
 
 /// An expression: the `HouseRecord` of the crystal with the ID `id` and the class

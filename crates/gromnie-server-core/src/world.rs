@@ -44,6 +44,7 @@ mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
 pub(crate) mod holding;
+pub(crate) mod homes;
 mod killers;
 mod monsters;
 mod npcs;
@@ -251,9 +252,11 @@ pub(crate) enum Sighting {
     NpcAppeared(Arc<Npc>),
     MonsterAppeared(Arc<Monster>),
     PortalAppeared(Arc<Portal>),
-    FixtureAppeared(Arc<Fixture>, Door),
+    FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy),
     /// Someone opened or closed this door, or it closed by itself.
     DoorMoved(u32, Door),
+    /// Someone bought this house or abandoned it: its crystal, or its own object.
+    TenancyChanged(Arc<Fixture>, homes::Tenancy),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
@@ -306,6 +309,7 @@ struct State {
     trades: trades::Trades,
     monsters: monsters::Monsters,
     doors: fixtures::Doors,
+    homes: homes::Homes,
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
@@ -425,6 +429,7 @@ impl Default for World {
                 trades: trades::Trades::default(),
                 monsters: monsters::Monsters::default(),
                 doors: fixtures::Doors::default(),
+                homes: homes::Homes::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
                 fellowships: Fellowships::with_first_context(context(0)),
@@ -861,8 +866,8 @@ pub(crate) struct Presence {
     seen_monsters: BTreeSet<u32>,
     /// The same for portals.
     seen_portals: BTreeSet<u32>,
-    /// The same for fixtures, and how often each had moved when the client was told.
-    seen_fixtures: BTreeMap<u32, u16>,
+    /// The same for fixtures, and what the client was told about each.
+    seen_fixtures: BTreeMap<u32, fixtures::Told>,
     attempts: examine::Attempts,
 }
 
@@ -1289,7 +1294,7 @@ impl Presence {
         sightings.extend(state.monsters.look(&here, &mut self.seen_monsters));
         sightings.extend(self.world.portals.look(&here, &mut self.seen_portals));
         let fixtures = &self.world.fixtures;
-        sightings.extend(fixtures.look(&here, &state.doors, &mut self.seen_fixtures));
+        sightings.extend(fixtures.look(&here, &state.doors, &state.homes, &mut self.seen_fixtures));
         sightings
     }
 
@@ -1443,8 +1448,9 @@ mod tests {
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
-            Sighting::FixtureAppeared(fixture, _) => format!("fixture {}", fixture.id),
+            Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
+            Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Turned(id, ..) => format!("!{id}"),
