@@ -57,6 +57,7 @@ mod player_corpses;
 mod portals;
 mod recalls;
 mod scrolls;
+mod shooting;
 mod shortcuts;
 mod skills;
 mod spells;
