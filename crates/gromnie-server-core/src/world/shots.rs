@@ -59,8 +59,8 @@ impl Shot {
 }
 
 impl State {
-    /// Where the target of an archer is, and how tall. `None` if it's gone, and then the
-    /// next one is up, or if it's too far away.
+    /// Where the target of an archer is, and how tall. `None` if it's gone or too
+    /// far away. Then the next one is up, if there is one.
     fn aimed_at(&mut self, id: u32, at: f64, now: f64) -> Option<(Position, f32)> {
         let session = self.sessions.get(&id)?;
         let target = session.attack.as_ref()?.order.target;
@@ -73,6 +73,11 @@ impl State {
             return None;
         };
         if !here.is_in_range(&found.place, RANGE) {
+            let attack = session.attack.as_ref();
+            if attack.is_some_and(|attack| attack.next.is_some()) {
+                session.take_next(at);
+                return None;
+            }
             // As in ACE. The client would fill its bar again after an error here.
             session.attack = None;
             session.tell_own(Fight::Error(WeenieError::MissileOutOfRange));
@@ -282,6 +287,7 @@ mod tests {
 
     use super::*;
     use crate::killers::KillerStatus;
+    use crate::movement::Stance;
     use crate::world::archery::tests::{ARROWS, READY, RELOADING, archer, enter};
     use crate::world::player_deaths::Blow;
     use crate::world::{Sighting, World};
@@ -368,6 +374,72 @@ mod tests {
         assert!(fights.contains(&cancelled), "{fights:?}");
         let forward = world.lock().sessions[&1].body.state().motion.forward;
         assert_eq!(forward, None, "they don't aim anymore");
+    }
+
+    #[test]
+    fn archers_stop_aiming_to_heal() {
+        let (world, archer, _target) = aiming();
+        world
+            .lock()
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .details
+            .traits
+            .vitals[0] = 1;
+        let start = archer.start_healing(READY, 1).unwrap().unwrap();
+        assert_eq!(start.state.motion.forward, None);
+        assert_eq!(start.state.motion.stance, Stance::Bow);
+        assert_eq!(start.state.gestures.count(), 1);
+        let state = world.lock();
+        assert_eq!(state.sessions[&1].body.state().motion.forward, None);
+        assert_eq!(state.sessions[&1].nocked(), Some(ARROWS));
+    }
+
+    /// They ask for the other one while the bar fills for another shot at the first.
+    #[test]
+    fn archers_go_on_with_the_next_target_if_one_is_too_far_away() {
+        let (world, mut archer, target) = aiming();
+        let near = enter(&world, 3);
+        let here = *world.lock().sessions[&1].body.position();
+        {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&3).unwrap();
+            session.avatar.killer_status = KillerStatus::Lite;
+            state.teleport(READY, 3, here.ahead(5.0, 0.0));
+        }
+        near.finish_loading(READY);
+        archer.look(READY);
+        archer.draw_arrow(SHOT);
+        archer.release(SHOT, Some(7));
+        let attack = |now, target| {
+            archer.attack(now, CombatMode::MISSLE, target, AttackHeight::Medium, 1.0);
+        };
+        attack(SHOT, 2);
+        let pauses = |world: &World| {
+            let state = world.lock();
+            let attack = state.sessions[&1].attack.as_ref();
+            attack.is_some_and(|it| matches!(it.stage, Stage::Waiting(_)))
+        };
+        let steps = |from: f64| (1..100).map(move |i| from + f64::from(i) * 0.1);
+        let pause = steps(SHOT).find(|now| {
+            world.expire(*now);
+            pauses(&world)
+        });
+        let pause = pause.unwrap();
+        world
+            .lock()
+            .teleport(pause, 2, here.ahead(f64::from(RANGE) + 5.0, 0.0));
+        target.finish_loading(pause);
+        attack(pause, 3);
+        let aimed = steps(pause).find(|now| {
+            world.expire(*now);
+            archer.next_shot(*now).is_some()
+        });
+        let fights = fights(&mut archer, pause);
+        assert!(aimed.is_some(), "{fights:?}");
+        let state = world.lock();
+        assert_eq!(state.sessions[&1].attack.as_ref().unwrap().order.target, 3);
     }
 
     /// While the store takes its time

@@ -31,7 +31,7 @@ use crate::combat::{
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
-use crate::movement::{Position, Sequences, Snapshot, Stance};
+use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
 use crate::skills::{ENDURANCE, MELEE_DEFENSE, MISSILE_DEFENSE, QUICKNESS, STRENGTH};
 use crate::vitae::Toll;
 
@@ -391,7 +391,7 @@ impl Stage {
 pub(super) struct Attack {
     pub(super) order: Order,
     /// What to do after the next pause.
-    next: Option<Order>,
+    pub(super) next: Option<Order>,
     pub(super) stage: Stage,
     /// Whether the player already swung.
     pub(super) is_repeated: bool,
@@ -590,12 +590,17 @@ impl Session {
     }
 
     /// Stop attacking at once for something else. As in retail, the client is told that
-    /// it's over even if there was no attack.
+    /// it's over even if there was no attack. Whoever calls this tells it how the
+    /// character moves now.
     pub(super) fn drop_attack(&mut self) {
         if self.attack.is_some() {
             self.give_up();
         } else {
             self.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
+        }
+        // Gestures don't end this, so archers would go on aiming.
+        if matches!(self.body.state().motion.forward, Some(Forward::Aim(_))) {
+            self.body.end_reload();
         }
     }
 
