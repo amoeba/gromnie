@@ -1277,7 +1277,7 @@ async fn nobody_can_harm_other_players() {
     assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
 }
 
-/// Players have no armor yet that it could weaken.
+/// It doesn't weaken their armor yet.
 #[tokio::test]
 async fn players_are_no_targets_for_imperil() {
     let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;

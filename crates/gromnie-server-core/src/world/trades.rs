@@ -521,7 +521,7 @@ impl Presence {
         match result {
             Ok(swapped) => {
                 for (player, swapped) in players.into_iter().zip(swapped) {
-                    state.empty_hands(player, &swapped.gave);
+                    state.take_off(player, &swapped.gave);
                     state.tell_trader(player, Event::Swapped(Box::new(swapped)));
                 }
             }

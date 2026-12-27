@@ -45,13 +45,20 @@ fn strength_factor(strength: u32) -> f32 {
 
 /// What armor leaves of the damage (`WorldObjects/SkillFormula.cs`,
 /// `CalcArmorMod`).
-fn armor_factor(armor: f32) -> f32 {
+pub(crate) fn armor_factor(armor: f32) -> f32 {
     const HALF: f32 = 200.0 / 3.0;
     if armor >= 0.0 {
         HALF / (armor + HALF)
     } else {
         1.0 - armor / HALF
     }
+}
+
+/// What a player's strength and endurance without spells leave of any damage
+/// (`WorldObjects/Player_Combat.cs`, `GetNaturalResistance`).
+pub(crate) fn natural_resistance(strength: u32, endurance: u32) -> f32 {
+    let both = strength as f32 + endurance as f32;
+    (1.0 - (both - 200.0) / 600.0).clamp(0.5, 1.0)
 }
 
 /// The damage of a hit before it's rounded, from the damage of the weapon, the power
@@ -99,12 +106,15 @@ pub(crate) fn damage(
 /// The damage of a hit by a monster on a player before it's rounded. The effect
 /// that players see depends on that. Monsters always use half of the power bar
 /// (`WorldObjects/Monster_Melee.cs`, `GetCombatManeuver`).
-///
-/// TODO: Armor and shields don't protect players yet, as items don't have such
-/// numbers. Neither do strength and endurance, which did if they were more than 200
-/// together (`WorldObjects/Player_Combat.cs`, `GetNaturalResistance`).
-pub(crate) fn monster_damage(weapon: Damage, roll: f32, critical: bool, strength: u32) -> f32 {
-    whole_damage(weapon, roll, critical, 0.5, strength, 0.0, 1.0)
+pub(crate) fn monster_damage(
+    weapon: Damage,
+    roll: f32,
+    critical: bool,
+    strength: u32,
+    armor: f32,
+    resistance: f32,
+) -> f32 {
+    whole_damage(weapon, roll, critical, 0.5, strength, armor, resistance)
 }
 
 /// The points of health that such a hit takes. Hits on players without armor always
@@ -252,7 +262,7 @@ mod tests {
             most: 2.0,
             variance: 0.75,
         };
-        let damage = |roll, critical| monster_damage(hand, roll, critical, 70);
+        let damage = |roll, critical| monster_damage(hand, roll, critical, 70, 0.0, 1.0);
         assert!((damage(0.0, false) - 0.5825).abs() < 1e-4);
         assert!((damage(1.0, false) - 2.33).abs() < 1e-4);
         assert!((damage(0.0, true) - 4.66).abs() < 1e-4);
@@ -312,6 +322,14 @@ mod tests {
         assert_eq!(armor_factor(0.0), 1.0);
         assert!((armor_factor(200.0 / 3.0) - 0.5).abs() < 0.0001);
         assert!((armor_factor(-200.0 / 3.0) - 2.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn strength_and_endurance_protect_above_200() {
+        let left = [(10, 10), (100, 100), (200, 150), (250, 250), (300, 290)];
+        let left = left.map(|(strength, endurance)| natural_resistance(strength, endurance));
+        assert_eq!(left, [1.0, 1.0, 0.75, 0.5, 0.5]);
+        assert_eq!(natural_resistance(u32::MAX, u32::MAX), 0.5);
     }
 
     #[test]

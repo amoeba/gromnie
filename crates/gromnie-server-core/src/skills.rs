@@ -42,6 +42,7 @@ pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
 pub(crate) const MELEE_DEFENSE: u32 = 6;
+const SHIELD: u32 = 48;
 pub(crate) const MAGIC_DEFENSE: u32 = 15;
 
 // Where the attributes are in `CharacterStats::attributes`.
@@ -483,6 +484,19 @@ impl CharacterStats {
         self.defense(MAGIC_DEFENSE)
     }
 
+    /// The most that a shield's level counts for: the character's skill if it specialized
+    /// in shields, and otherwise half of it (ACE's `GetShieldMod` in
+    /// `Creature_Combat.cs`).
+    pub(crate) fn shield_limit(&self) -> f32 {
+        let skill = self.defense(SHIELD) as f32;
+        let stat = self.skills.get(SHIELD);
+        if stat.is_some_and(|stat| stat.advancement == Advancement::Specialized) {
+            skill
+        } else {
+            (skill / 2.0).round_ties_even()
+        }
+    }
+
     fn defense(&self, id: u32) -> u32 {
         let level = info(id).map(|skill| self.untrained_level(skill));
         level.unwrap_or_default()
@@ -560,6 +574,26 @@ mod tests {
             attribute.innate = u32::MAX;
         }
         assert!(stats.one_handed_skills()[0] >= u32::MAX / 3);
+    }
+
+    #[test]
+    fn only_specialists_use_all_of_their_shield_skill() {
+        let mut stats = CharacterStats::new();
+        for index in [STRENGTH, COORDINATION] {
+            stats.attributes[index].innate = 100;
+        }
+        assert_eq!(stats.shield_limit(), 50.0);
+        for (advancement, limit) in [
+            (Advancement::Trained, 50.0),
+            (Advancement::Specialized, 110.0),
+        ] {
+            let stat = SkillStat {
+                advancement,
+                experience_spent: 0,
+            };
+            stats.skills.0.insert(SHIELD, stat);
+            assert_eq!(stats.shield_limit(), limit);
+        }
     }
 
     #[test]
