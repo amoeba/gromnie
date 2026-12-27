@@ -344,16 +344,29 @@ pub(crate) struct Motion {
     pub(crate) runs: bool,
     /// Whether the player holds the jump key while standing still.
     pub(crate) charging_jump: bool,
-    /// Whether the character is ready to fight with bare hands. Only the server
-    /// changes it.
-    pub(crate) fights: bool,
+    /// Only the server changes it.
+    pub(crate) stance: Stance,
+}
+
+/// Whether someone is ready to fight, and with what.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Stance {
+    #[default]
+    Peace,
+    BareHands,
+}
+
+impl Stance {
+    pub(crate) fn fights(self) -> bool {
+        self != Self::Peace
+    }
 }
 
 impl Motion {
     /// Standing still in the same stance.
     pub(crate) fn standing(&self) -> Self {
         Self {
-            fights: self.fights,
+            stance: self.stance,
             ..Self::default()
         }
     }
@@ -571,7 +584,7 @@ impl Reader<'_> {
             },
             runs: false,
             charging_jump: false,
-            fights: false,
+            stance: Stance::Peace,
         };
         let walks = !matches!(motion.forward, None | Some(Forward::Pose(_)));
         let motion = Motion {
@@ -889,7 +902,7 @@ impl Body {
             Kind::Position => {}
             Kind::Motion(motion) => {
                 self.state.motion = Motion {
-                    fights: self.state.motion.fights,
+                    stance: self.state.motion.stance,
                     ..motion
                 };
                 self.state.run_rate = self.run_rate;
@@ -1022,11 +1035,11 @@ impl Body {
         self.state.motion = self.state.motion.standing();
     }
 
-    /// Get ready to fight with bare hands, or stop that. Returns what to tell its
-    /// own client, which needs to hear it even if nothing changed.
-    pub(crate) fn fight(&mut self, fights: bool) -> Snapshot {
-        if self.state.motion.fights != fights {
-            self.state.motion.fights = fights;
+    /// Get ready to fight, or stop that. Returns what to tell its own client, which
+    /// needs to hear it even if nothing changed.
+    pub(crate) fn fight(&mut self, stance: Stance) -> Snapshot {
+        if self.state.motion.stance != stance {
+            self.state.motion.stance = stance;
             bump(&mut self.state.sequences.movement);
             self.has_news = true;
         }
@@ -1176,7 +1189,7 @@ impl Body {
         if self.loading {
             self.show();
         }
-        self.state.motion.fights = false;
+        self.state.motion.stance = Stance::Peace;
         self.stop();
         self.state.gestures.log_out();
         self.state.sequences.gestures = self.state.gestures.count();

@@ -17,6 +17,7 @@ use asheron_rs::gameevents::{
 use super::Connection;
 use super::items::parse;
 use crate::experience::CharacterStats;
+use crate::movement::Stance;
 use crate::world::fights::Fight;
 
 /// The number of the option to attack until the player stops, from ACE's
@@ -141,9 +142,9 @@ impl Connection {
                     // this property when it changes (`OnQualityChanged` in
                     // CombatSystem.c of the client from September 2013, in
                     // Mag-nus/acclient-AI-RE at 6d74cf5).
-                    let mode = match state.motion.fights {
-                        true => CombatMode::MELEE,
-                        false => CombatMode::NON_COMBAT,
+                    let mode = match state.motion.stance {
+                        Stance::Peace => CombatMode::NON_COMBAT,
+                        Stance::BareHands => CombatMode::MELEE,
                     };
                     let mode = mode.bits() as i32;
                     outputs.extend(self.build_item_total(PropertyInt::CombatMode, mode));
