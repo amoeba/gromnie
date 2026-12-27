@@ -11,7 +11,7 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameactions::{
     CharacterFinishBarber, CombatQueryHealth, CommunicationChannelBroadcast,
-    CommunicationTalkDirect, InventoryUseEvent, ItemAppraise,
+    CommunicationTalkDirect, InventoryUseEvent, ItemAppraise, SocialAbandonContract,
 };
 use asheron_rs::messages::{
     c2s::{self, CommunicationTurbineChatType3BlobDispatchTypeVariant as ChatRequest},
@@ -88,6 +88,7 @@ pub const OPCODE_EFFECTS_SOUND_EVENT: u32 = message_opcode!(EffectsSoundEvent);
 pub const OPCODE_EFFECTS_PLAY_SCRIPT_TYPE: u32 = message_opcode!(EffectsPlayScriptType);
 pub const OPCODE_ITEM_OBJ_DESC_EVENT: u32 = message_opcode!(ItemObjDescEvent);
 pub const OPCODE_ITEM_SET_STATE: u32 = message_opcode!(ItemSetState);
+pub const OPCODE_QUALITIES_UPDATE_INT: u32 = message_opcode!(QualitiesUpdateInt);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE: u32 =
     message_opcode!(QualitiesPrivateUpdateAttribute);
 pub const OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND: u32 =
@@ -122,6 +123,7 @@ macro_rules! action_opcode {
     };
 }
 
+pub const GAME_ACTION_ENTER_PK_LITE: u32 = action_opcode!(CharacterEnterPKLite);
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
 pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);
@@ -171,6 +173,7 @@ pub const GAME_ACTION_TRAIN_SKILL: u32 = action_opcode!(TrainTrainSkill);
 pub const GAME_ACTION_TRAIN_SKILL_ADVANCEMENT_CLASS: u32 =
     action_opcode!(TrainTrainSkillAdvancementClass);
 
+pub const GAME_ACTION_ABANDON_CONTRACT: u32 = action_opcode!(SocialAbandonContract);
 pub const GAME_ACTION_WEAR_ITEM: u32 = action_opcode!(InventoryGetAndWieldItem);
 pub const GAME_ACTION_DROP_ITEM: u32 = action_opcode!(InventoryDropItem);
 pub const GAME_ACTION_OPEN_TRADE: u32 = action_opcode!(TradeOpenTradeNegotiations);
@@ -1413,6 +1416,12 @@ pub(crate) fn parse_query_health(action_data: &[u8]) -> Option<u32> {
 pub(crate) fn parse_use(action_data: &[u8]) -> Option<u32> {
     let event = InventoryUseEvent::read(&mut Cursor::new(action_data)).ok()?;
     Some(event.object_id.0)
+}
+
+/// Parse `SocialAbandonContract`: the number of the contract.
+pub(crate) fn parse_abandon_contract(action_data: &[u8]) -> Option<u32> {
+    let event = SocialAbandonContract::read(&mut Cursor::new(action_data)).ok()?;
+    Some(event.contract_id as u32)
 }
 
 /// Parse `CharacterQueryAge` or `CharacterQueryBirth`: whom it's about, or 0 for

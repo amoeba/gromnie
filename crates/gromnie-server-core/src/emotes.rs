@@ -156,23 +156,31 @@ pub(crate) const BY_PLAYER: u16 = 0x8000;
 
 static LOG_OUT: Command = Command::LogOut;
 static CLAP: Command = Command::ClapHands;
+static ENTER_PK_LITE: Command = Command::EnterPKLite;
 
-/// The animation for logging off. In the retail captures, it's never the
-/// player's doing.
-pub(crate) fn log_out_command(number: u16) -> PackedMotionCommand {
+/// What the server has a character do.
+fn by_server(command: &Command, number: u16) -> PackedMotionCommand {
     PackedMotionCommand {
-        command_id: LOG_OUT.clone(),
+        command_id: command.clone(),
         packed_sequence: number & !BY_PLAYER,
         speed: 1.0,
     }
 }
 
+/// The animation for logging off. In the retail captures, it's never the
+/// player's doing.
+pub(crate) fn log_out_command(number: u16) -> PackedMotionCommand {
+    by_server(&LOG_OUT, number)
+}
+
 /// The clap of someone who crafts, for their own client. The server starts it.
 pub(crate) fn clap_command(number: u16) -> PackedMotionCommand {
-    PackedMotionCommand {
-        command_id: CLAP.clone(),
-        ..log_out_command(number)
-    }
+    by_server(&CLAP, number)
+}
+
+/// The motion of someone who becomes a Player Killer Lite, for their own client.
+pub(crate) fn pk_lite_command(number: u16) -> PackedMotionCommand {
+    by_server(&ENTER_PK_LITE, number)
 }
 
 /// The last gestures that a character made.
@@ -214,6 +222,15 @@ impl Gestures {
         });
     }
 
+    /// Become a Player Killer Lite. That's the server's doing, so no client can make
+    /// it look like that.
+    pub(crate) fn enter_pk_lite(&mut self) {
+        self.add(&Gesture {
+            command: &ENTER_PK_LITE,
+            number: 0,
+        });
+    }
+
     /// Log off. That's the server's doing, so no client can ask for it.
     /// Nobody needs to see earlier gestures anymore.
     pub(crate) fn log_out(&mut self) {
@@ -242,8 +259,8 @@ impl Gestures {
             .filter_map(|(command, later)| {
                 let number = self.count.wrapping_sub(later);
                 let command = (*command)?;
-                Some(match *command == LOG_OUT {
-                    true => log_out_command(number),
+                Some(match [&LOG_OUT, &ENTER_PK_LITE].contains(&command) {
+                    true => by_server(command, number),
                     false => PackedMotionCommand {
                         command_id: command.clone(),
                         packed_sequence: number | BY_PLAYER,

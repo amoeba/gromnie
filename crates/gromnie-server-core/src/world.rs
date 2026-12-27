@@ -24,6 +24,7 @@ use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::fixtures::Fixture;
 use crate::items::Item;
+use crate::killers::KillerStatus;
 use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
 use crate::monsters::Monster;
@@ -36,6 +37,7 @@ use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
+mod contracts;
 mod examine;
 pub(crate) mod fights;
 mod fixtures;
@@ -44,6 +46,7 @@ mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
 pub(crate) mod holding;
+mod killers;
 mod monsters;
 mod npcs;
 mod oaths;
@@ -110,6 +113,7 @@ pub struct World {
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     recipes: recipes::Cookbook,
+    contracts: contracts::Known,
     portals: portals::Portals,
     fixtures: fixtures::Fixtures,
 }
@@ -120,6 +124,7 @@ pub(crate) struct Avatar {
     pub(crate) id: u32,
     pub(crate) name: String,
     pub(crate) appearance: Appearance,
+    pub(crate) killer_status: KillerStatus,
 }
 
 /// Something that happened to a player.
@@ -133,6 +138,8 @@ pub(crate) enum News {
     Told(Tell),
     /// Someone near reached the maximum of something.
     Fireworks(u32),
+    /// Someone near with this name becomes a Player Killer Lite.
+    LooksForFight(String),
     /// Players or items came, went or moved, or this player isn't hidden anymore. Use
     /// `Presence::look` to find out who.
     Players,
@@ -254,6 +261,8 @@ pub(crate) enum Sighting {
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
     Restyled(u32, Appearance, u16),
+    /// Someone became a killer, or isn't one anymore. The number is that of the change.
+    Turned(u32, KillerStatus, u8),
     /// Someone was teleported away. They're `Left` once the effect is over.
     Vanished(u32, Visibility),
     Left(u32),
@@ -344,6 +353,8 @@ struct State {
 struct Session {
     token: u64,
     avatar: Avatar,
+    /// How often `avatar.killer_status` changed.
+    killer_changes: u8,
     /// What it would be as a member of an allegiance, without an oath.
     member: MemberRecord,
     allegiance_options: allegiance::Options,
@@ -446,6 +457,7 @@ impl Default for World {
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
+            contracts: contracts::Known::default(),
             portals: portals::Portals::default(),
             fixtures: fixtures::Fixtures::default(),
         }
@@ -650,7 +662,9 @@ impl World {
                     id: character,
                     name: fellow.name.clone(),
                     appearance,
+                    killer_status: KillerStatus::default(),
                 },
+                killer_changes: 0,
                 member: MemberRecord {
                     id: character,
                     account: account.clone(),
@@ -888,6 +902,7 @@ struct Seen {
     /// What it was told last.
     told: Sequences,
     visibility: Visibility,
+    killer_status: KillerStatus,
     held: holding::SeenHeld,
     /// When to remove a character that was teleported away.
     gone_at: Option<f64>,
@@ -1214,6 +1229,13 @@ impl Presence {
                         let appearance = session.avatar.appearance.clone();
                         sightings.push(Sighting::Restyled(*id, appearance, number));
                     }
+                    if let Some(session) = session
+                        && session.avatar.killer_status != seen.killer_status
+                    {
+                        let status = session.avatar.killer_status;
+                        seen.killer_status = status;
+                        sightings.push(Sighting::Turned(*id, status, session.killer_changes));
+                    }
                     if let Some(changes) = Changes::since(&seen.told, seen.visibility, body) {
                         seen.told = changes.told();
                         seen.visibility = changes.visibility.unwrap_or(seen.visibility);
@@ -1274,6 +1296,7 @@ impl Presence {
                     hidden: body.hidden,
                     number: 0,
                 },
+                killer_status: session.avatar.killer_status,
                 held: Default::default(),
                 gone_at: None,
             };
@@ -1451,6 +1474,7 @@ mod tests {
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
+            Sighting::Turned(id, ..) => format!("!{id}"),
             Sighting::Shown(_) => "shown".into(),
             Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),

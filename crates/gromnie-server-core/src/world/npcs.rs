@@ -83,6 +83,8 @@ impl World {
                 true => HashMap::new(),
                 false => by_class(store.item_definitions(&classes).await?),
             };
+            let (contracts, unknown) = self.contracts(store).await?;
+            problems.extend(unknown);
             let mut ids = GoodsIds::default();
             let mut npcs = BTreeMap::new();
             for mut record in records {
@@ -104,7 +106,7 @@ impl World {
                         None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
                     }
                 }
-                let mut all = reactions(emotes, &definitions);
+                let mut all = reactions(emotes, &definitions, contracts);
                 if npc.shop.is_none() {
                     npc.wants = all.wants;
                     npc.used = all.used;

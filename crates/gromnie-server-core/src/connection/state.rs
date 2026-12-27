@@ -7,6 +7,7 @@ use super::hand_ins::Talk;
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
+use crate::contracts::Tracker;
 use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::packet_keys::PacketKeys;
@@ -180,6 +181,8 @@ pub(crate) struct FlowState {
     pub(crate) motion_table_sequence: u8,
     /// What NPCs still have to say to the player.
     pub(crate) talks: Vec<Talk>,
+    /// The player's contracts, as far as the client knows.
+    pub(crate) tracker: Tracker,
     /// How often the player can choose a title.
     pub(crate) title_changes: Throttle,
     /// When the character was created, in seconds.
@@ -253,6 +256,7 @@ impl FlowState {
             at_barber: false,
             motion_table_sequence: 0,
             talks: Vec::new(),
+            tracker: Tracker::default(),
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
@@ -295,6 +299,7 @@ impl FlowState {
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
         self.talks.clear();
+        self.tracker = Tracker::default();
     }
 }
 

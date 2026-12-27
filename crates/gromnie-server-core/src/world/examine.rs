@@ -111,6 +111,7 @@ impl State {
             level: target.member.level,
             heritage: target.avatar.appearance.setup.heritage_group,
             gender: target.avatar.appearance.setup.gender,
+            killer_status: target.avatar.killer_status,
             traits: details.traits.clone(),
             fellowship: fellowship.map(str::to_string),
             allegiance: allegiance.flatten(),

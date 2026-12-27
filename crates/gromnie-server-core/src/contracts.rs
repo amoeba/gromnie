@@ -1,0 +1,307 @@
+//! Contracts: the quests that players see on a list of their own, with how far they
+//! got. NPCs give them out (see `npc_emotes`), and players can abandon them.
+//!
+//! In `contract_definitions` in the world database is which stamps start and finish
+//! the quest of each (see `stamps`). The client has everything else about them. In
+//! `character_contracts` in the shard database is which ones each character has. How
+//! far they got follows from their stamps, so it isn't stored.
+//!
+//! TODO: The client's data also has contracts with a progress, such as how many
+//! monsters someone killed, and with a time until they can be done again. Players
+//! could have 100 at most, and got most of them by using an item. Picking up an item
+//! can also give a stamp, but no contract here follows one of those.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use asheron_rs::enums::{ContractId, ContractStage};
+use serde::Deserialize;
+
+use crate::npcs::{ANY, Column, table, table_name};
+use crate::stamps::{BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST};
+
+/// A contract as it's stored: a row of `contract_definitions`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ContractRecord {
+    /// `ContractId`
+    pub id: u32,
+    /// The quest whose stamp says that they're working on it.
+    pub started: String,
+    /// The quest whose stamp says that they're done.
+    pub finished: String,
+}
+
+/// A contract that clients know.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Contract {
+    pub(crate) id: ContractId,
+    started: String,
+    finished: String,
+}
+
+/// By their numbers.
+pub(crate) type Contracts = BTreeMap<u32, Arc<Contract>>;
+
+impl ContractRecord {
+    /// `None` if clients don't know it.
+    pub(crate) fn contract(self) -> Option<Contract> {
+        Some(Contract {
+            id: ContractId::try_from(self.id).ok()?,
+            started: self.started,
+            finished: self.finished,
+        })
+    }
+}
+
+impl Contract {
+    pub(crate) fn number(&self) -> u32 {
+        self.id.clone() as u32
+    }
+}
+
+/// What a character has, as it's stored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tracked {
+    /// The numbers of their contracts.
+    pub contracts: Vec<u32>,
+    /// All quests that they have a stamp for.
+    pub quests: Vec<String>,
+}
+
+/// A row of `tracked`: one or the other.
+#[derive(Debug, Deserialize)]
+pub struct TrackedRow {
+    pub contract: Option<u32>,
+    pub quest: Option<String>,
+}
+
+impl FromIterator<TrackedRow> for Tracked {
+    fn from_iter<I: IntoIterator<Item = TrackedRow>>(rows: I) -> Self {
+        let mut tracked = Self::default();
+        for row in rows {
+            tracked.contracts.extend(row.contract);
+            tracked.quests.extend(row.quest);
+        }
+        tracked
+    }
+}
+
+/// What the client was told. While an NPC still talks, more can be stored already.
+#[derive(Debug, Default)]
+pub(crate) struct Tracker {
+    contracts: Contracts,
+    quests: BTreeSet<String>,
+}
+
+impl Tracker {
+    /// Contracts that there's no definition for are left out.
+    pub(crate) fn new(tracked: Tracked, all: &Contracts) -> Self {
+        let contracts = tracked.contracts.iter();
+        let contracts = contracts.filter_map(|id| Some((*id, all.get(id)?.clone())));
+        Self {
+            contracts: contracts.collect(),
+            quests: tracked.quests.into_iter().collect(),
+        }
+    }
+
+    pub(crate) fn contracts(&self) -> impl Iterator<Item = (&Arc<Contract>, ContractStage)> {
+        let contracts = self.contracts.values();
+        contracts.map(|contract| (contract, self.stage(contract)))
+    }
+
+    fn stage(&self, contract: &Contract) -> ContractStage {
+        if self.quests.contains(&contract.finished) {
+            ContractStage::DoneOrPendingRepeat
+        } else if self.quests.contains(&contract.started) {
+            ContractStage::InProgress
+        } else {
+            ContractStage::New
+        }
+    }
+
+    /// The client hears about this contract. Returns its stage, or `None` if the client
+    /// has it already.
+    pub(crate) fn add(&mut self, contract: Arc<Contract>) -> Option<ContractStage> {
+        let stage = self.stage(&contract);
+        let before = self.contracts.insert(contract.number(), contract);
+        before.is_none().then_some(stage)
+    }
+
+    /// The client hears about this stamp. Returns the contracts that it's for, in the
+    /// order of their numbers, with their stages.
+    pub(crate) fn stamp(&mut self, quest: String) -> Vec<(Arc<Contract>, ContractStage)> {
+        let contracts = self.contracts.values();
+        let about = contracts.filter(|it| it.started == quest || it.finished == quest);
+        let about: Vec<_> = about.cloned().collect();
+        self.quests.insert(quest);
+        let with_stage = |contract: Arc<Contract>| {
+            let stage = self.stage(&contract);
+            (contract, stage)
+        };
+        about.into_iter().map(with_stage).collect()
+    }
+
+    /// Whether the client has it.
+    pub(crate) fn has(&self, number: u32) -> bool {
+        self.contracts.contains_key(&number)
+    }
+
+    /// Returns the contract and its stage, if the client had it.
+    pub(crate) fn remove(&mut self, number: u32) -> Option<(Arc<Contract>, ContractStage)> {
+        let contract = self.contracts.remove(&number)?;
+        let stage = self.stage(&contract);
+        Some((contract, stage))
+    }
+}
+
+/// TODO: These are temporary, until there's data for all contracts. The names of the
+/// quests are those in the client's own list of contracts.
+pub(crate) fn temporary() -> [ContractRecord; 2] {
+    let contract = |id: ContractId, started: &str, finished: &str| ContractRecord {
+        id: id as u32,
+        started: started.into(),
+        finished: finished.into(),
+    };
+    [
+        contract(
+            ContractId::Contract185FindTheBarkeeper,
+            LIFESTONE_QUEST,
+            BARTENDER_QUEST,
+        ),
+        contract(
+            ContractId::Contract189FindThePathwarden,
+            BARTENDER_QUEST,
+            PATHWARDEN_QUEST,
+        ),
+    ]
+}
+
+/// The columns of `contract_definitions`, apart from `temporary`.
+const COLUMNS: [(&str, Column); 3] = [
+    ("id", ANY),
+    ("started", Column::Name),
+    ("finished", Column::Name),
+];
+
+/// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
+/// database, or `None` for D1.
+pub(crate) fn world_schema(prefix: Option<&str>) -> String {
+    let rows = temporary().map(|contract| {
+        let [started, finished] =
+            [contract.started, contract.finished].map(|quest| quest.replace('\'', "''"));
+        format!("{}, '{started}', '{finished}'", contract.id)
+    });
+    table(
+        &table_name(prefix, "contract_definitions"),
+        &COLUMNS,
+        1,
+        &rows,
+    )
+}
+
+/// Selects `contract`: a `ContractRecord` as JSON.
+pub fn list(prefix: Option<&str>) -> String {
+    let definitions = table_name(prefix, "contract_definitions");
+    let fields = COLUMNS.map(|(name, _)| format!("'{name}', {name}"));
+    let fields = fields.join(", ");
+    format!("SELECT json_object({fields}) AS contract FROM {definitions} ORDER BY id")
+}
+
+fn contracts(prefix: Option<&str>) -> String {
+    table_name(prefix, "character_contracts")
+}
+
+pub(crate) fn shard_schema(prefix: Option<&str>) -> String {
+    let contracts = contracts(prefix);
+    format!(
+        "CREATE TABLE IF NOT EXISTS {contracts} (character_id INTEGER NOT NULL, contract INTEGER NOT NULL, PRIMARY KEY (character_id, contract));"
+    )
+}
+
+/// Selects the `TrackedRow`s of a character. Parameter: their ID.
+pub fn tracked(prefix: Option<&str>) -> String {
+    let contracts = contracts(prefix);
+    let stamps = table_name(prefix, "character_stamps");
+    format!(
+        "SELECT contract, NULL AS quest FROM {contracts} WHERE character_id = ?1 UNION ALL SELECT NULL, quest FROM {stamps} WHERE character_id = ?1 ORDER BY contract, quest"
+    )
+}
+
+/// Gives the character ?1 a contract, if `condition` is met. `contract` is a parameter,
+/// or null for none.
+pub(crate) fn give(prefix: Option<&str>, contract: &str, condition: &str) -> String {
+    let contracts = contracts(prefix);
+    format!(
+        "INSERT INTO {contracts} (character_id, contract) SELECT ?1, {contract} WHERE {contract} IS NOT NULL AND {condition} ON CONFLICT DO NOTHING"
+    )
+}
+
+/// Parameters: the character's ID and the contract.
+pub fn abandon(prefix: Option<&str>) -> String {
+    let contracts = contracts(prefix);
+    format!("DELETE FROM {contracts} WHERE character_id = ?1 AND contract = ?2")
+}
+
+/// The temporary contracts, by their numbers.
+#[cfg(test)]
+pub(crate) fn known() -> Contracts {
+    let contracts = temporary().map(|record| (record.id, record.contract().unwrap().into()));
+    contracts.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BARKEEPER: u32 = ContractId::Contract185FindTheBarkeeper as u32;
+    const PATHWARDEN: u32 = ContractId::Contract189FindThePathwarden as u32;
+    use ContractStage::{DoneOrPendingRepeat as Done, InProgress, New};
+
+    fn numbers(changed: Vec<(Arc<Contract>, ContractStage)>) -> Vec<(u32, u32)> {
+        let changed = changed.into_iter();
+        changed
+            .map(|(it, stage)| (it.number(), stage as u32))
+            .collect()
+    }
+
+    #[test]
+    fn a_contract_is_as_far_as_the_stamps_that_the_client_heard_of() {
+        let all = known();
+        let mut tracker = Tracker::default();
+        assert_eq!(numbers(tracker.stamp("Other".into())), []);
+        let add = |tracker: &mut Tracker, id| tracker.add(all[&id].clone()).map(|it| it as u32);
+        assert_eq!(add(&mut tracker, BARKEEPER), Some(New as u32));
+        assert_eq!(add(&mut tracker, BARKEEPER), None);
+        let begun = [(BARKEEPER, InProgress as u32)];
+        assert_eq!(numbers(tracker.stamp(LIFESTONE_QUEST.into())), begun);
+        assert_eq!(add(&mut tracker, PATHWARDEN), Some(New as u32));
+        let both = [(BARKEEPER, Done as u32), (PATHWARDEN, InProgress as u32)];
+        assert_eq!(numbers(tracker.stamp(BARTENDER_QUEST.into())), both);
+        let done = [(PATHWARDEN, Done as u32)];
+        assert_eq!(numbers(tracker.stamp(PATHWARDEN_QUEST.into())), done);
+        // The stamp for being done counts, whatever else someone did.
+        let mut late = Tracker::default();
+        late.stamp(BARTENDER_QUEST.into());
+        assert_eq!(add(&mut late, BARKEEPER), Some(Done as u32));
+    }
+
+    #[test]
+    fn contracts_that_nobody_knows_are_left_out() {
+        let tracked = Tracked {
+            contracts: vec![BARKEEPER, 1, u32::MAX],
+            quests: vec![LIFESTONE_QUEST.into()],
+        };
+        let mut tracker = Tracker::new(tracked, &known());
+        assert_eq!(tracker.contracts().count(), 1);
+        assert!(tracker.has(BARKEEPER) && !tracker.has(1));
+        let removed = tracker.remove(BARKEEPER).into_iter().collect();
+        assert_eq!(numbers(removed), [(BARKEEPER, InProgress as u32)]);
+        assert!(tracker.remove(BARKEEPER).is_none() && !tracker.has(BARKEEPER));
+
+        let unknown = ContractRecord {
+            id: u32::MAX,
+            ..temporary()[0].clone()
+        };
+        assert_eq!(unknown.contract(), None);
+    }
+}

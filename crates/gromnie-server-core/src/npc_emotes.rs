@@ -18,9 +18,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use asheron_rs::enums::{EmoteCategory, EmoteType};
+use asheron_rs::enums::{ContractId, EmoteCategory, EmoteType};
 use serde::Deserialize;
 
+use crate::contracts::{Contract, Contracts};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
 use crate::items::{Definition, Stack};
@@ -59,7 +60,8 @@ pub struct EmoteRecord {
     pub text: String,
     /// The class of the item that it gives, or 0.
     pub gift: u32,
-    /// How much experience it gives, or how many of the item, or 0.
+    /// How much experience it gives, how many of the item, or the number of the
+    /// contract, or 0. ACE has that number here too.
     pub amount: u32,
     /// The wait of the quest in `text`. `None` if there's no such quest.
     pub min_delta: Option<u32>,
@@ -78,6 +80,8 @@ pub(crate) enum Action {
     /// Nobody else in the fellowship gets any of it.
     Experience(u32),
     Give(Stack),
+    /// The player gets it, unless they have it already.
+    Contract(Arc<Contract>),
     /// The player did this quest.
     Stamp(Quest),
 }
@@ -153,7 +157,11 @@ impl EmoteRecord {
     }
 
     /// `None` if the server can't do it, or clients couldn't be told about it.
-    fn step(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Step> {
+    fn step(
+        &self,
+        definitions: &HashMap<u32, Arc<Definition>>,
+        contracts: &Contracts,
+    ) -> Option<Step> {
         let delay = f64::from(self.delay);
         if !(0.0..=f64::from(MAX_DELAY)).contains(&delay) {
             return None;
@@ -172,6 +180,9 @@ impl EmoteRecord {
                 let definition = (**definitions.get(&self.gift)?).clone();
                 Action::Give(Stack::new(definition, self.amount)?)
             }
+            EmoteType::AddContractEmoteType => {
+                Action::Contract(contracts.get(&self.amount)?.clone())
+            }
             EmoteType::StampQuestEmoteType => Action::Stamp(self.quest()?),
             _ => return None,
         };
@@ -185,11 +196,13 @@ struct Room {
     steps: usize,
     tests: usize,
     stamps: usize,
+    contracts: usize,
 }
 
 struct Sets<'a> {
     sets: BTreeMap<Key, Vec<EmoteRecord>>,
     definitions: &'a HashMap<u32, Arc<Definition>>,
+    contracts: &'a Contracts,
     /// The sets that something led to.
     found: BTreeSet<Key>,
 }
@@ -206,13 +219,20 @@ impl Sets<'_> {
         set.sort_by_key(|emote| emote.step);
         let asks = EmoteType::InqQuestEmoteType as u32;
         let test = set.pop_if(|last| last.action == asks);
-        let steps = set.iter().map(|emote| emote.step(self.definitions));
+        let steps = set
+            .iter()
+            .map(|emote| emote.step(self.definitions, self.contracts));
         let steps = steps.collect::<Option<Vec<_>>>()?;
-        let stamps = steps.iter();
-        let stamps = stamps.filter(|step| matches!(step.action, Action::Stamp(_)));
+        let count = |is_one: fn(&Action) -> bool| {
+            let steps = steps.iter();
+            steps.filter(|step| is_one(&step.action)).count()
+        };
+        let stamps = count(|action| matches!(action, Action::Stamp(_)));
+        let contracts = count(|action| matches!(action, Action::Contract(_)));
         room.steps = room.steps.checked_sub(steps.len())?;
-        // TODO: Only one stamp for now, which is all that the store can change at once.
-        room.stamps = room.stamps.checked_sub(stamps.count())?;
+        // TODO: Only one of each for now, which is all that the store can change at once.
+        room.stamps = room.stamps.checked_sub(stamps)?;
+        room.contracts = room.contracts.checked_sub(contracts)?;
         let Some(test) = test else {
             return Some(Reaction { steps, test: None });
         };
@@ -235,6 +255,7 @@ impl Sets<'_> {
 pub(crate) fn reactions(
     emotes: Vec<EmoteRecord>,
     definitions: &HashMap<u32, Arc<Definition>>,
+    contracts: &Contracts,
 ) -> Reactions {
     let mut sets: BTreeMap<Key, Vec<EmoteRecord>> = BTreeMap::new();
     for emote in emotes {
@@ -245,12 +266,14 @@ pub(crate) fn reactions(
     let mut sets = Sets {
         sets,
         definitions,
+        contracts,
         found: BTreeSet::new(),
     };
     let room = Room {
         steps: MAX_STEPS,
         tests: MAX_TESTS,
         stamps: 1,
+        contracts: 1,
     };
     let mut all = Reactions::default();
     let [given, used] = [
@@ -341,6 +364,14 @@ fn stamp(quest: &str) -> EmoteRecord {
     about_quest(EmoteType::StampQuestEmoteType, quest)
 }
 
+fn give_contract(contract: ContractId) -> EmoteRecord {
+    EmoteRecord {
+        action: EmoteType::AddContractEmoteType as u32,
+        amount: contract as u32,
+        ..Default::default()
+    }
+}
+
 fn reward(amount: u32) -> EmoteRecord {
     EmoteRecord {
         action: EmoteType::AwardNoShareXPEmoteType as u32,
@@ -413,9 +444,6 @@ fn open(quest: &'static str) -> Set {
 /// Those of Alcott, who sends newcomers in Holtburg to Buckminster. Like the next two,
 /// they're what players got in retail captures, where 27 heard all of this. When he
 /// said what else is from the captures and from ACE's data.
-///
-/// TODO: He gives them a contract, which there aren't any of yet. That goes for
-/// Buckminster too.
 pub(crate) fn alcott() -> Vec<EmoteRecord> {
     let welcome = vec![
         (
@@ -445,6 +473,7 @@ pub(crate) fn alcott() -> Vec<EmoteRecord> {
                 "The next step in your journey should be to seek out Buckminster inside the tavern located at 42.2N 33.7E.",
             ),
         ),
+        (0.0, give_contract(ContractId::Contract185FindTheBarkeeper)),
         (
             1.0,
             tell("I have given you a contract that includes his information."),
@@ -525,6 +554,7 @@ pub(crate) fn buckminster() -> Vec<EmoteRecord> {
                 "Oh yeah, one last thing. If you're ever finished with a contract simply abandon it.",
             ),
         ),
+        (0.0, give_contract(ContractId::Contract189FindThePathwarden)),
         (0.0, stamp(BARTENDER_QUEST)),
         (0.5, reward(9_300)),
         (0.0, coins),
@@ -555,8 +585,8 @@ pub(crate) fn thorolf() -> Vec<EmoteRecord> {
     let sent = || tell("So Buckminster sent you huh?");
     let welcome = vec![
         (0.0, sent()),
-        (0.0, stamp(PATHWARDEN_QUEST)),
         (1.0, reward(12_500)),
+        (0.0, stamp(PATHWARDEN_QUEST)),
         (
             0.0,
             pop_up(
@@ -634,10 +664,11 @@ pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::known;
     use crate::items::definitions::{by_class, temporary as definitions};
 
     fn all(emotes: Vec<EmoteRecord>) -> Reactions {
-        reactions(emotes, &by_class(definitions().into()))
+        reactions(emotes, &by_class(definitions().into()), &known())
     }
 
     /// What's wanted with Flinrala's emotes for the axe, changed like this.
@@ -722,7 +753,7 @@ mod tests {
     #[test]
     fn one_emote_that_does_not_work_leaves_out_all_that_lead_to_it() {
         // The first emote is what he asks.
-        let changes: [fn(&mut Vec<EmoteRecord>); 11] = [
+        let changes: [fn(&mut Vec<EmoteRecord>); 13] = [
             |emotes| emotes[0].max_solves = None, // No such quest
             |emotes| emotes[0].delay = 1.0,
             |emotes| emotes[0].item = 258,
@@ -730,6 +761,11 @@ mod tests {
             |emotes| first(emotes, EmoteType::StampQuestEmoteType).min_delta = None,
             |emotes| {
                 let second = first(emotes, EmoteType::StampQuestEmoteType).clone();
+                emotes.push(second);
+            },
+            |emotes| first(emotes, EmoteType::AddContractEmoteType).amount = 0, // Unknown
+            |emotes| {
+                let second = first(emotes, EmoteType::AddContractEmoteType).clone();
                 emotes.push(second);
             },
             |emotes| first(emotes, EmoteType::GiveEmoteType).gift = 1, // Unknown
