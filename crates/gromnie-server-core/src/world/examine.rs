@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::homes::Tenancy;
 use super::{Door, News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
+use crate::experience::VITALS_COUNT;
 use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::monsters::Monster;
@@ -234,9 +235,22 @@ impl Presence {
             .is_some()
     }
 
-    /// Change what others see when they examine this character.
+    /// Change what others see when they examine this character. Its vitals stay as
+    /// they are, as `traits` doesn't have those from after a fight.
     pub(crate) fn set_traits(&self, traits: Traits) {
-        self.change_details(|details| details.traits = traits);
+        self.change_details(|details| {
+            details.traits = Traits {
+                vitals: details.traits.vitals,
+                ..traits
+            };
+        });
+    }
+
+    /// What the character's vitals are now.
+    pub(crate) fn vitals(&self) -> Option<[u32; VITALS_COUNT]> {
+        let state = self.world()?;
+        let session = state.sessions.get(&self.character)?;
+        Some(session.details.traits.vitals)
     }
 
     pub(crate) fn set_created_at(&self, created_at: f64) {

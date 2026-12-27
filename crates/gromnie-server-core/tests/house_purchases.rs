@@ -19,7 +19,7 @@ use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::temporary;
 use gromnie_server_core::items::Position;
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 const BUY_HOUSE: u32 = GameAction::HouseBuyHouse as u32;
 const ABANDON: u32 = GameAction::HouseAbandonHouse as u32;
@@ -103,7 +103,11 @@ impl Settlement {
 
     async fn place(&self, id: u32, place: &str) {
         let place = Position::from_text(place).unwrap();
-        let saved = self.store.save_played(id, 0, Some(place)).await;
+        let progress = Played {
+            place: Some(place),
+            ..Played::default()
+        };
+        let saved = self.store.save_played(id, progress).await;
         saved.unwrap();
     }
 
@@ -698,4 +702,31 @@ async fn strangers_cannot_walk_into_a_house() {
         .walk(&settlement, 0xB2B3_001F, [86.0, 145.0, 116.0])
         .await;
     assert_eq!(texts(&received), [""; 0]);
+}
+
+/// The database did it, but its answer never came.
+#[tokio::test]
+async fn owners_are_right_again_after_an_answer_was_lost() {
+    let settlement = Settlement::new();
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    let (mut ari, items) = settlement.buyer("Ari", FRONT).await;
+    bo.player.pushed();
+    let lost = &settlement.store.lost_houses;
+    lost.store(true, Ordering::Relaxed);
+    assert_refused(&ari.buy(CRYSTAL, &items).await, "nobody knows");
+    lost.store(false, Ordering::Relaxed);
+    assert_eq!(settlement.owned().await, [(NUMBER, ari.id)]);
+    assert_eq!(all(&bo.player.pushed(), OWNER).len(), 2);
+    let received = ari.act(QUERY_HOUSE, &[]).await;
+    assert_eq!(home(&received), Some(CRYSTAL_PLACE));
+
+    lost.store(true, Ordering::Relaxed);
+    ari.act(ABANDON, &[]).await;
+    lost.store(false, Ordering::Relaxed);
+    assert_eq!(settlement.owned().await, []);
+    let received = ari.act(ABANDON, &[]).await;
+    assert_eq!(texts(&received), ["You abandon your house!"]);
+    let owners = all(&bo.player.pushed(), OWNER);
+    assert_eq!(owners.len(), 2);
+    assert!(owners.iter().all(|it| word(it, 9) == 0));
 }

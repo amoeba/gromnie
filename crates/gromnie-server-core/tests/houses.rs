@@ -18,7 +18,7 @@ use common::*;
 use gromnie_server_core::fixtures::{FixtureRecord, temporary};
 use gromnie_server_core::items::Position;
 use gromnie_server_core::portals;
-use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::store::{MemoryStore, Played};
 
 const USE: u32 = GameAction::InventoryUseEvent as u32;
 const EXAMINE: u32 = GameAction::ItemAppraise as u32;
@@ -63,7 +63,11 @@ impl Visitor {
         let id = server.add(name, name).await;
         let cell = 0xB2B3_0001 + ((x / 24.0) as u32 * 8 + (y / 24.0) as u32);
         let place = Position::from_text(&format!("{cell} {x} {y} {z} 1 0")).unwrap();
-        let saved = server.store.save_played(id, 0, Some(place));
+        let progress = Played {
+            place: Some(place),
+            ..Played::default()
+        };
+        let saved = server.store.save_played(id, progress);
         saved.await.unwrap();
         let mut player = server.log_in(name).await;
         let received = player.enter(id).await;

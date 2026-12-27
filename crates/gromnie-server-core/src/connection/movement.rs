@@ -362,6 +362,22 @@ impl Connection {
         self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
     }
 
+    /// The same for a monster. It turns to its target, but stays where it is.
+    pub(super) fn build_monster_swing(&mut self, strike: &Strike) -> Vec<Vec<u8>> {
+        let mut data = describe_swing(strike);
+        data.option_flags = MovementOption::None;
+        data.sticky_object = None;
+        self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
+    }
+
+    /// Show the client a monster that doesn't fight anymore.
+    pub(super) fn build_calm(&mut self, monster: u32, state: &Snapshot) -> Vec<Vec<u8>> {
+        let movement = state.sequences.movement;
+        let mut data = describe_motion(&state.motion, Vec::new(), movement, state);
+        data.autonomous = 0; // It's the server's doing.
+        self.build_movement(monster, MovementData::Type0(data))
+    }
+
     /// Tell the client how someone moves in a fight. It knows where its own character
     /// is.
     fn build_fighter(&mut self, by: u32, state: &Snapshot, data: MovementData) -> Vec<Vec<u8>> {

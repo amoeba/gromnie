@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::task::{Context, Waker};
 
 use common::*;
-use gromnie_server_core::store::MAX_TIME_PLAYED;
+use gromnie_server_core::store::{MAX_TIME_PLAYED, Played};
 
 const QUERY_AGE: u32 = 0x1C2;
 const QUERY_BIRTH: u32 = 0x1C4;
@@ -66,7 +66,12 @@ async fn play(server: &Server, player: &mut Player, seconds: u64) {
 }
 
 async fn stored(server: &Server, id: u32) -> u32 {
-    server.store.save_played(id, 0, None).await.unwrap().seconds
+    server
+        .store
+        .save_played(id, Played::default())
+        .await
+        .unwrap()
+        .seconds
 }
 
 #[tokio::test]
@@ -322,7 +327,11 @@ async fn time_played_has_a_limit() {
     let server = Server::new();
     let id = server.add("one", "Ari").await;
     for seconds in [MAX_TIME_PLAYED - HOUR, u32::MAX, u32::MAX] {
-        server.store.save_played(id, seconds, None).await.unwrap();
+        server
+            .store
+            .save_played(id, Played::for_seconds(seconds))
+            .await
+            .unwrap();
     }
     let mut player = server.enter("one", id).await;
     play(&server, &mut player, 600).await;

@@ -126,6 +126,25 @@ impl World {
         names.collect()
     }
 
+    /// Have the world know what the store says about who owns this house.
+    pub(crate) async fn refresh_home(
+        &self,
+        store: &dyn Store,
+        now: f64,
+        house: u32,
+    ) -> Result<(), StoreError> {
+        let stored = load(store).await?.get(Some(house)).home;
+        let known = self.tenancy(house).home;
+        let owner = |home: &Option<Arc<Home>>| home.as_ref().map(|it| it.house.owner);
+        if owner(&stored) != owner(&known) {
+            match stored {
+                Some(home) => drop(self.sell_home(now, Home::clone(&home))),
+                None => self.set_home(house, None),
+            }
+        }
+        Ok(())
+    }
+
     /// Whether players of this account can't be at this place, as it belongs to
     /// someone's house. The retail client doesn't let them in either, and doesn't show
     /// them anything if they're there anyway.

@@ -198,7 +198,8 @@ on it, or done. Who has which is in `character_contracts` in the shard database.
 
 Monsters work the same way as NPCs, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
-NPC.
+NPC. `monster_attacks` has the ways in which each class attacks. Without any, a monster
+doesn't fight back.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which

@@ -235,7 +235,7 @@ impl SqliteStore {
         let wrong = conn.query_row(&shard_sql::count_wrong_ids(SHARD), [], |row| row.get(0));
         shard_sql::check_ids(wrong.map_err(err)?)?;
         let tables = conn.query_row(&item_store::count_tables(SHARD), [], |row| row.get(0));
-        item_store::check_table(tables.map_err(err)?)
+        item_store::check_tables(tables.map_err(err)?)
     }
 
     /// Give `account` a role, for the operator. Returns whether there's such an
@@ -810,16 +810,19 @@ impl Store for SqliteStore {
     fn save_played(
         &self,
         character_id: u32,
-        seconds: u32,
-        place: Option<Position>,
+        progress: Played,
     ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
             let sql = save_played_sql(Some("shard"));
-            let place = place.map(Position::to_text);
+            let place = progress.place.map(Position::to_text);
+            let vitals = progress.vitals_text();
+            let values = (character_id, progress.seconds, place, vitals);
             self.lock()?
-                .query_row(&sql, (character_id, seconds, place), |row| {
+                .query_row(&sql, values, |row| {
                     let place: Option<String> = row.get(1)?;
-                    Ok(Played::from_row(row.get(0)?, place.as_deref()))
+                    let vitals: Option<String> = row.get(2)?;
+                    let (place, vitals) = (place.as_deref(), vitals.as_deref());
+                    Ok(Played::from_row(row.get(0)?, place, vitals))
                 })
                 .map_err(err)
         })

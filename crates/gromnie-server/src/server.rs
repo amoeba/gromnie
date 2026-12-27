@@ -504,7 +504,7 @@ mod tests {
 
     use gromnie_server_core::items::{GiveItem, Stack};
     use gromnie_server_core::npcs::{self, NpcRecord};
-    use gromnie_server_core::store::{AddCharacter, MemoryStore};
+    use gromnie_server_core::store::{AddCharacter, MemoryStore, Played};
 
     fn login_request(account: &str) -> Vec<u8> {
         let mut payload = Vec::new();
@@ -847,7 +847,7 @@ mod tests {
             .expect("the client should be dropped once it's idle");
         let played = ctx
             .store
-            .save_played(client.id, 0, None)
+            .save_played(client.id, Played::default())
             .await
             .unwrap()
             .seconds;

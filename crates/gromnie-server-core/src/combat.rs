@@ -5,7 +5,7 @@
 //! Each function says where its formula is in `Source/ACE.Server`. Chance comes in
 //! as `roll`, a number from 0 up to 1, so that each of them can be tested.
 
-use asheron_rs::enums::{AttackHeight, Command};
+use asheron_rs::enums::{AttackHeight, Command, DamageLocation};
 
 /// What bare hands do. The variance is ACE's (`WorldObjects/Player_Combat.cs`,
 /// `GetBaseDamageMod`). ACE has 2 for the most, but in the captures, new players
@@ -53,10 +53,31 @@ fn armor_factor(armor: f32) -> f32 {
     }
 }
 
-/// The damage of a hit by a player, from the damage of the weapon, the power bar
-/// (0 to 1), the player's strength, and the target's armor and resistance there
+/// The damage of a hit before it's rounded, from the damage of the weapon, the power
+/// bar (0 to 1), the attacker's strength, and the target's armor and resistance there
 /// (`Entity/DamageEvent.cs`, `DoCalculateDamage`). A critical hit does twice the
 /// most that the weapon can do.
+fn whole_damage(
+    weapon: Damage,
+    roll: f32,
+    critical: bool,
+    power: f32,
+    strength: u32,
+    armor: f32,
+    resistance: f32,
+) -> f32 {
+    let least = weapon.most * (1.0 - weapon.variance);
+    let base = if critical {
+        weapon.most * 2.0
+    } else {
+        least + (weapon.most - least) * roll
+    };
+    let power = power.clamp(0.0, 1.0) + 0.5;
+    let whole = base * power * strength_factor(strength);
+    whole * armor_factor(armor) * resistance.max(0.0)
+}
+
+/// The damage of a hit by a player.
 ///
 /// ACE rounds to the nearest number, but retail rounded up: with a Training Cestus
 /// (4 to 8), 8,121 hits by a player with strength 10 all did 2
@@ -71,15 +92,25 @@ pub(crate) fn damage(
     armor: f32,
     resistance: f32,
 ) -> u32 {
-    let least = weapon.most * (1.0 - weapon.variance);
-    let base = if critical {
-        weapon.most * 2.0
-    } else {
-        least + (weapon.most - least) * roll
-    };
-    let power = power.clamp(0.0, 1.0) + 0.5;
-    let whole = base * power * strength_factor(strength);
-    (whole * armor_factor(armor) * resistance.max(0.0)).ceil() as u32
+    whole_damage(weapon, roll, critical, power, strength, armor, resistance).ceil() as u32
+}
+
+/// The damage of a hit by a monster on a player before it's rounded. The effect
+/// that players see depends on that. Monsters always use half of the power bar
+/// (`WorldObjects/Monster_Melee.cs`, `GetCombatManeuver`).
+///
+/// TODO: Armor and shields don't protect players yet, as items don't have such
+/// numbers. Neither do strength and endurance, which did if they were more than 200
+/// together (`WorldObjects/Player_Combat.cs`, `GetNaturalResistance`).
+pub(crate) fn monster_damage(weapon: Damage, roll: f32, critical: bool, strength: u32) -> f32 {
+    whole_damage(weapon, roll, critical, 0.5, strength, 0.0, 1.0)
+}
+
+/// The points of health that such a hit takes. Hits on players without armor always
+/// did some damage in the captures, and those on players with armor sometimes did
+/// none. That fits ACE, which rounds to the nearest number.
+pub(crate) fn points(damage: f32) -> u32 {
+    damage.round() as u32
 }
 
 /// How fast a player swings, as a multiple of the animation's own speed
@@ -123,9 +154,59 @@ pub(crate) fn swing(height: &AttackHeight, power: f32) -> Swing {
     }
 }
 
+/// Where a hit lands on a player. The parts are those of the captures for each
+/// height. None of them had a high one, so those are ACE's (`Entity/BodyPart.cs`).
+///
+/// TODO: All of them are as likely here, but the lower leg was the most likely one
+/// in the captures.
+pub(crate) fn hit_location(height: &AttackHeight, roll: f64) -> DamageLocation {
+    use DamageLocation::{
+        Abdomen, Chest, Foot, Hand, Head, LowerArm, LowerLeg, UpperArm, UpperLeg,
+    };
+    let parts: &[DamageLocation] = match height {
+        AttackHeight::High => &[Head, Chest, UpperArm],
+        AttackHeight::Medium => &[Chest, Abdomen, UpperArm, LowerArm, Hand, UpperLeg],
+        AttackHeight::Low => &[UpperLeg, LowerLeg, Foot],
+    };
+    pick(parts, roll).cloned().unwrap_or(Chest)
+}
+
+/// One of `from`, or `None` if it's empty.
+pub(crate) fn pick<T>(from: &[T], roll: f64) -> Option<&T> {
+    from.get((roll * from.len() as f64) as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monsters_hit_with_half_the_power_bar() {
+        // A skulker's hand: 0.5 to 2, and a bit more with strength 70
+        let hand = Damage {
+            most: 2.0,
+            variance: 0.75,
+        };
+        let damage = |roll, critical| monster_damage(hand, roll, critical, 70);
+        assert!((damage(0.0, false) - 0.5825).abs() < 1e-4);
+        assert!((damage(1.0, false) - 2.33).abs() < 1e-4);
+        assert!((damage(0.0, true) - 4.66).abs() < 1e-4);
+        assert_eq!([0.4, 0.5, 1.49, 2.33, 4.66].map(points), [0, 1, 1, 2, 5]);
+    }
+
+    #[test]
+    fn hits_land_where_they_did_in_retail() {
+        let at = |height, roll| hit_location(&height, roll) as u32;
+        let all = |height: AttackHeight, count: u32| -> Vec<u32> {
+            let rolls = (0..count).map(|i| f64::from(i) / f64::from(count));
+            rolls.map(|roll| at(height.clone(), roll)).collect()
+        };
+        assert_eq!(all(AttackHeight::High, 3), [0, 1, 3]);
+        assert_eq!(all(AttackHeight::Medium, 6), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(all(AttackHeight::Low, 3), [6, 7, 8]);
+        assert_eq!(at(AttackHeight::Low, 0.999_999), 8);
+        assert_eq!(pick::<u32>(&[], 0.0), None);
+    }
 
     #[test]
     fn equal_skills_hit_half_the_time() {

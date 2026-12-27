@@ -12,10 +12,12 @@ use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE, OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND,
     OPCODE_QUALITIES_PRIVATE_UPDATE_INT64,
 };
-use asheron_rs::enums::{AttributeId, ChatFragmentType, PropertyInt64, VitalId};
+use asheron_rs::enums::{
+    AttributeId, ChatFragmentType, CurVitalId, PropertyInt64, S2CMessage, VitalId,
+};
 use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateAttribute, QualitiesPrivateUpdateAttribute2nd,
-    QualitiesPrivateUpdateInt64,
+    QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{AttributeInfo, SecondaryAttributeInfo};
 
@@ -86,8 +88,11 @@ impl Connection {
     ) -> Option<(CharacterStats, T)> {
         let _locks = self.lock_items(None).await?;
         let change = |stats: &mut CharacterStats| self.is_playing().then(|| change(stats));
-        let (stats, outcome) = self.update_stats(character_id, change).await?;
+        let (mut stats, outcome) = self.update_stats(character_id, change).await?;
         if let Some(presence) = &self.presence {
+            if let Some(vitals) = presence.vitals() {
+                stats.set_vitals(vitals);
+            }
             presence.set_run_rate(stats.run_rate());
             presence.set_traits(Traits::of(&stats));
         }
@@ -230,6 +235,18 @@ impl Connection {
         };
         let payload = protocol::encode_message(&msg);
         self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_ATTRIBUTE2ND, &payload)
+    }
+
+    /// Tell the client how much health its character has now.
+    pub(super) fn build_own_health(&mut self, health: u32) -> Vec<Vec<u8>> {
+        self.flow.health_sequence = self.flow.health_sequence.wrapping_add(1);
+        let payload = protocol::encode_message(&QualitiesPrivateUpdateAttribute2ndLevel {
+            sequence: self.flow.health_sequence,
+            key: CurVitalId::CurrentHealth,
+            value: health,
+        });
+        let opcode = S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel as u32;
+        self.build_ui_message(opcode, &payload)
     }
 
     pub(crate) async fn handle_train_attribute(

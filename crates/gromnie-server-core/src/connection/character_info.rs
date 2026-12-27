@@ -29,8 +29,7 @@ impl Connection {
     /// stored now, or `None` if the store fails. Then it's stored later.
     pub(super) async fn save_played(&self, id: u32, progress: Option<Played>) -> Option<Played> {
         let progress = progress?;
-        let Played { seconds, place } = progress;
-        match self.store.save_played(id, seconds, place).await {
+        match self.store.save_played(id, progress).await {
             Ok(stored) => {
                 if let Some(presence) = &self.presence {
                     presence.set_age((self.now_fn)(), stored.seconds);

@@ -18,7 +18,7 @@ use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::rooms::{Rooms, notice};
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 const AUTONOMOUS_POSITION: u32 = GameAction::MovementAutonomousPosition as u32;
 
@@ -171,8 +171,11 @@ impl Dungeon {
         };
         self.store.inner.save_stats(id, &stats).await.unwrap();
         let place = format!("{} {} 0 0 1 0", cell(room), x(room));
-        let place = Position::from_text(&place);
-        self.store.inner.save_played(id, 0, place).await.unwrap();
+        let played = Played {
+            place: Position::from_text(&place),
+            ..Played::for_seconds(0)
+        };
+        self.store.inner.save_played(id, played).await.unwrap();
         id
     }
 

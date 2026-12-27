@@ -98,6 +98,8 @@ impl Connection {
         let last = self.store.last_house_purchase(&account).await;
         let last = last.map_err(|it| failed(it, "last_house_purchase"))?;
         if last.is_some_and(|at| at.saturating_add(WAIT) > now) {
+            // That may have been this house, without anyone here hearing about it.
+            self.refresh_home(offer.number).await;
             return Err(Refused::TooSoon);
         }
         let characters = self.store.list_characters(&account).await;
@@ -119,8 +121,12 @@ impl Connection {
             deal: payment.deal.clone(),
         };
         let bought = self.store.buy_house(id, &purchase).await;
-        if !bought.map_err(|it| failed(it, "buy_house"))? {
-            self.log(&format!("OUTDATED_HOUSE_PURCHASE of {id}"));
+        let bought = bought.map_err(|it| failed(it, "buy_house"));
+        if !matches!(bought, Ok(true)) {
+            if bought.is_ok() {
+                self.log(&format!("OUTDATED_HOUSE_PURCHASE of {id}"));
+            }
+            self.refresh_home(offer.number).await;
             return Err(Refused::WithoutReason);
         }
 
@@ -155,6 +161,15 @@ impl Connection {
         outputs.extend(self.build_house_profile(&crystal, offer));
         outputs.extend(self.drain_mailbox());
         Ok(outputs)
+    }
+
+    /// The store may know another owner of a house than the world does: its answer to an
+    /// earlier change can have been lost.
+    async fn refresh_home(&self, house: u32) {
+        let now = (self.now_fn)();
+        if let Err(err) = self.world.refresh_home(&*self.store, now, house).await {
+            self.log(&format!("STORE_ERROR owned_houses: {err}"));
+        }
     }
 
     fn build_payment(&mut self, taken: &[Item]) -> Vec<Vec<u8>> {
@@ -192,9 +207,8 @@ impl Connection {
             return Vec::new();
         };
         match self.store.abandon_house(id).await {
-            Ok(Some(house)) => self.world.set_home(house, None),
-            // Another connection did it already.
-            Ok(None) => return Vec::new(),
+            // Without one, it was given up before, but the answer was lost.
+            Ok(_) => self.world.set_home(home.house.house, None),
             Err(err) => {
                 self.log(&format!("STORE_ERROR abandon_house({id}): {err}"));
                 return Vec::new();
@@ -294,6 +308,10 @@ impl Connection {
 
     /// Show the client that a house has another owner, or none anymore. For the house's
     /// own object, this also changes who can go in.
+    ///
+    /// TODO: retail had the property before the object when it renamed a crystal. The
+    /// library has them the other way around until that's fixed in ACProtocol. The retail
+    /// client didn't show a new name before the crystal appeared again, with either.
     ///
     /// TODO: Retail also said this about doors, chests and hooks.
     pub(super) fn build_tenancy(&mut self, fixture: &Fixture, tenancy: &Tenancy) -> Vec<Vec<u8>> {

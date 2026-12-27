@@ -96,6 +96,7 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
         effects: None,
         scale: None,
         position: &fixture.position,
+        motions_before: 0,
         state: PhysicsState::IGNORE_COLLISION,
         behavior: ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::ATTACKABLE,
         useability: Usable::SOURCE_REMOTE,
@@ -188,7 +189,8 @@ pub(super) fn house_name(fixture: &Fixture, home: Option<&Home>) -> String {
 /// Who may go into a house. The client also lets the owner in, and everyone if there's
 /// none.
 pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
-    /// They may also use what's stored there.
+    /// They may also use what's stored there. ACE has the same for the owner's other
+    /// characters, and says what it means: `RestrictionDB.cs`.
     const WITH_STORAGE: u32 = 1;
     let residents = home.map_or(&[][..], |home| &home.residents);
     let table = residents.iter().map(|id| (ObjectId(*id), WITH_STORAGE));

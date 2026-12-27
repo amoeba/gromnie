@@ -55,22 +55,23 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     )
 }
 
-/// Selects `count`: 1 if the table has all of its columns. An older one doesn't
-/// get them.
+/// Selects `count`: how many of the shard database's two tables that got columns
+/// later have them, those of items and of what characters have played. Older ones
+/// don't get them.
 pub fn count_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'items' AND sql LIKE '% container INTEGER %' AND sql LIKE '% location TEXT %' AND sql LIKE '% dropped_at REAL %'"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'items' AND sql LIKE '% container INTEGER %' AND sql LIKE '% location TEXT %' AND sql LIKE '% dropped_at REAL %') OR (name = 'character_played' AND sql LIKE '% vitals TEXT%'))"
     )
 }
 
 /// Refuse a database without those.
-pub fn check_table(count: u32) -> Result<(), StoreError> {
-    if count > 0 {
+pub fn check_tables(count: u32) -> Result<(), StoreError> {
+    if count == 2 {
         return Ok(());
     }
     Err(StoreError::new(
-        "the shard database is from an older version: its items can't be in packs or on the ground. Delete that database to start with an empty one",
+        "the shard database is from an older version: some of its tables lack columns. Delete that database to start with an empty one",
     ))
 }
 
