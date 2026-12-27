@@ -150,6 +150,7 @@ impl Connection {
                     attack_conditions: AttackConditionsMask::empty(),
                 },
             ),
+            Fight::Health { monster, share } => self.build_health(monster, share),
             Fight::Missed(defender_name) => self.build_event(
                 GameEvent::CombatHandleEvasionAttackerNotificationEvent,
                 &CombatHandleEvasionAttackerNotificationEvent { defender_name },

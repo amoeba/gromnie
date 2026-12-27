@@ -367,6 +367,8 @@ struct Session {
     swung_at: f64,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
+    /// The monster that the player selected.
+    watched: Option<fights::Watched>,
     /// What the character has in its hands.
     held: Vec<Item>,
     ignores_trades: bool,
@@ -444,6 +446,7 @@ impl World {
         let mut state = self.lock();
         state.finish_leaving(now);
         state.go_on_fighting(now);
+        state.tell_health(now);
         state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
@@ -615,6 +618,7 @@ impl World {
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
                 attacks_once: stats.attacks_once,
+                watched: None,
                 held: Vec::new(),
                 ignores_trades: stats.ignores_trades,
                 has_allegiance_news: false,

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use asheron_rs::enums::{AttackHeight, Command, WeenieError};
 
 use super::examine::roll;
+use super::monsters::share;
 use super::{Presence, Seen, Session, State};
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
@@ -31,6 +32,35 @@ const CATCH_UP: f64 = 1.0;
 /// The share of a monster's health from which a hit makes the sound of a wound. In
 /// the captures from WintersEbb, that was so for nearly all hits from there up.
 const WOUND: f64 = 0.2;
+
+/// How often a player hears about the health of the monster that they selected. In
+/// the captures and in ACE (`HandleTargetVitals` in `Player_Vitals.cs`), it was
+/// about this often. Both also sent it if it was still the same.
+const HEALTH_INTERVAL: f64 = 5.0;
+
+/// The monster that a player selected.
+#[derive(Debug)]
+pub(super) struct Watched {
+    monster: u32,
+    /// The health that the player was told about.
+    told: u32,
+    next_at: f64,
+}
+
+impl Watched {
+    pub(super) fn new(now: f64, monster: u32, told: u32) -> Self {
+        Self {
+            monster,
+            told,
+            next_at: now + HEALTH_INTERVAL,
+        }
+    }
+
+    /// Whether it's time to look again. Also if the clock was set back.
+    fn is_due(&self, now: f64) -> bool {
+        self.next_at <= now || self.next_at > now + HEALTH_INTERVAL
+    }
+}
 
 /// Something that a client is told about a fight.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +98,11 @@ pub(crate) enum Fight {
         side: [bool; 2],
         is_wound: bool,
     },
+    /// How much health the monster that the player selected has, from 0 to 1.
+    Health {
+        monster: u32,
+        share: f32,
+    },
 }
 
 /// Someone swings at something.
@@ -91,6 +126,7 @@ impl Fight {
     ) -> bool {
         match self {
             Self::Struck { target, .. } => monsters.contains(target),
+            Self::Health { monster, .. } => monsters.contains(monster),
             Self::Swing(strike) if strike.by != me => {
                 let Some(seen) = seen.get_mut(&strike.by) else {
                     return false;
@@ -201,6 +237,26 @@ impl State {
         fighting.sort_unstable();
         for id in fighting {
             self.go_on(id, now);
+        }
+    }
+
+    /// Tell players about the monsters that they selected, if their health changed.
+    pub(super) fn tell_health(&mut self, now: f64) {
+        for session in self.sessions.values_mut() {
+            let watched = session.watched.as_mut();
+            let Some(watched) = watched.filter(|it| it.is_due(now)) else {
+                continue;
+            };
+            watched.next_at = now + HEALTH_INTERVAL;
+            let monster = watched.monster;
+            let Some(living) = self.monsters.get_mut(monster) else {
+                continue;
+            };
+            if living.health != watched.told {
+                watched.told = living.health;
+                let share = share(living.health, living.monster.max_health);
+                session.tell_own(Fight::Health { monster, share });
+            }
         }
     }
 

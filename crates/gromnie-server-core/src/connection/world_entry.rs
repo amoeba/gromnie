@@ -6,8 +6,8 @@
 use std::io::Cursor;
 
 use asheron_rs::enums::{
-    CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyInt, PropertyInt64,
-    PropertyString,
+    ACBaseQualitiesFlags, CharacterOptions2, ChatFragmentType, GameMessageGroup, PropertyDataId,
+    PropertyInt, PropertyInt64, PropertyString,
 };
 use asheron_rs::messages::s2c::ItemDeleteObject;
 use asheron_rs::types::ObjectId;
@@ -117,10 +117,13 @@ pub(crate) fn encode_login_player_description(
             stats.available_experience as i64,
         ),
     ];
-    let property_flags = 0x01 | 0x10 | 0x80; // Int32 | String | Int64
+    let property_flags = ACBaseQualitiesFlags::PROPERTY_INT
+        | ACBaseQualitiesFlags::PROPERTY_INT64
+        | ACBaseQualitiesFlags::PROPERTY_STRING
+        | ACBaseQualitiesFlags::PROPERTY_DATA_ID;
 
     let mut out = Vec::new();
-    write_u32s(&mut out, &[property_flags, 10]); // WeenieType::Creature
+    write_u32s(&mut out, &[property_flags.bits(), 10]); // WeenieType::Creature
 
     // Int32 property table
     push_u16(&mut out, int_props.len() as u16);
@@ -142,6 +145,13 @@ pub(crate) fn encode_login_player_description(
     push_u16(&mut out, 32);
     out.extend_from_slice(&(PropertyString::Name as u32).to_le_bytes());
     write_string16l(&mut out, name);
+
+    // DataId property table
+    let body = body_for(setup.heritage_group, setup.gender);
+    push_u16(&mut out, 1);
+    push_u16(&mut out, 32);
+    let combat_table = PropertyDataId::CombatTable as u32;
+    write_u32s(&mut out, &[combat_table, body.combat_table_id]);
 
     // Qualities: vector flags, has_health, attributes, skills.
     let vector_flags = 0x01 | 0x02; // Attribute | Skill

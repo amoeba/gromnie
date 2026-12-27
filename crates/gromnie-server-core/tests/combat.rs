@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, DamageType, GameAction, GameEvent, MovementOption,
-    PropertyInt, Sound, StanceMode, WeenieError,
+    PropertyDataId, PropertyInt, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleEvasionAttackerNotificationEvent, CombatQueryHealthResponse,
+    LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     EffectsPlayScriptType, EffectsSoundEvent, MovementSetObjectMovement, QualitiesPrivateUpdateInt,
@@ -20,6 +21,7 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, events, words};
 use common::items::{DAGGER, HAND, SPAWN, Test, put, read, stand_at, wear};
+use common::looks::{self, CHOICE, Choice};
 use common::*;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::MemoryStore;
@@ -30,6 +32,7 @@ const SCRIPT: u32 = 0xF755;
 const INT: u32 = 0x02CD;
 const HIT: u32 = GameEvent::CombatHandleAttackerNotificationEvent as u32;
 const MISS: u32 = GameEvent::CombatHandleEvasionAttackerNotificationEvent as u32;
+const DESCRIPTION: u32 = GameEvent::LoginPlayerDescription as u32;
 const DONE: u32 = GameEvent::CombatHandleAttackDoneEvent as u32;
 const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 
@@ -120,11 +123,21 @@ fn done(received: &[Received]) -> Vec<u32> {
         .collect()
 }
 
-async fn health(player: &mut Player, id: u32) -> f32 {
+/// Say that the client selected something, or nothing with 0.
+async fn select(player: &mut Player, id: u32) -> Vec<Received> {
     let query = GameAction::CombatQueryHealth as u32;
-    let received = player.send(game_action(query, &words(&[id]))).await;
-    let answers = events(&received, GameEvent::CombatQueryHealthResponse as u32);
-    read::<CombatQueryHealthResponse>(&answers[0]).health
+    player.send(game_action(query, &words(&[id]))).await
+}
+
+/// The health that the client is told about, and whose.
+fn healths(received: &[Received]) -> Vec<(u32, f32)> {
+    let told = events(received, GameEvent::CombatQueryHealthResponse as u32);
+    let told = told.iter().map(|it| read::<CombatQueryHealthResponse>(it));
+    told.map(|it| (it.object_id.0, it.health)).collect()
+}
+
+async fn health(player: &mut Player, id: u32) -> f32 {
+    healths(&select(player, id).await)[0].1
 }
 
 /// Let some time pass, as a host does.
@@ -266,6 +279,36 @@ async fn a_player_fights_until_they_stop() {
     assert!(swings(&pass(&server, &mut ari, 10), id).is_empty());
 }
 
+/// Retail sent the health of what a client selected about every 5 seconds.
+#[tokio::test]
+async fn players_see_the_health_of_what_they_selected_go_down() {
+    let monster = dummy();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    let (mut cy, _) = enter(&server, "cy").await;
+    let (mut ari, _) = enter(&server, "ari").await;
+    assert_eq!(
+        healths(&select(&mut bo, monster.id).await),
+        [(monster.id, 1.0)]
+    );
+    // Nothing changes yet, so there's nothing to tell.
+    assert!(healths(&pass(&server, &mut bo, 20)).is_empty());
+
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(attack(monster.id, AttackHeight::High, 0.0)).await;
+    bo.pushed();
+    cy.pushed();
+    let told = healths(&pass(&server, &mut bo, 50));
+    assert!((5..=10).contains(&told.len()), "{told:?}");
+    assert!(told.iter().all(|(id, _)| *id == monster.id));
+    assert!(told.is_sorted_by(|a, b| a.1 > b.1), "{told:?}");
+    // Those who didn't select it aren't told.
+    assert!(healths(&cy.pushed()).is_empty());
+
+    assert!(select(&mut bo, 0).await.is_empty());
+    assert!(healths(&pass(&server, &mut bo, 20)).is_empty());
+}
+
 #[tokio::test]
 async fn a_player_walks_up_to_what_is_out_of_reach() {
     let monster = MonsterRecord {
@@ -365,6 +408,30 @@ async fn without_auto_repeat_a_player_swings_once() {
     ari.send(attack(monster.id, high, 0.2)).await;
     let received = pass(&server, &mut ari, 20);
     assert_eq!(done(&received), [0]);
+}
+
+/// Without this property, the client never attacks, and doesn't say why
+/// (`PlayerInReadyPosition` in CombatSystem.c of the client from September 2013, in
+/// Mag-nus/acclient-AI-RE at 6d74cf5).
+#[tokio::test]
+async fn clients_know_how_their_character_fights() {
+    let server = server(&[]);
+    // In all captures from the 20th to the 29th of January 2017. 12 and 13 are Olthoi.
+    for (heritage, table) in [
+        (1, 0x3000_0000),
+        (11, 0x3000_0000),
+        (12, 0x3000_0001),
+        (13, 0x3000_0038),
+    ] {
+        let name = format!("Char {}", char::from(b'a' + heritage as u8));
+        let choice = Choice { heritage, ..CHOICE };
+        let id = looks::create(&server, &name, choice).await;
+        let received = server.log_in(&name).await.enter(id).await;
+        let described = &events(&received, DESCRIPTION)[0];
+        let description: LoginPlayerDescription = read(described);
+        let ids = description.base_qualities.data_properties.unwrap();
+        assert_eq!(ids.table[&PropertyDataId::CombatTable].0, table);
+    }
 }
 
 /// Nobody can fight with a weapon yet.
