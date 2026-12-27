@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use asheron_rs::enums::AttackHeight;
+use asheron_rs::enums::{AttackHeight, DamageLocation};
 
 use super::State;
 use super::examine::roll;
@@ -50,6 +50,8 @@ pub(super) struct Hit {
     pub(super) damage: u32,
     pub(super) whole: f32,
     pub(super) height: AttackHeight,
+    /// The part of the body that it lands on.
+    pub(super) location: DamageLocation,
     /// Where the attacker is.
     pub(super) from: Position,
 }
@@ -234,13 +236,22 @@ impl State {
         };
         let attacker = monster.name.clone();
         let defense = session.melee_defense();
+        let location = hit_location(&attack.target_height, roll());
+        let (armor, resistance) = session.protection(&location, attack.kind, &monster.position);
         self.tire_target(now, target);
         if roll() >= hit_chance(monster.melee_attack, defense) {
             self.tell_evaded(target, attacker);
             return;
         }
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
-        let whole = monster_damage(attack.damage, roll() as f32, is_critical, monster.strength);
+        let whole = monster_damage(
+            attack.damage,
+            roll() as f32,
+            is_critical,
+            monster.strength,
+            armor,
+            resistance,
+        );
         let blow = Blow {
             by: id,
             name: &attacker,
@@ -251,6 +262,7 @@ impl State {
             damage: points(whole),
             whole,
             height: attack.target_height.clone(),
+            location,
             from: monster.position,
         };
         self.strike_player(now, target, &blow, hit);
@@ -289,7 +301,7 @@ impl State {
                     damage,
                     share,
                     is_critical,
-                    location: hit_location(&hit.height, roll()),
+                    location: hit.location,
                 });
             }
             if let Some(attacker) = self.sessions.get_mut(&blow.by) {

@@ -42,6 +42,7 @@ pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
 pub(crate) const MELEE_DEFENSE: u32 = 6;
+const SHIELD: u32 = 48;
 pub(crate) const MAGIC_DEFENSE: u32 = 15;
 
 // Where the attributes are in `CharacterStats::attributes`.
@@ -481,6 +482,19 @@ impl CharacterStats {
     /// `Creature_Magic.cs`).
     pub(crate) fn magic_defense(&self) -> u32 {
         self.defense(MAGIC_DEFENSE)
+    }
+
+    /// The most that a shield's level counts for: the character's skill if it specialized
+    /// in shields, and otherwise half of it (ACE's `GetShieldMod` in
+    /// `Creature_Combat.cs`).
+    pub(crate) fn shield_limit(&self) -> f32 {
+        let skill = self.defense(SHIELD) as f32;
+        let stat = self.skills.get(SHIELD);
+        if stat.is_some_and(|stat| stat.advancement == Advancement::Specialized) {
+            skill
+        } else {
+            (skill / 2.0).round_ties_even()
+        }
     }
 
     fn defense(&self, id: u32) -> u32 {

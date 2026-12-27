@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use asheron_rs::enums::EquipMask;
 
 use super::{Presence, Session, Sighting, State};
+use crate::armor::Armor;
 use crate::items::{Item, Stack, hand};
 use crate::movement::Position;
 
@@ -77,8 +78,14 @@ impl State {
 }
 
 impl Presence {
-    /// The character has these items now, of which others see those in its hands.
+    /// The character has these items now, of which others see those in its hands. What it
+    /// wears protects it.
     pub(crate) fn hold(&self, items: &[Item]) {
+        if let Some(mut state) = self.world()
+            && let Some(session) = state.sessions.get_mut(&self.character)
+        {
+            session.armor = Armor::worn(items.iter());
+        }
         self.change_held(|session| {
             // A swap can have taken something since, which the player hears of next.
             let taken = |id| {

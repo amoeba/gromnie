@@ -46,6 +46,8 @@ pub(crate) struct Traits {
     pub(crate) melee_defense: u32,
     /// How good it is at resisting spells.
     pub(crate) magic_defense: u32,
+    /// The most that its shield counts for.
+    pub(crate) shield_limit: f32,
 }
 
 impl Traits {
@@ -76,6 +78,7 @@ impl Traits {
             one_handed: stats.one_handed_skills(),
             melee_defense: stats.melee_defense(),
             magic_defense: stats.magic_defense(),
+            shield_limit: stats.shield_limit(),
         }
     }
 }
