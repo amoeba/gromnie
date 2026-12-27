@@ -267,3 +267,21 @@ async fn a_scroll_says_what_it_teaches() {
     seen.spells = vec![HARM_OTHER];
     assert_eq!(examine(&mut ari, scroll).await, seen);
 }
+
+#[tokio::test]
+async fn nobody_gets_ready_to_fight_while_reading() {
+    let test = Test::new().await;
+    let scroll = test.give(SCROLL, 1).await;
+    let mut ari = play(&test).await;
+    send(&mut ari, use_it(scroll)).await;
+    let fight = action(
+        GameAction::CombatChangeCombatMode,
+        &[CombatMode::MELEE.bits()],
+    );
+    let received = ari.send(fight).await;
+    let busy = received.last().map(std::slice::from_ref).unwrap();
+    let busy = read_answers(busy);
+    assert_eq!(busy, [Item(Told::Mistake(WeenieError::YoureTooBusy))]);
+    assert_eq!(read_answers(&ari.wake().await)[1], Item(Told::Burden(0)));
+    assert_eq!(known(&test).await, [HARM_OTHER]);
+}

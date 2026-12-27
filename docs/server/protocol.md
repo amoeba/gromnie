@@ -31,7 +31,9 @@ Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent`,
 `EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, and the option to repeat
 attacks uses the same messages as the one to accept gifts. The spellbook and spell bars also use
-`LoginPlayerDescription`, which is the only message that tells clients about them.
+`LoginPlayerDescription`, which is the only message that tells clients about the bars.
+Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,
+`CommunicationTextboxString`, `EffectsPlayScriptType`, and the messages of Carrying items.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,

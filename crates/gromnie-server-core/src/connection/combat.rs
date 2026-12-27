@@ -74,7 +74,8 @@ impl Connection {
             ));
             return Vec::new();
         };
-        if self.turning.is_some() && mode != CombatMode::NON_COMBAT {
+        let is_busy = self.turning.is_some() || self.reading.is_some();
+        if is_busy && mode != CombatMode::NON_COMBAT {
             if let Some(presence) = &self.presence {
                 presence.stay_calm();
             }
