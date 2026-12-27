@@ -140,6 +140,10 @@ spell's number in the client, and `skill` the number of its school. New characte
 know those with a `place` above 0, if they trained the school as far as `training`
 says: 2 is trained, 3 is specialized. `place` is also the order on their first spell
 bar. `name` is only for you. Changes apply to the next character that's created.
+
+The spells that are there are temporary, like the NPCs: the server puts them back
+when it starts. To keep a change to one, also set its `temporary` to 0. If new
+characters shouldn't get it, set `place` to 0 as well, as a deleted row comes back.
 `crates/gromnie-server-core/src/spells.rs` says where they come from.
 
 ## Recipes
