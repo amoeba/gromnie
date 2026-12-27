@@ -5,7 +5,7 @@
 //! Each function says where its formula is in `Source/ACE.Server`. Chance comes in
 //! as `roll`, a number from 0 up to 1, so that each of them can be tested.
 
-use asheron_rs::enums::{AttackHeight, Command, DamageLocation, DamageType};
+use asheron_rs::enums::{AttackHeight, AttackType, Command, DamageLocation, DamageType};
 
 use crate::movement::Stance;
 
@@ -169,6 +169,10 @@ pub(crate) fn swing_speed(quickness: u32, weapon_time: u32) -> f32 {
 
 /// What a weapon does that can slash or pierce, such as a dagger.
 pub(crate) const SLASHES_AND_PIERCES: DamageType = DamageType::SLASHING.union(DamageType::PIERCING);
+/// How a weapon can attack: `AttackType`s, all of them together.
+pub(crate) const SLASHES: u32 = AttackType::Slash as u32;
+pub(crate) const STRIKES_TWICE: u32 =
+    AttackType::DoubleThrust as u32 | AttackType::DoubleSlash as u32;
 /// Below this much of the power bar, swings are weak ones (`ThrustThreshold` in ACE's
 /// `WorldObjects/WorldObject_Weapon.cs`).
 const WEAK: f32 = 0.33;
@@ -183,6 +187,8 @@ pub(crate) struct Swing {
     pub(crate) command: Command,
     /// When the hit lands and when the swing ends, in seconds at normal speed.
     pub(crate) lands: f64,
+    /// When the second hit lands, if it strikes twice.
+    pub(crate) lands_again: Option<f64>,
     pub(crate) lasts: f64,
 }
 
@@ -191,70 +197,83 @@ pub(crate) struct Swing {
 /// The times with bare hands are medians of what retail took. Those with a weapon
 /// are from the client's own files, and so are the commands (`CombatTable` 0x30000000
 /// and `MotionTable` 0x09000001 in client_portal.dat). The captures have the same
-/// commands in these stances. `weapon` is the kind of damage that the weapon does.
+/// commands in these stances. `weapon` is how the weapon can attack.
 ///
 /// TODO: In ACE, shoes and gloves with damage of their own change what kicks and punches do.
 pub(crate) fn swing(
     stance: Stance,
-    weapon: Option<DamageType>,
+    weapon: Option<u32>,
     height: &AttackHeight,
     power: f32,
 ) -> Swing {
-    // Below that, those that can thrust do, so they slash weakly with up to twice as much.
-    let is_versatile = weapon == Some(SLASHES_AND_PIERCES);
-    let is_weak = power < if is_versatile { 2.0 * WEAK } else { WEAK };
-    let has_shield = stance == Stance::OneHandedAndShield;
+    if weapon == Some(STRIKES_TWICE) {
+        match stance {
+            Stance::OneHanded => return double_slash(height),
+            Stance::OneHandedAndShield => return double_thrust(height),
+            Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow => {}
+        }
+    }
+    let is_weak = power < WEAK;
     let (command, lands, lasts) = match stance {
         Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow if power > KICK => {
             kick(height)
         }
         Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow => punch(height, is_weak),
-        Stance::OneHanded | Stance::OneHandedAndShield
-            if weapon.is_some_and(|kind| thrusts(kind, stance, power)) =>
-        {
-            thrust(height, has_shield)
-        }
         Stance::OneHanded => slash(height, is_weak),
         Stance::OneHandedAndShield => (slash(height, is_weak).0, 0.472, 1.611),
     };
     Swing {
         command,
         lands,
+        lands_again: None,
         lasts,
     }
 }
 
-/// Whether someone thrusts with a weapon that does this kind of damage, instead of slashing.
-/// These are ACE's rules (`WorldObjects/WorldObject_Weapon.cs`, `GetAttackType`). In the
-/// captures, those who could do both thrusted with less than 0.3 of the power bar, and
-/// slashed with more than 0.33. That it's always a thrust with a shield is only in ACE, and
-/// there only for weapons that can strike more than once with a swing, as the Dagger can.
+/// The kind of damage that a swing does with a weapon that does `kind` and can attack like
+/// this. In the captures, thrusts always pierced, and slashes never did. That those who
+/// strike twice thrust with a shield and slash without one is ACE's rule
+/// (`WorldObjects/WorldObject_Weapon.cs`, `GetAttackType`), and fits the captures. They
+/// slashed there with an empty power bar too.
 ///
-/// TODO: Weapons that only thrust, and those that strike once with each swing: with a shield,
-/// these slash from 0.33 as well. Retail's Dagger struck twice.
-fn thrusts(weapon: DamageType, stance: Stance, power: f32) -> bool {
-    let has_shield = stance == Stance::OneHandedAndShield;
-    weapon == SLASHES_AND_PIERCES && (has_shield || power < WEAK)
-}
-
-/// The kind of damage that a swing does with a weapon. In the captures, thrusts always
-/// pierced, and slashes never did.
-pub(crate) fn swing_damage(weapon: DamageType, stance: Stance, power: f32) -> DamageType {
-    match weapon {
-        SLASHES_AND_PIERCES if thrusts(weapon, stance, power) => DamageType::PIERCING,
+/// TODO: Weapons that strike once and can do both, such as a Khanjar. In ACE and the
+/// captures, they thrust with less than a third of the power bar.
+pub(crate) fn swing_damage(kind: DamageType, attacks: u32, stance: Stance) -> DamageType {
+    let thrusts = attacks == STRIKES_TWICE && stance == Stance::OneHandedAndShield;
+    match kind {
+        SLASHES_AND_PIERCES if thrusts => DamageType::PIERCING,
         SLASHES_AND_PIERCES => DamageType::SLASHING,
         one => one,
     }
 }
 
-fn thrust(height: &AttackHeight, has_shield: bool) -> (Command, f64, f64) {
-    match (height, has_shield) {
-        (AttackHeight::High, false) => (Command::ThrustHigh, 0.472, 1.389),
-        (AttackHeight::Medium, false) => (Command::ThrustMed, 0.472, 1.389),
-        (AttackHeight::Low, false) => (Command::ThrustLow, 0.5, 1.389),
-        (AttackHeight::High, true) => (Command::ThrustHigh, 0.556, 1.528),
-        (AttackHeight::Medium, true) => (Command::ThrustMed, 0.528, 1.5),
-        (AttackHeight::Low, true) => (Command::ThrustLow, 0.5, 1.444),
+/// With a shield. Nobody does this without one.
+fn double_thrust(height: &AttackHeight) -> Swing {
+    let (command, lands, again, lasts) = match height {
+        AttackHeight::High => (Command::DoubleThrustHigh, 0.857, 1.619, 3.143),
+        AttackHeight::Medium => (Command::DoubleThrustMed, 0.857, 1.619, 3.048),
+        AttackHeight::Low => (Command::DoubleThrustLow, 0.714, 1.476, 2.952),
+    };
+    Swing {
+        command,
+        lands,
+        lands_again: Some(again),
+        lasts,
+    }
+}
+
+/// Without a shield. Nobody does this with one.
+fn double_slash(height: &AttackHeight) -> Swing {
+    let (command, lands, again, lasts) = match height {
+        AttackHeight::High => (Command::DoubleSlashHigh, 0.857, 1.667, 2.619),
+        AttackHeight::Medium => (Command::DoubleSlashMed, 0.905, 1.524, 2.619),
+        AttackHeight::Low => (Command::DoubleSlashLow, 0.857, 1.571, 2.524),
+    };
+    Swing {
+        command,
+        lands,
+        lands_again: Some(again),
+        lasts,
     }
 }
 
@@ -359,7 +378,7 @@ mod tests {
     #[test]
     fn weapons_slash_as_in_the_clients_files() {
         use AttackHeight::{High, Low, Medium};
-        let axe = Some(DamageType::SLASHING);
+        let axe = Some(SLASHES);
         let number = |stance, height, power| swing(stance, axe, &height, power).command as u16;
         for stance in [Stance::OneHanded, Stance::OneHandedAndShield] {
             let weak = [High, Medium, Low].map(|height| number(stance, height, 0.3));
@@ -377,28 +396,34 @@ mod tests {
 
     /// The commands and times are those of the client's files.
     #[test]
-    fn daggers_thrust_with_little_power_or_a_shield() {
+    fn some_weapons_strike_twice() {
         use AttackHeight::{High, Low, Medium};
-        let dagger = DamageType::SLASHING | DamageType::PIERCING;
-        let swings = |stance, power| {
-            [High, Medium, Low].map(|height| {
-                let swing = swing(stance, Some(dagger), &height, power);
-                (swing.command as u16, swing.lands, swing.lasts)
-            })
-        };
-        let thrusts = [
-            (0x5A, 0.472, 1.389),
-            (0x58, 0.472, 1.389),
-            (0x59, 0.5, 1.389),
+        let slashes = [
+            (0x121, 0.857, 1.667, 2.619),
+            (0x120, 0.905, 1.524, 2.619),
+            (0x11F, 0.857, 1.571, 2.524),
         ];
-        let behind_a_shield = [(0x5A, 0.556, 1.528), (0x58, 0.528, 1.5), (0x59, 0.5, 1.444)];
-        assert_eq!(swings(Stance::OneHanded, 0.32), thrusts);
-        let commands = |power| swings(Stance::OneHanded, power).map(|it| it.0);
-        assert_eq!(commands(0.33), [0x5E, 0x5F, 0x60]);
-        assert_eq!(commands(0.65), [0x5E, 0x5F, 0x60]);
-        assert_eq!(commands(0.66), [0x5B, 0x5C, 0x5D]);
-        for power in [0.0, 0.5, 1.0] {
-            assert_eq!(swings(Stance::OneHandedAndShield, power), behind_a_shield);
+        let thrusts = [
+            (0x127, 0.857, 1.619, 3.143),
+            (0x126, 0.857, 1.619, 3.048),
+            (0x125, 0.714, 1.476, 2.952),
+        ];
+        let kind = |stance| swing_damage(SLASHES_AND_PIERCES, STRIKES_TWICE, stance);
+        for (stance, expected, damage) in [
+            (Stance::OneHanded, slashes, DamageType::SLASHING),
+            (Stance::OneHandedAndShield, thrusts, DamageType::PIERCING),
+        ] {
+            for power in [0.0, 0.33, 1.0] {
+                let swings = [High, Medium, Low].map(|height| {
+                    let swing = swing(stance, Some(STRIKES_TWICE), &height, power);
+                    let again = swing.lands_again.unwrap_or_default();
+                    (swing.command as u16, swing.lands, again, swing.lasts)
+                });
+                assert_eq!(swings, expected);
+            }
+            assert_eq!(kind(stance), damage);
+            let blunt = swing_damage(DamageType::BLUDGEONING, SLASHES, stance);
+            assert_eq!(blunt, DamageType::BLUDGEONING);
         }
     }
 
