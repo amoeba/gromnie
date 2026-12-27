@@ -577,6 +577,26 @@ mod tests {
     }
 
     #[test]
+    fn only_specialists_use_all_of_their_shield_skill() {
+        let mut stats = CharacterStats::new();
+        for index in [STRENGTH, COORDINATION] {
+            stats.attributes[index].innate = 100;
+        }
+        assert_eq!(stats.shield_limit(), 50.0);
+        for (advancement, limit) in [
+            (Advancement::Trained, 50.0),
+            (Advancement::Specialized, 110.0),
+        ] {
+            let stat = SkillStat {
+                advancement,
+                experience_spent: 0,
+            };
+            stats.skills.0.insert(SHIELD, stat);
+            assert_eq!(stats.shield_limit(), limit);
+        }
+    }
+
+    #[test]
     fn everyone_can_evade() {
         let mut stats = CharacterStats::new();
         for (attribute, points) in stats.attributes.iter_mut().zip([90, 80, 50, 40, 70, 60]) {
