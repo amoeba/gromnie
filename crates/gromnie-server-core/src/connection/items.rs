@@ -74,7 +74,7 @@ const SLOTS: u32 = 0x2_0000;
 const COVERAGE: u32 = 0x4_0000;
 const TARGET_TYPE: u32 = 0x8_0000;
 pub(super) const BURDEN: u32 = 0x20_0000;
-const SPELL: u32 = 0x40_0000;
+pub(super) const SPELL: u32 = 0x40_0000;
 const ICON_OVERLAY: u32 = 0x4000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;

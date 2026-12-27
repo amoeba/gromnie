@@ -13,6 +13,7 @@
 mod admission;
 mod allegiance;
 mod barber;
+mod bolts;
 mod books;
 mod builders;
 mod casting;

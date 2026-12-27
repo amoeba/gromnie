@@ -39,7 +39,8 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `CommunicationTransientString`, `CommunicationTextboxString`, `CommunicationHearSpeech`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
 `CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and
-`QualitiesPrivateUpdateAttribute2ndLevel`.
+`QualitiesPrivateUpdateAttribute2ndLevel`. Bolts also use `ItemCreateObject`,
+`ItemSetState` and `ItemDeleteObject`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,

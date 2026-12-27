@@ -23,6 +23,8 @@ use crate::npcs::{
 const MAX_HEALTH: u32 = 1_000_000;
 /// The biggest that a monster can be, compared to its setup.
 const MAX_SCALE: f32 = 10.0;
+/// The highest setup that a monster can have, in meters.
+const MAX_HEIGHT: f32 = 100.0;
 /// The most that damage can be multiplied by.
 const MAX_RESISTANCE: f32 = 10.0;
 /// The most damage that an attack can do before anything changes it.
@@ -82,6 +84,8 @@ pub struct MonsterRecord {
     pub motions: u32,
     pub sounds: u32,
     pub effects: u32,
+    /// How high its setup is, in meters.
+    pub height: f32,
     /// How big it is, compared to its setup.
     pub scale: f32,
     /// The palette that its setup has, and the one to use instead. 0 for a
@@ -196,6 +200,7 @@ pub(crate) struct Monster {
     pub(crate) motions: u32,
     pub(crate) sounds: u32,
     pub(crate) effects: u32,
+    pub(crate) height: f32,
     pub(crate) scale: f32,
     /// The setup's palette, and the one to use instead.
     pub(crate) colors: Option<[u32; 2]>,
@@ -217,6 +222,7 @@ impl MonsterRecord {
             && (0.0..=MAX_FALL).contains(&self.falls_for)
             && self.respawn > 0
             && self.attacks.len() <= MAX_ATTACKS
+            && (0.0..=MAX_HEIGHT).contains(&self.height)
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
         let attacks = self.attacks.iter().map(AttackRecord::attack);
@@ -252,6 +258,7 @@ impl MonsterRecord {
             motions: self.motions,
             sounds: self.sounds,
             effects: self.effects,
+            height: self.height,
             scale: self.scale,
             colors: (!colors.contains(&0)).then_some(colors),
             position,
@@ -268,6 +275,8 @@ impl MonsterRecord {
 /// combat and motion tables, and fit the captures. There, skulkers hit players low
 /// even with those for high ones. TODO: No capture shows where a rat hits someone, so
 /// that's the height of its attack.
+///
+/// How high they are is from their setups in client_portal.dat.
 ///
 /// The experience is from ACE World, and Drudge Skulkers gave as much in the captures.
 /// How long they fall is from the motion tables, and fits the captures. That they come
@@ -323,6 +332,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         motions: 0x0900_0008,
         sounds: 0x2000_0007,
         effects: 0x3400_001A,
+        height: 1.5295,
         scale: 0.95,
         base_palette: 0x0400_0F6C,
         palette: 0x0400_0F71,
@@ -361,6 +371,7 @@ pub fn temporary() -> [MonsterRecord; 2] {
         motions: 0x0900_000E,
         sounds: 0x2000_000F,
         effects: 0x3400_0023,
+        height: 0.394,
         scale: 2.5,
         base_palette: 0x0400_01B4,
         palette: 0x0400_0AEE,
@@ -387,7 +398,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 24] = [
+const DEFINITIONS: [(&str, Column); 25] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -412,6 +423,7 @@ const DEFINITIONS: [(&str, Column); 24] = [
     ("motions", ANY),
     ("sounds", ANY),
     ("effects", ANY),
+    ("height", Column::Real(0, MAX_HEIGHT as i32)),
     ("scale", Column::Real(0, MAX_SCALE as i32)),
     ("base_palette", ANY),
     ("palette", ANY),
@@ -452,7 +464,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.effects,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -469,6 +481,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.experience,
             monster.falls_for,
             looks.map(|id| id.to_string()).join(", "),
+            monster.height,
             monster.scale,
             monster.base_palette,
             monster.palette,
@@ -556,7 +569,7 @@ mod tests {
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [good, _] = temporary();
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 31] = [
+        let changes: [fn(&mut MonsterRecord); 33] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -572,6 +585,8 @@ mod tests {
             |monster| monster.falls_for = -1.0,
             |monster| monster.falls_for = f32::NAN,
             |monster| monster.respawn = 0,
+            |monster| monster.height = -1.0,
+            |monster| monster.height = f32::NAN,
             |monster| monster.scale = 0.0,
             |monster| monster.scale = f32::NAN,
             |monster| monster.scale = MAX_SCALE + 1.0,

@@ -300,6 +300,32 @@ impl Position {
         [x * cos + y * sin > 0.0, y * cos - x * sin >= 0.0]
     }
 
+    /// The place this many meters ahead, and this much higher. Outdoors, that can be in
+    /// the next landblock.
+    pub(crate) fn ahead(&self, meters: f64, up: f64) -> Self {
+        let [x, y] = self.turn([0.0, meters]).map(|v| v as f32);
+        let mut to = *self;
+        to.origin = [
+            self.origin[0] + x,
+            self.origin[1] + y,
+            self.origin[2] + up as f32,
+        ];
+        if self.is_indoors() {
+            return to;
+        }
+        let mut blocks = self.landblock();
+        for (block, v) in blocks.iter_mut().zip(&mut to.origin) {
+            let steps = (*v / BLOCK_SIZE).floor();
+            *v = (*v - steps * BLOCK_SIZE).clamp(0.0, BLOCK_SIZE);
+            *block = block.saturating_add_signed(steps as i32);
+        }
+        let [east, north] = blocks;
+        let [w, z] = self.heading;
+        // Off the map, there's nothing to show anyway.
+        let cell = (east << 24) | (north << 16) | 1;
+        Self::new(cell, to.origin, [w, 0.0, 0.0, z]).unwrap_or(*self)
+    }
+
     /// How far someone here has to turn to face `other`, in radians.
     pub(crate) fn angle_to(&self, other: &Self) -> f64 {
         let [x, y, _] = self.offset_to(other);
