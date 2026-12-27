@@ -274,8 +274,8 @@ impl Visitor {
     }
 
     fn follow(&mut self, received: &[Received]) {
-        let own = all(received, POSITION).into_iter();
-        if let Some(last) = own.filter(|it| word(it, 0) == self.id).last() {
+        let mut positions = all(received, POSITION).into_iter();
+        if let Some(last) = positions.rfind(|it| word(it, 0) == self.id) {
             // Behind it, there's only the number of forced positions.
             let number = &last[last.len() - 4..last.len() - 2];
             self.teleports = u16::from_le_bytes(number.try_into().unwrap());

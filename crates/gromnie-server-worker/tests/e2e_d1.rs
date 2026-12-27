@@ -1730,7 +1730,11 @@ async fn worker_d1_sells_a_house_once() {
         data
     };
     let (worker, port) = start("guests");
-    drop(enter(port, "bob", "Bo").await);
+    let guest = enter(port, "bob", "Bo").await;
+    // They start with the same items.
+    let both = [&first[..], &first[..]].concat();
+    wait_for_items(&file, &both).await;
+    drop(guest);
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", owner);
     let add = named(GameAction::HouseAddPermanentGuest as u32, "Bo");
@@ -1778,8 +1782,8 @@ async fn worker_d1_sells_a_house_once() {
         client.send(0xF7B1, &words(&[0, pay, crystal.id, 1, *item]));
         client.wait_for(answer);
     }
-    // The first stack is gone, and what they started with is still there.
-    let mut left = first.clone();
+    // The first stack is gone, and what they and Bo started with is still there.
+    let mut left = both;
     left.push((273, 5_000));
     wait_for_items(&file, &left).await;
     let days = |days: u32| {
