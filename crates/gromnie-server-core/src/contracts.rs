@@ -1,5 +1,6 @@
 //! Contracts: the quests that players see on a list of their own, with how far they
-//! got. NPCs give them out (see `npc_emotes`), and players can abandon them.
+//! got. NPCs give them out (see `npc_emotes`), and so do
+//! items that are used up for it. Players can abandon them.
 //!
 //! In `contract_definitions` in the world database is which stamps start and finish
 //! the quest of each (see `stamps`). The client has everything else about them. In
@@ -7,9 +8,8 @@
 //! far they got follows from their stamps, so it isn't stored.
 //!
 //! TODO: The client's data also has contracts with a progress, such as how many
-//! monsters someone killed, and with a time until they can be done again. Players
-//! could have 100 at most, and got most of them by using an item. Picking up an item
-//! can also give a stamp, but no contract here follows one of those.
+//! monsters someone killed, and with a time until they can be done again. Picking up an
+//! item can also give a stamp, but no contract here follows one of those.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,14 +20,18 @@ use serde::Deserialize;
 use crate::npcs::{ANY, Column, table, table_name};
 use crate::stamps::{BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST};
 
+/// How many contracts someone can have. In retail's captures, six tables have exactly
+/// this many, and none has more. ACE has the same limit.
+pub const MAX_CONTRACTS: usize = 100;
+
 /// A contract as it's stored: a row of `contract_definitions`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ContractRecord {
     /// `ContractId`
     pub id: u32,
-    /// The quest whose stamp says that they're working on it.
+    /// The quest whose stamp says that they're working on it, or empty.
     pub started: String,
-    /// The quest whose stamp says that they're done.
+    /// The quest whose stamp says that they're done, or empty.
     pub finished: String,
 }
 
@@ -110,9 +114,10 @@ impl Tracker {
     }
 
     fn stage(&self, contract: &Contract) -> ContractStage {
-        if self.quests.contains(&contract.finished) {
+        let did = |quest: &String| !quest.is_empty() && self.quests.contains(quest);
+        if did(&contract.finished) {
             ContractStage::DoneOrPendingRepeat
-        } else if self.quests.contains(&contract.started) {
+        } else if did(&contract.started) {
             ContractStage::InProgress
         } else {
             ContractStage::New
@@ -156,7 +161,7 @@ impl Tracker {
 
 /// TODO: These are temporary, until there's data for all contracts. The names of the
 /// quests are those in the client's own list of contracts.
-pub(crate) fn temporary() -> [ContractRecord; 2] {
+pub(crate) fn temporary() -> [ContractRecord; 5] {
     let contract = |id: ContractId, started: &str, finished: &str| ContractRecord {
         id: id as u32,
         started: started.into(),
@@ -173,14 +178,32 @@ pub(crate) fn temporary() -> [ContractRecord; 2] {
             BARTENDER_QUEST,
             PATHWARDEN_QUEST,
         ),
+        // Nobody can do these quests yet. The first two can also be done again after a
+        // time: their stamps for that are DrudgeHideoutCompleted_1111 and
+        // HoltburgRedoubtCompleted_1111.
+        contract(
+            ContractId::Contract191DrudgeHideout,
+            "HoltburgAfrinDrudge1204",
+            "",
+        ),
+        contract(
+            ContractId::Contract192HoltburgRedoubt,
+            "AntiquePlatterQuest",
+            "",
+        ),
+        contract(
+            ContractId::Contract199FacilityHub,
+            "",
+            "FaciltyHubFound_1111",
+        ),
     ]
 }
 
 /// The columns of `contract_definitions`, apart from `temporary`.
 const COLUMNS: [(&str, Column); 3] = [
     ("id", ANY),
-    ("started", Column::Name),
-    ("finished", Column::Name),
+    ("started", Column::Text),
+    ("finished", Column::Text),
 ];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -283,6 +306,18 @@ mod tests {
         let mut late = Tracker::default();
         late.stamp(BARTENDER_QUEST.into());
         assert_eq!(add(&mut late, BARKEEPER), Some(Done as u32));
+    }
+
+    #[test]
+    fn a_contract_can_have_no_quest_that_starts_or_finishes_it() {
+        let quests = vec![String::new(), "HoltburgAfrinDrudge1204".into()];
+        let contracts = vec![
+            ContractId::Contract191DrudgeHideout as u32,
+            ContractId::Contract199FacilityHub as u32,
+        ];
+        let tracker = Tracker::new(Tracked { contracts, quests }, &known());
+        let stages = tracker.contracts().map(|(_, stage)| stage as u32);
+        assert_eq!(stages.collect::<Vec<_>>(), [InProgress as u32, New as u32]);
     }
 
     #[test]

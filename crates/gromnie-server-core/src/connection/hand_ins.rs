@@ -101,16 +101,20 @@ impl Talk {
     /// The player abandoned this contract, so it isn't theirs anymore when the NPC gets
     /// to it.
     pub(super) fn forget_contract(&mut self, number: u32) {
-        for line in &mut self.lines {
-            if matches!(&line.news, News::Contract(contract) if contract.number() == number) {
-                line.news = News::Nothing;
-            }
-        }
+        forget_contract(&mut self.lines, number);
     }
 
     /// How long until the next line.
     pub(super) fn time_left(&self, now: f64) -> Duration {
         time_left(self.next_at, now, MAX_DURATION)
+    }
+}
+
+fn forget_contract(lines: &mut VecDeque<Line>, number: u32) {
+    for line in lines {
+        if matches!(&line.news, News::Contract(contract) if contract.number() == number) {
+            line.news = News::Nothing;
+        }
     }
 }
 
@@ -347,7 +351,7 @@ impl Connection {
         };
         let mut stats = old_stats.clone();
         stats.gain_experience(experience(&steps));
-        let hand_in = HandIn {
+        let mut hand_in = HandIn {
             deal: exchange.deal.clone(),
             old_stats,
             stats,
@@ -357,6 +361,13 @@ impl Connection {
             }),
         };
         let locks = self.lock_items(None).await.ok_or_else(failed)?;
+        // Like an item that doesn't fit, a contract is lost.
+        let mut lost_contract = None;
+        if let Some(contract) = hand_in.contract
+            && !self.has_room_for(contract).await.ok_or_else(failed)?
+        {
+            lost_contract = hand_in.contract.take();
+        }
         // A lot can happen while the store is busy.
         self.npc_in_reach(npc.id)?;
         let now = (self.now_fn)();
@@ -412,7 +423,10 @@ impl Connection {
         let gifts = fit
             .into_iter()
             .map(|fits| if fits { given.next() } else { None });
-        let lines = lines(npc, steps, hand_in.old_stats.clone(), gifts.collect());
+        let mut lines = lines(npc, steps, hand_in.old_stats.clone(), gifts.collect());
+        if let Some(contract) = lost_contract {
+            forget_contract(&mut lines, contract);
+        }
         let talk = self.start_talking(npc, lines, Some(hand_in), outputs);
         Ok(talk.await)
     }

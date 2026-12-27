@@ -1,16 +1,19 @@
-//! What the client is told about contracts, and abandoning them.
+//! What the client is told about contracts, using items that give one, and abandoning
+//! them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{ContractStage, GameEvent};
+use asheron_rs::enums::{ContractStage, GameEvent, PropertyInt, WeenieError};
 use asheron_rs::gameevents::{
     SocialSendClientContractTracker, SocialSendClientContractTrackerTable,
 };
 use asheron_rs::types::{ContractTracker, ContractTrackerTable, PackableHashTable};
 
 use super::Connection;
-use crate::contracts::{Contract, Tracker};
+use crate::contracts::{Contract, MAX_CONTRACTS, Tracked, Tracker};
+use crate::hand_ins::HandIn;
+use crate::items::is_item_id;
 use crate::protocol;
 use crate::store::StoreError;
 
@@ -100,6 +103,110 @@ impl Connection {
         let changed = self.flow.tracker.stamp(quest).into_iter();
         let outputs = changed.flat_map(|(it, stage)| self.build_contract(&it, stage, false, false));
         outputs.collect()
+    }
+
+    /// Whether the character can get this contract, or has it already. `None` if the store
+    /// fails. That's only right as long as the character is locked.
+    pub(super) async fn has_room_for(&self, contract: u32) -> Option<bool> {
+        let (character_id, _) = self.actor_identity();
+        match self.store.tracked(character_id).await {
+            Ok(Tracked { contracts, .. }) => {
+                Some(contracts.len() < MAX_CONTRACTS || contracts.contains(&contract))
+            }
+            Err(err) => {
+                self.log(&format!("STORE_ERROR tracked({character_id}): {err}"));
+                None
+            }
+        }
+    }
+
+    /// Use an item that gives a contract. Returns `None` if it isn't one that the
+    /// character has. As in retail, that uses the item up, also if they have its contract
+    /// already, and then they're told nothing else.
+    ///
+    /// TODO: Retail also had these items share a cooldown of 2 seconds.
+    pub(super) async fn use_contract_item(
+        &mut self,
+        id: u32,
+    ) -> Result<Option<Vec<Vec<u8>>>, WeenieError> {
+        // NPCs and players can't be in anyone's inventory.
+        if !is_item_id(id) {
+            return Ok(None);
+        }
+        let failed = WeenieError::ActionCancelled;
+        let (character_id, _) = self.actor_identity();
+        let inventory = self.load_items(character_id).await;
+        let inventory = inventory.ok_or(failed.clone())?;
+        let Ok(item) = inventory.carried(id) else {
+            return Ok(None);
+        };
+        let Some(number) = item.stack.definition.contract else {
+            return Ok(None);
+        };
+        if self.is_traded(id) {
+            return Err(WeenieError::TradeItemBeingTraded);
+        }
+        let contract = match self.world.contracts(&*self.store).await {
+            Ok((all, _)) => all.get(&number).cloned(),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR contracts: {err}"));
+                return Err(failed);
+            }
+        };
+        let Some(contract) = contract else {
+            let class = item.stack.class();
+            self.log(&format!("UNKNOWN_CONTRACT {number} of item {class}"));
+            return Err(failed);
+        };
+        let exchange = inventory.hand_in(Some(id), &[]);
+        let mut exchange = exchange.map_err(|_| failed.clone())?;
+
+        let _locks = self.lock_items(None).await.ok_or(failed.clone())?;
+        match self.has_room_for(number).await {
+            Some(true) => {}
+            // It isn't known what retail did: the captures don't show it.
+            Some(false) => return Err(WeenieError::None),
+            None => return Err(failed),
+        }
+        let stats = match self.store.get_stats(character_id).await {
+            // Everyone in the world has some.
+            Ok(stats) => stats.ok_or(failed.clone())?,
+            Err(err) => {
+                self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
+                return Err(failed);
+            }
+        };
+        let hand_in = HandIn {
+            deal: exchange.deal.clone(),
+            old_stats: stats.clone(),
+            stats,
+            contract: Some(number),
+        };
+        let moved = match self.store.hand_in(character_id, &hand_in).await {
+            Ok(Some(moved)) => moved,
+            other => {
+                self.log(&match other {
+                    Err(err) => format!("STORE_ERROR hand_in({character_id}): {err}"),
+                    Ok(_) => format!("OUTDATED_CONTRACT_ITEM of {character_id}"),
+                });
+                return Err(failed);
+            }
+        };
+        let (mut outputs, old) =
+            self.settle_exchange("Contract", id, &inventory, &mut exchange, moved);
+        let burden = self.flow.load.burden();
+        if burden != old.burden() {
+            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
+        }
+        outputs.extend(self.build_new_contract(contract));
+        outputs.extend(self.build_use_done(WeenieError::None));
+        for item in &exchange.taken {
+            outputs.extend(match item.stack.amount {
+                0 => self.build_item_gone(item.id),
+                _ => self.build_stack_size(item),
+            });
+        }
+        Ok(Some(outputs))
     }
 
     /// The player doesn't want a contract anymore. Returns what the client is told, which

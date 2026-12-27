@@ -265,7 +265,7 @@ impl Session {
             (Some(_), false) => Stance::OneHanded,
             (Some(_), true) => Stance::OneHandedAndShield,
             (None, _) if self.held.is_empty() => Stance::BareHands,
-            // TODO: In retail, a shield alone was fine too.
+            // TODO: Fighting with only a shield.
             (None, _) => Stance::Peace,
         }
     }

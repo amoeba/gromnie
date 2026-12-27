@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AttunedStatus, BondedStatus, CombatUse, CoverageMask, DamageType, EquipMask, ItemType,
-    ObjectDescriptionFlag, SkillId, Usable,
+    AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, DamageType, EquipMask,
+    IconHighlight, ItemType, ObjectDescriptionFlag, SkillId, Usable,
 };
 use serde::Deserialize;
 
@@ -47,6 +47,8 @@ pub struct Definition {
     pub icon: u32,
     pub icon_overlay: Option<u32>,
     pub icon_underlay: Option<u32>,
+    /// `IconHighlight`: the glow around the icon.
+    pub icon_effects: Option<u32>,
     pub setup_id: u32,
     pub sounds: Option<u32>,
     pub effects: Option<u32>,
@@ -81,6 +83,8 @@ pub struct Definition {
     pub bonded: Option<u8>,
     /// What someone did who takes one that the world has: see `placements`.
     pub quest: Option<String>,
+    /// The number of the contract that using it gives: see `contracts`.
+    pub contract: Option<u32>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
     /// The most that it does, if it's a weapon. The rest of this is for those too:
@@ -106,7 +110,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 35] = [
+const COLUMNS: [(&str, Column); 37] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -118,6 +122,7 @@ const COLUMNS: [(&str, Column); 35] = [
     ("icon", Column::Number),
     ("icon_overlay", Column::OptionalNumber),
     ("icon_underlay", Column::OptionalNumber),
+    ("icon_effects", Column::OptionalNumber),
     ("setup_id", Column::Number),
     ("sounds", Column::OptionalNumber),
     ("effects", Column::OptionalNumber),
@@ -136,6 +141,7 @@ const COLUMNS: [(&str, Column); 35] = [
     ("attuned", Column::OptionalCapacity),
     ("bonded", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
+    ("contract", Column::OptionalNumber),
     ("description", Column::OptionalText),
     ("damage", Column::OptionalNumber),
     ("damage_variance", Column::OptionalShade),
@@ -247,6 +253,7 @@ impl Definition {
             self.icon.to_string(),
             number(self.icon_overlay),
             number(self.icon_underlay),
+            number(self.icon_effects),
             self.setup_id.to_string(),
             number(self.sounds),
             number(self.effects),
@@ -265,6 +272,7 @@ impl Definition {
             number(self.attuned.map(Into::into)),
             number(self.bonded.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), text),
+            number(self.contract),
             self.description.as_deref().map_or("NULL".into(), text),
             number(self.damage),
             length(self.damage_variance),
@@ -279,7 +287,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 22] {
+pub(crate) fn temporary() -> [Definition; 25] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -292,6 +300,7 @@ pub(crate) fn temporary() -> [Definition; 22] {
         icon,
         icon_overlay: None,
         icon_underlay: None,
+        icon_effects: None,
         setup_id,
         sounds: Some(0x2000_0014),
         effects: Some(0x3400_002B),
@@ -310,6 +319,7 @@ pub(crate) fn temporary() -> [Definition; 22] {
         attuned: None,
         bonded: None,
         quest: None,
+        contract: None,
         description: None,
         damage: None,
         damage_variance: None,
@@ -361,6 +371,20 @@ pub(crate) fn temporary() -> [Definition; 22] {
         quest: Some(quest.into()),
         description: Some(description.into()),
         ..definition
+    };
+    // Retail's also shared a cooldown of 2 seconds.
+    let contract = |class, name: &str, contract: ContractId, description: &str| Definition {
+        kind: ItemType::GEM.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
+        target_kind: Some(ItemType::CREATURE.bits()),
+        icon_effects: Some(IconHighlight::POISONED.bits()),
+        value: 100,
+        burden: 0,
+        max_stack: 1,
+        bonded: Some(BondedStatus::Bonded as u8),
+        contract: Some(contract as u32),
+        description: Some(description.into()),
+        ..food(class, name, None, 0x6FD9, 0x0200_00D5)
     };
     [
         food(258, "Apple", None, 0x1049, 0x0200_00EB),
@@ -628,6 +652,27 @@ pub(crate) fn temporary() -> [Definition; 22] {
                 0x0200_0181,
             )
         },
+        // Retail's Barkeeper Wilomine in Holtburg sold these three. The texts are from
+        // ACE's world data (v0.9.296), as nobody examined one in the captures.
+        contract(
+            44900,
+            "Contract for Drudge Hideout",
+            ContractId::Contract191DrudgeHideout,
+            "Alfrin needs a brave warrior to retrieve his stolen supplies.",
+        ),
+        contract(
+            44902,
+            "Contract for Holtburg Redoubt",
+            ContractId::Contract192HoltburgRedoubt,
+            "Worcer needs help in retrieving lost items from the Holtburg Redoubt.",
+        ),
+        // Retail spelled it like this.
+        contract(
+            44907,
+            "Contract for Facilty Hub",
+            ContractId::Contract199FacilityHub,
+            "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
+        ),
     ]
 }
 
