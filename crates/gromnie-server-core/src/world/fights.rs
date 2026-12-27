@@ -186,6 +186,19 @@ impl Fight {
             _ => true,
         }
     }
+
+    /// Number a monster's swing for one client, which was told about this many of
+    /// each monster. Monsters can stand around for as long as the server runs, and
+    /// clients don't show someone new with a number over 0x3FFF: see
+    /// `emotes::Gestures`.
+    pub(super) fn counted(mut self, swings: &mut BTreeMap<u32, u16>) -> Self {
+        if let Self::MonsterSwing(strike) = &mut self {
+            let count = swings.entry(strike.by).or_default();
+            *count = count.wrapping_add(1);
+            strike.state.sequences.gestures = *count;
+        }
+        self
+    }
 }
 
 /// What a player asked for.

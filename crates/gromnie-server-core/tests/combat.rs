@@ -665,6 +665,28 @@ async fn monsters_attack_players_who_come_close() {
     assert!(own_health(&seen).is_empty());
 }
 
+/// Clients take a number that's much too high for an old one, and don't show the
+/// swing then. So how often a monster swung before doesn't matter.
+#[tokio::test]
+async fn whoever_comes_later_counts_the_swings_of_a_monster_from_the_start() {
+    let monster = fighter();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, _) = enter(&server, "ari").await;
+    let before = swings(&pass(&server, &mut ari, 10), monster.id).len();
+    assert!(before > 0);
+    let (mut bo, _) = enter(&server, "bo").await;
+    let numbers = |received: &[Received]| -> Vec<u16> {
+        let swings = swings(received, monster.id).into_iter();
+        swings.map(|(_, number, _)| number).collect()
+    };
+    let seen = numbers(&pass(&server, &mut bo, 10));
+    assert!(!seen.is_empty());
+    assert_eq!(seen, Vec::from_iter(1..=seen.len() as u16));
+    let own = numbers(&ari.pushed());
+    let next = before as u16 + 1;
+    assert_eq!(own.first(), Some(&next), "it goes on for others");
+}
+
 #[tokio::test]
 async fn monsters_calm_down_once_nobody_is_close() {
     let monster = fighter();

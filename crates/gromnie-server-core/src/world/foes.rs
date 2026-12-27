@@ -53,7 +53,6 @@ impl Living {
         state.motion.fights = self.is_roused;
         state.sequences.movement = self.motions;
         state.sequences.position = self.motions;
-        state.sequences.gestures = self.motions;
         state
     }
 

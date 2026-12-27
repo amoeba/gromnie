@@ -732,6 +732,7 @@ impl World {
             seen_items: BTreeMap::new(),
             seen_npcs: BTreeMap::new(),
             seen_monsters: BTreeMap::new(),
+            seen_swings: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
             seen_fixtures: BTreeMap::new(),
             attempts: examine::Attempts::default(),
@@ -894,6 +895,10 @@ pub(crate) struct Presence {
     seen_npcs: BTreeMap<u32, Shown>,
     /// The same for monsters.
     seen_monsters: BTreeMap<u32, Shown>,
+    /// How many swings of each monster the client was told about, since the player
+    /// entered the world. A client may still know a monster that it's told about
+    /// again, so these go on then.
+    seen_swings: BTreeMap<u32, u16>,
     /// The same for portals.
     seen_portals: BTreeMap<u32, Shown>,
     /// The same for fixtures.
@@ -1215,7 +1220,9 @@ impl Presence {
         let fights = fights
             .into_iter()
             .filter(|it| it.is_seen_by(self.character, now, &mut self.seen, &self.seen_monsters));
-        sightings.extend(fights.map(Sighting::Fight));
+        let swings = &mut self.seen_swings;
+        let counted = fights.map(|fight| fight.counted(swings));
+        sightings.extend(counted.map(Sighting::Fight));
         // The client gets to know these again, so whoever holds them has to come
         // after that.
         let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
