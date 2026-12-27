@@ -3,16 +3,17 @@
 //! They're in the world database, as two tables like those of NPCs:
 //! `monster_definitions` and `monster_placements`. How they attack is in a third one,
 //! `monster_attacks`, which spells they cast in `monster_spells`, what their corpses hold in
-//! `monster_drops`, and which textures they have instead of their setup's in
-//! `monster_textures`. The server reads them once, so changes need a restart. What happens
+//! `monster_drops`, what they hold in `monster_holds`, and which textures they have instead
+//! of their setup's in `monster_textures`. The server reads them once, so changes need a restart. What happens
 //! to a monster is only in memory: see `world::monsters`.
 //!
 //! TODO: How they look is one setup in one color: many of retail's also had other body
-//! parts, or held something.
+//! parts. What they can hold is only a bow with arrows.
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, MaterialType};
 use serde::Deserialize;
 
+use crate::bows::{TRAINING_ARROW, YUMI};
 use crate::combat::{Damage, Swing};
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
@@ -51,6 +52,8 @@ const MAX_ATTACKS: usize = 32;
 const MAX_SPELLS: usize = 32;
 /// How many kinds of items its corpse can hold.
 const MAX_DROPS: usize = 32;
+/// How many things it can hold: one in each hand.
+const MAX_HELD: usize = 2;
 /// How many textures it can have. Clients are told the number in one byte.
 const MAX_TEXTURES: usize = 255;
 /// The first and the last of the client's commands for attacks without weapons.
@@ -87,10 +90,13 @@ pub struct MonsterRecord {
     /// The same for piercing, which arrows do.
     pub pierce_armor: u32,
     pub pierce_resistance: f32,
-    /// How good it is at hitting in melee, attributes included.
+    /// How good it is at hitting with what it fights with, attributes included: its bow if
+    /// it holds one, and otherwise its body.
     pub melee_attack: u32,
     /// How good it is at War Magic, attributes included.
     pub war_magic: u32,
+    /// The attribute that makes its hits stronger. For a monster with a bow, that's
+    /// coordination.
     pub strength: u32,
     pub quickness: u32,
     /// How good it is at running, attributes included.
@@ -118,6 +124,9 @@ pub struct MonsterRecord {
     pub spells: Vec<KnownSpellRecord>,
     /// What its corpse holds, in the order of the classes.
     pub drops: Vec<DropRecord>,
+    /// What it has in its hands, in the order of the classes: nothing, or a bow and arrows
+    /// for it. With those, it shoots at players instead of any of its `attacks`.
+    pub holds: Vec<HoldRecord>,
     /// What the client shows when the monster is selected, without the 0x06000000
     /// that such IDs start with.
     pub icon: u32,
@@ -150,6 +159,9 @@ pub struct MonsterRecord {
     /// How far it goes from this place, in meters. The server doesn't know where walls,
     /// trees and hills are, so this has to be open and flat ground. With 0, it stays where
     /// it is, and only fights those whom it can reach from there.
+    ///
+    /// One with a bow always stays where it is. This is how far away a player can get
+    /// before it gives them up.
     pub home_radius: f32,
 }
 
@@ -209,6 +221,14 @@ pub struct DropRecord {
     /// What makes it different from others of its class, as text like that in the
     /// column of the same name in `items`. Empty if it's what its definition says.
     pub own_values: String,
+}
+
+/// Something that a monster holds, as it's stored: a row of `monster_holds`. It never leaves
+/// it, so nobody can get it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HoldRecord {
+    /// The class of the item.
+    pub item: u32,
 }
 
 /// What a monster leaves in its corpse.
@@ -351,6 +371,8 @@ pub(crate) struct Monster {
     pub(crate) attacks: Vec<Attack>,
     pub(crate) spells: Vec<KnownSpellRecord>,
     drops: Vec<Drop>,
+    /// The classes of what it holds.
+    pub(crate) holds: Vec<u32>,
     pub(crate) icon: u32,
     pub(crate) setup: u32,
     pub(crate) motions: u32,
@@ -394,6 +416,7 @@ impl MonsterRecord {
             && self.textures.len() <= MAX_TEXTURES
             && (0.0..=MAX_HEIGHT).contains(&self.height)
             && self.drops.len() <= MAX_DROPS
+            && self.holds.len() <= MAX_HELD
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
         let attacks = self.attacks.iter().map(AttackRecord::attack);
@@ -446,6 +469,7 @@ impl MonsterRecord {
             attacks,
             spells: self.spells,
             drops,
+            holds: self.holds.iter().map(|held| held.item).collect(),
             icon: self.icon,
             setup: self.setup,
             motions: self.motions,
@@ -501,7 +525,25 @@ impl MonsterRecord {
 /// kinds. How good it is at War Magic is from there too, with ACE's formula: 30, and a
 /// quarter of 120 for its focus and self. TODO: The other three are Acid Stream I, Shock Wave
 /// II and Drain Stamina Other I.
-pub fn temporary() -> [MonsterRecord; 3] {
+///
+/// The Small Shadow Child stands about 1.2 km north-northeast of where new characters arrive,
+/// at the place where a capture shows one with a bow. The nearest tree is 13 m away. Its
+/// level, its health and its attributes were the same in the captures as in ACE World, so
+/// the rest of how well it fights is from there: its skill with a bow is 80, and half of its
+/// coordination of 80. That one has no bow in ACE World, though. In the captures, 17 of 38
+/// had this Yumi and an Arrow, and others had other bows, or none.
+///
+/// The number of that Arrow was 47057, which ACE World doesn't have, so nobody knows how much
+/// damage it did. The one here has the same name, model and icon, and the damage of ACE's
+/// ordinary arrows.
+///
+/// From how far away it notices players is from ACE World: 17 m. In the captures, most of
+/// them went on until the player was 25 to 30 m away. TODO: Some of them had an elemental bow,
+/// or only fists, and took to those after their arrows had hit something else. They also cast
+/// Frost Bolts now and then. In ACE World, one's corpse has random treasure.
+///
+/// TODO: They were half transparent.
+pub fn temporary() -> [MonsterRecord; 4] {
     let [high, medium, low] =
         [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low].map(|height| height as u32);
     let fist = |command: Command, height, target_height, lands, lasts| AttackRecord {
@@ -589,6 +631,7 @@ pub fn temporary() -> [MonsterRecord; 3] {
             single(CHAINMAIL_GIRTH, girth),
             single(WAR_AXE, axe),
         ],
+        holds: Vec::new(),
         icon: 0x1035,
         setup: 0x0200_07DD,
         motions: 0x0900_0008,
@@ -723,7 +766,56 @@ pub fn temporary() -> [MonsterRecord; 3] {
         home_radius: 12.0,
         ..drudge.clone()
     };
-    [drudge, rat, golem]
+    let shadow_child = MonsterRecord {
+        id: 0x7EDE_E104,
+        class: 6535,
+        name: "Small Shadow Child".into(),
+        kind: 22, // Shadow
+        level: 8,
+        health: 40,
+        melee_defense: 104,
+        missile_defense: 114,
+        magic_defense: 57,
+        bludgeon_armor: 59,
+        bludgeon_resistance: 0.67,
+        slash_armor: 80,
+        slash_resistance: 1.0,
+        pierce_armor: 49,
+        pierce_resistance: 0.5,
+        melee_attack: 120,
+        strength: 80, // Coordination
+        quickness: 100,
+        run: 100,
+        walk_speed: 1.1538,
+        run_speed: 4.0,
+        radius: 0.6788,
+        awareness: 17.0,
+        stops_at: 0.0,
+        falls_for: 1.1,
+        attacks: Vec::new(),
+        drops: Vec::new(),
+        holds: [YUMI, TRAINING_ARROW]
+            .map(|item| HoldRecord { item })
+            .to_vec(),
+        icon: 0x1BBD,
+        setup: 0x0200_0001,
+        motions: 0x0900_0001,
+        sounds: 0x2000_00B2,
+        effects: 0x3400_0063,
+        height: 1.835,
+        scale: 0.5,
+        base_palette: 0x0400_007E,
+        palette: 0x0400_0F9C,
+        cell: 0xABB9_0027,
+        x: 99.4446,
+        y: 164.2609,
+        z: 94.0025,
+        qw: 0.99215,
+        qz: -0.12507,
+        home_radius: 30.0,
+        ..drudge.clone()
+    };
+    [drudge, rat, golem, shadow_child]
 }
 
 impl Monster {
@@ -838,6 +930,9 @@ const DROP_COLUMNS: [(&str, Column); 5] = [
     ("own_values", Column::Text),
 ];
 
+/// The columns of `monster_holds`, apart from `temporary`.
+const HOLD_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("item", CLASS)];
+
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
@@ -951,6 +1046,16 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         2,
         &drops.collect::<Vec<_>>(),
     );
+    let holds = monsters.iter().flat_map(|monster| {
+        let row = |held: &HoldRecord| format!("{}, {}", monster.class, held.item);
+        monster.holds.iter().map(row)
+    });
+    let holds = table(
+        &table_name(prefix, "monster_holds"),
+        &HOLD_COLUMNS,
+        2,
+        &holds.collect::<Vec<_>>(),
+    );
     let attacks = table(
         &table_name(prefix, "monster_attacks"),
         &ATTACK_COLUMNS,
@@ -969,19 +1074,28 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         1,
         &placements,
     );
-    format!("{definitions} {placements} {attacks} {spells} {textures} {drops}")
+    format!("{definitions} {placements} {attacks} {spells} {textures} {drops} {holds}")
 }
 
 /// Selects `monster`: a `MonsterRecord` as JSON. Leaves out placements of a class
 /// that has no definition.
 pub fn list(prefix: Option<&str>) -> String {
-    let [definitions, placements, attacks, spells, textures, drops] = [
+    let [
+        definitions,
+        placements,
+        attacks,
+        spells,
+        textures,
+        drops,
+        holds,
+    ] = [
         "monster_definitions",
         "monster_placements",
         "monster_attacks",
         "monster_spells",
         "monster_textures",
         "monster_drops",
+        "monster_holds",
     ]
     .map(|name| table_name(prefix, name));
     let of_placement = placement_columns();
@@ -1005,8 +1119,9 @@ pub fn list(prefix: Option<&str>) -> String {
     let spells = list(&spells, &SPELL_COLUMNS, "spell");
     let textures = list(&textures, &TEXTURE_COLUMNS, "part, old");
     let drops = list(&drops, &DROP_COLUMNS, "item");
+    let holds = list(&holds, &HOLD_COLUMNS, "item");
     format!(
-        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'holds', {holds}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -1028,7 +1143,7 @@ mod tests {
     /// Rats walked up to 3.2 m/s. The rates are those that retail told clients.
     #[test]
     fn monsters_are_as_fast_as_in_the_captures() {
-        let [drudge, rat, golem] = temporary().map(|record| record.monster().unwrap().legs);
+        let [drudge, rat, golem, _] = temporary().map(|record| record.monster().unwrap().legs);
         let round = |legs: Legs| {
             let numbers = [legs.run_rate.into(), legs.run_speed, legs.walk_speed];
             numbers.map(|number: f64| (number * 100.0).round() / 100.0)
@@ -1040,13 +1155,14 @@ mod tests {
 
     #[test]
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
-        let [.., good] = temporary();
+        let [drudge, _, good, child] = temporary();
         let good = MonsterRecord {
-            drops: temporary()[0].drops.clone(),
+            drops: drudge.drops,
+            holds: child.holds,
             ..good
         };
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 53] = [
+        let changes: [fn(&mut MonsterRecord); 54] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -1100,6 +1216,7 @@ mod tests {
             |monster| monster.drops = vec![monster.drops[0].clone(); MAX_DROPS + 1],
             |monster| monster.drops[1].own_values = "armor=many".into(),
             |monster| monster.drops[1].most = 2, // Only single items have their own values
+            |monster| monster.holds = vec![monster.holds[0].clone(); MAX_HELD + 1],
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut monster = good.clone();
@@ -1110,7 +1227,7 @@ mod tests {
 
     #[test]
     fn a_corpse_has_each_amount_equally_often() {
-        let [drudge, rat, _] = temporary().map(|record| record.monster().unwrap());
+        let [drudge, rat, _, child] = temporary().map(|record| record.monster().unwrap());
         let coins = |roll: f64| {
             let left = drudge.leaves(|| roll);
             assert_eq!(left[0].class, PYREAL);
@@ -1118,5 +1235,8 @@ mod tests {
         };
         assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [1, 24, 46]);
         assert_eq!(rat.leaves(|| 0.5), []);
+        // It has a bow, but that isn't for players.
+        assert_eq!(child.holds, [YUMI, TRAINING_ARROW]);
+        assert_eq!(child.leaves(|| 0.5), []);
     }
 }

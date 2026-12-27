@@ -166,6 +166,7 @@ impl Living {
         self.fate = Fate::Alive;
         self.stage = None;
         self.plan = None;
+        self.put_arrow_away();
         self.is_roused = false;
         self.regeneration = Regeneration::default();
         self.harm = Harm::default();
