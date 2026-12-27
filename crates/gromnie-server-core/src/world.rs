@@ -829,6 +829,7 @@ impl World {
             seen_swings: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
             seen_fixtures: BTreeMap::new(),
+            pace: Default::default(),
             attempts: examine::Attempts::default(),
         }
     }
@@ -1011,6 +1012,8 @@ pub(crate) struct Presence {
     seen_portals: BTreeMap<u32, Shown>,
     /// The same for fixtures, and what the client was told about each.
     seen_fixtures: BTreeMap<u32, fixtures::Seen>,
+    /// How many of them can come at once.
+    pace: view::Pace,
     attempts: examine::Attempts,
 }
 
@@ -1309,8 +1312,15 @@ impl Presence {
         }
     }
 
+    /// How long until the client can be told about more of what came into sight, if
+    /// something of that waits.
+    pub(crate) fn sees_more_in(&self, now: f64) -> Option<Duration> {
+        self.pace.wakes_in(now)
+    }
+
     /// What changed since the last time in what this character sees.
     pub(crate) fn look(&mut self, now: f64) -> Vec<Sighting> {
+        self.pace.stop();
         let mut state = self.world.lock();
         let Some(session) = state
             .sessions
@@ -1485,6 +1495,7 @@ impl Presence {
             &state.chests,
             &state.homes,
             &mut self.seen_fixtures,
+            &mut self.pace,
         ));
         sightings
     }

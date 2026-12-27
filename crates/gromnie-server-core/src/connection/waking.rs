@@ -24,6 +24,7 @@ impl Connection {
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
         let bolt = bolt.map(Duration::from_secs_f64);
+        let view = self.presence.as_ref().and_then(|it| it.sees_more_in(now));
         let earned = self.earned_in(now);
         let enchantment = self.enchantment_ends_in(now);
         let vitae = self.vitae_ends_in(now);
@@ -36,7 +37,11 @@ impl Connection {
             .chain(recalling)
             .chain(casting);
         let actions = actions.chain(errand).chain(earned);
-        let actions = actions.chain(enchantment).chain(vitae).chain(bolt);
+        let actions = actions
+            .chain(enchantment)
+            .chain(vitae)
+            .chain(bolt)
+            .chain(view);
         let corpse = self.has_to_leave_corpse().then_some(Duration::ZERO);
         talks.chain(actions).chain(corpse).min()
     }
@@ -58,6 +63,10 @@ impl Connection {
         outputs.extend(self.go_on_with_bolts());
         outputs.extend(self.leave_corpse().await);
         let now = (self.now_fn)();
+        let view = self.presence.as_ref().and_then(|it| it.sees_more_in(now));
+        if view.is_some_and(|left| left.is_zero()) {
+            outputs.extend(self.build_sightings());
+        }
         if self.may_have_lost_house {
             outputs.extend(self.finish_loss().await);
             return outputs;
