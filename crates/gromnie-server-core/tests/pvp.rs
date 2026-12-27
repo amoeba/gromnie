@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    AttackHeight, CharacterErrorType, ChatFragmentType, CombatMode, Command, CurVitalId,
+    AttackHeight, CharacterErrorType, ChatFragmentType, CombatMode, Command, CurVitalId, EquipMask,
     GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage, Sound, WeenieError,
     WeenieErrorWithString,
 };
@@ -30,11 +30,11 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::MovementData;
 use common::allegiance::{events, words};
 use common::examining::event;
-use common::items::{PYREAL, read, stand_at};
+use common::items::{PYREAL, read, stand_at, wear};
 use common::looks::object;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::Stack;
+use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::portals::{PortalRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Played, Store};
 
@@ -534,6 +534,42 @@ async fn being_attacked_by_a_killer_costs_stamina() {
         let stamina: Vec<u32> = stamina.collect();
         // It comes back too, so it only goes down if attacks take some.
         assert_eq!(!stamina.is_sorted(), is_ready, "{stamina:?}");
+    }
+}
+
+#[tokio::test]
+async fn armor_protects_from_killers_too() {
+    /// The Pathwarden Helm and Plate Hauberk, which cover what high attacks hit.
+    const ARMOR: [(u32, EquipMask); 2] = [
+        (33607, EquipMask::HEAD),
+        (
+            33597,
+            EquipMask::CHEST
+                .union(EquipMask::ABDOMEN)
+                .union(EquipMask::UPPER_ARMS)
+                .union(EquipMask::LOWER_ARMS),
+        ),
+    ];
+    // Up to 1.25, or 2.5 for a critical hit, and 0.36 times that with armor, rounded up
+    for is_armored in [true, false] {
+        let store = Arc::new(MemoryStore::new());
+        let server = Server::with_store(store.clone());
+        let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+        for (class, slots) in ARMOR.iter().filter(|_| is_armored) {
+            let found = store.item_definitions(&[*class]).await.unwrap().remove(0);
+            let given = store
+                .give_item("Bo", Stack::new(found, 1).unwrap())
+                .unwrap();
+            let GiveItem::Given(item) = given else {
+                panic!("couldn't give it: {given:?}");
+            };
+            bo.send(wear(item, *slots)).await;
+        }
+        let [by_ari, _] = defeat(&server, &mut ari, &mut bo, bo_id).await;
+        let hits: Vec<CombatHandleAttackerNotificationEvent> =
+            all(&by_ari, GameEvent::CombatHandleAttackerNotificationEvent);
+        let always_1 = hits.iter().all(|hit| hit.damage == 1);
+        assert_eq!(always_1, is_armored, "{hits:?}");
     }
 }
 

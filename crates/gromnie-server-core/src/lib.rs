@@ -76,6 +76,7 @@
 
 mod allegiance;
 pub mod appearance;
+mod armor;
 mod bolts;
 mod charter;
 pub mod chests;

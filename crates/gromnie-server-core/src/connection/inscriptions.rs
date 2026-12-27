@@ -3,12 +3,13 @@
 use asheron_rs::enums::{ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString};
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::types::PackableList;
+use asheron_rs::types::{ArmorProfile, PackableList};
 
 use super::Connection;
-use super::examine::{SPELL_BOOK, int, properties, with_floats};
+use super::examine::{ARMOR_PROFILE, SPELL_BOOK, int, properties, with_floats};
 use super::items::parse;
 use super::spells::layered;
+use crate::armor::Armor;
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::{Definition, Stack, is_item_id};
@@ -37,6 +38,8 @@ pub(super) struct ItemSheet {
     pub(super) description: Option<String>,
     /// The spell that it teaches.
     pub(super) spell: Option<u16>,
+    /// How it protects whoever wears it.
+    pub(super) armor: Option<Armor>,
 }
 
 /// Whether players can inscribe this. The client only offers it for items with
@@ -75,6 +78,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(kit) = &sheet.kit {
         ints.push((PropertyInt::BoostValue, int(kit.bonus)));
     }
+    if let Some(armor) = &sheet.armor {
+        ints.push((PropertyInt::ArmorLevel, int(armor.level)));
+    }
     let bonds = [
         (PropertyInt::Bonded, sheet.bonded),
         (PropertyInt::Attuned, sheet.attuned),
@@ -99,6 +105,20 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         info.spell_book = Some(PackableList {
             count: 1,
             list: vec![layered(spell)],
+        });
+    }
+    if let Some(armor) = sheet.armor {
+        let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] = armor.factors;
+        info.flags |= ARMOR_PROFILE;
+        info.armor_profile = Some(ArmorProfile {
+            prot_slashing: slashing,
+            prot_piercing: piercing,
+            prot_bludgeoning: bludgeoning,
+            prot_cold: cold,
+            prot_fire: fire,
+            prot_acid: acid,
+            prot_nether: 1.0, // For all armor in the captures
+            prot_lightning: lightning,
         });
     }
     info
@@ -146,6 +166,7 @@ impl Connection {
             attuned: stack.definition.attuned,
             description: stack.definition.description.clone(),
             spell: stack.definition.spell,
+            armor: Armor::of(&stack.definition),
         })
     }
 
