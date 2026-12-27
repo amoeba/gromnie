@@ -510,6 +510,7 @@ impl World {
                     definition: placement.definition.clone(),
                     amount: 1,
                     uses: None,
+                    own: None,
                 },
                 container: ON_GROUND,
                 place: 0,

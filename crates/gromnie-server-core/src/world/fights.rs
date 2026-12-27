@@ -169,12 +169,15 @@ pub(crate) enum Fight {
     Fell(Fall),
     /// Dying made the player's character weaker.
     Weakened(Toll),
-    /// Another player killed them, so they aren't a player killer anymore. The number is
-    /// that of the change.
-    Pacified {
+    /// The player isn't a player killer anymore, or is one again, as another one killed
+    /// them. The number is that of the change.
+    Became {
         status: KillerStatus,
         number: u8,
+        reason: WeenieError,
     },
+    /// A player killed a Player Killer. Everyone in the world reads that.
+    Defeat(String),
     /// A player died. Everyone near reads that, and they do too.
     PlayerDied {
         message: String,

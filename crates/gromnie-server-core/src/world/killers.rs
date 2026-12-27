@@ -4,9 +4,9 @@ use asheron_rs::enums::WeenieError;
 
 use super::fights::Fight;
 use super::recalls::Start;
-use super::{Presence, Session};
+use super::{Presence, Session, State};
 use crate::emotes::Deed;
-use crate::killers::KillerStatus;
+use crate::killers::{KillerStatus, is_recovering};
 use crate::movement::Position;
 
 impl Session {
@@ -17,14 +17,49 @@ impl Session {
         self.killer_changes
     }
 
-    /// The player lost a fight with another one, and isn't a player killer anymore. In
-    /// the captures, that was when they came back, and in ACE too
-    /// (`SetMinimumTimeSincePK` in `Player_Death.cs`). Others see it when they look.
+    /// Whether the character has a respite, as another Player Killer killed it.
+    pub(super) fn is_recovering(&self, now: f64) -> bool {
+        let age = self.details.age(now).unwrap_or(0);
+        is_recovering(&self.details.stats, age)
+    }
+
+    /// Another player killed this one, who's back now, and isn't a player killer anymore.
+    /// For a Player Killer, that's until `State::end_respites`.
     pub(super) fn pacify(&mut self) {
-        if self.avatar.killer_status != KillerStatus::Harmless {
-            let status = KillerStatus::Harmless;
-            let number = self.set_killer_status(status);
-            self.tell_own(Fight::Pacified { status, number });
+        let reason = match self.avatar.killer_status {
+            KillerStatus::Harmless => return,
+            KillerStatus::Killer => WeenieError::YouAreTemporarilyNoLongerPK,
+            KillerStatus::Lite => WeenieError::YouAreNonPKAgain,
+        };
+        self.become_killer(KillerStatus::Harmless, reason);
+    }
+
+    fn become_killer(&mut self, status: KillerStatus, reason: WeenieError) {
+        let number = self.set_killer_status(status);
+        self.tell_own(Fight::Became {
+            status,
+            number,
+            reason,
+        });
+    }
+}
+
+impl State {
+    /// Those whose respite is over are Player Killers again.
+    pub(super) fn end_respites(&mut self, now: f64) {
+        let mut changed = Vec::new();
+        for (id, session) in &mut self.sessions {
+            let stats = &session.details.stats;
+            let had_respite = stats.is_player_killer && stats.respite_until.is_some();
+            let is_harmless = session.avatar.killer_status == KillerStatus::Harmless;
+            let is_here = session.details.age(now).is_some() && !session.is_falling();
+            if had_respite && is_harmless && is_here && !session.is_recovering(now) {
+                session.become_killer(KillerStatus::Killer, WeenieError::YouArePKAgain);
+                changed.push((*id, [*session.body.announced(), *session.body.position()]));
+            }
+        }
+        for (id, places) in changed {
+            self.tell_near(places, Some(id));
         }
     }
 }
@@ -36,7 +71,9 @@ impl Presence {
     pub(crate) fn start_pk_lite(&self, now: f64) -> Option<Result<Start, WeenieError>> {
         let mut state = self.world()?;
         let session = state.sessions.get(&self.character)?;
-        if session.avatar.killer_status != KillerStatus::Harmless {
+        // Those who have a respite are still Player Killers for this, as in ACE.
+        let is_killer = session.details.stats.is_player_killer;
+        if is_killer || session.avatar.killer_status != KillerStatus::Harmless {
             return Some(Err(WeenieError::OnlyNonPKsMayEnterPKLite));
         }
         state.start(now, self.character, Deed::ENTER_PK_LITE)

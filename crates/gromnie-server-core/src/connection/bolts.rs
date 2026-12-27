@@ -110,6 +110,7 @@ fn describe_arrow(flying: &Flying, arrow: &Arc<Definition>) -> ItemCreateObject 
             definition: arrow.clone(),
             amount: 1,
             uses: None,
+            own: None,
         },
         container: ON_GROUND,
         place: 0,

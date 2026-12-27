@@ -17,6 +17,8 @@ pub struct CorpseRecord {
     pub gender: u32,
     /// The name of who or what did it.
     pub killer: String,
+    /// If a player killed a Player Killer: the character that may open it too.
+    pub looter: Option<u32>,
     /// `movement::Position::to_text`
     pub place: String,
     /// Since when it's there, in seconds.
@@ -28,7 +30,7 @@ pub struct CorpseRecord {
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let table = table_name(prefix, "player_corpses");
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, character_id INTEGER NOT NULL, name TEXT NOT NULL, heritage_group INTEGER NOT NULL, gender INTEGER NOT NULL, killer TEXT NOT NULL, place TEXT NOT NULL, since REAL NOT NULL, until REAL NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, character_id INTEGER NOT NULL, name TEXT NOT NULL, heritage_group INTEGER NOT NULL, gender INTEGER NOT NULL, killer TEXT NOT NULL, looter INTEGER, place TEXT NOT NULL, since REAL NOT NULL, until REAL NOT NULL);"
     )
 }
 
@@ -36,7 +38,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
 pub fn list(prefix: Option<&str>) -> String {
     let table = table_name(prefix, "player_corpses");
     format!(
-        "SELECT id, character_id, name, heritage_group, gender, killer, place, since, until FROM {table} ORDER BY id"
+        "SELECT id, character_id, name, heritage_group, gender, killer, looter, place, since, until FROM {table} ORDER BY id"
     )
 }
 
@@ -44,7 +46,7 @@ pub fn list(prefix: Option<&str>) -> String {
 pub fn add(prefix: Option<&str>) -> String {
     let table = table_name(prefix, "player_corpses");
     format!(
-        "INSERT INTO {table} (id, character_id, name, heritage_group, gender, killer, place, since, until) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+        "INSERT INTO {table} (id, character_id, name, heritage_group, gender, killer, looter, place, since, until) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
     )
 }
 

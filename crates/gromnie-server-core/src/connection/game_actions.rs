@@ -360,7 +360,7 @@ impl Connection {
     }
 
     /// Change one option. Only those for chat channels, allegiances, gifts, trades,
-    /// attacks, crafting, being examined and appearing offline do something. Returns
+    /// attacks, crafting, defeats, being examined and appearing offline do something. Returns
     /// what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
@@ -380,6 +380,7 @@ impl Connection {
             || self.handle_trade_option(option, on).await
             || self.handle_attack_option(option, on).await
             || self.handle_craft_option(option, on).await
+            || self.handle_defeat_option(option, on).await
         {
             return Vec::new();
         }
@@ -427,6 +428,7 @@ impl Connection {
         self.set_trade_option(first).await;
         self.set_attack_option(first).await;
         self.set_craft_option(first).await;
+        self.set_defeat_option(options).await;
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels

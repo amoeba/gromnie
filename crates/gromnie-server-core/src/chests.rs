@@ -104,10 +104,7 @@ impl ChestRecord {
             let definition = definitions.get(&it.item)?;
             let amount = u16::try_from(it.amount).ok()?;
             let fits = (1..=definition.max_stack).contains(&amount);
-            fits.then_some(NewItem {
-                class: it.item,
-                amount,
-            })
+            fits.then_some(NewItem::new(it.item, amount))
         });
         let contents: Vec<_> = contents.collect::<Option<_>>()?;
         let fits = !self.lock.is_empty() && contents.len() <= TREASURE.items.into();

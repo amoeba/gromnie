@@ -137,6 +137,12 @@ and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
 
+One item can also differ from others of its class: put that in its `own_values`, such as
+`value=697;armor=87;material=57;workmanship=4`. It can have any of those and `damage`, all
+whole numbers. `material` is retail's number for it, such as 57 for brass. The rest is as
+in its definition. Items that come in stacks can't have any, and players don't see an item
+whose `own_values` make no sense, but keep it.
+
 What kinds of items there are is in the `item_definitions` table of the
 `gromnie-world` database. The rows with `temporary` = 1 come with the server,
 which corrects them when it starts, and adds them again if they're gone. To change
@@ -257,7 +263,8 @@ rows of `items` with the ID of the chest or the hook as their `owner`. The next 
 theirs and haven't read so yet.
 
 `player_corpses` has the corpses of players. What's in one is in `items`, with the
-corpse's ID as its `owner`.
+corpse's ID as its `owner`. If a player killed a Player Killer, `looter` is the ID of the
+character that may open it too.
 
 ## Spells
 

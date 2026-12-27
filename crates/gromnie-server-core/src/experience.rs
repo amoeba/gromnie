@@ -286,6 +286,9 @@ pub struct CharacterStats {
     /// Whether nobody can ask the player to trade.
     #[serde(default)]
     pub ignores_trades: bool,
+    /// Whether the player's client leaves out who defeated which Player Killer.
+    #[serde(default)]
+    pub ignores_defeats: bool,
     /// Whether the character only swings once each time that the player attacks.
     #[serde(default)]
     pub attacks_once: bool,
@@ -309,6 +312,13 @@ pub struct CharacterStats {
     /// the world.
     #[serde(default)]
     pub is_player_killer: bool,
+    /// While a Player Killer recovers from being killed by another one: how many seconds
+    /// the character has been played when that's over. It can be in the past.
+    #[serde(default)]
+    pub respite_until: Option<u32>,
+    /// When the character last killed another Player Killer, in seconds.
+    #[serde(default)]
+    pub killed_at: Option<u64>,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,
