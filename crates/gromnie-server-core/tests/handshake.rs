@@ -47,7 +47,7 @@ async fn other_logins_do_not_keep_a_player_out() {
     let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
     let roster = handshake.handle_datagram(&response).await;
     assert!(!roster.is_empty());
-    player.conn = handshake.take_connection().expect("the player connected");
+    *player.conn = handshake.take_connection().expect("the player connected");
     let ari = server.store.list_characters("player").await.unwrap()[0].id;
     assert!(entered(&player.enter(ari).await));
 }
@@ -73,7 +73,7 @@ async fn a_player_who_was_pushed_out_can_log_in_again() {
     player.sealer.receive(&again[0]);
     let response = player.sealer.seal(&message(DDD_RESPONSE, &[]));
     assert!(!handshake.handle_datagram(&response).await.is_empty());
-    player.conn = handshake.take_connection().expect("the player connected");
+    *player.conn = handshake.take_connection().expect("the player connected");
     let ari = server.store.list_characters("player").await.unwrap()[0].id;
     assert!(entered(&player.enter(ari).await));
 }

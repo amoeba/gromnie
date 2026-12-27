@@ -321,6 +321,11 @@ impl Connection {
     /// back on the same connection. Check `is_over` and `trusts_sender`
     /// afterwards.
     pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        // Whoever awaits this has it in their own future, and it's large.
+        Box::pin(self.answer_datagram(datagram)).await
+    }
+
+    async fn answer_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
         self.trusts_sender = false;
         // This comes first, so that nobody can do anything once they're booted.
         let mut outputs = self.follow_order();
