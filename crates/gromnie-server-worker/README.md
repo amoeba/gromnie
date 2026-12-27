@@ -221,15 +221,16 @@ players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
 
-Signs, doors, lifestones, chests and houses work the same way, with `fixture_definitions` and
-`fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2 for the object that
-stands for a house, 3 for the crystal that sells one, 4 for a lifestone, and 5 for a chest. The
-client knows each house's object by its ID, and lets nobody in without it, so keep
-retail's IDs.
-`chests` has the lock of each class of chest: it opens with items that have the same in
-`unlocks` in `item_definitions`. `resistance` is how hard the lock is to pick, which
-players see when they examine it. `chest_contents` has what's in it whenever someone
-unlocks it, in the order of `place`. The items have to be in `item_definitions`.
+Signs, doors, lifestones, chests and houses work the same way, with
+`fixture_definitions` and `fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2
+for the object that stands for a house, 3 for the crystal that sells one, 4 for a
+lifestone, 5 for a chest with a lock, and 6 for a chest that keeps what players put in,
+for whoever may use the house whose cells it's in. The client knows each house's object
+by its ID, and lets nobody in without it, so keep retail's IDs.
+`chests` has the lock of each class of chest with one: it opens with items that have the
+same in `unlocks` in `item_definitions`. `resistance` is how hard the lock is to pick,
+which players see when they examine it. `chest_contents` has what's in it whenever
+someone unlocks it, in the order of `place`. The items have to be in `item_definitions`.
 `houses` says which house a crystal sells, by retail's number. `house_terms` and
 `house_costs` have the level that a buyer needs and what the house costs, for all
 crystals of a class. The items have to be in `item_definitions`.
@@ -237,11 +238,13 @@ crystals of a class. The items have to be in `item_definitions`.
 leave it. `house_cells` has the cells of the house and its yard. Those are the ones
 that the client's own data reserves for it, so there's no point in changing them.
 
-`owned_houses` in the shard database says who owns a house, and `house_purchases`
-when each account last bought one: it can't buy another for 30 days. To free a house,
-stop the server and delete its row in `owned_houses`. `rent_since` in there is when the
-current 30 days of rent started, in seconds, and `rent_paid` how many pyreals of it are
-paid. `lost_houses` has the owners who lost theirs and haven't read so yet.
+`owned_houses` in the shard database says who owns a house, and `house_purchases` when
+each account last bought one: it can't buy another for 30 days. To free a house, stop
+the server and delete its row in `owned_houses`. What's in its chest are the rows of
+`items` with the chest's ID as their `owner`. The next purchase deletes them.
+`rent_since` in there is when the current 30 days of rent started, in seconds, and
+`rent_paid` how many pyreals of it are paid. `lost_houses` has the owners who lost
+theirs and haven't read so yet.
 
 `player_corpses` has the corpses of players. What's in one is in `items`, with the
 corpse's ID as its `owner`.

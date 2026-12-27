@@ -176,8 +176,8 @@ async fn players_see_the_settlement_as_retail_showed_it() {
     let all = settlement();
     assert_eq!(
         all.len(),
-        25,
-        "8 houses with a crystal and a door, and a sign"
+        33,
+        "8 houses with a crystal, a door and a chest, and a sign"
     );
     for fixture in all {
         assert!(shown(&received, fixture.id).is_some(), "{fixture:?}");

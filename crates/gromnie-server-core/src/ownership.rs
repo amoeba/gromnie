@@ -6,7 +6,7 @@
 //! SQL that both database adapters use. As in `store::shard_schema`, `prefix` is the
 //! alias of an attached SQLite database, or `None` for D1.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +58,9 @@ pub struct Access {
     /// Characters and their names, by ID. Those who were removed for good stay, as with
     /// friends. Nobody gets their ID again.
     pub guests: BTreeMap<u32, String>,
+    /// The guests who can use the chest, too.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub storage: BTreeSet<u32>,
 }
 
 impl OwnedHouse {
@@ -103,6 +106,8 @@ pub struct Purchase {
     pub now: u32,
     /// What the buyer pays.
     pub deal: Deal,
+    /// The chests in the house. What the last owner left in there is gone then.
+    pub chests: Vec<u32>,
 }
 
 fn tables(prefix: Option<&str>) -> [String; 4] {
@@ -161,7 +166,11 @@ pub fn set_access(prefix: Option<&str>) -> String {
 /// Statements that have to run in one transaction, in this order. The first gives the
 /// buyer the house, with a mark, if everything allows it. The others only do something
 /// if there's a mark: changing the items, which returns a `MovedRow` for each, removing
-/// what's gone, noting when the account bought it, and removing the mark.
+/// what's gone, emptying the chests, noting when the account bought it, and removing the
+/// mark.
+///
+/// The chests are emptied here and not when someone loses the house, as there are several
+/// ways to do that, and nobody can open them in between.
 ///
 /// The mark is there because owning the house alone doesn't prove anything: someone who
 /// buys it twice at once must not pay twice.
@@ -174,9 +183,15 @@ pub fn set_access(prefix: Option<&str>) -> String {
 /// 3. None.
 /// 4. The house.
 /// 5. The house.
-pub fn buy(prefix: Option<&str>) -> [String; 5] {
+/// 6. The house.
+///
+/// `chests` is `Purchase::chests`.
+pub fn buy(prefix: Option<&str>, chests: &[u32]) -> [String; 6] {
     let [owned, purchases, characters, _] = tables(prefix);
     let had_all = has_all(prefix, "?4", "?5");
+    let items = table_name(prefix, "items");
+    let chests: Vec<_> = chests.iter().map(u32::to_string).collect();
+    let chests = chests.join(", ");
     let account = format!("(SELECT account FROM {characters} WHERE id = ?1)");
     [
         format!(
@@ -184,6 +199,9 @@ pub fn buy(prefix: Option<&str>) -> [String; 5] {
         ),
         change_marked(prefix),
         remove_gone(prefix),
+        format!(
+            "DELETE FROM {items} WHERE owner IN ({chests}) AND EXISTS (SELECT 1 FROM {owned} WHERE house = ?1 AND mark = 1)"
+        ),
         format!(
             "INSERT INTO {purchases} (account, bought_at) SELECT c.account, o.bought_at FROM {owned} o JOIN {characters} c ON c.id = o.owner WHERE o.house = ?1 AND o.mark = 1 ON CONFLICT (account) DO UPDATE SET bought_at = excluded.bought_at"
         ),

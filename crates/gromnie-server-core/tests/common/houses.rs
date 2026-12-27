@@ -40,7 +40,9 @@ pub const POSITION: u32 = 0xF748;
 
 pub const DAY: u64 = 24 * 60 * 60;
 
-/// The cottage in the north of Evensong Settlement: its house object and its crystal.
+/// The cottage in the north of Evensong Settlement: the chest in its cellar, its house
+/// object and its crystal.
+pub const CHEST: u32 = 0x7B2B_3027;
 pub const HOUSE: u32 = 0x7B2B_309D;
 pub const CRYSTAL: u32 = 0x7B2B_30A5;
 pub const NUMBER: u32 = 130;

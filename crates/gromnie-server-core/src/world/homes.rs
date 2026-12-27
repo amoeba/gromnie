@@ -25,6 +25,11 @@ impl Home {
         let access = &self.house.access;
         self.house.account == account || access.is_open || access.guests.contains_key(&character)
     }
+
+    /// Whether they can use the chest, too. As in ACE, an open house doesn't let them.
+    pub(super) fn shares_storage(&self, account: &str, character: u32) -> bool {
+        self.house.account == account || self.house.access.storage.contains(&character)
+    }
 }
 
 /// Who owns a house now, or that nobody does.
@@ -48,6 +53,18 @@ pub(crate) enum RentNews {
     /// It wasn't, and the house is gone. `Store::forget_loss` says so until the owner was
     /// told.
     Lost,
+}
+
+/// What the owner of a house changed for someone else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum GuestNews {
+    Added,
+    Removed,
+    /// They can use the chest now. `is_new` if they weren't a guest before.
+    CanStore {
+        is_new: bool,
+    },
+    CannotStore,
 }
 
 /// The houses that somebody owns, or did since the world started, by number.
@@ -75,8 +92,8 @@ impl Homes {
         tenancy.version = tenancy.version.wrapping_add(1);
     }
 
-    /// The same owner as before, but something about the rent changed.
-    fn set_rent(&mut self, house: &OwnedHouse) {
+    /// The same owner as before, but something changed that clients near don't see.
+    fn set_unseen(&mut self, house: &OwnedHouse) {
         if let Some(tenancy) = self.known.get_mut(&house.house)
             && let Some(home) = &mut tenancy.home
         {
@@ -198,7 +215,14 @@ impl World {
             return None;
         }
         let mut home = Home::clone(&home);
+        let is_same = |old: &Access| old.is_open == access.is_open && old.guests == access.guests;
+        let is_quiet = is_same(&home.house.access);
         home.house.access = access;
+        if is_quiet {
+            // Only what they can use changed. Retail didn't tell anyone's client then.
+            state.homes.set_unseen(&home.house);
+            return Some(Vec::new());
+        }
         Some(self.sell(&mut state, now, home))
     }
 
@@ -235,11 +259,10 @@ impl World {
         grounds.is_some_and(|it| it.house == home.house.house)
     }
 
-    /// Tell someone, if they're in the world, that they are a guest of this owner now, or
-    /// not anymore.
-    pub(crate) fn tell_guest(&self, guest: u32, owner: &str, is_welcome: bool) {
+    /// Tell someone, if they're in the world, what this owner lets them do now.
+    pub(crate) fn tell_guest(&self, guest: u32, owner: &str, news: GuestNews) {
         let owner = owner.to_string();
-        self.tell_about_home(guest, News::Guest { owner, is_welcome });
+        self.tell_about_home(guest, News::Guest { owner, news });
     }
 
     /// The store may know other owners than the world does: its answer to a change was
@@ -284,7 +307,7 @@ impl World {
                         it.owner == home.house.owner && it.access == home.house.access
                     }) =>
                 {
-                    state.homes.set_rent(&home.house);
+                    state.homes.set_unseen(&home.house);
                 }
                 Some(home) => drop(self.sell(&mut state, now, Home::clone(&home))),
                 None => self.change_home(&mut state, house, None),
@@ -299,7 +322,7 @@ impl World {
         let mut state = self.lock();
         let home = state.homes.get(Some(before.house)).home;
         if let Some(home) = home.filter(|home| home.house.rent() == *before) {
-            state.homes.set_rent(&OwnedHouse {
+            state.homes.set_unseen(&OwnedHouse {
                 rent_since: since,
                 rent_paid: paid,
                 ..home.house.clone()

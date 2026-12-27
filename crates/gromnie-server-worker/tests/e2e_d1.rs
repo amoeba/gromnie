@@ -1690,6 +1690,13 @@ async fn worker_d1_sells_a_house_once() {
     let sql = "UPDATE character_stats SET stats = json_set(stats, '$.level', 20)";
     assert_eq!(shard.execute(sql, []), Ok(1));
     let first = items(&file).unwrap();
+    // The last owner left this in the chest.
+    let grounds = fixtures.iter().filter_map(|it| it.grounds.as_ref());
+    let cells = &grounds.clone().find(|it| it.house == house).unwrap().cells;
+    let chest = |it: &&fixtures::FixtureRecord| it.kind == 6 && cells.contains(&it.cell);
+    let chest = fixtures.iter().find(chest).unwrap();
+    let sql = "INSERT INTO items (class, amount, owner) VALUES (258, 7, ?1)";
+    assert_eq!(shard.execute(sql, [chest.id]), Ok(1));
     let price = std::iter::repeat_n((273, 25_000), 12).chain([(11710, 1), (3672, 1)]);
     let mut offered: Vec<u32> = Vec::new();
     for (class, amount) in price {
@@ -1721,6 +1728,47 @@ async fn worker_d1_sells_a_house_once() {
     assert_eq!(owners(), Some(vec![(house, owner)]));
 
     drop((client, worker));
+
+    // What they put into the chest is still there after a restart, and can be taken out.
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let place = format!("{} {} {} {} 1 0", chest.cell, chest.x, chest.y, chest.z);
+    let sql = "SELECT place FROM character_played WHERE character_id = ?1";
+    let before = shard.query_row(sql, [owner], |row| row.get::<_, Option<String>>(0));
+    let go = |place: Option<String>| {
+        let sql = "UPDATE character_played SET place = ?1 WHERE character_id = ?2";
+        assert_eq!(shard.execute(sql, (place, owner)), Ok(1));
+    };
+    go(Some(place));
+    let sql = "SELECT MIN(id) FROM items WHERE owner = ?1";
+    let item: u32 = shard.query_row(sql, [owner], |row| row.get(0)).unwrap();
+    let owner_of = |item: u32| {
+        let sql = "SELECT owner FROM items WHERE id = ?1";
+        shard
+            .query_row(sql, [item], |row| row.get::<_, u32>(0))
+            .unwrap()
+    };
+    let put = GameAction::InventoryPutItemInContainer as u32;
+    for (label, from, to) in [("store", owner, chest.id), ("take", chest.id, owner)] {
+        assert_eq!(owner_of(item), from);
+        let (worker, port) = start(label);
+        let client = SkillClient::connect_as(port, "ari");
+        client.enter_as("ari", owner);
+        client.send(
+            0xF7B1,
+            &words(&[0, GameAction::InventoryUseEvent as u32, chest.id]),
+        );
+        client.wait_for(&words(&[GameEvent::ItemOnViewContents as u32, chest.id]));
+        client.send(0xF7B1, &words(&[0, put, item, to, 0]));
+        client.wait_for(&words(&[
+            GameEvent::ItemServerSaysContainId as u32,
+            item,
+            to,
+        ]));
+        assert_eq!(owner_of(item), to);
+        drop((client, worker));
+    }
+    go(before.unwrap()); // To the crystal
+    drop(shard);
 
     // A guest is still one after a restart, and nothing changes twice.
     let named = |action, name: &str| {

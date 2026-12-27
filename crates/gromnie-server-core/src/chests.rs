@@ -1,4 +1,7 @@
-//! Chests: what they hold, and what unlocks them.
+//! Chests: what they hold, and who can open them.
+//!
+//! Those with a lock always have the same in them. Those in houses have no lock, and
+//! keep what players put in: nobody but the players may ever change that.
 //!
 //! They're fixtures, and in the world database too: `chests` has the lock of each class,
 //! and `chest_contents` what's in one. See `world::chests` for who opens them.
@@ -13,9 +16,23 @@ use crate::items::NewItem;
 use crate::items::definitions::Definition;
 use crate::npcs::{ANY, CLASS, Column, table, table_name};
 
-/// How much fits into a chest, as retail said to clients.
-pub(crate) const ITEMS: u8 = 120;
-pub(crate) const PACKS: u8 = 10;
+/// How many items and packs fit into a chest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capacity {
+    pub items: u8,
+    pub packs: u8,
+}
+
+/// What retail said to clients about the chest in Holtburg.
+const TREASURE: Capacity = Capacity {
+    items: 120,
+    packs: 10,
+};
+/// The same for those in houses. In the captures, none of them had more in it.
+const STORAGE: Capacity = Capacity {
+    items: 26,
+    packs: 1,
+};
 
 /// What the key for the Pathwardens' chests has to be for. It's ACE's name.
 pub(crate) const PATHWARDEN_LOCK: &str = "pathwardenchestkey";
@@ -40,13 +57,40 @@ pub struct ContentRecord {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Chest {
+pub(crate) enum Chest {
+    Treasure(Treasure),
+    Storage {
+        /// Where it stands: see `ownership` for who may use it. Nobody may if it isn't in
+        /// a house.
+        house: Option<u32>,
+    },
+}
+
+impl Chest {
+    pub(crate) fn capacity(&self) -> Capacity {
+        match self {
+            Self::Treasure(_) => TREASURE,
+            Self::Storage { .. } => STORAGE,
+        }
+    }
+
+    pub(crate) fn treasure(&self) -> Option<&Treasure> {
+        match self {
+            Self::Treasure(treasure) => Some(treasure),
+            Self::Storage { .. } => None,
+        }
+    }
+}
+
+/// A chest that has the same in it whenever someone unlocks it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Treasure {
     lock: String,
     pub(crate) resistance: u32,
     pub(crate) contents: Vec<NewItem>,
 }
 
-impl Chest {
+impl Treasure {
     /// Whether a key for this fits, as in ACE.
     pub(crate) fn opens_with(&self, key: &str) -> bool {
         self.lock.eq_ignore_ascii_case(key)
@@ -55,7 +99,7 @@ impl Chest {
 
 impl ChestRecord {
     /// `None` if it has no lock, or if what's in it isn't in `definitions` or doesn't fit.
-    pub(crate) fn chest(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Chest> {
+    pub(crate) fn chest(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Treasure> {
         let contents = self.contents.iter().map(|it| {
             let definition = definitions.get(&it.item)?;
             let amount = u16::try_from(it.amount).ok()?;
@@ -66,8 +110,8 @@ impl ChestRecord {
             })
         });
         let contents: Vec<_> = contents.collect::<Option<_>>()?;
-        let fits = !self.lock.is_empty() && contents.len() <= ITEMS.into();
-        fits.then_some(Chest {
+        let fits = !self.lock.is_empty() && contents.len() <= TREASURE.items.into();
+        fits.then_some(Treasure {
             lock: self.lock,
             resistance: self.resistance,
             contents,

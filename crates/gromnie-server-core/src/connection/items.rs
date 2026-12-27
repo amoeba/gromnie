@@ -32,7 +32,7 @@ use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
-use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
+use crate::items::{ELSEWHERE, Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
@@ -389,15 +389,19 @@ impl Request {
         }
     }
 
-    /// Every item that it would change, and the pack that something goes into.
-    fn changes(&self) -> impl Iterator<Item = u32> {
-        let other = match self {
+    /// The other stack, or what something goes into.
+    fn target(&self) -> Option<u32> {
+        match self {
             Self::Drop(_) | Self::SplitToGround(_) | Self::Wear(_) => None,
             Self::Put(put) => Some(put.container_id.0),
             Self::Merge(merge) => Some(merge.target_id.0),
             Self::Split(split) => Some(split.container_id.0),
-        };
-        std::iter::once(self.item()).chain(other)
+        }
+    }
+
+    /// Every item that it would change, and the pack that something goes into.
+    fn changes(&self) -> impl Iterator<Item = u32> {
+        std::iter::once(self.item()).chain(self.target())
     }
 
     fn drops(&self) -> bool {
@@ -611,15 +615,24 @@ impl Connection {
         let mut turn = None;
         let mut max_burden = None;
         let mut from_container = false;
+        // A container that isn't the player's, but that they can put something into.
+        let mut storage = None;
         if request.drops() {
             turn = Some(self.ground(&world, now).await?);
         } else if inventory.has(request.item()) {
-            // Nothing else takes part.
+            let target = request.target().filter(|id| *id != character_id);
+            if let Some(target) = target.filter(|id| !inventory.has(*id))
+                && let Some((to, contents)) = self.reach_into(target).await?
+            {
+                storage = to.room.map(|_| to.container);
+                inventory.reach_into(to.container, &contents, to.room);
+            }
         } else if let Some((from, contents)) = self.reach_into(request.item()).await? {
             from_container = true;
             max_burden = Some(self.max_burden(character_id).await?);
-            let item = contents.carried(request.item()).map_err(reason)?.clone();
-            inventory.reach_into(from, &contents, item);
+            contents.carried(request.item()).map_err(reason)?;
+            storage = from.room.map(|_| from.container);
+            inventory.reach_into(from.container, &contents, from.room);
         } else {
             // Then it can only be on the ground.
             max_burden = Some(self.max_burden(character_id).await?);
@@ -647,7 +660,8 @@ impl Connection {
         // `ON_GROUND`, which only the server puts them in.
         let container = |ObjectId(id)| match id {
             id if id == character_id => 0,
-            0 | ON_GROUND => character_id,
+            id if storage == Some(id) => ELSEWHERE,
+            0 | ON_GROUND | WORN | ELSEWHERE => character_id,
             id => id,
         };
         match request {
@@ -708,6 +722,9 @@ impl Connection {
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));
+                } else if to == ELSEWHERE {
+                    outputs.extend(self.build_item_position(id, is_in, position, kind));
+                    outputs.extend(self.build_item_container(id, is_in));
                 } else {
                     outputs.extend(self.build_item_container(id, is_in));
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
@@ -753,6 +770,9 @@ impl Connection {
                 new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 let is_in = split.container_id.0;
                 let kind = container_type(&new);
+                if to == ELSEWHERE {
+                    new.container = is_in;
+                }
                 outputs.extend(self.build_stack_size(&left));
                 outputs.extend(self.build_item_position(new.id, is_in, position, kind));
                 outputs.extend(self.build_objects(character_id, &inventory, &[new]));
@@ -881,7 +901,9 @@ impl Connection {
         let after = carried(&inventory.after(planned, &moved.new_ids));
         if let Some(presence) = &mut self.presence {
             presence.let_go(&after);
-            presence.take_out(planned);
+            if let Some((id, items)) = inventory.elsewhere_after(planned, &moved.new_ids) {
+                presence.has_changed(id, items);
+            }
         }
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
             let gone: Vec<u32> = lying(inventory.items())

@@ -14,7 +14,7 @@ use super::items::parse;
 use crate::items::Move;
 use crate::items::moves::Inventory;
 use crate::protocol;
-use crate::world::containers::Opening;
+use crate::world::containers::{Opening, Reached};
 use crate::world::ground::OutOfReach;
 
 impl Connection {
@@ -50,6 +50,13 @@ impl Connection {
                 let mut outputs = self.build_status(&message);
                 outputs.extend(self.build_sound_of(id, Sound::OpenFailDueToLock, 1.0));
                 outputs
+            }
+            Opening::Denied(message) => {
+                // The only one where the sound came last
+                let mut outputs = self.build_status(&message);
+                outputs.extend(self.build_use_done(WeenieError::None));
+                outputs.extend(self.build_sound_of(id, Sound::OpenFailDueToLock, 1.0));
+                return Some(outputs);
             }
             Opening::TooFar => Vec::new(),
         };
@@ -101,23 +108,26 @@ impl Connection {
         self.load_items(id).await
     }
 
-    /// The container that has this item, and everything in it. `None` if the player
-    /// doesn't look into one with that.
+    /// The container that this is, or that has this item, and everything in it. `None` if
+    /// the player doesn't look into that.
     pub(super) async fn reach_into(
         &self,
-        item: u32,
-    ) -> Result<Option<(u32, Inventory)>, WeenieError> {
+        target: u32,
+    ) -> Result<Option<(Reached, Inventory)>, WeenieError> {
         let presence = self.presence.as_ref();
-        let id = match presence.and_then(|presence| presence.reach_into(item)) {
+        let reached = match presence.and_then(|presence| presence.reach_into(target)) {
             None => return Ok(None),
-            Some(Ok(id)) => id,
+            Some(Ok(reached)) => reached,
             Some(Err(OutOfReach::Unknown)) => {
                 return Err(WeenieError::IllegalInventoryTransaction);
             }
             Some(Err(OutOfReach::TooFar)) => return Err(WeenieError::YouHaveMovedTooFar),
         };
-        let contents = self.load_items(id).await;
-        Ok(Some((id, contents.ok_or(WeenieError::ActionCancelled)?)))
+        let contents = self.load_items(reached.container).await;
+        Ok(Some((
+            reached,
+            contents.ok_or(WeenieError::ActionCancelled)?,
+        )))
     }
 
     /// The list of what's in it, and then each of that.
