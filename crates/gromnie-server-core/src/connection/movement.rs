@@ -466,8 +466,8 @@ impl Connection {
         self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
     }
 
-    /// Show the client a monster that does something else than swing: it doesn't fight
-    /// anymore, or it dies.
+    /// Show the client a monster that does something else than swing: it gets ready to
+    /// fight, doesn't fight anymore, or dies.
     pub(super) fn build_monster_motion(&mut self, monster: u32, state: &Snapshot) -> Vec<Vec<u8>> {
         let movement = state.sequences.movement;
         let mut data = describe_motion(&state.motion, Vec::new(), movement, state);
