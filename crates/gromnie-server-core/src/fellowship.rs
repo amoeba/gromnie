@@ -31,9 +31,8 @@ const EVEN_WITHIN: u32 = 5;
 /// How far it can be if they share it at all.
 const SHARED_WITHIN: u32 = 10;
 /// What each member gets if they share experience evenly, by how many members there are. The
-/// captures have all of these but the last, which is only in ACE (`GetMemberSharePercent` in
-/// `Entity/Fellowship.cs`).
-const EVEN_SHARES: [f64; MAX_MEMBERS] = [1.0, 0.75, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3];
+/// captures have all of these, and so does the client, which shows them. ACE has 0.3 for nine.
+const EVEN_SHARES: [f64; MAX_MEMBERS] = [1.0, 0.75, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 2.8 / 9.0];
 
 /// What a member's fellows can see about them.
 #[derive(Clone, Debug, PartialEq)]
@@ -891,7 +890,8 @@ mod tests {
             shares[0].1
         };
         let shares: Vec<f64> = (1..=9).map(share).collect();
-        assert_eq!(shares, [1.0, 0.75, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3]);
+        assert_eq!(shares[..8], [1.0, 0.75, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35]);
+        assert_eq!((shares[8] * 18_000.0).round(), 5600.0);
     }
 
     /// In the captures, players got this much of the 1000 for a Carrion Shreth.
