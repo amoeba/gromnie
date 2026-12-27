@@ -120,6 +120,7 @@ pub struct World {
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     recipes: recipes::Cookbook,
+    spells: casting::Spells,
     contracts: contracts::Known,
     portals: portals::Portals,
     /// Which rooms can be seen from which. It has its own lock.
@@ -477,6 +478,7 @@ impl Default for World {
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
+            spells: casting::Spells::default(),
             contracts: contracts::Known::default(),
             portals: portals::Portals::default(),
             blocks: view::Blocks::default(),

@@ -122,11 +122,14 @@ impl Connection {
         if id.layer != 0 || !stats.spells.known().contains(&id.id.0) {
             return Err(WeenieError::MagicInvalidSpellType);
         }
-        let spells = self.store.spells().await.map_err(|err| {
-            self.log(&format!("STORE_ERROR spells: {err}"));
-            WeenieError::ActionCancelled
-        })?;
-        let spell = spells.into_iter().find(|it| it.id == id.id.0);
+        let spell = self
+            .world
+            .spell(&*self.store, id.id.0)
+            .await
+            .map_err(|err| {
+                self.log(&format!("STORE_ERROR spells: {err}"));
+                WeenieError::ActionCancelled
+            })?;
         let spell = spell.ok_or(WeenieError::MagicInvalidSpellType)?;
         let skill = skills::info(spell.skill).and_then(|skill| stats.skill_level(skill));
         Ok((spell, skill.unwrap_or_default()))

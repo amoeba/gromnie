@@ -1,15 +1,19 @@
 //! Casting spells: whom they can reach, what they do, and what others see of that.
 //! `connection::casting` decides when.
 
+use std::panic::AssertUnwindSafe;
+
 use asheron_rs::enums::WeenieError;
+use tokio::sync::OnceCell;
 
 use super::examine::roll;
 use super::fights::Fight;
-use super::{Presence, Session, State};
+use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
 use crate::emotes::Pose;
 use crate::movement::{Snapshot, Stance};
 use crate::spells::{SpellEffect, SpellRecord};
+use crate::store::{Store, StoreError};
 
 /// How fast characters turn, in radians per second: `TurnRight` in the motion table of
 /// characters (0x09000001 in client_portal.dat).
@@ -25,6 +29,24 @@ const MANA: usize = 2;
 const FIZZLE_COST: u32 = 5;
 /// ACE's `PlayScript::Fizzle`. asheron-rs has no names for these.
 pub(crate) const FIZZLE: i32 = 0x51;
+
+/// All spells. They're loaded once, and don't change after that.
+///
+/// A panic can't leave this half set, so it's fine to use after one.
+#[derive(Default)]
+pub(super) struct Spells(AssertUnwindSafe<OnceCell<Vec<SpellRecord>>>);
+
+impl World {
+    /// The spell with this number. Loads the spells unless the world has them already.
+    pub(crate) async fn spell(
+        &self,
+        store: &dyn Store,
+        id: u16,
+    ) -> Result<Option<SpellRecord>, StoreError> {
+        let spells = self.spells.0.get_or_try_init(|| store.spells()).await?;
+        Ok(spells.iter().find(|spell| spell.id == id).cloned())
+    }
+}
 
 /// Why a spell can't be cast.
 #[derive(Clone, Debug, PartialEq)]

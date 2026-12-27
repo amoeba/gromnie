@@ -4,19 +4,23 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::io::Cursor;
+use std::sync::atomic::Ordering;
+
 use asheron_rs::enums::{
     ChatFragmentType, CombatMode, Command, CurVitalId, EquipMask, GameAction, GameEvent, ItemType,
-    MovementOption, S2CMessage, SkillId, Sound, StanceMode, WeenieError,
+    MovementOption, PropertyBool, S2CMessage, SkillId, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CommunicationTransientString, CommunicationWeenieError,
-    ItemUseDone,
+    ItemUseDone, LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
     ItemCreateObject, MovementPositionEvent, MovementSetObjectMovement,
     QualitiesPrivateUpdateAttribute2ndLevel,
 };
+use asheron_rs::readers::ACDataType;
 use asheron_rs::types::MovementData;
 use common::items::*;
 use common::*;
@@ -276,6 +280,43 @@ async fn a_wand_is_what_it_takes_to_cast_spells() {
     assert!(put_away.contains(&Stands(me, PEACE)), "{put_away:?}");
     let told = mage.send(change_mode(CombatMode::MAGIC)).await;
     assert_eq!(told[0], Stands(me, PEACE));
+}
+
+/// Otherwise the client itself refuses to cast anything without them.
+#[tokio::test]
+async fn the_client_knows_that_nobody_needs_components() {
+    let test = Test::new().await;
+    let mut ari = test.server.log_in("alice").await;
+    let received = ari.enter(test.ari).await;
+    let kind = (GameEvent::LoginPlayerDescription as u32).to_le_bytes();
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let mut events = events.filter(|(_, payload)| payload[8..12] == kind);
+    let (_, payload) = events.next().unwrap();
+    let description = LoginPlayerDescription::read(&mut Cursor::new(&payload[12..])).unwrap();
+    let table = description.base_qualities.bool_properties.unwrap().table;
+    let needed: Vec<_> = table.into_iter().collect();
+    assert_eq!(needed, [(PropertyBool::SpellComponentsRequired, false)]);
+}
+
+/// The spells are loaded once.
+#[tokio::test]
+async fn casting_works_again_once_the_store_does() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let failing = |on| mage.test.store.failing_spells.store(on, Ordering::Relaxed);
+    failing(true);
+    let failed = [Done(WeenieError::ActionCancelled)];
+    assert_eq!(
+        answers(&mage.ari.send(cast(HEAL_SELF, mage.me)).await),
+        failed
+    );
+    failing(false);
+    for _ in 0..2 {
+        let told = answers(&mage.ari.send(cast(HEAL_SELF, mage.me)).await);
+        assert!(matches!(told[..], [Words(..), Gesture(..)]), "{told:?}");
+        mage.ari.wake().await;
+        mage.ari.wake().await;
+        failing(true);
+    }
 }
 
 #[tokio::test]
