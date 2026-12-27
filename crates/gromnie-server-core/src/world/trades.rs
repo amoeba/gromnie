@@ -313,8 +313,9 @@ impl State {
 }
 
 impl Presence {
-    /// Start to trade with another player. Both are told.
-    pub(crate) fn start_trade(&self, now: f64, with: u32) -> Result<(), NoTrade> {
+    /// Whether the player may ask someone to trade now. If so, that counts as one
+    /// request, whatever comes of it.
+    pub(crate) fn allow_trade(&self, now: f64) -> Result<(), NoTrade> {
         let mut state = self.world().ok_or(NoTrade::Unknown)?;
         let state = &mut *state;
         let session = state.sessions.get(&self.character);
@@ -322,6 +323,20 @@ impl Presence {
         if !state.trade_requests.allow(now, &session.account) {
             return Err(NoTrade::TooOften);
         }
+        match state.trades.has(self.character) {
+            true => Err(NoTrade::AlreadyTrading),
+            false => Ok(()),
+        }
+    }
+
+    /// Start to trade with another player, once [`allow_trade`](Self::allow_trade) said
+    /// that the player may ask. Both are told.
+    pub(crate) fn start_trade(&self, now: f64, with: u32) -> Result<(), NoTrade> {
+        let mut state = self.world().ok_or(NoTrade::Unknown)?;
+        let state = &mut *state;
+        let session = state.sessions.get(&self.character);
+        let session = session.ok_or(NoTrade::Unknown)?;
+        // It can have started on the way.
         if state.trades.has(self.character) {
             return Err(NoTrade::AlreadyTrading);
         }

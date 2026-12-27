@@ -788,3 +788,41 @@ async fn moving_ends_the_reading_pose() {
     assert!(motions(&received, test.ari).is_empty());
     assert_eq!(told_events(&received, GameEvent::MagicUpdateSpell), 1);
 }
+
+/// Walking away would end the trade that they have.
+#[tokio::test]
+async fn nobody_walks_to_a_trade_while_they_have_another() {
+    let (test, mut ari) = ready(Vec::new()).await;
+    let (bo, _bob) = someone(&test, &mut ari, 1.0).await;
+    let cy = test.server.add("cat", "Cy").await;
+    let mut cat = test.server.enter("cat", cy).await;
+    test.server.wait(10);
+    walk_to(&test, &mut cat, 1, 8.0).await;
+    ari.send(open(bo)).await;
+    ari.pushed();
+    let received = ari.send(open(cy)).await;
+    let refusal = Told::Status("You are already trading".into());
+    assert_eq!(told(&received), [refusal]);
+    assert_eq!(ari.conn.wakes_in(), None);
+    test.server.world.expire(test.server.now());
+    assert_eq!(told_events(&ari.pushed(), GameEvent::TradeCloseTrade), 0);
+}
+
+#[tokio::test]
+async fn asking_too_often_for_a_trade_does_not_start_a_walk() {
+    let (test, mut ari) = ready(Vec::new()).await;
+    let (bo, _bob) = someone(&test, &mut ari, 8.0).await;
+    for _ in 0..5 {
+        let received = ari.send(open(bo)).await;
+        assert!(opcodes(&received).contains(&MOTION));
+    }
+    ari.wake().await;
+    let received = ari.send(open(bo)).await;
+    // The 15 seconds were enough for another one, which is this.
+    assert!(opcodes(&received).contains(&MOTION));
+    let received = ari.send(open(bo)).await;
+    let refusal = Told::Status("You must wait a while before trading again".into());
+    assert_eq!(told(&received), [refusal]);
+    // One that worked counts once.
+    assert!(ari.conn.wakes_in().is_some(), "still on the way");
+}

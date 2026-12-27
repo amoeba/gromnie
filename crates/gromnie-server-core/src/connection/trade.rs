@@ -76,7 +76,13 @@ impl Connection {
             self.log_unparseable_trade(action_data);
             return Vec::new();
         };
-        self.go_and_do(Task::Trade(request.object_id.0)).await
+        let now = (self.now_fn)();
+        let allowed = self.presence.as_ref().map(|it| it.allow_trade(now));
+        match allowed {
+            None => Vec::new(),
+            Some(Err(reason)) => self.build_no_trade(reason),
+            Some(Ok(())) => self.go_and_do(Task::Trade(request.object_id.0)).await,
+        }
     }
 
     /// The same, once the character is near enough.
@@ -89,15 +95,21 @@ impl Connection {
         self.log(&format!(
             "Trade of {name} ({id}) with {with:#x}: {started:?}"
         ));
+        match started {
+            Ok(()) => self.drain_mailbox(),
+            Err(reason) => self.build_no_trade(reason),
+        }
+    }
+
+    fn build_no_trade(&mut self, reason: NoTrade) -> Vec<Vec<u8>> {
         // Apart from the distance, retail said all of these.
-        let text = match started {
-            Ok(()) => return self.drain_mailbox(),
-            Err(NoTrade::Unknown) => return Vec::new(),
-            Err(NoTrade::TooOften) => "You must wait a while before trading again".into(),
-            Err(NoTrade::AlreadyTrading) => "You are already trading".into(),
-            Err(NoTrade::Busy(name)) => format!("{name} is already trading"),
-            Err(NoTrade::Ignored(name)) => format!("{name} is not accepting trade requests"),
-            Err(NoTrade::TooFar(name)) => format!("{name} is too far away to trade"),
+        let text = match reason {
+            NoTrade::Unknown => return Vec::new(),
+            NoTrade::TooOften => "You must wait a while before trading again".into(),
+            NoTrade::AlreadyTrading => "You are already trading".into(),
+            NoTrade::Busy(name) => format!("{name} is already trading"),
+            NoTrade::Ignored(name) => format!("{name} is not accepting trade requests"),
+            NoTrade::TooFar(name) => format!("{name} is too far away to trade"),
         };
         self.build_status(&text)
     }
