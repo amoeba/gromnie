@@ -1,7 +1,8 @@
 //! Inscribing items, and what an item looks like up close.
 
 use asheron_rs::enums::{
-    ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString, SkillId, WeaponHighlightMask,
+    MaterialType, ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString, SkillId,
+    WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
@@ -16,11 +17,16 @@ use super::spells::layered;
 use crate::armor::Armor;
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
-use crate::items::{Definition, Stack, Weapon, is_item_id};
+use crate::items::{Definition, Own, Stack, Weapon, is_item_id};
 use crate::protocol;
 
 /// What retail said about using every scroll.
 const READ: &str = "Use this item to attempt to learn its spell.";
+
+/// Have the client start an item's description with its workmanship. It's
+/// `PrependWorkmanship` in ACE's `AppraisalLongDescDecorations.cs`. Retail sent more only
+/// about items with gems, and for 19 of 2,347 others.
+const WITH_WORKMANSHIP: i32 = 1;
 
 /// What there is to know about an item.
 pub(super) struct ItemSheet {
@@ -45,6 +51,8 @@ pub(super) struct ItemSheet {
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
+    pub(super) workmanship: Option<u32>,
+    pub(super) material: Option<MaterialType>,
 }
 
 /// What a weapon does.
@@ -127,6 +135,13 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let profile = weapon.and_then(WeaponSheet::profile);
     if let Some(kind) = weapon.and_then(|weapon| weapon.kind) {
         ints.push((PropertyInt::WeaponType, int(kind)));
+    }
+    if let Some(workmanship) = sheet.workmanship {
+        ints.push((PropertyInt::ItemWorkmanship, int(workmanship)));
+        ints.push((PropertyInt::AppraisalLongDescDecoration, WITH_WORKMANSHIP));
+    }
+    if let Some(material) = sheet.material {
+        ints.push((PropertyInt::MaterialType, material as i32));
     }
     let bonds = [
         (PropertyInt::Bonded, sheet.bonded),
@@ -226,6 +241,10 @@ impl Connection {
             true => self.load_inscription(id).await,
             false => None,
         };
+        // Everything with workmanship had a description, which was its name for many.
+        let workmanship = stack.workmanship();
+        let name = workmanship.map(|_| &stack.definition.name);
+        let description = stack.definition.description.as_ref().or(name).cloned();
         ItemSheet {
             value: stack.value(),
             burden: stack.burden(),
@@ -235,7 +254,7 @@ impl Connection {
             inscription,
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,
-            description: stack.definition.description.clone(),
+            description,
             spell: stack.definition.spell,
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
@@ -245,6 +264,8 @@ impl Connection {
                 missile_speed: stack.definition.missile_speed.unwrap_or(0.0),
                 bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
             }),
+            workmanship,
+            material: stack.own.as_ref().and_then(Own::material),
         }
     }
 

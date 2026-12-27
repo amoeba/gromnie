@@ -136,6 +136,7 @@ impl RecipeRecord {
                     definition: definitions.get(&self.result)?.clone(),
                     amount: self.amount,
                     uses: None,
+                    own: None,
                 }),
                 text: self.text,
             },

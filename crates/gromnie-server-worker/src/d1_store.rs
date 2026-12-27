@@ -189,6 +189,7 @@ struct ItemRow {
     container: u32,
     place: u32,
     uses: Option<u16>,
+    own_values: Option<String>,
 }
 
 /// A row of `list_items_of`.
@@ -208,6 +209,7 @@ impl From<ItemRow> for ItemRecord {
             container: row.container,
             place: row.place,
             uses: row.uses,
+            own: row.own_values.map(Into::into),
         }
     }
 }

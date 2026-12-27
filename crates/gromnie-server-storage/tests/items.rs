@@ -10,6 +10,7 @@ use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Terms;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::own::{Own, Values};
 use gromnie_server_core::items::{
     Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, Move,
     NewItem, Position, Spot, Stack,
@@ -24,6 +25,7 @@ const FOCI_OF_STRIFE: u32 = 15271;
 const GUIDE: u32 = 29328;
 const LETTER: u32 = 30492;
 const DAGGER: u32 = 314;
+const BUCKLER: u32 = 44;
 const SHIRT: u32 = 130;
 const KIT: u32 = 628;
 const ALL: [u32; 7] = [APPLE, 259, PYREAL, SACK, DAGGER, SHIRT, KIT];
@@ -129,6 +131,7 @@ async fn items_belong_to_who_was_given_them() {
             container: 0,
             place: u32::MAX,
             uses: None,
+            own: None,
         };
         let has = store.list_items(ari).await.unwrap();
         assert_eq!(has, [item(0, APPLE, 3), item(2, APPLE, 3)]);
@@ -257,16 +260,7 @@ async fn only_the_first_character_with_a_name_is_given_items() {
     assert_eq!(store.list_items(second).await.unwrap(), []);
 }
 
-const STARTING: [NewItem; 2] = [
-    NewItem {
-        class: PYREAL,
-        amount: 100,
-    },
-    NewItem {
-        class: APPLE,
-        amount: 5,
-    },
-];
+const STARTING: [NewItem; 2] = [NewItem::new(PYREAL, 100), NewItem::new(APPLE, 5)];
 
 #[tokio::test]
 async fn a_character_starts_with_items_only_if_it_is_new() {
@@ -283,6 +277,7 @@ async fn a_character_starts_with_items_only_if_it_is_new() {
             container: 0,
             place: u32::MAX,
             uses: None,
+            own: None,
         });
         assert_eq!(has, expected);
 
@@ -401,7 +396,7 @@ async fn the_database_refuses_definitions_that_cannot_be() {
 }
 
 async fn inventory(store: &dyn Store, owner: u32) -> Inventory {
-    let classes = [&ALL[..], &[365]].concat();
+    let classes = [&ALL[..], &[365, BUCKLER]].concat();
     let found = store.item_definitions(&classes).await.unwrap();
     let (inventory, wrong) =
         Inventory::new(store.list_items(owner).await.unwrap(), &by_class(found));
@@ -700,6 +695,89 @@ async fn an_item_keeps_its_uses_until_the_last_one() {
     }
 }
 
+/// What makes an item different from others stays with it, whoever has it.
+#[tokio::test]
+async fn an_item_keeps_its_own_values() {
+    let values = Values {
+        value: Some(697),
+        armor: Some(87),
+        ..Values::default()
+    };
+    let shield = NewItem {
+        own: Own::new(values),
+        ..NewItem::new(BUCKLER, 1)
+    };
+    let text = Some("value=697;armor=87");
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let bo = add(&*store, "Bo").await;
+        let fill = Move::fill(Vec::new(), &[shield.clone(), NewItem::new(BUCKLER, 1)]);
+        let made = store.move_items(ari, &fill).await.unwrap().unwrap();
+        let [id, other] = made.new_ids[..] else {
+            panic!("{made:?}");
+        };
+        let own = async |owner| {
+            let items = store.list_items(owner).await.unwrap();
+            let items = items.into_iter().map(|it| (it.id, it.own));
+            items.collect::<Vec<_>>()
+        };
+        let text = || text.map(Into::into);
+        assert_eq!(own(ari).await, [(id, text()), (other, None)]);
+
+        // On the ground, to someone else, and back in a trade
+        let has = inventory(&*store, ari).await;
+        let planned = has.drop(id, spot(1.0)).unwrap().0;
+        assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+        let row = store.ground_items().await.unwrap().remove(0);
+        assert_eq!(row.own.as_deref(), Some("value=697;armor=87"));
+        let reaches = reaching(&*store, bo, &row).await;
+        let planned = reaches.put(id, 0, 0).unwrap().0;
+        assert!(store.move_items(bo, &planned).await.unwrap().is_some());
+        assert_eq!(own(bo).await, [(id, text())]);
+        let has = inventory(&*store, bo).await;
+        let theirs = inventory(&*store, ari).await;
+        let planned = has.trade(&[id], ari, &theirs, &[]).unwrap().0;
+        assert!(store.move_items(bo, &planned).await.unwrap().is_some());
+        assert_eq!(own(ari).await, [(id, text()), (other, None)]);
+        let found = store.list_items_of(&[ari]).await.unwrap();
+        assert_eq!(found[0].1.own, text());
+    }
+}
+
+/// Nobody can use a plan from before an item changed, whatever its text is. If that makes
+/// no sense, the character can still move everything else.
+#[tokio::test]
+async fn items_only_move_while_all_have_the_same_values() {
+    let dir = TempDir::new("own-values");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    store.give_item("Ari", stack(BUCKLER, 1).await).unwrap();
+    let known = by_class(store.item_definitions(&[APPLE, BUCKLER]).await.unwrap());
+    for text in ["armor=1", "armor=2", "", "a \"quoted\\ \n\u{1}thing\u{e9}"] {
+        let GiveItem::Given(apple) = store.give_item("Ari", stack(APPLE, 1).await).unwrap() else {
+            panic!("no apple");
+        };
+        let drop_apple = async || {
+            let records = store.list_items(ari).await.unwrap();
+            assert_eq!(records.len(), 2);
+            let (inventory, _) = Inventory::new(records, &known);
+            inventory.drop(apple, spot(1.0)).unwrap().0
+        };
+        let outdated = drop_apple().await;
+        let sql = format!("UPDATE items SET own_values = '{text}' WHERE class = {BUCKLER}");
+        dir.execute(&sql).unwrap();
+        assert_eq!(store.move_items(ari, &outdated).await.unwrap(), None);
+        let planned = drop_apple().await;
+        assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+        let left = store.list_items(ari).await.unwrap();
+        assert_eq!(left[0].own.as_deref(), Some(text));
+    }
+    // Stacks can't have any.
+    let sql =
+        format!("UPDATE items SET own_values = 'armor=1', amount = 2 WHERE class = {BUCKLER}");
+    assert!(dir.execute(&sql).is_err());
+}
+
 #[tokio::test]
 async fn vendors_pay_less_for_a_used_kit() {
     let store = MemoryStore::new();
@@ -958,6 +1036,7 @@ async fn only_one_can_take_an_item() {
             location: spot(1.0).position.to_text(),
             dropped_at: spot(1.0).since,
             uses: None,
+            own: None,
         };
         assert_eq!(on_ground, std::slice::from_ref(&row));
 
@@ -1149,6 +1228,7 @@ async fn the_database_refuses_items_that_are_in_two_places() {
         "uses = 65536".into(),
         "uses = 'many'".into(),
         "uses = 1.5".into(),
+        "own_values = X'00'".into(),
     ] {
         let result = dir.execute(&format!("UPDATE items SET {change}"));
         assert!(result.is_err(), "{change}");
@@ -1156,12 +1236,13 @@ async fn the_database_refuses_items_that_are_in_two_places() {
 }
 
 #[test]
-fn a_database_from_before_packs_the_ground_or_uses_is_refused() {
+fn a_database_from_before_packs_the_ground_uses_or_own_values_is_refused() {
     for columns in [
         "",
         ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0",
         ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0, location TEXT CHECK (1)",
         ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0, location TEXT CHECK (1), dropped_at REAL CHECK (1)",
+        ", container INTEGER NOT NULL DEFAULT 0, place INTEGER NOT NULL DEFAULT 0, location TEXT CHECK (1), dropped_at REAL CHECK (1), uses INTEGER CHECK (1)",
     ] {
         let dir = TempDir::new("old");
         drop(dir.open());
@@ -1396,7 +1477,7 @@ async fn containers_are_filled_and_looted() {
         let ari = add(&*store, "Ari").await;
         let had = store.list_items(ari).await.unwrap().len();
         let new = [(APPLE, 5), (APPLE, 5), (DAGGER, 1)];
-        let new = new.map(|(class, amount)| NewItem { class, amount });
+        let new = new.map(|(class, amount)| NewItem::new(class, amount));
         let fill = Move::fill(Vec::new(), &new);
         let moved = store.move_items(CHEST, &fill).await.unwrap().unwrap();
         let [first, second, dagger] = moved.new_ids[..] else {

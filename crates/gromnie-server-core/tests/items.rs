@@ -207,6 +207,7 @@ async fn stacks_that_are_too_large_are_shown_if_the_client_can_be_told() {
         container: 0,
         place: 0,
         uses: None,
+        own: None,
     };
     *store.stray_items.lock().unwrap() = vec![stray(0, 60_000), stray(1, 0x1_0000)];
 

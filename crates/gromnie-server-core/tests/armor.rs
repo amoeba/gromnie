@@ -11,10 +11,12 @@ use asheron_rs::enums::{
 use asheron_rs::gameevents::{CombatHandleDefenderNotificationEvent, ItemSetAppraiseInfo};
 use common::allegiance::events;
 use common::examining::event;
-use common::items::{BUCKLER, HAND, SHIELD, SPAWN, Test, Told, action, read, told, wear};
+use common::items::{BUCKLER, HAND, SHIELD, SPAWN, Test, Told, action, read, special, told, wear};
 use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::NewItem;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::MemoryStore;
 
@@ -51,6 +53,12 @@ struct Fight {
 impl Fight {
     /// Ari has a lot of health, these attributes, and wears these.
     async fn new(north: f32, attributes: [u32; 4], worn: &[(u32, EquipMask)]) -> Self {
+        let worn = worn.iter();
+        let worn = worn.map(|(class, slots)| (NewItem::new(*class, 1), *slots));
+        Self::with(north, attributes, worn.collect()).await
+    }
+
+    async fn with(north: f32, attributes: [u32; 4], worn: Vec<(NewItem, EquipMask)>) -> Self {
         let store = MemoryStore::new().with_monsters(vec![fighter(north)]);
         let test = Test::with_store(store).await;
         let mut stats = CharacterStats::new();
@@ -64,10 +72,8 @@ impl Fight {
             .save_stats(test.ari, &stats)
             .await
             .unwrap();
-        let mut items = Vec::new();
-        for (class, slots) in worn {
-            items.push((test.give(*class, 1).await, *slots));
-        }
+        let (items, slots): (Vec<_>, Vec<_>) = worn.into_iter().unzip();
+        let items = test.fill(&items).await.into_iter().zip(slots);
         let mut ari = test.play().await;
         let loaded = GameAction::CharacterLoginCompleteNotification;
         ari.send(action(loaded, &[])).await;
@@ -127,6 +133,27 @@ async fn armor_protects_what_it_covers() {
     let both = [(LEGGINGS, legs), (SOLLERETS, EquipMask::FEET)];
     assert_eq!(Fight::new(1.0, WEAK, &both).await.damage(), 12);
     assert_eq!(Fight::new(1.0, WEAK, &[]).await.damage(), 40);
+}
+
+#[tokio::test]
+async fn armor_protects_as_well_as_its_own_level_says() {
+    let sollerets = |armor| {
+        let values = Values {
+            armor: Some(armor),
+            ..Values::default()
+        };
+        special(SOLLERETS, values)
+    };
+    for (armor, expected) in [(0, 40), (120, 12), (240, 7)] {
+        let worn = vec![(sollerets(armor), EquipMask::FEET)];
+        let hits = Fight::with(1.0, WEAK, worn).await.hits();
+        let feet = hits.iter().filter(|hit| hit.0 == DamageLocation::Foot);
+        let feet: Vec<u32> = feet.map(|hit| hit.1).collect();
+        assert!(
+            !feet.is_empty() && feet.iter().all(|damage| *damage == expected),
+            "{armor}: {feet:?}"
+        );
+    }
 }
 
 #[tokio::test]

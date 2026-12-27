@@ -31,12 +31,13 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::types::MovementData;
 use common::allegiance::{events, words};
-use common::examining::event;
-use common::items::{PYREAL, read, stand_at, wear};
+use common::examining::{appraise, event};
+use common::items::{BUCKLER, PYREAL, put, read, special, stand_at, wear};
 use common::looks::object;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::{GiveItem, Stack};
+use gromnie_server_core::items::own::Values;
+use gromnie_server_core::items::{GiveItem, Move, Stack};
 use gromnie_server_core::portals::{PortalRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Played, Store};
 
@@ -1155,6 +1156,54 @@ async fn only_the_killer_and_its_owner_can_loot_the_corpse() {
     assert_eq!(contents(&ari.send(open()).await), 1);
     ari.send(open()).await; // This closes it.
     assert_eq!(contents(&cid.send(open()).await), 1);
+}
+
+#[tokio::test]
+async fn what_a_player_killer_loots_keeps_its_own_values() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let [ari_id, bo_id] = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+    endanger(&store, "Ari", ari_id).await;
+    endanger(&store, "Bo", bo_id).await;
+    let values = Values {
+        value: Some(697),
+        armor: Some(87),
+        ..Values::default()
+    };
+    // They lose at least two items at this level, so this one for sure.
+    let fill = Move::fill(
+        store.list_items(bo_id).await.unwrap(),
+        &[special(BUCKLER, values)],
+    );
+    let moved = store.move_items(bo_id, &fill).await.unwrap();
+    let shield = moved.unwrap().new_ids[0];
+    let mut ari = server.enter("Ari", ari_id).await;
+    let mut bo = server.enter("Bo", bo_id).await;
+    ari.send(loaded()).await;
+    bo.send(loaded()).await;
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 2, [&mut ari, &mut bo]);
+    bo.woken().await;
+
+    let own = async |owner| {
+        let items = store.list_items(owner).await.unwrap().into_iter();
+        let item = items.map(|it| (it.id, it.own)).find(|it| it.0 == shield);
+        item.map(|(_, own)| own.unwrap().to_string())
+    };
+    let expected = Some("value=697;armor=87".into());
+    let corpse = store.corpses().await.unwrap()[0].id;
+    assert_eq!(
+        [own(bo_id).await, own(corpse).await],
+        [None, expected.clone()]
+    );
+    ari.send(change_mode(CombatMode::NON_COMBAT)).await;
+    let open = game_action(GameAction::InventoryUseEvent as u32, &words(&[corpse]));
+    ari.send(open).await;
+    ari.send(put(shield, ari_id, 0)).await;
+    assert_eq!([own(corpse).await, own(ari_id).await], [None, expected]);
+    let info = appraise(&mut ari, shield).await;
+    let ints = info.int_properties.unwrap().table;
+    assert_eq!(ints[&PropertyInt::ArmorLevel], 87);
 }
 
 /// The second of these players hits the first, logs off and is killed while frozen.

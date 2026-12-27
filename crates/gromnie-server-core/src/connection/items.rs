@@ -33,7 +33,7 @@ use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
-use crate::items::{ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Spot, WORN, definitions, hand};
+use crate::items::{ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Own, Spot, WORN, definitions, hand};
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
@@ -77,9 +77,11 @@ const COVERAGE: u32 = 0x4_0000;
 const TARGET_TYPE: u32 = 0x8_0000;
 pub(super) const BURDEN: u32 = 0x20_0000;
 pub(super) const SPELL: u32 = 0x40_0000;
+const WORKMANSHIP: u32 = 0x100_0000;
 /// Which hooks it can hang on, or what kind of hook it is.
 pub(super) const HOOK_TYPE: u32 = 0x1000_0000;
 const ICON_OVERLAY: u32 = 0x4000_0000;
+const MATERIAL: u32 = 0x8000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;
 
@@ -245,7 +247,11 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
     let combat_use = definition.combat_use.and_then(|n| n.try_into().ok());
     let uses = stack.uses();
     let value = Some(stack.value()).filter(|value| *value > 0);
+    let material = stack.own.as_ref().and_then(Own::material);
+    let workmanship = stack.workmanship().map(|it| it as f32);
     let header = when(value.is_some(), VALUE)
+        | when(workmanship.is_some(), WORKMANSHIP)
+        | when(material.is_some(), MATERIAL)
         | when(container.is_some(), CONTAINER)
         | when(wielder.is_some(), WIELDER)
         | when(slots.is_some(), SLOTS)
@@ -344,7 +350,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             blip_color: None,
             radar_enum: None,
             physics_script: None,
-            workmanship: None,
+            workmanship,
             burden,
             spell_id: definition.spell.map(SpellId),
             owner_id: None,
@@ -354,7 +360,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             hook_type: hook_type(definition),
             icon_overlay: definition.icon_overlay.map(PackedDWORD),
             icon_underlay: definition.icon_underlay.map(PackedDWORD),
-            material: None,
+            material,
             cooldown_id: None,
             cooldown_duration: None,
             pet_owner_id: None,

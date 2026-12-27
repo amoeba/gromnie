@@ -206,6 +206,7 @@ impl Presence {
                 definition: good.definition.clone(),
                 amount: 1,
                 uses: None,
+                own: None,
             })
         })
     }
