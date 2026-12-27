@@ -226,7 +226,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 20] {
+pub(crate) fn temporary() -> [Definition; 22] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -532,6 +532,37 @@ pub(crate) fn temporary() -> [Definition; 20] {
                 stamps::LETTER_QUEST,
                 "A very old, torn and stained letter, penned in a hasty hand.",
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
+            )
+        },
+        // These two are for buying a house: see `houses`.
+        Definition {
+            kind: ItemType::MISC.bits(),
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+            use_radius: Some(1.0),
+            scale: Some(2.5),
+            value: 100,
+            burden: 5,
+            ..food(
+                11710,
+                "Writ of Refuge",
+                Some("Writs of Refuge"),
+                0x22DD,
+                0x0200_0B8B,
+            )
+        },
+        Definition {
+            scale: Some(0.4),
+            value: 50,
+            burden: 225,
+            slots: None,
+            ..wearable(
+                3672,
+                "Iron Heart",
+                ItemType::MISC,
+                EquipMask::empty(),
+                0x1A5B,
+                0x0200_0181,
             )
         },
     ]

@@ -28,9 +28,9 @@ use crate::world::{Tell, Used};
 // from ACE's PhysicsDescriptionFlag.cs.
 pub(super) const SETUP: u32 = 0x1;
 pub(super) const MOTION_TABLE: u32 = 0x2;
-const SCALE: u32 = 0x80;
-const SOUND_TABLE: u32 = 0x800;
-const EFFECT_TABLE: u32 = 0x1000;
+pub(super) const SCALE: u32 = 0x80;
+pub(super) const SOUND_TABLE: u32 = 0x800;
+pub(super) const EFFECT_TABLE: u32 = 0x1000;
 pub(super) const POSITION: u32 = 0x8000;
 
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
@@ -242,8 +242,8 @@ impl Connection {
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
-    /// Use something: a book that the character carries, an NPC or a portal. The client
-    /// waits until it's told that this is done, so there's always an answer.
+    /// Use something: a book that the character carries, an NPC, a portal, a
+    /// door or the crystal of a house. The client waits until it's told that this is done, so there's always an answer.
     pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_use(action_data) else {
             self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
@@ -285,10 +285,13 @@ impl Connection {
             let answer = self.talk_to(npc, reaction).await;
             return answer.unwrap_or_else(|reason| self.build_use_done(reason));
         }
+        if let Some(Used::Fixture(fixture)) = &used {
+            return self.use_fixture(now, fixture);
+        }
         // In the captures, this nearly always came before what the NPC said.
         let mut outputs = self.build_use_done(WeenieError::None);
         match used {
-            None | Some(Used::Nothing | Used::Portal(_)) => {}
+            None | Some(Used::Nothing | Used::Portal(_) | Used::Fixture(_)) => {}
             // TODO: Retail walked the player there, turned the NPC to them, and
             // had many NPCs wave or nod.
             Some(Used::TooFar) => {

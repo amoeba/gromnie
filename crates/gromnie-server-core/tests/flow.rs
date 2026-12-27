@@ -11,6 +11,7 @@ use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::hand_ins::HandIn;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
@@ -1528,6 +1529,10 @@ impl Store for FlakyStore {
 
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         self.inner.monsters()
+    }
+
+    fn fixtures(&self) -> StoreFuture<'_, Vec<FixtureRecord>> {
+        self.inner.fixtures()
     }
 
     fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {

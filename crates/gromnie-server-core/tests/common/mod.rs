@@ -24,6 +24,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::hand_ins::HandIn;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
@@ -164,6 +165,8 @@ pub struct FlakyStore {
     pub failing_recipes: AtomicBool,
     /// Only for reading the spells.
     pub failing_spells: AtomicBool,
+    /// Only for reading the fixtures.
+    pub failing_fixtures: AtomicBool,
     /// Only for reading the portals.
     pub failing_portals: AtomicBool,
     /// Only for moving items.
@@ -624,6 +627,13 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         self.unless_failing(self.inner.monsters())
+    }
+
+    fn fixtures(&self) -> StoreFuture<'_, Vec<FixtureRecord>> {
+        if self.failing_fixtures.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.fixtures())
     }
 
     fn portals(&self) -> StoreFuture<'_, Vec<PortalRecord>> {
