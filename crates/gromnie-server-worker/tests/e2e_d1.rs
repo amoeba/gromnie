@@ -2099,12 +2099,28 @@ async fn worker_d1_gives_the_items_of_quests_once() {
     ));
     let mut worker = WorkerGuard::new("stamps", udp, http, &persist, "stamps");
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
-    let player = enter(udp, "ari", "Ari").await;
+    let (player, _, ari) = enter(udp, "ari", "Ari").await;
     let file = shard_file(&persist).expect("a shard database");
     wait_for_placed_items(&file).await;
-    drop(player);
+    player.disconnect().await.unwrap();
 
+    // Ari comes back next to the axe, as if she had left there.
     let [axe, _] = placements::temporary();
+    let place = format!("{} {} {} {} 1 0", axe.cell, axe.x + 1.0, axe.y, axe.z);
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    shard.busy_timeout(Duration::from_secs(10)).unwrap();
+    let sql =
+        "UPDATE character_played SET place = ?1 WHERE character_id = ?2 AND place IS NOT NULL";
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while shard.execute(sql, rusqlite::params![place, ari]) != Ok(1) {
+        assert!(Instant::now() < deadline, "the place was never stored");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // It mustn't store the place again.
+    drop((shard, worker));
+    let mut worker = WorkerGuard::new("stamps", udp, http, &persist, "stamps");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+
     // The axe on the ground, how many Ari has, and how often she got one.
     let state = || {
         let shard = rusqlite::Connection::open(&file).ok()?;
