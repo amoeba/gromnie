@@ -396,9 +396,8 @@ pub(super) enum Stage {
     Waiting(f64),
     /// The player walks up to the target.
     Approaching,
-    /// The hit lands at the first time, unless it did already, and the swing ends at
-    /// the second one.
-    Swinging(Option<f64>, f64),
+    /// The hits land at these times, and then the swing ends. Those that landed are gone.
+    Swinging([Option<f64>; 2], f64),
     /// An archer turns to the target until then. The rest is in `shots`, except that it
     /// ends as a swing does.
     Turning(f64),
@@ -816,7 +815,7 @@ impl State {
     /// Do what's due in one player's fight.
     fn go_on(&mut self, id: u32, now: f64) {
         // Each step makes the next one due later, so this ends. A whole swing with
-        // the pause before it has four.
+        // the pause before it has at most five.
         const MOST_STEPS: usize = 8;
         for _ in 0..MOST_STEPS {
             let Some(session) = self.sessions.get(&id) else {
@@ -836,14 +835,14 @@ impl State {
                 }
                 Stage::Waiting(at) if is_due(at, now) => self.swing(id, since(at, now), now),
                 Stage::Approaching => self.swing(id, now, now),
-                Stage::Swinging(Some(at), end) if is_due(at, now) => {
+                Stage::Swinging([Some(at), next], end) if is_due(at, now) => {
                     self.land(id, now);
                     if let Some(attack) = self.attack_of(id) {
-                        attack.stage = Stage::Swinging(None, end);
+                        attack.stage = Stage::Swinging([next, None], end);
                     }
                     true
                 }
-                Stage::Swinging(None, at) if is_due(at, now) => {
+                Stage::Swinging([None, _], at) if is_due(at, now) => {
                     let target = self.attack_of(id).map(|attack| attack.order.target);
                     let is_over = target.is_none_or(|it| self.may_attack(id, it).is_err());
                     if let Some(session) = self.sessions.get_mut(&id) {
@@ -912,7 +911,7 @@ impl State {
         }
         let swing = swing(
             state.motion.stance,
-            weapon.map(|weapon| weapon.kind),
+            weapon.map(|weapon| weapon.attacks),
             &attack.order.height,
             attack.order.power,
         );
@@ -920,7 +919,8 @@ impl State {
         let speed = swing_speed(quickness, weapon_time);
         let after = |seconds: f64| at + seconds / f64::from(speed);
         let power = attack.order.power;
-        attack.stage = Stage::Swinging(Some(after(swing.lands)), after(swing.lasts));
+        let hits = [Some(swing.lands), swing.lands_again].map(|it| it.map(after));
+        attack.stage = Stage::Swinging(hits, after(swing.lasts));
         if attack.is_repeated {
             session.tell_own(Fight::Began);
         }
@@ -983,7 +983,7 @@ impl State {
         let here = *session.body.position();
         let stance = session.body.state().motion.stance;
         // As the swing looked, which may have taken the last stamina
-        let kind_of = |weapon: DamageType| swing_damage(weapon, stance, power);
+        let kind_of = |weapon: &Weapon| swing_damage(weapon.kind, weapon.attacks, stance, power);
         // In the captures, the exhausted hit as with an empty power bar.
         let hit_power = if session.is_exhausted() { 0.0 } else { power };
         let traits = &session.details.traits;
@@ -1000,7 +1000,7 @@ impl State {
                     most,
                     ..weapon.damage
                 },
-                kind_of(weapon.kind),
+                kind_of(&weapon),
             )
         });
         let attempt = Attempt {
@@ -1536,7 +1536,7 @@ mod tests {
         for stamina in [0, 60] {
             let (swings, hits) = hits_with(&[held_dagger()], stamina).await;
             assert!(!swings.is_empty());
-            assert!(swings.iter().all(|it| *it == Command::SlashHigh));
+            assert!(swings.iter().all(|it| *it == Command::DoubleSlashHigh));
             assert!(hits.iter().all(|hit| hit.0 == DamageType::SLASHING));
             tops.push(hits.iter().map(|hit| hit.1).max().unwrap_or_default());
         }
@@ -1546,6 +1546,51 @@ mod tests {
             tops[0] > 0 && tops[1].abs_diff(3 * tops[0]) <= 3,
             "{tops:?}"
         );
+    }
+
+    /// When a player who swings a dagger once hits, misses or kills a monster with this much
+    /// health, and when they're done.
+    async fn strikes_on(health: u32) -> (Vec<f64>, usize, Vec<f64>) {
+        let (world, mut player, id) = ready(|it| it.health = health).await;
+        player.hold(&[held_dagger()]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        player.attack_once(true);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
+        let (mut strikes, mut kills, mut done) = (Vec::new(), 0, Vec::new());
+        for step in 0..500 {
+            let now = f64::from(step) / 100.0;
+            world.expire(now);
+            for fight in fights(&mut player, now) {
+                match fight {
+                    Fight::Hit { .. } | Fight::Missed(_) => strikes.push(now),
+                    Fight::Killed(_) => {
+                        strikes.push(now);
+                        kills += 1;
+                    }
+                    Fight::Done(_) => done.push(now),
+                    _ => {}
+                }
+            }
+        }
+        (strikes, kills, done)
+    }
+
+    #[tokio::test]
+    async fn a_dagger_strikes_twice() {
+        // Quickness 10 and the dagger's 20 make it take 1.1 times as long as in the client's
+        // files: 0.857, 1.667 and 2.619 s.
+        let (strikes, kills, done) = strikes_on(100_000).await;
+        assert_eq!((strikes, kills), (vec![0.95, 1.84], 0));
+        assert_eq!(done, [2.89]);
+    }
+
+    #[tokio::test]
+    async fn the_second_strike_does_nothing_to_the_dead() {
+        let (strikes, kills, done) = strikes_on(1).await;
+        assert_eq!(kills, 1);
+        // The first one can miss, though hardly ever.
+        assert!(strikes.len() == 1 || strikes == [0.95, 1.84]);
+        assert_eq!(done.len(), 1);
     }
 
     /// Whether a swing began at `now`, and didn't hit or miss yet.

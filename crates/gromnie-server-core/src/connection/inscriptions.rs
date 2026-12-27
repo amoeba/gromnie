@@ -75,6 +75,7 @@ impl WeaponSheet {
             kind,
             skill,
             time,
+            attacks: _,
         } = &self.weapon;
         Some(WeaponProfile {
             damage_type: *kind,
@@ -135,6 +136,11 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let profile = weapon.and_then(WeaponSheet::profile);
     if let Some(kind) = weapon.and_then(|weapon| weapon.kind) {
         ints.push((PropertyInt::WeaponType, int(kind)));
+    }
+    // Retail sent none for bows.
+    let attacks = weapon.map_or(0, |weapon| weapon.weapon.attacks);
+    if attacks != 0 {
+        ints.push((PropertyInt::AttackType, int(attacks)));
     }
     if let Some(workmanship) = sheet.workmanship {
         ints.push((PropertyInt::ItemWorkmanship, int(workmanship)));

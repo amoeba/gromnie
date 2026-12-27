@@ -278,6 +278,7 @@ impl AttackRecord {
             swing: Swing {
                 command: Command::try_from(command).ok()?,
                 lands: self.lands.into(),
+                lands_again: None,
                 lasts: self.lasts.into(),
             },
             height: AttackHeight::try_from(self.height).ok()?,

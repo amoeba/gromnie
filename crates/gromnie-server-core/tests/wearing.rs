@@ -224,7 +224,7 @@ async fn others_see_what_a_player_holds() {
     // Everyone who sees it can examine it, but it stays unknown in a pack.
     let known = examine(&mut bob, dagger).await;
     let expected = Seen::new(&[(VALUE, 40), (BURDEN, 135)], &[]);
-    assert_eq!(known, expected.weapon(WeaponType::Dagger));
+    assert_eq!(known, expected.weapon(WeaponType::Dagger, 160));
     for hidden in [shirt_id, other] {
         assert_eq!(examine(&mut bob, hidden).await, Seen::default());
     }
