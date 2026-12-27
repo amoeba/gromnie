@@ -289,3 +289,20 @@ async fn nobody_gets_ready_to_fight_while_reading() {
     assert_eq!(read_answers(&ari.wake().await)[1], Item(Told::Burden(0)));
     assert_eq!(known(&test).await, [HARM_OTHER]);
 }
+
+/// As in ACE
+#[tokio::test]
+async fn nobody_recalls_while_reading() {
+    let test = Test::new().await;
+    let scroll = test.give(SCROLL, 1).await;
+    let mut ari = play(&test).await;
+    send(&mut ari, use_it(scroll)).await;
+    let recall = action(GameAction::CharacterTeleToLifestone, &[]);
+    let busy = Item(Told::Mistake(WeenieError::YoureTooBusy));
+    assert_eq!(send(&mut ari, recall).await, [busy]);
+    assert_eq!(
+        read_answers(&ari.wake().await)[..2],
+        [Stands(test.ari), Item(Told::Burden(0))]
+    );
+    assert_eq!(known(&test).await, [HARM_OTHER]);
+}

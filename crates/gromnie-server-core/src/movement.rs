@@ -1260,7 +1260,9 @@ impl Body {
     /// The character read enough. Returns what to tell its own client, unless the player
     /// had it do something else meanwhile.
     pub(crate) fn finish_reading(&mut self) -> Option<Snapshot> {
-        self.reads().then(|| self.pose(None))
+        // The client may still read if something else ended that here, such as a portal.
+        let stays = !self.walks_on && self.state.motion.is_standing();
+        (self.reads() || stays).then(|| self.pose(None))
     }
 
     fn reads(&self) -> bool {
@@ -1845,5 +1847,15 @@ mod tests {
             };
             assert_eq!(visibility, before.next(!loaded));
         }
+    }
+
+    /// A portal can take someone away who reads.
+    #[test]
+    fn the_client_hears_that_reading_is_over_after_a_teleport() {
+        let mut body = loaded_body();
+        body.read();
+        body.teleport(0.0, Position::HOLTBURG);
+        let over = body.finish_reading().map(|state| state.motion.forward);
+        assert_eq!(over, Some(None));
     }
 }
