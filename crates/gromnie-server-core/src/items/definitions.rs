@@ -300,6 +300,18 @@ impl Definition {
         can_use.then_some(weapon)
     }
 
+    /// What it does when it's shot, and the kind of damage. `None` for anything else than
+    /// ammunition.
+    pub(crate) fn missile_damage(&self) -> Option<(Damage, DamageType)> {
+        let damage = Damage {
+            most: self.damage? as f32,
+            variance: self.damage_variance?,
+        };
+        let kind = DamageType::from_bits(self.damage_type?)?;
+        let is_ammunition = self.slots == Some(EquipMask::AMMUNITION.bits());
+        is_ammunition.then_some((damage, kind))
+    }
+
     /// What more than one are called. Without a plural of their own, retail's server
     /// only added an s, also to "The Story of the Lost Sisters". ACE adds "es" there.
     pub(crate) fn plural(&self) -> String {
@@ -876,7 +888,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
             )
         },
         // TODO: retail's also had palettes, textures and parts. The bow's time is from ACE
-        // World, which says that it weighs 400.
+        // World, which says that it weighs 400, and so is what the arrow does.
         Definition {
             value: 25,
             burden: 100,
@@ -897,6 +909,9 @@ pub(crate) fn temporary() -> [Definition; 50] {
             value: 1,
             burden: 7,
             max_stack: 1000,
+            damage: Some(9),
+            damage_variance: Some(0.25),
+            damage_type: Some(DamageType::PIERCING.bits()),
             combat_use: Some(CombatUse::Ammo as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
             ..wearable(
@@ -1233,7 +1248,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 6') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 6') = 0))"
     )
 }
 

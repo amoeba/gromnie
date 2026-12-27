@@ -1,4 +1,5 @@
 //! The bolts that war magic throws: what they look like, how they fly, and what they do.
+//! Arrows fly the same way, but fall on theirs.
 //!
 //! Retail servers told clients where a bolt starts and how fast it goes, and then nothing
 //! until it hit something. So nothing here follows it on its way, and neither walls nor
@@ -39,8 +40,9 @@ const BOLTS: [Bolt; 1] = [Bolt {
 pub(crate) const SHOCK_WAVE: u32 = 1634;
 
 /// How fast bolts are at most, in m/s: `MaximumVelocity` in ACE World.
-const SPEED: f64 = 15.0;
-/// How big they are: the first sphere of the setup in client_portal.dat.
+pub(crate) const SPEED: f64 = 15.0;
+/// How big they are: the first sphere of the setup in client_portal.dat. It's the same
+/// for arrows.
 const RADIUS: f64 = 0.1;
 
 /// From the setup of human characters (0x02000001 in client_portal.dat): their height,
@@ -66,15 +68,16 @@ pub(crate) struct Path {
     pub(crate) lasts: f64,
 }
 
-/// How fast a bolt flies whose target is this far from its start.
+/// How fast something flies that gets this fast at most, and whose target is this far from
+/// its start.
 ///
 /// The formula is in ACE's `GetProjectileSpeed` in `WorldObject_Magic.cs`, but ACE doesn't
 /// use it. In the captures, 30 bolts of level I flew at just this speed, from 2 to 70 m
-/// away.
-fn speed(distance: f64) -> f64 {
+/// away. So did most of 6,000 arrows, with other limits.
+fn speed(max: f64, distance: f64) -> f64 {
     let share = 0.999_836_3 - 0.620_34 / distance + 0.448_68 / distance.powi(2)
         - 0.252_56 / distance.powi(3);
-    (SPEED * share).clamp(1.0, 50.0)
+    (max * share).clamp(1.0, 50.0)
 }
 
 impl Bolt {
@@ -98,9 +101,43 @@ impl Bolt {
     }
 }
 
-/// The way of a bolt from someone here to something this high at `target`. The start and
-/// the aim are those of ACE, and fit the captures.
-pub(crate) fn path(here: &Position, target: &Position, height: f32) -> Path {
+/// How something flies.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ballistics {
+    /// How fast it is at most, in m/s.
+    pub(crate) speed: f64,
+    /// How much faster it falls each second, in m/s.
+    pub(crate) gravity: f64,
+}
+
+/// Bolts fly straight.
+pub(crate) const BOLT: Ballistics = Ballistics {
+    speed: SPEED,
+    gravity: 0.0,
+};
+
+impl Ballistics {
+    /// How far up to throw it at this speed, in radians, to hit something this far away
+    /// and this much higher. There are two ways if it falls, and this is the lower one. If
+    /// there's none, it gets as far as possible.
+    fn angle(&self, speed: f64, flat: f64, up: f64) -> f64 {
+        if self.gravity == 0.0 {
+            return f64::atan2(up, flat);
+        }
+        let square = speed * speed;
+        let fallen = self.gravity * (self.gravity * flat * flat + 2.0 * up * square);
+        let root = (square * square - fallen).max(0.0).sqrt();
+        f64::atan2(square - root, self.gravity * flat)
+    }
+}
+
+/// The way of a bolt or an arrow from someone here to something this high at `target`. The
+/// start and the aim are those of ACE's spells, and fit the captures. ACE has arrows start
+/// and end elsewhere.
+///
+/// TODO: Nearly all shots in the captures were at medium height. Here, the others hit the
+/// same place.
+pub(crate) fn path(here: &Position, target: &Position, height: f32, throw: Ballistics) -> Path {
     let [x, y, up] = here.offset_to(target);
     let distance = x.hypot(y);
     // TODO: This takes the target to be as wide as the caster.
@@ -110,20 +147,23 @@ pub(crate) fn path(here: &Position, target: &Position, height: f32) -> Path {
     let start = here.facing(target).ahead(ahead, CASTER_HEIGHT * HEIGHT);
     let [x, y, _] = start.offset_to(target);
     let up = up + f64::from(height) * HEIGHT - CASTER_HEIGHT * HEIGHT;
-    let flat = x.hypot(y);
     // It has to go somewhere.
-    let length = flat.hypot(up).max(0.01);
-    let speed = speed(flat.max(0.01));
+    let flat = x.hypot(y).max(0.01);
+    let speed = speed(throw.speed, flat);
+    let angle = throw.angle(speed, flat, up);
+    let along = angle.cos() * speed;
+    let velocity = [x / flat * along, y / flat * along, angle.sin() * speed];
     Path {
         start,
-        velocity: [x, y, up].map(|part| (part / length * speed) as f32),
-        lasts: length / speed,
+        velocity: velocity.map(|part| part as f32),
+        lasts: flat / along,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bows::ARROW;
 
     /// This far to the north of Holtburg's start.
     fn north(meters: f32) -> [Position; 2] {
@@ -145,7 +185,7 @@ mod tests {
             (44.62, 14.80),
         ];
         for (distance, expected) in captured {
-            let speed = speed(distance);
+            let speed = speed(SPEED, distance);
             assert!((speed - expected).abs() < 0.1, "{distance}: {speed}");
         }
     }
@@ -153,7 +193,7 @@ mod tests {
     #[test]
     fn a_bolt_flies_to_the_middle_of_its_target() {
         let [here, there] = north(12.0);
-        let path = path(&here, &there, 1.5);
+        let path = path(&here, &there, 1.5, BOLT);
         let lasts = path.lasts as f32;
         let end: [f32; 3] =
             std::array::from_fn(|i| path.start.origin[i] + path.velocity[i] * lasts);
@@ -163,13 +203,54 @@ mod tests {
         }
     }
 
+    /// Where an arrow is after its flight, compared to the feet of its target.
+    fn end_of_arrow(meters: f32, up: f32) -> [f32; 3] {
+        let [here, mut there] = north(meters);
+        there.origin[2] += up;
+        let path = path(&here, &there, 1.5, ARROW);
+        let lasts = path.lasts as f32;
+        let mut end: [f32; 3] = std::array::from_fn(|i| {
+            path.start.origin[i] + path.velocity[i] * lasts - there.origin[i]
+        });
+        end[2] -= ARROW.gravity as f32 / 2.0 * lasts * lasts;
+        end
+    }
+
+    #[test]
+    fn an_arrow_falls_onto_the_middle_of_its_target() {
+        for (meters, up) in [
+            (3.0, 0.0),
+            (20.0, 0.0),
+            (45.0, 0.0),
+            (20.0, 8.0),
+            (20.0, -8.0),
+        ] {
+            let end = end_of_arrow(meters, up);
+            for (end, expected) in end.into_iter().zip([0.0, 0.0, 1.0]) {
+                assert!((end - expected).abs() < 0.01, "{meters} {up}: {end}");
+            }
+        }
+    }
+
+    /// This is only for show, as the server lets it hit anyway.
+    #[test]
+    fn an_arrow_at_something_too_high_still_flies() {
+        let [here, mut there] = north(10.0);
+        there.origin[2] += 50.0;
+        let path = path(&here, &there, 1.5, ARROW);
+        assert!((0.0..3.0).contains(&path.lasts), "{path:?}");
+        assert!(path.velocity[2] > 0.0);
+    }
+
     #[test]
     fn a_bolt_can_be_thrown_at_something_near() {
         for meters in [0.0, 0.3, 0.58, 1.16, 1.9, 2.0] {
             let [here, there] = north(meters);
-            let path = path(&here, &there, 1.0);
-            assert!((0.0..1.0).contains(&path.lasts), "{meters}: {path:?}");
-            assert!(path.velocity.iter().all(|speed| speed.abs() <= 50.0));
+            for throw in [BOLT, ARROW] {
+                let path = path(&here, &there, 1.0, throw);
+                assert!((0.0..1.0).contains(&path.lasts), "{meters}: {path:?}");
+                assert!(path.velocity.iter().all(|speed| speed.abs() <= 50.0));
+            }
         }
     }
 

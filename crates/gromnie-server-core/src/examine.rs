@@ -44,6 +44,10 @@ pub(crate) struct Traits {
     pub(crate) one_handed: [u32; 3],
     /// How good it is at evading melee attacks.
     pub(crate) melee_defense: u32,
+    /// The same for arrows.
+    pub(crate) missile_defense: u32,
+    /// How good it is with bows.
+    pub(crate) missile_weapons: u32,
     /// How good it is at resisting spells.
     pub(crate) magic_defense: u32,
     /// The most that its shield counts for.
@@ -79,6 +83,8 @@ impl Traits {
             deception: skill(DECEPTION),
             one_handed: stats.one_handed_skills(),
             melee_defense: stats.melee_defense(),
+            missile_defense: stats.missile_defense(),
+            missile_weapons: stats.missile_weapons(),
             magic_defense: stats.magic_defense(),
             shield_limit: stats.shield_limit(),
             weapon_damage: stats.enchantments.weapon_damage(),

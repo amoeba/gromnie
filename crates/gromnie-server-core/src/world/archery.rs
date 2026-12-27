@@ -78,6 +78,17 @@ impl Session {
         }
     }
 
+    /// Stop aiming, and keep the arrow.
+    pub(super) fn give_up_shot(&mut self) {
+        self.give_up();
+        if let Some(state) = self.body.end_reload() {
+            self.tell_own(Fight::Stance {
+                state,
+                is_forced: false,
+            });
+        }
+    }
+
     /// Do what's due with the next arrow. Returns whether it's in the hand now.
     fn go_on_nocking(&mut self, now: f64) -> bool {
         if self.is_falling() || self.body.state().motion.stance != Stance::Bow {
@@ -144,7 +155,7 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use asheron_rs::enums::{CombatMode, DamageType};
@@ -161,12 +172,12 @@ mod tests {
     use crate::world::player_deaths::Blow;
     use crate::world::{Presence, Sighting, World};
 
-    const ARROWS: u32 = 0x8000_0002;
+    pub(in crate::world) const ARROWS: u32 = 0x8000_0002;
     /// They put the arrow on the bow then.
-    const RELOADING: f64 = 0.6;
-    const READY: f64 = 1.2;
+    pub(in crate::world) const RELOADING: f64 = 0.6;
+    pub(in crate::world) const READY: f64 = 1.2;
 
-    fn enter(world: &Arc<World>, id: u32) -> Presence {
+    pub(in crate::world) fn enter(world: &Arc<World>, id: u32) -> Presence {
         let stats = CharacterStats::new();
         let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
         let setup = CharacterSetup::default();
@@ -188,7 +199,7 @@ mod tests {
     }
 
     /// Player 1, who starts to raise a bow at 0.
-    fn archer(world: &Arc<World>) -> Presence {
+    pub(in crate::world) fn archer(world: &Arc<World>) -> Presence {
         let archer = enter(world, 1);
         archer.hold(&[
             worn(0x8000_0001, TRAINING_SHORTBOW, EquipMask::MISSILE_WEAPON),

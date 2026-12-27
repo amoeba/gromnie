@@ -1,0 +1,425 @@
+//! Shots with a bow: archers turn to the target, aim, let the arrow go, and put the next one
+//! on the bow. The arrow hits or misses when it gets there, wherever the target is then, as
+//! the bolts of spells do.
+//!
+//! Whoever shoots has one arrow fewer, and that has to be stored before it flies. So
+//! `State::go_on_fighting` only does what comes before that. The archer's connection wakes
+//! up for the rest: `Presence::draw_arrow`, and then `Presence::release`.
+
+use std::sync::Arc;
+
+use asheron_rs::enums::{AttackHeight, DamageType, Sound, WeenieError};
+
+use super::archery::Nocking;
+use super::casting::{FACING, TURNING_SPEED};
+use super::fights::{Attempt, Fight, Stage, is_due, since};
+use super::flights::Load;
+use super::{Presence, State};
+use crate::bolts::path;
+use crate::bows::{ARROW, Aim, RANGE, STANDING_TIME, effective_skill, reload};
+use crate::combat::{Damage, coordination_factor};
+use crate::items::Definition;
+use crate::movement::{Forward, Position};
+use crate::skills::{COORDINATION, QUICKNESS};
+
+/// Arrows do the same damage whatever the accuracy bar says: ACE's `GetPowerMod` in
+/// `Player_Combat.cs`.
+const NO_POWER: f32 = 0.5;
+
+/// An arrow on its way.
+#[derive(Debug)]
+pub(super) struct Shot {
+    pub(super) by: u32,
+    pub(super) target: u32,
+    height: AttackHeight,
+    skill: u32,
+    damage: Damage,
+    pub(super) kind: DamageType,
+    /// What the archer's coordination multiplies it by.
+    factor: f32,
+    pub(super) arrow: Arc<Definition>,
+}
+
+impl Shot {
+    /// The arrow that came `from` there arrives.
+    pub(super) fn attempt(&self, from: Position) -> Attempt {
+        Attempt {
+            by: self.by,
+            target: self.target,
+            height: self.height.clone(),
+            skill: self.skill,
+            is_missile: true,
+            weapon: self.damage,
+            kind: self.kind,
+            power: NO_POWER,
+            attribute: self.factor,
+            from,
+        }
+    }
+}
+
+impl State {
+    /// Where the target of an archer is, and how tall. `None` if it's gone, and then the
+    /// next one is up, or if it's too far away.
+    fn aimed_at(&mut self, id: u32, at: f64, now: f64) -> Option<(Position, f32)> {
+        let session = self.sessions.get(&id)?;
+        let target = session.attack.as_ref()?.order.target;
+        let here = *session.body.position();
+        let found = self.may_attack(id, target).ok();
+        let found = found.and_then(|()| self.target(now, target, DamageType::PIERCING));
+        let session = self.sessions.get_mut(&id)?;
+        let Some(found) = found else {
+            session.take_next(at);
+            return None;
+        };
+        if !here.is_in_range(&found.place, RANGE) {
+            // As in ACE. The client would fill its bar again after an error here.
+            session.attack = None;
+            session.tell_own(Fight::Error(WeenieError::MissileOutOfRange));
+            session.tell_own(Fight::Done(None));
+            return None;
+        }
+        Some((found.place, found.height))
+    }
+
+    /// The accuracy bar has filled, so turn to the target. That counts from `at`. Returns
+    /// whether there can be more to do now.
+    pub(super) fn begin_shot(&mut self, id: u32, at: f64, now: f64) -> bool {
+        let Some((there, _)) = self.aimed_at(id, at, now) else {
+            // The next target can be due already.
+            let session = self.sessions.get(&id);
+            return session.is_some_and(|it| it.attack.is_some());
+        };
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return false;
+        };
+        // Nobody shoots in the air, or before the arrow is on the bow.
+        let is_ready = session.body.state().jump.is_none() && session.nocked().is_some();
+        let Some(attack) = session.attack.as_mut() else {
+            return false;
+        };
+        if !is_ready {
+            attack.stage = Stage::Waiting(now);
+            return false;
+        }
+        let target = attack.order.target;
+        let here = *session.body.position();
+        let angle = here.angle_to(&there);
+        let turns = angle >= FACING;
+        let seconds = if turns { angle / TURNING_SPEED } else { 0.0 };
+        attack.stage = Stage::Turning(at + seconds);
+        if attack.is_repeated {
+            session.tell_own(Fight::Began);
+        }
+        if turns {
+            let turn = |state| Fight::Turn {
+                by: id,
+                state,
+                target,
+            };
+            let [own, others] = session.body.turn_to().map(turn);
+            session.tell_own(own);
+            self.show_fight(&here, Some(id), &others);
+        }
+        true
+    }
+
+    /// The archer faces the target, and aims. A lot can have happened while they turned.
+    pub(super) fn take_aim(&mut self, id: u32, at: f64, now: f64) {
+        let Some((there, height)) = self.aimed_at(id, at, now) else {
+            return;
+        };
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let is_ready = session.body.state().jump.is_none() && session.nocked().is_some();
+        let Some(attack) = session.attack.as_mut() else {
+            return;
+        };
+        // Its client may not have said so yet.
+        session.body.face(&there);
+        if attack.is_cancelled {
+            session.give_up();
+            return;
+        }
+        if !is_ready {
+            attack.stage = Stage::Turning(now);
+            return;
+        }
+        let way = path(session.body.position(), &there, height, ARROW);
+        let aim = Aim::along(way.velocity);
+        attack.stage = Stage::Aiming(at + aim.seconds());
+        session.give_up_protection();
+        let state = session.body.aim(aim);
+        session.tell_own(Fight::Stance {
+            state,
+            is_forced: false,
+        });
+        let cost = session.swing_cost(1.0);
+        self.tire(now, id, cost);
+        self.announce(id, now);
+    }
+}
+
+impl Presence {
+    /// How many seconds it is until the player's arrow leaves the bow.
+    pub(crate) fn next_shot(&self, now: f64) -> Option<f64> {
+        let state = self.world()?;
+        let attack = state.sessions.get(&self.character)?.attack.as_ref()?;
+        match attack.stage {
+            Stage::Aiming(at) if is_due(at, now) => Some(0.0),
+            Stage::Aiming(at) => Some(at - now),
+            _ => None,
+        }
+    }
+
+    /// The ID of the arrows of which one leaves the bow now, if that's due. Once it's
+    /// stored that there's one fewer, or not, call `release`.
+    pub(crate) fn draw_arrow(&self, now: f64) -> Option<u32> {
+        let mut state = self.world()?;
+        let session = state.sessions.get(&self.character)?;
+        let attack = session.attack.as_ref()?;
+        let at = match attack.stage {
+            Stage::Aiming(at) if is_due(at, now) => since(at, now),
+            _ => return None,
+        };
+        let is_possible = state
+            .may_attack(self.character, attack.order.target)
+            .is_ok();
+        let session = state.sessions.get_mut(&self.character)?;
+        let arrows = session.nocked().filter(|_| is_possible);
+        // The target can be gone by now.
+        let Some(arrows) = arrows.filter(|_| session.leaves_at.is_none()) else {
+            session.give_up_shot();
+            return None;
+        };
+        session.attack.as_mut()?.stage = Stage::Releasing(at);
+        Some(arrows)
+    }
+
+    /// Shoot the arrow of which this many are `left`, and put the next one on the bow.
+    /// `None` if there was none to shoot after all.
+    pub(crate) fn release(&self, now: f64, left: Option<u16>) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let state = &mut *state;
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return;
+        };
+        let Some(attack) = &mut session.attack else {
+            return; // They may have died in the meantime.
+        };
+        let Stage::Releasing(at) = attack.stage else {
+            return;
+        };
+        let order = attack.order.clone();
+        let bow = session.bow().and_then(|it| it.stack.definition.weapon_time);
+        let arrow = session.arrows().map(|it| it.stack.definition.clone());
+        let Some(((left, time), arrow)) = left.zip(bow).zip(arrow) else {
+            session.give_up_shot();
+            return;
+        };
+        let traits = &session.details.traits;
+        let accuracy = if session.is_exhausted() {
+            0.0
+        } else {
+            order.power
+        };
+        let shot = arrow.missile_damage().map(|(damage, kind)| Shot {
+            by: self.character,
+            target: order.target,
+            height: order.height,
+            skill: effective_skill(traits.missile_weapons, accuracy),
+            damage: Damage {
+                // As with melee weapons
+                most: (damage.most + traits.weapon_damage).max(0.0),
+                ..damage
+            },
+            kind,
+            factor: coordination_factor(traits.attributes[COORDINATION]),
+            arrow,
+        });
+        let (speed, seconds) = reload(traits.attributes[QUICKNESS], time);
+        let is_ready_at = since(at, now) + seconds;
+        // Someone who walks or does something else meanwhile goes on with that.
+        if matches!(session.body.state().motion.forward, Some(Forward::Aim(_))) {
+            let state = session.body.reload(speed);
+            session.tell_own(Fight::Stance {
+                state,
+                is_forced: false,
+            });
+        }
+        if let Some(attack) = &mut session.attack {
+            attack.stage = Stage::Swinging(None, is_ready_at + STANDING_TIME);
+        }
+        let here = *session.body.position();
+        let release = Fight::Sound {
+            by: self.character,
+            sound: Sound::BowRelease,
+        };
+        state.show_fight(&here, None, &release);
+        let flying = shot.and_then(|shot| state.launch(now, &here, Load::Arrow(shot)));
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return;
+        };
+        if let Some(flying) = flying {
+            session.tell_own(Fight::Launched(flying));
+        }
+        session.put_arrow_away();
+        if left == 0 {
+            session.tell_own(Fight::OutOfArrows);
+        } else {
+            session.nocking = Nocking::Reloading(is_ready_at);
+        }
+        state.announce(self.character, now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use asheron_rs::enums::CombatMode;
+
+    use super::*;
+    use crate::killers::KillerStatus;
+    use crate::world::archery::tests::{ARROWS, READY, RELOADING, archer, enter};
+    use crate::world::player_deaths::Blow;
+    use crate::world::{Sighting, World};
+
+    /// The arrow leaves the bow then.
+    const SHOT: f64 = READY + 0.1;
+    const LATER: f64 = SHOT + 5.0;
+
+    /// Player 1 aims at player 2, who stands 5 m ahead and always gets hit. Both are
+    /// killers.
+    fn aiming() -> (Arc<World>, Presence, Presence) {
+        let world = Arc::new(World::new());
+        let archer = archer(&world);
+        let target = enter(&world, 2);
+        {
+            let mut state = world.lock();
+            for session in state.sessions.values_mut() {
+                session.avatar.killer_status = KillerStatus::Lite;
+                session.details.traits.missile_weapons = 1_000_000;
+                session.details.traits.vitals[0] = 1_000_000;
+            }
+            let here = *state.sessions[&1].body.position();
+            let there = here.ahead(5.0, 0.0);
+            state.teleport(0.0, 2, there);
+        }
+        target.finish_loading(0.0);
+        world.expire(RELOADING);
+        world.expire(READY);
+        let mut archer = archer;
+        archer.look(READY);
+        archer.attack(READY, CombatMode::MISSLE, 2, AttackHeight::Medium, 0.0);
+        (world, archer, target)
+    }
+
+    fn health(world: &World) -> u32 {
+        world.lock().sessions[&2].details.traits.vitals[0]
+    }
+
+    fn kill(world: &World, id: u32) {
+        let blow = Blow {
+            by: 9,
+            name: "Tan Rat",
+            kind: DamageType::SLASHING,
+            is_critical: false,
+        };
+        world.lock().hurt_player(READY, id, u32::MAX, &blow);
+    }
+
+    fn fights(archer: &mut Presence, now: f64) -> Vec<Fight> {
+        let seen = archer.look(now).into_iter();
+        let fights = seen.filter_map(|it| match it {
+            Sighting::Fight(fight) => Some(fight),
+            _ => None,
+        });
+        fights.collect()
+    }
+
+    #[test]
+    fn an_arrow_leaves_the_bow_once() {
+        let (world, mut archer, _target) = aiming();
+        assert!((archer.next_shot(READY).unwrap() - 0.067).abs() < 1e-6);
+        assert_eq!(archer.draw_arrow(READY), None, "it's too early");
+        assert_eq!(archer.draw_arrow(SHOT), Some(ARROWS));
+        assert_eq!(archer.draw_arrow(SHOT), None);
+        archer.release(SHOT, Some(7));
+        archer.release(SHOT, Some(7));
+        let launched = fights(&mut archer, SHOT);
+        let launched = launched
+            .iter()
+            .filter(|it| matches!(it, Fight::Launched(_)));
+        assert_eq!(launched.count(), 1);
+        let before = health(&world);
+        world.expire(LATER);
+        assert!(health(&world) < before);
+    }
+
+    #[test]
+    fn nobody_shoots_at_the_dead() {
+        let (world, mut archer, _target) = aiming();
+        kill(&world, 2);
+        assert_eq!(archer.draw_arrow(SHOT), None);
+        let fights = fights(&mut archer, SHOT);
+        let cancelled = Fight::Done(Some(WeenieError::ActionCancelled));
+        assert!(fights.contains(&cancelled), "{fights:?}");
+        let forward = world.lock().sessions[&1].body.state().motion.forward;
+        assert_eq!(forward, None, "they don't aim anymore");
+    }
+
+    /// While the store takes its time
+    #[test]
+    fn whoever_dies_before_the_arrow_flies_does_not_shoot() {
+        let (world, archer, _target) = aiming();
+        assert_eq!(archer.draw_arrow(SHOT), Some(ARROWS));
+        kill(&world, 1);
+        archer.release(SHOT, Some(7));
+        let before = health(&world);
+        world.expire(LATER);
+        assert_eq!(health(&world), before);
+    }
+
+    #[test]
+    fn arrows_do_not_follow_those_who_teleport_away() {
+        let (world, archer, target) = aiming();
+        assert_eq!(archer.draw_arrow(SHOT), Some(ARROWS));
+        archer.release(SHOT, Some(7));
+        let mut away = Position::HOLTBURG;
+        away.cell = 0x0101_0001;
+        world.lock().teleport(SHOT, 2, away);
+        target.finish_loading(SHOT);
+        let before = health(&world);
+        world.expire(LATER);
+        assert_eq!(health(&world), before);
+    }
+
+    /// Weapons get stronger with Blood Drinker, and that counts for what they shoot too.
+    #[test]
+    fn stronger_weapons_shoot_harder() {
+        let lost = |bonus: f32| {
+            let (world, archer, _target) = aiming();
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.details.traits.weapon_damage = bonus;
+            drop(state);
+            archer.draw_arrow(SHOT);
+            archer.release(SHOT, Some(7));
+            let before = health(&world);
+            world.expire(LATER);
+            before - health(&world)
+        };
+        assert!(lost(1000.0) > 10 * lost(0.0));
+    }
+
+    #[test]
+    fn a_shot_costs_as_much_with_an_empty_bar() {
+        let stamina = |world: &World| world.lock().sessions[&1].details.traits.vitals[1];
+        let (world, _archer, _target) = aiming();
+        let fresh = Arc::new(World::new());
+        let _other = enter(&fresh, 1);
+        assert_eq!(stamina(&fresh) - stamina(&world), 2);
+    }
+}

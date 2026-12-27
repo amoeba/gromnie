@@ -212,8 +212,9 @@ NPC. `monster_attacks` has the ways in which each class attacks. Without any, a 
 doesn't fight back. `monster_drops` has what each class leaves in its corpse: from `least`
 to `most` of an `item`, by its class. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
-`magic_defense` is how good it is at resisting spells. `height` is that of its setup in
-meters, before `scale`, and bolts fly to the middle of it.
+`missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
+spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
+two thirds of it.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which
