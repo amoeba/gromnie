@@ -1,21 +1,24 @@
-//! Looking into containers that aren't a player's own, such as corpses.
+//! Looking into containers that aren't a player's own, such as corpses and chests.
 //!
 //! What's in one is in the store, as items whose owner is the ID of the container, in the
 //! main pack. So nobody can take the same item twice, whatever happens in between. The
 //! world only knows who looks into it: that's one player at a time, as in retail, and
 //! only they can take something out.
 //!
-//! To add another kind of container, extend these three:
+//! To add another kind of container, extend these:
 //! - `State::container`: which ones there are, where, and how near someone has to be
 //! - `State::may_open`: who can open it, and what the others are told
 //! - `State::closed`: what happens when nobody looks into it anymore
+//! - `Presence::container_in_sight`: which ones the client was told about
+//! - `World::unstored` and `World::has_stored`: what has to be put into it first
 
 use std::collections::BTreeMap;
 
 use super::errands::Manner;
 use super::ground::OutOfReach;
 use super::{Presence, State};
-use crate::items::{Item, Move};
+use crate::chests::Capacity;
+use crate::items::Item;
 use crate::movement::Position;
 
 /// A container in the world, whatever it is.
@@ -37,7 +40,27 @@ pub(crate) enum Opening {
     Closed,
     /// They can't look into it now, for this reason.
     Refused(String),
+    /// The same, as it's locked.
+    Locked(String),
+    /// The same, as it's in someone else's house.
+    Denied(String),
     TooFar,
+}
+
+impl Opening {
+    /// It's what retail said about corpses. For some with treasure, it had the name of
+    /// whoever looked into them.
+    pub(super) fn in_use(name: &str) -> Self {
+        Self::Refused(format!("The {name} is already in use by someone else!"))
+    }
+}
+
+/// A container that a player looks into and can reach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Reached {
+    pub(crate) container: u32,
+    /// How much fits in, if the player can put something there.
+    pub(crate) room: Option<Capacity>,
 }
 
 /// Who looks into a container: a character, and the token of its connection.
@@ -89,19 +112,37 @@ pub(super) struct Contents {
 impl State {
     /// The container with this ID, if there's one.
     fn container(&self, id: u32) -> Option<Container> {
-        self.corpses.container(id)
+        let corpse = self.corpses.container(id);
+        corpse.or_else(|| self.chests.container(id))
     }
 
     /// Whether this character may open a container that nobody else looks into, or what
     /// they're told if not.
-    fn may_open(&self, now: f64, character: u32, id: u32) -> Result<(), String> {
-        self.corpses.may_loot(now, character, id)
+    fn may_open(&self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
+        self.corpses.may_loot(now, character, id)?;
+        self.chests.may_open(now, character, id)?;
+        if self.may_store(character, id) == Some(false) {
+            let name = self.container(id).map_or(String::new(), |it| it.name);
+            let text = format!("You do not have permission to access {name}");
+            return Err(Opening::Denied(text));
+        }
+        Ok(())
+    }
+
+    /// Whether this character may use a chest in a house. `None` if it isn't one.
+    fn may_store(&self, character: u32, id: u32) -> Option<bool> {
+        let (house, _) = self.chests.storage(id)?;
+        let session = self.sessions.get(&character);
+        let home = self.homes.get(house).home;
+        let known = session.zip(home);
+        Some(known.is_some_and(|(it, home)| home.shares_storage(&it.account, character)))
     }
 
     /// Nobody looks into this container anymore. `is_empty` is `None` if the last one to
     /// do so never saw what's in it.
     fn closed(&mut self, now: f64, id: u32, is_empty: Option<bool>) {
         self.corpses.closed(now, id, is_empty);
+        self.chest_closed(id);
     }
 
     fn close(&mut self, now: f64, id: u32) {
@@ -110,7 +151,8 @@ impl State {
         }
     }
 
-    /// Close what someone looked into who left, fell or went out of sight. Clients close
+    /// Close what someone looked into who left, fell, went out of sight or may not use it
+    /// anymore. Clients close
     /// it by themselves when the player walks away, and say so.
     pub(super) fn close_deserted(&mut self, now: f64) {
         if self.opened.0.is_empty() {
@@ -118,12 +160,13 @@ impl State {
         }
         let is_there = |container: &u32, look: &Look| {
             let (character, token) = &look.viewer;
-            let container = self.container(*container);
+            let id = *container;
+            let container = self.container(id);
             let session = self.sessions.get(character);
             let session = session.filter(|it| it.token == *token && it.leaves_at.is_none());
             container.zip(session).is_some_and(|(container, session)| {
                 !session.is_falling() && session.body.position().can_see(&container.position, true)
-            })
+            }) && self.may_store(*character, id) != Some(false)
         };
         let opened = self.opened.0.iter();
         let deserted = opened.filter(|(id, look)| !is_there(id, look));
@@ -139,7 +182,8 @@ impl Presence {
     /// `here` sees it.
     fn container_in_sight(&self, state: &State, here: &Position, id: u32) -> Option<Container> {
         let container = state.container(id)?;
-        let sees = self.seen_corpses.contains_key(&id) && here.can_see(&container.position, true);
+        let is_known = self.seen_corpses.contains_key(&id) || self.seen_fixtures.contains_key(&id);
+        let sees = is_known && here.can_see(&container.position, true);
         sees.then_some(container)
     }
 
@@ -176,15 +220,9 @@ impl Presence {
         let refusal = if !here.can_reach(&container.position) {
             Some(Opening::TooFar)
         } else if state.opened.has(id) {
-            // It's what retail said about corpses. For some with treasure, it had the
-            // name of whoever looked into them.
-            let name = &container.name;
-            Some(Opening::Refused(format!(
-                "The {name} is already in use by someone else!"
-            )))
+            Some(Opening::in_use(&container.name))
         } else {
-            let allowed = state.may_open(now, self.character, id);
-            allowed.err().map(Opening::Refused)
+            state.may_open(now, self.character, id).err()
         };
         if let Some(refusal) = refusal {
             drop(state);
@@ -225,46 +263,53 @@ impl Presence {
     pub(crate) fn look_into(&mut self, container: u32, items: Vec<Item>) {
         let viewer = (self.character, self.token);
         let is_empty = items.is_empty();
-        self.world.lock().opened.shows(container, viewer, is_empty);
+        let mut state = self.world.lock();
+        if state.opened.is_by(container, viewer) {
+            state.opened.shows(container, viewer, is_empty);
+            state.chest_opened(container);
+        }
+        drop(state);
         self.contents = Some(Contents { container, items });
     }
 
-    /// The container that an item is in, if the player looks into that and can reach it.
-    pub(crate) fn reach_into(&self, item: u32) -> Option<Result<u32, OutOfReach>> {
+    pub(crate) fn name_of_container(&self, id: u32) -> Option<String> {
+        Some(self.world.lock().container(id)?.name)
+    }
+
+    /// The container that this is, or that this item is in, if the player looks into that
+    /// and can reach it.
+    pub(crate) fn reach_into(&self, target: u32) -> Option<Result<Reached, OutOfReach>> {
         let contents = self.contents.as_ref()?;
-        contents.items.iter().find(|it| it.id == item)?;
-        let state = self.world()?;
         let id = contents.container;
-        if !state.opened.is_by(id, (self.character, self.token)) {
+        if id != target && contents.items.iter().all(|it| it.id != target) {
+            return None;
+        }
+        let state = self.world()?;
+        if !state.opened.is_by(id, (self.character, self.token))
+            || state.may_store(self.character, id) == Some(false)
+        {
             // It was closed since then, so the item can be anywhere.
             return None;
         }
         let here = state.sessions.get(&self.character)?.body.position();
         let is_near = here.can_reach(&state.container(id)?.position);
-        Some(is_near.then_some(id).ok_or(OutOfReach::TooFar))
+        let reached = Reached {
+            container: id,
+            room: state.chests.storage(id).map(|(_, capacity)| capacity),
+        };
+        Some(is_near.then_some(reached).ok_or(OutOfReach::TooFar))
     }
 
-    /// The player took something out of a container.
-    pub(crate) fn take_out(&mut self, planned: &Move) {
-        let Some(contents) = &mut self.contents else {
+    /// The player took something out of a container, or put something in. It has `items`
+    /// now.
+    pub(crate) fn has_changed(&mut self, container: u32, items: Vec<Item>) {
+        let contents = self.contents.as_mut();
+        let Some(contents) = contents.filter(|it| it.container == container) else {
             return;
         };
-        if planned.to.as_ref().map(|from| from.id) != Some(contents.container) {
-            return;
-        }
-        for change in &planned.changed {
-            let left = u16::try_from(change.amount).ok();
-            let left = left.filter(|left| change.theirs && *left > 0);
-            contents.items.retain_mut(|item| {
-                if Some(item.id) != change.id {
-                    return true;
-                }
-                item.stack.amount = left.unwrap_or_default();
-                left.is_some()
-            });
-        }
+        contents.items = items;
         let viewer = (self.character, self.token);
-        let (container, is_empty) = (contents.container, contents.items.is_empty());
+        let is_empty = contents.items.is_empty();
         self.world.lock().opened.shows(container, viewer, is_empty);
     }
 

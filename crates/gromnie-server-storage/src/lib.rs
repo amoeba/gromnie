@@ -290,7 +290,7 @@ impl SqliteStore {
     pub fn give_item(&self, name: &str, stack: Stack) -> Result<GiveItem, StoreError> {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        let is_pack = stack.capacity().is_some();
+        let is_pack = stack.takes_pack_slot();
         let params = (name, stack.class(), stack.amount(), is_pack);
         let given = transaction
             .query_row(&item_store::give_item("shard", "world"), params, |row| {
@@ -480,33 +480,38 @@ impl SqliteStore {
             return Ok(None);
         }
         let [mark, stamp, give, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
-        let change_stamp = hand_in.deal.change().stamp();
-        let quest = change_stamp.map(|stamp| stamp.quest.as_str());
-        let had = change_stamp.and_then(|stamp| stamp.before);
+        let stamps = hand_in.stamps();
+        let quests = stamps.map(|it| it.map(|stamp| stamp.quest.as_str()));
+        let had = stamps.map(|it| it.and_then(|stamp| stamp.before));
         let params = rusqlite::params![
             character_id,
             old,
             marked,
             owners,
             before,
-            quest,
-            had.map(|stamp| stamp.times),
-            had.map(|stamp| stamp.stamped_at),
+            quests[0],
+            had[0].map(|stamp| stamp.times),
+            had[0].map(|stamp| stamp.stamped_at),
+            quests[1],
+            had[1].map(|stamp| stamp.times),
+            had[1].map(|stamp| stamp.stamped_at),
         ];
         let is_marked = transaction
             .query_row(&mark, params, |_| Ok(()))
             .optional()
             .map_err(err)?
             .is_some();
-        let new_stamp = change_stamp.map(|stamp| stamp.after);
-        let params = rusqlite::params![
-            character_id,
-            marked,
-            quest,
-            new_stamp.map(|stamp| stamp.times),
-            new_stamp.map(|stamp| stamp.stamped_at),
-        ];
-        transaction.execute(&stamp, params).map_err(err)?;
+        for (quest, new) in quests.into_iter().zip(stamps) {
+            let new = new.map(|stamp| stamp.after);
+            let params = rusqlite::params![
+                character_id,
+                marked,
+                quest,
+                new.map(|stamp| stamp.times),
+                new.map(|stamp| stamp.stamped_at),
+            ];
+            transaction.execute(&stamp, params).map_err(err)?;
+        }
         let params = (character_id, &marked, hand_in.contract);
         transaction.execute(&give, params).map_err(err)?;
         let rows: Vec<MovedRow> = {
@@ -558,9 +563,14 @@ impl SqliteStore {
     }
 
     fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
-        let Purchase { house, now, deal } = purchase;
+        let Purchase {
+            house,
+            now,
+            deal,
+            chests,
+        } = purchase;
         let items = ownership::item_parameters(buyer, deal);
-        let [claim, pay, clean_up, note, unmark] = ownership::buy(SHARD);
+        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(SHARD, chests);
         let params = (buyer, house, now, &items[0], &items[1]);
         let claim = (&*claim, params);
         self.pay_for_house(
@@ -569,7 +579,7 @@ impl SqliteStore {
             &items,
             claim,
             [&pay, &clean_up],
-            &[&note, &unmark],
+            &[&empty, &note, &unmark],
         )
     }
 

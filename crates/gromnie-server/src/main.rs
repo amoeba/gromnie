@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use gromnie_server_core::items::definitions;
 use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack};
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
@@ -133,7 +134,7 @@ const NAMES_SHOWN: u32 = 20;
 
 /// Returns what to tell the operator.
 fn import_looks(client_portal: &Path, sql: Option<&Path>) -> Result<String, String> {
-    let looks = import::looks(client_portal)
+    let looks = import::looks(client_portal, &definitions::clothing_ids())
         .map_err(|err| format!("couldn't read {}: {err}", client_portal.display()))?;
     let Some(sql) = sql else {
         let store = SqliteStore::open_file(data_dir());
@@ -194,7 +195,7 @@ fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String>
     let (name, max) = (definition.name.clone(), definition.max_stack);
     let stack = Stack::new(definition, amount)
         .ok_or_else(|| format!("a stack of {name} has 1 to {max}"))?;
-    let is_pack = stack.capacity().is_some();
+    let is_pack = stack.takes_pack_slot();
     let given = store.give_item(character, stack);
     match given.map_err(failed)? {
         GiveItem::Given(id) => Ok(format!(

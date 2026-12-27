@@ -20,6 +20,7 @@ use gromnie_server_storage::SqliteStore;
 const APPLE: u32 = 258;
 const PYREAL: u32 = 273;
 const SACK: u32 = 166;
+const FOCI_OF_STRIFE: u32 = 15271;
 const GUIDE: u32 = 29328;
 const LETTER: u32 = 30492;
 const DAGGER: u32 = 314;
@@ -412,11 +413,13 @@ async fn only_seven_packs_fit_besides_the_other_items() {
     for store in stores() {
         add(&*store, "Ari").await;
         let [sack, apple] = [stack(SACK, 1).await, stack(APPLE, 1).await];
+        // It takes the place of a pack.
+        let focus = stack(FOCI_OF_STRIFE, 1).await;
         let give = |stack: &Stack| store.give("Ari", stack.clone()).unwrap();
-        for _ in 0..7 {
-            assert!(matches!(give(&sack), GiveItem::Given(_)));
+        for pack in [&sack, &focus].into_iter().cycle().take(7) {
+            assert!(matches!(give(pack), GiveItem::Given(_)));
         }
-        assert_eq!(give(&sack), GiveItem::PackFull);
+        assert_eq!([give(&sack), give(&focus)], [GiveItem::PackFull; 2]);
         for _ in 0..MAX_PACK_ITEMS {
             assert!(matches!(give(&apple), GiveItem::Given(_)));
         }
@@ -1195,7 +1198,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("npc_emotes", "gift"),
         ("quest_definitions", "max_solves"),
         ("monster_definitions", "height"),
-        ("spells", "lasts"),
+        ("spells", "loss"),
         ("monster_definitions", "falls_for"),
         ("recipes", "failed_text"),
     ];
@@ -1390,8 +1393,8 @@ async fn containers_are_filled_and_looted() {
         let reach = async |id: u32| {
             let contents = inventory(&*store, CHEST).await;
             let mut has = inventory(&*store, ari).await;
-            let item = contents.items().iter().find(|item| item.id == id);
-            has.reach_into(CHEST, &contents, item.unwrap().clone());
+            assert!(contents.items().iter().any(|item| item.id == id));
+            has.reach_into(CHEST, &contents, None);
             has
         };
         let planned = reach(dagger).await.put(dagger, 0, 0).unwrap().0;

@@ -5,9 +5,8 @@
 //! what retail servers did in January 2017, from the 84 deaths in the captures. Whoever
 //! leaves while they fall comes back like everyone else.
 //!
-//! What they lose, and their corpse, is in `player_corpses`.
-//!
-//! TODO: In retail, players also lost some of their abilities for a while (vitae).
+//! What they lose, and their corpse, is in `player_corpses`. That they're weaker for a
+//! while is in `vitae`.
 
 use asheron_rs::enums::DamageType;
 
@@ -18,8 +17,9 @@ use super::homes::Displaced;
 use super::{Presence, Session, State, World};
 use crate::appearance::Appearance;
 use crate::deaths::describe_death;
-use crate::experience::VITALS_COUNT;
+use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::movement::{Position, Snapshot};
+use crate::vitae::Toll;
 
 /// How long someone falls until they're somewhere else, in seconds: the median in the
 /// captures, where it took from 0.3 to 1.9. ACE has the whole animation and a second.
@@ -123,6 +123,9 @@ impl State {
         if is_fatal {
             self.fell(now, id, blow);
         }
+        // Dying can take some of the others too.
+        let session = self.sessions.get(&id);
+        let vitals = session.map_or(vitals, |it| it.details.traits.vitals);
         let outbox = self.fellowships.set_vitals(now, id, vitals);
         self.deliver(outbox);
         Hurt { taken, is_fatal }
@@ -164,12 +167,17 @@ impl State {
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
-        self.earned.entry(id).or_default().has_died = true;
-        // This ends its spells.
-        self.change_stats(now, id, |_| {});
-        // Player Killers Lite lose nothing to each other.
-        if !is_beaten {
-            self.deaths.insert(id, died);
+        self.earned.entry(id).or_default().die(!is_beaten);
+        // This ends its spells too. Player Killers Lite lose nothing else to each other.
+        if is_beaten {
+            self.change_stats(now, id, |_| {});
+            return;
+        }
+        self.change_stats(now, id, CharacterStats::weaken);
+        self.deaths.insert(id, died);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            let toll = Toll::of(&session.details.stats);
+            session.tell_own(Fight::Weakened(toll));
         }
     }
 
@@ -276,13 +284,13 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
-    use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::items::definitions::temporary;
     use crate::items::{Item, Stack};
     use crate::killers::KillerStatus;
     use crate::movement::{Forward, Position};
     use crate::store::Played;
+    use crate::world::containers::Reached;
     use crate::world::fights::MAX_WAITING;
     use crate::world::{Sighting, World};
 
@@ -322,6 +330,21 @@ mod tests {
             is_critical: false,
         };
         world.lock().hurt_player(now, 1, damage, &blow)
+    }
+
+    #[test]
+    fn fellows_never_see_more_than_the_highest_vitals() {
+        let world = Arc::new(World::new());
+        let _player = enter(&world);
+        if let Some(session) = world.lock().sessions.get_mut(&1) {
+            let traits = &mut session.details.traits;
+            traits.vitals = traits.max_vitals;
+        }
+        hurt(&world, 0.0, 1000);
+        let state = world.lock();
+        let traits = &state.sessions[&1].details.traits;
+        assert_eq!(traits.vitals[1], traits.max_vitals[1]);
+        assert_eq!(state.fellowships.vitals_of(1), Some(traits.vitals));
     }
 
     fn fights(player: &mut Presence, now: f64) -> Vec<Fight> {
@@ -383,7 +406,11 @@ mod tests {
             place: 0,
         };
         player.look_into(corpse, vec![apple]);
-        assert_eq!(player.reach_into(5), Some(Ok(corpse)));
+        let reached = Reached {
+            container: corpse,
+            room: None,
+        };
+        assert_eq!(player.reach_into(5), Some(Ok(reached)));
         hurt(&world, 0.3, u32::MAX);
         world.expire(0.4);
         assert!(!world.lock().opened.has(corpse));

@@ -1,5 +1,5 @@
 //! What fixtures are to players: which ones they see, and the doors that they
-//! open and close.
+//! open and close. See `chests` for those.
 
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
+use super::chests::Chests;
 use super::homes::{self, Homes};
 use super::view::{Outlook, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
+use crate::chests::Chest;
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::Grounds;
 use crate::items::definitions::by_class;
@@ -27,21 +29,29 @@ const OPEN_TIME: f64 = 300.0;
 #[derive(Default)]
 pub(super) struct Fixtures(AssertUnwindSafe<OnceCell<BTreeMap<u32, Arc<Fixture>>>>);
 
-/// How a door is.
+/// How a door or a chest is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Door {
-    /// When it closes by itself, if it's open.
-    closes_at: Option<f64>,
+    pub(crate) is_open: bool,
     /// How often it was opened or closed. Clients only follow motions with a
     /// higher number than the last.
     pub(crate) moves: u16,
+    /// Doors never are.
+    pub(crate) is_locked: bool,
+    /// How often it was locked or unlocked.
+    pub(crate) turns: u16,
 }
 
-impl Door {
-    pub(crate) fn is_open(&self) -> bool {
-        self.closes_at.is_some()
-    }
+/// A door that somebody used.
+#[derive(Clone, Copy, Default)]
+struct Swinging {
+    /// When it closes by itself, if it's open.
+    closes_at: Option<f64>,
+    /// `Door::moves`
+    moves: u16,
+}
 
+impl Swinging {
     fn moved(self, closes_at: Option<f64>) -> Self {
         Self {
             closes_at,
@@ -52,11 +62,23 @@ impl Door {
 
 /// The doors that somebody used, by ID. All others are closed.
 #[derive(Default)]
-pub(super) struct Doors(BTreeMap<u32, Door>);
+pub(super) struct Doors(BTreeMap<u32, Swinging>);
 
 impl Doors {
-    pub(super) fn get(&self, id: u32) -> Door {
+    fn get(&self, id: u32) -> Swinging {
         self.0.get(&id).copied().unwrap_or_default()
+    }
+
+    /// How a fixture is, whether it's a door or a chest. It doesn't matter for others.
+    pub(super) fn of(&self, fixture: &Fixture, chests: &Chests) -> Door {
+        chests.get(fixture.id).unwrap_or_else(|| {
+            let door = self.get(fixture.id);
+            Door {
+                is_open: door.closes_at.is_some(),
+                moves: door.moves,
+                ..Door::default()
+            }
+        })
     }
 
     fn close_due(&mut self, now: f64) -> Vec<u32> {
@@ -77,6 +99,8 @@ impl Doors {
 pub(super) struct Told {
     /// `Door::moves`
     moves: u16,
+    /// `Door::turns`
+    turns: u16,
     /// `Tenancy::changes`
     tenancies: u16,
     /// `Tenancy::owners`
@@ -97,13 +121,14 @@ impl Fixtures {
         &self,
         viewer: &Viewer,
         doors: &Doors,
+        chests: &Chests,
         homes: &Homes,
         seen: &mut BTreeMap<u32, Seen>,
     ) -> Vec<Sighting> {
         let mut sightings = Vec::new();
         for fixture in self.all() {
             let id = fixture.id;
-            let door = doors.get(id);
+            let door = doors.of(fixture, chests);
             let tenancy = homes.get(fixture.house());
             let before = seen.remove(&id);
             let mut shown = before.map(|before| before.shown);
@@ -112,6 +137,7 @@ impl Fixtures {
                 (Outlook::Forgotten, Some(before)) => before.told,
                 _ => Told {
                     moves: door.moves,
+                    turns: door.turns,
                     tenancies: tenancy.changes,
                     owners: tenancy.owners,
                 },
@@ -123,6 +149,9 @@ impl Fixtures {
                 }
                 (Outlook::Gone, _) => sightings.push(Sighting::Left(id)),
                 (Outlook::Known, Some(Seen { told, .. })) => {
+                    if told.turns != news.turns {
+                        sightings.push(Sighting::LockTurned(id, door));
+                    }
                     if told.moves != news.moves {
                         sightings.push(Sighting::DoorMoved(id, door));
                     }
@@ -161,7 +190,10 @@ impl World {
             let records = store.fixtures().await?;
             let costs = records.iter().filter_map(|it| it.house.as_ref());
             let costs = costs.flat_map(|house| &house.costs);
-            let mut classes: Vec<u32> = costs.map(|cost| cost.item).collect();
+            let chests = records.iter().filter_map(|it| it.chest.as_ref());
+            let contents = chests.flat_map(|chest| &chest.contents);
+            let items = costs.map(|cost| cost.item);
+            let mut classes: Vec<u32> = items.chain(contents.map(|it| it.item)).collect();
             classes.sort_unstable();
             classes.dedup();
             let definitions = match classes.is_empty() {
@@ -177,13 +209,31 @@ impl World {
                     && !self.lock().monsters.has(id);
                 match record.fixture(&definitions).filter(|_| is_free) {
                     Some(fixture) => {
-                        fixtures.insert(id, Arc::new(fixture));
+                        fixtures.insert(id, fixture);
                     }
                     None => problems.push(format!("UNUSABLE_FIXTURE 0x{id:08X}")),
                 }
             }
+            let grounds = fixtures.values().filter_map(|it| match &it.kind {
+                Kind::House(grounds) => grounds.clone(),
+                _ => None,
+            });
+            let grounds: Vec<Grounds> = grounds.collect();
+            for fixture in fixtures.values_mut() {
+                let cell = fixture.position.cell;
+                if let Kind::Chest(Chest::Storage { house }) = &mut fixture.kind {
+                    let around = grounds.iter().find(|it| it.cells.contains(&cell));
+                    *house = around.map(|it| it.house);
+                }
+            }
+            let fixtures = fixtures.into_iter().map(|(id, it)| (id, Arc::new(it)));
+            let fixtures: BTreeMap<u32, Arc<Fixture>> = fixtures.collect();
             let homes = homes::load(store).await?;
-            self.lock().set_homes(homes);
+            let chests = Chests::new(fixtures.values());
+            let mut state = self.lock();
+            state.set_homes(homes);
+            state.set_chests(chests);
+            drop(state);
             is_new = true;
             Ok(fixtures)
         };
@@ -215,6 +265,13 @@ impl World {
         crystal.cloned()
     }
 
+    /// The chests in a house.
+    pub(crate) fn chests_of(&self, house: u32) -> Vec<u32> {
+        let parts = self.fixtures.all().filter(|it| it.house() == Some(house));
+        let chests = parts.filter(|it| matches!(it.kind, Kind::Chest(_)));
+        chests.map(|it| it.id).collect()
+    }
+
     /// The house that this cell belongs to.
     pub(super) fn grounds_at(&self, cell: u32) -> Option<&Grounds> {
         let mut grounds = self.fixtures.all().filter_map(|it| match &it.kind {
@@ -241,7 +298,7 @@ impl Presence {
             && let Some(mut state) = self.world()
         {
             let door = state.doors.get(fixture.id);
-            let closes_at = (!door.is_open()).then_some(now + OPEN_TIME);
+            let closes_at = door.closes_at.is_none().then_some(now + OPEN_TIME);
             state.doors.0.insert(fixture.id, door.moved(closes_at));
             state.tell_near([fixture.position; 2], None);
         }
@@ -263,14 +320,14 @@ mod tests {
     #[test]
     fn doors_close_when_their_time_is_over_or_the_clock_was_set_back() {
         let mut doors = Doors::default();
-        doors.0.insert(1, Door::default().moved(Some(400.0)));
+        doors.0.insert(1, Swinging::default().moved(Some(400.0)));
         assert!(doors.close_due(399.0).is_empty());
-        assert!(doors.get(1).is_open());
+        assert!(doors.get(1).closes_at.is_some());
         assert_eq!(doors.close_due(400.0), [1]);
-        assert_eq!((doors.get(1).is_open(), doors.get(1).moves), (false, 2));
+        assert_eq!((doors.get(1).closes_at, doors.get(1).moves), (None, 2));
         assert!(doors.close_due(500.0).is_empty());
         doors.0.insert(1, doors.get(1).moved(Some(400.0)));
         assert_eq!(doors.close_due(50.0), [1]);
-        assert!(!doors.get(2).is_open(), "nobody used it");
+        assert!(doors.get(2).closes_at.is_none(), "nobody used it");
     }
 }

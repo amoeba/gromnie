@@ -42,6 +42,8 @@ pub struct SpellRecord {
     /// nothing.
     pub effect: u32,
     pub mana: u32,
+    /// How likely a component is used up, at most: see `burns`.
+    pub loss: f32,
     /// How hard it is to cast.
     pub power: u32,
     /// From how far away, in meters.
@@ -324,7 +326,7 @@ pub fn temporary() -> [SpellRecord; 19] {
 
 /// Add what casting needs, for the spells that players can cast.
 ///
-/// Mana, power, range, words, gestures and scripts are from the same file, and the
+/// Mana, loss, power, range, words, gestures and scripts are from the same file, and the
 /// words' parts from the components (0x0E00000F). What the spells do is from ACE World
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
@@ -337,6 +339,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         6 => SpellRecord {
             effect: HealSelf as u32,
             mana: 15,
+            loss: 0.01,
             power: 1,
             words: "Malar Zhapaj".into(),
             gesture: Command::MagicSelfHeart as u32,
@@ -350,6 +353,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         7 => SpellRecord {
             effect: Harm as u32,
             mana: 10,
+            loss: 0.01,
             power: 1,
             range: 10.0,
             words: "Equin Zhapaj".into(),
@@ -364,6 +368,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         18 => SpellRecord {
             effect: EnchantSelf as u32,
             mana: 15,
+            loss: 0.0, // Also in the client's table
             power: 1,
             words: "Malar Ozael".into(),
             gesture: Command::MagicSelfHead as u32,
@@ -384,6 +389,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         25 => SpellRecord {
             effect: Imperil as u32,
             mana: 10,
+            loss: 0.01,
             power: 25,
             range: 5.0,
             range_per_skill: 1.0,
@@ -404,6 +410,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         64 => SpellRecord {
             effect: Bolt as u32,
             mana: 5,
+            loss: 0.01,
             power: 1,
             range: 30.0,
             range_per_skill: 0.7,
@@ -419,6 +426,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         1237 => SpellRecord {
             effect: DrainHealth as u32,
             mana: 10,
+            loss: 0.1,
             power: 38,
             range: 10.0,
             words: "Feazh Zhapaj".into(),
@@ -436,7 +444,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 25] = [
+const COLUMNS: [(&str, Column); 26] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -450,6 +458,7 @@ const COLUMNS: [(&str, Column); 25] = [
     ("place", Column::Number(0, u32::MAX)),
     ("effect", Column::Number(0, SpellEffect::Imperil as u32)),
     ("mana", ANY),
+    ("loss", Column::Real(0, 1)),
     ("power", ANY),
     ("range", Column::Real(0, FARTHEST)),
     ("range_per_skill", Column::Real(0, 10)),
@@ -476,13 +485,14 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
             spell.place,
             spell.effect,
             spell.mana,
+            spell.loss,
             spell.power,
             spell.range,
             spell.range_per_skill,

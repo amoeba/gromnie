@@ -1,7 +1,7 @@
 //! Reading what the server needs from the files of the operator's own client.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::ops::RangeInclusive;
@@ -105,8 +105,8 @@ impl DataFile {
     }
 }
 
-/// What players can look like.
-pub fn looks(client_portal: &Path) -> Result<Tables, String> {
+/// What players can look like, and items with these clothing IDs on them.
+pub fn looks(client_portal: &Path, items: &BTreeSet<u32>) -> Result<Tables, String> {
     let mut portal = DataFile::open(client_portal, PORTAL, "client_portal.dat")?;
     let bytes = portal.read(CHARACTER_GENERATOR)?;
     let mut reader = Cursor::new(bytes);
@@ -115,6 +115,7 @@ pub fn looks(client_portal: &Path) -> Result<Tables, String> {
     let portal = RefCell::new(portal);
     tables::from_data_file(
         &looks,
+        items,
         |id| portal.borrow_mut().parse::<PaletteSet>(id),
         |id| portal.borrow_mut().parse::<ClothingTable>(id),
     )
@@ -257,6 +258,10 @@ mod tests {
         found
     }
 
+    fn only_choices(client_portal: &Path) -> Result<Tables, String> {
+        looks(client_portal, &BTreeSet::new())
+    }
+
     #[test]
     fn looks_are_read_from_a_data_file() {
         // More than a block
@@ -267,7 +272,7 @@ mod tests {
             palette_set(HAIR_COLORS, &[0x0400_0200]),
             hat(0x0200_0001),
         ];
-        let tables = import("whole", &data_file(PORTAL, &files), looks).unwrap();
+        let tables = import("whole", &data_file(PORTAL, &files), only_choices).unwrap();
         let hat = &tables.clothing[&HAT];
         assert_eq!(hat.fits[&0x0200_0001].parts, [(16, 0x0100_0007)]);
         let textures = &hat.fits[&0x0200_0001].textures;
@@ -285,7 +290,7 @@ mod tests {
     #[test]
     fn missing_files_are_named() {
         let files = [character_generator(), palette_set(SKINS, &[1])];
-        let err = import("missing", &data_file(PORTAL, &files), looks).unwrap_err();
+        let err = import("missing", &data_file(PORTAL, &files), only_choices).unwrap_err();
         assert!(err.contains("0x0F000002"), "{err}");
     }
 
@@ -295,7 +300,7 @@ mod tests {
         let root = data[0x160..0x164].to_vec();
         let start = u32::from_le_bytes([root[0], root[1], root[2], root[3]]) as usize;
         data[start + 4..start + 8].copy_from_slice(&root); // The first branch
-        let err = import("loop", &data, looks).unwrap_err();
+        let err = import("loop", &data, only_choices).unwrap_err();
         assert!(err.contains("circles"), "{err}");
     }
 

@@ -122,6 +122,7 @@ impl Connection {
             house: offer.number,
             now,
             deal: payment.deal.clone(),
+            chests: self.world.chests_of(offer.number),
         };
         let bought = self.store.buy_house(id, &purchase).await;
         let bought = bought.map_err(|it| failed(it, "buy_house"));
@@ -180,7 +181,7 @@ impl Connection {
 
     /// The character's items, for paying with them. Those that someone else may be about to
     /// get are kept.
-    async fn load_payment(&self, id: u32) -> Option<Inventory> {
+    pub(super) async fn load_payment(&self, id: u32) -> Option<Inventory> {
         let mut inventory = self.load_items(id).await?;
         let ids = inventory.items().iter().map(|item| item.id);
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
@@ -508,7 +509,7 @@ impl Connection {
     /// The retail client doesn't show a crystal's new name before the crystal appears
     /// again.
     ///
-    /// TODO: Retail also said this about doors, chests and hooks.
+    /// TODO: Retail also said this about doors and hooks.
     pub(super) fn build_tenancy(&mut self, fixture: &Fixture, tenancy: &Tenancy) -> Vec<Vec<u8>> {
         // Retail numbered each kind of message on its own.
         let sequence = tenancy.changes as u8;
@@ -544,7 +545,7 @@ impl Connection {
         fixture: &Fixture,
         tenancy: &Tenancy,
     ) -> Vec<Vec<u8>> {
-        if let Kind::Crystal(_) = &fixture.kind {
+        if !matches!(fixture.kind, Kind::House(_)) {
             return Vec::new();
         }
         let rules = protocol::encode_message(&HouseUpdateRestrictions {

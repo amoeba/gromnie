@@ -192,6 +192,9 @@ impl Connection {
         if let Some(outputs) = self.start_healing(source, target).await {
             return outputs;
         }
+        if let Some(outputs) = self.start_unlocking(source, target).await {
+            return outputs;
+        }
         // Clients wait, but in the captures, retail said this to someone who was busy
         // with something else, and forgot about the second item. ACE says it here too.
         if self.is_busy() {
@@ -322,8 +325,7 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
-        // As in ACE. Retail also had items to use on what isn't carried, such as keys.
-        // Healing kits are in `healing`.
+        // As in ACE. Those to use on what isn't carried are in `healing` and `chests`.
         let carried = |id| inventory.carried(id).cloned();
         let (Ok(source), Ok(target)) = (carried(source), carried(target)) else {
             return Err(WeenieError::None);

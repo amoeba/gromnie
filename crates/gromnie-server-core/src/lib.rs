@@ -78,8 +78,10 @@ mod allegiance;
 pub mod appearance;
 mod bolts;
 mod charter;
+pub mod chests;
 pub mod client_packets;
 mod combat;
+mod components;
 mod connection;
 pub mod contracts;
 pub mod corpses;
@@ -124,6 +126,7 @@ mod time_played;
 pub mod titles;
 mod towns;
 pub mod vendors;
+pub mod vitae;
 pub mod world;
 
 pub use connection::Connection;

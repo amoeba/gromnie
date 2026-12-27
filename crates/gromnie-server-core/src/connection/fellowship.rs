@@ -176,7 +176,7 @@ impl Connection {
                 Vec::new()
             }
             News::Rent(news) => self.build_rent_news(news),
-            News::Guest { owner, is_welcome } => self.build_guest_news(&owner, is_welcome),
+            News::Guest { owner, news } => self.build_guest_news(&owner, news),
             News::Offered { from, gift } => {
                 self.build_textbox_string(&format!("{from} tries to give you {gift}."))
             }
@@ -212,6 +212,7 @@ impl Connection {
                     self.build_restrictions(&fixture, &tenancy)
                 }
                 Sighting::DoorMoved(id, door) => self.build_door_moved(id, door),
+                Sighting::LockTurned(id, chest) => self.build_lock_turned(id, chest),
                 Sighting::Restyled(id, appearance, number) => {
                     self.build_look(id, &appearance, number)
                 }

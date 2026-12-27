@@ -243,6 +243,11 @@ impl Fellowships {
         Some(self.online.get(&character)?.vitals)
     }
 
+    #[cfg(test)]
+    pub(crate) fn max_vitals_of(&self, character: u32) -> Option<[u32; VITALS_COUNT]> {
+        Some(self.online.get(&character)?.max_vitals)
+    }
+
     /// Change what others see of a character.
     pub(crate) fn change(&mut self, now: f64, fellow: Fellow) -> Outbox {
         let (id, vitals) = (fellow.id, (fellow.max_vitals, fellow.vitals));

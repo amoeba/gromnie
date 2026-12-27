@@ -10,7 +10,7 @@
 //! TODO: what someone needs to wear or hold it, such as a skill, and what it does
 //! for them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{
@@ -20,9 +20,15 @@ use asheron_rs::enums::{
 use serde::Deserialize;
 
 use super::store::{quote, table};
+use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
+use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::Damage;
 use crate::stamps;
 use crate::store::StoreError;
+
+/// Where trinkets are worn. asheron-rs has no name for it; it's `TrinketOne` in
+/// ACE's `EquipMask.cs`.
+const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x400_0000);
 
 /// A kind of item: a row of `item_definitions`, with a field for each column
 /// except `temporary`. The numbers are as the client gets them.
@@ -85,6 +91,8 @@ pub struct Definition {
     pub quest: Option<String>,
     /// The number of the contract that using it gives: see `contracts`.
     pub contract: Option<u32>,
+    /// What it unlocks, if it's a key: whatever has the same `ChestRecord::lock`.
+    pub unlocks: Option<String>,
     /// `CurVitalId`: what whoever eats or drinks it gets back, and how much at most.
     pub vital: Option<u32>,
     pub restores: Option<u32>,
@@ -114,6 +122,9 @@ pub struct Definition {
     pub weapon_time: Option<u32>,
 }
 
+/// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
+pub(super) const REQUIRES_PACK_SLOT: u32 = ObjectDescriptionFlag::REQUIRES_PACK_SLOT.bits();
+
 /// How someone fights with a weapon for one hand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Weapon {
@@ -124,7 +135,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 44] = [
+const COLUMNS: [(&str, Column); 45] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -156,6 +167,7 @@ const COLUMNS: [(&str, Column); 44] = [
     ("bonded", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
     ("contract", Column::OptionalNumber),
+    ("unlocks", Column::OptionalText),
     ("vital", Column::OptionalNumber),
     ("restores", Column::OptionalNumber),
     ("use_sound", Column::OptionalNumber),
@@ -238,6 +250,12 @@ impl Definition {
         self.attuned.is_some_and(|status| status > 0)
     }
 
+    /// Whether it takes the place of a pack in the main one. That's so for packs, and for
+    /// what casters focus with. Then it doesn't fit in others.
+    pub(crate) fn takes_pack_slot(&self) -> bool {
+        self.items_capacity.is_some() || self.behavior & REQUIRES_PACK_SLOT != 0
+    }
+
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
     ///
     /// TODO: Weapons that thrust, or strike more than once at a time, and those that use
@@ -303,6 +321,7 @@ impl Definition {
             number(self.bonded.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), quote),
             number(self.contract),
+            self.unlocks.as_deref().map_or("NULL".into(), quote),
             number(self.vital),
             number(self.restores),
             number(self.use_sound),
@@ -324,7 +343,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 31] {
+pub(crate) fn temporary() -> [Definition; 47] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -357,6 +376,7 @@ pub(crate) fn temporary() -> [Definition; 31] {
         bonded: None,
         quest: None,
         contract: None,
+        unlocks: None,
         vital: None,
         restores: None,
         use_sound: None,
@@ -428,12 +448,32 @@ pub(crate) fn temporary() -> [Definition; 31] {
         max_pages: Some(max_pages),
         ..food(class, name, None, icon, setup_id)
     };
-    let bound = |quest: &str, description: &str, definition| Definition {
+    let kept = |description: &str, definition| Definition {
         attuned: Some(AttunedStatus::Attuned as u8),
         bonded: Some(BondedStatus::Bonded as u8),
-        quest: Some(quest.into()),
         description: Some(description.into()),
         ..definition
+    };
+    let bound = |quest: &str, description: &str, definition| Definition {
+        quest: Some(quest.into()),
+        ..kept(description, definition)
+    };
+    // The colors go with what retail sent about these: in the client's data, they pick the
+    // palettes that the ones in the captures had.
+    // TODO: what it protects from, and the spells that it casts on whoever wears it.
+    let pathwarden_armor = |class, part: &str, slots, coverage: CoverageMask, burden, icons| {
+        let (icon, setup_id, clothing_id) = icons;
+        let name = format!("Pathwarden {part}");
+        let armor = Definition {
+            value: 0,
+            burden,
+            coverage: Some(coverage.bits()),
+            ..wearable(class, &name, ItemType::ARMOR, slots, icon, setup_id)
+        };
+        kept(
+            "This piece of armor has been provided to newcomers to Dereth by the Pathwardens.  Once you have found superior armor, you can turn this piece back in to the Pathwardens in Holtburg, Yaraq, Shoushi and Sanamar for additional useful items.",
+            clothing(clothing_id, 20, 0.66, armor),
+        )
     };
     // Retail's also shared a cooldown of 2 seconds.
     let contract = |class, name: &str, contract: ContractId, description: &str| Definition {
@@ -448,6 +488,35 @@ pub(crate) fn temporary() -> [Definition; 31] {
         contract: Some(contract as u32),
         description: Some(description.into()),
         ..food(class, name, None, 0x6FD9, 0x0200_00D5)
+    };
+    // For casting spells, see `components`. TODO: retail's also had palettes and textures,
+    // which matter when they lie on the ground.
+    let component = |class, name: &str, icon, setup_id| Definition {
+        kind: ItemType::SPELL_COMPONENTS.bits(),
+        behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+        usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+        ..food(class, name, None, icon, setup_id)
+    };
+    // The captures have them attuned. That they're bonded too is from ACE World.
+    // TODO: retail's vendors didn't buy these, whatever else they bought.
+    let focus = |class, name: &str, icon, description: &str| Definition {
+        kind: ItemType::MISC.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::REQUIRES_PACK_SLOT)
+            .bits(),
+        usable: Some(
+            (Usable::SOURCE_CONTAINED | Usable::SOURCE_VIEWED | Usable::SOURCE_REMOTE).bits(),
+        ),
+        icon_overlay: Some(icon),
+        scale: Some(1.75),
+        value: 500,
+        burden: 400,
+        max_stack: 1,
+        attuned: Some(AttunedStatus::Attuned as u8),
+        bonded: Some(BondedStatus::Bonded as u8),
+        description: Some(description.into()),
+        ..food(class, name, None, icon, 0x0200_0151)
     };
     [
         restoring(
@@ -758,6 +827,42 @@ pub(crate) fn temporary() -> [Definition; 31] {
                 0x0200_0ED7,
             )
         },
+        Definition {
+            value: 10,
+            burden: 4,
+            ..component(691, "Lead Scarab", 0x13E7, 0x0200_030B)
+        },
+        Definition {
+            value: 22,
+            burden: 6,
+            max_stack: 1000,
+            ..component(20631, "Prismatic Taper", 0x262A, 0x0200_03F5)
+        },
+        focus(
+            15268,
+            "Foci of Enchantment",
+            0x207C,
+            "A foci used to cast spells from the School of the Left Hand.",
+        ),
+        focus(
+            15269,
+            "Foci of Artifice",
+            0x1F97,
+            "A foci used to cast spells from the School of the Right Hand.",
+        ),
+        // The space at the end is retail's.
+        focus(
+            15270,
+            "Foci of Verdancy",
+            0x20C3,
+            "A foci used to cast spells from the School of the Heart. ",
+        ),
+        focus(
+            15271,
+            "Foci of Strife",
+            0x1F64,
+            "A foci used to cast spells from the School of the Arm.",
+        ),
         // These two are for buying a house: see `houses`.
         Definition {
             kind: ItemType::MISC.bits(),
@@ -826,7 +931,183 @@ pub(crate) fn temporary() -> [Definition; 31] {
             ),
             ..food(1554, "Scroll of Harm Other", None, 0x3546, 0x0200_018A)
         },
+        // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
+        // chest: see `chests`.
+        Definition {
+            scale: Some(0.67),
+            value: 0,
+            burden: 10,
+            ..kept(
+                "Turn this token into one of the Pathwarden Greeters at Holtburg, Yaraq, Shoushi, or Sanamar to receive a key to the Pathwarden Supply Chest.",
+                Definition {
+                    kind: ItemType::MISC.bits(),
+                    behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+                    usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+                    ..food(
+                        PATHWARDEN_TOKEN,
+                        "Pathwarden Token",
+                        None,
+                        0x6495,
+                        0x0200_0A0E,
+                    )
+                },
+            )
+        },
+        // The text is from ACE's world data (v0.9.296), as nobody examined one in the
+        // captures.
+        Definition {
+            usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_REMOTE).bits()),
+            target_kind: Some((ItemType::MISC | ItemType::CONTAINER).bits()),
+            value: 0,
+            burden: 10,
+            max_uses: Some(1),
+            unlocks: Some(PATHWARDEN_LOCK.into()),
+            slots: None,
+            ..kept(
+                "This key unlocks the Pathwarden Supply chests that can be found in Holtburg, Yaraq, Shoushi, and Sanamar.",
+                wearable(
+                    PATHWARDEN_KEY,
+                    "Pathwarden Supply Key",
+                    ItemType::KEY,
+                    EquipMask::empty(),
+                    0x1419,
+                    0x0200_0160,
+                ),
+            )
+        },
+        pathwarden_armor(
+            33597,
+            "Plate Hauberk",
+            EquipMask::CHEST | EquipMask::ABDOMEN | EquipMask::UPPER_ARMS | EquipMask::LOWER_ARMS,
+            CoverageMask::CHEST
+                | CoverageMask::ABDOMEN
+                | CoverageMask::UPPER_ARMS
+                | CoverageMask::LOWER_ARMS,
+            2500,
+            (0x12F6, 0x0200_00D4, 0x1000_00A5),
+        ),
+        pathwarden_armor(
+            33601,
+            "Plate Leggings",
+            EquipMask::UPPER_LEGS | EquipMask::LOWER_LEGS,
+            CoverageMask::UPPER_LEGS | CoverageMask::LOWER_LEGS,
+            2000,
+            (0x0FDC, 0x0200_01A8, 0x1000_0016),
+        ),
+        pathwarden_armor(
+            33605,
+            "Sollerets",
+            EquipMask::FEET,
+            CoverageMask::FEET,
+            540,
+            (0x0FAD, 0x0200_00DE, 0x1000_028B),
+        ),
+        pathwarden_armor(
+            33606,
+            "Gauntlets",
+            EquipMask::HANDS,
+            CoverageMask::HANDS,
+            900,
+            (0x0FCD, 0x0200_00D8, 0x1000_0011),
+        ),
+        pathwarden_armor(
+            33607,
+            "Helm",
+            EquipMask::HEAD,
+            CoverageMask::HEAD,
+            600,
+            (0x0FCF, 0x0200_00DA, 0x1000_002C),
+        ),
+        // TODO: what mana charges are for, which is to fill items with mana.
+        Definition {
+            kind: ItemType::MANA_STONE.bits(),
+            usable: Some(
+                (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_CONTAINED).bits(),
+            ),
+            target_kind: Some(
+                (ItemType::MELEE_WEAPON
+                    | ItemType::ARMOR
+                    | ItemType::CLOTHING
+                    | ItemType::JEWELRY
+                    | ItemType::CREATURE
+                    | ItemType::MISSILE_WEAPON
+                    | ItemType::GEM
+                    | ItemType::CASTER)
+                    .bits(),
+            ),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            sounds: None,
+            effects: None,
+            value: 5500,
+            slots: None,
+            ..wearable(
+                4616,
+                "Great Mana Charge",
+                ItemType::MANA_STONE,
+                EquipMask::empty(),
+                0x32CC,
+                0x0200_04B9,
+            )
+        },
+        // TODO: These two also cast spells on whoever wears them.
+        Definition {
+            attuned: Some(AttunedStatus::Attuned as u8),
+            bonded: Some(BondedStatus::Bonded as u8),
+            value: 0,
+            burden: 250,
+            coverage: Some(
+                (CoverageMask::HEAD
+                    | CoverageMask::CHEST
+                    | CoverageMask::ABDOMEN
+                    | CoverageMask::UPPER_ARMS
+                    | CoverageMask::LOWER_ARMS
+                    | CoverageMask::UPPER_LEGS
+                    | CoverageMask::LOWER_LEGS
+                    | CoverageMask::FEET)
+                    .bits(),
+            ),
+            ..clothing(
+                0x1000_018E,
+                4,
+                0.5,
+                wearable(
+                    40439,
+                    "Pathwarden Robe",
+                    ItemType::CLOTHING,
+                    EquipMask::HEAD
+                        | EquipMask::CHEST
+                        | EquipMask::ABDOMEN
+                        | EquipMask::UPPER_ARMS
+                        | EquipMask::LOWER_ARMS
+                        | EquipMask::UPPER_LEGS
+                        | EquipMask::LOWER_LEGS
+                        | EquipMask::FEET,
+                    0x1B92,
+                    0x0200_01A6,
+                ),
+            )
+        },
+        Definition {
+            scale: Some(0.67),
+            value: 50,
+            burden: 60,
+            description: Some("A gearwork compass, may it guide your way.".into()),
+            ..wearable(
+                41513,
+                "Pathwarden Trinket",
+                ItemType::JEWELRY,
+                TRINKET_SLOT,
+                0x6AA4,
+                0x0200_0179,
+            )
+        },
     ]
+}
+
+/// The clothing IDs of all that players can wear, for what those look like.
+pub fn clothing_ids() -> BTreeSet<u32> {
+    let definitions = temporary().into_iter();
+    definitions.filter_map(|it| it.clothing_id).collect()
 }
 
 /// All columns, as the table has them.
@@ -841,7 +1122,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' lasts ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 4') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 6') = 0))"
     )
 }
 

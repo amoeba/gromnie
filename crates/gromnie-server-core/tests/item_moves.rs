@@ -91,6 +91,56 @@ async fn an_item_moves_to_a_side_pack_and_stays_there() {
     );
 }
 
+/// It takes the place of a pack, as in retail. The client only finds it there.
+#[tokio::test]
+async fn a_focus_is_where_the_packs_are() {
+    const FOCI_OF_STRIFE: u32 = 15271;
+    let test = Test::new().await;
+    let sack = test.give(SACK, 1).await;
+    let focus = test.give(FOCI_OF_STRIFE, 1).await;
+    let apple = test.give(APPLE, 1).await;
+    let mut alice = test.server.log_in("alice").await;
+    let received = alice.enter(test.ari).await;
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let kind = (GameEvent::LoginPlayerDescription as u32).to_le_bytes();
+    let mut events = events.filter(|(_, payload)| payload[8..12] == kind);
+    let (_, payload) = events.next().unwrap();
+    let description: LoginPlayerDescription = read(&payload[12..]);
+    let list = description.content_profile.list.into_iter();
+    let list: Vec<_> = list.map(|it| (it.object_id.0, it.container_type)).collect();
+    let expected = [
+        (sack, ContainerProperties::Container),
+        (focus, ContainerProperties::Foci),
+        (apple, ContainerProperties::None),
+    ];
+    assert_eq!(list, expected);
+    let creates = received.iter().filter(|(op, _)| *op == CREATE_OBJECT);
+    let mut objects = creates.map(|(_, object)| read::<ItemCreateObject>(object));
+    let object = objects.find(|it| it.object_id == ObjectId(focus)).unwrap();
+    // As in the captures
+    let weenie = object.weenie_description;
+    assert_eq!(
+        (weenie.header, weenie.behavior.bits()),
+        (0x4020_4018, 0x80_0012)
+    );
+
+    // It doesn't fit into a pack, and counts as one.
+    let refused = tell(&mut alice, put(focus, sack, 0)).await;
+    assert!(
+        !refused.contains(&Told::ContainerIs(focus, sack)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        tell(&mut alice, put(focus, test.ari, 0)).await,
+        [
+            Told::ContainerIs(focus, test.ari),
+            Told::ContainsFocus(focus, test.ari, 0)
+        ]
+    );
+    let has = [(sack, 1, 0), (focus, 1, 0), (apple, 1, 0)];
+    assert_eq!(test.has().await, has);
+}
+
 #[tokio::test]
 async fn items_keep_the_order_that_the_player_puts_them_in() {
     let test = Test::new().await;

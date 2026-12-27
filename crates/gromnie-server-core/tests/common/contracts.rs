@@ -73,6 +73,7 @@ pub async fn fill(test: &Test, count: usize) {
             old_stats: stats.clone(),
             stats: stats.clone(),
             contract: Some(10_000 + number as u32),
+            second_stamp: None,
         };
         assert!(store.hand_in(ari, &hand_in).await.unwrap().is_some());
     }

@@ -111,8 +111,9 @@ your own machine, delete `data` instead.
 
 ## Items
 
-New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart
-from that, only you can create items, one stack at a time. This gives a character
+New characters start with 5 apples, 5 loaves of bread and 100 pyreals, and all but
+Olthoi with a Pathwarden Token. Apart from that and what NPCs, monsters and chests have,
+only you can create items, one stack at a time. This gives a character
 5 apples, which they see the next time they enter the world:
 
 ```bash
@@ -126,8 +127,11 @@ Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628),
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
 (30492), Scroll of Harm Other (1554), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
-(44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any
-food, potion or ingredient;
+(44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
+Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
+Pathwarden Sollerets (33605), Pathwarden Gauntlets (33606), Pathwarden Helm (33607),
+Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, or 100 of any
+food, potion, ingredient or token;
 sacks, books, baking pans, healing kits, scrolls and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
@@ -184,8 +188,10 @@ And these actions:
 - 62: give `amount` experience.
 - 3: give `amount` of the item `gift`.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
-  has to be the last step.
-- 22: stamp the player for the quest in `text`.
+  has to be the last step. After the name of the quest, there can be an `@` and more
+  text: then it goes on with the rows that have all of that as their `quest`.
+- 22: stamp the player for the quest in `text`. There can be two different ones at
+  most in one talk, also after a question.
 - 119: give the player the contract with the number `amount`, if it's in
   `contract_definitions`.
 
@@ -215,11 +221,16 @@ players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
 
-Signs, doors, lifestones and houses work the same way, with `fixture_definitions` and
-`fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2 for the object that
-stands for a house, 3 for the crystal that sells one, and 4 for a lifestone. The
-client knows each house's object by its ID, and lets nobody in without it, so keep
-retail's IDs.
+Signs, doors, lifestones, chests and houses work the same way, with
+`fixture_definitions` and `fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2
+for the object that stands for a house, 3 for the crystal that sells one, 4 for a
+lifestone, 5 for a chest with a lock, and 6 for a chest that keeps what players put in,
+for whoever may use the house whose cells it's in. The client knows each house's object
+by its ID, and lets nobody in without it, so keep retail's IDs.
+`chests` has the lock of each class of chest with one: it opens with items that have the
+same in `unlocks` in `item_definitions`. `resistance` is how hard the lock is to pick,
+which players see when they examine it. `chest_contents` has what's in it whenever
+someone unlocks it, in the order of `place`. The items have to be in `item_definitions`.
 `houses` says which house a crystal sells, by retail's number. `house_terms` and
 `house_costs` have the level that a buyer needs and what the house costs, for all
 crystals of a class. The items have to be in `item_definitions`.
@@ -227,11 +238,13 @@ crystals of a class. The items have to be in `item_definitions`.
 leave it. `house_cells` has the cells of the house and its yard. Those are the ones
 that the client's own data reserves for it, so there's no point in changing them.
 
-`owned_houses` in the shard database says who owns a house, and `house_purchases`
-when each account last bought one: it can't buy another for 30 days. To free a house,
-stop the server and delete its row in `owned_houses`. `rent_since` in there is when the
-current 30 days of rent started, in seconds, and `rent_paid` how many pyreals of it are
-paid. `lost_houses` has the owners who lost theirs and haven't read so yet.
+`owned_houses` in the shard database says who owns a house, and `house_purchases` when
+each account last bought one: it can't buy another for 30 days. To free a house, stop
+the server and delete its row in `owned_houses`. What's in its chest are the rows of
+`items` with the chest's ID as their `owner`. The next purchase deletes them.
+`rent_since` in there is when the current 30 days of rent started, in seconds, and
+`rent_paid` how many pyreals of it are paid. `lost_houses` has the owners who lost
+theirs and haven't read so yet.
 
 `player_corpses` has the corpses of players. What's in one is in `items`, with the
 corpse's ID as its `owner`.
@@ -255,7 +268,10 @@ that change the same skill add up. With an `effect` of 0, nobody can cast the sp
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,
-`most`, `share` and `returns`). Changes need a restart. `name` is what players read.
+`most`, `share` and `returns`). Each cast also needs a Lead Scarab, a Prismatic Taper and
+the focus of the school: see `crates/gromnie-server-core/src/components.rs`. `loss`, from 0
+to 1, is how likely someone whose skill isn't above `power` uses up the taper. With more
+skill it's less, and for the scarab it's a tenth. Changes need a restart. `name` is what players read.
 
 The spells that are there are temporary, like the NPCs: the server puts them back
 when it starts. To keep a change to one, also set its `temporary` to 0. If new

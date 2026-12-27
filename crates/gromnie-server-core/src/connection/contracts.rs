@@ -212,6 +212,7 @@ impl Connection {
             old_stats: old_stats.clone(),
             stats: stats.clone(),
             contract,
+            second_stamp: None,
         };
         let (character_id, _) = self.actor_identity();
         let moved = match self.store.hand_in(character_id, &hand_in).await {

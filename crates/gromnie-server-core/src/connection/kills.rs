@@ -41,8 +41,7 @@ impl Connection {
         let earned = self.world.take_earned(id);
         let change = |stats: &mut CharacterStats| {
             let before = (stats.granted_level(), stats.total_experience);
-            stats.gain_experience(earned.experience);
-            let is_purged = earned.has_died && stats.enchantments.purge();
+            let is_purged = earned.apply(stats);
             (before.0, stats.total_experience - before.1, is_purged)
         };
         let Some((stats, (before, gained, is_purged))) = self.update_stats(id, change).await else {
@@ -81,10 +80,7 @@ impl Connection {
             return;
         }
         let stored = self.update_stats(id, |stats| {
-            stats.gain_experience(earned.experience);
-            if earned.has_died {
-                stats.enchantments.purge();
-            }
+            earned.apply(stats);
         });
         if stored.await.is_none() {
             self.world.return_earned(id, earned);

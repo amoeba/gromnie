@@ -20,6 +20,7 @@ mod casting;
 mod character_deletion;
 mod character_info;
 mod charter;
+mod chests;
 mod combat;
 mod containers;
 mod contracts;
@@ -63,6 +64,7 @@ mod titles;
 mod trade;
 mod training;
 mod vendors;
+mod vitae;
 mod waking;
 mod world_entry;
 

@@ -238,7 +238,7 @@ async fn an_owner_who_does_not_pay_loses_the_house() {
     cy.act(QUERY_HOUSE, &[]).await;
     assert_eq!(settlement.owned().await, []);
     let owners = all(&bo.player.pushed(), OWNER);
-    assert_eq!(owners.len(), 2);
+    assert_eq!(owners.len(), 3);
     assert!(owners.iter().all(|it| word(it, 9) == 0));
 
     let (mut ari, received) = settlement.enter("Ari", ari.id).await;

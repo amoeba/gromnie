@@ -32,7 +32,7 @@ use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
-use crate::items::{Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
+use crate::items::{ELSEWHERE, Item, Move, ON_GROUND, Spot, WORN, definitions, hand};
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
@@ -90,6 +90,7 @@ const MAX_LOAD: u32 = 3;
 pub(super) fn container_type(item: &Item) -> ContainerProperties {
     match item.stack.capacity() {
         Some(_) => ContainerProperties::Container,
+        None if item.stack.takes_pack_slot() => ContainerProperties::Foci,
         None => ContainerProperties::None,
     }
 }
@@ -389,15 +390,19 @@ impl Request {
         }
     }
 
-    /// Every item that it would change, and the pack that something goes into.
-    fn changes(&self) -> impl Iterator<Item = u32> {
-        let other = match self {
+    /// The other stack, or what something goes into.
+    fn target(&self) -> Option<u32> {
+        match self {
             Self::Drop(_) | Self::SplitToGround(_) | Self::Wear(_) => None,
             Self::Put(put) => Some(put.container_id.0),
             Self::Merge(merge) => Some(merge.target_id.0),
             Self::Split(split) => Some(split.container_id.0),
-        };
-        std::iter::once(self.item()).chain(other)
+        }
+    }
+
+    /// Every item that it would change, and the pack that something goes into.
+    fn changes(&self) -> impl Iterator<Item = u32> {
+        std::iter::once(self.item()).chain(self.target())
     }
 
     fn drops(&self) -> bool {
@@ -611,15 +616,24 @@ impl Connection {
         let mut turn = None;
         let mut max_burden = None;
         let mut from_container = false;
+        // A container that isn't the player's, but that they can put something into.
+        let mut storage = None;
         if request.drops() {
             turn = Some(self.ground(&world, now).await?);
         } else if inventory.has(request.item()) {
-            // Nothing else takes part.
+            let target = request.target().filter(|id| *id != character_id);
+            if let Some(target) = target.filter(|id| !inventory.has(*id))
+                && let Some((to, contents)) = self.reach_into(target).await?
+            {
+                storage = to.room.map(|_| to.container);
+                inventory.reach_into(to.container, &contents, to.room);
+            }
         } else if let Some((from, contents)) = self.reach_into(request.item()).await? {
             from_container = true;
             max_burden = Some(self.max_burden(character_id).await?);
-            let item = contents.carried(request.item()).map_err(reason)?.clone();
-            inventory.reach_into(from, &contents, item);
+            contents.carried(request.item()).map_err(reason)?;
+            storage = from.room.map(|_| from.container);
+            inventory.reach_into(from.container, &contents, from.room);
         } else {
             // Then it can only be on the ground.
             max_burden = Some(self.max_burden(character_id).await?);
@@ -647,7 +661,8 @@ impl Connection {
         // `ON_GROUND`, which only the server puts them in.
         let container = |ObjectId(id)| match id {
             id if id == character_id => 0,
-            0 | ON_GROUND => character_id,
+            id if storage == Some(id) => ELSEWHERE,
+            0 | ON_GROUND | WORN | ELSEWHERE => character_id,
             id => id,
         };
         match request {
@@ -708,6 +723,9 @@ impl Connection {
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));
+                } else if to == ELSEWHERE {
+                    outputs.extend(self.build_item_position(id, is_in, position, kind));
+                    outputs.extend(self.build_item_container(id, is_in));
                 } else {
                     outputs.extend(self.build_item_container(id, is_in));
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
@@ -753,6 +771,9 @@ impl Connection {
                 new.id = *moved.new_ids.first().ok_or(WeenieError::ActionCancelled)?;
                 let is_in = split.container_id.0;
                 let kind = container_type(&new);
+                if to == ELSEWHERE {
+                    new.container = is_in;
+                }
                 outputs.extend(self.build_stack_size(&left));
                 outputs.extend(self.build_item_position(new.id, is_in, position, kind));
                 outputs.extend(self.build_objects(character_id, &inventory, &[new]));
@@ -881,7 +902,9 @@ impl Connection {
         let after = carried(&inventory.after(planned, &moved.new_ids));
         if let Some(presence) = &mut self.presence {
             presence.let_go(&after);
-            presence.take_out(planned);
+            if let Some((id, items)) = inventory.elsewhere_after(planned, &moved.new_ids) {
+                presence.has_changed(id, items);
+            }
         }
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {
             let gone: Vec<u32> = lying(inventory.items())
@@ -1394,6 +1417,51 @@ mod tests {
         assert_eq!(weenie.useability, Some(Usable::SOURCE_CONTAINED));
         assert_eq!(weenie.burden, Some(30));
         assert_eq!(weenie.spell_id, Some(SpellId(7)));
+    }
+
+    /// What Thorolf takes and gives, and what's in his chest, from the captures and without
+    /// the opcode. What the colors are is left out, as clients don't show those here, and
+    /// so is that the mana charge could hang on a hook in a house.
+    #[test]
+    fn what_newcomers_get_is_as_in_retail() {
+        const HOOK_TYPE: u32 = 0x1000_0000;
+        let captured = [
+            "89D6ADD71100020100001C041C00011C021C002B21000000811802001404000065000000140000202B0000340E0A00021F852B3F00000000000000000000000000000000010000001070200010005061746877617264656E20546F6B656E000000804D8300809564800000001000000001000000010064003E7B1E500A000000", // Token
+            "5B09ACAE11000000011802001404000065000000140000202B000034600100020200000000000000000000000000000001000000104C280015005061746877617264656E20537570706C79204B657900008048831914004000001200000000000800200080020000010001001BB60F500A000000", // Supply Key
+            "47929BAE110506017E007F04500C7F04600C7F04740C7F04AE42CC055C0400D503640200D403B80200B00BDF0200BE0CE00200C402CD0200CC02D90200740400011802001404000065000000140000202B000034D400000200000000000000000000000000000000080000001040250018005061746877617264656E20506C617465204861756265726B000000803D83F612020000001200000000000100000072409B7A001E0000003C0000C4090000", // Hauberk
+            "7F02AAAE110102017E007F04881000D803D00200DA03CF02004D0600011802001404000065000000140000202B000034A801000200000000000000000000000000000000070000001040250019005061746877617264656E20506C617465204C656767696E67730000804183DC0F020000001200000000000100000072409B7A0060000000030000D0070000", // Leggings
+            "7402AAAE110102017E007F04A00800C00CCE0300DA03CE0300B00400011802001404000065000000140000202B000034DE00000200000000000000000000000000000000070000001040250014005061746877617264656E20536F6C6C6572657473000000804583AD0F020000001200000000000100000072409B7A00010000000001001C020000", // Sollerets
+            "1902AAAE110101017E007F04A806003D203D200086040000011802001404000065000000140000202B000034D800000200000000000000000000000000000000070000001040250014005061746877617264656E204761756E746C657473000000804683CD0F020000001200000000000100000072409B7A200000000080000084030000", // Gauntlets
+            "7202AAAE110101017E007F04F00A00C803C803006D040000011802001404000065000000140000202B000034DA0000020000000000000000000000000000000007000000104025100F005061746877617264656E2048656C6D00000000804783CF0F020000001200000000000100000072409B7A010000000040000058020200", // Helm
+            "9532A6AE11000000010002001404000065000000B9040002000000000000000000000000000000000A0000009840281011004772656174204D616E6120436861726765000812CC3200000800120000007C15000008000A001F8900000100000072409B7A32000200", // Great Mana Charge
+            "5EF0A9AE110404017E00C60E2828CE05500CCE05740C7304600C00D5037C1800D4037D1800B00B791800BE0C7818007F04000000011802001404000065000000140000202B000034A601000200000000000000000000000000000000DBE70000104025000F005061746877617264656E20526F62650000000080F79D921B040000001200000000000100000072409B7A017F0000007F0100FA000000", // Robe
+            "04B9A8AE11000000811802001404000065000000140000202B000034790100021F852B3F000000000000000000000000000000006CE900001840210012005061746877617264656E205472696E6B6574008029A20080A46A0800000012000000320000000100000072409B7A000000043C000000", // Trinket
+        ];
+        for hex in captured {
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+            let mut retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
+            let weenie = &mut retail.weenie_description;
+            let class = weenie.weenie_class_id.0;
+            let definition = temporary().into_iter().find(|it| it.class == class);
+            let item = Item {
+                id: retail.object_id.0,
+                stack: Stack::new(definition.unwrap(), 1).unwrap(),
+                container: 0,
+                place: 0,
+            };
+            weenie.header &= !HOOK_TYPE;
+            weenie.hook_type = None;
+            let mut ours = describe(&item, Place::In(weenie.container_id.unwrap().0), 0);
+            retail.object_description = ours.object_description.clone();
+            // Each server counts how often it created and moved an object.
+            let physics = &mut ours.physics_description;
+            physics.object_instance_sequence = retail.physics_description.object_instance_sequence;
+            physics.object_position_sequence = retail.physics_description.object_position_sequence;
+            assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
+        }
     }
 
     #[test]

@@ -199,7 +199,8 @@ enum Replaced {
 async fn check(replaced: Replaced, set: impl AsyncFn() -> Scene) {
     let mut has_waited = false;
     for uses in 0.. {
-        let mut scene = set().await;
+        // It's on the heap as it's large: a test's thread only has a stack of 2 MB.
+        let mut scene = Box::pin(set()).await;
         let test = &scene.test;
         let (account, id) = match replaced {
             Replaced::Ari => ("alice", test.ari),

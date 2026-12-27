@@ -513,7 +513,7 @@ async fn killers_fight_each_other() {
 
 /// As in ACE, unlike those that a monster kills.
 #[tokio::test]
-async fn killers_lose_no_items_to_each_other() {
+async fn killers_lose_nothing_to_each_other() {
     let store = MemoryStore::new();
     let server = Server::with_store(Arc::new(store.clone()));
     let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
@@ -533,6 +533,10 @@ async fn killers_lose_no_items_to_each_other() {
     bo.conn.close().await;
     assert_eq!(store.list_items(bo_id).await.unwrap()[0].amount, 7);
     assert_eq!(store.corpses().await.unwrap(), []);
+    // They aren't weaker either.
+    let stats = store.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments.vitae(), 0);
+    assert_eq!(stats.deaths, Default::default());
 }
 
 #[tokio::test]

@@ -909,6 +909,8 @@ pub struct MemoryStore {
     monsters: Arc<Vec<MonsterRecord>>,
     /// Those from `recipes::temporary`, unless there are others.
     recipes: Option<Arc<Vec<RecipeRecord>>>,
+    /// Those from `spells::temporary`, unless there are others.
+    spells: Option<Arc<Vec<SpellRecord>>>,
     placements: Arc<Vec<PlacementRecord>>,
     portals: Arc<Vec<PortalRecord>>,
     fixtures: Arc<Vec<FixtureRecord>>,
@@ -956,6 +958,12 @@ impl MemoryStore {
     /// Have these recipes instead of the temporary ones.
     pub fn with_recipes(mut self, recipes: Vec<RecipeRecord>) -> Self {
         self.recipes = Some(Arc::new(recipes));
+        self
+    }
+
+    /// Have these spells instead of the temporary ones.
+    pub fn with_spells(mut self, spells: Vec<SpellRecord>) -> Self {
+        self.spells = Some(Arc::new(spells));
         self
     }
 
@@ -1366,11 +1374,19 @@ impl Store for MemoryStore {
             if stats.get(&character_id) != Some(&hand_in.old_stats) {
                 return Ok(None);
             }
-            let moved = lock(&self.items)?.change(character_id, hand_in.deal.change())?;
+            let mut items = lock(&self.items)?;
+            let second = hand_in.second_stamp.as_ref();
+            if second.is_some_and(|it| items.stamp(character_id, &it.quest) != it.before) {
+                return Ok(None);
+            }
+            let moved = items.change(character_id, hand_in.deal.change())?;
             if moved.is_some() {
+                if let Some(stamp) = second {
+                    items.add_stamp(character_id, stamp);
+                }
                 stats.insert(character_id, hand_in.stats.clone());
                 if let Some(contract) = hand_in.contract {
-                    lock(&self.items)?.give_contract(character_id, contract);
+                    items.give_contract(character_id, contract);
                 }
             }
             Ok(moved)
@@ -1658,7 +1674,11 @@ impl Store for MemoryStore {
     fn spells(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>> {
-        Box::pin(std::future::ready(Ok(spells::temporary().into())))
+        let spells = match &self.spells {
+            Some(spells) => spells.to_vec(),
+            None => spells::temporary().into(),
+        };
+        Box::pin(std::future::ready(Ok(spells)))
     }
 
     fn monsters(
@@ -1716,7 +1736,12 @@ impl Store for MemoryStore {
             let Some(buyer) = characters.find(|it| it.id == character_id) else {
                 return Ok(false);
             };
-            let Purchase { house, now, deal } = purchase;
+            let Purchase {
+                house,
+                now,
+                deal,
+                chests,
+            } = purchase;
             let last = houses.purchases.get(&buyer.account);
             if houses.owned.contains_key(house)
                 || houses.owned.values().any(|it| it.account == buyer.account)
@@ -1725,6 +1750,7 @@ impl Store for MemoryStore {
             {
                 return Ok(false);
             }
+            items.remove_owners(chests);
             houses.purchases.insert(buyer.account.clone(), *now);
             let owned = OwnedHouse {
                 house: *house,
