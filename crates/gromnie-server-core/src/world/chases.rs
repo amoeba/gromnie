@@ -302,7 +302,9 @@ impl State {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
-        living.provoked_by.clear();
+        if living.is_roused {
+            living.provoked_by.clear();
+        }
         living.plan = None;
         let walked = matches!(living.stage.take(), Some(Stage::Walking(_)));
         if living.is_roused || walked {

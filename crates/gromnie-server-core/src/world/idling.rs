@@ -286,4 +286,19 @@ mod tests {
         let stage = &state.monsters.get(id).unwrap().stage;
         assert!(matches!(stage, Some(Stage::Swinging { .. })));
     }
+
+    /// It was attacked from too far away to fight back.
+    #[tokio::test]
+    async fn a_chicken_still_knows_who_attacked_it_after_a_stroll() {
+        let (world, id) = with_chicken(20.0, 4.0).await;
+        let _player = enter(&world, 0.0);
+        world.expire(0.2);
+        world.lock().provoke(id, 1);
+        for step in 2..20 {
+            world.expire(f64::from(step) * 0.2);
+        }
+        let state = world.lock();
+        let living = state.monsters.get(id).unwrap();
+        assert!(living.stage.is_none() && living.may_fight(1));
+    }
 }
