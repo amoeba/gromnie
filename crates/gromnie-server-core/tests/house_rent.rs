@@ -12,6 +12,7 @@ use common::allegiance::{events, texts, word, words};
 use common::houses::*;
 use common::items::read;
 use common::*;
+use gromnie_server_core::store::Store;
 
 const RENT_PAID: u32 = GameEvent::HouseUpdateRentPayment as u32;
 const RENT_TIME: u32 = GameEvent::HouseUpdateRentTime as u32;
@@ -256,6 +257,35 @@ async fn an_owner_who_could_not_be_told_hears_it_at_the_next_login() {
     received.extend(settlement.enter("Ari", ari.id).await.1);
     let told = texts(&received);
     assert_eq!(told.iter().filter(|it| *it == LOST).count(), 1);
+}
+
+/// Another connection can take a login over that takes more than a minute.
+#[tokio::test]
+async fn an_owner_hears_about_the_loss_even_if_a_slow_login_fails() {
+    for uses in 0.. {
+        let settlement = Settlement::new();
+        let mut ari = settlement.owner("Ari").await;
+        ari.player.log_off().await;
+        let rent = settlement.store.owned_houses().await.unwrap()[0].rent();
+        assert!(settlement.store.lose_house(&rent).await.unwrap());
+        let mut slow = settlement.server.log_in("Ari").await;
+        let mut other = settlement.server.log_in("Ari").await;
+        let Ok(entering) = settlement.store.pause_after(uses, slow.enter(ari.id)) else {
+            assert!(uses > 3, "it has to load the character, not {uses}");
+            break;
+        };
+        settlement.server.wait(61);
+        // It has the character now, and the slow one goes on first.
+        let Ok(other) = settlement.store.pause_after(1, other.enter(ari.id)) else {
+            panic!("it has to load the character");
+        };
+        let (mut received, others) = tokio::join!(entering, other);
+        received.extend(others);
+        received.extend(settlement.enter("Ari", ari.id).await.1);
+        let told = texts(&received);
+        let told = told.iter().filter(|it| *it == LOST).count();
+        assert_eq!(told, 1, "after {uses} uses: {:?}", texts(&received));
+    }
 }
 
 /// Rent is due while the server is off, too.
