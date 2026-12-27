@@ -55,6 +55,8 @@ commands.
 Lifestones use the same messages as doors, `EffectsSoundEvent`,
 `CommunicationTextboxString`, `QualitiesPrivateUpdateAttribute2ndLevel` from Fighting
 monsters in melee, and `CommunicationWeenieError`.
+Recall commands also use `MovementSetObjectMovement`, `CommunicationTextboxString`,
+`QualitiesPrivateUpdateAttribute2ndLevel` and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
@@ -76,7 +78,9 @@ uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 sound. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
-`LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`.
+`LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`, and for fights
+`CommunicationWeenieErrorWithString` and the messages of Fighting monsters in melee and
+Players who die.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -95,6 +99,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
+| Corpses of monsters | Action | `InventoryNoLongerViewingContents` |
+| Corpses of monsters | Event | `ItemStopViewingObjectContents` |
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |
@@ -214,8 +220,6 @@ from the other tables. Whoever builds that adds what else it needs.
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
-| Death | Action | `InventoryNoLongerViewingContents` |
-| Death | Event | `ItemStopViewingObjectContents` |
 | Housing | Action | `HouseRentHouse`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseUpdateRentTime`, `HouseUpdateRentPayment`, `HouseUpdateHAR`, `HouseAvailableHouses` |
 

@@ -20,6 +20,7 @@ impl Connection {
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let casting = self.casting.as_ref().map(|it| it.time_left(now));
         let attuning = self.attuning.as_ref().map(|it| it.time_left(now));
+        let recalling = self.recalling.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
         let bolt = bolt.map(Duration::from_secs_f64);
@@ -30,6 +31,7 @@ impl Connection {
             .chain(turning)
             .chain(reading)
             .chain(attuning)
+            .chain(recalling)
             .chain(casting);
         let actions = actions.chain(errand).chain(earned);
         let actions = actions.chain(enchantment).chain(bolt);
@@ -62,6 +64,11 @@ impl Connection {
         let attuning = self.attuning.take_if(|it| it.time_left(now).is_zero());
         if let Some(attuning) = attuning {
             outputs.extend(self.finish_attuning(&attuning).await);
+            return outputs;
+        }
+        let recalling = self.recalling.take_if(|it| it.time_left(now).is_zero());
+        if let Some(recalling) = recalling {
+            outputs.extend(self.finish_recall(recalling).await);
             return outputs;
         }
         let errand = self.errand.as_ref().map(|it| it.time_left(now));

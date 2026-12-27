@@ -54,6 +54,17 @@ impl Monsters {
         self.0.get_mut(&id)
     }
 
+    /// What there is to know about a living monster.
+    pub(super) fn living(&self, id: u32) -> Option<&Monster> {
+        let living = self.0.get(&id).filter(|it| it.is_alive())?;
+        Some(&living.monster)
+    }
+
+    /// What a spell adds to a monster's armor now.
+    pub(super) fn more_armor(&self, id: u32, now: f64) -> f32 {
+        self.0.get(&id).map_or(0.0, |it| it.more_armor(now))
+    }
+
     /// Where a living monster stands.
     pub(super) fn place(&self, id: u32) -> Option<Position> {
         let living = self.0.get(&id).filter(|it| it.is_alive())?;

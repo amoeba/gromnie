@@ -42,6 +42,17 @@ impl Harm {
         }
     }
 
+    /// Who did it the most damage.
+    fn most(&self) -> Option<u32> {
+        let mut all = self.0.iter();
+        let first = all.next()?;
+        let most = all.fold(
+            first,
+            |most, next| if next.1 > most.1 { next } else { most },
+        );
+        Some(*most.0)
+    }
+
     /// What everyone gets of this much experience.
     fn split(&self, experience: u32) -> Vec<(u32, u64)> {
         let total: f64 = self.0.values().sum();
@@ -117,8 +128,7 @@ impl State {
     /// The monster dies, and everyone who hurt it gets experience for their share. As
     /// in ACE, the shares of those who left are lost.
     ///
-    /// TODO: Fellows share experience, and patrons get some too. In retail, the monster
-    /// also left a corpse.
+    /// TODO: Fellows share experience, and patrons get some too.
     fn kill(&mut self, now: f64, id: u32) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
@@ -148,16 +158,18 @@ impl State {
         }
     }
 
-    /// Take away the monsters that have fallen, and bring back those that were gone for
+    /// Leave corpses instead of the monsters that have fallen, and bring back those that were gone for
     /// long enough.
     pub(super) fn go_on_with_the_dead(&mut self, now: f64) {
         let mut changed = Vec::new();
+        let mut fallen = Vec::new();
         for living in self.monsters.all_mut() {
             if let Fate::Dying(until) = living.fate
                 && is_due(until, now)
             {
                 living.fate = Fate::Dead(now + f64::from(living.monster.respawn));
                 changed.push(living.monster.position);
+                fallen.push((living.monster.clone(), living.harm.most()));
             } else if let Fate::Dead(until) = living.fate {
                 // It's never further ahead, unless the clock was set back.
                 let longest = now + f64::from(living.monster.respawn);
@@ -166,6 +178,9 @@ impl State {
                     changed.push(living.monster.position);
                 }
             }
+        }
+        for (monster, killer) in fallen {
+            self.leave_corpse(now, monster, killer);
         }
         for place in changed {
             self.tell_near([place; 2], None);

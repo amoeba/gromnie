@@ -44,6 +44,16 @@ pub(super) enum Stage {
     },
 }
 
+/// A hit on a player.
+pub(super) struct Hit {
+    /// How much health it takes, and the same before it was rounded.
+    pub(super) damage: u32,
+    pub(super) whole: f32,
+    pub(super) height: AttackHeight,
+    /// Where the attacker is.
+    pub(super) from: Position,
+}
+
 fn pause() -> f64 {
     roll() * LONGEST_PAUSE
 }
@@ -219,52 +229,85 @@ impl State {
         if self.is_shielded(target) {
             return;
         }
-        let Some(session) = self.sessions.get_mut(&target) else {
+        let Some(session) = self.sessions.get(&target) else {
             return;
         };
-        let has_room = session.fights.len() < MAX_WAITING;
         let attacker = monster.name.clone();
-        let traits = &session.details.traits;
-        if roll() >= hit_chance(monster.melee_attack, traits.melee_defense) {
-            if has_room {
-                session.tell_own(Fight::Evaded(attacker));
-            }
+        let defense = session.details.traits.melee_defense;
+        if roll() >= hit_chance(monster.melee_attack, defense) {
+            self.tell_evaded(target, attacker);
             return;
         }
-        let max = f64::from(traits.max_vitals[0].max(1));
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
         let whole = monster_damage(attack.damage, roll() as f32, is_critical, monster.strength);
-        let damage = points(whole);
-        let share = f64::from(damage) / max;
         let blow = Blow {
             by: id,
             name: &attacker,
             kind: attack.kind,
             is_critical,
         };
-        let hurt = self.hurt_player(now, target, damage, &blow);
-        // The next one says how much health is left too.
-        if let Some(session) = self.sessions.get_mut(&target)
-            && has_room
-            && !hurt.is_fatal
+        let hit = Hit {
+            damage: points(whole),
+            whole,
+            height: attack.target_height.clone(),
+            from: monster.position,
+        };
+        self.strike_player(now, target, &blow, hit);
+    }
+
+    /// Tell a player that they evaded an attack. Someone with a lot of news waiting
+    /// misses it.
+    pub(super) fn tell_evaded(&mut self, id: u32, attacker: String) {
+        if let Some(session) = self.sessions.get_mut(&id)
+            && session.fights.len() < MAX_WAITING
         {
-            session.tell_own(Fight::Hurt {
-                health: session.details.traits.vitals[0],
-                attacker,
-                kind: attack.kind,
-                damage,
-                share,
-                is_critical,
-                location: hit_location(&attack.target_height, roll()),
-            });
+            session.tell_own(Fight::Evaded(attacker));
+        }
+    }
+
+    /// Hit a player, whom that can kill. Everyone near sees it, and those who fight
+    /// read about it. If the attacker is a player, that's them too.
+    pub(super) fn strike_player(&mut self, now: f64, target: u32, blow: &Blow, hit: Hit) {
+        let Some(session) = self.sessions.get(&target) else {
+            return;
+        };
+        let has_room = session.fights.len() < MAX_WAITING;
+        let there = *session.body.position();
+        let name = session.avatar.name.clone();
+        let max = f64::from(session.health().1.max(1));
+        let share = f64::from(hit.damage) / max;
+        let (kind, damage, is_critical) = (blow.kind, hit.damage, blow.is_critical);
+        let hurt = self.hurt_player(now, target, damage, blow);
+        if !hurt.is_fatal {
+            // The next one says how much health is left too.
+            if has_room && let Some(session) = self.sessions.get_mut(&target) {
+                session.tell_own(Fight::Hurt {
+                    health: session.details.traits.vitals[0],
+                    attacker: blow.name.into(),
+                    kind,
+                    damage,
+                    share,
+                    is_critical,
+                    location: hit_location(&hit.height, roll()),
+                });
+            }
+            if let Some(attacker) = self.sessions.get_mut(&blow.by) {
+                attacker.tell_own(Fight::Hit {
+                    name,
+                    kind,
+                    damage,
+                    share,
+                    is_critical,
+                });
+            }
         }
         let struck = Fight::Struck {
             target,
-            height: attack.target_height.clone(),
-            side: there.side_of(&monster.position),
-            // The captures have this for every hit on a player.
-            blood: (2.0 * f64::from(whole) / max) as f32,
-            wound: (share >= WOUND && !hurt.is_fatal).then_some(attack.kind),
+            height: hit.height,
+            side: there.side_of(&hit.from),
+            // The captures have this for every hit on a player, and never more than 1.
+            blood: (2.0 * f64::from(hit.whole) / max).min(1.0) as f32,
+            wound: (share >= WOUND && !hurt.is_fatal).then_some(kind),
         };
         self.show_fight(&there, None, &struck);
     }
@@ -432,6 +475,23 @@ mod tests {
         let wounds: Vec<Option<DamageType>> = wounds.collect();
         // Later ones can kill them.
         assert_eq!(wounds[0], Some(DamageType::PIERCING));
+    }
+
+    #[tokio::test]
+    async fn blood_never_plays_faster_than_in_retail() {
+        let world = world(|monster| {
+            for attack in &mut monster.attacks {
+                attack.damage = 10_000.0;
+            }
+        });
+        let world = world.await;
+        let mut player = play(&world, 0.0, 1);
+        let seen = pass(&world, &mut player, 0.0, 5.0, 0.2).into_iter();
+        let blood = seen.filter_map(|fight| match fight {
+            Fight::Struck { blood, .. } => Some(blood),
+            _ => None,
+        });
+        assert_eq!(blood.collect::<Vec<_>>(), [1.0]);
     }
 
     #[tokio::test]
