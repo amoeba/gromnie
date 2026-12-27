@@ -15,6 +15,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use asheron_rs::enums::CombatMode;
 use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
@@ -412,8 +413,8 @@ struct Session {
     swung_at: f64,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
-    /// While the character eats: whether it gets ready to fight after that.
-    fights_after_meal: Option<bool>,
+    /// While the character eats: the mode that its client is in, for after that.
+    mode_after_meal: Option<CombatMode>,
     /// What the vitals were when they were last taken in order to store them.
     taken_vitals: Option<[u32; VITALS_COUNT]>,
     /// The monster or player that the player selected.
@@ -723,7 +724,7 @@ impl World {
                 fights: Vec::new(),
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
-                fights_after_meal: None,
+                mode_after_meal: None,
                 taken_vitals: None,
                 attacks_once: stats.attacks_once,
                 watched: None,

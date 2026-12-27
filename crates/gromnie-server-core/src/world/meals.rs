@@ -58,8 +58,9 @@ impl Presence {
         if body.jump.is_some() {
             return Some(Err(WeenieError::YouCantDoThatWhileInTheAir));
         }
-        let fights = body.motion.stance.fights();
-        session.fights_after_meal = Some(fights);
+        let stance = body.motion.stance;
+        let fights = stance.fights();
+        session.mode_after_meal = Some(stance.mode());
         if fights {
             session.rest();
             state.announce(self.character, now);

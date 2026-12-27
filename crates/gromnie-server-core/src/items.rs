@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{EquipMask, ParentLocation, Placement};
 pub use definitions::Definition;
+pub(crate) use definitions::Weapon;
 pub use moves::Move;
 
 pub use crate::movement::Position;
