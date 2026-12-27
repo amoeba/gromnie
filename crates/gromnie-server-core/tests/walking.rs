@@ -12,7 +12,7 @@ use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
 use common::allegiance::{events, words};
 use common::items::*;
-use common::trading::open;
+use common::trading::{offer, open};
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 
@@ -825,4 +825,24 @@ async fn asking_too_often_for_a_trade_does_not_start_a_walk() {
     assert_eq!(told(&received), [refusal]);
     // One that worked counts once.
     assert!(ari.conn.wakes_in().is_some(), "still on the way");
+}
+
+/// Walking away would end the trade, and they could give it away after all.
+#[tokio::test]
+async fn nobody_walks_to_give_away_what_they_offer_in_a_trade() {
+    let flinrala = NpcRecord {
+        y: SPAWN[1] + 8.0,
+        ..wanting(APPLE, 200)
+    };
+    let test = Test::with_npcs(vec![flinrala.clone()]).await;
+    let apples = test.give(APPLE, 5).await;
+    let mut ari = test.play().await;
+    let (bo, _bob) = someone(&test, &mut ari, 1.0).await;
+    ari.send(open(bo)).await;
+    ari.send(offer(apples)).await;
+    ari.pushed();
+    let received = ari.send(give(flinrala.id, apples, 5)).await;
+    let refusal = Told::Refused(apples, WeenieError::TradeItemBeingTraded);
+    assert_eq!(told(&received), [refusal]);
+    assert_eq!(ari.conn.wakes_in(), None);
 }

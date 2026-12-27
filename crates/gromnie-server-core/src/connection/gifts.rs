@@ -64,6 +64,10 @@ impl Connection {
         }
         let (character_id, name) = self.actor_identity();
         self.log(&format!("Gift of {name} ({character_id}): {request:?}"));
+        // Walking away could end the trade.
+        if self.is_traded(id) {
+            return self.build_item_refusal(id, WeenieError::TradeItemBeingTraded);
+        }
         self.go_and_do(Task::Give(request)).await
     }
 
