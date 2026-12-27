@@ -6,10 +6,10 @@ use asheron_rs::enums::{AttackHeight, Sound};
 
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, is_due};
+use super::player_deaths::Blow;
 use super::{Presence, State};
 use crate::bolts::{Bolt, Path, path};
-use crate::combat::{hit_chance, splatter};
-use crate::deaths::describe_kill;
+use crate::combat::splatter;
 use crate::items::LAST_ITEM_ID;
 use crate::movement::Position;
 use crate::spells::SpellRecord;
@@ -68,17 +68,15 @@ pub(super) struct Flights {
 }
 
 impl State {
-    /// Throw a bolt at a living monster, and show that to everyone near, apart from
-    /// whoever throws it. `None` if it isn't there.
+    /// Throw a bolt at a player or a living monster, and show that to everyone near,
+    /// apart from whoever throws it. `None` if it isn't there.
     pub(super) fn launch(&mut self, now: f64, here: &Position, throw: Throw) -> Option<Flying> {
-        let living = self.monsters.get_mut(throw.target);
-        let monster = &living.filter(|it| it.is_alive())?.monster;
-        let height = monster.height * monster.scale;
+        let target = self.target(now, throw.target, throw.bolt.kind)?;
         let flying = Flying {
             id: FIRST_ID + self.flights.count % IDS,
             bolt: throw.bolt,
             spell: throw.spell.id,
-            path: path(here, &monster.position, height),
+            path: path(here, &target.place, target.height),
         };
         self.flights.count = self.flights.count.wrapping_add(1);
         let mut watchers = vec![throw.by];
@@ -136,29 +134,37 @@ impl State {
     /// the target or whoever threw it is dead or gone by now.
     fn hit(&mut self, now: f64, throw: &Throw) {
         let Throw { by, target, .. } = *throw;
-        if self.may_attack(by, target).is_err() {
+        if let Err(refusal) = self.may_attack(by, target) {
+            self.refuse_hit(by, target, refusal);
             return;
         }
-        let from = self.sessions.get(&by).map(|it| *it.body.position());
-        let (Some(from), Some(living)) = (from, self.monsters.get_mut(target)) else {
+        let kind = throw.bolt.kind;
+        let (Some(session), Some(hit)) = (self.sessions.get(&by), self.target(now, target, kind))
+        else {
             return;
         };
-        let monster = living.monster.clone();
-        let there = monster.position;
-        // The same chance as for other spells: see `Presence::land_cast`.
-        if roll() >= hit_chance(throw.skill, monster.magic_defense) {
+        let from = *session.body.position();
+        let caster = session.avatar.name.clone();
+        let (name, there) = (hit.name, hit.place);
+        if self.is_shielded(target) {
+            return;
+        }
+        if self.resists(&caster, target, throw.skill, hit.magic_defense) {
             let sound = Sound::ResistSpell;
             self.show_fight(&there, None, &Fight::Sound { by: target, sound });
-            let text = format!("{} resists your spell", monster.name);
-            self.tell_caster(by, Fight::Magic(text));
+            self.tell_caster(by, Fight::Magic(format!("{name} resists your spell")));
             return;
         }
         let is_critical = roll() < CRITICAL_CHANCE;
-        let kind = throw.bolt.kind;
-        let resistance = monster.protection(kind).resistance;
+        let is_player = self.sessions.contains_key(&target);
+        let extra = match (is_critical, is_player) {
+            (false, _) => 0,
+            (true, false) => throw.spell.most,
+            (true, true) => throw.spell.least,
+        };
         let damage = throw
             .spell
-            .damage(roll(), is_critical, throw.skill, resistance);
+            .damage(roll(), extra, throw.skill, hit.resistance);
         // Whatever the spell was, the effect was in the middle, at this speed.
         let blood = Fight::Effect {
             on: target,
@@ -166,17 +172,24 @@ impl State {
             speed: 1.0,
         };
         self.show_fight(&there, None, &blood);
-        let hurt = self.hurt_monster(now, by, target, damage);
-        let news = if hurt.is_fatal {
-            Fight::Killed(describe_kill(&monster.name, kind, is_critical, roll()))
-        } else {
-            let verb = Bolt::verb(damage, monster.max_health);
-            let critical = if is_critical { "Critical hit! " } else { "" };
-            Fight::Magic(format!(
-                "{critical}You {verb} {} for {damage} points with {}.",
-                monster.name, throw.spell.name
-            ))
+        let blow = Blow {
+            by,
+            name: &caster,
+            kind,
+            is_critical,
         };
+        let verb = Bolt::verb(damage, hit.max_health);
+        let critical = if is_critical { "Critical hit! " } else { "" };
+        let rest = format!("for {damage} points with {}.", throw.spell.name);
+        let (_, kill) = self.strike_with_magic(now, target, damage, &blow, |_| {
+            // "bashes", but "grazes"
+            let ending = if verb.ends_with("sh") { "es" } else { "s" };
+            format!("{critical}{caster} {verb}{ending} you {rest}")
+        });
+        let news = kill.map_or_else(
+            || Fight::Magic(format!("{critical}You {verb} {name} {rest}")),
+            Fight::Killed,
+        );
         self.tell_caster(by, news);
     }
 
