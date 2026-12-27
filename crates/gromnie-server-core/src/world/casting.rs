@@ -345,7 +345,7 @@ impl Presence {
         if state.is_shielded(cast.target) {
             return Landing::Shielded;
         }
-        state.provoke(cast.target, me);
+        state.provoke(cast.target, me, now);
         let name = target.name;
         if state.resists(&caster, cast.target, cast.skill, target.magic_defense) {
             return Landing::Resisted(name);

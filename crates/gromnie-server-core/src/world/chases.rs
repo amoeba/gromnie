@@ -196,6 +196,22 @@ impl Living {
         }
     }
 
+    /// Take it as far as it got by now on its way to this place, up to this far before it.
+    /// Returns how far it still has to go, in meters.
+    fn walk_on(&mut self, there: &Position, space: f64, now: f64) -> f64 {
+        let Some(Stage::Walking(walk)) = &mut self.stage else {
+            return 0.0;
+        };
+        walk.to = *there;
+        // If the clock was set back, it stands still for a moment.
+        let far = walk.speed * (now - walk.moved_at).max(0.0);
+        walk.moved_at = now;
+        let here = self.monster.position;
+        let left = here.distance(there) - space;
+        self.goes_to(here.facing(there).toward(there, far.min(left).max(0.0)));
+        left - far
+    }
+
     fn goes_to(&mut self, position: Position) {
         Arc::make_mut(&mut self.monster).position = position;
     }
@@ -275,10 +291,43 @@ impl State {
         self.set_out(id, Course::Home(home), &home, speed, now);
     }
 
-    /// The monster attacked by this player may fight them from now on.
-    pub(super) fn provoke(&mut self, id: u32, by: u32) {
-        if let Some(living) = self.monsters.get_mut(id) {
-            living.provoked_by.insert(by);
+    /// The monster attacked by this player may fight them from now on. If it's calm or on its
+    /// way home, it goes after them, even if they're too far away for it to notice them.
+    ///
+    /// In the captures, monsters ran at players who had shot at them from up to 80 m away. In
+    /// ACE, one whose target is too far away goes home and forgets them. Here, that's anyone
+    /// outside the circle that it doesn't leave.
+    pub(super) fn provoke(&mut self, id: u32, by: u32, now: f64) {
+        let Some(living) = self.monsters.get_mut(id) else {
+            return;
+        };
+        living.provoked_by.insert(by);
+        let goes_home = match &living.stage {
+            None => false,
+            Some(Stage::Walking(walk)) => match walk.course {
+                Course::After { .. } => return,
+                Course::Home(_) => true,
+                Course::Stroll(_) | Course::Crossing { .. } => false,
+            },
+            _ => return,
+        };
+        // It sees by itself who's in reach.
+        if self.chased(id, by).is_none() || self.in_reach_of(id).contains(&by) {
+            return;
+        }
+        // Clients had it walk on since the host looked last.
+        if let Some(living) = self.monsters.get_mut(id)
+            && let Some(Stage::Walking(walk)) = &living.stage
+            && walk.ends_at.is_none()
+        {
+            let space = if goes_home { 0.0 } else { walk.space };
+            let there = walk.to;
+            living.walk_on(&there, space, now);
+        }
+        if goes_home {
+            self.fight_someone(id, Some(by), now, now);
+        } else {
+            self.get_ready(id, Some(by), now);
         }
     }
 
@@ -409,20 +458,12 @@ impl State {
             return;
         };
         // It ran on to where the player was last.
-        walk.to = to.unwrap_or(walk.to);
-        // If the clock was set back, it stands still for a moment.
-        let far = walk.speed * (now - walk.moved_at).max(0.0);
-        walk.moved_at = now;
+        let there = to.unwrap_or(walk.to);
         let is_news = !(0.0..NEWS_INTERVAL).contains(&(now - walk.told_at));
         if is_news {
             walk.told_at = now;
         }
-        let there = walk.to;
-        let here = living.monster.position;
-        let left = here.distance(&there) - space;
-        let here = here.facing(&there).toward(&there, far.min(left).max(0.0));
-        living.goes_to(here);
-        let has_arrived = left - far < ROUNDING;
+        let has_arrived = living.walk_on(&there, space, now) < ROUNDING;
         // Clients hear where it is with whatever it does next.
         match course {
             Course::After { .. } if to.is_none() => {
@@ -440,7 +481,7 @@ impl State {
             }
             _ if strolls && !is_alone => {
                 if self.is_archer(id) || self.in_reach_of(id).is_empty() {
-                    self.get_ready(id, now);
+                    self.get_ready(id, None, now);
                 } else {
                     // Clients would have it walk on if it waited first.
                     self.fight_someone(id, None, now, now);
@@ -611,6 +652,48 @@ mod tests {
         put(&world, &mut player, 10.0, 0.0);
         let way = pass(&world, id, 10.0, 13.0);
         assert!(way.last().unwrap()[1] < 3.0, "{way:?}");
+    }
+
+    /// It notices players within 10 m by itself.
+    #[tokio::test]
+    async fn a_monster_on_its_way_home_turns_to_whoever_attacks_it() {
+        let (world, id, mut player) = world(9.0).await;
+        pass(&world, id, 0.0, 5.0);
+        put(&world, &mut player, 5.0, 60.0);
+        pass(&world, id, 5.0, 8.0);
+        // 20 m from its home
+        put(&world, &mut player, 8.0, 29.0);
+        let goes_home = |world: &World| {
+            let state = world.lock();
+            let stage = &state.monsters.get(id).unwrap().stage;
+            matches!(stage, Some(Stage::Walking(walk)) if matches!(walk.course, Course::Home(_)))
+        };
+        assert!(goes_home(&world));
+        let from_home = |world: &World| {
+            let state = world.lock();
+            let living = state.monsters.get(id).unwrap();
+            let far = living.monster.position.distance(&living.placed.position);
+            (far, living.monster.legs.walk_speed)
+        };
+        let (before, speed) = from_home(&world);
+        // Between two looks of the host. Clients had it walk on.
+        world.lock().provoke(id, 1, 8.15);
+        assert!(!goes_home(&world));
+        let step = before - from_home(&world).0;
+        assert!((step - speed * 0.15).abs() < 0.01, "{step}");
+        let way = pass(&world, id, 8.15, 13.15);
+        assert!(way.last().unwrap()[1] < 3.0, "{way:?}");
+    }
+
+    /// As it can't get to them, it stays at home. It doesn't go after them later either.
+    #[tokio::test]
+    async fn a_monster_leaves_those_alone_who_attack_it_from_outside_its_circle() {
+        let (world, id, mut player) = world(26.0).await;
+        world.lock().provoke(id, 1, 0.0);
+        let way = pass(&world, id, 0.0, 10.0);
+        put(&world, &mut player, 10.0, 6.0);
+        let later = pass(&world, id, 10.0, 20.0);
+        assert!(way.iter().chain(&later).all(|[home, _]| *home == 0.0));
     }
 
     /// Clients have it run on until they hear about something else, so it doesn't jump back.

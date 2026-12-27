@@ -228,7 +228,7 @@ impl State {
         if self.is_shielded(target) {
             return;
         }
-        self.provoke(target, by);
+        self.provoke(target, by, now);
         if self.resists(&caster, target, throw.skill, hit.magic_defense) {
             let sound = Sound::ResistSpell;
             self.show_fight(&there, None, &Fight::Sound { by: target, sound });

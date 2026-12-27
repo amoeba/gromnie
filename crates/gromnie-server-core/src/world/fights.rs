@@ -1072,7 +1072,7 @@ impl State {
         if self.is_shielded(target) {
             return;
         }
-        self.provoke(target, id);
+        self.provoke(target, id, now);
         self.tire_target(now, target, defense_skill);
         if roll() >= hit_chance(attempt.skill, defense) {
             if let Some(session) = self.sessions.get_mut(&id) {

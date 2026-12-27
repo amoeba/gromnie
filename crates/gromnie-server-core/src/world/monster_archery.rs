@@ -380,6 +380,21 @@ mod tests {
         assert!(matches!(living.stage, Some(Stage::Waiting { .. })));
     }
 
+    /// It only notices players within 17 m by itself.
+    #[tokio::test]
+    async fn a_child_shoots_back_from_further_away() {
+        let world = world_with(MonsterRecord {
+            x: Position::HOLTBURG.origin[0] + 25.0,
+            ..child()
+        })
+        .await;
+        let mut player = enter(&world, 1);
+        let shoots = |seen: &[(f64, Sighting)]| seen.iter().any(|(_, it)| is_shot(it));
+        assert!(!shoots(&pass(&world, &mut player, 0.0, 10.0)));
+        world.lock().provoke(CHILD, 1, 10.0);
+        assert!(shoots(&pass(&world, &mut player, 10.0, 20.0)));
+    }
+
     /// Shock Wave I reaches 30 m from someone who isn't good at it.
     #[tokio::test]
     async fn an_archer_shoots_at_someone_whom_its_spell_does_not_reach() {

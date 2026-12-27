@@ -94,7 +94,7 @@ mod tests {
     use crate::fellowship::Fellow;
     use crate::monsters::{IdleRecord, MonsterRecord, temporary};
     use crate::store::{MemoryStore, Played};
-    use crate::world::chases::Course;
+    use crate::world::chases::{Course, STROLL_SPEED};
     use crate::world::foes::Stage;
     use crate::world::{Presence, World};
 
@@ -283,7 +283,7 @@ mod tests {
         world.expire(0.4);
         let position = |world: &World| world.lock().monsters.get(id).unwrap().monster.position;
         let before = position(&world);
-        world.lock().provoke(id, 1);
+        world.lock().provoke(id, 1, 0.4);
         world.expire(0.6);
         let step = position(&world).distance(&before);
         assert!((step - 0.494).abs() < 0.01, "{step}");
@@ -292,13 +292,44 @@ mod tests {
         assert!(matches!(stage, Some(Stage::Swinging { .. })));
     }
 
+    /// It notices players within 10 m by itself. Clients had it walk on since the host looked
+    /// last.
+    #[tokio::test]
+    async fn a_monster_that_is_shot_at_on_a_stroll_goes_after_the_archer() {
+        let (world, id) = world(15.0).await;
+        let _player = enter(&world, 0.0);
+        let position = |world: &World| world.lock().monsters.get(id).unwrap().monster.position;
+        let home = position(&world);
+        let mut now = 0.0;
+        while position(&world).distance(&home) < 0.1 {
+            now += 0.2;
+            assert!(now < 10.0);
+            world.expire(now);
+        }
+        let before = position(&world);
+        world.lock().provoke(id, 1, now + 0.1);
+        let step = position(&world).distance(&before);
+        {
+            let state = world.lock();
+            let living = state.monsters.get(id).unwrap();
+            let expected = living.monster.legs.walk_speed * f64::from(STROLL_SPEED) * 0.1;
+            assert!((step - expected).abs() < 0.01, "{step}");
+            assert!(living.is_roused && matches!(living.stage, Some(Stage::Waiting { .. })));
+        }
+        for step in 1..=30 {
+            world.expire(now + 0.1 + f64::from(step) * 0.2);
+        }
+        let left = position(&world).distance(&Position::HOLTBURG);
+        assert!(left < 3.0, "{left}");
+    }
+
     /// It was attacked from too far away to fight back.
     #[tokio::test]
     async fn a_chicken_still_knows_who_attacked_it_after_a_stroll() {
         let (world, id) = with_chicken(20.0, 4.0).await;
         let _player = enter(&world, 0.0);
         world.expire(0.2);
-        world.lock().provoke(id, 1);
+        world.lock().provoke(id, 1, 0.4);
         for step in 2..20 {
             world.expire(f64::from(step) * 0.2);
         }
