@@ -48,7 +48,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::client::constants::*;
 use crate::client::protocol_conversions::{
-    trade_add_to_trade_to_game_event_msg, trade_close_trade_to_game_event_msg,
+    trade_accept_trade_event_to_game_event_msg, trade_add_to_trade_to_game_event_msg,
+    trade_close_trade_to_game_event_msg, trade_decline_trade_event_to_game_event_msg,
     trade_failure_to_game_event_msg, trade_register_trade_to_game_event_msg,
     trade_remove_from_trade_to_game_event_msg, trade_reset_trade_event_to_game_event_msg,
 };
@@ -462,21 +463,26 @@ impl Client {
     pub async fn send_pending_messages(&mut self) -> Result<(), std::io::Error> {
         // Create a temporary queue to hold messages that aren't ready yet
         let mut remaining_messages = VecDeque::new();
+        let mut sent = Ok(());
 
         while let Some(msg) = self.outgoing_message_queue.pop_front() {
             if msg.is_ready() {
                 // Send the message content (logging happens in send_outgoing_message)
-                self.send_outgoing_message(msg.content).await?;
+                sent = self.send_outgoing_message(msg.content).await;
+                if sent.is_err() {
+                    break;
+                }
             } else {
                 // Message is not ready yet, keep for later
                 remaining_messages.push_back(msg);
             }
         }
 
-        // Put back the messages that aren't ready yet
+        // Put back the messages that aren't ready yet, before what a failure left
+        remaining_messages.append(&mut self.outgoing_message_queue);
         self.outgoing_message_queue = remaining_messages;
 
-        Ok(())
+        sent
     }
 
     /// Send keep-alive packet (TimeSync) to maintain connection
@@ -2114,14 +2120,16 @@ impl GameEventHandler<TradeRemoveFromTrade> for Client {
 }
 
 impl GameEventHandler<TradeAcceptTradeEvent> for Client {
-    fn handle(&mut self, _event: TradeAcceptTradeEvent) {
-        info!(target: "net", "Trade accepted by a participant");
+    fn handle(&mut self, event: TradeAcceptTradeEvent) {
+        info!(target: "net", "Trade accepted by 0x{:08X}", event.object_id.0);
+        self.follow_trade(trade_accept_trade_event_to_game_event_msg(event));
     }
 }
 
 impl GameEventHandler<TradeDeclineTradeEvent> for Client {
-    fn handle(&mut self, _event: TradeDeclineTradeEvent) {
-        info!(target: "net", "Trade declined");
+    fn handle(&mut self, event: TradeDeclineTradeEvent) {
+        info!(target: "net", "Trade declined by 0x{:08X}", event.object_id.0);
+        self.follow_trade(trade_decline_trade_event_to_game_event_msg(event));
     }
 }
 
@@ -3229,6 +3237,137 @@ mod tests {
 
         client.enter_disconnected();
         assert!(!sends(&mut client, current), "the trade is over");
+    }
+
+    /// Fails to send the first packet.
+    #[derive(Default)]
+    struct FailsOnce {
+        failed: bool,
+    }
+
+    impl ClientTransport for FailsOnce {
+        fn send<'a>(
+            &'a mut self,
+            _server: &'a ServerInfo,
+            _channel: TransportChannel,
+            _bytes: Vec<u8>,
+        ) -> TransportFuture<'a, ()> {
+            let failed = std::mem::replace(&mut self.failed, true);
+            Box::pin(async move {
+                if failed {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("network down"))
+                }
+            })
+        }
+
+        fn recv<'a>(&'a mut self, _buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
+            Box::pin(async { Ok((0, "127.0.0.1:1".parse().unwrap())) })
+        }
+    }
+
+    /// As in retail captures, where the partner's flag also stays when items are added.
+    #[tokio::test]
+    async fn an_accept_says_whether_the_partner_has_accepted() {
+        let (own, partner) = (0x5000_0001, 0x5000_0002);
+        let accept = |id| {
+            let event = TradeAcceptTradeEvent {
+                object_id: ObjectId(id),
+            };
+            game_event_wire_message(
+                GameEventMessage::TradeAcceptTrade(event),
+                GameEventType::TradeAcceptTrade,
+            )
+        };
+        let decline = |id| {
+            let event = TradeDeclineTradeEvent {
+                object_id: ObjectId(id),
+            };
+            game_event_wire_message(
+                GameEventMessage::TradeDeclineTrade(event),
+                GameEventType::TradeDeclineTrade,
+            )
+        };
+        let add = || {
+            let event = TradeAddToTrade {
+                object_id: ObjectId(0x8000_0001),
+                side: TradeSide::Self_,
+                slot: 0,
+            };
+            game_event_wire_message(
+                GameEventMessage::TradeAddToTrade(event),
+                GameEventType::TradeAddToTrade,
+            )
+        };
+        let reset = || {
+            let event = TradeResetTradeEvent {
+                object_id: ObjectId(0),
+            };
+            game_event_wire_message(
+                GameEventMessage::TradeResetTrade(event),
+                GameEventType::TradeResetTrade,
+            )
+        };
+
+        let (mut client, _event_rx) = trading_client().await;
+        for (step, message, accepted) in [
+            ("the player accepts", accept(own), false),
+            ("the player's accept is withdrawn", accept(0), false),
+            ("the partner accepts", accept(partner), true),
+            ("the player accepts too", accept(own), true),
+            ("the player declines", decline(own), true),
+            ("an item is added", add(), true),
+            ("the partner declines", decline(partner), false),
+            ("the partner accepts again", accept(partner), true),
+            ("the trade is reset", reset(), false),
+        ] {
+            client.handle_message(message);
+            let trade = client.pending_trade().unwrap().accept().contents;
+            assert_eq!(trade.partner_accepted, accepted, "after {step}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_keeps_the_messages_that_wait_for_later() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        client.transport = Box::new(FailsOnce::default());
+        client.session.connection = Some(ConnectionState {
+            cookie: 0,
+            client_id: 1,
+            table: 1,
+            seed: 0,
+            keys: Isaac::new(0),
+            unanswered_since: None,
+        });
+        let object = |id| {
+            OutgoingMessageContent::C2S(Arc::new(C2SMessage::ObjectSendForceObjdesc(
+                asheron_rs::messages::c2s::ObjectSendForceObjdesc {
+                    object_id: ObjectId(id),
+                },
+            )))
+        };
+        let queue = &mut client.outgoing_message_queue;
+        queue.push_back(OutgoingMessage::new(object(1)).with_delay_ms(60_000));
+        queue.push_back(OutgoingMessage::new(object(2)));
+        queue.push_back(OutgoingMessage::new(object(3)));
+
+        let left = |client: &Client| -> Vec<u32> {
+            let queue = client.outgoing_message_queue.iter();
+            queue
+                .map(|message| match &message.content {
+                    OutgoingMessageContent::C2S(message) => match &**message {
+                        C2SMessage::ObjectSendForceObjdesc(message) => message.object_id.0,
+                        other => panic!("{other:?}"),
+                    },
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert!(client.send_pending_messages().await.is_err());
+        assert_eq!(left(&client), [1, 3], "only the one that failed is gone");
+        client.send_pending_messages().await.unwrap();
+        assert_eq!(left(&client), [1]);
     }
 
     /// The server doesn't send a close to a player who leaves.
