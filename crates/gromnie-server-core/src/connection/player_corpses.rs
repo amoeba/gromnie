@@ -1,30 +1,10 @@
-//! What players lose when they die, and the corpse with that. `items::losses` decides
-//! what it is.
-//!
-//! The corpse is stored before the items go there. So if the store fails in between, it
-//! has nothing in it, but nothing is lost or doubled.
+//! Telling a player who died what they lost, and where their corpse is. The rest is in
+//! `world::player_corpses`.
 
 use asheron_rs::enums::ContainerProperties;
 
 use super::Connection;
-use crate::corpses::CorpseRecord;
-use crate::items::losses::losses;
-use crate::items::moves::{Inventory, Lost};
-use crate::world::examine::roll;
-use crate::world::player_deaths::Death;
-
-/// How long a corpse lasts at least, in seconds, and how long for each level, as in ACE
-/// (`Corpse.cs`).
-const LASTS: f64 = 3600.0;
-const LASTS_PER_LEVEL: f64 = 300.0;
-
-/// Someone's corpse, before their items are in it.
-struct Prepared {
-    death: Death,
-    record: CorpseRecord,
-    inventory: Inventory,
-    lost: Lost,
-}
+use crate::world::player_corpses::Prepared;
 
 impl Connection {
     /// Whether the character died, and its corpse isn't there yet. While the character
@@ -44,15 +24,20 @@ impl Connection {
             return Vec::new();
         };
         let (id, _) = self.actor_identity();
-        let Some(corpse) = self.prepare_corpse(id).await else {
-            return Vec::new();
-        };
+        let now = (self.now_fn)();
         let Prepared {
             death,
             record,
             inventory,
             lost,
-        } = corpse;
+        } = match self.world.prepare_corpse(&*self.store, id, now).await {
+            Ok(Some(corpse)) => corpse,
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR corpse of {id}: {err}"));
+                return Vec::new();
+            }
+        };
         let planned = &lost.planned;
         let changed = self.change_items(&locks, None, None, &inventory, planned);
         let mut outputs = Vec::new();
@@ -78,59 +63,13 @@ impl Connection {
         outputs
     }
 
-    /// The same for the character `id` that left before that, without telling anyone. If
-    /// another connection plays it by now, that's up to that one.
+    /// The same for the character `id` that left while it fell, without telling anyone.
     pub(super) async fn leave_corpse_behind(&self, id: u32) {
         let _locks = self.world.lock_characters(&[id], &*self.now_fn).await;
-        if self.world.is_played(id) {
-            return;
+        let now = (self.now_fn)();
+        let left = self.world.leave_corpse_behind(&*self.store, id, now);
+        if let Err(err) = left.await {
+            self.log(&format!("STORE_ERROR corpse of {id}: {err}"));
         }
-        if let Some(corpse) = self.prepare_corpse(id).await {
-            // It's logged if that fails.
-            let _ = self.store_move(id, &corpse.lost.planned).await;
-            self.world.lay_out(&corpse.record, &corpse.death);
-        }
-    }
-
-    /// Decide what the character loses, and store the corpse for that. `None` if there's
-    /// none. If the store fails, they're lucky and keep everything.
-    async fn prepare_corpse(&self, id: u32) -> Option<Prepared> {
-        let death = self.world.take_death(id)?;
-        let level = self.load_stats(id).await.ok()?.level;
-        let inventory = self.load_items(id).await?;
-        let losses = losses(level, inventory.items(), roll);
-        if losses.is_empty() {
-            return None;
-        }
-        let corpse = match self.world.next_player_corpse(&*self.store).await {
-            Ok(corpse) => corpse?,
-            Err(err) => {
-                self.log(&format!("STORE_ERROR corpses: {err}"));
-                return None;
-            }
-        };
-        let since = (self.now_fn)();
-        let setup = death.appearance.setup;
-        let record = CorpseRecord {
-            id: corpse,
-            character_id: id,
-            name: death.name.clone(),
-            heritage_group: setup.heritage_group,
-            gender: setup.gender,
-            killer: death.killer.clone(),
-            place: death.position.to_text(),
-            since,
-            until: since + LASTS.max(f64::from(level) * LASTS_PER_LEVEL),
-        };
-        if let Err(err) = self.store.add_corpse(&record).await {
-            self.log(&format!("STORE_ERROR add_corpse({id}): {err}"));
-            return None;
-        }
-        Some(Prepared {
-            death,
-            record,
-            lost: inventory.lose(&losses, corpse),
-            inventory,
-        })
     }
 }

@@ -5,7 +5,7 @@
 //! what retail servers did in January 2017, from the 84 deaths in the captures. Whoever
 //! leaves while they fall comes back like everyone else.
 //!
-//! What they lose, and their corpse, is in `connection::player_corpses`.
+//! What they lose, and their corpse, is in `player_corpses`.
 //!
 //! TODO: In retail, players also lost some of their abilities for a while (vitae).
 
@@ -166,6 +166,12 @@ impl State {
         if !is_beaten {
             self.deaths.insert(id, died);
         }
+    }
+
+    /// Those who died and aren't in the world anymore, but have to leave a corpse.
+    pub(super) fn dead_who_left(&self) -> Vec<u32> {
+        let ids = self.deaths.keys().copied();
+        ids.filter(|id| !self.sessions.contains_key(id)).collect()
     }
 
     /// Whether this character died and doesn't fall anymore, so its corpse is due.

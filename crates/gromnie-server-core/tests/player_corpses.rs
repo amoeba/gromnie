@@ -287,6 +287,31 @@ async fn whoever_leaves_while_they_fall_loses_items_too() {
     assert_eq!(test.has().await[0].1, 3);
 }
 
+/// Monsters still see them for 5 seconds, when their connection has stored everything.
+#[tokio::test]
+async fn whoever_is_killed_while_logging_off_loses_items_too() {
+    let (test, mut ari) = ari(20).await;
+    test.give(PYREAL, 7).await;
+    ari.conn.close().await;
+    drop(ari);
+    for _ in 0..10 {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+        let store = &*test.server.store;
+        let cleared = test.server.world.clear_ground(store, test.server.now());
+        cleared.await.unwrap();
+        if !test.store.inner.corpses().await.unwrap().is_empty() {
+            break;
+        }
+    }
+    let [corpse] = &test.store.inner.corpses().await.unwrap()[..] else {
+        panic!("there's no corpse");
+    };
+    let lost = test.store.inner.list_items(corpse.id).await.unwrap();
+    assert_eq!(lost[0].amount, 4);
+    assert_eq!(test.has().await[0].1, 3);
+}
+
 #[tokio::test]
 async fn nobody_loses_anything_while_the_store_fails() {
     // Before the items were moved, or after that

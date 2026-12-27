@@ -2,11 +2,13 @@
 //!
 //! Those of monsters are only in memory, so after a restart there are none. What's in one
 //! is decided when the monster dies, but only stored once somebody opens it: see
-//! `containers`. Those of players are stored: see `connection::player_corpses`. If
+//! `containers`. Those of players are stored: see `player_corpses`. If
 //! something was left in one, `World::clear_corpses` removes that.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+use tokio::sync::MutexGuard;
 
 use super::containers::Container;
 use super::examine::roll;
@@ -106,6 +108,9 @@ pub(super) struct Corpses {
     all: BTreeMap<u32, Lying>,
     last_id: Option<u32>,
     last_player_corpse: Option<u32>,
+    /// Whether those of players that are stored are here. Only `World::corpses_known`
+    /// lets someone load them.
+    are_loaded: bool,
     /// Those that are gone, and that the store can still have items of.
     leftovers: BTreeSet<u32>,
 }
@@ -274,8 +279,23 @@ impl World {
         }
     }
 
+    /// Load the corpses of players, leave those that are late, and clear away what's gone.
+    pub(super) async fn go_on_with_stored_corpses(
+        &self,
+        store: &dyn Store,
+        now: f64,
+    ) -> Result<(), StoreError> {
+        if !self.try_load_corpses(store).await? {
+            return Ok(());
+        }
+        if self.has_leftovers() {
+            self.clear_corpses(store).await?;
+        }
+        self.leave_late_corpses(store, now).await
+    }
+
     /// Remove what was left in corpses that are gone.
-    pub(super) async fn clear_corpses(&self, store: &dyn Store) -> Result<(), StoreError> {
+    async fn clear_corpses(&self, store: &dyn Store) -> Result<(), StoreError> {
         let next = || self.lock().corpses.leftovers.first().copied();
         while let Some(id) = next() {
             let items = store.list_items(id).await?;
@@ -294,15 +314,29 @@ impl World {
         Ok(())
     }
 
-    /// Make sure that the world has the corpses of players that are stored.
-    pub(super) async fn load_corpses(&self, store: &dyn Store) -> Result<(), StoreError> {
-        let mut known = self.corpses_known.lock().await;
-        if *known {
+    /// Make sure that the world has the corpses of players that are stored, unless someone
+    /// else loads them. Returns whether it has them.
+    async fn try_load_corpses(&self, store: &dyn Store) -> Result<bool, StoreError> {
+        if !self.lock().corpses.are_loaded {
+            let Ok(turn) = self.corpses_known.try_lock() else {
+                return Ok(false);
+            };
+            self.load_corpses(turn, store).await?;
+        }
+        Ok(true)
+    }
+
+    async fn load_corpses(
+        &self,
+        _turn: MutexGuard<'_, ()>,
+        store: &dyn Store,
+    ) -> Result<(), StoreError> {
+        if self.lock().corpses.are_loaded {
             return Ok(());
         }
         let stored = store.corpses().await?;
-        *known = true;
         let mut state = self.lock();
+        state.corpses.are_loaded = true;
         state.corpses.last_player_corpse = stored.iter().map(|record| record.id).max();
         for record in stored {
             match Position::from_text(&record.place) {
@@ -322,7 +356,12 @@ impl World {
         &self,
         store: &dyn Store,
     ) -> Result<Option<u32>, StoreError> {
-        self.load_corpses(store).await?;
+        // Nobody waits for a turn if they're loaded.
+        let are_loaded = self.lock().corpses.are_loaded;
+        if !are_loaded {
+            let turn = self.corpses_known.lock().await;
+            self.load_corpses(turn, store).await?;
+        }
         let last = &mut self.lock().corpses.last_player_corpse;
         let next = last.map_or(FIRST_PLAYER_CORPSE_ID, |last| last + 1);
         let next = (FIRST_PLAYER_CORPSE_ID..=LAST_PLAYER_CORPSE_ID)
@@ -338,7 +377,7 @@ impl World {
         self.lock().add_player_corpse(record, death.position, looks);
     }
 
-    pub(super) fn has_leftovers(&self) -> bool {
+    fn has_leftovers(&self) -> bool {
         !self.lock().corpses.leftovers.is_empty()
     }
 }
@@ -355,5 +394,37 @@ impl Presence {
         let corpse = state.corpses.get(id)?;
         let sees = self.seen_corpses.contains_key(&id) && here.can_see(&corpse.position, true);
         sees.then(|| corpse.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    use super::*;
+    use crate::store::MemoryStore;
+
+    /// Whoever has the turn can be work of the same connection that calls this, which
+    /// doesn't go on in the meantime.
+    #[test]
+    fn upkeep_does_not_wait_for_others_who_load_corpses() {
+        let (world, store) = (World::new(), MemoryStore::new());
+        let mut context = Context::from_waker(Waker::noop());
+        let mut is_done = || {
+            let cleared = pin!(world.clear_ground(&store, 0.0));
+            cleared.poll(&mut context).is_ready()
+        };
+        let turn = world.corpses_known.try_lock().unwrap();
+        assert!(is_done());
+        drop(turn);
+        assert!(is_done());
+        // Someone still waits for their turn, but nobody needs it anymore.
+        let turn = world.corpses_known.try_lock().unwrap();
+        assert!(is_done());
+        let mut next = pin!(world.next_player_corpse(&store));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(next.as_mut().poll(&mut context).is_ready());
+        drop(turn);
     }
 }

@@ -62,6 +62,7 @@ pub(crate) mod meals;
 mod monsters;
 mod npcs;
 mod oaths;
+pub(crate) mod player_corpses;
 pub(crate) mod player_deaths;
 mod portals;
 pub(crate) mod recalls;
@@ -126,8 +127,8 @@ pub struct World {
     oaths_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
     /// The same for the items on the ground.
     ground_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
-    /// The same for the corpses of players.
-    corpses_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    /// Whoever holds this may load the corpses of players. Whether they are is in `State`.
+    corpses_known: AssertUnwindSafe<tokio::sync::Mutex<()>>,
     npcs: npcs::Npcs,
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
@@ -513,7 +514,7 @@ impl Default for World {
             accounts: Arc::default(),
             oaths_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
-            corpses_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            corpses_known: AssertUnwindSafe(tokio::sync::Mutex::new(())),
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             recipes: recipes::Cookbook::default(),
