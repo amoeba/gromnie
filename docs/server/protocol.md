@@ -158,7 +158,8 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 
 Walking up to things has none either. The server sends `MovementSetObjectMovement`, and
 goes by the reports under Movement to find out when someone arrives. The answers are
-those for what the player wanted: `ItemUseDone` or `CharacterServerSaysAttemptFailed`.
+those for what the player wanted: `ItemUseDone`, after `CommunicationWeenieError` if it
+didn't happen, or `CharacterServerSaysAttemptFailed`.
 
 ## In scope, not supported yet
 

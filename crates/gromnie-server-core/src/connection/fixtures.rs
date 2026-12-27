@@ -50,9 +50,7 @@ const GUEST_BUCKETS: u32 = 768;
 
 const DOOR_SOUNDS: u32 = 0x2000_0023;
 const DOOR_EFFECTS: u32 = 0x3400_002B;
-const DOOR_RADIUS: f32 = 2.0;
 const CRYSTAL_SCALE: f32 = 1.2;
-const CRYSTAL_RADIUS: f32 = 3.0;
 
 /// How something stands that can be on or off, such as a door.
 fn pose(is_on: bool) -> InterpretedMotionState {
@@ -122,6 +120,7 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
         &mut object.physics_description,
         &mut object.weenie_description,
     );
+    desc.use_radius = fixture.kind.use_radius();
     match &fixture.kind {
         Kind::Sign => {
             body.state |= PhysicsState::REPORT_COLLISION | PhysicsState::GRAVITY;
@@ -143,7 +142,6 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             body.object_server_control_sequence = door.moves;
             desc.header |= USE_RADIUS;
             desc.behavior |= ObjectDescriptionFlag::DOOR;
-            desc.use_radius = Some(DOOR_RADIUS);
         }
         Kind::House(_) => {
             body.flags |= SCALE | ANIMATION_FRAME;
@@ -168,7 +166,6 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             body.scale = Some(CRYSTAL_SCALE);
             desc.header |= USE_RADIUS;
             desc.type_ = ItemType::empty();
-            desc.use_radius = Some(CRYSTAL_RADIUS);
         }
     }
     if let Some(home) = home {

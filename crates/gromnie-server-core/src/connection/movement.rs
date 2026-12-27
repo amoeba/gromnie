@@ -14,6 +14,7 @@ use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
     Sequences, Sidestep, Snapshot, Stance,
 };
+use crate::portals;
 use crate::protocol::{
     self, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
@@ -173,6 +174,7 @@ fn describe_approach(
     {
         Manner::Attack => (0x0041_EFF0, 0.5, 0.1, CHARGING_RANGE, 1.5),
         Manner::Use(radius) => (0x0041_EE4F, radius, 0.0, f32::MAX, 1.0),
+        Manner::Enter => (0x0041_EA4F, portals::USE_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::PickUp => (0x0041_EE0F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
     };
     MovementDataType6 {
@@ -254,8 +256,12 @@ impl Connection {
             }
             outputs.extend(self.build_correction(correction));
         }
-        let passes = matches!(followed.passage, Some(Ok(_)));
-        if let Some(passage) = followed.passage {
+        let passes = matches!(followed.passage, Some((_, Ok(_))));
+        if let Some((portal, passage)) = followed.passage {
+            if self.arrives_in(portal) {
+                outputs.extend(self.build_portal_used(Some(passage)).await);
+                return outputs;
+            }
             outputs.extend(self.build_passage(passage));
         }
         self.load_rooms().await;

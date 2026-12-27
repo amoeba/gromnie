@@ -47,10 +47,11 @@ impl Traveler {
         received
     }
 
-    /// Use a portal. Returns what comes into sight there.
+    /// Use a portal without walking there, from less than 5 m away. Returns what comes into sight there.
     async fn use_portal(&mut self, portal: u32) -> Vec<Received> {
         let request = action(GameAction::InventoryUseEvent, &[portal]);
-        let mut received = self.player.send(request).await;
+        self.player.send(request).await;
+        let mut received = self.player.wake().await;
         received.extend(self.player.pushed());
         self.arrive(&received);
         received
