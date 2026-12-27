@@ -74,10 +74,11 @@ impl Connection {
             Ok(outputs) => outputs,
             Err(NoGift::Reason(reason)) => self.build_item_refusal(id, reason),
             Err(NoGift::About(error, name)) => {
+                // Like retail, repeat the error's number. ACE sends `None`.
+                let reason = WeenieError::try_from(error.clone() as u32);
+                let reason = reason.unwrap_or(WeenieError::None);
                 let mut outputs = self.build_error_about(error, &name);
-                // TODO: Retail repeated the error's number, but asheron-rs has no
-                // `WeenieError` for that. ACE sends `None` too.
-                outputs.extend(self.build_item_refusal(id, WeenieError::None));
+                outputs.extend(self.build_item_refusal(id, reason));
                 outputs
             }
         }

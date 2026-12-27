@@ -248,8 +248,8 @@ async fn new_clients_know_what_was_swapped() {
     }
 }
 
-/// The store doesn't answer, and never will. The first ones to log in again wait with
-/// it, but not those who do so after a minute.
+/// The store doesn't answer, and never will. Whoever logs in again after a minute can
+/// play.
 #[tokio::test]
 async fn a_store_that_hangs_does_not_lock_anyone_out() {
     /// Until it stores the purchase.
@@ -262,11 +262,13 @@ async fn a_store_that_hangs_does_not_lock_anyone_out() {
     let buying = ari.send(buy(&[(APPLES, 2)]));
     let _buying = test.store.start_after(USES, buying);
     let mut entering: Vec<Later<_>> = Vec::new();
-    for (other, seconds) in others.iter_mut().zip([0, 59, 1]) {
+    // One waits, one is refused while that does, and one can play.
+    let expected = [None, Some(false), Some(true)];
+    for ((other, seconds), expected) in others.iter_mut().zip([0, 59, 1]).zip(expected) {
         test.server.wait(seconds);
         let mut enter: Later<_> = Box::pin(other.enter(test.ari));
         let received = poll_once(&mut enter);
-        assert_eq!(received.is_some_and(|it| entered(&it)), seconds == 1);
+        assert_eq!(received.map(|received| entered(&received)), expected);
         entering.push(enter);
     }
 }

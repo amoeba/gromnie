@@ -73,7 +73,8 @@ impl Connection {
             return Err("too often".into());
         }
         // Until this is dropped, it can't enter the world.
-        let _hold = self.world.hold(account).ok_or("the account is busy")?;
+        let hold = self.world.hold(account, now);
+        let _hold = hold.ok_or("the account is busy")?;
         if self.world.has(*id) {
             return Err(format!("{id} is in the world"));
         }

@@ -501,7 +501,7 @@ async fn nobody_goes_back_and_forth_between_two_portals() {
 }
 
 #[tokio::test]
-async fn a_player_can_leave_the_cave_by_recall_or_logging_in_again() {
+async fn a_player_can_leave_the_cave_by_recall_but_not_by_logging_in_again() {
     let server = server(&[portal(4.0)]);
     let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
     ari.use_portal().await;
@@ -514,7 +514,7 @@ async fn a_player_can_leave_the_cave_by_recall_or_logging_in_again() {
     let id = ari.id;
     let mut again = server.log_in("Ari").await;
     let received = again.enter(id).await;
-    assert_eq!(place(&received), (HOLTBURG, START));
+    assert_eq!(place(&received), CAVE);
     assert!(entered(&received));
 }
 

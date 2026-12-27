@@ -559,7 +559,14 @@ mod tests {
         let enter = |id: u32| {
             let stats = CharacterStats::new();
             let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
-            world.enter(0.0, fellow, CharacterSetup::default(), String::new(), stats)
+            world.enter(
+                0.0,
+                fellow,
+                CharacterSetup::default(),
+                String::new(),
+                stats,
+                None,
+            )
         };
         let [mut first, mut second] = [2, 3].map(enter);
         let items = |sightings: Vec<Sighting>| {

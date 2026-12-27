@@ -12,6 +12,11 @@ use super::World;
 /// doesn't answer: D1 gives up on a query after 30 seconds.
 const LONGEST: f64 = 60.0;
 
+/// Whether a lock since then still counts. The clock can go backwards.
+pub(super) fn counts(since: f64, now: f64) -> bool {
+    (now - since).abs() < LONGEST
+}
+
 struct Lock {
     lock: Weak<tokio::sync::Mutex<()>>,
     /// Since when someone has it.
@@ -33,10 +38,9 @@ impl Locks {
                 let mut locks = self.all();
                 locks.retain(|_, lock| lock.lock.strong_count() > 0);
                 let now = clock();
-                // The clock can go backwards.
-                let counts = |lock: &&Lock| (now - lock.since).abs() < LONGEST;
-                let existing = locks.get(&character).filter(counts);
+                let existing = locks.get(&character);
                 existing
+                    .filter(|lock| counts(lock.since, now))
                     .and_then(|lock| lock.lock.upgrade())
                     .unwrap_or_else(|| {
                         let new = Arc::default();

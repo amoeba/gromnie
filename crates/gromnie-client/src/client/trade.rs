@@ -21,6 +21,9 @@ pub struct PendingTradeState {
     pub items: Vec<u32>,
     /// The items that the partner offers
     pub partner_items: Vec<u32>,
+    /// Whether the partner has accepted. As in the retail client, offering something
+    /// else doesn't change this.
+    pub partner_accepted: bool,
 }
 
 impl PendingTradeState {
@@ -61,6 +64,7 @@ impl PendingTradeState {
                 stamp: *stamp,
                 items: Vec::new(),
                 partner_items: Vec::new(),
+                partner_accepted: false,
             });
         }
         let Some(open) = trade else {
@@ -84,6 +88,12 @@ impl PendingTradeState {
                 open.partner_items.retain(|id| id != item_id);
             }
             GameEventMsg::TradeFailure { item_id, .. } => open.items.retain(|id| id != item_id),
+            GameEventMsg::TradeAccepted { object_id } if *object_id == open.partner_id => {
+                open.partner_accepted = true;
+            }
+            GameEventMsg::TradeDeclined { object_id } if *object_id == open.partner_id => {
+                open.partner_accepted = false;
+            }
             GameEventMsg::TradeReset => open.clear(),
             _ => {}
         }
@@ -93,6 +103,7 @@ impl PendingTradeState {
     pub(super) fn clear(&mut self) {
         self.items.clear();
         self.partner_items.clear();
+        self.partner_accepted = false;
     }
 
     /// What the retail client sends to accept the trade as it is now
@@ -117,7 +128,7 @@ impl PendingTradeState {
                 status: OPEN_TRADE,
                 initiator_id: ObjectId(is_initiator.into()),
                 accepted: true,
-                partner_accepted: false,
+                partner_accepted: self.partner_accepted,
                 items: list(&self.items),
                 partner_items: list(&self.partner_items),
             },
@@ -164,6 +175,7 @@ mod tests {
                 stamp: 42.5,
                 items: vec![0x8000_0001],
                 partner_items: vec![0x8000_0002, 0x8000_0003],
+                partner_accepted: false,
             };
             let accepted = trade.accept().contents;
             assert_eq!(accepted.initiator_id, ObjectId(is_initiator));

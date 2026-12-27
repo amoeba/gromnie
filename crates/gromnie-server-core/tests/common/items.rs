@@ -10,16 +10,17 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
-    CommunicationHearDirectSpeech, CommunicationTransientString, CommunicationWeenieError,
-    CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
-    ItemServerSaysMoveItem, ItemWearItem, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
-    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
+    CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationTransientString,
+    CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemOnViewContents,
+    ItemServerSaysContainId, ItemServerSaysMoveItem, ItemWearItem, TradeAcceptTrade,
+    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade,
+    TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
-    CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
-    ItemCreateObject, ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize,
-    MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64,
-    QualitiesUpdateInstanceId, QualitiesUpdateInt,
+    CommunicationTextboxString, InventoryPickupEvent, ItemCreateObject, ItemDeleteObject,
+    ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize, MovementPositionEvent,
+    QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64, QualitiesUpdateInstanceId,
+    QualitiesUpdateInt,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
@@ -318,7 +319,7 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         if let Some(told) = told_about_trade(event, &payload[12..]) {
             return told;
         }
-        assert_eq!(event, S2CMessage::CharacterServerSaysAttemptFailed as u32);
+        assert_eq!(event, GameEvent::CharacterServerSaysAttemptFailed as u32);
         let failed: CharacterServerSaysAttemptFailed = read(&payload[12..]);
         Told::Refused(failed.object_id.0, failed.reason)
     };

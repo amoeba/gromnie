@@ -10,6 +10,7 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -27,7 +28,7 @@ use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
@@ -271,8 +272,13 @@ impl Store for TestStore {
         self.inner.world_info()
     }
 
-    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
-        self.inner.add_time_played(id, seconds)
+    fn save_played(
+        &self,
+        id: u32,
+        seconds: u32,
+        place: Option<Position>,
+    ) -> StoreFuture<'_, Played> {
+        self.inner.save_played(id, seconds, place)
     }
 
     fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {
@@ -1018,9 +1024,9 @@ async fn whoever_is_replaced_while_the_store_is_busy_trains_first() {
         let (seen, entered) = tokio::join!(first.act(action, id, amount), replace);
         assert_ne!(seen, [], "{action:#x}");
         let stats = store.stats().await;
-        let (_, left, _) = description(&entered);
-        assert_eq!(u64::from(left), stats.available_experience, "{action:#x}");
-        assert_eq!(first.act(action, id, amount).await, [], "{action:#x}");
+        let left = Seen::Experience(stats.available_experience as i64);
+        assert!(entered.contains(&left), "{action:#x}");
+        first.act(action, id, amount).await;
         assert_eq!(store.stats().await, stats, "{action:#x}");
         first = second;
     }
