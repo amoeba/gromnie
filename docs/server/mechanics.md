@@ -156,7 +156,8 @@ What's in a chest and which key fits is in the world database (`chests` and
 `chest_contents`), which is read once: changes need a restart.
 
 What's still missing: the time that the lid takes to move, others hearing when someone
-tries a locked chest, keys for doors, and chests that stay unlocked or fill up over time.
+tries a locked chest, keys for doors, and chests that stay unlocked.
+**Later:** chests that fill up with random loot over time (see the [roadmap](roadmap.md#loot)).
 Picking locks is undecided, see Advanced crafting below.
 
 ### Lifestones
