@@ -17,8 +17,8 @@ use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
     CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
-    CombatHandleVictimNotificationEventSelf, CombatQueryHealthResponse, CommunicationWeenieError,
-    ItemUseDone, LoginPlayerDescription,
+    CombatHandleVictimNotificationEventSelf, CombatQueryHealthResponse,
+    CommunicationTransientString, CommunicationWeenieError, ItemUseDone, LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
@@ -35,6 +35,7 @@ use common::items::{
 };
 use common::looks::{self, CHOICE, Choice};
 use common::*;
+use common::{trading, vendors};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -1406,5 +1407,34 @@ async fn the_dead_do_not_finish_what_they_began() {
         assert_eq!(motion.stance, StanceMode::NonCombat);
         assert_eq!(motion.state.forward_command, None);
         assert_eq!(test.has().await, [(item, 1, 0)], "{class} {hears}");
+    }
+}
+
+#[tokio::test]
+async fn nobody_deals_with_the_dead() {
+    let server = server(&[killer()]);
+    let (mut bo, _) = enter(&server, "bo").await;
+    // Next to each other, but only one of them within 4 m of the drudge
+    let place = |away: f32| [SPAWN[0], SPAWN[1] + 2.0 - away, SPAWN[2]];
+    bo.send(stand_at(2, place(4.2))).await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(stand_at(2, place(3.8))).await;
+    bo.pushed();
+    let begins = GameEvent::TradeRegisterTrade as u32;
+    let mut received = bo.send(trading::open(id)).await;
+    received.extend(bo.pushed());
+    assert_eq!(events(&received, begins).len(), 1);
+
+    get_killed(&server, &mut ari);
+    let ends = GameEvent::TradeCloseTrade as u32;
+    assert_eq!(events(&bo.pushed(), ends).len(), 1);
+    let mut received = bo.send(trading::open(id)).await;
+    received.extend(bo.pushed());
+    assert!(events(&received, begins).is_empty());
+    for deal in [vendors::buy(&[(1, 1)]), vendors::sell(&[(1, 1)])] {
+        let received = ari.send(deal).await;
+        let refused = events(&received, GameEvent::CommunicationTransientString as u32);
+        let refused: CommunicationTransientString = read(&refused[0]);
+        assert_eq!(refused.message, "You're too busy. Try again in a moment.");
     }
 }

@@ -129,7 +129,7 @@ impl Connection {
                 action_data.len()
             ));
         }
-        let done = if self.flow.item_moves.allow((self.now_fn)(), "") {
+        let done = if !self.is_falling() && self.flow.item_moves.allow((self.now_fn)(), "") {
             match request {
                 Some((ObjectId(vendor), items)) if is_purchase => self.buy(vendor, &items).await,
                 Some((ObjectId(vendor), items)) => self.sell(vendor, &items).await,
