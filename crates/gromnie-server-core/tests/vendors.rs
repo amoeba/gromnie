@@ -10,7 +10,8 @@ use asheron_rs::enums::{GameAction, GameEvent, ItemType};
 use asheron_rs::gameevents::VendorVendorInfo;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1};
-use common::allegiance::{TEXT, events, words};
+use common::allegiance::{events, words};
+use common::items::stand_at;
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::store::MemoryStore;
@@ -175,15 +176,17 @@ async fn a_shop_with_impossible_rates_does_not_open() {
 }
 
 #[tokio::test]
-async fn a_shop_that_is_too_far_away_does_not_open() {
+async fn a_shop_opens_once_the_player_has_walked_there() {
     let vendor = NpcRecord {
         x: 84.0,
         y: 12.6,
         ..vendor()
     };
-    let (_server, mut ari) = enter(vec![vendor.clone()]).await;
+    let (server, mut ari) = enter(vec![vendor.clone()]).await;
     let received = use_object(&mut ari, vendor.id).await;
-    assert_eq!(events(&received, SHOP).len(), 0);
-    let text = only(&received, TEXT);
-    assert!(text.windows(7).any(|part| part == b"too far"));
+    assert_eq!(opcodes(&received), [MOTION]);
+    server.wait(1);
+    let received = ari.send(stand_at(1, [84.0, 9.0, 94.005])).await;
+    assert_eq!(events(&received, SHOP).len(), 1);
+    assert_eq!(events(&received, USED).len(), 1);
 }

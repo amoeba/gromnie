@@ -276,25 +276,26 @@ async fn items_have_to_be_near() {
     let [x, y, z] = SPAWN;
     test.server.wait(5);
     bob.send(stand_at(1, [x + 20.0, y, z])).await;
-    let too_far = WeenieError::YouHaveMovedTooFar;
+    let too_far = WeenieError::CantGetThere;
     for message in [
         put(apples, bo, 0),
         split(apples, bo, 0, 1),
         merge(apples, apples, 1),
     ] {
-        assert_eq!(
-            refusal(&tell(&mut bob, message).await),
-            Some(too_far.clone())
-        );
+        let received = bob.send(message).await;
+        assert_eq!(opcodes(&received), [MOTION], "Bo has to walk there");
+        let mut received = bob.wake().await;
+        received.retain(|(opcode, _)| *opcode != MOTION);
+        assert_eq!(refusal(&told(&received)), Some(too_far.clone()));
     }
     assert_eq!(test.on_ground().await, [(apples, 5)]);
 
     // What a player drops lies where they are.
     test.server.wait(5);
-    bob.send(stand_at(2, [x + 4.0, y, z])).await;
+    bob.send(stand_at(2, [x + 2.0, y, z])).await;
     bob.pushed();
     assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
-    let place = [x + 4.0, y, z];
+    let place = [x + 2.0, y, z];
     let told = tell(&mut bob, drop_item(apples)).await;
     assert_eq!(told[3], Told::Lies(apples, place));
 }

@@ -13,6 +13,7 @@ use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, Sound, WeenieError,
 };
 
+use super::errands::Manner;
 use super::examine::roll;
 use super::monsters::share;
 use super::view::Shown;
@@ -75,12 +76,14 @@ pub(crate) enum Fight {
         /// Whether that isn't what the client asked for.
         is_forced: bool,
     },
-    /// Someone has to get closer to their target.
+    /// Someone has to get closer to their target. That doesn't have to be for a
+    /// fight: see `errands`.
     Approach {
         by: u32,
         state: Snapshot,
         target: u32,
         at: Position,
+        manner: Manner,
     },
     Swing(Strike),
     /// A monster swings at a player.
@@ -520,6 +523,7 @@ impl State {
                     state,
                     target,
                     at: there,
+                    manner: Manner::Attack,
                 };
                 session.tell_own(approach(own));
                 if let Some(others) = others {

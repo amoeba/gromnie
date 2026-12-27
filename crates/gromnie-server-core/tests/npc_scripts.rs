@@ -621,13 +621,18 @@ async fn a_vendor_has_no_script() {
 }
 
 #[tokio::test]
-async fn nobody_is_heard_from_too_far_away() {
+async fn a_player_gets_nothing_before_they_arrive() {
     let npc = NpcRecord {
         y: SPAWN[1] + 5.5,
         ..giver()
     };
     let (test, mut ari) = ready(&npc).await;
-    let far = [DONE, text("You're too far away.")];
-    assert_eq!(tell(&mut ari, use_npc(&npc)).await, far);
+    let received = ari.send(use_npc(&npc)).await;
+    assert_eq!(opcodes(&received), [MOTION]);
     assert_eq!(test.got().await, NOTHING);
+    test.server.wait(1);
+    let there = [SPAWN[0], npc.y - 3.0, SPAWN[2]];
+    let received = ari.send(stand_at(1, there)).await;
+    assert!(opcodes(&received).contains(&GAME_EVENT));
+    assert_ne!(test.got().await, NOTHING);
 }

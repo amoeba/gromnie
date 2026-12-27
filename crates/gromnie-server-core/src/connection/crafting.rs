@@ -146,12 +146,15 @@ impl Connection {
         if let Err(reason) = self.attempt(source, target).await {
             return self.build_use_done(reason);
         }
+        // The client stops walking for the clap.
+        let mut outputs = self.end_errand();
         self.crafting = Some(Crafting {
             source,
             target,
             waits_for: WaitsFor::Clap((self.now_fn)() + CLAP_TIME),
         });
-        self.clap()
+        outputs.extend(self.clap());
+        outputs
     }
 
     /// The player says whether to go on. This counts once, and only for the last dialog.

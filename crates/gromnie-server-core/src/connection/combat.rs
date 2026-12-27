@@ -73,19 +73,22 @@ impl Connection {
             ));
             return Vec::new();
         };
+        let now = (self.now_fn)();
         if self.turning.is_some() && mode != CombatMode::NON_COMBAT {
             if let Some(presence) = &self.presence {
-                presence.stay_calm();
+                presence.stay_calm(now);
             }
             let mut outputs = self.drain_mailbox();
             outputs.extend(self.build_error(WeenieError::YoureTooBusy));
             return outputs;
         }
-        let now = (self.now_fn)();
+        // The client stops walking when it's told about the stance.
+        let mut outputs = self.end_errand();
         if let Some(presence) = &self.presence {
             presence.change_stance(now, mode);
         }
-        self.drain_mailbox()
+        outputs.extend(self.drain_mailbox());
+        outputs
     }
 
     pub(super) fn handle_attack(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
@@ -94,11 +97,13 @@ impl Connection {
             self.log(&format!("UNPARSEABLE_ATTACK size={}", action_data.len()));
             return Vec::new();
         };
+        let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         if let Some(presence) = &self.presence {
             presence.attack(now, attack.object_id.0, attack.height, attack.power);
         }
-        self.drain_mailbox()
+        outputs.extend(self.drain_mailbox());
+        outputs
     }
 
     pub(super) fn handle_cancel_attack(&mut self) -> Vec<Vec<u8>> {
@@ -141,6 +146,7 @@ impl Connection {
                     // Mag-nus/acclient-AI-RE at 6d74cf5).
                     let mode = state.motion.stance.mode().bits() as i32;
                     outputs.extend(self.build_item_total(PropertyInt::CombatMode, mode));
+                    outputs.extend(self.forget_errand());
                 }
                 outputs
             }
@@ -149,7 +155,8 @@ impl Connection {
                 state,
                 target,
                 at,
-            } => self.build_approach(by, &state, target, &at),
+                manner,
+            } => self.build_approach(by, &state, target, &at, manner),
             Fight::Swing(strike) => self.build_swing(&strike),
             Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
             Fight::Calmed { monster, state } => self.build_calm(monster, &state),

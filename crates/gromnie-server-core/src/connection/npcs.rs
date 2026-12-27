@@ -17,11 +17,13 @@ use asheron_rs::types::{
 };
 
 use super::Connection;
+use super::errands::Task;
 use crate::appearance::body_for;
 use crate::looks::tables::plain_description;
 use crate::movement::{INSTANCE_SEQUENCE, Position};
 use crate::npcs::Npc;
 use crate::protocol;
+use crate::world::errands::NPC_RADIUS;
 use crate::world::{Tell, Used};
 
 // Which fields a PhysicsDesc has. asheron-rs has no names for them. These are
@@ -45,9 +47,6 @@ pub(super) const RADAR_BEHAVIOR: u32 = 0x80_0000;
 /// The icon of 62 of the 69 NPCs in the captures, without the 0x06000000 that
 /// such IDs start with.
 const ICON: u32 = 0x1036;
-/// How close players have to be, in meters. The client only shows it; the server
-/// is less strict, see `Position::can_reach`.
-const RADIUS: f32 = 3.0;
 /// Retail didn't say how much NPCs can carry.
 const UNKNOWN_CAPACITY: u8 = 0xFF;
 
@@ -112,7 +111,7 @@ fn describe(npc: &Npc) -> ItemCreateObject {
         state,
         behavior,
         useability: Usable::SOURCE_REMOTE,
-        use_radius: Some(RADIUS),
+        use_radius: Some(NPC_RADIUS),
         radar: RadarBehavior::ShowAlways,
         radar_color,
     })
@@ -269,7 +268,7 @@ impl Connection {
                 Ok(Some(outputs)) => outputs,
                 Ok(None) => match self.start_meal(target).await {
                     Some(outputs) => outputs,
-                    None => self.use_object(now, target).await,
+                    None => self.go_and_do(Task::Use(target)).await,
                 },
                 Err(reason) => self.build_use_done(reason),
             },
@@ -284,7 +283,8 @@ impl Connection {
         self.build_ordered_game_event(id, GameEvent::ItemUseDone as u32, &payload)
     }
 
-    async fn use_object(&mut self, now: f64, target: u32) -> Vec<Vec<u8>> {
+    /// Use something in the world. If it can be walked up to, that has happened.
+    pub(super) async fn use_object(&mut self, now: f64, target: u32) -> Vec<Vec<u8>> {
         let presence = self.presence.as_ref();
         let used = presence.and_then(|p| p.use_object(target));
         if let Some(Used::Portal(portal)) = &used {
@@ -304,12 +304,13 @@ impl Connection {
         let mut outputs = self.build_use_done(WeenieError::None);
         match used {
             None | Some(Used::Nothing | Used::Portal(_) | Used::Fixture(_)) => {}
-            // TODO: Retail walked the player there, turned the NPC to them, and
-            // had many NPCs wave or nod.
+            // TODO: Retail walked the player to portals, doors and crystals too.
             Some(Used::TooFar) => {
                 outputs.extend(self.build_textbox_string("You're too far away."));
             }
             Some(Used::Npc(npc)) => {
+                // TODO: Retail turned the NPC to the player, and had many NPCs wave or
+                // nod.
                 // Retail vendors nearly always spoke right after this.
                 if let Some(shop) = &npc.shop {
                     outputs.extend(self.build_shop(npc.id, shop));

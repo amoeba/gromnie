@@ -1,6 +1,6 @@
 //! What takes a character some time: an NPC goes on talking after a pause, a craft is
-//! done after a clap, and food after it's eaten. A host waits for that, as there are
-//! no timers here.
+//! done after a clap, and food after it's eaten, and someone who doesn't get to where
+//! they walk stops. A host waits for that, as there are no timers here.
 
 use std::time::Duration;
 
@@ -15,7 +15,9 @@ impl Connection {
         let meal = self.meal.as_ref().map(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
-        talks.chain(craft).chain(meal).chain(turning).min()
+        let errand = self.errand.as_ref().map(|it| it.time_left(now));
+        let actions = craft.into_iter().chain(meal).chain(turning).chain(errand);
+        talks.chain(actions).min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
@@ -24,6 +26,11 @@ impl Connection {
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
         let now = (self.now_fn)();
+        let errand = self.errand.as_ref().map(|it| it.time_left(now));
+        if errand.is_some_and(|left| left.is_zero()) {
+            outputs.extend(self.settle_errand().await);
+            return outputs;
+        }
         if let Some(meal) = self.meal.take_if(|it| it.time_left(now).is_zero()) {
             // Another connection may play the character now.
             if self.is_in_world() {

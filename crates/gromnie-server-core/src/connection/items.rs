@@ -27,6 +27,7 @@ use asheron_rs::types::{
 };
 
 use super::Connection;
+use super::errands::Task;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
@@ -37,6 +38,7 @@ use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::stamps::{StampChange, duration, time_left};
 use crate::world::character_locks::CharacterLocks;
+use crate::world::errands::Goal;
 use crate::world::gifts::Deliveries;
 use crate::world::ground::{OutOfReach, Turn};
 use crate::world::holding::Held;
@@ -359,7 +361,7 @@ fn position(spot: movement::Position) -> asheron_rs::types::Position {
 
 /// What a client can ask for.
 #[derive(Debug)]
-enum Request {
+pub(super) enum Request {
     Drop(InventoryDropItem),
     SplitToGround(InventoryStackableSplitTo3D),
     Put(InventoryPutItemInContainer),
@@ -370,7 +372,7 @@ enum Request {
 
 impl Request {
     /// The item that the client waits for.
-    fn item(&self) -> u32 {
+    pub(super) fn item(&self) -> u32 {
         match self {
             Self::Drop(drop) => drop.object_id.0,
             Self::SplitToGround(split) => split.object_id.0,
@@ -564,6 +566,19 @@ impl Connection {
         self.log(&format!(
             "Item move of {name} ({character_id}): {request:?}"
         ));
+        // Changes to what the character has don't stop it from going somewhere.
+        let presence = self.presence.as_ref();
+        let goal = Goal::PickUp(id);
+        if presence.is_some_and(|presence| presence.progress_to(goal).is_some()) {
+            return self.go_and_do(Task::Move(request)).await;
+        }
+        self.do_item_move(request).await
+    }
+
+    /// The same, once the character is near enough.
+    pub(super) async fn do_item_move(&mut self, request: Request) -> Vec<Vec<u8>> {
+        let id = request.item();
+        let (character_id, _) = self.actor_identity();
         if request.changes().any(|id| self.is_traded(id)) {
             return self.build_item_refusal(id, WeenieError::TradeItemBeingTraded);
         }
@@ -601,7 +616,6 @@ impl Connection {
             });
             let (item, spot, placement) = found.map_err(|reason| match reason {
                 OutOfReach::Unknown => WeenieError::IllegalInventoryTransaction,
-                // TODO: In retail, the character went there first.
                 OutOfReach::TooFar => WeenieError::YouHaveMovedTooFar,
             })?;
             let quest = placement.as_ref().and_then(|there| there.quest.as_ref());

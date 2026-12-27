@@ -111,7 +111,10 @@ impl Connection {
         Some(match started {
             Some(Ok(true)) => {
                 self.take_time(Stage::Lowers(id), now);
-                self.drain_mailbox()
+                // The client stops walking when it's told about the stance.
+                let mut outputs = self.forget_errand();
+                outputs.extend(self.drain_mailbox());
+                outputs
             }
             Some(Ok(false)) => self.eat(id, now),
             Some(Err(reason)) => self.build_use_done(reason),
@@ -128,8 +131,12 @@ impl Connection {
 
     fn eat(&mut self, id: u32, now: f64) -> Vec<Vec<u8>> {
         self.take_time(Stage::Eats(id), now);
-        let state = self.presence.as_ref().and_then(|it| it.eat(now));
-        state.map_or_else(Vec::new, |it| self.build_own_motion(&it.motion, &it))
+        // The client stops walking for the motion.
+        let mut outputs = self.forget_errand();
+        if let Some(state) = self.presence.as_ref().and_then(|it| it.eat(now)) {
+            outputs.extend(self.build_own_motion(&state.motion, &state));
+        }
+        outputs
     }
 
     /// One part of the meal is over. Returns what the client is told.
@@ -153,7 +160,9 @@ impl Connection {
             Stage::Rests(result) => {
                 if self.presence.as_ref().is_some_and(|it| it.end_meal(now)) {
                     self.take_time(Stage::Raises(result), now);
-                    return self.drain_mailbox();
+                    let mut outputs = self.forget_errand();
+                    outputs.extend(self.drain_mailbox());
+                    return outputs;
                 }
                 let mut outputs = self.drain_mailbox();
                 outputs.extend(self.build_use_done(result));
