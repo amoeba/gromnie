@@ -257,7 +257,7 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
 /// A drudge that stands 2 m north of where characters enter the world, who look that
 /// way. It doesn't fight back.
 fn dummy() -> MonsterRecord {
-    let [drudge, _] = temporary();
+    let [drudge, ..] = temporary();
     MonsterRecord {
         cell: 0xA9B4_0019,
         z: SPAWN[2],
@@ -888,7 +888,7 @@ async fn a_spell_ends_a_walk_that_began_during_the_turn() {
 
 /// A drudge that always hits, and kills whoever it hits.
 fn killer() -> MonsterRecord {
-    let [mut drudge, _] = temporary();
+    let [mut drudge, ..] = temporary();
     for attack in &mut drudge.attacks {
         attack.damage = 1000.0;
     }

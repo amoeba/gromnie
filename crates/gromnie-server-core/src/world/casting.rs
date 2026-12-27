@@ -36,6 +36,14 @@ pub(crate) const FIZZLE: i32 = 0x51;
 #[derive(Default)]
 pub(super) struct Spells(AssertUnwindSafe<OnceCell<Vec<SpellRecord>>>);
 
+impl Spells {
+    /// Loads them unless the world has them already.
+    pub(super) async fn all(&self, store: &dyn Store) -> Result<&[SpellRecord], StoreError> {
+        let spells = self.0.get_or_try_init(|| store.spells()).await?;
+        Ok(spells)
+    }
+}
+
 impl World {
     /// The spell with this number. Loads the spells unless the world has them already.
     pub(crate) async fn spell(
@@ -43,7 +51,7 @@ impl World {
         store: &dyn Store,
         id: u16,
     ) -> Result<Option<SpellRecord>, StoreError> {
-        let spells = self.spells.0.get_or_try_init(|| store.spells()).await?;
+        let spells = self.spells.all(store).await?;
         Ok(spells.iter().find(|spell| spell.id == id).cloned())
     }
 }

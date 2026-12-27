@@ -15,7 +15,7 @@ use super::casting::{FACING, TURNING_SPEED};
 use super::fights::{Attempt, Fight, Stage, is_due, since};
 use super::flights::Load;
 use super::{Presence, State};
-use crate::bolts::{Ballistics, path};
+use crate::bolts::{Ballistics, HUMAN, path};
 use crate::bows::{Aim, STANDING_TIME, effective_skill, range, reload};
 use crate::combat::{Damage, coordination_factor};
 use crate::items::Definition;
@@ -157,7 +157,7 @@ impl State {
             attack.stage = Stage::Turning(now);
             return;
         }
-        let way = path(session.body.position(), &there, height, ballistics);
+        let way = path(session.body.position(), HUMAN, &there, height, ballistics);
         let aim = Aim::along(way.velocity);
         attack.stage = Stage::Aiming(at + aim.seconds());
         session.give_up_protection();
