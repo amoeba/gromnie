@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::Appearance;
+use crate::armor::Armor;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::fixtures::Fixture;
@@ -468,6 +469,8 @@ struct Session {
     watched: Option<fights::Watched>,
     /// What the character has in its hands.
     held: Vec<Item>,
+    /// The armor and the shield that it wears, by the ID of the item.
+    armor: BTreeMap<u32, Armor>,
     ignores_trades: bool,
     /// Whether the player sees the chance before crafting something that can fail.
     shows_chance: bool,
@@ -805,6 +808,7 @@ impl World {
                 attacks_once: stats.attacks_once,
                 watched: None,
                 held: Vec::new(),
+                armor: BTreeMap::new(),
                 ignores_trades: stats.ignores_trades,
                 shows_chance: stats.shows_chance,
                 has_allegiance_news: false,

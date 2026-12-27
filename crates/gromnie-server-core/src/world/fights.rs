@@ -24,8 +24,8 @@ use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
 use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
-    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, damage, free_defense_chance, hit_chance,
-    stamina_cost, swing, swing_speed,
+    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, damage, free_defense_chance,
+    hit_chance, hit_location, natural_resistance, stamina_cost, swing, swing_speed,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
@@ -434,6 +434,32 @@ impl Session {
         if self.is_exhausted() { 0 } else { skill }
     }
 
+    /// What protects the character where a hit lands: the level of its armor there, and
+    /// what everything else leaves of the damage. Its shield only counts against what's
+    /// in front, and in a fighting stance (ACE's `GetShieldMod` in
+    /// `Creature_Combat.cs`).
+    pub(super) fn protection(
+        &self,
+        location: &DamageLocation,
+        kind: DamageType,
+        from: &Position,
+    ) -> (f32, f32) {
+        let armor = self.armor.values().filter(|armor| armor.covers(location));
+        let armor = armor.map(|armor| armor.against(kind)).sum();
+        let state = self.body.state();
+        let [_, is_in_front] = self.body.position().side_of(from);
+        let uses_shield = state.motion.stance.fights() && is_in_front;
+        let shield = self.armor.values().filter(|it| it.is_shield && uses_shield);
+        let shield: f32 = shield.map(|shield| shield.against(kind)).sum();
+        let shield = shield.min(self.details.traits.shield_limit);
+        (armor, armor_factor(shield) * self.natural_resistance())
+    }
+
+    fn natural_resistance(&self) -> f32 {
+        let attributes = &self.details.traits.attributes;
+        natural_resistance(attributes[STRENGTH], attributes[ENDURANCE])
+    }
+
     /// How much stamina it costs to swing with this much of the power bar.
     fn swing_cost(&self, power: f32) -> u32 {
         let held = self.held.iter();
@@ -628,10 +654,8 @@ impl State {
         player.or_else(|| self.monsters.place(id))
     }
 
-    /// Someone as this kind of damage finds them.
-    ///
-    /// TODO: What protects players from monsters doesn't exist yet, and neither does it
-    /// here: see `combat::monster_damage`.
+    /// Someone as this kind of damage finds them. The armor of players depends on where a
+    /// hit lands, so it isn't here: see `Session::protection`.
     pub(super) fn target(&self, now: f64, id: u32, kind: DamageType) -> Option<Target> {
         if let Some(player) = self.sessions.get(&id) {
             return Some(Target {
@@ -641,7 +665,7 @@ impl State {
                 melee_defense: player.melee_defense(),
                 magic_defense: player.details.traits.magic_defense,
                 armor: 0.0,
-                resistance: 1.0,
+                resistance: player.natural_resistance(),
                 max_health: player.health().1,
             });
         }
@@ -890,14 +914,19 @@ impl State {
             return;
         }
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
+        let location = hit_location(&height, roll());
+        let player = self.sessions.get(&target);
+        let (armor, resistance) = player.map_or((hit.armor, hit.resistance), |player| {
+            player.protection(&location, kind, &here)
+        });
         let damage = damage(
             whole,
             roll() as f32,
             is_critical,
             power,
             strength,
-            hit.armor,
-            hit.resistance,
+            armor,
+            resistance,
         );
         let share = f64::from(damage) / f64::from(hit.max_health.max(1));
         if self.sessions.contains_key(&target) {
@@ -911,6 +940,7 @@ impl State {
                 damage,
                 whole: damage as f32,
                 height,
+                location,
                 from: here,
             };
             self.strike_player(now, target, &blow, hit);

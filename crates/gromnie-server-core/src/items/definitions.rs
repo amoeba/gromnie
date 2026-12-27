@@ -123,6 +123,16 @@ pub struct Definition {
     pub weapon_time: Option<u32>,
     /// `AmmoType`: what it shoots, or what it is if something else shoots it.
     pub ammunition_type: Option<u16>,
+    /// How well it protects whoever wears it, if it's armor or a shield, and what that's
+    /// multiplied by for each kind of damage: see `armor`.
+    pub armor: Option<u32>,
+    pub armor_slashing: Option<f32>,
+    pub armor_piercing: Option<f32>,
+    pub armor_bludgeoning: Option<f32>,
+    pub armor_cold: Option<f32>,
+    pub armor_fire: Option<f32>,
+    pub armor_acid: Option<f32>,
+    pub armor_lightning: Option<f32>,
 }
 
 /// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
@@ -138,7 +148,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 46] = [
+const COLUMNS: [(&str, Column); 54] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -185,6 +195,14 @@ const COLUMNS: [(&str, Column); 46] = [
     ("weapon_skill", Column::OptionalNumber),
     ("weapon_time", Column::OptionalNumber),
     ("ammunition_type", Column::OptionalShort),
+    ("armor", Column::OptionalNumber),
+    ("armor_slashing", Column::OptionalLength),
+    ("armor_piercing", Column::OptionalLength),
+    ("armor_bludgeoning", Column::OptionalLength),
+    ("armor_cold", Column::OptionalLength),
+    ("armor_fire", Column::OptionalLength),
+    ("armor_acid", Column::OptionalLength),
+    ("armor_lightning", Column::OptionalLength),
 ];
 
 #[derive(Clone, Copy)]
@@ -340,6 +358,14 @@ impl Definition {
             number(self.weapon_skill),
             number(self.weapon_time),
             number(self.ammunition_type.map(Into::into)),
+            number(self.armor),
+            length(self.armor_slashing),
+            length(self.armor_piercing),
+            length(self.armor_bludgeoning),
+            length(self.armor_cold),
+            length(self.armor_fire),
+            length(self.armor_acid),
+            length(self.armor_lightning),
         ];
         values.join(", ")
     }
@@ -396,6 +422,14 @@ pub(crate) fn temporary() -> [Definition; 50] {
         weapon_skill: None,
         weapon_time: None,
         ammunition_type: None,
+        armor: None,
+        armor_slashing: None,
+        armor_piercing: None,
+        armor_bludgeoning: None,
+        armor_cold: None,
+        armor_fire: None,
+        armor_acid: None,
+        armor_lightning: None,
     };
     let restoring = |vital: CurVitalId, restores, definition| Definition {
         vital: Some(vital as u32),
@@ -422,6 +456,21 @@ pub(crate) fn temporary() -> [Definition; 50] {
         usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
         target_kind: Some((ItemType::FOOD | ItemType::CRAFT_COOKING_BASE).bits()),
         ..food(class, name, Some(plural), icon, setup_id)
+    };
+    // Both numbers are what examining them showed.
+    let protecting = |level, factors: [f32; 7], definition| {
+        let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] = factors.map(Some);
+        Definition {
+            armor: Some(level),
+            armor_slashing: slashing,
+            armor_piercing: piercing,
+            armor_bludgeoning: bludgeoning,
+            armor_cold: cold,
+            armor_fire: fire,
+            armor_acid: acid,
+            armor_lightning: lightning,
+            ..definition
+        }
     };
     // The file is the one that character creation has for this class, in the
     // client's data. Retail's items had many colors and shades: each has one that
@@ -466,7 +515,7 @@ pub(crate) fn temporary() -> [Definition; 50] {
     };
     // The colors go with what retail sent about these: in the client's data, they pick the
     // palettes that the ones in the captures had.
-    // TODO: what it protects from, and the spells that it casts on whoever wears it.
+    // TODO: the spells that it casts on whoever wears it.
     let pathwarden_armor = |class, part: &str, slots, coverage: CoverageMask, burden, icons| {
         let (icon, setup_id, clothing_id) = icons;
         let name = format!("Pathwarden {part}");
@@ -474,7 +523,11 @@ pub(crate) fn temporary() -> [Definition; 50] {
             value: 0,
             burden,
             coverage: Some(coverage.bits()),
-            ..wearable(class, &name, ItemType::ARMOR, slots, icon, setup_id)
+            ..protecting(
+                120,
+                [1.3, 1.0, 1.0, 0.4, 0.4, 0.6, 0.4],
+                wearable(class, &name, ItemType::ARMOR, slots, icon, setup_id),
+            )
         };
         kept(
             "This piece of armor has been provided to newcomers to Dereth by the Pathwardens.  Once you have found superior armor, you can turn this piece back in to the Pathwardens in Holtburg, Yaraq, Shoushi and Sanamar for additional useful items.",
@@ -686,13 +739,17 @@ pub(crate) fn temporary() -> [Definition; 50] {
             value: 1100,
             burden: 420,
             combat_use: Some(CombatUse::Shield as u8),
-            ..wearable(
-                44,
-                "Buckler",
-                ItemType::ARMOR,
-                EquipMask::SHIELD,
-                0x1426,
-                0x0200_0162,
+            ..protecting(
+                10,
+                [1.0, 0.8, 1.2, 0.6, 0.6, 1.0, 0.6],
+                wearable(
+                    44,
+                    "Buckler",
+                    ItemType::ARMOR,
+                    EquipMask::SHIELD,
+                    0x1426,
+                    0x0200_0162,
+                ),
             )
         },
         clothing(

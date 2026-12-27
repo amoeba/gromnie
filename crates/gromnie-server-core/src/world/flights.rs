@@ -235,17 +235,20 @@ mod tests {
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::killers::KillerStatus;
+    use crate::skills::ENDURANCE;
     use crate::spells::temporary;
     use crate::store::Played;
     use crate::world::World;
 
-    /// How much health someone loses to a wave if they're at this place when it arrives.
-    fn lost_at(place: Position) -> u32 {
+    /// How much health someone with this much endurance loses to a wave if they're at this
+    /// place when it arrives.
+    fn lost_at(place: Position, endurance: u32) -> u32 {
         let world = Arc::new(World::new());
         let players = [(1, "Ari"), (2, "Bo")].map(|(id, name)| {
             let mut stats = CharacterStats::new();
-            stats.vitals[0].innate = 1000;
-            stats.vitals[0].current = 1000;
+            stats.attributes[ENDURANCE].innate = endurance;
+            stats.vitals[0].innate = 1_000_000;
+            stats.vitals[0].current = 1_000_000;
             let fellow = Fellow::new(id, name, &stats);
             let setup = CharacterSetup::default();
             let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
@@ -281,9 +284,18 @@ mod tests {
     fn bolts_do_not_follow_those_who_teleport_away() {
         let mut near = Position::HOLTBURG;
         near.origin[1] += 10.0;
-        assert!(lost_at(near) > 0);
+        assert!(lost_at(near, 10) > 0);
         let mut away = near;
         away.cell = 0x0101_0001;
-        assert_eq!(lost_at(away), 0);
+        assert_eq!(lost_at(away, 10), 0);
+    }
+
+    #[test]
+    fn bolts_hurt_the_enduring_less() {
+        let mut near = Position::HOLTBURG;
+        near.origin[1] += 10.0;
+        // Most of it is from the caster's skill, so chance hardly matters.
+        let share = f64::from(lost_at(near, 1000)) / f64::from(lost_at(near, 10));
+        assert!((share - 0.5).abs() < 0.01, "{share}");
     }
 }
