@@ -8,8 +8,8 @@ Plans for mechanics that take several steps. So far, that's only loot.
 ## Loot
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
-2026-12-27). Phases 3 to 5, 7 and 8 below depend on it, so don't start them until the
-maintainer says so. The recommendations in them are for when that time comes.
+2026-12-27). Phases 3 to 5, 7 and 8 below are random loot, and phase 6 comes after 5, so
+don't start any of them until the maintainer says so. The recommendations in them are for when that time comes.
 
 Written on 2026-12-27.
 
@@ -61,11 +61,11 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | Each monster always leaves the same rows of `monster_drops`; only amounts are random (`monsters.rs`, `leaves`) | Chances, trophies |
-| Random treasure | See above | None. In work: two captured items that every Drudge Skulker leaves (#410) | All of it |
+| Random treasure | See above | None, only two captured items that every Drudge Skulker leaves (#410) | All of it |
 | Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | 1 to 46 from a Drudge Skulker, every time. Retail's had some in 14 of 107 corpses (C): 12 of 66 in the count for `monsters.rs`, 2 of 41 in this one, on other servers | Too many coins |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Fellows may open each other's kills if the fellowship shares loot. They read about it when someone joins (208 times, C) | Nothing: a TODO in `may_loot` | All of it |
-| Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). In work: `/permit` (#411) | |
+| Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
 | Open chests | 2 to 4 random items (90 looks, C). They refill after 10 minutes (A) | None. Those in houses only keep what players put in | All of it |
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 66 picked, 41 failed (C) | None. A chest's difficulty is stored and shown | Undecided |
@@ -211,7 +211,7 @@ written rows for a corpse with three items. Cloudflare's free plan has 100,000 a
 5,000 corpses. Size isn't a problem. What could be is the script that fills the world database,
 which was too long for D1 once before. That's one more reason for a dozen classes instead of hundreds.
 
-### What to leave out altogether
+### What these phases leave out
 
 | What | Why |
 | --- | --- |
