@@ -53,10 +53,12 @@ pub(crate) mod healing;
 pub(crate) mod holding;
 pub(crate) mod homes;
 mod killers;
+mod lifestones;
 pub(crate) mod meals;
 mod monsters;
 mod npcs;
 mod oaths;
+pub(crate) mod player_deaths;
 mod portals;
 mod recipes;
 mod regeneration;
@@ -150,6 +152,8 @@ pub(crate) enum News {
     Told(Tell),
     /// Someone near reached the maximum of something.
     Fireworks(u32),
+    /// Someone near uses this lifestone.
+    Attunes(u32),
     /// Someone near with this name becomes a Player Killer Lite.
     LooksForFight(String),
     /// Players or items came, went or moved, or this player isn't hidden anymore. Use
@@ -263,7 +267,7 @@ pub(crate) enum TellError {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sighting {
     /// The player had to leave a house.
-    Evicted(homes::Evicted),
+    Displaced(homes::Displaced),
     /// The player's own character isn't hidden anymore.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
@@ -427,6 +431,8 @@ struct Session {
     mode_after_meal: Option<CombatMode>,
     /// What the vitals were when they were last taken in order to store them.
     taken_vitals: Option<[u32; VITALS_COUNT]>,
+    /// The same for where it was.
+    taken_place: Option<Position>,
     regeneration: Regeneration,
     /// The monster or player that the player selected.
     watched: Option<fights::Watched>,
@@ -442,8 +448,9 @@ struct Session {
     leaves_at: Option<f64>,
     /// When the character last went through a portal.
     passed_portal_at: Option<f64>,
-    /// The character had to leave a house, and its client doesn't know yet.
-    evicted: Option<homes::Evicted>,
+    /// The server took the character somewhere else, and its client doesn't know yet.
+    displaced: Option<homes::Displaced>,
+    life: player_deaths::Life,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -522,6 +529,7 @@ impl World {
         state.finish_leaving(now);
         state.go_on_fighting(now);
         state.go_on_with_the_dead(now);
+        state.go_on_with_dead_players(now);
         state.go_on_with_monsters(now);
         state.regenerate(now);
         state.tell_health(now);
@@ -589,6 +597,7 @@ impl World {
             progress.seconds = progress.seconds.saturating_add(played.seconds);
             progress.place = played.place;
             progress.vitals = played.vitals;
+            progress.lifestone = played.lifestone;
         }
         progress
     }
@@ -603,9 +612,11 @@ impl World {
                 session.clock.put_back(progress.seconds);
             }
             _ => {
-                // If there are vitals here, they're from after it began to leave.
-                let newer = state.unsaved.get(&character).and_then(|it| it.vitals);
-                progress.vitals = newer.or(progress.vitals);
+                // If there are vitals or a place here, they're from after it began to
+                // leave.
+                let newer = state.unsaved.get(&character).copied().unwrap_or_default();
+                progress.vitals = newer.vitals.or(progress.vitals);
+                progress.place = newer.place.or(progress.place);
                 state.keep_played(character, progress);
             }
         }
@@ -647,8 +658,8 @@ impl World {
     }
 
     /// Bring a character into the world, until the returned guard is dropped.
-    /// If it already is in the world, that session ends. It enters at `place`, or
-    /// in its town if that's `None`.
+    /// If it already is in the world, that session ends. It enters at the place in
+    /// `stored`, or in its town if that has none.
     pub(crate) fn enter(
         self: &Arc<Self>,
         now: f64,
@@ -656,11 +667,11 @@ impl World {
         appearance: impl Into<Appearance>,
         account: String,
         mut stats: CharacterStats,
-        place: Option<Position>,
+        stored: Played,
     ) -> Presence {
         let appearance = appearance.into();
         let setup = appearance.setup;
-        let home = stats.starting_town.position();
+        let town = stats.starting_town.position();
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
         let mut state = self.lock();
@@ -675,8 +686,8 @@ impl World {
         state.leave(character);
         let unsaved = state.unsaved.remove(&character).unwrap_or_default();
         clock.put_back(unsaved.seconds);
-        // The session before it can have moved after `place` was stored.
-        let place = unsaved.place.or(place).unwrap_or(home);
+        // The session before it can have moved after its place was stored.
+        let place = unsaved.place.or(stored.place).unwrap_or(town);
         // The house may have been sold since.
         let place = match self.eviction(&state, &account, &place) {
             Some(order) => order.exit,
@@ -689,7 +700,8 @@ impl World {
         fellow.vitals = stats.current_vitals();
         let has_other_vitals = fellow.vitals != known;
         let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
-        let mut body = Body::enter(now, home, place);
+        let mut body = Body::enter(now, town, place);
+        body.set_lifestone(unsaved.lifestone.or(stored.lifestone));
         body.run_rate = stats.run_rate();
         state.last_token += 1;
         let token = state.last_token;
@@ -740,6 +752,7 @@ impl World {
                 swung_at: f64::NEG_INFINITY,
                 mode_after_meal: None,
                 taken_vitals: None,
+                taken_place: None,
                 regeneration: Regeneration::default(),
                 attacks_once: stats.attacks_once,
                 watched: None,
@@ -749,7 +762,8 @@ impl World {
                 has_allegiance_news: false,
                 leaves_at: None,
                 passed_portal_at: None,
-                evicted: None,
+                displaced: None,
+                life: Default::default(),
                 behind: false,
             },
         );
@@ -804,11 +818,19 @@ impl Drop for Hold {
 impl Session {
     /// What there is to store about it. The time counts once.
     fn take_played(&mut self) -> Played {
-        self.taken_vitals = Some(self.details.traits.vitals);
+        // Whoever dies and leaves comes back as if they had waited.
+        let (place, vitals) = if self.is_falling() {
+            (self.body.comes_back_to(), self.vitals_after_death())
+        } else {
+            (self.body.ground(), self.details.traits.vitals)
+        };
+        self.taken_place = Some(place);
+        self.taken_vitals = Some(vitals);
         Played {
             seconds: self.clock.take(),
-            place: Some(self.body.ground()),
+            place: self.taken_place,
             vitals: self.taken_vitals,
+            lifestone: self.body.lifestone(),
         }
     }
 
@@ -874,6 +896,7 @@ impl State {
             unsaved.seconds = unsaved.seconds.saturating_add(progress.seconds);
             unsaved.place = progress.place.or(unsaved.place);
             unsaved.vitals = progress.vitals.or(unsaved.vitals);
+            unsaved.lifestone = progress.lifestone.or(unsaved.lifestone);
         }
     }
 
@@ -893,13 +916,14 @@ impl State {
     fn leave(&mut self, character: u32) {
         self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
-            let taken = session.taken_vitals;
+            let (place, vitals) = (session.taken_place, session.taken_vitals);
             let mut progress = session.take_played();
             if session.leaves_at.is_some() {
-                // Whoever logged it off stores that. But monsters can hit it until it's
-                // gone.
-                progress.place = None;
-                progress.vitals = progress.vitals.filter(|_| progress.vitals != taken);
+                // Whoever logged it off stores that. But monsters can hit and kill it until
+                // it's gone.
+                progress.place = progress.place.filter(|_| progress.place != place);
+                progress.lifestone = None;
+                progress.vitals = progress.vitals.filter(|_| progress.vitals != vitals);
             }
             self.keep_played(character, progress);
             self.watch.leave(character, &session.friends);
@@ -1251,8 +1275,8 @@ impl Presence {
         let here = *session.body.position();
         let left_behind_by = std::mem::take(&mut session.left_behind_by);
         let own = session.body.take_visibility();
-        let evicted = session.evicted.take().map(Sighting::Evicted);
-        let mut sightings: Vec<_> = evicted
+        let displaced = session.displaced.take().map(Sighting::Displaced);
+        let mut sightings: Vec<_> = displaced
             .into_iter()
             .chain(own.map(Sighting::Shown))
             .collect();
@@ -1530,7 +1554,7 @@ mod tests {
             setup,
             String::new(),
             CharacterStats::new(),
-            None,
+            crate::store::Played::default(),
         )
     }
 
@@ -1571,7 +1595,7 @@ mod tests {
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),
             Sighting::Turned(id, ..) => format!("!{id}"),
-            Sighting::Evicted(_) => "evicted".into(),
+            Sighting::Displaced(_) => "displaced".into(),
             Sighting::Shown(_) => "shown".into(),
             Sighting::Vanished(id, _) => format!("~{id}"),
             Sighting::Left(id) => format!("-{id}"),

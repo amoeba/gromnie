@@ -8,6 +8,7 @@ use asheron_rs::messages::s2c::ItemCreateObject;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::temporary;
 use gromnie_server_core::items::Position;
+use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 use super::allegiance::{events, texts, word, words};
@@ -67,6 +68,23 @@ pub fn bytes(hex: &str) -> Vec<u8> {
 pub fn price() -> Vec<(u32, u32)> {
     let coins = std::iter::repeat_n((PYREAL, 25_000), 12);
     coins.chain([(WRIT, 1), (IRON_HEART, 1)]).collect()
+}
+
+/// A monster 1 m from those who are in `FRONT`, which kills them with one hit.
+pub fn killer() -> MonsterRecord {
+    let [drudge, _] = monsters::temporary();
+    let mut drudge = MonsterRecord {
+        cell: 2_998_075_423,
+        x: 87.0,
+        y: 150.0,
+        z: 116.0,
+        melee_attack: 1000,
+        ..drudge
+    };
+    for attack in &mut drudge.attacks {
+        attack.damage = 1000.0;
+    }
+    drudge
 }
 
 /// A server with the cottages.
@@ -151,6 +169,18 @@ impl Settlement {
         let received = owner.buy(CRYSTAL, &items).await;
         assert!(bought(&received), "{:?}", texts(&received));
         owner
+    }
+
+    /// Wait until the `killer` has killed them. They haven't come back yet.
+    pub async fn kill(&self, visitor: &mut Visitor) {
+        visitor.act(LOADED, &[]).await;
+        let died = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+        let dies = |_| {
+            self.server.wait(1);
+            self.server.world.expire(self.server.now());
+            !events(&visitor.player.pushed(), died).is_empty()
+        };
+        assert!((0..10).any(dies), "nobody died");
     }
 
     /// The numbers of the houses that somebody owns, and their owners.

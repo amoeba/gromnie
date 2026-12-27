@@ -158,18 +158,21 @@ impl State {
         }
     }
 
-    /// Move a character, whatever it does. Returns what to tell its client.
+    /// Move a character, whatever it does. Returns what to tell its client. Someone who
+    /// just died only goes to where they come back.
     pub(super) fn teleport(
         &mut self,
         now: f64,
         character: u32,
         to: Position,
     ) -> Option<Correction> {
-        let session = self.sessions.get_mut(&character)?;
+        let session = self.sessions.get_mut(&character);
+        let session = session.filter(|it| !it.is_falling())?;
         let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
         session.give_up();
+        session.give_up_protection();
         // This would take the client back there.
-        session.evicted = None;
+        session.displaced = None;
         let correction = session.body.teleport(now, to);
         let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
         // The player has to see who's there, even if others are only told
@@ -208,7 +211,8 @@ impl Presence {
     /// take it into a portal.
     pub(crate) fn follow(&self, now: f64, report: &Report) -> Option<Followed> {
         let mut state = self.world()?;
-        let session = state.sessions.get_mut(&self.character)?;
+        let session = state.sessions.get_mut(&self.character);
+        let session = session.filter(|it| !it.is_falling())?;
         let (from, jump) = (*session.body.position(), session.body.state().jump);
         let setup = session.avatar.appearance.setup;
         let takes_over = session.body.is_taken_over_by(report);
@@ -262,7 +266,7 @@ impl Presence {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         // The client is still loading then.
-        if session.body.state().hidden {
+        if session.body.state().hidden || session.is_falling() {
             return None;
         }
         session.stop_fighting();
@@ -291,11 +295,11 @@ impl Presence {
         shown
     }
 
-    /// Take the character to the town where it started. Returns what to tell the
-    /// client, unless another connection plays the character now.
+    /// Take the character to the town where it started. Returns what to tell the client,
+    /// unless another connection plays the character now.
     pub(crate) fn recall(&self, now: f64) -> Option<Correction> {
         let mut state = self.world()?;
-        let home = state.sessions.get(&self.character)?.body.home;
-        state.teleport(now, self.character, home)
+        let place = state.sessions.get(&self.character)?.body.town();
+        state.teleport(now, self.character, place)
     }
 }

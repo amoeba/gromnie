@@ -67,6 +67,7 @@ struct PlayedRow {
     seconds: u32,
     place: Option<String>,
     vitals: Option<String>,
+    lifestone: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -941,15 +942,21 @@ impl Store for D1Store {
             let text = |text: Option<String>| text.map_or(JsValue::NULL, JsValue::from);
             let place = text(progress.place.map(Position::to_text));
             let vitals = text(progress.vitals_text());
+            let lifestone = text(progress.lifestone.map(Position::to_text));
+            let (id, seconds) = (character_id.into(), progress.seconds.into());
             let stmt = self
                 .shard
                 .prepare(save_played_sql(None))
-                .bind(&[character_id.into(), progress.seconds.into(), place, vitals])
+                .bind(&[id, seconds, place, vitals, lifestone])
                 .map_err(err)?;
             let row: Option<PlayedRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             let row = row.ok_or_else(|| StoreError::new("save_played returned nothing"))?;
-            let (place, vitals) = (row.place.as_deref(), row.vitals.as_deref());
-            Ok(Played::from_row(row.seconds, place, vitals))
+            Ok(Played::from_row(
+                row.seconds,
+                row.place.as_deref(),
+                row.vitals.as_deref(),
+                row.lifestone.as_deref(),
+            ))
         })
     }
 

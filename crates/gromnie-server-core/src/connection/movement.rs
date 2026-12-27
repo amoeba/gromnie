@@ -10,8 +10,8 @@ use asheron_rs::types::{
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
 use crate::emotes::{
-    BY_PLAYER, Pose, clap_command, heal_other_command, heal_self_command, log_out_command,
-    pk_lite_command,
+    BY_PLAYER, Pose, attune_command, clap_command, heal_other_command, heal_self_command,
+    log_out_command, pk_lite_command,
 };
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
@@ -282,8 +282,8 @@ impl Connection {
         outputs
     }
 
-    /// Take the character to the town where it started. Returns what the client is
-    /// told.
+    /// Take the character to the town where it started, instead of a place that isn't in
+    /// the world. Returns what the client is told.
     pub(super) async fn handle_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         self.recall_with(name, Presence::recall).await
     }
@@ -295,7 +295,7 @@ impl Connection {
         go: impl FnOnce(&Presence, f64) -> Option<Correction>,
     ) -> Vec<Vec<u8>> {
         // As in ACE
-        if self.turning.is_some() || self.reading.is_some() {
+        if self.is_occupied() {
             return self.build_error(WeenieError::YoureTooBusy);
         }
         let (id, actor_name) = self.actor_identity();
@@ -464,6 +464,11 @@ impl Connection {
     /// Show the client that its own character becomes a Player Killer Lite.
     pub(super) fn build_own_turning(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
         self.build_own_gesture(state, pk_lite_command)
+    }
+
+    /// Show the client that its own character uses a lifestone.
+    pub(super) fn build_own_attuning(&mut self, state: &Snapshot) -> Vec<Vec<u8>> {
+        self.build_own_gesture(state, attune_command)
     }
 
     /// Show the client that its own character uses a healing kit.

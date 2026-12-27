@@ -1,6 +1,6 @@
 //! Fellowship game actions and events, as ACE encodes them.
 
-use asheron_rs::enums::{Channel, FellowUpdateType};
+use asheron_rs::enums::{Channel, FellowUpdateType, Sound};
 use asheron_rs::gameevents::{
     CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit, FellowshipUpdateFellow,
 };
@@ -166,6 +166,7 @@ impl Connection {
                     Vec::new()
                 }
             }
+            News::Attunes(lifestone) => self.build_sound_of(lifestone, Sound::LifestoneOn, 1.0),
             News::LooksForFight(name) => self.build_looks_for_fight(&name),
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),
@@ -188,7 +189,7 @@ impl Connection {
         let mut outputs = Vec::new();
         for sighting in sightings.unwrap_or_default() {
             outputs.extend(match sighting {
-                Sighting::Evicted(evicted) => self.build_evicted(evicted),
+                Sighting::Displaced(displaced) => self.build_displaced(displaced),
                 Sighting::Shown(shown) => {
                     let (id, _) = self.actor_identity();
                     self.build_visibility(id, shown)

@@ -46,6 +46,9 @@ Buying a house also uses the messages of Carrying items, `QualitiesPrivateUpdate
 `CommunicationTextboxString`, `CommunicationWeenieError` and
 `CommunicationWeenieErrorWithString`, and moving someone out of one those of Recall
 commands.
+Lifestones use the same messages as doors, `EffectsSoundEvent`,
+`CommunicationTextboxString`, `QualitiesPrivateUpdateAttribute2ndLevel` from Fighting
+monsters in melee, and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
@@ -137,6 +140,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 | Fighting monsters in melee | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent` |
 | Fighting monsters in melee | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Monsters that die | Event | `CombatHandleVictimNotificationEventOther` |
+| Players who die | Event | `CombatHandleVictimNotificationEventSelf` |
+| Players who die | S2C | `CombatHandlePlayerDeathEvent` |
 | Passive regeneration | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Player Killer Lite | Action | `CharacterEnterPKLite` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
@@ -174,8 +179,8 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 ## In scope, not supported yet
 
-Lifestones and monsters that move aren't in this table: as far as is known, they only
-need messages from the other tables. Whoever builds one adds what else it needs.
+Monsters that move aren't in this table: as far as is known, they only need messages
+from the other tables. Whoever builds that adds what else it needs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -202,8 +207,7 @@ need messages from the other tables. Whoever builds one adds what else it needs.
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |
 | Advanced crafting | Event | `InventorySalvageOperationsResultData` |
 | Death | Action | `InventoryNoLongerViewingContents` |
-| Death | Event | `CombatHandleVictimNotificationEventSelf`, `ItemStopViewingObjectContents` |
-| Death | S2C | `CombatHandlePlayerDeathEvent` |
+| Death | Event | `ItemStopViewingObjectContents` |
 | Housing | Action | `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseSetOpenHouseStatus`, `HouseChangeStoragePermission`, `HouseBootSpecificHouseGuest`, `HouseRemoveAllStoragePermission`, `HouseRequestFullGuestList`, `HouseAddAllStoragePermission`, `HouseRemoveAllPermanentGuests`, `HouseBootEveryone`, `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseUpdateHAR`, `HouseAvailableHouses` |
 

@@ -1,12 +1,12 @@
 //! Showing signs, doors, houses and their crystals to the client, and using them.
 //!
 //! All of this is what retail servers sent in January 2017 about those of Evensong
-//! Settlement.
+//! Settlement, and about lifestones.
 
 use asheron_rs::enums::{
     Command, HouseBitfield, ItemType, MovementOption, ObjectDescriptionFlag, PhysicsState,
-    Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, StanceMode, Usable,
-    WeenieError,
+    Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, RadarColor, StanceMode,
+    Usable, WeenieError,
 };
 use asheron_rs::gameevents::{HouseHouseProfile, ItemSetAppraiseInfo};
 use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
@@ -16,13 +16,13 @@ use asheron_rs::types::{
 };
 
 use super::Connection;
-use super::examine::{int, properties, with_bools};
+use super::examine::{int, properties, texts, with_bools};
 use super::items::{ANIMATION_FRAME, BURDEN, VALUE};
 use super::npcs::{
-    Creature, EFFECT_TABLE, MOTION_TABLE, POSITION, SCALE, SETUP, SOUND_TABLE, USABLE, USE_RADIUS,
-    describe_creature,
+    Creature, EFFECT_TABLE, MOTION_TABLE, POSITION, RADAR_BEHAVIOR, RADAR_COLOR, SCALE, SETUP,
+    SOUND_TABLE, USABLE, USE_RADIUS, describe_creature,
 };
-use super::portals::MOVEMENT;
+use super::portals::{MOVEMENT, stands};
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::{Cost, Offer};
 use crate::looks::tables::plain_description;
@@ -51,6 +51,7 @@ const GUEST_BUCKETS: u32 = 768;
 const DOOR_SOUNDS: u32 = 0x2000_0023;
 const DOOR_EFFECTS: u32 = 0x3400_002B;
 const CRYSTAL_SCALE: f32 = 1.2;
+const LIFESTONE_SOUNDS: u32 = 0x2000_0014;
 
 /// How something stands that can be on or off, such as a door.
 fn pose(is_on: bool) -> InterpretedMotionState {
@@ -167,6 +168,19 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             desc.header |= USE_RADIUS;
             desc.type_ = ItemType::empty();
         }
+        Kind::Lifestone => {
+            body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE;
+            body.state |= PhysicsState::GRAVITY;
+            body.movement_buffer = Some(stands());
+            body.autonomous = Some(false);
+            body.motion_id = Some(DataId(fixture.motions));
+            body.sound_id = Some(DataId(LIFESTONE_SOUNDS));
+            desc.header |= USE_RADIUS | RADAR_COLOR | RADAR_BEHAVIOR;
+            desc.type_ = ItemType::LIFE_STONE;
+            desc.behavior |= ObjectDescriptionFlag::LIFE_STONE;
+            desc.blip_color = Some(RadarColor::Blue);
+            desc.radar_enum = Some(RadarBehavior::ShowAlways);
+        }
     }
     if let Some(home) = home {
         desc.header |= OWNER;
@@ -238,6 +252,10 @@ pub(super) fn describe_examined(
             let bools = [(PropertyBool::Open, is_open), (PropertyBool::Locked, false)];
             let usage = format!("Use this item to {does} it.");
             with_bools(fixture.id, bools, vec![(PropertyString::Use, usage)])
+        }
+        Kind::Lifestone => {
+            let usage = "Use this item to set your resurrection point.";
+            texts(fixture.id, vec![(PropertyString::Use, usage.to_string())])
         }
     }
 }
@@ -332,12 +350,13 @@ impl Connection {
         self.build_object_message(protocol::OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, &payload)
     }
 
-    /// Use a door or a crystal. As in retail, the client is told that this is done
+    /// Use a door, a crystal or a lifestone. As in retail, the client is told that this is done
     /// after what came of it.
     pub(super) fn use_fixture(&mut self, now: f64, fixture: &Fixture) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         match &fixture.kind {
             Kind::Sign | Kind::House(_) => {}
+            Kind::Lifestone => return self.start_attuning(now, fixture),
             Kind::Door => {
                 if let Some(presence) = &self.presence {
                     presence.use_door(now, fixture);

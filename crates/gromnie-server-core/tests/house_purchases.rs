@@ -608,3 +608,14 @@ async fn an_abandoned_house_stays_free_while_someone_reads_who_owned_it() {
         assert_free(&bo.player.pushed(), &why);
     }
 }
+
+#[tokio::test]
+async fn the_dead_buy_no_houses() {
+    let settlement = Settlement::with(|store| store.with_monsters(vec![killer()]));
+    let (mut buyer, items) = settlement.buyer("Ari", FRONT).await;
+    settlement.kill(&mut buyer).await;
+    let received = buyer.buy(CRYSTAL, &items).await;
+    assert!(!bought(&received));
+    assert_eq!(settlement.owned().await, []);
+    assert_eq!(buyer.has(&settlement).await, items.len());
+}

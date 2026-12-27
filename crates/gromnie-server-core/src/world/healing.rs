@@ -10,7 +10,7 @@ use crate::movement::{Position, Snapshot};
 
 // Where they are in `Traits::vitals`.
 const HEALTH: usize = 0;
-const STAMINA: usize = 1;
+pub(super) const STAMINA: usize = 1;
 
 /// Someone who starts to heal.
 #[derive(Debug)]
@@ -72,14 +72,16 @@ impl Helper {
 
 impl Presence {
     /// This character or another player whom the client was told about. `None` if they
-    /// can't be healed.
+    /// can't be healed, or if this one just died.
     fn find_patient<'a>(&self, state: &'a State, id: u32) -> Option<&'a Session> {
-        let healer = state.sessions.get(&self.character)?;
+        let healer = state.sessions.get(&self.character);
+        let healer = healer.filter(|it| !it.is_falling())?;
         if id == self.character {
             return Some(healer);
         }
         let patient = self.player_in_sight(state, healer.body.position(), id)?;
-        let is_there = !patient.body.state().hidden && patient.leaves_at.is_none();
+        let is_there =
+            !patient.body.state().hidden && patient.leaves_at.is_none() && !patient.is_falling();
         is_there.then_some(patient)
     }
 
@@ -186,7 +188,7 @@ impl Presence {
 
 impl State {
     /// Take this much stamina from a character.
-    fn tire(&mut self, now: f64, character: u32, cost: u32) {
+    pub(super) fn tire(&mut self, now: f64, character: u32, cost: u32) {
         let Some(session) = self.sessions.get_mut(&character).filter(|_| cost > 0) else {
             return;
         };

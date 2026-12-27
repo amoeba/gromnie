@@ -16,6 +16,7 @@ use super::State;
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
 use super::monsters::Living;
+use super::player_deaths::Blow;
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED_TIME, hit_chance, hit_location, monster_damage, pick, points,
     swing_speed,
@@ -208,39 +209,53 @@ impl State {
             return;
         };
         let monster = living.monster.clone();
-        let Some(session) = self.sessions.get_mut(&target) else {
+        let Some(session) = self.sessions.get(&target) else {
             return;
         };
         let there = *session.body.position();
         if !monster.position.can_charge(&there) {
             return;
         }
+        if self.is_shielded(target) {
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(&target) else {
+            return;
+        };
         let has_room = session.fights.len() < MAX_WAITING;
         let attacker = monster.name.clone();
-        let traits = &mut session.details.traits;
+        let traits = &session.details.traits;
         if roll() >= hit_chance(monster.melee_attack, traits.melee_defense) {
             if has_room {
                 session.tell_own(Fight::Evaded(attacker));
             }
             return;
         }
+        let max = f64::from(traits.max_vitals[0].max(1));
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
         let whole = monster_damage(attack.damage, roll() as f32, is_critical, monster.strength);
         let damage = points(whole);
-        // TODO: Players can't die yet.
-        traits.vitals[0] = traits.vitals[0].saturating_sub(damage).max(1);
-        let (vitals, max) = (traits.vitals, f64::from(traits.max_vitals[0].max(1)));
         let share = f64::from(damage) / max;
+        let blow = Blow {
+            by: id,
+            name: &attacker,
+            kind: attack.kind,
+            is_critical,
+        };
+        let hurt = self.hurt_player(now, target, damage, &blow);
         // The next one says how much health is left too.
-        if has_room {
+        if let Some(session) = self.sessions.get_mut(&target)
+            && has_room
+            && !hurt.is_fatal
+        {
             session.tell_own(Fight::Hurt {
+                health: session.details.traits.vitals[0],
                 attacker,
                 kind: attack.kind,
                 damage,
                 share,
                 is_critical,
                 location: hit_location(&attack.target_height, roll()),
-                health: vitals[0],
             });
         }
         let struck = Fight::Struck {
@@ -249,11 +264,9 @@ impl State {
             side: there.side_of(&monster.position),
             // The captures have this for every hit on a player.
             blood: (2.0 * f64::from(whole) / max) as f32,
-            wound: (share >= WOUND).then_some(attack.kind),
+            wound: (share >= WOUND && !hurt.is_fatal).then_some(attack.kind),
         };
         self.show_fight(&there, None, &struck);
-        let outbox = self.fellowships.set_vitals(now, target, vitals);
-        self.deliver(outbox);
     }
 }
 
@@ -292,7 +305,14 @@ mod tests {
         stats.vitals[0].current = 1050;
         let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
         let setup = CharacterSetup::default();
-        world.enter(now, fellow, setup, String::new(), stats, None)
+        world.enter(
+            now,
+            fellow,
+            setup,
+            String::new(),
+            stats,
+            crate::store::Played::default(),
+        )
     }
 
     fn play(world: &Arc<World>, now: f64, id: u32) -> Presence {
@@ -389,10 +409,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn heavy_hits_wound_players_but_do_not_kill_them() {
+    async fn heavy_hits_wound_players() {
         let world = world(|monster| {
             monster.attacks.truncate(1);
-            monster.attacks[0].damage = 2000.0;
+            monster.attacks[0].damage = 200.0;
             monster.attacks[0].variance = 0.0;
             monster.attacks[0].kind = DamageType::PIERCING.bits();
         });
@@ -405,28 +425,27 @@ mod tests {
         });
         let hits: Vec<(u32, f64)> = hits.collect();
         assert!(!hits.is_empty());
-        assert!(
-            hits.iter()
-                .all(|(health, share)| *health == 1 && *share > 1.0)
-        );
+        assert!(hits.iter().all(|(_, share)| *share >= WOUND));
         let wounds = seen.iter().filter_map(|fight| match fight {
             Fight::Struck { wound, .. } => Some(*wound),
             _ => None,
         });
         let wounds: Vec<Option<DamageType>> = wounds.collect();
-        assert_eq!(wounds, vec![Some(DamageType::PIERCING); hits.len()]);
+        // Later ones can kill them.
+        assert_eq!(wounds[0], Some(DamageType::PIERCING));
     }
 
     #[tokio::test]
     async fn someone_who_does_not_look_misses_hits_but_still_gets_them() {
         let world = world(|_| {}).await;
         let mut player = play(&world, 0.0, 1);
-        for step in 0..5000 {
+        // Not for so long that they die
+        for step in 0..1500 {
             world.expire(f64::from(step) * 0.2);
         }
         assert!(world.lock().sessions[&1].fights.len() <= MAX_WAITING + 1);
-        fights(&mut player, 1000.0);
-        let seen = pass(&world, &mut player, 1000.0, 1010.0, 0.2);
+        fights(&mut player, 300.0);
+        let seen = pass(&world, &mut player, 300.0, 310.0, 0.2);
         let told = seen.iter().rev().find_map(|fight| match fight {
             Fight::Hurt { health, .. } => Some(*health),
             _ => None,

@@ -637,7 +637,7 @@ mod tests {
                 CharacterSetup::default(),
                 String::new(),
                 stats,
-                None,
+                crate::store::Played::default(),
             )
         };
         let [mut first, mut second] = [2, 3].map(enter);

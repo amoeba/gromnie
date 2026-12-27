@@ -123,6 +123,16 @@ async fn rent_is_only_paid_with_what_it_takes() {
 }
 
 #[tokio::test]
+async fn the_dead_pay_no_rent() {
+    let settlement = Settlement::with(|store| store.with_monsters(vec![killer()]));
+    let mut ari = settlement.owner("Ari").await;
+    let coins = settlement.give("Ari", &[(PYREAL, 25_000)]).await;
+    settlement.kill(&mut ari).await;
+    assert_unpaid(&ari.pay_rent(CRYSTAL, &coins).await, "they're dead");
+    assert_eq!(ari.coins(&settlement).await, 25_000);
+}
+
+#[tokio::test]
 async fn nobody_pays_for_a_house_without_an_owner() {
     let settlement = Settlement::new();
     let (mut ari, items) = settlement.buyer("Ari", FRONT).await;

@@ -725,6 +725,8 @@ pub struct Played {
     /// What its vitals were last. `None` if it never entered the world: then it still
     /// has those that it was created with.
     pub vitals: Option<[u32; VITALS_COUNT]>,
+    /// Where it was when it used a lifestone last. `None` if it never did.
+    pub lifestone: Option<Position>,
 }
 
 impl Played {
@@ -742,7 +744,12 @@ impl Played {
     }
 
     /// A stored place that makes no sense counts as none. So do such vitals.
-    pub fn from_row(seconds: u32, place: Option<&str>, vitals: Option<&str>) -> Self {
+    pub fn from_row(
+        seconds: u32,
+        place: Option<&str>,
+        vitals: Option<&str>,
+        lifestone: Option<&str>,
+    ) -> Self {
         let vitals = vitals.and_then(|text| {
             let vitals = text.split(' ').map(str::parse);
             let vitals: Result<Vec<u32>, _> = vitals.collect();
@@ -752,6 +759,7 @@ impl Played {
             seconds,
             place: place.and_then(Position::from_text),
             vitals,
+            lifestone: lifestone.and_then(Position::from_text),
         }
     }
 }
@@ -787,7 +795,7 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let houses = crate::ownership::schema(prefix);
     let contracts = contracts::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT, vitals TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts} {houses}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT, vitals TEXT, lifestone TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts} {houses}"
     )
 }
 
@@ -796,13 +804,13 @@ fn played_table(prefix: Option<&str>) -> String {
 }
 
 /// The statement for `Store::save_played`. It takes the character's ID, the
-/// seconds to add, the place from `Position::to_text` or NULL, and
-/// `Played::vitals_text` or NULL. It returns the new `seconds`, `place` and `vitals`,
-/// for `Played::from_row`.
+/// seconds to add, the place from `Position::to_text` or NULL, `Played::vitals_text` or
+/// NULL, and the place of the lifestone like the other. It returns the new `seconds`,
+/// `place`, `vitals` and `lifestone`, for `Played::from_row`.
 pub fn save_played_sql(prefix: Option<&str>) -> String {
     let table = played_table(prefix);
     format!(
-        "INSERT INTO {table} (character_id, seconds, place, vitals) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED}), ?3, ?4) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}), place = COALESCE(excluded.place, place), vitals = COALESCE(excluded.vitals, vitals) RETURNING seconds, place, vitals"
+        "INSERT INTO {table} (character_id, seconds, place, vitals, lifestone) VALUES (?1, MIN(?2, {MAX_TIME_PLAYED}), ?3, ?4, ?5) ON CONFLICT (character_id) DO UPDATE SET seconds = MIN(seconds + excluded.seconds, {MAX_TIME_PLAYED}), place = COALESCE(excluded.place, place), vitals = COALESCE(excluded.vitals, vitals), lifestone = COALESCE(excluded.lifestone, lifestone) RETURNING seconds, place, vitals, lifestone"
     )
 }
 
@@ -1186,6 +1194,7 @@ impl Store for MemoryStore {
             stored.seconds = total.min(MAX_TIME_PLAYED);
             stored.place = progress.place.or(stored.place);
             stored.vitals = progress.vitals.or(stored.vitals);
+            stored.lifestone = progress.lifestone.or(stored.lifestone);
             Ok(*stored)
         })
     }

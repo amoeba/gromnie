@@ -885,13 +885,18 @@ impl Store for SqliteStore {
             let sql = save_played_sql(Some("shard"));
             let place = progress.place.map(Position::to_text);
             let vitals = progress.vitals_text();
-            let values = (character_id, progress.seconds, place, vitals);
+            let lifestone = progress.lifestone.map(Position::to_text);
+            let values = (character_id, progress.seconds, place, vitals, lifestone);
             self.lock()?
                 .query_row(&sql, values, |row| {
-                    let place: Option<String> = row.get(1)?;
-                    let vitals: Option<String> = row.get(2)?;
-                    let (place, vitals) = (place.as_deref(), vitals.as_deref());
-                    Ok(Played::from_row(row.get(0)?, place, vitals))
+                    let text = |index| row.get::<_, Option<String>>(index);
+                    let (place, vitals, lifestone) = (text(1)?, text(2)?, text(3)?);
+                    Ok(Played::from_row(
+                        row.get(0)?,
+                        place.as_deref(),
+                        vitals.as_deref(),
+                        lifestone.as_deref(),
+                    ))
                 })
                 .map_err(err)
         })
