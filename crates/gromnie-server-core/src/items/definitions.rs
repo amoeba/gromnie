@@ -84,12 +84,14 @@ pub struct Definition {
     pub quest: Option<String>,
     /// The number of the contract that using it gives: see `contracts`.
     pub contract: Option<u32>,
+    /// The number of the spell that using it teaches: see `spells`.
+    pub spell: Option<u16>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 32] = [
+const COLUMNS: [(&str, Column); 33] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -121,6 +123,7 @@ const COLUMNS: [(&str, Column); 32] = [
     ("bonded", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
     ("contract", Column::OptionalNumber),
+    ("spell", Column::OptionalSpell),
     ("description", Column::OptionalText),
 ];
 
@@ -135,6 +138,7 @@ enum Column {
     OptionalShade,
     Amount,
     OptionalCapacity,
+    OptionalSpell,
 }
 
 impl Column {
@@ -164,6 +168,10 @@ impl Column {
             Self::OptionalCapacity => format!(
                 "{name} INTEGER CHECK ({name} IS NULL OR {})",
                 number(u8::MAX.into())
+            ),
+            Self::OptionalSpell => format!(
+                "{name} INTEGER CHECK ({name} IS NULL OR {})",
+                number(u16::MAX.into())
             ),
         }
     }
@@ -225,6 +233,7 @@ impl Definition {
             number(self.bonded.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), text),
             number(self.contract),
+            number(self.spell.map(Into::into)),
             self.description.as_deref().map_or("NULL".into(), text),
         ];
         values.join(", ")
@@ -234,7 +243,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 25] {
+pub(crate) fn temporary() -> [Definition; 26] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -267,6 +276,7 @@ pub(crate) fn temporary() -> [Definition; 25] {
         bonded: None,
         quest: None,
         contract: None,
+        spell: None,
         description: None,
     };
     let ingredient = |class, name: &str, plural: &str, icon, setup_id| Definition {
@@ -610,6 +620,22 @@ pub(crate) fn temporary() -> [Definition; 25] {
             ContractId::Contract199FacilityHub,
             "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
         ),
+        // From ACE's world data (v0.9.296), as this one isn't in the captures. Those of
+        // higher levels are, and only differ in class, name, value, spell and text.
+        Definition {
+            kind: ItemType::WRITABLE.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            value: 1,
+            burden: 30,
+            max_stack: 1,
+            scale: Some(1.5),
+            spell: Some(7), // Harm Other I
+            description: Some(
+                "Inscribed spell: Harm Other I\nDrains 4-6 points of the target's Health.".into(),
+            ),
+            ..food(1554, "Scroll of Harm Other", None, 0x3546, 0x0200_018A)
+        },
     ]
 }
 

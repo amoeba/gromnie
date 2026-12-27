@@ -1170,6 +1170,28 @@ impl Body {
         self.gesture_by_server(now, Gestures::enter_pk_lite)
     }
 
+    /// Stop, and start to read a scroll. Returns what to tell its own client.
+    pub(crate) fn read(&mut self) -> Snapshot {
+        self.stand();
+        self.pose(Some(Forward::Pose(Pose::READING)))
+    }
+
+    /// The character read enough. Returns what to tell its own client, unless the player
+    /// had it do something else meanwhile.
+    pub(crate) fn finish_reading(&mut self) -> Option<Snapshot> {
+        let reads = self.state.motion.forward == Some(Forward::Pose(Pose::READING));
+        reads.then(|| self.pose(None))
+    }
+
+    fn pose(&mut self, forward: Option<Forward>) -> Snapshot {
+        self.state.motion.forward = forward;
+        bump(&mut self.state.sequences.movement);
+        bump(&mut self.state.sequences.position);
+        self.needs_position = self.state.sequences.position;
+        self.has_news = true;
+        self.take_control()
+    }
+
     /// Have the character make a gesture. If that happens too often, others don't see
     /// each time. Returns what to tell its own client.
     fn gesture_by_server(&mut self, now: f64, add: fn(&mut Gestures)) -> Snapshot {

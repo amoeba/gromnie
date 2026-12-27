@@ -39,6 +39,7 @@ mod monsters;
 mod movement;
 mod npcs;
 mod portals;
+mod scrolls;
 mod shortcuts;
 mod skills;
 mod spells;
@@ -107,6 +108,8 @@ pub struct Connection {
     waiting: Option<books::Waiting>,
     /// While the character claps.
     crafting: Option<crafting::Crafting>,
+    /// The scroll that the character reads.
+    reading: Option<scrolls::Reading>,
     /// While the character becomes a Player Killer Lite.
     turning: Option<killers::Turning>,
     /// The account's place among those that are logged in.
@@ -136,6 +139,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            reading: None,
             turning: None,
             login: None,
             trusts_sender: false,
