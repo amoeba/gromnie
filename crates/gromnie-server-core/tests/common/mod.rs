@@ -712,7 +712,9 @@ impl Store for FlakyStore {
         before: &'a Access,
         after: &'a Access,
     ) -> StoreFuture<'a, bool> {
-        self.unless_failing(self.inner.set_house_access(house, owner, before, after))
+        self.unless_failing(
+            self.unless_lost(self.inner.set_house_access(house, owner, before, after)),
+        )
     }
 
     fn forget_loss(&self, id: u32) -> StoreFuture<'_, bool> {

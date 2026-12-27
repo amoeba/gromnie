@@ -1721,6 +1721,39 @@ async fn worker_d1_sells_a_house_once() {
 
     drop((client, worker));
 
+    // A guest is still one after a restart, and nothing changes twice.
+    let named = |action, name: &str| {
+        let mut data = words(&[0, action]);
+        data.extend((name.len() as u16).to_le_bytes());
+        data.extend(name.as_bytes());
+        data.resize(data.len().next_multiple_of(4), 0);
+        data
+    };
+    let (worker, port) = start("guests");
+    drop(enter(port, "bob", "Bo").await);
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    let add = named(GameAction::HouseAddPermanentGuest as u32, "Bo");
+    client.send(0xF7B1, &add);
+    client.wait_for(b"Bo has been added to your guest list.");
+    drop((client, worker));
+    let (worker, port) = start("guests-again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    client.send(0xF7B1, &add);
+    client.wait_for(b"Bo is already on your guest list.");
+    let open = GameAction::HouseSetOpenHouseStatus as u32;
+    client.send(0xF7B1, &words(&[0, open, 1]));
+    client.wait_for(b"Your house is now open to the public.");
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "SELECT access FROM owned_houses";
+    let access: String = shard.query_row(sql, [], |row| row.get(0)).unwrap();
+    let access: serde_json::Value = serde_json::from_str(&access).unwrap();
+    assert_eq!(access["is_open"], true);
+    let guests = access["guests"].as_object().unwrap();
+    assert_eq!(guests.values().collect::<Vec<_>>(), ["Bo"]);
+    drop((shard, client, worker));
+
     // The operator gives them some rent, and later moves the period into the past.
     let shard = rusqlite::Connection::open(&file).unwrap();
     let mut rent = Vec::new();

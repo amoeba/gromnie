@@ -223,7 +223,7 @@ impl Presence {
             session.tell_about_players();
         }
         state.announce(self.character, now);
-        if let Some(order) = self.world.eviction(&state, &account, &to) {
+        if let Some(order) = self.world.eviction(&state, &account, self.character, &to) {
             state.evict(now, self.character, order);
             return Some(Followed {
                 correction: None,

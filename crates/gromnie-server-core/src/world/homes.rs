@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{News, State, World};
 use crate::fixtures::Kind;
 use crate::movement::{Correction, Position};
-use crate::ownership::{OwnedHouse, PERIOD, Rent};
+use crate::ownership::{Access, OwnedHouse, PERIOD, Rent};
 use crate::store::{Store, StoreError};
 
 /// A house that somebody owns, and who may go in.
@@ -17,6 +17,16 @@ pub(crate) struct Home {
     pub(crate) residents: Vec<u32>,
 }
 
+impl Home {
+    /// Whether a character of this account can go in. The client decides the same from
+    /// `connection::fixtures::restrictions`, and both have to agree: it doesn't show
+    /// anything to those who are where they can't be.
+    fn admits(&self, account: &str, character: u32) -> bool {
+        let access = &self.house.access;
+        self.house.account == account || access.is_open || access.guests.contains_key(&character)
+    }
+}
+
 /// Who owns a house now, or that nobody does.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Tenancy {
@@ -24,6 +34,8 @@ pub(crate) struct Tenancy {
     /// How often that changed. Clients only follow what has a higher number than the
     /// last.
     pub(crate) changes: u16,
+    /// The same, but only counting other owners.
+    pub(crate) owners: u16,
     /// The same, but also counting changes that nobody sees, such as paid rent.
     version: u32,
 }
@@ -54,6 +66,10 @@ impl Homes {
 
     fn set(&mut self, house: u32, home: Option<Home>) {
         let tenancy = self.known.entry(house).or_default();
+        let owner = |home: Option<&Home>| home.map(|it| (it.house.owner, it.house.bought_at));
+        if owner(home.as_ref()) != owner(tenancy.home.as_deref()) {
+            tenancy.owners = tenancy.owners.wrapping_add(1);
+        }
         tenancy.home = home.map(Arc::new);
         tenancy.changes = tenancy.changes.wrapping_add(1);
         tenancy.version = tenancy.version.wrapping_add(1);
@@ -120,6 +136,16 @@ impl State {
         }
     }
 
+    /// The same for several, by ID. Returns their names.
+    fn evict_all(&mut self, now: f64, mut all: Vec<(u32, String, Eviction)>) -> Vec<String> {
+        all.sort_unstable_by_key(|(id, ..)| *id);
+        let names = all.into_iter().map(|(id, name, order)| {
+            self.evict(now, id, order);
+            name
+        });
+        names.collect()
+    }
+
     /// Start with these. Since they were read, an owner may have been removed, so they're
     /// compared with the store again when the next account logs in.
     pub(super) fn set_homes(&mut self, homes: Homes) {
@@ -150,16 +176,77 @@ impl World {
     fn sell(&self, state: &mut State, now: f64, home: Home) -> Vec<String> {
         self.change_home(state, home.house.house, Some(home));
         let intruders = state.sessions.iter().filter_map(|(id, session)| {
-            let order = self.eviction(state, &session.account, session.body.position())?;
+            let order = self.eviction(state, &session.account, *id, session.body.position())?;
             Some((*id, session.avatar.name.clone(), order))
         });
-        let mut intruders: Vec<_> = intruders.collect();
-        intruders.sort_unstable_by_key(|(id, ..)| *id);
-        let names = intruders.into_iter().map(|(id, name, order)| {
-            state.evict(now, id, order);
-            name
+        let intruders = intruders.collect();
+        state.evict_all(now, intruders)
+    }
+
+    /// The owner of a house lets others in than `before`. Call this once it's stored.
+    /// Everyone who isn't welcome anymore has to leave. Returns their names, or `None` if
+    /// the world didn't know it like that. Then nothing changes.
+    pub(crate) fn set_access(
+        &self,
+        now: f64,
+        before: &Home,
+        access: Access,
+    ) -> Option<Vec<String>> {
+        let mut state = self.lock();
+        let home = state.homes.get(Some(before.house.house)).home?;
+        if home.house.owner != before.house.owner || home.house.access != before.house.access {
+            return None;
+        }
+        let mut home = Home::clone(&home);
+        home.house.access = access;
+        Some(self.sell(&mut state, now, home))
+    }
+
+    /// Have everyone leave a house, or only the one with this name, apart from the
+    /// character who says so. Returns their names. They can come back if they're welcome.
+    pub(crate) fn boot(
+        &self,
+        now: f64,
+        home: &Arc<Home>,
+        by: u32,
+        name: Option<&str>,
+    ) -> Vec<String> {
+        let mut state = self.lock();
+        let inside = state.sessions.iter().filter_map(|(id, session)| {
+            let grounds = self.grounds_at(session.body.position().cell)?;
+            let is_meant = grounds.house == home.house.house
+                && *id != by
+                && name.is_none_or(|name| session.avatar.name.eq_ignore_ascii_case(name));
+            let order = Eviction {
+                exit: grounds.exit,
+                home: home.clone(),
+            };
+            is_meant.then(|| (*id, session.avatar.name.clone(), order))
         });
-        names.collect()
+        let inside = inside.collect();
+        state.evict_all(now, inside)
+    }
+
+    /// The name of a character who's in the world.
+    pub(crate) fn name_online(&self, name: &str) -> Option<String> {
+        let state = self.lock();
+        let mut names = state.sessions.values().map(|session| &session.avatar.name);
+        names.find(|it| it.eq_ignore_ascii_case(name)).cloned()
+    }
+
+    /// Whether a character is in this house or its yard.
+    pub(crate) fn is_at_home(&self, home: &Home, character: u32) -> bool {
+        let state = self.lock();
+        let session = state.sessions.get(&character);
+        let grounds = session.and_then(|it| self.grounds_at(it.body.position().cell));
+        grounds.is_some_and(|it| it.house == home.house.house)
+    }
+
+    /// Tell someone, if they're in the world, that they are a guest of this owner now, or
+    /// not anymore.
+    pub(crate) fn tell_guest(&self, guest: u32, owner: &str, is_welcome: bool) {
+        let owner = owner.to_string();
+        self.tell_about_home(guest, News::Guest { owner, is_welcome });
     }
 
     /// The store may know other owners than the world does: its answer to a change was
@@ -199,7 +286,11 @@ impl World {
                 continue;
             }
             match home {
-                Some(home) if now_known.is_some_and(|it| it.owner == home.house.owner) => {
+                Some(home)
+                    if now_known.is_some_and(|it| {
+                        it.owner == home.house.owner && it.access == home.house.access
+                    }) =>
+                {
                     state.homes.set_rent(&home.house);
                 }
                 Some(home) => drop(self.sell(&mut state, now, Home::clone(&home))),
@@ -275,20 +366,30 @@ impl World {
     }
 
     fn tell_owner(&self, owner: u32, news: RentNews) {
-        if let Some(session) = self.lock().sessions.get_mut(&owner)
-            && session.mailbox.try_send(News::Rent(news)).is_err()
+        self.tell_about_home(owner, News::Rent(news));
+    }
+
+    fn tell_about_home(&self, character: u32, news: News) {
+        if let Some(session) = self.lock().sessions.get_mut(&character)
+            && session.mailbox.try_send(news).is_err()
         {
             session.behind = true;
         }
     }
 
-    /// Whether players of this account can't be at this place, as it belongs to
+    /// Whether a character of this account can't be at this place, as it belongs to
     /// someone's house. The retail client doesn't let them in either, and doesn't show
     /// them anything if they're there anyway.
-    pub(super) fn eviction(&self, state: &State, account: &str, at: &Position) -> Option<Eviction> {
+    pub(super) fn eviction(
+        &self,
+        state: &State,
+        account: &str,
+        character: u32,
+        at: &Position,
+    ) -> Option<Eviction> {
         let grounds = self.grounds_at(at.cell)?;
         let home = state.homes.get(Some(grounds.house)).home?;
-        (home.house.account != account).then_some(Eviction {
+        (!home.admits(account, character)).then_some(Eviction {
             exit: grounds.exit,
             home,
         })
