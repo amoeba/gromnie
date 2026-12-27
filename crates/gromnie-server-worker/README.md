@@ -50,6 +50,23 @@ wrangler d1 execute gromnie-world --remote --file looks.sql
 Players look the way they chose the next time they enter the world. The file is
 made from the game's own, so don't publish it.
 
+## What players see in dungeons
+
+Until you import which rooms can be seen from which, players miss objects in
+dungeons, as [mechanics.md](../../docs/server/mechanics.md#dungeons) explains.
+The lists come from your own game client too:
+
+```bash
+cargo run --release -p gromnie-server -- import-rooms "path/to/client_cell_1.dat" --sql rooms.sql
+wrangler d1 execute gromnie-world --remote --file rooms.sql
+```
+
+The world reads the lists of a dungeon when someone goes in, and then keeps them,
+so do this while nobody plays, or deploy again afterwards. The file is made from
+the game's own, so don't publish it. It's about 42 MB. In D1, the lists take 22 MB
+and 3,481 rows. Going into a dungeon that nobody visited since the world started
+reads one row, or up to 4 for the largest.
+
 ## Passwords
 
 Passwords are stored as Argon2id hashes. Each login makes one, which takes about

@@ -18,10 +18,14 @@ use crate::movement::Position;
 use crate::rooms::Rooms;
 use crate::store::{Store, StoreError};
 
-/// How long clients keep an object that isn't in view, in seconds. It's what the
-/// client of 2015 has, and ACE. In the captures, retail servers didn't send objects
-/// again after up to 23.8 s, and did after 27.7 s or more.
-const KEPT_FOR: f64 = 25.0;
+/// How long an object can be out of view before it's sent again, in seconds.
+///
+/// It's when retail servers began to do that in the captures of January 2017: 1% of
+/// the objects that came back a little earlier were sent again, and 73 to 94% of
+/// those that came back later. The rest isn't explained, and the times are those of
+/// the positions that players reported. Clients drop objects after 25 seconds, in
+/// 2015 and according to ACE. One that still has an object only updates it.
+const KEPT_FOR: f64 = 21.0;
 /// How long to wait before reading the rooms of a landblock again if that failed,
 /// in seconds.
 const RETRY_AFTER: f64 = 30.0;

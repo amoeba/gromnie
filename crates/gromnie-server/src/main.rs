@@ -11,7 +11,7 @@ mod import;
 mod server;
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,7 +21,7 @@ use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::rooms;
-use gromnie_server_storage::{SqliteStore, look_tables_as_sql};
+use gromnie_server_storage::{SqliteStore, look_tables_as_sql, rooms_as_sql};
 use tracing_subscriber::EnvFilter;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -69,6 +69,19 @@ enum Command {
     ImportLooks {
         /// The client_portal.dat in the client's folder. It's only read
         client_portal: PathBuf,
+        /// Write SQL to this new file instead, for the world database of a
+        /// server on Cloudflare
+        #[arg(long)]
+        sql: Option<PathBuf>,
+    },
+    /// Import which rooms of dungeons can be seen from which from your game client,
+    /// and exit. A server that's running has to be started again.
+    ///
+    /// Without this, players miss objects in dungeons: clients drop what's out of
+    /// sight, and the server can't tell when to send it again.
+    ImportRooms {
+        /// The client_cell_1.dat in the client's folder. It's only read
+        client_cell: PathBuf,
         /// Write SQL to this new file instead, for the world database of a
         /// server on Cloudflare
         #[arg(long)]
@@ -130,13 +143,40 @@ fn import_looks(client_portal: &Path, sql: Option<&Path>) -> Result<String, Stri
         return Ok("players look the way they chose the next time they enter the world".into());
     };
     let statements = look_tables_as_sql(&looks).map_err(|err| err.to_string())?;
-    // Don't overwrite anything.
-    let file = File::create_new(sql);
-    file.and_then(|mut file| file.write_all(statements.as_bytes()))
-        .map_err(|err| format!("couldn't write {}: {err}", sql.display()))?;
+    write_sql(sql, [statements])
+}
+
+/// Returns what to tell the operator.
+fn import_rooms(client_cell: &Path, sql: Option<&Path>) -> Result<String, String> {
+    let rooms = import::rooms(client_cell)
+        .map_err(|err| format!("couldn't read {}: {err}", client_cell.display()))?;
+    if let Some(sql) = sql {
+        return write_sql(sql, rooms_as_sql(&rooms));
+    }
+    let store = SqliteStore::open_file(data_dir());
+    store
+        .and_then(|store| store.set_rooms(&rooms))
+        .map_err(|err| format!("couldn't store the rooms: {err}"))?;
+    Ok(format!(
+        "imported the rooms of {} landblocks. If the server is running, start it again",
+        rooms.len()
+    ))
+}
+
+/// Write what was imported to a new file. Returns what to tell the operator.
+fn write_sql(path: &Path, statements: impl IntoIterator<Item = String>) -> Result<String, String> {
+    let write = || {
+        // Don't overwrite anything.
+        let mut file = BufWriter::new(File::create_new(path)?);
+        for statement in statements {
+            file.write_all(statement.as_bytes())?;
+        }
+        file.flush()
+    };
+    write().map_err(|err: std::io::Error| format!("couldn't write {}: {err}", path.display()))?;
     Ok(format!(
         "wrote {}. Run it on the world database. It's from the game's files, so don't publish it",
-        sql.display()
+        path.display()
     ))
 }
 
@@ -203,6 +243,7 @@ fn run(command: Command) -> Result<String, String> {
             Ok(format!("{account:?} is now: {}", role.as_str()))
         }
         Command::ImportLooks { client_portal, sql } => import_looks(&client_portal, sql.as_deref()),
+        Command::ImportRooms { client_cell, sql } => import_rooms(&client_cell, sql.as_deref()),
         Command::GiveItem {
             character,
             item,

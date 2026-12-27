@@ -62,10 +62,10 @@ fn cell(room: u16) -> u32 {
 /// A store with an object of each kind in this room.
 fn furnished(room: u16) -> FlakyStore {
     let (cell, x, y, z) = (cell(room), x(room), ASIDE, 0.0);
-    let [npc, _] = npcs::temporary();
-    let [monster, _] = monsters::temporary();
-    let [_, portal] = portals::temporary();
-    let [_, item] = placements::temporary();
+    let [npc, ..] = npcs::temporary();
+    let [monster, ..] = monsters::temporary();
+    let [_, portal, ..] = portals::temporary();
+    let [_, item, ..] = placements::temporary();
     let mut store = FlakyStore::default();
     store.inner = MemoryStore::new()
         .with_npcs(vec![NpcRecord {
@@ -229,8 +229,10 @@ async fn objects_are_sent_again_when_the_client_has_dropped_them() {
     let dungeon = Dungeon::furnished(VAULT);
     let (mut ari, _) = dungeon.enter("Ari", STAIRS).await;
     let mut received = ari.go(1, HALL).await;
-    received.extend(ari.go(5, STAIRS).await);
+    received.extend(ari.go(20, STAIRS).await);
     assert_eq!(created(&received), [""; 0], "it hasn't yet");
+    ari.go(1, HALL).await;
+    assert_eq!(created(&ari.go(21, STAIRS).await), ALL);
 
     let mut received = ari.go(1, HALL).await;
     // Being there for longer doesn't start it again.

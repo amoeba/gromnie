@@ -29,6 +29,7 @@ use gromnie_server_core::protocol::{
     OPCODE_DDD_INTERROGATION, OPCODE_LOGIN_ACCOUNT_BOOTED, build_c2s_fragment_packet,
     build_c2s_packet, parse_fragment,
 };
+use gromnie_server_core::rooms::{self, Rooms};
 use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_core::{monsters, npcs, portals};
 
@@ -682,18 +683,20 @@ impl SkillClient {
         self.0.send(&packet).unwrap();
     }
 
-    /// Wait for a datagram that has these bytes.
-    fn wait_for(&self, expected: &[u8]) {
+    /// Wait for a datagram that has these bytes. Returns all that arrived.
+    fn wait_for(&self, expected: &[u8]) -> Vec<u8> {
         let mut datagram = [0; 2048];
+        let mut received = Vec::new();
         loop {
             let what = String::from_utf8_lossy(expected);
             let size = self.0.recv(&mut datagram);
             let size = size.unwrap_or_else(|err| panic!("waiting for {what:?}: {err}"));
+            received.extend(&datagram[..size]);
             if datagram[..size]
                 .windows(expected.len())
                 .any(|w| w == expected)
             {
-                return;
+                return received;
             }
         }
     }
@@ -1521,6 +1524,72 @@ async fn worker_d1_shows_portals() {
     let name = tokio::time::timeout(Duration::from_secs(20), portal).await;
     assert_eq!(name.expect("never saw the portal"), cave.name);
     drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// D1 has to give back which rooms can be seen from which, also if that's more
+/// than one row.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_shows_what_is_in_view_in_dungeons() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-rooms",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("rooms", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let says_so = |worker: &WorkerGuard| {
+        let log = std::fs::read_to_string(worker.temp_dir.join("wrangler.log")).unwrap();
+        log.contains("players won't see everything in dungeons")
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    assert!(says_so(&worker));
+    drop(worker);
+
+    // Ari is in the first room, which only sees the second one.
+    let every_other = |number: u16| (0x200 + number % 400..60_000).step_by(2).collect();
+    let others = (0x200..0x210).map(|number| (number, false, every_other(number)));
+    let rooms = [(0x100, false, vec![0x101]), (0x101, false, vec![0x100])];
+    let rooms = Rooms::new(rooms.into_iter().chain(others));
+    let file = file_with(&persist, "portal_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&file).unwrap();
+    for statement in rooms::store::replace(None, &[(0x0107, rooms)].into()) {
+        world.execute_batch(&statement).unwrap();
+    }
+    let count = "SELECT count(*) FROM rooms";
+    let parts: u32 = world.query_row(count, [], |row| row.get(0)).unwrap();
+    assert!(parts > 1);
+    let [cave, surface] = portals::temporary();
+    for (portal, cell) in [(&surface, 0x0107_0200), (&cave, 0x0107_0101)] {
+        let sql = "UPDATE portal_placements SET cell = ?1, x = 9.0, y = 9.0, z = 0.0, temporary = 0 WHERE id = ?2";
+        assert_eq!(world.execute(sql, [cell, portal.id]), Ok(1));
+    }
+    drop(world);
+    let place = format!("{} 0 0 0 1 0", 0x0107_0100);
+    let file = shard_file(&persist).expect("a shard database");
+    change_shard(
+        &file,
+        &format!("UPDATE character_played SET place = '{place}'"),
+    );
+
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let about = |id: u32| words(&[S2CMessage::ItemCreateObject as u32, id]);
+    let received = client.wait_for(&about(cave.id));
+    // They're sent in the order of their IDs.
+    assert!(surface.id < cave.id);
+    let unseen = about(surface.id);
+    assert!(!received.windows(8).any(|bytes| bytes == unseen));
+    assert!(!says_so(&worker));
+    drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }
 

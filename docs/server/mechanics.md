@@ -18,7 +18,7 @@ A mechanic that isn't listed is **undecided**.
 | Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
 | World entry | New characters start in the town chosen at creation: Holtburg, Shoushi, Yaraq or Sanamar, and Olthoi in their lair. These are the places where retail's Training Academy let players out. After that, characters enter the world where they left it, even if they lost the connection. If that was in the air, it's where they were last on the ground, as the server doesn't work out where they would land. The server stores the place when they leave, and every 5 minutes, like ACE and GDLE. If a stored place makes no sense, they enter in their town | The Training Academy, where retail's new characters started: they skip it here. Places that retail didn't let characters come back to, such as some dungeons: none of them can be reached yet |
-| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place | A new body for those already near when the barber changes it |
+| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place. In dungeons, players see each other if their [rooms](#dungeons) are in view | A new body for those already near when the barber changes it |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
@@ -121,6 +121,33 @@ everyone has the plain body of their heritage and gender. Clothes that don't
 exist are left out. For a server on
 Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
+
+### Dungeons
+
+Clients drop an object that was in none of the rooms in view for 25 seconds, and
+don't say so. So servers have to know which rooms can be seen from which, and
+send the object again when its room comes back into view. Those lists are in the
+game's files, which gromnie-server doesn't come with. Import them from your own
+client, and start the server again if it was running:
+
+```bash
+gromnie-server import-rooms "path/to/client_cell_1.dat"
+```
+
+- **In dungeons**, players are then told about items, portals, NPCs, monsters and
+  other players when the room that these are in comes into view, as in retail. That
+  goes for all rooms from which the outside can't be seen. After 21 seconds out of
+  view, an object is sent again when it comes back, also as in retail.
+- **Outdoors, and in rooms from which the outside can be seen**, such as Holtburg's
+  inn, nothing changes: players see what's within 192 m, but not what's in a room
+  of the first kind. What retail did there isn't clear.
+- **Without the import**, that goes for dungeons too, and players miss objects that
+  their client has dropped. The server says so when it starts.
+
+This only decides what clients are told about. It isn't line of sight: whether a
+wall is in the way of a fight, a spell or a use is part of Physics, which is out.
+Hearing others goes by distance, as before. For a server on Cloudflare, see
+[its README](../../crates/gromnie-server-worker/README.md#what-players-see-in-dungeons).
 
 ## In, but not built yet
 
