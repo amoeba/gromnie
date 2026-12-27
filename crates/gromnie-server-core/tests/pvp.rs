@@ -1118,12 +1118,14 @@ async fn only_the_killer_and_its_owner_can_loot_the_corpse() {
 }
 
 /// The second of these players hits the first, logs off and is killed while frozen.
-/// They're Player Killers already, or become Lite ones.
+/// They're Player Killers already, or become Lite ones. Instead of logging off, the
+/// player can lose the connection.
 async fn killed_while_frozen(
     store: &MemoryStore,
     server: &Server,
     [ari_id, bo_id]: [u32; 2],
     is_lite: bool,
+    is_cut_off: bool,
 ) -> [Player; 2] {
     let nearly_dead = Played {
         vitals: Some([1, 100, 100]),
@@ -1143,11 +1145,15 @@ async fn killed_while_frozen(
         hit(server, &mut bo, &mut ari, ari_id).await;
         ari.send(change_mode(CombatMode::MELEE)).await;
         ari.pushed();
-        bo.start_log_off().await;
+        if is_cut_off {
+            bo.conn.close().await;
+        } else {
+            bo.start_log_off().await;
+        }
         bo.pushed(); // This stores what they played.
         ari.send(attack(bo_id)).await;
         for _ in 0..17 {
-            let [_, told] = pass(server, 1, [&mut ari, &mut bo]);
+            let [told, _] = pass(server, 1, [&mut ari, &mut bo]);
             if !deaths(&told).is_empty() {
                 return [ari, bo];
             }
@@ -1169,7 +1175,7 @@ async fn someone_killed_while_frozen_comes_back_before_logging_off() {
     let store = MemoryStore::new();
     let server = Server::with_store(Arc::new(store.clone()));
     let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
-    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, true).await;
+    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, true, false).await;
     let bo_id = ids[1];
     let [own, _] = pass(&server, 2, [&mut bo, &mut ari]);
     assert!(opcodes(&own).contains(&TELEPORT));
@@ -1195,7 +1201,7 @@ async fn someone_killed_while_frozen_leaves_a_corpse() {
     let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
     endanger(&store, "Ari", ids[0]).await;
     endanger(&store, "Bo", ids[1]).await;
-    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, false).await;
+    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, false, false).await;
     assert_eq!(store.corpses().await.unwrap(), []);
     pass(&server, 2, [&mut ari, &mut bo]);
     assert_eq!(bo.conn.wakes_in(), Some(Duration::ZERO));
@@ -1203,6 +1209,31 @@ async fn someone_killed_while_frozen_leaves_a_corpse() {
     assert_eq!(store.corpses().await.unwrap().len(), 1);
     let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
     assert_eq!(stats.enchantments.vitae(), 5);
+}
+
+/// Nobody stored their death then, as their connection was gone.
+#[tokio::test]
+async fn someone_killed_after_losing_the_connection_has_a_respite_too() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+    endanger(&store, "Ari", ids[0]).await;
+    endanger(&store, "Bo", ids[1]).await;
+    let [mut ari, _bo] = killed_while_frozen(&store, &server, ids, false, true).await;
+    for _ in 0..60 {
+        server.wait(1);
+        server.world.expire(server.now());
+    }
+    let mut bo = server.enter("Bo", ids[1]).await;
+    ari.pushed();
+    assert_eq!(status_of(&mut bo, ids[1]).await, Some(NOT_A_KILLER));
+    let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments.vitae(), 5);
+    bo.woken().await;
+    let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments.vitae(), 5, "not twice");
+    let [_, by_bo] = pass(&server, 5, [&mut ari, &mut bo]);
+    assert_eq!(statuses(&by_bo), []);
 }
 
 /// Closing the client is no way out, and neither is coming back at once.

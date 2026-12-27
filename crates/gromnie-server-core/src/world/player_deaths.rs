@@ -17,7 +17,7 @@ use super::homes::Displaced;
 use super::{Presence, Session, State, World};
 use crate::appearance::Appearance;
 use crate::deaths::describe_death;
-use crate::experience::VITALS_COUNT;
+use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::killers::{KillerStatus, RESPITE, describe_defeat};
 use crate::movement::{Position, Snapshot};
 use crate::vitae::Toll;
@@ -162,6 +162,10 @@ impl State {
             let age = session.details.age(now).unwrap_or(0);
             age.saturating_add((FALLING_TIME + RESPITE).round() as u32)
         });
+        if respite_until.is_some() {
+            // `change_stats` does nothing for those who are logging off.
+            session.details.stats.respite_until = respite_until;
+        }
         let name = session.avatar.name.clone();
         let death = describe_death(&name, blow.name, blow.kind, blow.is_critical, roll());
         session.is_beaten = is_beaten;
@@ -219,10 +223,7 @@ impl State {
             self.change_stats(now, id, |_| {});
             return;
         }
-        self.change_stats(now, id, |stats| {
-            stats.weaken();
-            stats.respite_until = respite_until.or(stats.respite_until);
-        });
+        self.change_stats(now, id, CharacterStats::weaken);
         self.deaths.insert(id, died);
         if let Some(session) = self.sessions.get_mut(&id) {
             let toll = Toll::of(&session.details.stats);
@@ -336,7 +337,6 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
-    use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::items::definitions::temporary;
     use crate::items::{Item, Stack};
@@ -758,6 +758,26 @@ mod tests {
             KillerStatus::Killer
         );
         assert_eq!(state.sessions[&1].details.stats.respite_until, None);
+    }
+
+    /// Whoever logs off after a fight comes back before they're gone.
+    #[test]
+    fn an_old_respite_does_not_end_the_next_one() {
+        let world = Arc::new(World::new());
+        let _players = killers(&world);
+        set_health(&world, 1);
+        {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.details.stats.respite_until = Some(20);
+            session.frozen_until = Some(30.0);
+            session.leaves_at = Some(35.0);
+        }
+        assert!(hurt_by(&world, 2, 1));
+        world.expire(11.1);
+        world.expire(12.0);
+        let status = world.lock().sessions[&1].avatar.killer_status;
+        assert_eq!(status, KillerStatus::Harmless);
     }
 
     /// An altar can work on someone who dies meanwhile.

@@ -708,9 +708,12 @@ impl Connection {
                         let progress = self.save_played(id, Some(unsaved)).await;
                         let heritage = self.flow.character_setup.heritage_group;
                         let age = progress.map_or(0, |progress| progress.seconds);
+                        // What happened after their connection was gone isn't stored.
+                        let earned = self.world.take_earned(id);
                         let gained = match (&friends, &items, &progress, &tracker) {
                             (Some(_), Some(items), Some(_), Some(_)) => {
                                 self.update_stats(id, |stats| {
+                                    earned.apply(stats);
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
                                     stats.enchantments.expire(age);
@@ -722,6 +725,9 @@ impl Connection {
                             }
                             _ => None,
                         };
+                        if gained.is_none() {
+                            self.world.return_earned(id, earned);
+                        }
                         let (
                             Some((mut stats, leveled)),
                             Some(friends),
