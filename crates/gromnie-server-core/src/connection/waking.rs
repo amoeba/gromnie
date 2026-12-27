@@ -19,14 +19,16 @@ impl Connection {
     /// the client. Unlike `next_push`, this must not be cancelled, or the client
     /// doesn't find out what happened.
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
+        let mut outputs = self.finish_started_page().await;
         let now = (self.now_fn)();
         let craft = self.crafting.take_if(|it| it.time_left(now).is_zero());
-        match craft {
+        outputs.extend(match craft {
             // Another connection may play the character now.
             Some(craft) if self.is_in_world() => self.finish_craft(&craft).await,
             Some(_) => Vec::new(),
             None => self.go_on_talking().await,
-        }
+        });
+        outputs
     }
 }
 

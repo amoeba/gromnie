@@ -9,7 +9,7 @@ mod movement;
 
 pub(crate) use movement::Changes;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,6 +34,7 @@ use crate::store::{CharacterKey, MemberRecord, Played};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
+pub(crate) mod character_locks;
 mod examine;
 mod friends;
 pub(crate) mod gifts;
@@ -89,7 +90,7 @@ const EXAMINATIONS: (u32, f64) = (20, 0.5);
 
 pub struct World {
     state: Mutex<State>,
-    locks: friends::Locks,
+    locks: character_locks::Locks,
     /// Who's logged in. It has its own lock, so don't use it with `state` locked.
     pub(crate) accounts: Arc<Accounts>,
     /// Whether the world has the oaths that are in the store. Hold this while
@@ -321,8 +322,9 @@ struct State {
     entries: Throttle,
     /// By account.
     deletions: Throttle,
-    /// Accounts whose characters are entering the world or being deleted.
-    held: HashSet<String>,
+    /// Accounts whose characters are entering the world or being deleted, and since
+    /// when.
+    held: HashMap<String, f64>,
 }
 
 /// A character that's in the world, and the connection that plays it.
@@ -387,7 +389,7 @@ impl Default for World {
         // This is the standard library's only source of randomness.
         let context = |key: i32| RandomState::new().hash_one(key) as u32;
         Self {
-            locks: friends::Locks::default(),
+            locks: character_locks::Locks::default(),
             state: Mutex::new(State {
                 ground: ground::Ground::default(),
                 trades: trades::Trades::default(),
@@ -407,7 +409,7 @@ impl Default for World {
                 trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
-                held: HashSet::new(),
+                held: HashMap::new(),
                 watch: friends::Watch::default(),
                 unsaved: HashMap::new(),
                 kept_current_at: f64::NEG_INFINITY,
@@ -539,12 +541,19 @@ impl World {
 
     /// Keep others from bringing a character of `account` into the world, or
     /// deleting one, until the returned guard is dropped. Returns `None` if
-    /// someone else does.
-    pub(crate) fn hold(self: &Arc<Self>, account: &str) -> Option<Hold> {
-        let held = self.lock().held.insert(account.to_string());
-        held.then(|| Hold {
+    /// someone else does, unless that has taken too long, as for `lock_characters`.
+    /// So check `Hold::is_current` after waiting for something.
+    pub(crate) fn hold(self: &Arc<Self>, account: &str, now: f64) -> Option<Hold> {
+        let mut state = self.lock();
+        let since = state.held.get(account);
+        if since.is_some_and(|since| character_locks::counts(*since, now)) {
+            return None;
+        }
+        state.held.insert(account.to_string(), now);
+        Some(Hold {
             world: self.clone(),
             account: account.to_string(),
+            since: now,
         })
     }
 
@@ -661,11 +670,22 @@ impl World {
 pub(crate) struct Hold {
     world: Arc<World>,
     account: String,
+    since: f64,
+}
+
+impl Hold {
+    /// Whether nobody else got it, as this took too long. They may be done by now.
+    pub(crate) fn is_current(&self) -> bool {
+        self.world.lock().held.get(&self.account) == Some(&self.since)
+    }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        self.world.lock().held.remove(&self.account);
+        let mut state = self.world.lock();
+        if state.held.get(&self.account) == Some(&self.since) {
+            state.held.remove(&self.account);
+        }
     }
 }
 

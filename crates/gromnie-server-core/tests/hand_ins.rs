@@ -544,9 +544,11 @@ async fn two_sessions_get_one_reward() {
         let (test, mut first, apples) = ready(wanting(APPLE, 200)).await;
         let request = first.send(give(flinrala().id, apples, 1));
         let waiting = test.store.start_after(uses, request);
-        let mut second = test.play().await;
-        let received = tell(&mut second, give(flinrala().id, apples, 1)).await;
-        waiting.await;
+        let again = async {
+            let mut second = test.play().await;
+            tell(&mut second, give(flinrala().id, apples, 1)).await
+        };
+        let (_, received, _) = interrupt(waiting, again).await;
         assert_eq!(test.has().await, [(apples, 4, 0)], "after {uses}");
         assert_eq!(test.experience().await, 1200, "after {uses}: {received:?}");
     }

@@ -216,7 +216,7 @@ impl FlakyStore {
         })
     }
 
-    /// It can also get stuck right after a move is stored.
+    /// It can also get stuck right after a move is stored, or pages are read.
     async fn unless_stuck(&self) {
         while self.stuck.load(Ordering::Relaxed) && self.uses_left.load(Ordering::Relaxed) == 0 {
             tokio::task::yield_now().await;
@@ -237,13 +237,54 @@ impl FlakyStore {
         uses: usize,
         future: impl Future<Output = T> + 'a,
     ) -> Pin<Box<dyn Future<Output = T> + 'a>> {
+        match self.pause_after(uses, future) {
+            Ok(future) => future,
+            Err(_) => panic!("it doesn't wait"),
+        }
+    }
+
+    /// The same, or what came of it if it didn't have to wait.
+    pub fn pause_after<'a, T>(
+        &self,
+        uses: usize,
+        future: impl Future<Output = T> + 'a,
+    ) -> Result<Pin<Box<dyn Future<Output = T> + 'a>>, T> {
         let mut future = Box::pin(future);
         self.uses_left.store(uses, Ordering::Relaxed);
         self.stuck.store(true, Ordering::Relaxed);
         let mut context = Context::from_waker(Waker::noop());
-        assert!(future.as_mut().poll(&mut context).is_pending());
+        let polled = future.as_mut().poll(&mut context);
         self.stuck.store(false, Ordering::Relaxed);
-        future
+        match polled {
+            Poll::Ready(output) => Err(output),
+            Poll::Pending => Ok(future),
+        }
+    }
+}
+
+pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// What it returns if that takes no waiting.
+pub fn poll_once<T>(future: &mut Later<'_, T>) -> Option<T> {
+    let mut context = Context::from_waker(Waker::noop());
+    // Otherwise tokio makes tests that never wait do that at some point.
+    match pin!(tokio::task::unconstrained(future)).poll(&mut context) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    }
+}
+
+/// Do something else in the middle of `first`, which `FlakyStore::start` returned. If
+/// that has to wait for `first`, it's done after it. Returns what came of both, and
+/// whether it had to wait.
+pub async fn interrupt<T, U>(first: Later<'_, T>, then: impl Future<Output = U>) -> (T, U, bool) {
+    let mut then: Later<U> = Box::pin(then);
+    match poll_once(&mut then) {
+        Some(done) => (first.await, done, false),
+        None => {
+            let (first, then) = tokio::join!(first, then);
+            (first, then, true)
+        }
     }
 }
 
@@ -466,7 +507,11 @@ impl Store for FlakyStore {
         if self.failing_item_pages.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
-        self.unless_failing(self.inner.item_pages(item))
+        Box::pin(async move {
+            let pages = self.unless_failing(self.inner.item_pages(item)).await?;
+            self.unless_stuck().await;
+            Ok(pages)
+        })
     }
 
     fn change_page<'a>(

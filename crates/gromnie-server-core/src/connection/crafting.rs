@@ -195,9 +195,7 @@ impl Connection {
             }
         }
         // Another connection may play the character since the store was busy.
-        if !self.is_in_world() {
-            return Err(Failure::Failed);
-        }
+        let _locks = self.lock_items(None).await.ok_or(Failure::Failed)?;
         let moved = match self.store.make_deal(character_id, &exchange.deal).await {
             Ok(Some(moved)) => moved,
             Ok(None) => {

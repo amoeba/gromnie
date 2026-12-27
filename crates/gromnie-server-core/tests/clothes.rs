@@ -323,8 +323,7 @@ async fn swapped_clothes_come_off_only_once() {
     // The watcher agrees while the player's move is being stored.
     let moving = test.player.send(put(apple, test.id, 0));
     let moving = test.store.start_after(3, moving);
-    test.watcher.send(agree).await;
-    let mut received = moving.await;
+    let (mut received, ..) = interrupt(moving, test.watcher.send(agree)).await;
     received.extend(test.player.pushed());
     assert_eq!(looks(&received), 1);
     assert_eq!(shown(&changed(&received).1).0, [HAIR]);
@@ -365,8 +364,8 @@ async fn nobody_sees_clothes_that_a_swap_just_took() {
             let agree = test.last_consent(cap).await;
             let moving = test.player.send(message);
             let moving = test.store.start_after(uses, moving);
-            test.watcher.send(agree).await;
-            let mut received = moving.await;
+            let agree = test.watcher.send(agree);
+            let (mut received, _, waited) = interrupt(moving, agree).await;
             received.extend(test.player.pushed());
             let seen = test.watcher.pushed();
             // A move that the swap made outdated does nothing.
@@ -387,8 +386,9 @@ async fn nobody_sees_clothes_that_a_swap_just_took() {
                 last.sort_unstable();
                 assert_eq!(last, expected, "{takes_off} after {uses} uses");
                 let cap = (HEAD, CAP_MODEL);
+                // If the swap had to wait, the player still had it.
                 assert!(
-                    !all.concat().contains(&cap),
+                    waited || !all.concat().contains(&cap),
                     "{takes_off} after {uses} uses"
                 );
             }

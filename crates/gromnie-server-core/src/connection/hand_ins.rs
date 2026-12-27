@@ -132,8 +132,8 @@ impl Connection {
             old_stats,
             stats,
         };
-        // A lot can happen while the store is busy, such as another connection
-        // that plays the character now.
+        let locks = self.lock_items(None).await.ok_or(failed.clone())?;
+        // A lot can happen while the store is busy.
         self.npc_in_reach(npc.id)?;
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
@@ -153,6 +153,7 @@ impl Connection {
         self.show_stats(&hand_in.stats);
         let (mut outputs, old) =
             self.settle_exchange("Hand-in", npc.id, &inventory, &mut exchange, moved);
+        drop(locks); // What the NPC says takes time.
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {

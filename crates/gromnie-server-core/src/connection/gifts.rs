@@ -145,6 +145,8 @@ impl Connection {
         if burdens[1] > burdens[0] && burdens[1] > self.max_burden(to.id).await? {
             return Err(too_much());
         }
+        let locks = self.lock_items(Some(to.id)).await;
+        let locks = locks.ok_or(WeenieError::ActionCancelled)?;
         // A lot can happen while the store is busy. This is when the other player
         // accepts the gift: if they turn gifts off or leave while it's stored, they
         // still get it.
@@ -153,7 +155,7 @@ impl Connection {
         if to.offers.contains(&new.container) {
             return Err(WeenieError::ActionCancelled.into());
         }
-        let changed = self.change_items(None, None, &inventory, &planned);
+        let changed = self.change_items(&locks, None, None, &inventory, &planned);
         let (mut outputs, moved) = changed.await?;
         if let Some(id) = moved.new_ids.first() {
             new.id = *id;
