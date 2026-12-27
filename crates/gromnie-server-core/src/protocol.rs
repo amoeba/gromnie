@@ -158,6 +158,12 @@ pub const GAME_ACTION_HOUSE_ADD_PERMANENT_GUEST: u32 = action_opcode!(HouseAddPe
 pub const GAME_ACTION_HOUSE_REMOVE_PERMANENT_GUEST: u32 = action_opcode!(HouseRemovePermanentGuest);
 pub const GAME_ACTION_HOUSE_REMOVE_ALL_PERMANENT_GUESTS: u32 =
     action_opcode!(HouseRemoveAllPermanentGuests);
+pub const GAME_ACTION_HOUSE_CHANGE_STORAGE_PERMISSION: u32 =
+    action_opcode!(HouseChangeStoragePermission);
+pub const GAME_ACTION_HOUSE_ADD_ALL_STORAGE_PERMISSION: u32 =
+    action_opcode!(HouseAddAllStoragePermission);
+pub const GAME_ACTION_HOUSE_REMOVE_ALL_STORAGE_PERMISSION: u32 =
+    action_opcode!(HouseRemoveAllStoragePermission);
 pub const GAME_ACTION_HOUSE_SET_OPEN_HOUSE_STATUS: u32 = action_opcode!(HouseSetOpenHouseStatus);
 pub const GAME_ACTION_HOUSE_BOOT_SPECIFIC_HOUSE_GUEST: u32 =
     action_opcode!(HouseBootSpecificHouseGuest);

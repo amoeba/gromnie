@@ -4,7 +4,7 @@
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
-use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::moves::{Inventory, Move};
 use gromnie_server_core::items::{ItemRecord, NewItem};
 use gromnie_server_core::ownership::{Access, Purchase, RentPayment, WAIT};
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
@@ -37,6 +37,9 @@ async fn add(store: &dyn Store, name: &str) -> u32 {
     add_character(store, name, name).await
 }
 
+/// In every house here. No character has this ID.
+const CHEST: u32 = 0x7B2B_3027;
+
 /// A purchase of this house for so many apples.
 async fn plan(store: &dyn Store, id: u32, house: u32, now: u32, price: u32) -> Purchase {
     let items = store.list_items(id).await.unwrap();
@@ -44,7 +47,12 @@ async fn plan(store: &dyn Store, id: u32, house: u32, now: u32, price: u32) -> P
     let known = by_class(store.item_definitions(&[APPLE]).await.unwrap());
     let (inventory, _) = Inventory::new(items, &known);
     let deal = inventory.spend(&apples, &[(APPLE, price)]).unwrap().deal;
-    Purchase { house, now, deal }
+    Purchase {
+        house,
+        now,
+        deal,
+        chests: vec![CHEST],
+    }
 }
 
 async fn buy(store: &dyn Store, id: u32, house: u32, now: u32) -> bool {
@@ -84,6 +92,29 @@ async fn a_house_is_paid_once_and_has_one_owner() {
         assert!(!buy(store, bo, HOUSE, NOON).await);
         assert_eq!((apples(store, ari).await, apples(store, bo).await), (3, 5));
         assert_eq!(owned(store).await, [(HOUSE, ari, NOON)]);
+    }
+}
+
+/// What the last owner left goes with the purchase, and not if there's none.
+#[tokio::test]
+async fn only_a_new_owner_empties_the_chest() {
+    for store in stores() {
+        let store = &*store;
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        let left = [NewItem {
+            class: APPLE,
+            amount: 7,
+        }];
+        let fill = Move::fill(Vec::new(), &left);
+        assert!(store.move_items(CHEST, &fill).await.unwrap().is_some());
+        assert!(!buy(store, bo, HOUSE, NOON).await);
+        assert_eq!(store.list_items(CHEST).await.unwrap().len(), 1);
+        store.abandon_house(ari).await.unwrap();
+        assert_eq!(apples(store, bo).await, 5);
+        assert!(buy(store, bo, HOUSE, NOON).await);
+        assert_eq!(store.list_items(CHEST).await.unwrap(), []);
+        assert_eq!((apples(store, ari).await, apples(store, bo).await), (3, 3));
     }
 }
 

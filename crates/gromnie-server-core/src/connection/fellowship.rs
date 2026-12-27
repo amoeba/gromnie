@@ -176,7 +176,7 @@ impl Connection {
                 Vec::new()
             }
             News::Rent(news) => self.build_rent_news(news),
-            News::Guest { owner, is_welcome } => self.build_guest_news(&owner, is_welcome),
+            News::Guest { owner, news } => self.build_guest_news(&owner, news),
             News::Offered { from, gift } => {
                 self.build_textbox_string(&format!("{from} tries to give you {gift}."))
             }
