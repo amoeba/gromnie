@@ -25,7 +25,7 @@ use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW, YUMI};
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
-use crate::salvage::{STEEL_BAG, UST};
+use crate::salvage::{PINE_BAG, STEEL_BAG, UST};
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -436,7 +436,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 55] {
+pub(crate) fn temporary() -> [Definition; 56] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -529,6 +529,19 @@ pub(crate) fn temporary() -> [Definition; 55] {
         ..food(class, name, Some(plural), icon, setup_id)
     };
     // Both numbers are what examining them showed.
+    // What all bags of salvage have in common
+    let salvage = |definition| Definition {
+        kind: ItemType::TINKERING_MATERIAL.bits(),
+        behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::INSCRIBABLE).bits(),
+        usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
+        value: 0,
+        burden: 100,
+        max_stack: 1,
+        max_uses: Some(100),
+        hooks: Some((HookType::FLOOR | HookType::YARD).bits()),
+        bonded: Some(BondedStatus::Bonded as u8),
+        ..definition
+    };
     let protecting = |level, factors: [f32; 7], definition| {
         let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] = factors.map(Some);
         Definition {
@@ -1019,24 +1032,34 @@ pub(crate) fn temporary() -> [Definition; 55] {
         },
         // Each has its own name, value and number of units.
         // TODO: retail's also had palettes.
-        Definition {
-            kind: ItemType::TINKERING_MATERIAL.bits(),
-            behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::INSCRIBABLE).bits(),
-            usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
+        salvage(Definition {
             target_kind: Some((ItemType::ARMOR | ItemType::CLOTHING).bits()),
             icon_overlay: Some(0x26D5),
-            value: 0,
-            burden: 100,
-            max_stack: 1,
-            max_uses: Some(100),
-            hooks: Some((HookType::FLOOR | HookType::YARD).bits()),
-            bonded: Some(BondedStatus::Bonded as u8),
             use_text: Some("Apply this material to treasure-generated armor to increase the armor's armor level by 20. This material cannot be used on Covenant Armor.".into()),
             short_description: Some(
                 "A bar of steel material salvaged from old items.".into(),
             ),
             ..food(STEEL_BAG, "Salvaged Steel", None, 0x26C3, 0x0200_0181)
-        },
+        }),
+        salvage(Definition {
+            target_kind: Some(
+                (ItemType::MELEE_WEAPON
+                    | ItemType::ARMOR
+                    | ItemType::CLOTHING
+                    | ItemType::JEWELRY
+                    | ItemType::MISC
+                    | ItemType::MISSILE_WEAPON
+                    | ItemType::GEM
+                    | ItemType::CASTER)
+                    .bits(),
+            ),
+            icon_overlay: Some(0x26D3),
+            use_text: Some("Apply this material to a treasure-generated item to reduce the item's value by 25%.".into()),
+            short_description: Some(
+                "A bundle of pine material salvaged from old items.".into(),
+            ),
+            ..food(PINE_BAG, "Salvaged Pine", None, 0x26C1, 0x0200_0181)
+        }),
         // TODO: retail's also had palettes, textures and parts. ACE World says that
         // the bow weighs 400, and that it doesn't change the damage of its arrows. What an
         // arrow does is from there too.

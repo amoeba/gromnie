@@ -228,7 +228,7 @@ async fn only_what_has_a_known_material_is_salvaged() {
     let items = [
         NewItem::new(UST, 1),
         NewItem::new(GIRTH, 1),
-        made_of(WAR_AXE, MaterialType::Pine, 1_000, 4),
+        made_of(WAR_AXE, MaterialType::Iron, 1_000, 4),
         girth(1_000, 4),
         NewItem::new(APPLE, 5),
     ];
@@ -246,6 +246,41 @@ async fn only_what_has_a_known_material_is_salvaged() {
     assert_eq!(told[2], Told::Salvaged(SALVAGING, refused, results));
     let has: Vec<_> = test.has().await.iter().map(|item| item.0).collect();
     assert_eq!(has, [ust, plain, axe, apples, apples + 1]);
+}
+
+/// The bag is as in a capture from Harvestgain, apart from its number of units, its value and
+/// its workmanship.
+#[tokio::test]
+async fn pine_items_become_a_bag_of_pine() {
+    const RETAIL_PINE: &str = "f1dc41c811010101ef0bf20b000000900f891f009a020000011802001404000065000000140000202b000034810100020000000000000000000000000000000001000000187c28d10c0053616c7661676520283637290000fe51c1260000004012000000640c0000080008008f8900004300640001000100a30012506666864064000900d3264c0000000000";
+    let axe = made_of(WAR_AXE, MaterialType::Pine, 1_000, 4);
+    let items = [NewItem::new(UST, 1), axe, girth(1_000, 4)];
+    let (test, mut ari, ids) = workshop(140, &items).await;
+    let [ust, axe, girth] = ids[..] else { panic!() };
+    // Only one material at a time
+    let received = ari.send(salvage(ust, &[axe, girth])).await;
+    let results = vec![(MaterialType::Pine, 4.0, 3)];
+    let told = told(&received);
+    assert_eq!(told[2], Told::Salvaged(SALVAGING, vec![girth], results));
+    let mut created = created(&received);
+    let bag = girth + 1;
+    assert_eq!(test.has().await, [(ust, 1, 0), (girth, 1, 0), (bag, 1, 0)]);
+    let about = &mut created.weenie_description;
+    assert_eq!(about.name, "Salvage (3)");
+    about.name = "Salvage (67)".into();
+    about.value = Some(3172);
+    about.structure = Some(67);
+    about.workmanship = Some(4.2);
+    is_as_in_retail(&created, RETAIL_PINE);
+    let strings = examine(&mut ari, bag).await.strings;
+    let strings: Vec<_> = strings.values().map(|text| &**text).collect();
+    assert_eq!(
+        strings,
+        [
+            "Apply this material to a treasure-generated item to reduce the item's value by 25%.",
+            "A bundle of pine material salvaged from old items.",
+        ]
+    );
 }
 
 #[tokio::test]

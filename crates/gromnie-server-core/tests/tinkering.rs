@@ -22,7 +22,8 @@ use gromnie_server_core::items::{Definition, NewItem};
 use gromnie_server_core::skills;
 use gromnie_server_core::store::Store;
 
-const BAG: u32 = 20993;
+const STEEL_BAG: u32 = 20993;
+const PINE_BAG: u32 = 20990;
 const GIRTH: u32 = 415;
 const WAR_AXE: u32 = 31769;
 const UST: u32 = 20646;
@@ -31,14 +32,18 @@ const SHOW_CHANCE: u32 = 0x1A;
 
 /// A full one, from this many items, whose workmanship is this much together
 fn bag(workmanship: u32, items: u32) -> NewItem {
+    bag_of(STEEL_BAG, MaterialType::Steel, workmanship, items)
+}
+
+fn bag_of(class: u32, material: MaterialType, workmanship: u32, items: u32) -> NewItem {
     let values = Values {
         value: Some(5000),
-        material: Some(MaterialType::Steel as u32),
+        material: Some(material as u32),
         workmanship: Some(workmanship),
         items: Some(items),
         ..Values::default()
     };
-    special(BAG, values)
+    special(class, values)
 }
 
 fn girth(tinkers: Option<u32>) -> NewItem {
@@ -63,16 +68,18 @@ fn clothes(class: u32) -> NewItem {
     special(class, values)
 }
 
-/// Ari has these, and has trained Armor Tinkering with this in both attributes that count.
+/// Ari has these, and has trained Armor and Item Tinkering, with this in all attributes.
 async fn workshop(attributes: u32, items: &[NewItem]) -> (Test, Player, Vec<u32>) {
     let test = Test::new().await;
     let mut stats = CharacterStats::new();
     for attribute in &mut stats.attributes {
         attribute.innate = attributes;
     }
-    let tinkering = skills::info(SkillId::ArmorTinkering as u32).unwrap();
-    let price = tinkering.training_cost;
-    stats.train_skill(tinkering, price, 1).unwrap();
+    for tinkering in [SkillId::ArmorTinkering, SkillId::ItemTinkering] {
+        let tinkering = skills::info(tinkering as u32).unwrap();
+        let price = tinkering.training_cost;
+        stats.train_skill(tinkering, price, 1).unwrap();
+    }
     test.store.inner.save_stats(test.ari, &stats).await.unwrap();
     let ids = test.fill(items).await;
     let ari = test.play().await;
@@ -381,4 +388,61 @@ async fn steel_makes_caps_stronger() {
     assert_eq!(test.has().await, [(ids[1], 1, 0)]);
     let armor = PropertyInt::ArmorLevel as u32;
     assert_eq!(examine(&mut ari, ids[1]).await.ints[&armor], 30);
+}
+
+/// ACE rounds the new value down. No capture shows it.
+#[tokio::test]
+async fn pine_makes_items_cheaper() {
+    let axe = Values {
+        value: Some(583),
+        damage: Some(16),
+        workmanship: Some(5),
+        ..Values::default()
+    };
+    let pine = bag_of(PINE_BAG, MaterialType::Pine, 8, 1);
+    let items = [pine.clone(), special(WAR_AXE, axe), pine, girth(None)];
+    let (test, mut ari, ids) = workshop(1000, &items).await;
+    let received = tinker(&mut ari, ids[0], ids[1]).await;
+    let text = "Ari successfully applies the Pine Salvage (100) (workmanship 8.00) to the War Axe.";
+    let told = told(&received);
+    assert!(told.contains(&Told::Crafted(text.into())), "{told:?}");
+    assert!(
+        told.contains(&Told::Changed(ids[1], "War Axe".into(), 437)),
+        "{told:?}"
+    );
+    // Armor too, and it stays as strong
+    tinker(&mut ari, ids[2], ids[3]).await;
+    let ints = examine(&mut ari, ids[3]).await.ints;
+    let int = |property: PropertyInt| ints[&(property as u32)];
+    assert_eq!(int(PropertyInt::Value), 1522);
+    assert_eq!(int(PropertyInt::ArmorLevel), 130);
+    assert_eq!(int(PropertyInt::NumTimesTinkered), 1);
+    assert_eq!(test.has().await, [(ids[1], 1, 0), (ids[3], 1, 0)]);
+}
+
+#[tokio::test]
+async fn pine_is_only_for_items_with_workmanship_and_a_value() {
+    let worthless = Values {
+        value: Some(0),
+        workmanship: Some(3),
+        ..Values::default()
+    };
+    let pine = bag_of(PINE_BAG, MaterialType::Pine, 8, 1);
+    let items = [
+        pine.clone(),
+        special(WAR_AXE, worthless),
+        NewItem::new(WAR_AXE, 1),
+        pine,
+    ];
+    let (test, mut ari, ids) = workshop(1000, &items).await;
+    let before = test.has().await;
+    for target in &ids[1..] {
+        let told = told(&tinker(&mut ari, ids[0], *target).await);
+        let refused = WeenieError::CraftGeneralErrorNoUiMsg;
+        assert_eq!(
+            told[1..],
+            [Told::Mistake(refused.clone()), Told::Used(refused)]
+        );
+    }
+    assert_eq!(test.has().await, before);
 }
