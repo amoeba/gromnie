@@ -1,4 +1,5 @@
-//! Integration tests for Player Killer Lite: who becomes one, and how others know.
+//! Integration tests for Player Killer Lite: who becomes one, how others know, and how
+//! they fight each other.
 //!
 //! The messages and their order, the 15 seconds and the 5 meters are those of retail
 //! captures from January 2017: 86 requests on eight servers.
@@ -7,15 +8,19 @@
 mod common;
 
 use asheron_rs::enums::{
-    ChatFragmentType, CombatMode, Command, GameAction, GameEvent, ObjectDescriptionFlag,
-    PropertyInt, Sound, WeenieError,
+    AttackHeight, ChatFragmentType, CombatMode, Command, GameAction, GameEvent,
+    ObjectDescriptionFlag, PropertyInt, Sound, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
-    CommunicationWeenieError, ItemSetAppraiseInfo, LoginPlayerDescription,
+    CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
+    CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
+    CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
+    CombatHandleVictimNotificationEventSelf, CommunicationWeenieError,
+    CommunicationWeenieErrorWithString, ItemSetAppraiseInfo, LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
-    CommunicationTextboxString, EffectsSoundEvent, MovementSetObjectMovement,
-    QualitiesPrivateUpdateInt, QualitiesUpdateInt,
+    CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
+    EffectsSoundEvent, MovementSetObjectMovement, QualitiesPrivateUpdateInt, QualitiesUpdateInt,
 };
 use asheron_rs::types::MovementData;
 use common::allegiance::{events, words};
@@ -28,6 +33,9 @@ const TEXT: u32 = 0xF7E0;
 const SOUND: u32 = 0xF750;
 const STATUS: u32 = 0x02CE;
 const OWN_INT: u32 = 0x02CD;
+const INT64: u32 = 0x02CF;
+const SCRIPT: u32 = 0xF755;
+const DEATH: u32 = 0x019E;
 
 // ACE's PlayerKillerStatus
 const NOT_A_KILLER: i32 = 0x2;
@@ -341,11 +349,279 @@ async fn only_those_who_are_near_know() {
     assert_eq!(told(&bo.pushed()), [Starts(id, 1, false)]);
 }
 
+/// Only what has to do with who's a killer. There are other sounds in a fight.
+fn statuses(received: &[Received]) -> Vec<Told> {
+    let kept = received
+        .iter()
+        .filter(|(opcode, _)| matches!(*opcode, STATUS | GAME_EVENT));
+    told(&kept.cloned().collect::<Vec<_>>())
+}
+
+fn attack(target: u32) -> Vec<u8> {
+    let data = words(&[target, AttackHeight::High as u32, 0.0f32.to_bits()]);
+    game_action(GameAction::CombatTargetedMeleeAttack as u32, &data)
+}
+
+/// The events of this kind that a client gets.
+fn all<T: asheron_rs::readers::ACDataType>(received: &[Received], kind: GameEvent) -> Vec<T> {
+    let found = events(received, kind as u32);
+    found.iter().map(|it| read(it)).collect()
+}
+
+fn deaths(received: &[Received]) -> Vec<CombatHandlePlayerDeathEvent> {
+    let deaths = received.iter().filter(|(opcode, _)| *opcode == DEATH);
+    deaths.map(|(_, payload)| read(payload)).collect()
+}
+
+/// Why a player can't attack someone, and whom.
+fn refusals(received: &[Received]) -> Vec<(WeenieErrorWithString, String)> {
+    let errors = all(received, GameEvent::CommunicationWeenieErrorWithString);
+    let errors = errors.into_iter();
+    errors
+        .map(|it: CommunicationWeenieErrorWithString| (it.type_, it.text))
+        .collect()
+}
+
+fn done(received: &[Received]) -> Vec<u32> {
+    let done = all(received, GameEvent::CombatHandleAttackDoneEvent).into_iter();
+    done.map(|it: CombatHandleAttackDoneEvent| it.number)
+        .collect()
+}
+
+/// Let some time pass, as a host does. Returns what each of them is told.
+fn pass(server: &Server, seconds: u64, players: [&mut Player; 2]) -> [Vec<Received>; 2] {
+    let mut told = [Vec::new(), Vec::new()];
+    for _ in 0..seconds {
+        server.wait(1);
+        server.world.expire(server.now());
+        told[0].extend(players[0].pushed());
+        told[1].extend(players[1].pushed());
+    }
+    told
+}
+
+/// Two Player Killers Lite next to each other, and their IDs.
+async fn rivals(server: &Server) -> (Player, u32, Player, u32) {
+    let (mut ari, ari_id) = enter(server, "Ari").await;
+    let (mut bo, bo_id) = enter(server, "Bo").await;
+    turn(&mut ari).await;
+    turn(&mut bo).await;
+    ari.pushed();
+    bo.pushed();
+    (ari, ari_id, bo, bo_id)
+}
+
+/// The first attacks the second until they fall. Returns what each of them was told.
+async fn defeat(
+    server: &Server,
+    winner: &mut Player,
+    loser: &mut Player,
+    loser_id: u32,
+) -> [Vec<Received>; 2] {
+    winner.send(change_mode(CombatMode::MELEE)).await;
+    let mut told = [winner.send(attack(loser_id)).await, Vec::new()];
+    for _ in 0..2000 {
+        let more = pass(server, 1, [&mut *winner, &mut *loser]);
+        for (told, more) in told.iter_mut().zip(more) {
+            told.extend(more);
+        }
+        if !deaths(&told[1]).is_empty() {
+            return told;
+        }
+    }
+    panic!("nobody died");
+}
+
+#[tokio::test]
+async fn killers_fight_each_other() {
+    let server = Server::new();
+    let (mut ari, ari_id, mut bo, bo_id) = rivals(&server).await;
+    let [by_ari, by_bo] = defeat(&server, &mut ari, &mut bo, bo_id).await;
+
+    let hits: Vec<CombatHandleAttackerNotificationEvent> =
+        all(&by_ari, GameEvent::CombatHandleAttackerNotificationEvent);
+    let hurt: Vec<CombatHandleDefenderNotificationEvent> =
+        all(&by_bo, GameEvent::CombatHandleDefenderNotificationEvent);
+    assert!(hits.len() > 5, "{}", hits.len());
+    assert_eq!(hits.len(), hurt.len());
+    for (hit, hurt) in hits.iter().zip(&hurt) {
+        assert_eq!((&*hit.defender_name, &*hurt.attacker_name), ("Bo", "Ari"));
+        assert!(hit.damage > 0);
+        assert_eq!(hit.damage, hurt.damage);
+        // Everyone starts with 55 health here.
+        assert_eq!(hit.damage_percent, f64::from(hit.damage) / 55.0);
+        assert_eq!(hit.damage_percent, hurt.damage_percent);
+        assert_eq!(
+            (&hit.type_, hit.critical),
+            (&hurt.type_, hurt.critical),
+            "the same hit"
+        );
+    }
+    let missed: Vec<CombatHandleEvasionAttackerNotificationEvent> = all(
+        &by_ari,
+        GameEvent::CombatHandleEvasionAttackerNotificationEvent,
+    );
+    let evaded: Vec<CombatHandleEvasionDefenderNotificationEvent> = all(
+        &by_bo,
+        GameEvent::CombatHandleEvasionDefenderNotificationEvent,
+    );
+    assert!(!missed.is_empty());
+    assert_eq!(missed.len(), evaded.len());
+    assert_eq!(missed[0].defender_name, "Bo");
+    assert_eq!(evaded[0].attacker_name, "Ari");
+
+    // In the captures, blood plays twice as fast as the share of the health that a hit
+    // took, and both see it.
+    for told in [&by_ari, &by_bo] {
+        let scripts = told.iter().filter(|(opcode, _)| *opcode == SCRIPT);
+        let scripts: Vec<EffectsPlayScriptType> = scripts.map(|it| read(&it.1)).collect();
+        assert_eq!(scripts.len(), hits.len() + 1);
+        for (script, hit) in scripts.iter().zip(&hits) {
+            assert_eq!(script.object_id.0, bo_id);
+            assert!((f64::from(script.speed) - 2.0 * hit.damage_percent).abs() < 1e-6);
+        }
+    }
+
+    // How it ended: both read about the same death.
+    let killed: Vec<CombatHandleVictimNotificationEventOther> =
+        all(&by_ari, GameEvent::CombatHandleVictimNotificationEventOther);
+    let slain: Vec<CombatHandleVictimNotificationEventSelf> =
+        all(&by_bo, GameEvent::CombatHandleVictimNotificationEventSelf);
+    assert_eq!((killed.len(), slain.len()), (1, 1));
+    assert!(killed[0].message.contains("Bo"), "{}", killed[0].message);
+    assert!(slain[0].message.contains("Ari"), "{}", slain[0].message);
+    for told in [&by_ari, &by_bo] {
+        let deaths = deaths(told);
+        assert_eq!(deaths.len(), 1);
+        assert_eq!(deaths[0].killed_id.0, bo_id);
+        assert_eq!(deaths[0].killer_id.0, ari_id);
+    }
+    // Nobody gets experience for it.
+    server.wait(1);
+    let after = ari.woken().await;
+    let gains = by_ari.iter().chain(&after);
+    assert_eq!(gains.filter(|(opcode, _)| *opcode == INT64).count(), 0);
+}
+
+#[tokio::test]
+async fn a_killer_who_loses_is_none_anymore() {
+    let server = Server::new();
+    let (mut ari, ari_id, mut bo, bo_id) = rivals(&server).await;
+    let [by_ari, by_bo] = defeat(&server, &mut ari, &mut bo, bo_id).await;
+    let status = |told: &[Received], id| -> Vec<Told> {
+        let is_status = |it: &Told| matches!(it, Status(of, ..) if *of == id);
+        statuses(told).into_iter().filter(is_status).collect()
+    };
+    assert_eq!(status(&by_ari, bo_id), []);
+    assert_eq!(status(&by_bo, bo_id), []);
+
+    // That's when they come back, as in the captures.
+    let [by_ari, by_bo] = pass(&server, 2, [&mut ari, &mut bo]);
+    assert_eq!(status(&by_ari, bo_id), [Status(bo_id, NOT_A_KILLER, 2)]);
+    assert_eq!(status(&by_bo, bo_id), [Status(bo_id, NOT_A_KILLER, 2)]);
+    let reasons = statuses(&by_bo).into_iter();
+    let reasons = reasons.filter(|it| matches!(it, Refused(_)));
+    let reasons: Vec<Told> = reasons.collect();
+    assert_eq!(reasons, [Refused(WeenieError::YouAreNonPKAgain)]);
+    assert_eq!(status_of(&mut ari, bo_id).await, Some(NOT_A_KILLER));
+    assert_eq!(status_of(&mut bo, ari_id).await, Some(LITE));
+
+    // Nobody can attack them anymore, until they want to fight again.
+    bo.send(loaded()).await;
+    ari.pushed();
+    let refused = ari.send(attack(bo_id)).await;
+    let error = WeenieErrorWithString::YouFailToAffectTheyAreNotPK;
+    assert_eq!(refusals(&refused), [(error, "Bo".into())]);
+    turn(&mut bo).await;
+    ari.pushed();
+    assert_eq!(refusals(&ari.send(attack(bo_id)).await), []);
+
+    // The lifestone still protects them, although they were ready for the next fight.
+    let [by_ari, by_bo] = pass(&server, 10, [&mut ari, &mut bo]);
+    let protected = Refused(WeenieError::LifestoneMagicProtectsYou);
+    assert!(statuses(&by_bo).contains(&protected));
+    for told in [&by_ari, &by_bo] {
+        let scripts = told.iter().filter(|(opcode, _)| *opcode == SCRIPT);
+        let scripts: Vec<EffectsPlayScriptType> = scripts.map(|it| read(&it.1)).collect();
+        assert!(!scripts.is_empty());
+        let shield = 0x33;
+        assert!(scripts.iter().all(|it| it.script_type == shield));
+    }
+}
+
+#[tokio::test]
+async fn only_killers_can_attack_killers() {
+    let server = Server::new();
+    let (mut ari, ari_id) = enter(&server, "Ari").await;
+    let (mut bo, bo_id) = enter(&server, "Bo").await;
+    let cancelled = [WeenieError::ActionCancelled as u32];
+    for player in [&mut ari, &mut bo] {
+        player.send(change_mode(CombatMode::MELEE)).await;
+    }
+    use WeenieErrorWithString::{YouFailToAffectTheyAreNotPK, YouFailToAffectYouAreNotPK};
+    // Neither of them is one. Whom it would have been about doesn't hear of it.
+    let received = ari.send(attack(bo_id)).await;
+    let you_are_not = |name: &str| [(YouFailToAffectYouAreNotPK, name.to_owned())];
+    assert_eq!(refusals(&received), you_are_not("Bo"));
+    assert_eq!(done(&received), cancelled);
+    assert_eq!(refusals(&bo.pushed()), []);
+
+    turn(&mut ari).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let received = ari.send(attack(bo_id)).await;
+    let they_are_not = [(YouFailToAffectTheyAreNotPK, "Bo".to_owned())];
+    assert_eq!(refusals(&received), they_are_not);
+    assert_eq!(done(&received), cancelled);
+    let received = bo.send(attack(ari_id)).await;
+    assert_eq!(refusals(&received), you_are_not("Ari"));
+
+    // Nor can they attack themselves.
+    let received = ari.send(attack(ari_id)).await;
+    assert_eq!(refusals(&received), []);
+    assert_eq!(done(&received), cancelled);
+    let [by_ari, by_bo] = pass(&server, 5, [&mut ari, &mut bo]);
+    for told in [by_ari, by_bo] {
+        assert!(told.iter().all(|(opcode, _)| *opcode != SCRIPT));
+    }
+}
+
+/// Clients can send any ID.
+#[tokio::test]
+async fn attacking_tells_nothing_about_those_out_of_sight() {
+    let server = Server::new();
+    let (mut ari, _) = enter(&server, "Ari").await;
+    let (mut bo, bo_id) = enter(&server, "Bo").await;
+    common::running::run(&mut bo, &server, 0.0, 400.0).await;
+    ari.pushed();
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let received = ari.send(attack(bo_id)).await;
+    assert_eq!(refusals(&received), []);
+    assert_eq!(done(&received), [WeenieError::ActionCancelled as u32]);
+}
+
 #[test]
 fn values_have_the_numbers_of_retail_captures() {
     assert_eq!(GameAction::CharacterEnterPKLite as u32, 0x28F);
     assert_eq!(Command::EnterPKLite as u16, 0x167);
     assert_eq!(WeenieError::YouAreNowPKLite as u32, 0x508);
+    assert_eq!(WeenieError::YouAreNonPKAgain as u32, 0x504);
+    let error = |error: WeenieErrorWithString| error as u32;
+    assert_eq!(
+        error(WeenieErrorWithString::YouFailToAffectYouAreNotPK),
+        0x51
+    );
+    assert_eq!(
+        error(WeenieErrorWithString::YouFailToAffectTheyAreNotPK),
+        0x52
+    );
+    assert_eq!(
+        error(WeenieErrorWithString::FailsToAffectYouTheyAreNotPK),
+        0x4F6
+    );
+    assert_eq!(
+        error(WeenieErrorWithString::FailsToAffectYouYouAreNotPK),
+        0x4F7
+    );
     assert_eq!(WeenieError::YoureTooBusy as u32, 0x1D);
     assert_eq!(WeenieError::YouHaveMovedTooFar as u32, 0x498);
     assert_eq!(ChatFragmentType::Recall as u32, 0x17);

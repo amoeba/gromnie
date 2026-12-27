@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use asheron_rs::enums::{Command, SkillAdvancementClass, SkillId, SpellBookFilterOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::bolts;
 use crate::emotes::Pose;
 use crate::npcs::{ANY, Column, table, table_name};
 use crate::skills::{self, Skills};
@@ -41,6 +42,8 @@ pub struct SpellRecord {
     pub power: u32,
     /// From how far away, in meters.
     pub range: f32,
+    /// How much farther for each point of the caster's skill.
+    pub range_per_skill: f32,
     /// What the caster says.
     pub words: String,
     /// The number of the caster's gesture, as in `Command`.
@@ -59,6 +62,8 @@ pub struct SpellRecord {
     /// the caster gets.
     pub share: f32,
     pub returns: f32,
+    /// If it throws a bolt: the number of the bolt's definition.
+    pub bolt: u32,
 }
 
 /// What a spell does.
@@ -70,6 +75,8 @@ pub(crate) enum SpellEffect {
     Harm = 2,
     /// The same, and gives it to the caster.
     DrainHealth = 3,
+    /// Throws a bolt that hurts someone else.
+    Bolt = 4,
 }
 
 /// `HealthUpRed` and `HealthDownRed` in ACE's `PlayScript`. asheron-rs has no names for
@@ -88,10 +95,38 @@ const MOST: u32 = 10_000;
 impl SpellRecord {
     /// What casting it does, and how that looks. `None` if nobody can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
-        use SpellEffect::{DrainHealth, Harm, HealSelf};
-        let effects = [HealSelf, Harm, DrainHealth];
+        use SpellEffect::{Bolt, DrainHealth, Harm, HealSelf};
+        let effects = [HealSelf, Harm, DrainHealth, Bolt];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
+        if effect == Bolt {
+            self.bolt()?;
+        }
         Some((effect, Pose::casting(self.gesture)?))
+    }
+
+    /// The bolt that it throws, if it does that.
+    pub(crate) fn bolt(&self) -> Option<&'static bolts::Bolt> {
+        bolts::Bolt::find(self.bolt)
+    }
+
+    /// How far away the target can be for someone with this much skill, in meters (ACE's
+    /// `IsInRange` in `Player_Magic.cs`).
+    pub(crate) fn reach(&self, skill: u32) -> f32 {
+        (self.range + skill as f32 * self.range_per_skill).min(FARTHEST as f32)
+    }
+
+    /// The points of health that a bolt takes (ACE's `CalculateDamage` in
+    /// `SpellProjectile.cs`). Skill beyond the spell's power adds to it.
+    pub(crate) fn damage(&self, roll: f64, critical: bool, skill: u32, resistance: f32) -> u32 {
+        let spare = f64::from(skill.saturating_sub(self.power));
+        let bonus = f64::from(self.least) * spare / 1000.0;
+        let more = if critical {
+            0.5 * f64::from(self.most)
+        } else {
+            0.0
+        };
+        let whole = f64::from(self.points(roll)) + bonus + more;
+        (whole * f64::from(resistance)).round() as u32
     }
 
     /// How likely someone with this much skill is to cast it (ACE's
@@ -259,9 +294,9 @@ pub fn temporary() -> [SpellRecord; 19] {
 /// words' parts from the components (0x0E00000F). What the spells do is from ACE World
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
-/// else followed at once.
+/// else followed at once. Those of Shock Wave I are from 76 bolts of level I.
 fn castable(spell: SpellRecord) -> SpellRecord {
-    use SpellEffect::{DrainHealth, Harm, HealSelf};
+    use SpellEffect::{Bolt, DrainHealth, Harm, HealSelf};
     match spell.id {
         6 => SpellRecord {
             effect: HealSelf as u32,
@@ -290,6 +325,21 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             most: 6,
             ..spell
         },
+        64 => SpellRecord {
+            effect: Bolt as u32,
+            mana: 5,
+            power: 1,
+            range: 30.0,
+            range_per_skill: 0.7,
+            words: "Zojak Quareth".into(),
+            gesture: Command::MagicRecoilMissile as u32,
+            lands: 0.61,
+            recovers: 1.02,
+            least: 16,
+            most: 31,
+            bolt: bolts::SHOCK_WAVE,
+            ..spell
+        },
         1237 => SpellRecord {
             effect: DrainHealth as u32,
             mana: 10,
@@ -310,7 +360,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 18] = [
+const COLUMNS: [(&str, Column); 20] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -322,10 +372,11 @@ const COLUMNS: [(&str, Column); 18] = [
         ),
     ),
     ("place", Column::Number(0, u32::MAX)),
-    ("effect", Column::Number(0, SpellEffect::DrainHealth as u32)),
+    ("effect", Column::Number(0, SpellEffect::Bolt as u32)),
     ("mana", ANY),
     ("power", ANY),
     ("range", Column::Real(0, FARTHEST)),
+    ("range_per_skill", Column::Real(0, 10)),
     ("words", Column::Text),
     ("gesture", ANY),
     ("lands", Column::Real(0, LONGEST)),
@@ -335,6 +386,7 @@ const COLUMNS: [(&str, Column); 18] = [
     ("most", Column::Number(0, MOST)),
     ("share", Column::Real(0, 1)),
     ("returns", Column::Real(0, 10)),
+    ("bolt", ANY),
 ];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -343,7 +395,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}, {}",
             spell.id,
             spell.skill,
             spell.training,
@@ -352,6 +404,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.mana,
             spell.power,
             spell.range,
+            spell.range_per_skill,
             spell.gesture,
             spell.lands,
             spell.recovers,
@@ -360,6 +413,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.most,
             spell.share,
             spell.returns,
+            spell.bolt,
         )
     });
     table(&table_name(prefix, "spells"), &COLUMNS, 1, &rows)
@@ -452,6 +506,30 @@ mod tests {
         let points = |id, roll| spell(id).points(roll);
         assert_eq!([0.0, 0.5, 0.999].map(|roll| points(7, roll)), [4, 5, 6]);
         assert_eq!([0.0, 0.999].map(|roll| points(6, roll)), [10, 25]);
+    }
+
+    #[test]
+    fn skill_makes_bolts_stronger_and_lets_them_fly_farther() {
+        let wave = spell(64);
+        assert_eq!(
+            [1, 11, 1000].map(|skill| wave.reach(skill)),
+            [30.7, 37.7, 75.0]
+        );
+        assert_eq!(
+            [0.0, 0.999].map(|roll| wave.damage(roll, false, 1, 1.0)),
+            [16, 31]
+        );
+        // Half of the most is 15.5, and 500 points are half of the least.
+        assert_eq!(wave.damage(0.0, true, 1, 1.0), 32);
+        assert_eq!(wave.damage(0.0, false, 501, 1.0), 24);
+        assert_eq!(wave.damage(0.0, false, 1, 0.66), 11);
+    }
+
+    #[test]
+    fn nobody_can_throw_a_bolt_that_does_not_exist() {
+        let wave = spell(64);
+        assert!(wave.effect().is_some());
+        assert_eq!(SpellRecord { bolt: 1, ..wave }.effect(), None);
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! All of this is what retail servers sent in January 2017.
 
 use asheron_rs::enums::{
-    AttackConditionsMask, AttackHeight, CharacterOptions1, ChatFragmentType, CombatMode,
-    DamageType, GameEvent, GameMessageGroup, PropertyInt, S2CMessage, Sound, WeenieError,
+    AttackConditionsMask, CharacterOptions1, ChatFragmentType, CombatMode, DamageType, GameEvent,
+    GameMessageGroup, PropertyInt, S2CMessage, Sound, WeenieError,
 };
 use asheron_rs::gameactions::{CombatChangeCombatMode, CombatTargetedMeleeAttack};
 use asheron_rs::gameevents::{
@@ -19,6 +19,7 @@ use asheron_rs::types::ObjectId;
 
 use super::Connection;
 use super::items::parse;
+use crate::combat::splatter;
 use crate::experience::CharacterStats;
 use crate::protocol::encode_message;
 use crate::world::fights::Fight;
@@ -32,11 +33,6 @@ const REPEAT_ATTACKS: u32 = 0x00;
 const HIT_VOLUME: f32 = 0.5;
 const WOUND_VOLUME: f32 = 1.0;
 
-/// The first of ACE's `PlayScript`s for blood, `SplatterLowLeftBack`. asheron-rs has
-/// no names for these. There are four for each height, from low to high: left back,
-/// left front, right back and right front.
-const SPLATTER: i32 = 0x5B;
-
 /// ACE's `PlayScript.ShieldUpBlue`, which asheron-rs has no name for. The captures have
 /// it too, whenever the lifestone protected a player.
 const SHIELD: i32 = 0x33;
@@ -46,16 +42,6 @@ pub(super) fn to_client_options(stats: &CharacterStats) -> CharacterOptions1 {
     let mut all = CharacterOptions1::empty();
     all.set(CharacterOptions1::AUTO_REPEAT_ATTACK, !stats.attacks_once);
     all
-}
-
-/// The script for blood where something was hit from this side.
-fn splatter(height: &AttackHeight, [is_right, is_front]: [bool; 2]) -> i32 {
-    let height = match height {
-        AttackHeight::Low => 0,
-        AttackHeight::Medium => 4,
-        AttackHeight::High => 8,
-    };
-    SPLATTER + height + i32::from(is_right) * 2 + i32::from(is_front)
 }
 
 /// What someone says who gets such a wound. That's as in the captures, and in ACE
@@ -206,6 +192,11 @@ impl Connection {
             Fight::OwnVital(index, value) => self.build_own_vital(index, value),
             Fight::Healed { healer, amount } => self.build_healed(&healer, amount),
             Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
+            Fight::Magic(text) => self.build_typed_textbox_string(&text, ChatFragmentType::Magic),
+            Fight::Launched(flying) => self.build_launch(&flying),
+            Fight::Burst(bolt) => self.build_burst(bolt),
+            // The message is the same for everything.
+            Fight::BurntOut(bolt) => self.build_player_delete_object(bolt),
             Fight::Killed(message) => self.build_event(
                 GameEvent::CombatHandleVictimNotificationEventOther,
                 &CombatHandleVictimNotificationEventOther { message },
@@ -282,6 +273,13 @@ impl Connection {
                 };
                 self.build_typed_textbox_string(text, ChatFragmentType::Magic)
             }
+            Fight::Refused { error, name } => self.build_error_about(error, &name),
+            Fight::Pacified { status, number } => {
+                let mut outputs = self.build_error(WeenieError::YouAreNonPKAgain);
+                let (id, _) = self.actor_identity();
+                outputs.extend(self.build_killer_status(id, status, number));
+                outputs
+            }
             Fight::Evaded(attacker_name) => self.build_event(
                 GameEvent::CombatHandleEvasionDefenderNotificationEvent,
                 &CombatHandleEvasionDefenderNotificationEvent { attacker_name },
@@ -314,7 +312,7 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
-    use asheron_rs::enums::CurVitalId;
+    use asheron_rs::enums::{AttackHeight, CurVitalId};
 
     use super::*;
 

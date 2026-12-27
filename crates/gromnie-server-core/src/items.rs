@@ -31,9 +31,10 @@ pub use crate::movement::Position;
 
 /// The IDs that items can have, which is ACE's range for everything that isn't
 /// a player or part of the landscape (`ObjectGuid.cs`, `DynamicMin` and
-/// `DynamicMax`). An ID is never used again, not even after the item is gone.
+/// `DynamicMax`), without those of bolts at the end: see `world::flights`. An ID is never
+/// used again, not even after the item is gone.
 pub const FIRST_ITEM_ID: u32 = 0x8000_0000;
-pub const LAST_ITEM_ID: u32 = 0xFFFF_FFFE;
+pub const LAST_ITEM_ID: u32 = 0xEFFF_FFFF;
 
 /// Whether an item can have this ID, so that it's worth looking for.
 pub(crate) fn is_item_id(id: u32) -> bool {

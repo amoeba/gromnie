@@ -39,7 +39,8 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `CommunicationTransientString`, `CommunicationTextboxString`, `CommunicationHearSpeech`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
 `CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and
-`QualitiesPrivateUpdateAttribute2ndLevel`.
+`QualitiesPrivateUpdateAttribute2ndLevel`. Bolts also use `ItemCreateObject`,
+`ItemSetState` and `ItemDeleteObject`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
@@ -80,7 +81,9 @@ uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 sound. Player Killer
 Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent`, `QualitiesUpdateInt`,
-`LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`.
+`LoginPlayerDescription`, `ItemCreateObject` and `ItemSetAppraiseInfo`, and for fights
+`CommunicationWeenieErrorWithString` and the messages of Fighting monsters in melee and
+Players who die.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |

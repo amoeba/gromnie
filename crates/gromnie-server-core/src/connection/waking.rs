@@ -22,6 +22,8 @@ impl Connection {
         let attuning = self.attuning.as_ref().map(|it| it.time_left(now));
         let recalling = self.recalling.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
+        let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
+        let bolt = bolt.map(Duration::from_secs_f64);
         let earned = self.earned_in(now);
         let loss = self.may_have_lost_house.then_some(Duration::ZERO);
         let actions = craft.into_iter().chain(loss).chain(meal).chain(healing);
@@ -31,7 +33,7 @@ impl Connection {
             .chain(attuning)
             .chain(recalling)
             .chain(casting);
-        let actions = actions.chain(errand).chain(earned);
+        let actions = actions.chain(errand).chain(earned).chain(bolt);
         talks.chain(actions).min()
     }
 
@@ -42,6 +44,7 @@ impl Connection {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
+        outputs.extend(self.go_on_with_bolts());
         let now = (self.now_fn)();
         if self.may_have_lost_house {
             outputs.extend(self.finish_loss().await);

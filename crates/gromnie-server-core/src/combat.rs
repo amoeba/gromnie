@@ -194,6 +194,21 @@ pub(crate) fn hit_location(height: &AttackHeight, roll: f64) -> DamageLocation {
     pick(parts, roll).cloned().unwrap_or(Chest)
 }
 
+/// The first of ACE's `PlayScript`s for blood, `SplatterLowLeftBack`. asheron-rs has
+/// no names for these. There are four for each height, from low to high: left back,
+/// left front, right back and right front.
+const SPLATTER: i32 = 0x5B;
+
+/// The script for blood where something was hit from this side.
+pub(crate) fn splatter(height: &AttackHeight, [is_right, is_front]: [bool; 2]) -> i32 {
+    let height = match height {
+        AttackHeight::Low => 0,
+        AttackHeight::Medium => 4,
+        AttackHeight::High => 8,
+    };
+    SPLATTER + height + i32::from(is_right) * 2 + i32::from(is_front)
+}
+
 /// One of `from`, or `None` if it's empty.
 pub(crate) fn pick<T>(from: &[T], roll: f64) -> Option<&T> {
     from.get((roll * from.len() as f64) as usize)
