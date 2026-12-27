@@ -87,6 +87,8 @@ pub(crate) struct HeritageBody {
     pub(crate) motion_table_id: u32,
     pub(crate) sound_table_id: u32,
     pub(crate) physics_table_id: u32,
+    /// How it can fight. The client doesn't attack without it.
+    pub(crate) combat_table_id: u32,
     scale_percent: u8,
 }
 
@@ -163,12 +165,20 @@ pub(crate) fn body_for(heritage_group: u32, gender: u32) -> HeritageBody {
             (13, _) => (0x0200_1a20, 0x0900_0205, 0x2000_009e, 0x3400_00a6, 60),
             _ => return body_for(DEFAULT_HERITAGE_GROUP, DEFAULT_GENDER),
         };
+    // From retail captures of January 2017.
+    // TODO: Olthoi swing like everyone else, but their table may have other motions.
+    let combat_table_id = match heritage_group {
+        12 => 0x3000_0001,
+        13 => 0x3000_0038,
+        _ => 0x3000_0000,
+    };
     HeritageBody {
         setup_id,
         motion_table_id,
         sound_table_id,
         physics_table_id,
         scale_percent,
+        combat_table_id,
     }
 }
 

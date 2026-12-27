@@ -77,7 +77,7 @@ impl Changes {
             position: false,
             jump: jump.is_some(),
             motion: match jump {
-                Some(jump) => state.motion_goes_with(&jump) && state.motion != Motion::default(),
+                Some(jump) => state.motion_goes_with(&jump) && !state.motion.is_standing(),
                 None => state.motion != Motion::default(),
             },
             gestures: Default::default(),
@@ -93,7 +93,7 @@ impl Changes {
         }
         let gestures = self.gestures[1].len() as u16;
         told.gestures = told.gestures.wrapping_sub(gestures);
-        let waits = gestures > 0 || self.state.motion != Motion::default();
+        let waits = gestures > 0 || !self.state.motion.is_standing();
         if let Some(jump) = self.state.jump.filter(|_| self.jump && waits) {
             told.movement = jump.movement_sequence;
         }
@@ -164,6 +164,7 @@ impl State {
     ) -> Option<Correction> {
         let session = self.sessions.get_mut(&character)?;
         let (from, was_hidden) = (*session.body.position(), session.body.state().hidden);
+        session.give_up();
         let correction = session.body.teleport(now, to);
         let (to, is_hidden) = (*session.body.position(), session.body.state().hidden);
         // The player has to see who's there, even if others are only told
@@ -231,8 +232,7 @@ impl Presence {
     pub(crate) fn clap(&self, now: f64) -> Option<Snapshot> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        session.body.clap(now);
-        let body = *session.body.state();
+        let body = session.body.clap(now);
         state.announce(self.character, now);
         Some(body)
     }

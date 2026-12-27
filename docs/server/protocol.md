@@ -27,7 +27,10 @@ gifts and to ignore trade requests use `CharacterPlayerOptionChangedEvent` and
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
 Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
-`ItemDeleteObject` and the messages of Examining players too. The spellbook and spell bars also use
+`ItemDeleteObject` and the messages of Examining players too. Fights with them also
+use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent`,
+`EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, and the option to repeat
+attacks uses the same messages as the one to accept gifts. The spellbook and spell bars also use
 `LoginPlayerDescription`, which is the only message that tells clients about them.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
@@ -108,6 +111,8 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Simple quests | Event | `CommunicationPopUpString` |
 | Monsters that stand still | Action | `CombatQueryHealth` |
 | Monsters that stand still | Event | `CombatQueryHealthResponse` |
+| Fighting monsters with bare hands | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
+| Fighting monsters with bare hands | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent` |
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
 | Basic crafting | Action | `InventoryUseWithTargetEvent` |
@@ -154,9 +159,9 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Admin and moderation | Action | `AdvocateTeleport`, `AdminQueryPluginListResponse`, `AdminQueryPluginResponse` |
 | Admin and moderation | S2C | `LoginAwaitingSubscriptionExpiration`, `AdminUnknownF7C2`, `AdminReceiveAccountData`, `AdminReceivePlayerData` |
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
-| Combat | Action | `CombatTargetedMeleeAttack`, `CombatTargetedMissileAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
+| Combat | Action | `CombatTargetedMissileAttack` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
-| Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent` |
+| Combat | Event | `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent` |
 | Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicPurgeBadEnchantments` |
 | Advanced crafting | Action | `InventoryCreateTinkeringTool` |

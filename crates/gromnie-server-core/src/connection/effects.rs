@@ -1,6 +1,6 @@
 //! The effects that players see and hear when someone enters the world, recalls
-//! or raises something. Clients can't choose any: there are only these, and
-//! only the server decides when to show them.
+//! or raises something. Those of fights are in `combat`. Clients can't choose any:
+//! there are only these, and only the server decides when to show them.
 //!
 //! Logging off has none of these. It's an animation: see `Body::log_out`.
 
@@ -59,10 +59,19 @@ impl Connection {
     /// A sound from the player's character that only the player hears.
     pub(super) fn build_sound(&mut self, sound_type: Sound) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
+        self.build_sound_of(id, sound_type, 1.0)
+    }
+
+    pub(super) fn build_sound_of(
+        &mut self,
+        id: u32,
+        sound_type: Sound,
+        volume: f32,
+    ) -> Vec<Vec<u8>> {
         let payload = encode_message(&EffectsSoundEvent {
             object_id: ObjectId(id),
             sound_type,
-            volume: 1.0,
+            volume,
         });
         self.build_object_message(OPCODE_EFFECTS_SOUND_EVENT, &payload)
     }
@@ -78,9 +87,14 @@ impl Connection {
     }
 
     pub(super) fn build_fireworks(&mut self, id: u32) -> Vec<Vec<u8>> {
+        self.build_script(id, WEDDING_BLISS)
+    }
+
+    /// An effect on something, by its number in ACE's `PlayScript`.
+    pub(super) fn build_script(&mut self, id: u32, script_type: i32) -> Vec<Vec<u8>> {
         let payload = encode_message(&EffectsPlayScriptType {
             object_id: ObjectId(id),
-            script_type: WEDDING_BLISS,
+            script_type,
             speed: 1.0,
         });
         self.build_object_message(OPCODE_EFFECTS_PLAY_SCRIPT_TYPE, &payload)

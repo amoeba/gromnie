@@ -85,14 +85,16 @@ impl Connection {
             ));
             return Vec::new();
         };
-        // The client asks this when nothing is selected.
-        if target == 0 {
-            return Vec::new();
-        }
+        let now = (self.now_fn)();
         let presence = self.presence.as_ref();
-        let Some(health) = presence.and_then(|p| p.health_of(target)) else {
+        // The client asks for 0 when nothing is selected.
+        let Some(health) = presence.and_then(|p| p.select(now, target)) else {
             return Vec::new();
         };
+        self.build_health(target, health)
+    }
+
+    pub(super) fn build_health(&mut self, target: u32, health: f32) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&CombatQueryHealthResponse {
             object_id: ObjectId(target),

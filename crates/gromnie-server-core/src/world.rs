@@ -37,6 +37,7 @@ use crate::time_played::Clock;
 
 pub(crate) mod character_locks;
 mod examine;
+pub(crate) mod fights;
 mod fixtures;
 mod friends;
 pub(crate) mod gifts;
@@ -262,6 +263,8 @@ pub(crate) enum Sighting {
     PutAway(u32),
     /// Another player did something with this one.
     Received(Delivery),
+    /// Something in a fight, by the player or near them.
+    Fight(fights::Fight),
 }
 
 /// Something between two players that one of them has to be told, in order.
@@ -377,6 +380,16 @@ struct Session {
     /// What others did with the player since the last look.
     deliveries: Vec<Delivery>,
     refuses_gifts: bool,
+    /// What happened in fights since the last look.
+    fights: Vec<fights::Fight>,
+    /// What the character is doing to a monster.
+    attack: Option<fights::Attack>,
+    /// When its last swing ended.
+    swung_at: f64,
+    /// Whether it only swings once each time that the player attacks.
+    attacks_once: bool,
+    /// The monster that the player selected.
+    watched: Option<fights::Watched>,
     /// What the character has in its hands.
     held: Vec<Item>,
     ignores_trades: bool,
@@ -459,6 +472,8 @@ impl World {
         let mut state = self.lock();
         self.close_doors(&mut state, now);
         state.finish_leaving(now);
+        state.go_on_fighting(now);
+        state.tell_health(now);
         state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
         state.deliver(outbox);
@@ -650,6 +665,11 @@ impl World {
                 waits_for_page: false,
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
+                fights: Vec::new(),
+                attack: None,
+                swung_at: f64::NEG_INFINITY,
+                attacks_once: stats.attacks_once,
+                watched: None,
                 held: Vec::new(),
                 ignores_trades: stats.ignores_trades,
                 has_allegiance_news: false,
@@ -881,9 +901,9 @@ impl Presence {
             return None;
         }
         session.leaves_at = Some(now + LEAVING_TIME);
-        session.body.log_out();
+        session.attack = None;
+        let own = session.body.log_out();
         let shown = session.body.take_visibility();
-        let body = *session.body.state();
         // What was played and not stored counts when the character comes back.
         let seconds = std::mem::take(&mut session.clock).take();
         let played = Played {
@@ -893,7 +913,7 @@ impl Presence {
         state.keep_played(self.character, played);
         state.end_trade(self.character);
         state.announce(self.character, now);
-        Some((shown, body))
+        Some((shown, own))
     }
 
     /// Leave the world at once, even while logging off.
@@ -1143,6 +1163,12 @@ impl Presence {
         let own = session.body.take_visibility();
         let mut sightings: Vec<_> = own.map(Sighting::Shown).into_iter().collect();
         let deliveries = std::mem::take(&mut session.deliveries);
+        let fights = std::mem::take(&mut session.fights);
+        // These come first, as whoever swings can move on afterwards.
+        let fights = fights
+            .into_iter()
+            .filter(|fight| fight.is_seen_by(self.character, &mut self.seen, &self.seen_monsters));
+        sightings.extend(fights.map(Sighting::Fight));
         // The client gets to know these again, so whoever holds them has to come
         // after that.
         let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
@@ -1412,6 +1438,7 @@ mod tests {
                 format!("{} from {}", gift.item.id, gift.from)
             }
             Sighting::Received(Delivery::Trade(event)) => format!("{event:?}"),
+            Sighting::Fight(fight) => format!("{fight:?}"),
         };
         sightings.iter().map(name).collect()
     }
