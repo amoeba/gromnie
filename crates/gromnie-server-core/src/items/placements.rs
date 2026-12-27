@@ -84,20 +84,19 @@ impl PlacementRecord {
     }
 }
 
-/// Brogord's Axe, and Letter to Ryndya.
+/// Brogord's Axe, and Letter to Ryndya, in the Cave of Alabree. Where they lie, and
+/// that they came back 25 seconds after someone took them, is from retail captures of
+/// January 2017.
 ///
-/// TODO: These are temporary. In retail, both were in the Cave of Alabree near
-/// Holtburg, at 0x0162018C (89.5741, -162.328, 6) and 0x0162013D (32.8556, -152.551,
-/// 6.079). For now, they lie a few steps from where new characters start in
-/// Holtburg. They came back 25 seconds after someone took them.
+/// TODO: These are temporary, until there's data for all of them.
 pub fn temporary() -> [PlacementRecord; 2] {
     let axe = PlacementRecord {
         id: 1,
         class: 5027,
-        cell: 0xA9B4_0019,
-        x: 87.0,
-        y: 8.1,
-        z: 94.005,
+        cell: 0x0162_018C,
+        x: 89.5741,
+        y: -162.328,
+        z: 6.0,
         qw: 0.917711,
         qz: -0.397248,
         respawn: 25,
@@ -106,7 +105,10 @@ pub fn temporary() -> [PlacementRecord; 2] {
     let letter = PlacementRecord {
         id: 2,
         class: 30492,
-        y: 6.1,
+        cell: 0x0162_013D,
+        x: 32.8556,
+        y: -152.551,
+        z: 6.079,
         qw: 0.408488,
         qz: -0.912764,
         min_delta: stamps::temporary_wait(stamps::LETTER_QUEST),
@@ -159,12 +161,10 @@ mod tests {
     use crate::items::definitions::{by_class, temporary as definitions};
 
     #[test]
-    fn the_temporary_items_are_in_sight_of_new_characters() {
+    fn the_temporary_items_are_quests_that_take_20_hours() {
         let definitions = by_class(definitions().into());
         for record in temporary() {
             let placement = record.placement(&definitions).unwrap();
-            assert_eq!(placement.position.cell, Position::HOLTBURG.cell);
-            assert!(Position::HOLTBURG.can_see(&placement.position, false));
             assert_eq!(placement.quest.unwrap().wait, 72_000);
         }
     }

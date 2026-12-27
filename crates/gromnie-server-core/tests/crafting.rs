@@ -643,6 +643,36 @@ async fn an_npc_can_talk_while_someone_claps() {
     }
 }
 
+/// The NPC keeps it, and only what's left is used.
+#[tokio::test]
+async fn an_npc_can_take_what_someone_crafts_with() {
+    let npc = wanting(FLOUR, 200);
+    for amount in [1, 2] {
+        let test = Test::with_npcs(vec![npc.clone()]).await;
+        let flour = test.give(FLOUR, amount).await;
+        let water = test.give(WATER, 3).await;
+        let mut ari = test.play().await;
+        ari.send(use_on(flour, water)).await;
+        let received = told(&ari.send(give(npc.id, flour, 1)).await);
+        assert!(received.contains(&Told::Says(npc.id, "Thanks!".into())));
+        assert_eq!(received.contains(&Told::Gone(flour)), amount == 1);
+
+        // The clap is over, and the reward comes right after that.
+        let crafted = read_answers(&ari.wake().await);
+        let has = if amount == 1 {
+            assert_eq!(crafted, [Done(WeenieError::None)]);
+            vec![(water, 3, 0)]
+        } else {
+            assert!(crafted.contains(&Item(Told::Gone(flour))), "{crafted:?}");
+            vec![(water, 2, 0), (water + 1, 1, 0)]
+        };
+        assert_eq!(test.has().await, has);
+        assert_eq!(told(&ari.wake().await).len(), 3);
+        let stats = test.store.inner.get_stats(test.ari).await.unwrap();
+        assert_eq!(stats.unwrap().total_experience, 1200);
+    }
+}
+
 /// That's what retail said to someone who was busy. It didn't do it later.
 #[tokio::test]
 async fn nobody_starts_another_craft_while_they_clap() {

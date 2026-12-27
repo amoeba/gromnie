@@ -31,6 +31,7 @@ fn axe() -> PlacementRecord {
     let [axe, _] = temporary();
     let [x, y, z] = SPAWN;
     PlacementRecord {
+        cell: SPAWN_CELL,
         x: x + 1.0,
         y,
         z,
