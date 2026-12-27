@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::Appearance;
 use crate::examine::Traits;
-use crate::experience::CharacterStats;
+use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::items::Item;
 use crate::looks::tables::Look;
@@ -37,6 +37,7 @@ use crate::time_played::Clock;
 pub(crate) mod character_locks;
 mod examine;
 pub(crate) mod fights;
+mod foes;
 mod friends;
 pub(crate) mod gifts;
 pub(crate) mod ground;
@@ -240,7 +241,8 @@ pub(crate) enum Sighting {
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
     NpcAppeared(Arc<Npc>),
-    MonsterAppeared(Arc<Monster>),
+    /// The number is that of its latest motion.
+    MonsterAppeared(Arc<Monster>, u16),
     PortalAppeared(Arc<Portal>),
     Moved(u32, Changes),
     /// Someone looks different. The number is that of the change.
@@ -381,6 +383,8 @@ struct Session {
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
     /// The monster that the player selected.
+    /// What the vitals were when they were last taken in order to store them.
+    taken_vitals: Option<[u32; VITALS_COUNT]>,
     watched: Option<fights::Watched>,
     /// What the character has in its hands.
     held: Vec<Item>,
@@ -461,6 +465,7 @@ impl World {
         let mut state = self.lock();
         state.finish_leaving(now);
         state.go_on_fighting(now);
+        state.go_on_with_monsters(now);
         state.tell_health(now);
         state.end_distant_trades();
         let outbox = state.fellowships.expire(now);
@@ -525,20 +530,26 @@ impl World {
             let played = session.take_played();
             progress.seconds = progress.seconds.saturating_add(played.seconds);
             progress.place = played.place;
+            progress.vitals = played.vitals;
         }
         progress
     }
 
     /// Give back what `take_played` returned and what couldn't be stored, to
     /// whoever plays the character now or next.
-    pub(crate) fn return_played(&self, character: u32, progress: Played) {
+    pub(crate) fn return_played(&self, character: u32, mut progress: Played) {
         let mut state = self.lock();
         match state.sessions.get_mut(&character) {
-            // It has a newer place.
+            // It has a newer place, and newer vitals.
             Some(session) if session.leaves_at.is_none() => {
                 session.clock.put_back(progress.seconds);
             }
-            _ => state.keep_played(character, progress),
+            _ => {
+                // If there are vitals here, they're from after it began to leave.
+                let newer = state.unsaved.get(&character).and_then(|it| it.vitals);
+                progress.vitals = newer.or(progress.vitals);
+                state.keep_played(character, progress);
+            }
         }
     }
 
@@ -583,10 +594,10 @@ impl World {
     pub(crate) fn enter(
         self: &Arc<Self>,
         now: f64,
-        fellow: Fellow,
+        mut fellow: Fellow,
         appearance: impl Into<Appearance>,
         account: String,
-        stats: CharacterStats,
+        mut stats: CharacterStats,
         place: Option<Position>,
     ) -> Presence {
         let appearance = appearance.into();
@@ -594,7 +605,6 @@ impl World {
         let home = stats.starting_town.position();
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
         let character = fellow.id;
-        let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
         let mut state = self.lock();
         // Hosts may not call `expire` while nobody is connected.
         state.finish_leaving(now);
@@ -609,6 +619,13 @@ impl World {
         clock.put_back(unsaved.seconds);
         // The session before it can have moved after `place` was stored.
         let place = unsaved.place.or(place).unwrap_or(home);
+        let known = stats.current_vitals();
+        if let Some(vitals) = unsaved.vitals {
+            stats.set_vitals(vitals);
+        }
+        fellow.vitals = stats.current_vitals();
+        let has_other_vitals = fellow.vitals != known;
+        let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
         let mut body = Body::enter(now, home, place);
         body.run_rate = stats.run_rate();
         state.last_token += 1;
@@ -656,6 +673,7 @@ impl World {
                 fights: Vec::new(),
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
+                taken_vitals: None,
                 attacks_once: stats.attacks_once,
                 watched: None,
                 held: Vec::new(),
@@ -666,6 +684,9 @@ impl World {
                 behind: false,
             },
         );
+        if has_other_vitals && let Some(session) = state.sessions.get_mut(&character) {
+            session.tell_own_health();
+        }
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
         state.tell_near([place; 2], Some(character));
@@ -712,9 +733,11 @@ impl Drop for Hold {
 impl Session {
     /// What there is to store about it. The time counts once.
     fn take_played(&mut self) -> Played {
+        self.taken_vitals = Some(self.details.traits.vitals);
         Played {
             seconds: self.clock.take(),
             place: Some(self.body.ground()),
+            vitals: self.taken_vitals,
         }
     }
 
@@ -779,6 +802,7 @@ impl State {
             let unsaved = self.unsaved.entry(character).or_default();
             unsaved.seconds = unsaved.seconds.saturating_add(progress.seconds);
             unsaved.place = progress.place.or(unsaved.place);
+            unsaved.vitals = progress.vitals.or(unsaved.vitals);
         }
     }
 
@@ -798,10 +822,13 @@ impl State {
     fn leave(&mut self, character: u32) {
         self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
+            let taken = session.taken_vitals;
             let mut progress = session.take_played();
             if session.leaves_at.is_some() {
-                // Whoever logged it off stores that.
+                // Whoever logged it off stores that. But monsters can hit it until it's
+                // gone.
                 progress.place = None;
+                progress.vitals = progress.vitals.filter(|_| progress.vitals != taken);
             }
             self.keep_played(character, progress);
             self.watch.leave(character, &session.friends);
@@ -891,11 +918,7 @@ impl Presence {
         let shown = session.body.take_visibility();
         // What was played and not stored counts when the character comes back.
         let seconds = std::mem::take(&mut session.clock).take();
-        let played = Played {
-            seconds,
-            place: None,
-        };
-        state.keep_played(self.character, played);
+        state.keep_played(self.character, Played::for_seconds(seconds));
         state.end_trade(self.character);
         state.announce(self.character, now);
         Some((shown, own))
@@ -1119,10 +1142,11 @@ impl Presence {
     }
 
     /// Change what others see of this character.
-    pub(crate) fn update(&self, now: f64, fellow: Fellow) {
+    pub(crate) fn update(&self, now: f64, mut fellow: Fellow) {
         if let Some(mut state) = self.world() {
             if let Some(session) = state.sessions.get_mut(&self.character) {
                 session.member.level = fellow.level;
+                fellow.vitals = session.details.traits.vitals;
             }
             state
                 .allegiances
@@ -1404,7 +1428,7 @@ mod tests {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
             Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
-            Sighting::MonsterAppeared(monster) => format!("monster {}", monster.id),
+            Sighting::MonsterAppeared(monster, _) => format!("monster {}", monster.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
             Sighting::Moved(id, _) => format!("{id}"),
             Sighting::Restyled(id, ..) => format!("*{id}"),

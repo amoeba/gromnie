@@ -142,7 +142,8 @@ this: the client never offers it items, and using it opens the shop. `quests` an
 
 Monsters work the same way, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
-NPC.
+NPC. `monster_attacks` has the ways in which each class attacks. Without any, a monster
+doesn't fight back.
 
 So do portals, with `portal_definitions` and `portal_placements`. A definition also
 says where the portal leads (`to_cell` and so on), and from which level to which

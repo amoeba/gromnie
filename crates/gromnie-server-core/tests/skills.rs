@@ -11,7 +11,6 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::hand_ins::HandIn;
-use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -277,13 +276,8 @@ impl Store for TestStore {
         self.inner.world_info()
     }
 
-    fn save_played(
-        &self,
-        id: u32,
-        seconds: u32,
-        place: Option<Position>,
-    ) -> StoreFuture<'_, Played> {
-        self.inner.save_played(id, seconds, place)
+    fn save_played(&self, id: u32, progress: Played) -> StoreFuture<'_, Played> {
+        self.inner.save_played(id, progress)
     }
 
     fn get_role<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Role> {

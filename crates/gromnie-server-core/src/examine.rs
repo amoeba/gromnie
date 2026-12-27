@@ -24,7 +24,9 @@ pub struct Disclosure {
 }
 
 /// What matters about a character when it examines someone, or is examined.
-/// It changes when the player trains something or picks a title.
+/// It changes when the player trains something or picks a title. The vitals change in
+/// fights, and what they are in here is right while the character is in the world. In
+/// `CharacterStats` is only what they were at the start.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Traits {
     pub(crate) attributes: [u32; ATTRIBUTES_COUNT],
@@ -38,6 +40,8 @@ pub(crate) struct Traits {
     pub(crate) deception: u32,
     /// How good the character is at fighting with bare hands.
     pub(crate) unarmed: u32,
+    /// How good it is at evading melee attacks.
+    pub(crate) melee_defense: u32,
 }
 
 impl Traits {
@@ -57,6 +61,7 @@ impl Traits {
             assess_person: skill(ASSESS_PERSON),
             deception: skill(DECEPTION),
             unarmed: stats.unarmed_skill(),
+            melee_defense: stats.melee_defense(),
         }
     }
 }

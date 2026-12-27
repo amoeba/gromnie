@@ -156,6 +156,8 @@ pub(crate) struct FlowState {
     pub(crate) attribute_sequence: [u8; 6],
     /// Per-vital update sequence numbers (1-based, per vital).
     pub(crate) vital_sequence: [u8; 3],
+    /// The same for how much health there is.
+    pub(crate) health_sequence: u8,
     /// Per-property-int64 update sequence numbers: [TotalExperience, AvailableExperience].
     pub(crate) int64_sequence: [u8; 2],
     pub(crate) skill_updates: SkillUpdates,
@@ -239,6 +241,7 @@ impl FlowState {
             dropped: 0,
             attribute_sequence: [0; 6],
             vital_sequence: [0; 3],
+            health_sequence: 0,
             int64_sequence: [0; 2],
             skill_updates: SkillUpdates::default(),
             afk_sequence: 0,
@@ -277,6 +280,7 @@ impl FlowState {
         self.game_event_sequence = 0;
         self.attribute_sequence = [0; 6];
         self.vital_sequence = [0; 3];
+        self.health_sequence = 0;
         self.int64_sequence = [0; 2];
         self.skill_updates.forget_character();
         self.afk_sequence = 0;

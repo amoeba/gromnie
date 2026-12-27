@@ -5,7 +5,8 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::Position;
 use gromnie_server_core::store::{
-    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, WorldInfo,
+    AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Played, Store,
+    WorldInfo,
 };
 
 /// The ID of the first character in a new store.
@@ -279,7 +280,11 @@ async fn time_played_adds_up_to_a_limit() {
             (2, 0, 7),
         ] {
             assert_eq!(
-                store.save_played(id, seconds, None).await.unwrap().seconds,
+                store
+                    .save_played(id, Played::for_seconds(seconds))
+                    .await
+                    .unwrap()
+                    .seconds,
                 total
             );
         }
@@ -287,7 +292,7 @@ async fn time_played_adds_up_to_a_limit() {
 }
 
 #[tokio::test]
-async fn a_place_stays_until_there_is_a_newer_one() {
+async fn places_and_vitals_stay_until_there_are_newer_ones() {
     let place = |text| Position::from_text(text).unwrap();
     let [town, cave] = ["2847146009 84 7.1 94.005 1 0", "23200209 60 -10 12 0 -1"].map(place);
     for store in [
@@ -301,24 +306,49 @@ async fn a_place_stays_until_there_is_a_newer_one() {
             (1, None, Some(town)),
             (1, Some(cave), Some(cave)),
         ] {
-            assert_eq!(store.save_played(id, 0, new).await.unwrap().place, stored);
+            let progress = Played {
+                place: new,
+                ..Played::default()
+            };
+            assert_eq!(store.save_played(id, progress).await.unwrap().place, stored);
+        }
+        for (new, stored) in [
+            (None, None),
+            (Some([0, 5, u32::MAX]), Some([0, 5, u32::MAX])),
+            (None, Some([0, 5, u32::MAX])),
+            (Some([7, 6, 5]), Some([7, 6, 5])),
+        ] {
+            let progress = Played {
+                vitals: new,
+                ..Played::default()
+            };
+            let played = store.save_played(1, progress).await.unwrap();
+            assert_eq!((played.vitals, played.place), (stored, Some(cave)));
         }
     }
 }
 
 #[tokio::test]
-async fn a_stored_place_that_makes_no_sense_counts_as_none() {
+async fn places_and_vitals_that_make_no_sense_count_as_none() {
     use gromnie_server_storage::SqliteStore;
     let dir = std::env::temp_dir().join(format!("gromnie-places-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     drop(SqliteStore::open_file(&dir).unwrap());
     let database = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
-    for text in ["", "home", "2847146009 500 7.1 94.005 1 0", "0 0 0 0 1 0"] {
-        let sql = "INSERT OR REPLACE INTO character_played VALUES (?1, 60, ?2)";
-        database.execute(sql, (FIRST_ID, text)).unwrap();
+    for (text, vitals) in [
+        ("", ""),
+        ("home", "50 50"),
+        ("2847146009 500 7.1 94.005 1 0", "50 50 50 50"),
+        ("0 0 0 0 1 0", "50 -1 50"),
+    ] {
+        let sql = "INSERT OR REPLACE INTO character_played VALUES (?1, 60, ?2, ?3)";
+        database.execute(sql, (FIRST_ID, text, vitals)).unwrap();
         let store = SqliteStore::open_file(&dir).unwrap();
-        let played = store.save_played(FIRST_ID, 0, None).await.unwrap();
-        assert_eq!((played.seconds, played.place), (60, None), "{text:?}");
+        let played = store
+            .save_played(FIRST_ID, Played::default())
+            .await
+            .unwrap();
+        assert_eq!(played, Played::for_seconds(60), "{text:?} {vitals:?}");
     }
     drop(database);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -348,13 +378,21 @@ async fn an_older_database_gets_a_table_for_time_played() {
 
     let store = SqliteStore::open_file(&dir).unwrap();
     assert_eq!(
-        store.save_played(FIRST_ID, 60, None).await.unwrap().seconds,
+        store
+            .save_played(FIRST_ID, Played::for_seconds(60))
+            .await
+            .unwrap()
+            .seconds,
         60
     );
     drop(store);
     let store = SqliteStore::open_file(&dir).unwrap();
     assert_eq!(
-        store.save_played(FIRST_ID, 0, None).await.unwrap().seconds,
+        store
+            .save_played(FIRST_ID, Played::default())
+            .await
+            .unwrap()
+            .seconds,
         60
     );
     assert_eq!(store.list_characters("one").await.unwrap().len(), 1);

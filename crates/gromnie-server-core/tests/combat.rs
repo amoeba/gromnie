@@ -1,4 +1,4 @@
-//! Integration tests for fighting monsters with bare hands. The messages are those
+//! Integration tests for fights between players and monsters. The messages are those
 //! that retail servers sent in January 2017.
 
 #[allow(dead_code, reason = "each test crate uses its own part")]
@@ -7,16 +7,19 @@ mod common;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, Command, DamageType, GameAction, GameEvent, MovementOption,
-    PropertyDataId, PropertyInt, Sound, StanceMode, WeenieError,
+    AttackHeight, CombatMode, Command, CurVitalId, DamageType, GameAction, GameEvent,
+    MovementOption, PropertyDataId, PropertyInt, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
-    CombatHandleEvasionAttackerNotificationEvent, CombatQueryHealthResponse,
+    CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
+    CombatHandleEvasionDefenderNotificationEvent, CombatQueryHealthResponse,
     LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
-    EffectsPlayScriptType, EffectsSoundEvent, MovementSetObjectMovement, QualitiesPrivateUpdateInt,
+    EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject, MovementSetObjectMovement,
+    QualitiesPrivateUpdateAttribute2nd, QualitiesPrivateUpdateAttribute2ndLevel,
+    QualitiesPrivateUpdateInt,
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, events, words};
@@ -33,11 +36,15 @@ const INT: u32 = 0x02CD;
 const HIT: u32 = GameEvent::CombatHandleAttackerNotificationEvent as u32;
 const MISS: u32 = GameEvent::CombatHandleEvasionAttackerNotificationEvent as u32;
 const DESCRIPTION: u32 = GameEvent::LoginPlayerDescription as u32;
+const HURT: u32 = GameEvent::CombatHandleDefenderNotificationEvent as u32;
+const EVADED: u32 = GameEvent::CombatHandleEvasionDefenderNotificationEvent as u32;
+const OWN_HEALTH: u32 = 0x02E9;
 const DONE: u32 = GameEvent::CombatHandleAttackDoneEvent as u32;
 const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 
 /// A drudge that stands 2 m north of where characters enter the world, and faces
-/// north. Somebody without any training hits it about every other time.
+/// north. Somebody without any training hits it about every other time. It doesn't
+/// fight back.
 fn dummy() -> MonsterRecord {
     let [drudge, _] = temporary();
     MonsterRecord {
@@ -47,7 +54,19 @@ fn dummy() -> MonsterRecord {
         qz: 0.0,
         health: 1000,
         melee_defense: 0,
+        attacks: Vec::new(),
         ..drudge
+    }
+}
+
+/// The same drudge, but it fights back. It hits somebody without any training about
+/// every other time.
+fn fighter() -> MonsterRecord {
+    let [drudge, _] = temporary();
+    MonsterRecord {
+        melee_attack: 7,
+        attacks: drudge.attacks,
+        ..dummy()
     }
 }
 
@@ -521,4 +540,203 @@ async fn hands_have_to_be_empty() {
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::NonCombat);
     assert_eq!(told_mode(&received), [peace]);
+}
+
+/// All messages of one kind.
+fn all<T: asheron_rs::readers::ACDataType>(received: &[Received], opcode: u32) -> Vec<T> {
+    let messages = received.iter().filter(|message| message.0 == opcode);
+    messages.map(|(_, payload)| read(payload)).collect()
+}
+
+/// What the client is told about its own health.
+fn own_health(received: &[Received]) -> Vec<u32> {
+    let levels = all::<QualitiesPrivateUpdateAttribute2ndLevel>(received, OWN_HEALTH);
+    assert!(levels.iter().all(|it| it.key == CurVitalId::CurrentHealth));
+    levels.iter().map(|it| it.value).collect()
+}
+
+/// Get someone hurt, and return how much health they have left.
+async fn get_hurt(server: &Server, player: &mut Player) -> u32 {
+    let received = pass(server, player, 20);
+    let left = own_health(&received).last().copied();
+    let left = left.expect("the drudge should hit someone in 20 seconds");
+    assert!(left < 50, "{left}");
+    left
+}
+
+#[tokio::test]
+async fn monsters_attack_players_who_come_close() {
+    let monster = fighter();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    // Far enough away to be left alone
+    bo.send(stand_at(2, [SPAWN[0], SPAWN[1] - 5.0, SPAWN[2]]))
+        .await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    pass(&server, &mut bo, 1);
+    let (mut received, mut seen) = (Vec::new(), Vec::new());
+    for _ in 0..25 {
+        received.extend(pass(&server, &mut ari, 1));
+        seen.extend(bo.pushed());
+    }
+
+    let swing = free_motions(&received, monster.id).remove(0);
+    assert_eq!(swing.stance, StanceMode::HandCombat);
+    assert_eq!(swing.state.flags, 0xC1);
+    assert_eq!(swing.state.turn_speed, Some(2.25));
+    assert_eq!(swing.option_flags, MovementOption::StickToObject);
+    assert_eq!(swing.sticky_object.map(|it| it.0), Some(id));
+    let swung = swings(&received, monster.id);
+    assert!((12..=35).contains(&swung.len()), "{}", swung.len());
+    let ways = [
+        Command::AttackHigh1,
+        Command::AttackMed1,
+        Command::AttackMed2,
+        Command::AttackLow1,
+    ];
+    for (command, _, speed) in &swung {
+        assert!(ways.contains(command), "{command:?}");
+        // In the captures, with quickness 110
+        assert!((speed - 1.5789).abs() < 1e-4);
+    }
+    assert!(swung.is_sorted_by(|a, b| a.1 < b.1));
+    let others = swings(&seen, monster.id);
+    assert!(others.len() + 1 >= swung.len());
+
+    let hits = events(&received, HURT);
+    let evaded = events(&received, EVADED);
+    assert!(!hits.is_empty() && !evaded.is_empty());
+    assert!(hits.len() + evaded.len() <= swung.len());
+    let evaded: CombatHandleEvasionDefenderNotificationEvent = read(&evaded[0]);
+    assert_eq!(evaded.attacker_name, "Drudge Skulker");
+    let mut health = 50;
+    let levels = own_health(&received);
+    assert_eq!(levels.len(), hits.len());
+    let mut blood = all::<EffectsPlayScriptType>(&received, SCRIPT).into_iter();
+    for (hit, level) in hits.iter().zip(levels) {
+        let hit: CombatHandleDefenderNotificationEvent = read(hit);
+        assert_eq!(hit.attacker_name, "Drudge Skulker");
+        assert_eq!(hit.type_, DamageType::BLUDGEONING);
+        // 2 or 3 at most, or twice that, with strength 70
+        assert!((1..=7).contains(&hit.damage), "{}", hit.damage);
+        assert_eq!(hit.critical, hit.damage > 3);
+        assert_eq!(hit.damage_percent, f64::from(hit.damage) / 55.0);
+        health = u32::max(health - hit.damage, 1);
+        assert_eq!(level, health);
+
+        let blood = blood.next().expect("blood for each hit");
+        assert_eq!(blood.object_id.0, id);
+        // The location goes with the height: low, or medium. In front of the player,
+        // and right in the middle, which counts as left.
+        let is_low = blood.script_type == 0x5C;
+        assert!(is_low || blood.script_type == 0x60, "{blood:?}");
+        let location = hit.location.clone() as u32;
+        let parts = if is_low { 6..=8 } else { 1..=6 };
+        assert!(parts.contains(&location), "{location}");
+        let expected = 2.0 * hit.damage as f32 / 55.0;
+        assert!((blood.speed - expected).abs() <= 1.0 / 55.0, "{blood:?}");
+    }
+    for received in [&received, &seen] {
+        let sounds: Vec<EffectsSoundEvent> = all(received, SOUND);
+        assert_eq!(sounds.len(), hits.len());
+        for sound in sounds {
+            assert_eq!(sound.object_id.0, id);
+            assert_eq!((sound.sound_type, sound.volume), (Sound::HitFlesh1, 0.5));
+        }
+        let blood: Vec<EffectsPlayScriptType> = all(received, SCRIPT);
+        assert_eq!(blood.len(), hits.len());
+    }
+    // Only the player who's in the fight hears about the rest.
+    assert!(events(&seen, HURT).is_empty() && events(&seen, EVADED).is_empty());
+    assert!(own_health(&seen).is_empty());
+}
+
+#[tokio::test]
+async fn monsters_calm_down_once_nobody_is_close() {
+    let monster = fighter();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, _) = enter(&server, "ari").await;
+    let received = pass(&server, &mut ari, 5);
+    assert!(!swings(&received, monster.id).is_empty());
+    let away = [SPAWN[0], SPAWN[1] - 5.0, SPAWN[2]];
+    ari.send(stand_at(2, away)).await;
+    let received = pass(&server, &mut ari, 5);
+    let last = free_motions(&received, monster.id).pop().unwrap();
+    assert_eq!(last.stance, StanceMode::NonCombat);
+    assert!(last.state.commands.is_empty());
+    let received = pass(&server, &mut ari, 20);
+    assert!(motions(&received, monster.id).is_empty());
+
+    // Someone who comes later has to see its next motion, so they know the number of
+    // the last one.
+    let cy = server.add("cy", "cy").await;
+    let received = server.log_in("cy").await.enter(cy).await;
+    let created: Vec<ItemCreateObject> = all(&received, 0xF745);
+    let created = created.iter().find(|it| it.object_id.0 == monster.id);
+    let number = created
+        .unwrap()
+        .physics_description
+        .object_movement_sequence;
+    assert_eq!(number, last.object_movement_sequence);
+}
+
+#[tokio::test]
+async fn wounds_stay_when_a_player_leaves() {
+    let monster = fighter();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, id) = enter(&server, "ari").await;
+    let left = get_hurt(&server, &mut ari).await;
+    let away = [SPAWN[0], SPAWN[1] - 9.0, SPAWN[2]];
+    ari.send(stand_at(2, away)).await;
+    ari.log_off().await;
+    let described = |received: &[Received]| -> u32 {
+        let description: LoginPlayerDescription = read(&events(received, DESCRIPTION)[0]);
+        let attributes = description.qualities.attributes.unwrap();
+        attributes.health.unwrap().current
+    };
+    assert_eq!(described(&ari.enter(id).await), left);
+
+    // Another connection takes over.
+    let mut second = server.log_in("ari").await;
+    assert_eq!(described(&second.enter(id).await), left);
+}
+
+/// Training doesn't heal, and nobody is told that it did.
+#[tokio::test]
+async fn training_does_not_change_how_much_health_is_left() {
+    let monster = fighter();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    bo.send(stand_at(2, [SPAWN[0], SPAWN[1] - 5.0, SPAWN[2]]))
+        .await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    let left = get_hurt(&server, &mut ari).await;
+    let away = [SPAWN[0], SPAWN[1] - 6.0, SPAWN[2]];
+    ari.send(stand_at(2, away)).await;
+    let train = GameAction::TrainTrainAttribute2nd as u32;
+    let received = ari.send(game_action(train, &words(&[1, 1000]))).await;
+    let raised: Vec<QualitiesPrivateUpdateAttribute2nd> = all(&received, 0x02E7);
+    let raised = &raised[0].value;
+    assert!(raised.attribute.points_raised > 0);
+    assert_eq!(raised.current, left);
+    bo.pushed();
+    let max = 55 + raised.attribute.points_raised;
+    let seen = health(&mut bo, id).await;
+    assert!((seen - left as f32 / max as f32).abs() < 1e-6, "{seen}");
+}
+
+/// As with monsters, about every 5 seconds.
+#[tokio::test]
+async fn players_see_the_health_of_someone_they_selected_go_down() {
+    let monster = fighter();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    bo.send(stand_at(2, [SPAWN[0], SPAWN[1] - 5.0, SPAWN[2]]))
+        .await;
+    let (_ari, id) = enter(&server, "ari").await;
+    pass(&server, &mut bo, 1);
+    let before = health(&mut bo, id).await;
+    let told = healths(&pass(&server, &mut bo, 20));
+    assert!((1..=4).contains(&told.len()), "{told:?}");
+    assert!(told.iter().all(|it| it.0 == id && it.1 < before));
 }

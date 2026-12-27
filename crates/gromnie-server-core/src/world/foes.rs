@@ -1,0 +1,493 @@
+//! How monsters fight back: they attack players who come close.
+//!
+//! They don't walk, so they only fight those they can reach from where they stand.
+//! Like the rest of a fight, all of this happens in `World::expire`, and there's
+//! nothing to do for a monster that nobody is near.
+//!
+//! TODO: In retail and in ACE, a monster only looks for another target from time to
+//! time, and prefers those who are close or hurt it most. Here, it can be anyone in
+//! reach each time.
+
+use asheron_rs::enums::AttackHeight;
+
+use super::State;
+use super::examine::roll;
+use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
+use super::monsters::Living;
+use crate::combat::{
+    CRITICAL_CHANCE, UNARMED_TIME, hit_chance, hit_location, monster_damage, pick, points,
+    swing_speed,
+};
+use crate::monsters::Attack;
+use crate::movement::{Position, Snapshot};
+
+/// The longest pause between two swings, in seconds. It's random. ACE has the same
+/// unless a monster has another one, and it fits the captures of Drudge Skulkers: half
+/// of their swings came up to half a second after the one before ended.
+const LONGEST_PAUSE: f64 = 1.0;
+
+/// What a monster in a fight does.
+#[derive(Clone, Debug)]
+pub(super) enum Stage {
+    /// It swings at this time.
+    Waiting(f64),
+    /// The hit lands at the first time, unless it did already, and the swing ends at
+    /// the second one.
+    Swinging {
+        target: u32,
+        attack: Attack,
+        lands: Option<f64>,
+        ends: f64,
+    },
+}
+
+fn pause() -> f64 {
+    roll() * LONGEST_PAUSE
+}
+
+impl Living {
+    fn state(&self) -> Snapshot {
+        let mut state = Snapshot::at(self.monster.position);
+        state.motion.fights = self.is_roused;
+        state.sequences.movement = self.motions;
+        state.sequences.gestures = self.motions;
+        state
+    }
+
+    /// Start with another motion.
+    fn moves(&mut self, fights: bool) -> Snapshot {
+        self.is_roused = fights;
+        self.motions = self.motions.wrapping_add(1);
+        self.state()
+    }
+
+    /// Each height that the monster can attack at is as likely, and then each way to do
+    /// that. That's as in ACE (`GetCombatManeuver` in `Monster_Melee.cs`), and as often
+    /// as in the captures.
+    fn pick_attack(&self) -> Option<Attack> {
+        let mut heights: Vec<&AttackHeight> = Vec::new();
+        for attack in &self.monster.attacks {
+            if !heights.contains(&&attack.height) {
+                heights.push(&attack.height);
+            }
+        }
+        let height = *pick(&heights, roll())?;
+        let attacks = self.monster.attacks.iter();
+        let attacks: Vec<&Attack> = attacks.filter(|it| it.height == *height).collect();
+        pick(&attacks, roll()).copied().cloned()
+    }
+}
+
+impl State {
+    /// Do what's due for all monsters.
+    pub(super) fn go_on_with_monsters(&mut self, now: f64) {
+        if self.sessions.is_empty() {
+            return;
+        }
+        let places = self.sessions.values().map(|it| *it.body.position());
+        let places: Vec<Position> = places.collect();
+        let busy = self.monsters.in_a_fight_or_near(&places);
+        for id in busy {
+            self.go_on_with_monster(id, now);
+        }
+    }
+
+    fn go_on_with_monster(&mut self, id: u32, now: f64) {
+        // Each step makes the next one due later, so this ends. A swing with the pause
+        // before it has three.
+        const MOST_STEPS: usize = 6;
+        for _ in 0..MOST_STEPS {
+            let Some(living) = self.monsters.get_mut(id) else {
+                return;
+            };
+            match &mut living.stage {
+                None => {
+                    if self.in_reach_of(id).is_empty() {
+                        return;
+                    }
+                    if let Some(living) = self.monsters.get_mut(id) {
+                        living.stage = Some(Stage::Waiting(now + pause()));
+                    }
+                }
+                Some(Stage::Waiting(at)) if is_due(*at, now) => {
+                    let at = since(*at, now);
+                    self.swing_at_someone(id, at);
+                }
+                Some(Stage::Swinging {
+                    target,
+                    attack,
+                    lands,
+                    ..
+                }) if lands.is_some_and(|at| is_due(at, now)) => {
+                    *lands = None;
+                    let (target, attack) = (*target, attack.clone());
+                    self.hit_player(id, target, &attack, now);
+                }
+                Some(Stage::Swinging {
+                    lands: None, ends, ..
+                }) if is_due(*ends, now) => {
+                    let next = since(*ends, now) + pause();
+                    living.stage = Some(Stage::Waiting(next));
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// The players whom this monster can attack from where it stands.
+    fn in_reach_of(&self, id: u32) -> Vec<u32> {
+        let Some(here) = self.monsters.place(id) else {
+            return Vec::new();
+        };
+        let sessions = self.sessions.iter();
+        let near = sessions.filter(|(_, it)| here.can_strike(it.body.position()));
+        let near = near.map(|(player, _)| *player);
+        near.filter(|player| self.may_attack(id, *player).is_ok())
+            .collect()
+    }
+
+    /// Swing at one of the players in reach. If there's nobody left, the monster calms
+    /// down.
+    fn swing_at_someone(&mut self, id: u32, at: f64) {
+        let target = pick(&self.in_reach_of(id), roll()).copied();
+        let Some(living) = self.monsters.get_mut(id) else {
+            return;
+        };
+        let here = living.monster.position;
+        let Some((target, attack)) = target.zip(living.pick_attack()) else {
+            living.stage = None;
+            if living.is_roused {
+                let state = living.moves(false);
+                let calms = Fight::Calmed { monster: id, state };
+                self.show_fight(&here, None, &calms);
+            }
+            return;
+        };
+        let speed = swing_speed(living.monster.quickness, UNARMED_TIME);
+        let after = |seconds: f64| at + seconds / f64::from(speed);
+        let strike = Strike {
+            by: id,
+            target,
+            command: attack.swing.command.clone(),
+            speed,
+            state: living.moves(true),
+        };
+        living.stage = Some(Stage::Swinging {
+            target,
+            lands: Some(after(attack.swing.lands)),
+            ends: after(attack.swing.lasts),
+            attack,
+        });
+        self.show_fight(&here, None, &Fight::MonsterSwing(strike));
+    }
+
+    /// See whether the monster hits the player, and what that does to them.
+    fn hit_player(&mut self, id: u32, target: u32, attack: &Attack, now: f64) {
+        if self.may_attack(id, target).is_err() {
+            return;
+        }
+        let Some(living) = self.monsters.get_mut(id) else {
+            return;
+        };
+        let monster = living.monster.clone();
+        let Some(session) = self.sessions.get_mut(&target) else {
+            return;
+        };
+        let there = *session.body.position();
+        if !monster.position.can_charge(&there) {
+            return;
+        }
+        let has_room = session.fights.len() < MAX_WAITING;
+        let attacker = monster.name.clone();
+        let traits = &mut session.details.traits;
+        if roll() >= hit_chance(monster.melee_attack, traits.melee_defense) {
+            if has_room {
+                session.tell_own(Fight::Evaded(attacker));
+            }
+            return;
+        }
+        let is_critical = roll() < f64::from(CRITICAL_CHANCE);
+        let whole = monster_damage(attack.damage, roll() as f32, is_critical, monster.strength);
+        let damage = points(whole);
+        // TODO: Players can't die yet.
+        traits.vitals[0] = traits.vitals[0].saturating_sub(damage).max(1);
+        let (vitals, max) = (traits.vitals, f64::from(traits.max_vitals[0].max(1)));
+        let share = f64::from(damage) / max;
+        // The next one says how much health is left too.
+        if has_room {
+            session.tell_own(Fight::Hurt {
+                attacker,
+                kind: attack.kind,
+                damage,
+                share,
+                is_critical,
+                location: hit_location(&attack.target_height, roll()),
+                health: vitals[0],
+            });
+        }
+        let struck = Fight::Struck {
+            target,
+            height: attack.target_height.clone(),
+            side: there.side_of(&monster.position),
+            // The captures have this for every hit on a player.
+            blood: (2.0 * f64::from(whole) / max) as f32,
+            wound: (share >= WOUND).then_some(attack.kind),
+        };
+        self.show_fight(&there, None, &struck);
+        let outbox = self.fellowships.set_vitals(now, target, vitals);
+        self.deliver(outbox);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use asheron_rs::enums::DamageType;
+
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::examine::Traits;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::monsters::{MonsterRecord, temporary};
+    use crate::store::{MemoryStore, Played};
+    use crate::world::{Presence, Sighting, World};
+
+    /// A world with this monster, which stands 1 m from where players enter and always
+    /// hits them.
+    async fn world(change: impl Fn(&mut MonsterRecord)) -> Arc<World> {
+        let [mut monster, _] = temporary();
+        monster.x = Position::HOLTBURG.origin[0] + 1.0;
+        monster.y = Position::HOLTBURG.origin[1];
+        monster.melee_attack = 1000;
+        change(&mut monster);
+        let store = MemoryStore::new().with_monsters(vec![monster]);
+        let world = Arc::new(World::new());
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        world
+    }
+
+    /// Enter with 1050 health.
+    fn enter(world: &Arc<World>, now: f64, id: u32) -> Presence {
+        let mut stats = CharacterStats::new();
+        stats.vitals[0].innate = 1045;
+        stats.vitals[0].current = 1050;
+        let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+        let setup = CharacterSetup::default();
+        world.enter(now, fellow, setup, String::new(), stats, None)
+    }
+
+    fn play(world: &Arc<World>, now: f64, id: u32) -> Presence {
+        let mut player = enter(world, now, id);
+        player.finish_loading(now);
+        player.look(now);
+        player
+    }
+
+    fn fights(player: &mut Presence, now: f64) -> Vec<Fight> {
+        let sightings = player.look(now).into_iter();
+        let fights = sightings.filter_map(|sighting| match sighting {
+            Sighting::Fight(fight) => Some(fight),
+            _ => None,
+        });
+        fights.collect()
+    }
+
+    fn targets(fights: &[Fight]) -> Vec<u32> {
+        let targets = fights.iter().filter_map(|fight| match fight {
+            Fight::MonsterSwing(strike) => Some(strike.target),
+            _ => None,
+        });
+        targets.collect()
+    }
+
+    /// Let time pass from `from` to `to`, as a host does that looks this often.
+    fn pass(world: &World, player: &mut Presence, from: f64, to: f64, interval: f64) -> Vec<Fight> {
+        let mut seen = Vec::new();
+        for step in 0..((to - from) / interval) as u32 {
+            let now = from + f64::from(step) * interval;
+            world.expire(now);
+            seen.extend(fights(player, now));
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn the_pace_does_not_depend_on_the_host() {
+        for interval in [0.02, 0.2] {
+            // One attack that takes 1 s
+            let world = world(|monster| {
+                monster.quickness = 0;
+                monster.attacks.truncate(1);
+                monster.attacks[0].lasts = 1.0;
+            });
+            let world = world.await;
+            let mut player = play(&world, 0.0, 1);
+            let seen = pass(&world, &mut player, 0.0, 600.0, interval);
+            // And then half a second on average
+            let swings = targets(&seen).len();
+            assert!((360..=440).contains(&swings), "{swings} at {interval}");
+        }
+    }
+
+    #[tokio::test]
+    async fn monsters_do_not_catch_up_after_a_pause() {
+        let world = world(|_| {}).await;
+        let mut player = play(&world, 0.0, 1);
+        pass(&world, &mut player, 0.0, 5.0, 0.2);
+        world.expire(1000.0);
+        assert!(targets(&fights(&mut player, 1000.0)).len() <= 1);
+        // The clock can also go back.
+        let seen = pass(&world, &mut player, 0.0, 5.0, 0.2);
+        assert!((2..=9).contains(&targets(&seen).len()), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn nobody_is_attacked_while_their_client_loads() {
+        let world = world(|_| {}).await;
+        let mut player = enter(&world, 0.0, 1);
+        player.look(0.0);
+        assert_eq!(pass(&world, &mut player, 0.0, 20.0, 0.2), []);
+        player.finish_loading(20.0);
+        let seen = pass(&world, &mut player, 20.0, 40.0, 0.2);
+        assert!(!targets(&seen).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_monster_attacks_everyone_in_reach() {
+        let world = world(|_| {}).await;
+        let mut player = play(&world, 0.0, 1);
+        let _other = play(&world, 0.0, 2);
+        let targets = targets(&pass(&world, &mut player, 0.0, 60.0, 0.2));
+        assert!(targets.contains(&1) && targets.contains(&2), "{targets:?}");
+    }
+
+    #[tokio::test]
+    async fn monsters_without_attacks_are_peaceful() {
+        let world = world(|monster| monster.attacks.clear()).await;
+        let mut player = play(&world, 0.0, 1);
+        assert_eq!(pass(&world, &mut player, 0.0, 20.0, 0.2), []);
+    }
+
+    #[tokio::test]
+    async fn heavy_hits_wound_players_but_do_not_kill_them() {
+        let world = world(|monster| {
+            monster.attacks.truncate(1);
+            monster.attacks[0].damage = 2000.0;
+            monster.attacks[0].variance = 0.0;
+            monster.attacks[0].kind = DamageType::PIERCING.bits();
+        });
+        let world = world.await;
+        let mut player = play(&world, 0.0, 1);
+        let seen = pass(&world, &mut player, 0.0, 10.0, 0.2);
+        let hits = seen.iter().filter_map(|fight| match fight {
+            Fight::Hurt { health, share, .. } => Some((*health, *share)),
+            _ => None,
+        });
+        let hits: Vec<(u32, f64)> = hits.collect();
+        assert!(!hits.is_empty());
+        assert!(
+            hits.iter()
+                .all(|(health, share)| *health == 1 && *share > 1.0)
+        );
+        let wounds = seen.iter().filter_map(|fight| match fight {
+            Fight::Struck { wound, .. } => Some(*wound),
+            _ => None,
+        });
+        let wounds: Vec<Option<DamageType>> = wounds.collect();
+        assert_eq!(wounds, vec![Some(DamageType::PIERCING); hits.len()]);
+    }
+
+    #[tokio::test]
+    async fn someone_who_does_not_look_misses_hits_but_still_gets_them() {
+        let world = world(|_| {}).await;
+        let mut player = play(&world, 0.0, 1);
+        for step in 0..5000 {
+            world.expire(f64::from(step) * 0.2);
+        }
+        assert!(world.lock().sessions[&1].fights.len() <= MAX_WAITING + 1);
+        fights(&mut player, 1000.0);
+        let seen = pass(&world, &mut player, 1000.0, 1010.0, 0.2);
+        let told = seen.iter().rev().find_map(|fight| match fight {
+            Fight::Hurt { health, .. } => Some(*health),
+            _ => None,
+        });
+        assert_eq!(told, player.vitals().map(|vitals| vitals[0]));
+    }
+
+    /// How much health a player has who logged off after a fight, and what was taken
+    /// then in order to store it.
+    fn log_off(world: &World, mut player: Presence) -> (u32, Played) {
+        pass(world, &mut player, 0.0, 10.0, 0.2);
+        let played = player.take_played().unwrap();
+        player.log_off(10.0).unwrap();
+        let mut health = 0;
+        for step in 0..200 {
+            health = player.vitals().map_or(health, |vitals| vitals[0]);
+            world.expire(10.0 + f64::from(step) * 0.1);
+        }
+        assert!(!world.has(1));
+        (health, played)
+    }
+
+    #[tokio::test]
+    async fn hits_while_someone_leaves_count_when_they_come_back() {
+        // Fast enough to hit them before they're gone
+        let world = world(|monster| monster.quickness = 1000).await;
+        let (health, played) = log_off(&world, play(&world, 0.0, 1));
+        let stored = played.vitals.unwrap()[0];
+        assert!(health < stored, "{health} {stored}");
+        // If that couldn't be stored, the newer ones still count.
+        world.return_played(1, played);
+        let mut player = enter(&world, 100.0, 1);
+        assert_eq!(player.vitals().unwrap()[0], health);
+        // The client only knew what was stored.
+        assert_eq!(fights(&mut player, 100.0), [Fight::OwnHealth(health)]);
+        let state = world.lock();
+        let fellow = state.fellowships.vitals_of(1);
+        assert_eq!(fellow.unwrap()[0], health);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_of_those_who_leave_unharmed() {
+        let world = world(|monster| monster.melee_attack = 0).await;
+        let mut player = play(&world, 0.0, 1);
+        player.recall(0.0);
+        player.look(0.0);
+        player.take_played();
+        player.log_off(0.0).unwrap();
+        drop(player);
+        let lately = |world: &World| world.lock().unsaved.get(&1).copied();
+        world.expire(1000.0);
+        assert!(!world.has(1));
+        assert_eq!(lately(&world), None);
+    }
+
+    /// The stored stats don't have the health that someone lost.
+    #[tokio::test]
+    async fn news_about_someone_does_not_heal_them() {
+        let world = world(|_| {}).await;
+        let mut player = play(&world, 0.0, 1);
+        pass(&world, &mut player, 0.0, 10.0, 0.2);
+        let vitals = player.vitals();
+        let stats = CharacterStats::new();
+        player.set_traits(Traits::of(&stats));
+        assert_eq!(player.vitals(), vitals);
+        player.update(10.0, Fellow::new(1, "Player 1", &stats));
+        assert_eq!(world.lock().fellowships.vitals_of(1), vitals);
+    }
+
+    #[tokio::test]
+    async fn another_connection_goes_on_with_the_same_health() {
+        let world = world(|_| {}).await;
+        let mut player = play(&world, 0.0, 1);
+        pass(&world, &mut player, 0.0, 10.0, 0.2);
+        let vitals = player.vitals().unwrap();
+        assert!(vitals[0] < 1050);
+        let second = enter(&world, 10.0, 1);
+        assert_eq!(second.vitals(), Some(vitals));
+        assert_eq!(player.vitals(), None);
+    }
+}

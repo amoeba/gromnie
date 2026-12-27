@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::task::{Context, Poll, Waker};
 
 use common::*;
-use gromnie_server_core::store::Store;
+use gromnie_server_core::store::{Played, Store};
 
 /// What the server says when a character can't be placed in the world now.
 const COULD_NOT_PLACE: u32 = 0x14;
@@ -514,7 +514,14 @@ async fn the_animation_does_not_wait_for_the_store() {
     store.hanging.store(false, Ordering::Relaxed);
     let received = player.pushed();
     assert_eq!(opcodes(&received), [LOG_OFF, CHARACTER_LIST, WORLD_INFO]);
-    assert_eq!(store.save_played(id, 0, None).await.unwrap().seconds, 20);
+    assert_eq!(
+        store
+            .save_played(id, Played::default())
+            .await
+            .unwrap()
+            .seconds,
+        20
+    );
     assert!(entered(&player.enter(id).await));
 
     // Losing the connection doesn't lose what's still to be stored.
@@ -523,7 +530,14 @@ async fn the_animation_does_not_wait_for_the_store() {
     player.start_log_off().await;
     store.hanging.store(false, Ordering::Relaxed);
     player.conn.close().await;
-    assert_eq!(store.save_played(id, 0, None).await.unwrap().seconds, 40);
+    assert_eq!(
+        store
+            .save_played(id, Played::default())
+            .await
+            .unwrap()
+            .seconds,
+        40
+    );
 }
 
 /// Not even if it's time to store how long the character was played.
@@ -545,5 +559,12 @@ async fn the_animation_does_not_wait_for_the_store_after_a_long_time_either() {
     store.hanging.store(false, Ordering::Relaxed);
     pass(&server, 5);
     assert_eq!(opcodes(&player.pushed())[0], LOG_OFF);
-    assert_eq!(store.save_played(id, 0, None).await.unwrap().seconds, 300);
+    assert_eq!(
+        store
+            .save_played(id, Played::default())
+            .await
+            .unwrap()
+            .seconds,
+        300
+    );
 }
