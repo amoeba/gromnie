@@ -13,8 +13,8 @@ use asheron_rs::gameevents::{
     CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationPopUpString,
     CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
     ItemOnViewContents, ItemServerSaysContainId, ItemServerSaysMoveItem, ItemUseDone, ItemWearItem,
-    TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade,
-    TradeResetTrade, TradeTradeFailure,
+    SocialSendClientContractTracker, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
+    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, InventoryPickupEvent, ItemCreateObject, ItemDeleteObject,
@@ -171,6 +171,11 @@ pub enum Told {
     Status(String),
     /// Text in a window of its own.
     PopUp(String),
+    /// The client starts to show a contract, or stops to if it does already. The other
+    /// two are the `ContractStage`, and whether it's the one to show first.
+    ContractChanges(u32, u32, bool),
+    /// A contract is at this stage.
+    Contract(u32, u32),
     /// Using something is over, and why.
     Used(WeenieError),
     /// A trade starts: who asked for it, whom the client trades with, and the stamp.
@@ -320,6 +325,20 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let tell: CommunicationHearDirectSpeech = read(&payload[12..]);
             assert_eq!(tell.type_, ChatFragmentType::Tell);
             return Told::Says(tell.sender_id.0, tell.message);
+        }
+        if event == GameEvent::SocialSendClientContractTracker as u32 {
+            let update: SocialSendClientContractTracker = read(&payload[12..]);
+            let contract = update.contract_tracker;
+            let times = [contract.time_when_done, contract.time_when_repeats];
+            assert_eq!((contract.version, times), (0, [0.0; 2]));
+            let (id, stage) = (contract.contract_id as u32, contract.contract_stage);
+            return match (update.delete_contract, update.set_as_display_contract) {
+                (true, first) => Told::ContractChanges(id, stage, first),
+                (false, first) => {
+                    assert!(!first);
+                    Told::Contract(id, stage)
+                }
+            };
         }
         if let Some(told) = told_about_trade(event, &payload[12..]) {
             return told;

@@ -18,7 +18,7 @@ A mechanic that isn't listed is **undecided**.
 | Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
 | World entry | New characters start in the town chosen at creation: Holtburg, Shoushi, Yaraq or Sanamar, and Olthoi in their lair. These are the places where retail's Training Academy let players out. After that, characters enter the world where they left it, even if they lost the connection. If that was in the air, it's where they were last on the ground, as the server doesn't work out where they would land. The server stores the place when they leave, and every 5 minutes, like ACE and GDLE. If a stored place makes no sense, they enter in their town | The Training Academy, where retail's new characters started: they skip it here. Places that retail didn't let characters come back to, such as some dungeons: none of them can be reached yet |
-| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place | A new body for those already near when the barber changes it |
+| Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place. In dungeons, players see each other if their [rooms](#dungeons) are in view | A new body for those already near when the barber changes it |
 | Local chat | Speech and emotes, heard within 96 m | |
 | Emote animations | Poses and gestures from chat emotes, such as `*dance*` and `*wave*`, seen by others who are near. Poses last until the player does something else | |
 | Tells | Tells by name, and to the selected player; the client can reply to the last one | |
@@ -52,6 +52,7 @@ A mechanic that isn't listed is **undecided**.
 | Signs, doors and empty houses | The 8 cottages of Evensong Settlement, 1.7 km east of Holtburg, are empty: anyone can walk in, as nobody can own them yet. Using a cottage's crystal within 5 m shows what it costs, how much its rent is and which level a buyer needs, as in retail. Players near can open and close its door, which everyone near sees. An open door closes after 5 minutes, as in retail; after a restart, all are closed. Signs, doors, crystals and houses can be examined. They come from the world database, which is read once: changes need a restart | Buying and everything else about houses: see Housing below. The chests and hooks in the cottages. Undecided: other doors and signs, how hard a lock is to pick when examining a door, and walking players to a door that's too far away |
 | Vendors | An NPC can be a vendor. Using one within 5 m also shows what it sells, at which prices, and what it would buy. Players can buy any amount, for pyreals from any of their packs, if it fits in their main pack and isn't too heavy: up to three times what the character can carry without slowing down. Prices are rounded up. They can also sell what they carry, in whole or in part, if the vendor buys that kind of item, except for coins and packs that aren't empty. The vendor pays in pyreals, rounded down, but at least 1. All of that comes from the world database, with the NPCs. The one in Holtburg sells apples, bread, sacks, flour, water and baking pans, and is temporary. It sells for 1.35 times the value and pays 0.9 times, like Shopkeeper Renald the Elder, who sold the same ingredients in the retail captures | Undecided: what vendors should sell and at which rates, vendors that run out of things, resell what players sold them or take something else than pyreals, services, promissory notes, buying into other packs when the main one is full, whether players who carry too much can sell things (retail refused a few times, but it isn't clear from which burden on), and what vendors say or do when players buy, come and go |
 | Simple quests | An NPC can want an item. It takes one from a player within 5 m, says a few lines to that player alone, with pauses, and gives experience. The experience is safe at once, even if the player leaves before the NPC mentions it. While an NPC talks, it takes nothing else, from anyone, as in retail. It leaves whatever it doesn't want with the player. How often someone can do that isn't limited, but quests can limit how often they get the item.<br><br>An NPC can also have a script for players who use it. Besides saying lines, scripts can show server texts and pop-ups, and give experience, items and coins. What an NPC does can depend on whether the player did a quest, and it can give them the stamp for one. A quest can have a wait, and a limit to how often someone can ever do it. Everything that the player gets is saved at once, together with the stamp. If an item doesn't fit or is too heavy, the player reads that the NPC "tries to give" it and never gets it, but the rest counts. Most likely, that's what retail did. Using an NPC that's still talking does nothing. What NPCs want and do is in the world database (`npc_emotes`), in the shape of ACE's data. A vendor can't do any of this, as the client sells what players drop on one. The quests so far are [Brogord's Axe](#brogords-axe) and the [first steps in Holtburg](#first-steps-in-holtburg) | Undecided: which other quests there should be, taking packs that aren't empty (now refused), walking players to an NPC that's too far away, how fast players may hand in items (now the limit for moving items: 30 at once, then 1 a second), quests that want more than one item at once, what others see when someone reaches a level, and what else NPCs do when they get something, such as turning to the player, playing a sound or speaking to everyone near |
+| Contracts | NPCs can give players a contract, which the client shows on its list with how far they got. That follows from their stamps, so other NPCs move it on. Players can abandon a contract, and keep the others when they log in again. There are two so far, from Alcott and Buckminster: see [First steps in Holtburg](#first-steps-in-holtburg) | Contracts that count something, such as monsters killed, or that can be done again after a time. For what's still to come, see [below](#in-but-not-built-yet) |
 | Spellbook and spell bars | New characters know spells if they trained War Magic, Life Magic or Creature Enchantment, as in retail. There are 19 such spells, all of level I. How many a character gets depends on its schools, and on whether it specialized them. The spells are in the spellbook and on the first spell bar. Players can arrange them on all eight bars, and choose what the spellbook shows. Both are kept across logins. Which spells there are comes from the world database. Nobody can cast them yet | Casting. Undecided: how fast players may change spell bars (300 changes at once, then one a second; more than anyone did in the retail captures). Learning more spells, also for those who train a school later; removing spells from the spellbook; the starting spells of Item Enchantment and Void Magic; how many of each component to buy |
 | Basic crafting | Players can use one item that they carry on another, and make something else if there's a recipe: Flour on Water makes Dough, a Baking Pan on Dough makes Bread and stays, and Dough on an Apple makes an Apple Pie. As in retail, it only works that way around, each result is a new stack. The character claps first, which others see too, and the result comes when that's over, after a second. Until then, using another item on something is refused. Whoever drops, gives away or offers the items while clapping, or leaves, makes nothing and keeps everything. Whatever is used up and made changes completely or not at all. The result has to fit in the main pack, or nothing is used up, and not be too heavy: up to three times what the character can carry without slowing down. Items that the player wears or holds work too, as in ACE, and come off if they're used up. Offered items can't be used. Apart from the clap, there's no limit on how often players craft, and there won't be measures against making money with it. Recipes are in the world database, which is read once: changes need a restart. These three always work, without a dialog | Data for more recipes, as those are temporary. Recipes that need skills, can fail and ask first come with Advanced crafting below (these three needed Cooking, with difficulties of 1, 5 and 20). Undecided: whether anything interrupts the clap (now nothing, as in ACE; retail did so a few times, mostly right after a portal) |
 | Barber | `@barber` opens the client's barber, where players change their hair, face and colors, if the operator [imported the looks](#looks). Umbraen and Penumbraen can also turn off their crown, Undead their flames, and Empyreans can walk instead of floating. The server only accepts what the client offers for the heritage and gender. Everyone near sees the new look. Each visit is for one change. Three visits at once, then one every 20 seconds | A barber who stands somewhere |
@@ -93,16 +94,15 @@ What's still missing:
 Three NPCs send new players from one to the next, as in retail. Each gives a reward
 once, and says something else after that:
 
-1. Alcott, next to the lifestone, explains it and gives 7,000 experience.
-2. Buckminster, in the inn, talks about contracts and gives 9,300 experience and 500
-   pyreals.
-3. Pathwarden Thorolf gives 12,500 experience to those who saw Buckminster, and sends
-   anyone else to him.
+1. Alcott, next to the lifestone, explains it and gives 7,000 experience and the
+   contract Find the Barkeeper.
+2. Buckminster, in the inn, talks about contracts and finishes that one. He gives 9,300
+   experience, 500 pyreals and the contract Find the Pathwarden.
+3. Pathwarden Thorolf finishes that one and gives 12,500 experience to those who saw
+   Buckminster. He sends anyone else to him.
 
 What's still missing:
 
-- The contracts that Alcott and Buckminster gave, which their lines mention. They come
-  with Contracts below.
 - The Pathwarden Token, and the key and the chest with armor that Thorolf has for it.
   He repeats his first line instead of asking for the token. Alcott already wishes
   players luck after they saw Thorolf, not only once he has the token. What
@@ -125,6 +125,35 @@ exist are left out. For a server on
 Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
 
+### Dungeons
+
+Clients drop an object that was in none of the rooms in view for 25 seconds, and
+don't say so. So servers have to know which rooms can be seen from which, and
+send the object again when its room comes back into view. Those lists are in the
+game's files, which gromnie-server doesn't come with. Import them from your own
+client, and start the server again if it was running:
+
+```bash
+gromnie-server import-rooms "path/to/client_cell_1.dat"
+```
+
+- **In dungeons**, players are then told about items, portals, doors, NPCs, monsters
+  and other players when the room that these are in comes into view, as in retail.
+  That goes for all rooms from which the outside can't be seen. After 21 seconds out of
+  view, an object is sent again when it comes back, also as in retail.
+- **Outdoors, and in rooms from which the outside can be seen**, such as Holtburg's
+  inn, nothing changes: players see what's within 192 m. What retail did there isn't
+  clear. That can include what's in a room of the first kind. In its own landblock,
+  that ends when someone goes into one of these rooms, as the server reads the
+  lists then.
+- **Without the import**, that goes for dungeons too, and players miss objects that
+  their client has dropped. The server says so when it starts.
+
+This only decides what clients are told about. It isn't line of sight: whether a
+wall is in the way of a fight, a spell or a use is part of Physics, which is out.
+Hearing others goes by distance, as before. For a server on Cloudflare, see
+[its README](../../crates/gromnie-server-worker/README.md#what-players-see-in-dungeons).
+
 ## In, but not built yet
 
 The maintainer approved these on 2026-12-26. When a pull request delivers a part,
@@ -137,7 +166,7 @@ it moves that part to the table above. The undecided parts need the maintainer f
 | Death | Monsters die, give experience and leave corpses that players can loot. The two test monsters come back after a minute. Players die, leave a corpse with some of their items, and get vitae | Letting others loot one's corpse, and `/die` |
 | PvP | Fights between Player Killers Lite, then player killers, with retail's altars in Hotel Swank. `/pklite` works already, see above | Experience for killing players, servers where everyone is a player killer |
 | Advanced crafting | Skill checks and failures, tinkering, salvage and imbues, with the chance shown first | Random loot, augmentations, dyes, tailoring, lockpicking |
-| Contracts | The contract tracker, contract items and vendors for them, and retail's starter contracts in Holtburg, including Pathwarden Thorolf's token, key and chest | The starter contracts of the other towns, all other contracts |
+| Contracts | Contract items and vendors for them, with the limit of 100 contracts, and the rest of retail's starter contracts in Holtburg: Pathwarden Thorolf's token, key and chest | The starter contracts of the other towns, all other contracts |
 | Housing | The cottages of Evensong Settlement, which stand there already: buying, rent, guests, storage, and losing the house if the rent isn't paid, as in retail. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
 
 ## Out

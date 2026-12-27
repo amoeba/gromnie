@@ -5,11 +5,12 @@
 mod common;
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
-use asheron_rs::enums::{EmoteCategory, EmoteType, GameAction, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{EmoteCategory, EmoteType, WeenieError, WeenieErrorWithString};
+use common::contracts::*;
 use common::items::*;
 use common::running::SPAWN;
+use common::scripts::*;
 use common::*;
 use gromnie_server_core::hand_ins::HandIn;
 use gromnie_server_core::items::definitions::by_class;
@@ -24,27 +25,6 @@ const ALCOTT: &str = "Alcott";
 const BUCKMINSTER: &str = "Buckminster";
 const THOROLF: &str = "Pathwarden Thorolf";
 const QUEST: &str = "LifestoneFound1111";
-
-fn text(text: &str) -> Told {
-    Told::Text(text.into())
-}
-
-fn use_npc(npc: &NpcRecord) -> Vec<u8> {
-    action(GameAction::InventoryUseEvent, &[npc.id])
-}
-
-/// One of the temporary NPCs, close enough to new characters.
-fn near(name: &str) -> NpcRecord {
-    let npc = temporary().into_iter().find(|npc| npc.name == name);
-    let [x, y, z] = SPAWN;
-    NpcRecord {
-        cell: SPAWN_CELL,
-        x,
-        y: y + 2.0,
-        z,
-        ..npc.unwrap()
-    }
-}
 
 /// An emote in the set of this category, and of this quest if it has one.
 fn emote(category: EmoteCategory, quest: &str, action: EmoteType) -> EmoteRecord {
@@ -122,16 +102,6 @@ async fn ready(npc: &NpcRecord) -> (Test, Player) {
     (test, player)
 }
 
-/// What the player hears when the next line is due, and how many seconds that takes.
-async fn next(player: &mut Player) -> (f64, Vec<Told>) {
-    let pause = player.conn.wakes_in().unwrap();
-    let mut received = player.wake().await;
-    while player.conn.wakes_in() == Some(Duration::ZERO) {
-        received.extend(player.wake().await);
-    }
-    (pause.as_secs_f64(), told(&received))
-}
-
 impl Test {
     async fn experience(&self) -> u64 {
         let stats = self.store.inner.get_stats(self.ari).await.unwrap();
@@ -172,6 +142,7 @@ impl Test {
             deal: inventory.hand_in(None, &[]).unwrap().deal,
             old_stats: stats.clone(),
             stats,
+            contract: None,
         };
         let stamped = self.store.inner.hand_in(self.ari, &hand_in).await;
         assert!(stamped.unwrap().is_some());
@@ -197,30 +168,6 @@ impl Test {
         };
         let moved = self.store.inner.move_items(self.ari, &lost).await;
         assert!(moved.unwrap().is_some());
-    }
-
-    /// Use the NPC, and check everything that it says, with the pause before each. What
-    /// hand-ins test about experience is left out.
-    async fn hears(&self, player: &mut Player, npc: &NpcRecord, lines: &[(f64, Told)]) {
-        let used = (0.0, Told::Used(WeenieError::None));
-        let mut received = vec![(0.0, tell(player, use_npc(npc)).await)];
-        while player.conn.wakes_in().is_some() {
-            received.push(next(player).await);
-        }
-        let mut heard = Vec::new();
-        for (pause, told) in received {
-            let told = told.into_iter().filter(|told| {
-                use Told::*;
-                !matches!(
-                    told,
-                    Experience(_) | Unspent(_) | Level(_) | Credits(_) | Advanced(_)
-                )
-            });
-            let pauses = std::iter::once(pause).chain(std::iter::repeat(0.0));
-            heard.extend(pauses.zip(told));
-        }
-        let expected = std::iter::once(&used).chain(lines);
-        assert_eq!(heard, expected.cloned().collect::<Vec<_>>());
     }
 }
 
@@ -267,6 +214,7 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
                 "The next step in your journey should be to seek out Buckminster inside the tavern located at 42.2N 33.7E.",
             ),
         ),
+        (0.0, starts(BARKEEPER)),
         (
             1.0,
             says(
@@ -274,6 +222,7 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
                 "I have given you a contract that includes his information.",
             ),
         ),
+        (0.0, Told::Contract(BARKEEPER, IN_PROGRESS)),
         (0.5, text("You've earned 7,000 experience.")),
         (
             0.0,
@@ -342,6 +291,9 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
                 "Oh yeah, one last thing. If you're ever finished with a contract simply abandon it.",
             ),
         ),
+        (0.0, starts(PATHWARDEN)),
+        (0.0, Told::Contract(BARKEEPER, FINISHED)),
+        (0.0, Told::Contract(PATHWARDEN, IN_PROGRESS)),
         (0.5, text("You've earned 9,300 experience.")),
         (0.0, Told::Coins(500)),
         (0.0, text("Buckminster gives you 500 Pyreals.")),
@@ -372,6 +324,7 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
     let lines = [
         (0.0, says(thorolf, "So Buckminster sent you huh?")),
         (1.0, text("You've earned 12,500 experience.")),
+        (0.0, Told::Contract(PATHWARDEN, FINISHED)),
         (
             0.0,
             popup(

@@ -31,6 +31,15 @@ DATA_DIR=target/client-harness/data cargo run -p gromnie-server -- \
   import-looks "$HOME/.local/share/wineprefixes/asherons-call/drive_c/Turbine/Asheron's Call/client_portal.dat"
 ```
 
+Dungeons need the lists of rooms, or players miss objects in them. Import them in
+the same way, and then restart the server: use `stop`, and `start` without
+`--fresh`.
+
+```bash
+DATA_DIR=target/client-harness/data cargo run --release -p gromnie-server -- \
+  import-rooms "$HOME/.local/share/wineprefixes/asherons-call/drive_c/Turbine/Asheron's Call/client_cell_1.dat"
+```
+
 ## More than one player
 
 Each player has a name, which is also their account. Choose one with `--as`:

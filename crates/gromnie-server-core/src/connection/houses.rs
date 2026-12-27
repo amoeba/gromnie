@@ -231,16 +231,17 @@ impl Connection {
     }
 
     /// Go to the crystal of the account's house, or like other recalls without one.
-    pub(super) fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+    pub(super) async fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         let account = self.flow.account.clone().unwrap_or_default();
         let home = self.world.home_of(&account);
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let moved = home.and_then(|it| presence?.recall_to_house(now, it.house.house));
         let Some(correction) = moved else {
-            return self.handle_recall(name);
+            return self.handle_recall(name).await;
         };
         let mut outputs = self.build_correction(correction);
+        self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
         outputs
     }

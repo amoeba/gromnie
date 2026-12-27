@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 
 use super::homes::{self, Homes};
+use super::view::{Outlook, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::fixtures::{Fixture, Kind};
 use crate::items::definitions::by_class;
@@ -88,35 +89,36 @@ impl Fixtures {
         self.0.get()?.get(&id)
     }
 
-    /// What changed in what someone at `here` sees, who saw `seen` before.
+    /// What changed in what `viewer` sees, who saw `seen` before.
     pub(super) fn look(
         &self,
-        here: &Position,
+        viewer: &Viewer,
         doors: &Doors,
         homes: &Homes,
-        seen: &mut BTreeMap<u32, Told>,
+        seen: &mut BTreeMap<u32, Seen>,
     ) -> Vec<Sighting> {
         let mut sightings = Vec::new();
         for fixture in self.all() {
             let id = fixture.id;
-            let told = seen.get(&id).copied();
             let door = doors.get(id);
             let tenancy = homes.get(fixture.house());
-            let news = Told {
-                moves: door.moves,
-                tenancies: tenancy.changes,
+            let before = seen.remove(&id);
+            let mut shown = before.map(|before| before.shown);
+            let outlook = viewer.look(&fixture.position, &mut shown);
+            let news = match (outlook, before) {
+                (Outlook::Forgotten, Some(before)) => before.told,
+                _ => Told {
+                    moves: door.moves,
+                    tenancies: tenancy.changes,
+                },
             };
-            match (told, here.can_see(&fixture.position, told.is_some())) {
-                (Some(_), false) => {
-                    seen.remove(&id);
-                    sightings.push(Sighting::Left(id));
-                }
-                (None, true) => {
-                    seen.insert(id, news);
+            seen.extend(shown.map(|shown| (id, Seen { shown, told: news })));
+            match (outlook, before) {
+                (Outlook::New | Outlook::Again, _) => {
                     sightings.push(Sighting::FixtureAppeared(fixture.clone(), door, tenancy));
                 }
-                (Some(told), true) if told != news => {
-                    seen.insert(id, news);
+                (Outlook::Gone, _) => sightings.push(Sighting::Left(id)),
+                (Outlook::Known, Some(Seen { told, .. })) => {
                     if told.moves != news.moves {
                         sightings.push(Sighting::DoorMoved(id, door));
                     }
@@ -129,6 +131,13 @@ impl Fixtures {
         }
         sightings
     }
+}
+
+/// What a client knows about a fixture.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Seen {
+    shown: Shown,
+    told: Told,
 }
 
 impl World {

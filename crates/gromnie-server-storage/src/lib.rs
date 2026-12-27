@@ -26,6 +26,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
@@ -48,6 +49,8 @@ use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::ownership::{self, OwnedHouse, Purchase};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
+use gromnie_server_core::rooms::store as room_store;
+use gromnie_server_core::rooms::{AllRooms, Rooms};
 use gromnie_server_core::shard_sql;
 use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp};
@@ -102,6 +105,12 @@ fn look_tables_as_json(tables: &ImportedLooks) -> Result<look_store::Rows, Store
 pub fn look_tables_as_sql(tables: &ImportedLooks) -> Result<String, StoreError> {
     let statements = look_store::replace(None, &look_tables_as_json(tables)?)?;
     Ok(statements.join("\n") + "\n")
+}
+
+/// SQL that replaces which rooms can be seen from which, for a D1 database, in
+/// parts. SQLite databases have `SqliteStore::set_rooms`.
+pub fn rooms_as_sql(rooms: &AllRooms) -> impl Iterator<Item = String> {
+    room_store::replace(None, rooms).map(|statement| statement + "\n")
 }
 
 /// Attach the database at `path`, and check that it can be written: SQLite
@@ -258,6 +267,17 @@ impl SqliteStore {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
         for statement in statements {
+            transaction.execute_batch(&statement).map_err(err)?;
+        }
+        transaction.commit().map_err(err)
+    }
+
+    /// Replace which rooms can be seen from which, for the operator. A server keeps
+    /// what it has read until it's started again.
+    pub fn set_rooms(&self, rooms: &AllRooms) -> Result<(), StoreError> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        for statement in room_store::replace(WORLD, rooms) {
             transaction.execute_batch(&statement).map_err(err)?;
         }
         transaction.commit().map_err(err)
@@ -445,7 +465,7 @@ impl SqliteStore {
         if parsed != hand_in.old_stats {
             return Ok(None);
         }
-        let [mark, stamp, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
+        let [mark, stamp, give, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
         let change_stamp = hand_in.deal.change().stamp();
         let quest = change_stamp.map(|stamp| stamp.quest.as_str());
         let had = change_stamp.and_then(|stamp| stamp.before);
@@ -473,6 +493,8 @@ impl SqliteStore {
             new_stamp.map(|stamp| stamp.stamped_at),
         ];
         transaction.execute(&stamp, params).map_err(err)?;
+        let params = (character_id, &marked, hand_in.contract);
+        transaction.execute(&give, params).map_err(err)?;
         let rows: Vec<MovedRow> = {
             let mut stmt = transaction.prepare(&change).map_err(err)?;
             let params = rusqlite::params![character_id, marked, owners, before, changed];
@@ -983,6 +1005,36 @@ impl Store for SqliteStore {
         })
     }
 
+    fn tracked(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Tracked, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&contracts::tracked(SHARD)).map_err(err)?;
+            let rows = stmt.query_map([character_id], |row| {
+                Ok(TrackedRow {
+                    contract: row.get(0)?,
+                    quest: row.get(1)?,
+                })
+            });
+            rows.map_err(err)?.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn abandon_contract(
+        &self,
+        character_id: u32,
+        contract: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let abandoned = self
+                .lock()?
+                .execute(&contracts::abandon(SHARD), [character_id, contract]);
+            abandoned.map(drop).map_err(err)
+        })
+    }
+
     fn hand_in<'a>(
         &'a self,
         character_id: u32,
@@ -1216,6 +1268,20 @@ impl Store for SqliteStore {
         })
     }
 
+    fn contracts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContractRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&contracts::list(WORLD)).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let contracts = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(contracts.collect())
+        })
+    }
+
     fn recipes(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
@@ -1367,6 +1433,29 @@ impl Store for SqliteStore {
                 }
             }
             Ok(info)
+        })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut query = conn.prepare(&room_store::get(WORLD)).map_err(err)?;
+            let parts = query
+                .query_map([landblock], |row| row.get(0))
+                .map_err(err)?;
+            let parts: Vec<String> = parts.collect::<Result<_, _>>().map_err(err)?;
+            room_store::from_parts(&parts)
+        })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            self.lock()?
+                .query_row(&room_store::exist(WORLD), [], |row| row.get(0))
+                .map_err(err)
         })
     }
 

@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
+use crate::contracts::{self, ContractRecord, Tracked};
 use crate::experience::CharacterStats;
 use crate::fixtures::{self, FixtureRecord};
 use crate::hand_ins::HandIn;
@@ -61,6 +62,7 @@ use crate::npcs::{self, NpcRecord};
 use crate::ownership::{OwnedHouse, Purchase, WAIT};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
+use crate::rooms::{AllRooms, Rooms};
 use crate::spells::{self, SpellRecord};
 use crate::stamps::{self, Stamp};
 
@@ -408,8 +410,22 @@ pub trait Store: Send + Sync + 'static {
         quest: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>>;
 
+    /// The contracts that a character has and the quests that they did, both in order. A
+    /// hand-in can add to them.
+    fn tracked(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Tracked, StoreError>> + Send + '_>>;
+
+    /// Take a contract from a character, if they have it. Their stamps stay.
+    fn abandon_contract(
+        &self,
+        character_id: u32,
+        contract: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>>;
+
     /// Hand an item to an NPC, or get something from one: take the item, add those that
-    /// the NPC gives, stamp the character, and replace the stats with those that have the
+    /// the NPC gives, with a contract if there's one, stamp the character, and replace the stats with those that have the
     /// reward. All of that has to be atomic, and only happens if the character's items,
     /// stats and stamp are exactly what it was planned with. Otherwise it returns `None`.
     fn hand_in<'a>(
@@ -523,6 +539,11 @@ pub trait Store: Send + Sync + 'static {
     fn npcs(&self)
     -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>>;
 
+    /// All contracts, in the order of their numbers.
+    fn contracts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContractRecord>, StoreError>> + Send + '_>>;
+
     /// All recipes for crafting.
     fn recipes(
         &self,
@@ -589,6 +610,16 @@ pub trait Store: Send + Sync + 'static {
         &self,
         ids: Vec<u32>,
     ) -> Pin<Box<dyn Future<Output = Result<ClothingTables, StoreError>> + Send + '_>>;
+
+    /// Which rooms of a landblock can be seen from which. `None` if the operator
+    /// didn't import any for it, which only they can.
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>>;
+
+    /// Whether the operator imported any rooms.
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
 
     /// What an account may do. There's no way to change this here, as only the
     /// operator can, outside of the game. A role that the store doesn't know is
@@ -694,8 +725,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let pages = books::item_schema(prefix);
     let stamps = stamps::shard_schema(prefix);
     let houses = crate::ownership::schema(prefix);
+    let contracts = contracts::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {houses}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {played_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL, place TEXT); {deletion} {oaths} {items} {inscriptions} {pages} {stamps} {contracts} {houses}"
     )
 }
 
@@ -714,11 +746,11 @@ pub fn save_played_sql(prefix: Option<&str>) -> String {
 }
 
 /// Canonical schema for the world database (world info, looks, what kinds of items
-/// there are, recipes, spells, NPCs, monsters, portals, fixtures,
-/// houses, quests, and items that lie in a
-/// place). The default rows are inserted by the schema migration; customize by
-/// updating them afterwards. See `items::definitions`, `items::placements`, `npcs`,
-/// `monsters`, `portals`, `fixtures`, `houses`, `recipes`, `spells` and `stamps`.
+/// there are, recipes, spells, NPCs, monsters, portals, fixtures, houses, quests,
+/// contracts, and items that lie in a place). The default rows are inserted by the
+/// schema migration; customize by updating them afterwards. See `items::definitions`,
+/// `items::placements`, `npcs`, `monsters`, `portals`, `fixtures`, `houses`, `recipes`,
+/// `spells`, `stamps` and `contracts`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
@@ -727,6 +759,7 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let items = definitions::schema(prefix);
     let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
+    let rooms = crate::rooms::store::schema(prefix);
     let recipes = recipes::schema(prefix);
     let spells = spells::schema(prefix);
     let npcs = npcs::schema(prefix);
@@ -734,9 +767,10 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let portals = portals::schema(prefix);
     let fixtures = fixtures::schema(prefix);
     let quests = stamps::world_schema(prefix);
+    let contracts = contracts::world_schema(prefix);
     let placements = placements::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {spells} {npcs} {monsters} {portals} {fixtures} {quests} {placements}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {rooms} {recipes} {spells} {npcs} {monsters} {portals} {fixtures} {quests} {contracts} {placements}"
     )
 }
 
@@ -757,6 +791,7 @@ pub struct MemoryStore {
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
     looks: Arc<Mutex<ImportedLooks>>,
+    rooms: Arc<Mutex<AllRooms>>,
     /// Lock the others first.
     items: Arc<Mutex<Items>>,
     /// By ID.
@@ -844,6 +879,12 @@ impl MemoryStore {
     /// Replace what characters can look like, for the operator.
     pub fn set_look_tables(&self, tables: ImportedLooks) -> Result<(), StoreError> {
         *lock(&self.looks)? = tables;
+        Ok(())
+    }
+
+    /// Replace which rooms can be seen from which, for the operator.
+    pub fn set_rooms(&self, rooms: AllRooms) -> Result<(), StoreError> {
+        *lock(&self.rooms)? = rooms;
         Ok(())
     }
 
@@ -1167,6 +1208,24 @@ impl Store for MemoryStore {
         Box::pin(async move { Ok(lock(&self.items)?.stamp(character_id, quest)) })
     }
 
+    fn tracked(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Tracked, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.items)?.tracked(character_id)) })
+    }
+
+    fn abandon_contract(
+        &self,
+        character_id: u32,
+        contract: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            lock(&self.items)?.abandon_contract(character_id, contract);
+            Ok(())
+        })
+    }
+
     fn hand_in<'a>(
         &'a self,
         character_id: u32,
@@ -1180,6 +1239,9 @@ impl Store for MemoryStore {
             let moved = lock(&self.items)?.change(character_id, hand_in.deal.change())?;
             if moved.is_some() {
                 stats.insert(character_id, hand_in.stats.clone());
+                if let Some(contract) = hand_in.contract {
+                    lock(&self.items)?.give_contract(character_id, contract);
+                }
             }
             Ok(moved)
         })
@@ -1446,6 +1508,12 @@ impl Store for MemoryStore {
         Box::pin(async { Ok(self.npcs.to_vec()) })
     }
 
+    fn contracts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContractRecord>, StoreError>> + Send + '_>> {
+        Box::pin(std::future::ready(Ok(contracts::temporary().into())))
+    }
+
     fn recipes(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
@@ -1472,6 +1540,17 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<PortalRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.portals.to_vec()) })
+    }
+
+    fn rooms(
+        &self,
+        landblock: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Rooms>, StoreError>> + Send + '_>> {
+        Box::pin(async move { Ok(lock(&self.rooms)?.get(&landblock).cloned()) })
+    }
+
+    fn has_rooms(&self) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(!lock(&self.rooms)?.is_empty()) })
     }
 
     fn fixtures(

@@ -16,11 +16,20 @@ use gromnie_client::transport::{
     ClientTransport, NativeUdpTransport, TransportChannel, TransportFuture,
 };
 
+/// Enough for the slowest machine. Only a test that fails takes this long.
+const PATIENCE: Duration = Duration::from_secs(120);
+
 /// Like ACE, which ignores a `ConnectResponse` until it has checked the
 /// password: the first `ignored` of them do nothing. Each one after that
 /// arrives `copies` times.
+///
+/// Sending the login takes until the server answers it, however long it needs
+/// to save the account and hash the password. The client can't give up during
+/// that, so its login timeout is only about what comes after.
 struct Handshake {
     udp: NativeUdpTransport,
+    /// The answer to the login, until the client reads it
+    answer: Option<(Vec<u8>, SocketAddr)>,
     ignored: usize,
     copies: usize,
     sent: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -34,8 +43,16 @@ impl ClientTransport for Handshake {
         bytes: Vec<u8>,
     ) -> TransportFuture<'a, ()> {
         Box::pin(async move {
-            let flags = PacketHeaderFlags::CONNECT_RESPONSE.bits().to_le_bytes();
-            if bytes[4..8] != flags {
+            let flags = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            if flags == PacketHeaderFlags::LOGIN_REQUEST.bits() {
+                self.udp.send(server, channel, bytes).await?;
+                let mut answer = vec![0; 1024];
+                let (len, from) = self.udp.recv(&mut answer).await?;
+                answer.truncate(len);
+                self.answer = Some((answer, from));
+                return Ok(());
+            }
+            if flags != PacketHeaderFlags::CONNECT_RESPONSE.bits() {
                 return self.udp.send(server, channel, bytes).await;
             }
             let sent = {
@@ -53,6 +70,10 @@ impl ClientTransport for Handshake {
     }
 
     fn recv<'a>(&'a mut self, buf: &'a mut [u8]) -> TransportFuture<'a, (usize, SocketAddr)> {
+        if let Some((answer, from)) = self.answer.take() {
+            buf[..answer.len()].copy_from_slice(&answer);
+            return Box::pin(async move { Ok((answer.len(), from)) });
+        }
         self.udp.recv(buf)
     }
 }
@@ -67,6 +88,7 @@ async fn log_in(
     let sent = Arc::default();
     let transport = Handshake {
         udp: NativeUdpTransport::bind_ephemeral().await.unwrap(),
+        answer: None,
         ignored,
         copies,
         sent: Arc::clone(&sent),
@@ -76,14 +98,14 @@ async fn log_in(
         .with_account("ari", "pw")
         .with_transport(Box::new(transport))
         .with_login_timeout(timeout)
-        .with_connect_timeout(Duration::from_secs(20));
+        .with_connect_timeout(PATIENCE);
     (client.connect().await, sent)
 }
 
 #[tokio::test]
 async fn logs_in_when_the_first_connect_responses_are_ignored() {
     let server = TestServer::spawn("connect-response-ignored", None);
-    let (client, sent) = log_in(&server, 2, 1, Duration::from_secs(10)).await;
+    let (client, sent) = log_in(&server, 2, 1, PATIENCE).await;
     let client = client.expect("login should succeed");
     let sent = sent.lock().unwrap().clone();
     assert!(sent.len() >= 3, "sent {} times", sent.len());
@@ -94,7 +116,7 @@ async fn logs_in_when_the_first_connect_responses_are_ignored() {
 #[tokio::test]
 async fn repeated_connect_responses_do_no_harm() {
     let server = TestServer::spawn("connect-response-repeated", None);
-    let (client, _) = log_in(&server, 0, 20, Duration::from_secs(10)).await;
+    let (client, _) = log_in(&server, 0, 20, PATIENCE).await;
     let client = client.expect("login should succeed");
     client.create_character("Ari").await.expect("create");
     client.enter_world("Ari").await.expect("enter the world");

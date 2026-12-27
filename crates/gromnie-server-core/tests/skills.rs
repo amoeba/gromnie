@@ -9,6 +9,7 @@ use tokio::sync::Barrier;
 use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::contracts::{ContractRecord, Tracked};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::FixtureRecord;
 use gromnie_server_core::hand_ins::HandIn;
@@ -27,6 +28,7 @@ use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::ownership::{OwnedHouse, Purchase};
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::rooms::Rooms;
 use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
@@ -295,6 +297,14 @@ impl Store for TestStore {
         self.inner.look_table(heritage, gender)
     }
 
+    fn rooms(&self, landblock: u16) -> StoreFuture<'_, Option<Rooms>> {
+        self.inner.rooms(landblock)
+    }
+
+    fn has_rooms(&self) -> StoreFuture<'_, bool> {
+        self.inner.has_rooms()
+    }
+
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {
         self.inner.world_info()
     }
@@ -429,6 +439,15 @@ impl Store for TestStore {
         self.inner.item_placements()
     }
 
+    fn contracts(&self) -> StoreFuture<'_, Vec<ContractRecord>> {
+        self.inner.contracts()
+    }
+    fn tracked(&self, id: u32) -> StoreFuture<'_, Tracked> {
+        self.inner.tracked(id)
+    }
+    fn abandon_contract(&self, id: u32, contract: u32) -> StoreFuture<'_, ()> {
+        self.inner.abandon_contract(id, contract)
+    }
     fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
         self.inner.stamp(id, quest)
     }
