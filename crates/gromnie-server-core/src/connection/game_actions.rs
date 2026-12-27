@@ -14,7 +14,7 @@ use super::world_entry::{
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
 use crate::experience::CharacterStats;
-use crate::items::STARTING_ITEMS;
+use crate::items::starting_items;
 use crate::name::format_character_name;
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
@@ -653,7 +653,7 @@ impl Connection {
                 setup,
                 now,
                 Some(&stats),
-                &STARTING_ITEMS,
+                starting_items(parsed.heritage_group),
             );
             match created.await {
                 Ok(AddCharacter::Added(id)) => {

@@ -98,20 +98,23 @@ pub(crate) fn duration(seconds: u32) -> String {
 ///
 /// TODO: These are temporary, until there's data for all quests. The names are
 /// ACE's, and so are the limits. Both waits are what players were told in retail
-/// captures. The last three are what newcomers do in Holtburg. The client's own list
-/// of contracts has their names too.
-const TEMPORARY: [(&str, u32, u32); 5] = [
+/// captures. The last four are what newcomers do in Holtburg. The client's own list
+/// of contracts has the names of all but the last too.
+const TEMPORARY: [(&str, u32, u32); 6] = [
     (AXE_QUEST, 20 * 60 * 60, 0),
     (LETTER_QUEST, 20 * 60 * 60, 0),
     (LIFESTONE_QUEST, 0, 1),
     (BARTENDER_QUEST, 0, 1),
     (PATHWARDEN_QUEST, 0, 1),
+    (TOKEN_QUEST, 0, 1),
 ];
 pub(crate) const AXE_QUEST: &str = "AxeBrogordQuest";
 pub(crate) const LETTER_QUEST: &str = "HoltburgNoteBrogord1204";
 pub(crate) const LIFESTONE_QUEST: &str = "LifestoneFound1111";
 pub(crate) const BARTENDER_QUEST: &str = "BartenderFound1111";
 pub(crate) const PATHWARDEN_QUEST: &str = "PathwardenFound1111";
+/// Giving him the token.
+pub(crate) const TOKEN_QUEST: &str = "PathwardenComplete";
 
 fn temporary(quest: &str) -> Option<&(&str, u32, u32)> {
     TEMPORARY.iter().find(|(name, ..)| *name == quest)

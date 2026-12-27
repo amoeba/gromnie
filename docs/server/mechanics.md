@@ -41,8 +41,8 @@ A mechanic that isn't listed is **undecided**.
 | Character info | `/age` and `/birth`, about the player's own character | |
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday and number of titles, and whether to use Deception against Assess Person | The number of deaths, chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
-| Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. They can drop them, and whoever is near can pick them up, up to three times what the character can carry without slowing down. They can give all or some of a stack to a player, unless that player turned gifts off or can't carry it. After 10 minutes on the ground, items disappear. The shortcut bar holds up to 18 of a player's items, or the player, and is kept across logins. New characters start with 5 apples, 5 loaves of bread and 100 pyreals. Apart from that, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal, Sack, Guide to Chat, Book, Parchment, Letter to Ryndya, Water, Flour, Dough, Baking Pan, Apple Pie, Writ of Refuge, Iron Heart (the last two are for buying a house later) and those that players can wear or hold so far | Data for more kinds of items, as those are temporary; the starting items that retail gave each profession; how fast players may move items (undecided: 30 at once, then 1 a second), or change shortcuts (undecided: 60 at once, then 1 a second); how many can lie on the ground (undecided: 100 in sight of each other and 2,000 in total, and players see up to 200); cheap items disappearing sooner, as in retail; dropping and giving packs that aren't empty (undecided); whether a gift from someone who's squelched should be refused (undecided); the sound for getting something; slower running for others who carry too much, which only their own client shows |
-| Wearing and holding items | Players can wear clothes, and hold a weapon in one hand and a shield in the other. Each kind of item has its slots. Only one item fits in a slot, except that clothes can share one if they cover different parts of the body, like a shirt and pants. Worn items weigh as much as carried ones, and players can drop, give, trade and sell them right away, or hand them to an NPC who wants them. Everyone near sees what a player holds, and can examine it. Clothes change the look of whoever wears them, for everyone near, if the operator [imported looks](#looks). They replace what the player chose at creation for the same place, which comes back when they're taken off. The only such items so far are Dagger, Buckler, Cloth Cap, Shirt, Pants, Shoes, Training Wand and Brogord's Axe. They're temporary, and only the operator can hand them out, except for the axe, which is part of a [quest](#brogords-axe) | The skills and levels that retail items need; what items do for whoever wears them, such as armor; bows, ammunition, two-handed weapons and jewelry, which have no data yet; the layers of armor; colors of single items: each kind has one for now, and those that are held or lie on the ground have none; clothes from creation as real items; the options that hide a helmet or cloak |
+| Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. They can drop them, and whoever is near can pick them up, up to three times what the character can carry without slowing down. They can give all or some of a stack to a player, unless that player turned gifts off or can't carry it. After 10 minutes on the ground, items disappear. The shortcut bar holds up to 18 of a player's items, or the player, and is kept across logins. New characters start with 5 apples, 5 loaves of bread and 100 pyreals, and all but Olthoi with a [Pathwarden Token](#first-steps-in-holtburg). Apart from that and what NPCs, monsters and chests have, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal, Sack, Guide to Chat, Book, Parchment, Letter to Ryndya, Water, Flour, Dough, Baking Pan, Apple Pie, Writ of Refuge, Iron Heart (the last two are for buying a house later), Pathwarden Token, Pathwarden Supply Key, Great Mana Charge and those that players can wear or hold so far | Data for more kinds of items, as those are temporary; the starting items that retail gave each profession; how fast players may move items (undecided: 30 at once, then 1 a second), or change shortcuts (undecided: 60 at once, then 1 a second); how many can lie on the ground (undecided: 100 in sight of each other and 2,000 in total, and players see up to 200); cheap items disappearing sooner, as in retail; dropping and giving packs that aren't empty (undecided); whether a gift from someone who's squelched should be refused (undecided); the sound for getting something; slower running for others who carry too much, which only their own client shows |
+| Wearing and holding items | Players can wear clothes, and hold a weapon in one hand and a shield in the other. Each kind of item has its slots. Only one item fits in a slot, except that clothes can share one if they cover different parts of the body, like a shirt and pants. Worn items weigh as much as carried ones, and players can drop, give, trade and sell them right away, or hand them to an NPC who wants them. Everyone near sees what a player holds, and can examine it. Clothes change the look of whoever wears them, for everyone near, if the operator [imported looks](#looks). They replace what the player chose at creation for the same place, which comes back when they're taken off. The only such items so far are Dagger, Buckler, Cloth Cap, Shirt, Pants, Shoes, Training Wand, Brogord's Axe, and the Pathwarden armor, robe and trinket. They're temporary, and only the operator can hand them out, except for the axe, which is part of a [quest](#brogords-axe), and what's from the Pathwardens' [chest](#chests) | The skills and levels that retail items need; what items do for whoever wears them, such as armor; bows, ammunition, two-handed weapons and other jewelry, which have no data yet; the layers of armor; colors of single items: each kind has one for now, and those that are held or lie on the ground have none; clothes from creation as real items; the options that hide a helmet or cloak |
 | Player trade | A player can ask another to trade, which opens the trade window for both. They can offer up to 50 items each and swap them. The swap happens when both agreed to exactly the same items, completely or not at all. Any change needs both to agree again, and nobody can agree within a second after one, as in retail. Players can also offer what they wear or hold, and both can examine what's offered. Offered items can't be moved, put on, merged, split, dropped, given away, inscribed, written in, sold or paid with. Both need room for what they get, and can't carry more than for picking something up. The trade ends when someone closes it, goes more than 5 m away, logs off or loses the connection. Players can ignore trade requests, and those whom they squelched can't ask. Five requests at once, then one every 10 seconds | Trading packs that aren't empty (undecided); how fast players may offer items and agree (undecided: 60 at once, then 2 a second, both together) |
 | Books and inscriptions | Players can open a book that they carry, and turn its pages. What Guide to Chat says is in the database, the same for everyone. In a Book (50 pages) or a Parchment (1 page), whoever carries it can add pages of up to 1000 characters, and change and remove the ones that they wrote. Pages stay with their book. Only the operator can hand out books, except for Letter to Ryndya, which is part of a [quest](#brogords-axe). Examining an item that they carry or wear, that a player in sight holds, that lies on the ground in sight, that their partner offers in a trade, or that a vendor in sight sells shows its value, its burden, how many pages a book has, and what's inscribed on it. Players can add and change 10 pages at once, then one every 3 seconds. They can inscribe items that allow it, which are Sack, Book, Parchment, Baking Pan, Iron Heart and those to wear and hold so far. Items of quests also show a description, and that they're bound to whoever has them. Only who wrote an inscription can change or remove it, while they carry or wear the item | How fast players may inscribe items (undecided: 10 at once, then one every 3 seconds); keeping gagged players from writing and inscribing; books in which anyone may change every page; what players see if a page can't be given to them, such as while the database fails (undecided: a page without text, which the client asks for again when they turn back to it), or if they can't add one (undecided: the client loads the book again, or shows it without pages until they open it again); the other things that retail showed about items, such as how to use them; more books; reading books that lie on the ground or hang on hooks |
 | Walking up to things | A player who uses an NPC, a vendor, a portal, a door, a lifestone or a house's crystal, picks up an item, gives something to an NPC or a player, asks a player to trade, or uses a healing kit on one, from too far away walks there first, as in retail, and everyone near sees that. The client does the walking: it goes up to 3 m from an NPC or a crystal, 2 m from a door or a lifestone, 0.6 m from an item, or from whoever gets something or is asked to trade, and right up to whoever is healed, or into a portal. The server doesn't know how wide things are, so it adds 1.5 m to that. Someone who stands still for 2 seconds within 5 m can do it from there, such as those who stop a bit too early, and clients that can't walk. On arrival, it checks again whether the player can do that. The walk ends when the player moves or jumps, attacks, gets ready to fight or stops that, crafts, uses `/pklite`, recalls, goes through a portal or has to leave a house, or wants to do another of these things. As in retail, the player reads that they can't get there, or that it was cancelled. It also ends after 15 seconds. That's a guess of ACE's, not from retail | Walking to a vendor who's too far away to buy or sell, after the window opened. Those who come near during the walk, or saw the player jump just before it, see the character move without walking. Left out: turning to something that's near already, the animation for picking something up, and walking to something in the world to use a carried item on it |
@@ -107,16 +107,47 @@ once, and says something else after that:
    contract Find the Barkeeper.
 2. Buckminster, in the inn, talks about contracts and finishes that one. He gives 9,300
    experience, 500 pyreals and the contract Find the Pathwarden.
-3. Pathwarden Thorolf finishes that one and gives 12,500 experience to those who saw
-   Buckminster. He sends anyone else to him.
+3. Pathwarden Thorolf finishes that one and gives 12,500 experience. He sends those who
+   didn't see Buckminster to him, but takes their token too, and that counts the same.
+
+Every new character starts with a Pathwarden Token, except for Olthoi. Thorolf takes it
+for a key to [the chest beside him](#chests). After that, all three have something else
+to say. Players can't drop the token, the key or the armor, or give or trade them to
+others.
 
 What's still missing:
 
-- The Pathwarden Token, and the key and the chest with armor that Thorolf has for it.
-  He repeats his first line instead of asking for the token. Alcott already wishes
-  players luck after they saw Thorolf, not only once he has the token. What
-  Buckminster says after that is left out.
+- Thorolf taking back the armor, for salvage or the key to another chest.
+- How much the armor protects, the spells on it and on the robe and the trinket, and what
+  the Great Mana Charge is for.
+- The Pathwardens of the other towns, with their chests.
+- Which other items new characters had in retail.
+- A new token for characters from before there were any.
 - The NPCs turning to the player, their clothes, and the sound of getting something.
+
+### Chests
+
+There's one, beside Pathwarden Thorolf in Holtburg. It's locked. His key opens it once,
+and is used up. In the chest are a hauberk, leggings, sollerets, gauntlets, a helm, a
+robe, a trinket and a Great Mana Charge. Players look into it and take things out in the
+same way as from a corpse, one player at a time. When they close it, go away or leave the
+world, it locks again, and what they left in it is gone: the next key finds all eight
+again. Everyone near sees and hears that. After a restart, it's locked too.
+
+All of that, the texts and the chest's looks are from retail captures of January 2017, in
+which 23 players used their key on it. These aren't in the captures, and are as in ACE:
+
+- For 10 seconds, only whoever unlocked the chest can open it. After that, anyone can. It
+  stays unlocked until somebody has opened and closed it.
+- Why a key does nothing: it's for another lock, or the chest is open or unlocked already.
+  The key isn't used up then.
+
+What's in a chest and which key fits is in the world database (`chests` and
+`chest_contents`), which is read once: changes need a restart.
+
+What's still missing: the time that the lid takes to move, others hearing when someone
+tries a locked chest, keys for doors, and chests that stay unlocked or fill up over time.
+Picking locks is undecided, see Advanced crafting below.
 
 ### Lifestones
 
@@ -192,6 +223,9 @@ come with. Import it from your own client:
 gromnie-server import-looks "path/to/client_portal.dat"
 ```
 
+This also has what armor and other clothes look like on players. After an update that adds
+more of those, import it again.
+
 The server can be running: players look the way they chose the next time they
 enter the world. Until then, and for characters whose choices don't exist,
 everyone has the plain body of their heritage and gender. Clothes that don't
@@ -242,7 +276,7 @@ need the maintainer first.
 | Death | Monsters and players die already, and monsters leave corpses, see above. Players leave a corpse with some of their items, and get vitae | Letting others loot one's corpse, and `/die` |
 | PvP | Player killers, with retail's altars in Hotel Swank, and no recalls, portals or quick logging off after a fight between players. Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |
 | Advanced crafting | Tinkering, salvage and imbues, with the chance shown first. Skill checks, failures and the dialog work already, see Basic crafting above | Random loot, augmentations, dyes, tailoring, lockpicking |
-| Contracts | The rest of retail's starter contracts in Holtburg: Pathwarden Thorolf's token, key and chest. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
+| Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
 | Housing | Everything else about the cottages of Evensong Settlement, which players can [buy and pay rent for](#houses) already: storage, and which guests can use it. Whoever doesn't pay the rent also loses what's stored. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
 | Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 

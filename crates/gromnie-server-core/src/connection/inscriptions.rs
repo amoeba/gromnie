@@ -235,6 +235,15 @@ mod tests {
             "Contract for Holtburg Redoubt",
             "Contract for Facilty Hub",
             "Scroll of Harm Other",
+            "Pathwarden Supply Key",
+            "Pathwarden Plate Hauberk",
+            "Pathwarden Plate Leggings",
+            "Pathwarden Sollerets",
+            "Pathwarden Gauntlets",
+            "Pathwarden Helm",
+            "Great Mana Charge",
+            "Pathwarden Robe",
+            "Pathwarden Trinket",
         ];
         assert_eq!(
             names,

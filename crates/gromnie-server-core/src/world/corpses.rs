@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::containers::Container;
+use super::containers::{Container, Opening};
 use super::examine::roll;
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
@@ -111,7 +111,7 @@ impl Corpses {
     }
 
     /// TODO: Members of the killer's fellowship may too, if it shares its loot.
-    pub(super) fn may_loot(&self, now: f64, character: u32, id: u32) -> Result<(), String> {
+    pub(super) fn may_loot(&self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
         let Some(lying) = self.all.get(&id) else {
             return Ok(());
         };
@@ -121,7 +121,9 @@ impl Corpses {
             return Ok(());
         }
         let name = lying.corpse.name();
-        Err(format!("You do not yet have the right to loot the {name}."))
+        Err(Opening::Refused(format!(
+            "You do not yet have the right to loot the {name}."
+        )))
     }
 
     pub(super) fn closed(&mut self, now: f64, id: u32, is_empty: Option<bool>) {
@@ -209,13 +211,18 @@ impl World {
     /// having some of it.
     pub(crate) fn unstored(&self, container: u32) -> Option<Vec<NewItem>> {
         let mut state = self.lock();
+        if let Some(items) = state.chests.unstored(container) {
+            return Some(items);
+        }
         let lying = state.corpses.all.get_mut(&container)?;
         lying.is_in_store = true;
         lying.new.clone()
     }
 
     pub(crate) fn has_stored(&self, container: u32) {
-        if let Some(lying) = self.lock().corpses.all.get_mut(&container) {
+        let mut state = self.lock();
+        state.chests.has_stored(container);
+        if let Some(lying) = state.corpses.all.get_mut(&container) {
             lying.new = None;
         }
     }

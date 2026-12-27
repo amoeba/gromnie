@@ -82,12 +82,14 @@ fn the_database_refuses_what_a_server_could_not_read() {
     let world = dir.world();
     for change in [
         "UPDATE fixture_placements SET id = 0x50000001 WHERE id = (SELECT MIN(id) FROM fixture_placements)",
-        "UPDATE fixture_definitions SET kind = 5",
+        "UPDATE fixture_definitions SET kind = 6",
         "UPDATE fixture_definitions SET text = NULL",
         "UPDATE house_terms SET kind = 0",
         "UPDATE house_costs SET amount = 0",
         "UPDATE house_costs SET rent = 2",
         "UPDATE houses SET number = 'one'",
+        "UPDATE chests SET lock = ''",
+        "UPDATE chest_contents SET amount = 0",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }
@@ -106,6 +108,7 @@ fn the_schema_only_writes_what_is_missing_or_outdated() {
     for outdate in [
         "UPDATE fixture_definitions SET name = 'Old' WHERE class = 12601",
         "UPDATE house_costs SET amount = 1 WHERE rent = 1",
+        "UPDATE chest_contents SET amount = 5 WHERE item = 4616",
     ] {
         assert_eq!(world.execute(outdate, []).unwrap(), 1);
         assert_eq!(changed(), 1);

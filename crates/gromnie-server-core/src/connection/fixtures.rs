@@ -1,7 +1,7 @@
-//! Showing signs, doors, houses and their crystals to the client, and using them.
+//! Showing signs, doors, chests, houses and their crystals to the client, and using them.
 //!
 //! All of this is what retail servers sent in January 2017 about those of Evensong
-//! Settlement, and about lifestones.
+//! Settlement, about lifestones, and about the chest in Holtburg.
 
 use std::collections::HashMap;
 
@@ -21,10 +21,11 @@ use super::Connection;
 use super::examine::{int, properties, texts, with_bools};
 use super::items::{ANIMATION_FRAME, BURDEN, VALUE};
 use super::npcs::{
-    Creature, EFFECT_TABLE, MOTION_TABLE, POSITION, RADAR_BEHAVIOR, RADAR_COLOR, SCALE, SETUP,
-    SOUND_TABLE, USABLE, USE_RADIUS, describe_creature,
+    CONTAINERS_CAPACITY, Creature, EFFECT_TABLE, ITEMS_CAPACITY, MOTION_TABLE, POSITION,
+    RADAR_BEHAVIOR, RADAR_COLOR, SCALE, SETUP, SOUND_TABLE, USABLE, USE_RADIUS, describe_creature,
 };
 use super::portals::{MOVEMENT, stands};
+use crate::chests;
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::{Cost, Offer};
 use crate::looks::tables::plain_description;
@@ -57,6 +58,8 @@ const DOOR_SOUNDS: u32 = 0x2000_0023;
 const DOOR_EFFECTS: u32 = 0x3400_002B;
 const CRYSTAL_SCALE: f32 = 1.2;
 const LIFESTONE_SOUNDS: u32 = 0x2000_0014;
+const CHEST_SOUNDS: u32 = 0x2000_0021;
+const CHEST_EFFECTS: u32 = 0x3400_002B;
 
 fn switch(is_on: bool) -> Command {
     if is_on { Command::On } else { Command::Off }
@@ -142,8 +145,8 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
         Kind::Door => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE | EFFECT_TABLE;
             body.state = PhysicsState::REPORT_COLLISION | PhysicsState::HAS_PHYSICS_BSP;
-            body.state.set(PhysicsState::ETHEREAL, door.is_open());
-            body.movement_buffer = Some(encode_pose(switch(door.is_open())));
+            body.state.set(PhysicsState::ETHEREAL, door.is_open);
+            body.movement_buffer = Some(encode_pose(switch(door.is_open)));
             body.autonomous = Some(false);
             body.motion_id = Some(DataId(fixture.motions));
             body.sound_id = Some(DataId(DOOR_SOUNDS));
@@ -176,6 +179,26 @@ fn describe(fixture: &Fixture, door: Door, tenancy: &Tenancy) -> ItemCreateObjec
             body.scale = Some(CRYSTAL_SCALE);
             desc.header |= USE_RADIUS;
             desc.type_ = ItemType::empty();
+        }
+        Kind::Chest(_) => {
+            body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE | EFFECT_TABLE;
+            body.state |= PhysicsState::REPORT_COLLISION | PhysicsState::GRAVITY;
+            body.movement_buffer = Some(encode_pose(switch(door.is_open)));
+            body.object_movement_sequence = door.moves;
+            body.object_server_control_sequence = door.moves;
+            body.autonomous = Some(false);
+            body.motion_id = Some(DataId(fixture.motions));
+            body.sound_id = Some(DataId(CHEST_SOUNDS));
+            body.physics_script_id = Some(DataId(CHEST_EFFECTS));
+            desc.header |= ITEMS_CAPACITY | CONTAINERS_CAPACITY | VALUE | USE_RADIUS | BURDEN;
+            desc.type_ = ItemType::CONTAINER;
+            let can_open = !door.is_locked;
+            desc.behavior.set(ObjectDescriptionFlag::OPENABLE, can_open);
+            desc.items_capacity = Some(chests::ITEMS);
+            desc.container_capacity = Some(chests::PACKS);
+            desc.useability = Some(Usable::SOURCE_VIEWED | Usable::SOURCE_REMOTE);
+            desc.value = Some(fixture.value);
+            desc.burden = Some(fixture.burden as u16);
         }
         Kind::Lifestone => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE;
@@ -264,13 +287,29 @@ pub(super) fn describe_examined(
         // TODO: Retail also said how hard its lock is, and how likely the player
         // could pick it, even if it wasn't locked.
         Kind::Door => {
-            let (is_open, does) = (
-                door.is_open(),
-                if door.is_open() { "close" } else { "open" },
-            );
+            let (is_open, does) = (door.is_open, if door.is_open { "close" } else { "open" });
             let bools = [(PropertyBool::Open, is_open), (PropertyBool::Locked, false)];
             let usage = format!("Use this item to {does} it.");
             with_bools(fixture.id, bools, vec![(PropertyString::Use, usage)])
+        }
+        // TODO: how likely the player could pick the lock, once that's possible.
+        Kind::Chest(chest) => {
+            let mut ints = worth();
+            ints.push((PropertyInt::ResistLockpick, int(chest.resistance)));
+            ints.push((PropertyInt::AppraisalLockpickSuccessPercent, 0));
+            let bools = [
+                (PropertyBool::Open, door.is_open),
+                (PropertyBool::Locked, door.is_locked),
+            ];
+            let usage = "Use this item to open it and see its contents.";
+            let strings = vec![(PropertyString::Use, usage.to_string())];
+            let others = properties(fixture.id, ints, vec![]);
+            let answer = with_bools(fixture.id, bools, strings);
+            ItemSetAppraiseInfo {
+                flags: answer.flags | others.flags,
+                int_properties: others.int_properties,
+                ..answer
+            }
         }
         Kind::Lifestone => {
             let usage = "Use this item to set your resurrection point.";
@@ -348,7 +387,7 @@ impl Connection {
 
     /// Show the client that a door opened or closed.
     pub(super) fn build_door_moved(&mut self, id: u32, door: Door) -> Vec<Vec<u8>> {
-        self.build_pose(id, door.is_open(), door.moves)
+        self.build_pose(id, door.is_open, door.moves)
     }
 
     /// Show the client that something is on or off now. `moves` is how often it changed.
@@ -374,7 +413,8 @@ impl Connection {
     pub(super) fn use_fixture(&mut self, now: f64, fixture: &Fixture) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         match &fixture.kind {
-            Kind::Sign | Kind::House(_) => {}
+            // Chests are in `containers`.
+            Kind::Sign | Kind::House(_) | Kind::Chest(_) => {}
             Kind::Lifestone => return self.start_attuning(now, fixture),
             Kind::Door => {
                 if let Some(presence) = &self.presence {
@@ -395,7 +435,46 @@ impl Connection {
 mod tests {
     use asheron_rs::enums::GameEvent;
 
+    use std::io::Cursor;
+
+    use asheron_rs::readers::ACDataType;
+
     use super::*;
+    use crate::items::definitions;
+
+    /// Pathwarden Thorolf's chest in the retail captures, without the opcode.
+    const CHEST: &str = "72409B7A1100000003980100180400000C00000000003D00020000000C000000000000002200B4A90000C6420000EC410000BC420000803F00000000000000000000000004000009210000202B0000347C00000216000C000000000000000C0000000000B45F00003E0020001800416C757669616E205061746877617264656E204368657374000000804983201000020000140000000000780AC4090000300000000000803F1C3E";
+
+    #[test]
+    fn chests_look_as_in_retail() {
+        let bytes: Vec<u8> = (0..CHEST.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&CHEST[at..at + 2], 16).unwrap())
+            .collect();
+        let mut retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
+        let items = definitions::by_class(definitions::temporary().to_vec());
+        let mut fixtures = crate::fixtures::temporary().into_iter();
+        let chest = fixtures.find(|it| it.id == retail.object_id.0).unwrap();
+        let chest = chest.fixture(&items).unwrap();
+        let locked = Door {
+            is_locked: true,
+            ..Door::default()
+        };
+        // Each server counts how often it changed.
+        let theirs = &retail.physics_description;
+        let mut ours = describe(&chest, locked, &Tenancy::default());
+        let body = &mut ours.physics_description;
+        body.object_position_sequence = theirs.object_position_sequence;
+        body.object_movement_sequence = theirs.object_movement_sequence;
+        body.object_server_control_sequence = theirs.object_server_control_sequence;
+        body.object_instance_sequence = theirs.object_instance_sequence;
+        assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
+
+        // They could be opened after that.
+        let ours = describe(&chest, Door::default(), &Tenancy::default());
+        retail.weenie_description.behavior |= ObjectDescriptionFlag::OPENABLE;
+        assert_eq!(ours.weenie_description, retail.weenie_description);
+    }
 
     #[test]
     fn values_have_the_numbers_of_retail_captures() {

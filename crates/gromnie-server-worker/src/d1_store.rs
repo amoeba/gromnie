@@ -563,14 +563,17 @@ impl D1Store {
             let items = hand_ins::item_parameters(character_id, hand_in);
             let [owners, before, changed] = items.map(JsValue::from);
             let id = JsValue::from_f64(character_id.into());
-            let stamp = hand_in.deal.change().stamp();
-            let quest = stamp.map_or(JsValue::NULL, |stamp| stamp.quest.as_str().into());
+            let stamps = hand_in.stamps();
+            let quests =
+                stamps.map(|it| it.map_or(JsValue::NULL, |stamp| stamp.quest.as_str().into()));
             let numbers = |stamp: Option<Stamp>| match stamp {
                 Some(stamp) => [stamp.times.into(), stamp.stamped_at.into()],
                 None => [JsValue::NULL, JsValue::NULL],
             };
-            let [old_times, old_time] = numbers(stamp.and_then(|stamp| stamp.before));
-            let [new_times, new_time] = numbers(stamp.map(|stamp| stamp.after));
+            let old_stamps = stamps.map(|it| numbers(it.and_then(|stamp| stamp.before)));
+            let new_stamps = stamps.map(|it| numbers(it.map(|stamp| stamp.after)));
+            let [quest, second_quest] = &quests;
+            let [[old_times, old_time], [second_times, second_time]] = &old_stamps;
             let [mark, record, give, change, clean_up, unmark] = hand_ins::hand_in(None);
             let bind = |sql, params: &[&JsValue]| {
                 let params: Vec<_> = params.iter().copied().cloned().collect();
@@ -578,14 +581,30 @@ impl D1Store {
             };
             let contract = hand_in.contract;
             let contract = contract.map_or(JsValue::NULL, JsValue::from);
+            let record_stamp = |index: usize| {
+                let [times, time] = &new_stamps[index];
+                let params = [&id, &marked, &quests[index], times, time];
+                bind(record.clone(), &params)
+            };
             vec![
                 bind(
                     mark,
                     &[
-                        &id, &old, &marked, &owners, &before, &quest, &old_times, &old_time,
+                        &id,
+                        &old,
+                        &marked,
+                        &owners,
+                        &before,
+                        quest,
+                        old_times,
+                        old_time,
+                        second_quest,
+                        second_times,
+                        second_time,
                     ],
                 )?,
-                bind(record, &[&id, &marked, &quest, &new_times, &new_time])?,
+                record_stamp(0)?,
+                record_stamp(1)?,
                 bind(give, &[&id, &marked, &contract])?,
                 bind(change, &[&id, &marked, &owners, &before, &changed])?,
                 self.shard.prepare(clean_up),
@@ -593,7 +612,7 @@ impl D1Store {
             ]
         };
         let results = self.run_batch(statements).await?;
-        let [marked, _, _, moved, ..] = &results[..] else {
+        let [marked, _, _, _, moved, ..] = &results[..] else {
             return Err(StoreError::new("a batch returned nothing"));
         };
         let marked: Vec<serde_json::Value> = marked.results().map_err(err)?;

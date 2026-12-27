@@ -203,7 +203,7 @@ impl Presence {
             return Some(Examined::Portal(portal));
         }
         if let Some(fixture) = self.fixture_in_sight(here, target) {
-            let door = state.doors.get(target);
+            let door = state.doors.of(&fixture, &state.chests);
             let tenancy = state.homes.get(fixture.house());
             return Some(Examined::Fixture(fixture, door, tenancy));
         }
