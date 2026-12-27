@@ -317,6 +317,7 @@ mod tests {
             "Pants",
             "Shoes",
             "Brogord's Axe",
+            "Training Shortbow",
             "Training Wand",
             "Foci of Enchantment",
             "Foci of Artifice",

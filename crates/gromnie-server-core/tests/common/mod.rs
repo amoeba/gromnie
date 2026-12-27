@@ -806,6 +806,10 @@ impl Server {
         self.now.fetch_add(seconds * 1000, Ordering::Relaxed);
     }
 
+    pub fn wait_millis(&self, milliseconds: u64) {
+        self.now.fetch_add(milliseconds, Ordering::Relaxed);
+    }
+
     /// Set the clock back, as hosts can.
     pub fn set_back(&self, seconds: u64) {
         self.now.fetch_sub(seconds * 1000, Ordering::Relaxed);
