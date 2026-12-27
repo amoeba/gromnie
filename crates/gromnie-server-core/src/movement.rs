@@ -405,6 +405,8 @@ pub(crate) enum Forward {
     Run,
     Back,
     Pose(Pose),
+    /// It falls down and dies.
+    Dead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1268,10 +1270,7 @@ impl Body {
 
     /// Stop, and eat or read until `end_pose`. Returns what to tell its own client.
     pub(crate) fn pose(&mut self, pose: Pose) -> Snapshot {
-        self.stand_here();
-        self.state.motion.forward = Some(Forward::Pose(pose));
-        self.has_news = true;
-        let own = self.take_control();
+        let own = self.take_pose(Some(pose));
         self.poses = true;
         own
     }
@@ -1280,11 +1279,20 @@ impl Body {
     /// the same.
     pub(crate) fn end_pose(&mut self) -> Option<Snapshot> {
         // Its client goes on even if a teleport stopped it for everyone else.
-        self.poses.then(|| {
+        self.poses.then(|| self.take_pose(None))
+    }
+
+    fn take_pose(&mut self, pose: Option<Pose>) -> Snapshot {
+        if self.hidden_since.is_some() {
+            // Others don't know where it is while it jumps.
             self.stand_here();
-            self.has_news = true;
-            self.take_control()
-        })
+        } else {
+            self.stand();
+            bump(&mut self.state.sequences.movement);
+        }
+        self.state.motion.forward = pose.map(Forward::Pose);
+        self.has_news = true;
+        self.take_control()
     }
 
     /// Start to become a Player Killer Lite. Returns the same as `gesture_by_server`.
@@ -1468,6 +1476,19 @@ mod tests {
         assert!(body.state().jump.is_none());
         assert!(body.state().motion.is_standing());
         assert_ne!(body.state().sequences.movement, before);
+    }
+
+    #[test]
+    fn others_hear_where_someone_poses_only_during_a_jump() {
+        for jumps in [false, true] {
+            let mut body = loaded_body();
+            if jumps {
+                body.jump(1.0, [0.0, 0.0, 5.0]);
+            }
+            let before = body.state().sequences.position;
+            body.pose(Pose::READING);
+            assert_eq!(body.state().sequences.position != before, jumps);
+        }
     }
 
     #[test]

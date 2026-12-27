@@ -601,7 +601,7 @@ async fn food_is_used_up_for_what_it_restores() {
         let has = async || {
             let progress = store.save_played(ari, Played::default()).await.unwrap();
             let items = store.list_items(ari).await.unwrap();
-            let amounts: Vec<u32> = items.iter().map(|it| it.amount.into()).collect();
+            let amounts: Vec<_> = items.iter().map(|it| it.amount).collect();
             (progress.seconds, progress.vitals, amounts)
         };
         let plan = async |vitals| {
@@ -1094,7 +1094,7 @@ fn a_world_database_without_scripts_is_refused() {
     let columns = [
         ("npc_emotes", "gift"),
         ("quest_definitions", "max_solves"),
-        ("monster_definitions", "slash_armor"),
+        ("monster_definitions", "falls_for"),
         ("recipes", "failed_text"),
     ];
     for (table, column) in columns {

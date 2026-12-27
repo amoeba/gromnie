@@ -17,8 +17,9 @@ impl Connection {
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
+        let earned = self.earned_in(now);
         let actions = craft.into_iter().chain(meal).chain(turning);
-        let actions = actions.chain(reading).chain(errand);
+        let actions = actions.chain(reading).chain(errand).chain(earned);
         talks.chain(actions).min()
     }
 
@@ -27,6 +28,7 @@ impl Connection {
     /// doesn't find out what happened.
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
+        outputs.extend(self.collect_experience().await);
         let now = (self.now_fn)();
         let reading = self.reading.take_if(|it| it.time_left(now).is_zero());
         if let Some(reading) = reading {

@@ -43,9 +43,9 @@ pub(crate) struct Talk {
     next_at: f64,
     /// The player's stats after the last reward, from this NPC or another one. Without
     /// a reward, nobody needs them.
-    last: CharacterStats,
+    pub(super) last: CharacterStats,
     /// The player's `granted_level` before the first reward that isn't told in full.
-    granted: u32,
+    pub(super) granted: u32,
 }
 
 /// Something that the client is told.
@@ -89,7 +89,7 @@ struct Offer {
 }
 
 impl Talk {
-    fn untold(&self) -> u64 {
+    pub(super) fn untold(&self) -> u64 {
         let news = self.lines.iter().map(|line| &line.news);
         let experience = news.map(|news| match news {
             News::Experience(amount) => u64::from(*amount),
@@ -576,9 +576,25 @@ impl Connection {
 
     /// Tell the client what the character earned, as retail did for quests. `stats`
     /// are those with it, and `old_level` was the level without it.
+    fn build_experience(
+        &mut self,
+        earned: u64,
+        old_level: u32,
+        stats: &CharacterStats,
+    ) -> Vec<Vec<u8>> {
+        if earned == 0 {
+            return Vec::new();
+        }
+        let mut outputs = self.build_gain(earned, old_level, stats);
+        let text = format!("You've earned {} experience.", grouped(earned));
+        outputs.extend(self.build_textbox_string(&text));
+        outputs
+    }
+
+    /// The same without the text about it, as for kills.
     ///
     /// TODO: undecided: what others see when someone reaches a level.
-    fn build_experience(
+    pub(super) fn build_gain(
         &mut self,
         earned: u64,
         old_level: u32,
@@ -610,8 +626,6 @@ impl Connection {
                 ChatFragmentType::Advancement,
             ));
         }
-        let text = format!("You've earned {} experience.", grouped(earned));
-        outputs.extend(self.build_textbox_string(&text));
         outputs
     }
 }
