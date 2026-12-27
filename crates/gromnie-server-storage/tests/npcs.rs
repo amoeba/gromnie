@@ -107,7 +107,7 @@ async fn the_operator_decides_what_vendors_sell() {
         sell_rate: 1.5,
         goods: vec![
             273, 259, 4761, 4746, 4754, 377, 378, 379, 628, 691, 20631, 15268, 15269, 15270, 15271,
-            12741, 31717, 166, 258,
+            12741, 31717, 20646, 166, 258,
         ],
         ..first.shop.unwrap()
     };

@@ -448,7 +448,7 @@ impl CharacterStats {
 
     /// The same for a skill that also works without training. Then only the attributes
     /// count, and enchantments.
-    fn untrained_level(&self, skill: &SkillInfo) -> u32 {
+    pub(crate) fn untrained_level(&self, skill: &SkillInfo) -> u32 {
         let level = self.base_skill_level(skill);
         let level = level.unwrap_or_else(|| self.attributes_share(skill));
         self.enchantments.skill(skill.id, level)

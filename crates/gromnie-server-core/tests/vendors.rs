@@ -128,6 +128,7 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_000F, 15271, "Foci of Strife", Some(500), None),
             (0x7F00_0010, 12741, "Training Shortbow", Some(25), None),
             (0x7F00_0011, 31717, "Arrow", Some(1), Some(1)),
+            (0x7F00_0012, 20646, "Ust", Some(10), None),
         ]
     );
 }

@@ -117,6 +117,7 @@ pub mod protocol;
 pub mod recipes;
 mod regeneration;
 pub mod rooms;
+mod salvage;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;
