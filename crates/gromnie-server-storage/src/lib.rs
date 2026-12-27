@@ -226,7 +226,7 @@ impl SqliteStore {
         let wrong = conn.query_row(&shard_sql::count_wrong_ids(SHARD), [], |row| row.get(0));
         shard_sql::check_ids(wrong.map_err(err)?)?;
         let tables = conn.query_row(&item_store::count_tables(SHARD), [], |row| row.get(0));
-        item_store::check_table(tables.map_err(err)?)
+        item_store::check_tables(tables.map_err(err)?)
     }
 
     /// Give `account` a role, for the operator. Returns whether there's such an

@@ -320,7 +320,7 @@ impl D1Store {
             .await
             .map_err(err)?;
         shard_sql::check_ids(count(&self.shard, shard_sql::count_wrong_ids(None)).await?)?;
-        item_store::check_table(count(&self.shard, item_store::count_tables(None)).await?)
+        item_store::check_tables(count(&self.shard, item_store::count_tables(None)).await?)
     }
 
     /// Run a statement on the shard database for its effect.
