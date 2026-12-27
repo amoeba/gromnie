@@ -25,13 +25,14 @@ use super::{Presence, Seen, Session, State};
 use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, damage, free_defense_chance,
-    hit_chance, hit_location, natural_resistance, stamina_cost, swing, swing_speed,
+    hit_chance, hit_location, natural_resistance, stamina_cost, strength_factor, swing,
+    swing_speed,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
-use crate::movement::{Position, Sequences, Snapshot, Stance};
-use crate::skills::{ENDURANCE, MELEE_DEFENSE, QUICKNESS, STRENGTH};
+use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
+use crate::skills::{ENDURANCE, MELEE_DEFENSE, MISSILE_DEFENSE, QUICKNESS, STRENGTH};
 use crate::vitae::Toll;
 
 /// How much of others' fights can wait for a player. They miss the rest.
@@ -100,7 +101,7 @@ pub(crate) enum Fight {
         at: Position,
         manner: Manner,
     },
-    /// Someone turns to the target of a spell.
+    /// Someone turns to the target of a spell or a shot.
     Turn {
         by: u32,
         state: Snapshot,
@@ -222,11 +223,15 @@ pub(crate) enum Fight {
     },
     /// The caster or the target reads this about a spell.
     Magic(String),
-    /// Someone threw a bolt.
+    /// Someone threw a bolt or shot an arrow.
     Launched(Flying),
     /// This bolt hit something. It's gone a while later.
     Burst(u32),
     BurntOut(u32),
+    /// This arrow got to where it hits something or not. It's gone right after.
+    Landed(u32),
+    /// The client is told why something doesn't work.
+    Error(WeenieError),
     /// Someone near makes a sound, such as when they eat.
     Sound {
         by: u32,
@@ -325,6 +330,7 @@ pub(super) struct Target {
     /// How tall it is, in meters.
     pub(super) height: f32,
     melee_defense: u32,
+    missile_defense: u32,
     pub(super) magic_defense: u32,
     armor: f32,
     pub(super) resistance: f32,
@@ -333,14 +339,33 @@ pub(super) struct Target {
 
 /// What a player asked for.
 #[derive(Clone, Debug)]
-struct Order {
-    target: u32,
-    height: AttackHeight,
-    power: f32,
+pub(super) struct Order {
+    pub(super) target: u32,
+    pub(super) height: AttackHeight,
+    /// How much of the power bar, or of the accuracy bar with a bow.
+    pub(super) power: f32,
+}
+
+/// An attack by a player that hits or not now.
+pub(super) struct Attempt {
+    pub(super) by: u32,
+    pub(super) target: u32,
+    pub(super) height: AttackHeight,
+    /// How good they are at it.
+    pub(super) skill: u32,
+    pub(super) is_missile: bool,
+    pub(super) weapon: Damage,
+    pub(super) kind: DamageType,
+    /// What the power bar does to the damage. Half of it changes nothing.
+    pub(super) power: f32,
+    /// What an attribute multiplies it by.
+    pub(super) attribute: f32,
+    /// Where the attack came from.
+    pub(super) from: Position,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Stage {
+pub(super) enum Stage {
     /// The power bar fills until then.
     Waiting(f64),
     /// The player walks up to the target.
@@ -348,18 +373,32 @@ enum Stage {
     /// The hit lands at the first time, unless it did already, and the swing ends at
     /// the second one.
     Swinging(Option<f64>, f64),
+    /// An archer turns to the target until then. The rest is in `shots`, except that it
+    /// ends as a swing does.
+    Turning(f64),
+    /// The arrow leaves the bow then.
+    Aiming(f64),
+    /// It should have left at this time, but isn't taken from the others yet.
+    Releasing(f64),
+}
+
+impl Stage {
+    /// Whether it's too late to call this one off.
+    fn has_begun(self) -> bool {
+        !matches!(self, Self::Waiting(_) | Self::Approaching)
+    }
 }
 
 /// An attack, until the player stops or can't go on.
 #[derive(Debug)]
 pub(super) struct Attack {
-    order: Order,
+    pub(super) order: Order,
     /// What to do after the next pause.
-    next: Option<Order>,
-    stage: Stage,
+    pub(super) next: Option<Order>,
+    pub(super) stage: Stage,
     /// Whether the player already swung.
-    is_repeated: bool,
-    is_cancelled: bool,
+    pub(super) is_repeated: bool,
+    pub(super) is_cancelled: bool,
 }
 
 pub(super) fn is_due(at: f64, now: f64) -> bool {
@@ -426,7 +465,7 @@ impl Session {
         held.find_map(|item| item.stack.definition.weapon())
     }
 
-    fn is_exhausted(&self) -> bool {
+    pub(super) fn is_exhausted(&self) -> bool {
         self.details.traits.vitals[STAMINA] == 0
     }
 
@@ -434,6 +473,12 @@ impl Session {
     /// without stamina hardly ever did.
     pub(super) fn melee_defense(&self) -> u32 {
         let skill = self.details.traits.melee_defense;
+        if self.is_exhausted() { 0 } else { skill }
+    }
+
+    /// The same for arrows, as in ACE.
+    fn missile_defense(&self) -> u32 {
+        let skill = self.details.traits.missile_defense;
         if self.is_exhausted() { 0 } else { skill }
     }
 
@@ -464,7 +509,11 @@ impl Session {
     }
 
     /// How much stamina it costs to swing with this much of the power bar.
-    fn swing_cost(&self, power: f32) -> u32 {
+    ///
+    /// A shot costs as much as a swing with the whole bar, whatever the archer uses of the
+    /// accuracy bar: in the captures, about 1,600 shots with less mostly cost 2 too. In
+    /// ACE, less is cheaper.
+    pub(super) fn swing_cost(&self, power: f32) -> u32 {
         let held = self.held.iter();
         let held = held.filter(|item| item.worn_in().and_then(hand).is_some());
         let burden = held.map(|item| item.stack.burden());
@@ -472,13 +521,13 @@ impl Session {
         stamina_cost(burden, power, self.base_endurance(), roll())
     }
 
-    /// How much stamina it costs to be attacked, whether that hits or not. Nothing at
-    /// peace, as in ACE.
-    fn defense_cost(&self) -> u32 {
+    /// How much stamina it costs to be attacked, whether that hits or not, with the skill
+    /// for evading that. Nothing at peace, as in ACE.
+    fn defense_cost(&self, skill: u32) -> u32 {
         if !self.body.state().motion.stance.fights() {
             return 0;
         }
-        let is_trained = self.details.stats.skills.get(MELEE_DEFENSE).is_some();
+        let is_trained = self.details.stats.skills.get(skill).is_some();
         let is_free = is_trained && roll() < free_defense_chance(self.base_endurance());
         u32::from(!is_free)
     }
@@ -528,20 +577,40 @@ impl Session {
         }
     }
 
+    /// The target is gone, so go on with the next one, or give up. The pause counts from
+    /// `at`. Returns whether there's a next one.
+    pub(super) fn take_next(&mut self, at: f64) -> bool {
+        let Some(attack) = &mut self.attack else {
+            return false;
+        };
+        let Some(next) = attack.next.take() else {
+            self.give_up();
+            return false;
+        };
+        attack.stage = Stage::Waiting(at.max(self.swung_at + f64::from(next.power)));
+        attack.order = next;
+        true
+    }
+
     /// Stop attacking at once for something else. As in retail, the client is told that
-    /// it's over even if there was no attack.
+    /// it's over even if there was no attack. Whoever calls this tells it how the
+    /// character moves now.
     pub(super) fn drop_attack(&mut self) {
         if self.attack.is_some() {
             self.give_up();
         } else {
             self.tell_own(Fight::Done(Some(WeenieError::ActionCancelled)));
         }
+        // Gestures don't end this, so archers would go on aiming.
+        if matches!(self.body.state().motion.forward, Some(Forward::Aim(_))) {
+            self.body.end_reload();
+        }
     }
 
     /// Stop attacking. A swing that began goes on.
     fn stop_attacking(&mut self) {
         match &mut self.attack {
-            Some(attack) if matches!(attack.stage, Stage::Swinging(..)) => {
+            Some(attack) if attack.stage.has_begun() => {
                 attack.is_cancelled = true;
                 attack.next = None;
             }
@@ -666,6 +735,7 @@ impl State {
                 place: *player.body.position(),
                 height: CASTER_HEIGHT as f32,
                 melee_defense: player.melee_defense(),
+                missile_defense: player.missile_defense(),
                 magic_defense: player.details.traits.magic_defense,
                 armor: 0.0,
                 resistance: player.natural_resistance(),
@@ -679,6 +749,7 @@ impl State {
             place: monster.position,
             height: monster.height * monster.scale,
             melee_defense: monster.melee_defense,
+            missile_defense: monster.missile_defense,
             magic_defense: monster.magic_defense,
             armor: protection.armor + self.monsters.more_armor(id, now),
             resistance: protection.resistance,
@@ -722,11 +793,21 @@ impl State {
         // the pause before it has four.
         const MOST_STEPS: usize = 8;
         for _ in 0..MOST_STEPS {
-            let attack = self.sessions.get(&id).and_then(|it| it.attack.as_ref());
-            let Some(stage) = attack.map(|attack| attack.stage) else {
+            let Some(session) = self.sessions.get(&id) else {
                 return;
             };
+            let Some(stage) = session.attack.as_ref().map(|attack| attack.stage) else {
+                return;
+            };
+            let is_archer = session.body.state().motion.stance == Stance::Bow;
             let goes_on = match stage {
+                Stage::Waiting(at) if is_due(at, now) && is_archer => {
+                    self.begin_shot(id, since(at, now), now)
+                }
+                Stage::Turning(at) if is_due(at, now) => {
+                    self.take_aim(id, since(at, now), now);
+                    false
+                }
                 Stage::Waiting(at) if is_due(at, now) => self.swing(id, since(at, now), now),
                 Stage::Approaching => self.swing(id, now, now),
                 Stage::Swinging(Some(at), end) if is_due(at, now) => {
@@ -782,13 +863,7 @@ impl State {
             return false;
         }
         let Some(there) = there.filter(|there| here.can_charge(there)) else {
-            let Some(next) = attack.next.take() else {
-                session.give_up();
-                return false;
-            };
-            attack.stage = Stage::Waiting(at.max(session.swung_at + f64::from(next.power)));
-            attack.order = next;
-            return true;
+            return session.take_next(at);
         };
         if !here.can_strike(&there) {
             if !matches!(attack.stage, Stage::Approaching) {
@@ -842,7 +917,7 @@ impl State {
     }
 
     /// Take stamina from a player who fights, as much as they have left.
-    fn tire(&mut self, now: f64, id: u32, cost: u32) {
+    pub(super) fn tire(&mut self, now: f64, id: u32, cost: u32) {
         // What someone who logs off has is stored already.
         let can_tire = |it: &Session| it.leaves_at.is_none() && !it.is_exhausted();
         if !self.sessions.get(&id).is_some_and(can_tire) {
@@ -857,9 +932,10 @@ impl State {
         }
     }
 
-    /// Take the stamina that a melee attack costs the player who's attacked.
-    pub(super) fn tire_target(&mut self, now: f64, id: u32) {
-        let cost = self.sessions.get(&id).map(Session::defense_cost);
+    /// Take the stamina that an attack costs the player who's attacked, with the skill for
+    /// evading that.
+    pub(super) fn tire_target(&mut self, now: f64, id: u32, skill: u32) {
+        let cost = self.sessions.get(&id).map(|it| it.defense_cost(skill));
         self.tire(now, id, cost.unwrap_or_default());
     }
 
@@ -873,17 +949,12 @@ impl State {
         else {
             return;
         };
-        if let Err(refusal) = self.may_attack(id, target) {
-            self.refuse_hit(id, target, refusal);
-            return;
-        }
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
         let here = *session.body.position();
         // In the captures, the exhausted hit as with an empty power bar.
         let power = if session.is_exhausted() { 0.0 } else { power };
-        let attacker = session.avatar.name.clone();
         let traits = &session.details.traits;
         let weapon = session.weapon();
         let skill = traits.melee_attack(weapon.as_ref().map(|weapon| weapon.skill));
@@ -901,15 +972,55 @@ impl State {
                 weapon.kind,
             )
         });
-        let hit = self.target(now, target, kind);
-        let Some(hit) = hit.filter(|it| here.can_charge(&it.place)) else {
+        let attempt = Attempt {
+            by: id,
+            target,
+            height,
+            skill,
+            is_missile: false,
+            weapon: whole,
+            kind,
+            power,
+            attribute: strength_factor(strength),
+            from: here,
+        };
+        self.try_to_hit(now, attempt);
+    }
+
+    /// See whether an attack hits, and what that does. Nothing, if the target or the
+    /// attacker is dead or gone by now, or too far away.
+    pub(super) fn try_to_hit(&mut self, now: f64, attempt: Attempt) {
+        let Attempt {
+            by: id,
+            target,
+            height,
+            kind,
+            from: here,
+            ..
+        } = attempt;
+        if let Err(refusal) = self.may_attack(id, target) {
+            self.refuse_hit(id, target, refusal);
+            return;
+        }
+        let attacker = self.sessions.get(&id).map(|it| it.avatar.name.clone());
+        let Some((attacker, hit)) = attacker.zip(self.target(now, target, kind)) else {
             return;
         };
+        let (is_near, defense, defense_skill) = if attempt.is_missile {
+            let is_near = here.can_see(&hit.place, true);
+            (is_near, hit.missile_defense, MISSILE_DEFENSE)
+        } else {
+            let is_near = here.can_charge(&hit.place);
+            (is_near, hit.melee_defense, MELEE_DEFENSE)
+        };
+        if !is_near {
+            return;
+        }
         if self.is_shielded(target) {
             return;
         }
-        self.tire_target(now, target);
-        if roll() >= hit_chance(skill, hit.melee_defense) {
+        self.tire_target(now, target, defense_skill);
+        if roll() >= hit_chance(attempt.skill, defense) {
             if let Some(session) = self.sessions.get_mut(&id) {
                 session.tell_own(Fight::Missed(hit.name));
             }
@@ -923,11 +1034,11 @@ impl State {
             player.protection(&location, kind, &here)
         });
         let damage = damage(
-            whole,
+            attempt.weapon,
             roll() as f32,
             is_critical,
-            power,
-            strength,
+            attempt.power,
+            attempt.attribute,
             armor,
             resistance,
         );
@@ -1028,8 +1139,16 @@ impl Presence {
     }
 
     /// Attack a monster or player that the client was told about, until the player stops.
-    /// During an attack, this is what to do next.
-    pub(crate) fn attack(&self, now: f64, target: u32, height: AttackHeight, power: f32) {
+    /// During an attack, this is what to do next. `mode` is the one that such an attack
+    /// needs, and `power` how much of the power or accuracy bar it uses.
+    pub(crate) fn attack(
+        &self,
+        now: f64,
+        mode: CombatMode,
+        target: u32,
+        height: AttackHeight,
+        power: f32,
+    ) {
         let Some(mut state) = self.world() else {
             return;
         };
@@ -1042,7 +1161,11 @@ impl Presence {
         let monster = monster.map(|(monster, _)| monster.position);
         let player = self.player_in_sight(state, &here, target);
         let there = monster.or_else(|| Some(*player?.body.position()));
-        let is_near = there.is_some_and(|there| here.can_charge(&there));
+        let is_archer = mode == CombatMode::MISSLE;
+        let is_near = there.is_some_and(|there| {
+            // `begin_shot` says so if it's too far.
+            is_archer || here.can_charge(&there)
+        });
         let refusal = state.may_attack(self.character, target).err();
         // Clients can send any ID, so this says nothing about those out of sight.
         let mismatch = match refusal {
@@ -1057,9 +1180,8 @@ impl Presence {
             return;
         };
         let body = session.body.state();
-        let can_fight = body.motion.stance.mode() == CombatMode::MELEE
-            && !body.hidden
-            && session.leaves_at.is_none();
+        let can_fight =
+            body.motion.stance.mode() == mode && !body.hidden && session.leaves_at.is_none();
         if refusal.is_some() || !is_near || !can_fight {
             if let Some(refused) = refused {
                 session.tell_own(refused);
@@ -1083,7 +1205,7 @@ impl Presence {
         };
         match &mut session.attack {
             Some(attack)
-                if matches!(attack.stage, Stage::Swinging(..))
+                if attack.stage.has_begun()
                     || attack.is_repeated && matches!(attack.stage, Stage::Waiting(_)) =>
             {
                 attack.next = Some(order);
@@ -1196,7 +1318,7 @@ mod tests {
     /// How many swings there are in 101 seconds if the host looks this often.
     async fn swings_in_101_seconds(interval: f64) -> usize {
         let (world, mut player, id) = ready(|_| {}).await;
-        player.attack(0.0, id, AttackHeight::High, 0.5);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.5);
         let mut swings = 0;
         for step in 0..(101.0 / interval) as u32 {
             let now = f64::from(step) * interval;
@@ -1264,7 +1386,7 @@ mod tests {
     #[tokio::test]
     async fn nobody_catches_up_on_swings_after_a_pause() {
         let (world, mut player, id) = ready(|_| {}).await;
-        player.attack(0.0, id, AttackHeight::High, 0.0);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
         fights(&mut player, 0.0);
         world.expire(1000.0);
         // Only the next one, as an empty power bar takes no time
@@ -1283,10 +1405,10 @@ mod tests {
         let mut swings = 0;
         for step in 0..100 {
             let now = f64::from(step) * 0.1;
-            player.attack(now, id, AttackHeight::High, 1.0);
+            player.attack(now, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             if step % 2 == 0 {
                 player.stop_attacking();
-                player.attack(now, id, AttackHeight::High, 1.0);
+                player.attack(now, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             }
             world.expire(now);
             swings += count(&fights(&mut player, now), is_swing);
@@ -1298,8 +1420,8 @@ mod tests {
     #[tokio::test]
     async fn nobody_attacks_a_dead_monster_that_they_asked_to_attack_again() {
         let (world, mut player, id) = ready(|_| {}).await;
-        player.attack(0.0, id, AttackHeight::High, 0.0);
-        player.attack(0.1, id, AttackHeight::Low, 0.0);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
+        player.attack(0.1, CombatMode::MELEE, id, AttackHeight::Low, 0.0);
         world.lock().hurt_monster(0.2, 2, id, u32::MAX);
         world.expire(1.4);
         let seen = fights(&mut player, 1.4).into_iter();
@@ -1315,7 +1437,7 @@ mod tests {
             let now = f64::from(step) * 0.1;
             player.change_stance(now, CombatMode::NON_COMBAT);
             player.change_stance(now, CombatMode::MELEE);
-            player.attack(now, id, AttackHeight::High, 1.0);
+            player.attack(now, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             world.expire(now);
             swings += count(&fights(&mut player, now), is_swing);
         }
@@ -1341,7 +1463,7 @@ mod tests {
     async fn the_exhausted_hit_as_with_an_empty_power_bar() {
         for (stamina, most) in [(0, 20), (60, 60)] {
             let (world, mut player, id) = ready(|_| {}).await;
-            player.attack(0.0, id, AttackHeight::High, 1.0);
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             let mut hits = Vec::new();
             for step in 0..500 {
                 {
@@ -1376,11 +1498,11 @@ mod tests {
     async fn a_swing_does_not_count_from_before_the_player_asked() {
         let (world, mut player, id) = ready(|_| {}).await;
         player.attack_once(true);
-        player.attack(0.0, id, AttackHeight::High, 0.0);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
         // It lasts 1.305 s.
         world.expire(1.4);
         fights(&mut player, 1.4);
-        player.attack(2.2, id, AttackHeight::High, 0.0);
+        player.attack(2.2, CombatMode::MELEE, id, AttackHeight::High, 0.0);
         assert!(only_begins(&mut player, 2.2));
         world.expire(3.4);
         let is_done = |fight: &Fight| matches!(fight, Fight::Done(_));
@@ -1404,7 +1526,7 @@ mod tests {
             needs_position: 0,
         };
         jump(&player, Some(in_the_air));
-        player.attack(0.0, id, AttackHeight::High, 0.0);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
         for step in 0..5 {
             let now = f64::from(step) * 0.2;
             world.expire(now);
@@ -1447,8 +1569,8 @@ mod tests {
         let mut player = enter(&world, 1);
         player.look(0.0);
         player.change_stance(0.0, CombatMode::MELEE);
-        player.attack(0.0, ids[0], AttackHeight::High, 0.0);
-        player.attack(0.1, ids[1], AttackHeight::High, 0.0);
+        player.attack(0.0, CombatMode::MELEE, ids[0], AttackHeight::High, 0.0);
+        player.attack(0.1, CombatMode::MELEE, ids[1], AttackHeight::High, 0.0);
         assert_eq!(swings_at(&mut player, 0.1), ids[..1]);
         (world, player, ids)
     }
@@ -1459,7 +1581,7 @@ mod tests {
         world.expire(2.0);
         let approaches = |fight: &Fight| matches!(fight, Fight::Approach { .. });
         assert_eq!(count(&fights(&mut player, 2.0), approaches), 1);
-        player.attack(2.1, near, AttackHeight::High, 0.0);
+        player.attack(2.1, CombatMode::MELEE, near, AttackHeight::High, 0.0);
         assert_eq!(swings_at(&mut player, 2.1), [near]);
     }
 
@@ -1471,7 +1593,7 @@ mod tests {
         let approaches = |fight: &Fight| matches!(fight, Fight::Approach { .. });
         let mut told = [0, 0];
         for _ in 0..1000 {
-            player.attack(0.0, id, AttackHeight::High, 0.0);
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
             told[0] += count(&fights(&mut player, 0.0), approaches);
         }
         // The client may have got stuck, so asking again gets it to walk again. If the
@@ -1480,7 +1602,7 @@ mod tests {
         assert_eq!(told[0], 1000);
         for _ in 0..1000 {
             player.stop_attacking();
-            player.attack(0.0, id, AttackHeight::High, 0.0);
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
             told[1] += count(&fights(&mut other, 0.0), approaches);
         }
         // The same limit as for all motions
@@ -1492,7 +1614,7 @@ mod tests {
         let (world, mut player, [_, far, _]) = on_the_way(10.0).await;
         // The first swing ends at 1.305 s.
         world.expire(1.4);
-        player.attack(1.4, far, AttackHeight::High, 1.0);
+        player.attack(1.4, CombatMode::MELEE, far, AttackHeight::High, 1.0);
         fights(&mut player, 1.4);
         let step = |x: f32| {
             let mut state = player.world().unwrap();
@@ -1516,10 +1638,10 @@ mod tests {
             (1.4, cancelled),         // While the power bar fills
         ] {
             let (world, mut player, id) = ready(|_| {}).await;
-            player.attack(0.0, id, AttackHeight::High, 1.0);
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             world.expire(at);
             fights(&mut player, at);
-            player.attack(at, id + 5, AttackHeight::High, 1.0);
+            player.attack(at, CombatMode::MELEE, id + 5, AttackHeight::High, 1.0);
             let mut seen = Vec::new();
             for step in 0..50 {
                 let now = at + f64::from(step) * 0.2;
@@ -1536,10 +1658,10 @@ mod tests {
     async fn if_a_target_is_gone_the_next_one_is_attacked() {
         let (world, mut player, [_, far, near]) = on_the_way(1.5).await;
         // The swing at the first one is over, and the power bar fills.
-        player.attack(0.2, far, AttackHeight::High, 1.0);
+        player.attack(0.2, CombatMode::MELEE, far, AttackHeight::High, 1.0);
         world.expire(1.4);
         fights(&mut player, 1.4);
-        player.attack(1.5, near, AttackHeight::High, 1.0);
+        player.attack(1.5, CombatMode::MELEE, near, AttackHeight::High, 1.0);
         world.lock().monsters.remove(far);
         let mut seen = Vec::new();
         for step in 0..10 {
@@ -1554,7 +1676,7 @@ mod tests {
     async fn a_heavy_hit_makes_a_wound() {
         for (health, expected) in [(5, true), (1000, false)] {
             let (world, mut player, id) = ready(|monster| monster.health = health).await;
-            player.attack(0.0, id, AttackHeight::High, 1.0);
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             world.expire(0.5);
             let seen = fights(&mut player, 0.5);
             let wound = seen.iter().find_map(|fight| match fight {
@@ -1568,7 +1690,7 @@ mod tests {
     #[tokio::test]
     async fn leaving_or_recalling_ends_the_fight() {
         let (world, mut player, id) = ready(|_| {}).await;
-        player.attack(0.0, id, AttackHeight::High, 1.0);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
         fights(&mut player, 0.0);
         player.recall(0.1);
         let cancelled = [Fight::Done(Some(WeenieError::ActionCancelled))];
@@ -1577,11 +1699,11 @@ mod tests {
         assert_eq!(fights(&mut player, 2.0), []);
 
         let (world, mut player, id) = ready(|_| {}).await;
-        player.attack(0.0, id, AttackHeight::High, 1.0);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
         fights(&mut player, 0.0);
         let state = player.log_off(0.1).unwrap().state;
         assert!(!state.motion.stance.fights());
-        player.attack(0.2, id, AttackHeight::High, 1.0);
+        player.attack(0.2, CombatMode::MELEE, id, AttackHeight::High, 1.0);
         player.change_stance(0.2, CombatMode::MELEE);
         world.expire(2.0);
         assert_eq!(fights(&mut player, 2.0), cancelled);
@@ -1592,7 +1714,7 @@ mod tests {
         let (world, mut player, id) = ready(|_| {}).await;
         let mut other = enter(&world, 2);
         other.look(0.0);
-        player.attack(0.0, id, AttackHeight::High, 0.0);
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
         for step in 0..1000 {
             let now = f64::from(step) * 0.2;
             world.expire(now);
@@ -1602,7 +1724,7 @@ mod tests {
         assert!(count(&fights(&mut other, 200.0), is_swing) > 1);
         player.stop_attacking();
         world.expire(202.0);
-        player.attack(204.0, id, AttackHeight::High, 0.0);
+        player.attack(204.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
         assert_eq!(count(&fights(&mut other, 204.0), is_swing), 1);
     }
 
@@ -1615,7 +1737,7 @@ mod tests {
         spell.points = -10_000.0;
         let mut hits = Vec::new();
         for start in [0.0, 20.0] {
-            player.attack(start, id, AttackHeight::High, 1.0);
+            player.attack(start, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             for step in 0..50 {
                 let now = start + f64::from(step) * 0.2;
                 world.expire(now);
@@ -1661,7 +1783,7 @@ mod tests {
     #[tokio::test]
     async fn both_hear_why_a_hit_on_a_player_did_nothing() {
         let (world, mut player, mut other) = rivals();
-        player.attack(0.0, 2, AttackHeight::High, 0.0);
+        player.attack(0.0, CombatMode::MELEE, 2, AttackHeight::High, 0.0);
         assert!(only_begins(&mut player, 0.0));
         other.look(0.0);
         set_status(&world, 2, KillerStatus::Harmless);
@@ -1684,7 +1806,7 @@ mod tests {
     #[tokio::test]
     async fn an_attack_ends_when_the_other_player_leaves() {
         let (world, mut player, other) = rivals();
-        player.attack(0.0, 2, AttackHeight::High, 0.0);
+        player.attack(0.0, CombatMode::MELEE, 2, AttackHeight::High, 0.0);
         drop(other);
         assert!(!world.has(2));
         world.expire(1.0);

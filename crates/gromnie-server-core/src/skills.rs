@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use asheron_rs::enums::SkillId;
 use serde::{Deserialize, Serialize};
 
 use crate::experience::{CharacterStats, rank_for, spend};
@@ -44,12 +45,13 @@ pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
 pub(crate) const MELEE_DEFENSE: u32 = 6;
 const SHIELD: u32 = 48;
 pub(crate) const MAGIC_DEFENSE: u32 = 15;
+pub(crate) const MISSILE_DEFENSE: u32 = SkillId::MissileDefense as u32;
 
 // Where the attributes are in `CharacterStats::attributes`.
 pub(crate) const STRENGTH: usize = 0;
 pub(crate) const ENDURANCE: usize = 1;
 pub(crate) const QUICKNESS: usize = 2;
-const COORDINATION: usize = 3;
+pub(crate) const COORDINATION: usize = 3;
 const FOCUS: usize = 4;
 const SELF: usize = 5;
 
@@ -478,6 +480,16 @@ impl CharacterStats {
         self.defense(MELEE_DEFENSE)
     }
 
+    /// The same for arrows.
+    pub(crate) fn missile_defense(&self) -> u32 {
+        self.defense(MISSILE_DEFENSE)
+    }
+
+    /// How good the character is with bows. Without training, only the attributes count.
+    pub(crate) fn missile_weapons(&self) -> u32 {
+        self.defense(SkillId::MissleWeapons as u32)
+    }
+
     /// The same for resisting spells (ACE's `GetEffectiveMagicDefense` in
     /// `Creature_Magic.cs`).
     pub(crate) fn magic_defense(&self) -> u32 {
@@ -604,6 +616,9 @@ mod tests {
         }
         // (Quickness + Coordination) / 3, without any training
         assert_eq!(stats.melee_defense(), 30);
+        // A fifth of both, and half of Coordination
+        assert_eq!(stats.missile_defense(), 18);
+        assert_eq!(stats.missile_weapons(), 20);
     }
 
     #[test]

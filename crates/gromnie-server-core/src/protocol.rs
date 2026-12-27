@@ -131,6 +131,7 @@ pub const GAME_ACTION_CHANGE_COMBAT_MODE: u32 = action_opcode!(CombatChangeComba
 pub const GAME_ACTION_CAST_TARGETED: u32 = action_opcode!(MagicCastTargetedSpell);
 pub const GAME_ACTION_CAST_UNTARGETED: u32 = action_opcode!(MagicCastUntargetedSpell);
 pub const GAME_ACTION_MELEE_ATTACK: u32 = action_opcode!(CombatTargetedMeleeAttack);
+pub const GAME_ACTION_MISSILE_ATTACK: u32 = action_opcode!(CombatTargetedMissileAttack);
 pub const GAME_ACTION_CANCEL_ATTACK: u32 = action_opcode!(CombatCancelAttack);
 pub const GAME_ACTION_USE: u32 = action_opcode!(InventoryUseEvent);
 pub const GAME_ACTION_NO_LONGER_VIEWING: u32 = action_opcode!(InventoryNoLongerViewingContents);

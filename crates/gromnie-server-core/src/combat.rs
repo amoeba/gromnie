@@ -39,8 +39,13 @@ pub(crate) fn hit_chance(attack: u32, defense: u32) -> f64 {
 
 /// What strength multiplies the damage by (`WorldObjects/SkillFormula.cs`,
 /// `GetAttributeMod`).
-fn strength_factor(strength: u32) -> f32 {
+pub(crate) fn strength_factor(strength: u32) -> f32 {
     (1.0 + (strength as f32 - 55.0) * 0.011).max(1.0)
+}
+
+/// The same for coordination and bows.
+pub(crate) fn coordination_factor(coordination: u32) -> f32 {
+    (1.0 + (coordination as f32 - 55.0) * 0.008).max(1.0)
 }
 
 /// What armor leaves of the damage (`WorldObjects/SkillFormula.cs`,
@@ -62,7 +67,8 @@ pub(crate) fn natural_resistance(strength: u32, endurance: u32) -> f32 {
 }
 
 /// The damage of a hit before it's rounded, from the damage of the weapon, the power
-/// bar (0 to 1), the attacker's strength, and the target's armor and resistance there
+/// bar (0 to 1), the attacker's strength or coordination as a factor, and the target's armor
+/// and resistance there
 /// (`Entity/DamageEvent.cs`, `DoCalculateDamage`). A critical hit does twice the
 /// most that the weapon can do.
 fn whole_damage(
@@ -70,7 +76,7 @@ fn whole_damage(
     roll: f32,
     critical: bool,
     power: f32,
-    strength: u32,
+    attribute: f32,
     armor: f32,
     resistance: f32,
 ) -> f32 {
@@ -81,7 +87,7 @@ fn whole_damage(
         least + (weapon.most - least) * roll
     };
     let power = power.clamp(0.0, 1.0) + 0.5;
-    let whole = base * power * strength_factor(strength);
+    let whole = base * power * attribute;
     whole * armor_factor(armor) * resistance.max(0.0)
 }
 
@@ -96,11 +102,11 @@ pub(crate) fn damage(
     roll: f32,
     critical: bool,
     power: f32,
-    strength: u32,
+    attribute: f32,
     armor: f32,
     resistance: f32,
 ) -> u32 {
-    whole_damage(weapon, roll, critical, power, strength, armor, resistance).ceil() as u32
+    whole_damage(weapon, roll, critical, power, attribute, armor, resistance).ceil() as u32
 }
 
 /// The damage of a hit by a monster on a player before it's rounded. The effect
@@ -114,7 +120,15 @@ pub(crate) fn monster_damage(
     armor: f32,
     resistance: f32,
 ) -> f32 {
-    whole_damage(weapon, roll, critical, 0.5, strength, armor, resistance)
+    whole_damage(
+        weapon,
+        roll,
+        critical,
+        0.5,
+        strength_factor(strength),
+        armor,
+        resistance,
+    )
 }
 
 /// The points of health that such a hit takes. Hits on players without armor always
@@ -334,7 +348,17 @@ mod tests {
 
     #[test]
     fn unarmed_damage_depends_on_the_roll_and_the_power_bar() {
-        let hit = |roll, critical, power| damage(UNARMED, roll, critical, power, 100, 0.0, 1.0);
+        let hit = |roll, critical, power| {
+            damage(
+                UNARMED,
+                roll,
+                critical,
+                power,
+                strength_factor(100),
+                0.0,
+                1.0,
+            )
+        };
         // 0.625 to 2.5, times 1.495 for the strength, times 0.5 to 1.5 for the power.
         assert_eq!(hit(0.0, false, 0.0), 1);
         assert_eq!(hit(0.0, false, 1.0), 2);
@@ -349,7 +373,17 @@ mod tests {
     fn damage_matches_what_a_new_player_did_to_drudge_skulkers() {
         // Retail, January 2017: strength 100, bare hands. The armor and the
         // resistance to bludgeoning are ACE World's for class 7.
-        let hit = |roll, critical, power| damage(UNARMED, roll, critical, power, 100, 6.0, 0.66);
+        let hit = |roll, critical, power| {
+            damage(
+                UNARMED,
+                roll,
+                critical,
+                power,
+                strength_factor(100),
+                6.0,
+                0.66,
+            )
+        };
         assert_eq!(hit(0.0, false, 0.0), 1);
         assert_eq!(hit(1.0, false, 0.0), 2);
         assert_eq!(hit(0.0, true, 0.0), 3);
