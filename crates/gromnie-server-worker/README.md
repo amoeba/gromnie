@@ -226,6 +226,11 @@ The bolt leaves after `lands` seconds, and the monster goes on after `lasts`. `w
 how good it is at that. `monster_textures` has the textures that a monster has instead of
 those of its setup: on this `part` of the body, `new` takes the place of `old`. The IDs are
 without the 0x05000000 that they start with.
+`monster_holds` has what a monster has in its hands, by the class of the `item`: a bow, and
+arrows for it. It shoots with those instead of its attacks, and never leaves them in its
+corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its coordination,
+and `home_radius` is how far away a player can get before it gives them up, as it never
+leaves its place.
 `missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
 two thirds of it.

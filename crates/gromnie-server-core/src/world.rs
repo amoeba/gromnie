@@ -66,6 +66,7 @@ mod idling;
 mod killers;
 mod lifestones;
 pub(crate) mod meals;
+mod monster_archery;
 mod monster_magic;
 mod monsters;
 mod npcs;
@@ -868,6 +869,7 @@ impl World {
             seen_items: BTreeMap::new(),
             seen_npcs: BTreeMap::new(),
             seen_monsters: BTreeMap::new(),
+            seen_monsters_held: BTreeMap::new(),
             seen_corpses: BTreeMap::new(),
             contents: None,
             seen_gestures: BTreeMap::new(),
@@ -1045,6 +1047,8 @@ pub(crate) struct Presence {
     seen_npcs: BTreeMap<u32, Shown>,
     /// The same for monsters.
     seen_monsters: BTreeMap<u32, Shown>,
+    /// What the client was told that those hold.
+    seen_monsters_held: BTreeMap<u32, holding::SeenHeld>,
     /// The same for corpses.
     seen_corpses: BTreeMap<u32, Shown>,
     /// What's in the container that the player looks into.
@@ -1509,7 +1513,9 @@ impl Presence {
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings.extend(held);
         sightings.extend(self.world.npcs.look(&viewer, &mut self.seen_npcs));
-        sightings.extend(state.monsters.look(&viewer, &mut self.seen_monsters));
+        let held = &mut self.seen_monsters_held;
+        let monsters = state.monsters.look(&viewer, &mut self.seen_monsters, held);
+        sightings.extend(monsters);
         sightings.extend(state.corpses.look(&viewer, &mut self.seen_corpses));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         let fixtures = &self.world.fixtures;

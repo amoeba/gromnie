@@ -24,7 +24,7 @@ const FAR: f32 = 3.2;
 /// A chicken that lives this far north of where characters enter the world, and looks
 /// north.
 fn chicken(north: f32) -> MonsterRecord {
-    let [.., chicken] = temporary();
+    let [_, _, _, chicken, _] = temporary();
     MonsterRecord {
         cell: 0xA9B4_0019,
         x: SPAWN[0],

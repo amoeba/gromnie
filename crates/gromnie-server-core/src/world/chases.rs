@@ -128,8 +128,8 @@ impl Living {
 
     /// Whether it would fight this player at all.
     pub(super) fn may_fight(&self, player: u32) -> bool {
-        !self.monster.attacks.is_empty()
-            && (!self.monster.is_peaceful || self.provoked_by.contains(&player))
+        let attacks = !self.monster.attacks.is_empty() || self.archer.is_some();
+        attacks && (!self.monster.is_peaceful || self.provoked_by.contains(&player))
     }
 
     /// Whether it may go to this place.
@@ -163,6 +163,7 @@ impl Living {
         if self.is_alive() && self.stage.take().is_some() {
             self.monster = self.placed.clone();
             self.plan = None;
+            self.put_arrow_away();
             self.is_roused = false;
         }
     }
@@ -197,6 +198,11 @@ impl State {
     /// Nobody is in reach. Run after the one whom the monster fought, or after someone else
     /// whom it notices. If there's nobody, it goes home.
     pub(super) fn chase_someone(&mut self, id: u32, last: Option<u32>, now: f64) {
+        if self.is_archer(id) {
+            // It never comes any closer.
+            self.go_home(id, now);
+            return;
+        }
         let last = last.and_then(|last| Some((last, self.chased(id, last)?)));
         let next = last.or_else(|| {
             let noticed = self.noticed_by(id).into_iter();
@@ -306,10 +312,12 @@ impl State {
             living.provoked_by.clear();
         }
         living.plan = None;
+        living.put_arrow_away();
         let walked = matches!(living.stage.take(), Some(Stage::Walking(_)));
         if living.is_roused || walked {
             let (here, state) = (living.monster.position, living.moves(false));
             self.show_fight(&here, None, &Fight::Calmed { monster: id, state });
+            self.tell_near([here; 2], None);
         }
     }
 
@@ -374,7 +382,7 @@ impl State {
                 return;
             }
             Course::Stroll(_) if !is_alone => {
-                if self.in_reach_of(id).is_empty() {
+                if self.is_archer(id) || self.in_reach_of(id).is_empty() {
                     self.get_ready(id, now);
                 } else {
                     // Clients would have it walk on if it waited first.

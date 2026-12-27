@@ -36,6 +36,8 @@ pub(super) struct KnownSpell {
 #[derive(Clone, Debug)]
 pub(super) enum Plan {
     Swing,
+    /// It has a bow.
+    Shoot,
     Cast(Arc<KnownSpell>),
 }
 
@@ -68,10 +70,15 @@ impl Living {
     /// first, as in ACE. The chances are tried one after the other, as in its `TryRollSpell`.
     pub(super) fn plan(&mut self) -> Plan {
         let spells = &self.spells;
+        let usual = if self.archer.is_some() {
+            Plan::Shoot
+        } else {
+            Plan::Swing
+        };
         let plan = self.plan.get_or_insert_with(|| {
             let mut spells = spells.iter();
             let spell = spells.find(|it| roll() < f64::from(it.known.chance));
-            spell.map_or(Plan::Swing, |spell| Plan::Cast(spell.clone()))
+            spell.map_or(usual, |spell| Plan::Cast(spell.clone()))
         });
         plan.clone()
     }
@@ -155,7 +162,7 @@ mod tests {
 
     /// A world with a golem that stands so many meters from where players enter.
     async fn world(away: f32, change: impl Fn(&mut MonsterRecord)) -> Arc<World> {
-        let [_, _, mut golem, _] = temporary();
+        let [_, _, mut golem, ..] = temporary();
         golem.idles.clear();
         golem.cell = Position::HOLTBURG.cell;
         golem.x = Position::HOLTBURG.origin[0] + away;
@@ -283,7 +290,7 @@ mod tests {
     async fn monsters_with_spells_that_they_cannot_cast_are_left_out() {
         // Heal Self I, and one that isn't there
         for spell in [6, 9999] {
-            let [_, _, mut golem, _] = temporary();
+            let [_, _, mut golem, ..] = temporary();
             golem.idles.clear();
             golem.spells[0].spell = spell;
             let store = MemoryStore::new().with_monsters(vec![golem]);

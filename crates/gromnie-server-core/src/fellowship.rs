@@ -8,7 +8,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::experience::{CharacterStats, VITALS_COUNT};
+use crate::experience::{CharacterStats, VITALS_COUNT, experience_to_next_level};
 use crate::protocol;
 
 const MAX_NAME_LENGTH: usize = 32;
@@ -24,6 +24,15 @@ const DECLINE_COOLDOWN: f64 = 30.0;
 /// The least time between two updates about the vitals of the same player, in
 /// seconds. Retail's were about this far apart.
 const VITALS_INTERVAL: f64 = 5.0;
+/// If everyone has this level, fellows share experience evenly, whatever their levels are.
+const EVEN_FROM: u32 = 50;
+/// How far a member's level can be from the leader's if fellows share experience evenly.
+const EVEN_WITHIN: u32 = 5;
+/// How far it can be if they share it at all.
+const SHARED_WITHIN: u32 = 10;
+/// What each member gets if they share experience evenly, by how many members there are. The
+/// captures have all of these, and so does the client, which shows them. ACE has 0.3 for nine.
+const EVEN_SHARES: [f64; MAX_MEMBERS] = [1.0, 0.75, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 2.8 / 9.0];
 
 /// What a member's fellows can see about them.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +56,16 @@ impl Fellow {
             vitals: stats.vitals.each_ref().map(|vital| vital.current),
         }
     }
+}
+
+/// How the members of a fellowship share the experience that they get for monsters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sharing {
+    /// Everyone keeps their own.
+    Nothing,
+    /// Those with higher levels get more.
+    ByLevel,
+    Evenly,
 }
 
 /// Something a player asks for. Everything in it comes from the client.
@@ -126,7 +145,7 @@ pub(crate) enum Event {
 pub(crate) struct Snapshot {
     pub(crate) name: String,
     pub(crate) leader: u32,
-    pub(crate) share_xp: bool,
+    pub(crate) sharing: Sharing,
     pub(crate) open: bool,
     pub(crate) members: Vec<Fellow>,
 }
@@ -156,7 +175,10 @@ pub(crate) type Outbox = Vec<(u32, Event)>;
 
 struct Fellowship {
     name: String,
+    /// Whether they want to share experience. Their levels decide whether they do.
     share_xp: bool,
+    /// How they share it since the members or the leader changed.
+    sharing: Sharing,
     open: bool,
     leader: u32,
     /// Longest-standing first.
@@ -356,12 +378,14 @@ impl Fellowships {
             Fellowship {
                 name: name.to_string(),
                 share_xp,
+                sharing: Sharing::Nothing,
                 open: false,
                 leader: actor,
                 members: vec![actor],
             },
         );
         self.membership.insert(actor, id);
+        self.decide_sharing(id);
         let mut outbox = Vec::new();
         if let Some(Invitation { context, .. }) = self.invitations.remove(&actor) {
             outbox.push((actor, Event::InviteDone { context }));
@@ -455,7 +479,10 @@ impl Fellowships {
         let others = fellowship.members.clone();
         fellowship.members.push(actor);
         self.membership.insert(actor, id);
+        self.decide_sharing(id);
         let mut outbox = self.request_update(actor, true);
+        // In a capture, the others weren't told either that this changed how they share. Their
+        // clients found out with the next full update.
         if let Some(fellow) = self.online.get(&actor).cloned().map(Arc::new) {
             let tell = |member: &u32| (*member, Event::Joined(fellow.clone()));
             outbox.extend(others.iter().map(tell));
@@ -523,6 +550,7 @@ impl Fellowships {
             (*member, event)
         };
         let mut outbox: Outbox = fellowship.members.iter().map(tell).collect();
+        self.decide_sharing(id);
         outbox.extend(self.update(id));
         Ok(outbox)
     }
@@ -607,6 +635,7 @@ impl Fellowships {
             let event = Event::NewLeader(self.name_of(longest_standing));
             outbox.extend(everyone.iter().map(|member| (*member, event.clone())));
         }
+        self.decide_sharing(id);
         outbox.extend(self.update(id));
         outbox
     }
@@ -629,6 +658,66 @@ impl Fellowships {
         outbox
     }
 
+    /// Decide how the members share experience from now on. In a capture, a leader and a fellow
+    /// whose levels were 10 apart went on sharing when it became 11, so new levels alone
+    /// don't change it. In ACE, they do.
+    fn decide_sharing(&mut self, id: u64) {
+        let fellowship = self.fellowships.get(&id);
+        let Some(sharing) = fellowship.map(|it| self.sharing_for(it)) else {
+            return;
+        };
+        if let Some(fellowship) = self.fellowships.get_mut(&id) {
+            fellowship.sharing = sharing;
+        }
+    }
+
+    /// How members with these levels share experience. The captures have all of these cases,
+    /// and ACE has the same rules (`CalculateXPSharing` in `Entity/Fellowship.cs`).
+    fn sharing_for(&self, fellowship: &Fellowship) -> Sharing {
+        let level = |id: &u32| self.online.get(id).map(|fellow| fellow.level);
+        let Some(leader) = level(&fellowship.leader).filter(|_| fellowship.share_xp) else {
+            return Sharing::Nothing;
+        };
+        let levels = || fellowship.members.iter().filter_map(level);
+        let furthest = levels().map(|it| it.abs_diff(leader)).max();
+        let furthest = furthest.unwrap_or_default();
+        if furthest <= EVEN_WITHIN || levels().all(|it| it >= EVEN_FROM) {
+            Sharing::Evenly
+        } else if furthest <= SHARED_WITHIN {
+            Sharing::ByLevel
+        } else {
+            Sharing::Nothing
+        }
+    }
+
+    /// Who gets how much of the experience that a character earned with a monster, from 0 to 1,
+    /// before it counts how far away they are.
+    pub(crate) fn shares(&self, earner: u32) -> Vec<(u32, f64)> {
+        let id = self.membership.get(&earner);
+        let fellowship = id.and_then(|id| self.fellowships.get(id));
+        let Some(fellowship) = fellowship else {
+            return vec![(earner, 1.0)];
+        };
+        let members = fellowship.members.iter();
+        match fellowship.sharing {
+            Sharing::Nothing => vec![(earner, 1.0)],
+            Sharing::Evenly => {
+                let share = EVEN_SHARES.get(fellowship.members.len().saturating_sub(1));
+                let share = share.copied().unwrap_or_default();
+                members.map(|member| (*member, share)).collect()
+            }
+            Sharing::ByLevel => {
+                let next = members.filter_map(|id| {
+                    let level = self.online.get(id)?.level;
+                    Some((*id, experience_to_next_level(level) as f64))
+                });
+                let next: Vec<_> = next.collect();
+                let total: f64 = next.iter().map(|it| it.1).sum();
+                next.into_iter().map(|(id, it)| (id, it / total)).collect()
+            }
+        }
+    }
+
     /// The name of the fellowship that this character is in.
     pub(crate) fn fellowship_name(&self, character: u32) -> Option<&str> {
         let id = self.fellowship_of(character).ok()?;
@@ -640,7 +729,7 @@ impl Fellowships {
         Some(Snapshot {
             name: fellowship.name.clone(),
             leader: fellowship.leader,
-            share_xp: fellowship.share_xp,
+            sharing: fellowship.sharing,
             open: fellowship.open,
             members: fellowship
                 .members
@@ -662,6 +751,24 @@ impl Fellowships {
 
 #[cfg(test)]
 impl Fellowships {
+    /// Put characters who are in the world in a fellowship. The first one leads it.
+    pub(crate) fn found(&mut self, members: &[u32], share_xp: bool) {
+        self.last_id += 1;
+        let fellowship = Fellowship {
+            name: "F".into(),
+            share_xp,
+            sharing: Sharing::Nothing,
+            open: false,
+            leader: members[0],
+            members: members.to_vec(),
+        };
+        self.fellowships.insert(self.last_id, fellowship);
+        let id = self.last_id;
+        self.membership.extend(members.iter().map(|it| (*it, id)));
+        self.decide_sharing(id);
+        self.assert_consistent();
+    }
+
     pub(crate) fn assert_consistent(&self) {
         let mut members = 0;
         for (id, fellowship) in &self.fellowships {
@@ -725,7 +832,7 @@ mod tests {
         let snapshot = Snapshot {
             name: "Roadhouse".into(),
             leader: 1,
-            share_xp: true,
+            sharing: Sharing::Evenly,
             open: false,
             members: vec![fellow(1)],
         };
@@ -736,6 +843,133 @@ mod tests {
                 (1, Event::UpdateDone)
             ]
         );
+    }
+
+    /// A fellowship of characters with these levels, whose leader is the first one.
+    fn with_levels(levels: &[u32], share_xp: bool) -> Fellowships {
+        let ids: Vec<u32> = (1..=levels.len() as u32).collect();
+        let mut f = Fellowships::default();
+        for (id, level) in ids.iter().zip(levels) {
+            f.enter(Fellow {
+                level: *level,
+                ..fellow(*id)
+            });
+        }
+        f.found(&ids, share_xp);
+        f
+    }
+
+    /// The levels are from the captures, apart from the limits.
+    #[test]
+    fn levels_decide_how_fellows_share_experience() {
+        for (levels, expected) in [
+            (&[8][..], Sharing::Evenly),
+            (&[20, 15, 25], Sharing::Evenly),
+            (&[19, 12], Sharing::ByLevel),
+            (&[19, 11, 17, 18, 20], Sharing::ByLevel),
+            (&[20, 30], Sharing::ByLevel),
+            (&[20, 31], Sharing::Nothing),
+            (&[20, 9], Sharing::Nothing),
+            (&[275, 47], Sharing::Nothing),
+            (&[50, 275], Sharing::Evenly),
+            // Only how far they are from the leader counts.
+            (&[20, 11, 30], Sharing::ByLevel),
+        ] {
+            let sharing = |f: Fellowships| f.snapshot(1).unwrap().sharing;
+            assert_eq!(sharing(with_levels(levels, true)), expected, "{levels:?}");
+            assert_eq!(sharing(with_levels(levels, false)), Sharing::Nothing);
+        }
+    }
+
+    #[test]
+    fn fellows_who_share_evenly_get_more_together() {
+        let share = |members| {
+            let shares = with_levels(&vec![60; members], true).shares(1);
+            assert_eq!(shares.len(), members);
+            assert!(shares.iter().all(|it| it.1 == shares[0].1));
+            shares[0].1
+        };
+        let shares: Vec<f64> = (1..=9).map(share).collect();
+        assert_eq!(shares[..8], [1.0, 0.75, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35]);
+        assert_eq!((shares[8] * 18_000.0).round(), 5600.0);
+    }
+
+    /// In the captures, players got this much of the 1000 for a Carrion Shreth.
+    #[test]
+    fn fellows_with_other_levels_share_by_level() {
+        for (levels, expected) in [(&[19, 11, 17, 18, 20][..], 254.0), (&[18, 18, 8], 474.0)] {
+            let shares = with_levels(levels, true).shares(1);
+            assert_eq!((shares[0].1 * 1000.0).round(), expected);
+            let total: f64 = shares.iter().map(|it| it.1).sum();
+            assert!((total - 1.0).abs() < 1e-9);
+        }
+    }
+
+    /// As in a capture, where that player got 474 of 1000 before, and 516 after.
+    #[test]
+    fn new_levels_change_the_shares_but_not_whether_fellows_share() {
+        let mut f = with_levels(&[18, 18, 8], true);
+        let risen = Fellow {
+            level: 19,
+            ..fellow(1)
+        };
+        f.change(NOW, risen);
+        assert_eq!((f.shares(1)[0].1 * 1000.0).round(), 516.0);
+        assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::ByLevel);
+        // They're too far apart once the other one leaves.
+        f.act(NOW, 2, Action::Quit { disband: false });
+        assert_eq!(f.shares(1), [(1, 1.0)]);
+        assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::Nothing);
+    }
+
+    #[test]
+    fn whoever_joins_can_change_how_fellows_share() {
+        for (level, sharing, shares) in [
+            (25, Sharing::Evenly, 2),
+            (28, Sharing::ByLevel, 2),
+            (31, Sharing::Nothing, 1),
+        ] {
+            let mut f = Fellowships::default();
+            for (id, level) in [(1, 20), (2, level)] {
+                f.enter(Fellow {
+                    level,
+                    ..fellow(id)
+                });
+            }
+            f.act(NOW, 1, create("F"));
+            assert_eq!(f.shares(1), [(1, 1.0)]);
+            let invite = f.act(NOW, 1, Action::Recruit { target: 2 });
+            let [(2, Event::Invite { context, .. })] = invite[..] else {
+                panic!("{invite:?}");
+            };
+            let accept = true;
+            let told = f.act(NOW, 2, Action::Answer { context, accept });
+            let [(2, Event::Update(update)), (1, Event::Joined(_))] = &told[..] else {
+                panic!("{told:?}");
+            };
+            assert_eq!(update.sharing, sharing);
+            assert_eq!(f.shares(1).len(), shares);
+        }
+    }
+
+    #[test]
+    fn a_new_leader_can_change_how_fellows_share() {
+        let mut f = with_levels(&[20, 10, 31], true);
+        assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::Nothing);
+        f.act(NOW, 3, Action::Quit { disband: false });
+        assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::ByLevel);
+
+        let mut f = with_levels(&[10, 18, 26], true);
+        assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::Nothing);
+        f.act(NOW, 1, Action::SetLeader { target: 2 });
+        assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::ByLevel);
+    }
+
+    #[test]
+    fn without_sharing_everyone_keeps_their_experience() {
+        assert_eq!(with_levels(&[10, 10], false).shares(2), [(2, 1.0)]);
+        assert_eq!(with_levels(&[10, 90], true).shares(2), [(2, 1.0)]);
+        assert_eq!(online([1]).shares(1), [(1, 1.0)]);
     }
 
     #[test]

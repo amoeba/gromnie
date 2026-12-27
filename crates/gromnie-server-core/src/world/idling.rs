@@ -220,7 +220,7 @@ mod tests {
     /// A world with a chicken that looks north, and only goes toward a point this far north
     /// of its home.
     async fn with_chicken(north: f32, y: f32) -> (Arc<World>, u32) {
-        let [.., chicken] = temporary();
+        let [_, _, _, chicken, _] = temporary();
         world_with(north, |monster| {
             *monster = MonsterRecord {
                 cell: monster.cell,

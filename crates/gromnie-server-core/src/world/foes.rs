@@ -19,6 +19,7 @@ use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
 use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
+use crate::bows::RAISING_TIME;
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED_TIME, hit_chance, hit_location, monster_damage, pick, points,
     swing_speed,
@@ -56,6 +57,10 @@ pub(super) enum Stage {
         lands: Option<f64>,
         ends: f64,
     },
+    /// It puts an arrow on its bow until then.
+    Reloading { until: f64, last: Option<u32> },
+    /// It aims at a player, and the arrow leaves the bow then.
+    Aiming { target: u32, until: f64 },
 }
 
 /// A hit on a player.
@@ -78,7 +83,10 @@ impl Living {
     pub(super) fn state(&self) -> Snapshot {
         let mut state = Snapshot::at(self.monster.position);
         if self.is_roused {
-            state.motion.stance = Stance::BareHands;
+            state.motion.stance = match self.archer {
+                Some(_) => Stance::Bow,
+                None => Stance::BareHands,
+            };
         }
         state.sequences.movement = self.motions;
         state.sequences.position = self.positions;
@@ -193,14 +201,26 @@ impl State {
                     let (last, next) = (*target, since(*ends, now) + pause());
                     self.wait(id, next, Some(last));
                 }
+                Some(Stage::Reloading { until, last }) if is_due(*until, now) => {
+                    let (at, last) = (since(*until, now), *last);
+                    self.nock(id, last, at);
+                }
+                Some(Stage::Aiming { target, until }) if is_due(*until, now) => {
+                    let (at, target) = (since(*until, now), *target);
+                    self.shoot(id, target, at, now);
+                }
                 _ => return,
             }
         }
     }
 
+    pub(super) fn is_archer(&self, id: u32) -> bool {
+        self.monsters.get(id).is_some_and(|it| it.archer.is_some())
+    }
+
     /// Turn to the players who are near, if there are any to fight.
     fn look_around(&mut self, id: u32, now: f64) {
-        if !self.in_reach_of(id).is_empty() {
+        if !self.is_archer(id) && !self.in_reach_of(id).is_empty() {
             self.wait(id, now + pause(), None);
         } else if !self.noticed_by(id).is_empty() {
             self.get_ready(id, now);
@@ -221,8 +241,19 @@ impl State {
         };
         let target = match living.plan() {
             Plan::Swing => pick(&self.in_reach_of(id), roll()).copied(),
-            Plan::Cast(spell) => self.pick_for(id, last, &spell),
+            Plan::Shoot => self.pick_near(id, last, |_| true),
+            Plan::Cast(spell) => {
+                self.pick_near(id, last, |player| self.is_in_range(id, player, &spell))
+            }
         };
+        // Someone with a bow doesn't come any closer, so it shoots at whom its spell can't reach.
+        let target = target.or_else(|| {
+            let target = self.pick_near(id, last, |_| true)?;
+            let living = self.monsters.get_mut(id)?;
+            living.archer.as_ref()?;
+            living.plan = Some(Plan::Shoot);
+            Some(target)
+        });
         match target {
             Some(target) => self.attack(id, target, at),
             None => self.chase_someone(id, last, now),
@@ -238,18 +269,18 @@ impl State {
         living.plan = None;
         match plan {
             Plan::Swing => self.swing_at(id, target, at),
+            Plan::Shoot => self.shoot_at(id, target, at),
             Plan::Cast(spell) => self.cast_at(id, target, spell, at),
         }
     }
 
-    /// Whom to cast this spell at: the one whom the monster fought, or someone else whom
-    /// it notices.
-    fn pick_for(&self, id: u32, last: Option<u32>, spell: &KnownSpell) -> Option<u32> {
-        let is_near = |player: &u32| self.is_in_range(id, *player, spell);
-        let last = last.filter(|last| self.chased(id, *last).is_some() && is_near(last));
+    /// Whom to attack from afar: the one whom the monster fought, or someone else whom it
+    /// notices.
+    fn pick_near(&self, id: u32, last: Option<u32>, fits: impl Fn(u32) -> bool) -> Option<u32> {
+        let last = last.filter(|last| self.chased(id, *last).is_some() && fits(*last));
         last.or_else(|| {
             let noticed = self.noticed_by(id).into_iter();
-            let near: Vec<u32> = noticed.filter(is_near).collect();
+            let near: Vec<u32> = noticed.filter(|player| fits(*player)).collect();
             pick(&near, roll()).copied()
         })
     }
@@ -258,6 +289,10 @@ impl State {
     pub(super) fn get_ready(&mut self, id: u32, now: f64) {
         self.wait(id, now + GETTING_READY, None);
         if let Some(living) = self.monsters.get_mut(id) {
+            if living.archer.is_some() {
+                let until = now + RAISING_TIME;
+                living.stage = Some(Stage::Waiting { until, last: None });
+            }
             let (here, state) = (living.monster.position, living.moves(true));
             self.show_fight(&here, None, &Fight::Roused { monster: id, state });
         }
