@@ -7,6 +7,7 @@ use std::sync::Arc;
 use asheron_rs::enums::EmoteCategory;
 use tokio::sync::OnceCell;
 
+use super::errands::NPC_RADIUS;
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::fixtures::Fixture;
@@ -15,7 +16,7 @@ use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::npc_emotes::{MAX_DURATION, reactions};
 use crate::npcs::Npc;
-use crate::portals::Portal;
+use crate::portals::{self, Portal};
 use crate::store::{Store, StoreError};
 use crate::vendors::GoodsIds;
 
@@ -248,20 +249,21 @@ impl Presence {
         let state = self.world()?;
         let here = *state.sessions.get(&self.character)?.body.position();
         if let Some(portal) = self.portal_in_sight(&here, target) {
-            return Some(match here.can_reach(&portal.position) {
+            return Some(match here.can_use(&portal.position, portals::USE_RADIUS) {
                 true => Used::Portal(portal),
                 false => Used::TooFar,
             });
         }
         if let Some(fixture) = self.fixture_in_sight(&here, target) {
-            return Some(match here.can_reach(&fixture.position) {
+            let radius = fixture.kind.use_radius().unwrap_or_default();
+            return Some(match here.can_use(&fixture.position, radius) {
                 true => Used::Fixture(fixture),
                 false => Used::TooFar,
             });
         }
         Some(match self.npc_in_sight(&here, target) {
             None => Used::Nothing,
-            Some(npc) if !here.can_reach(&npc.position) => Used::TooFar,
+            Some(npc) if !here.can_use(&npc.position, NPC_RADIUS) => Used::TooFar,
             Some(npc) => Used::Npc(npc),
         })
     }
