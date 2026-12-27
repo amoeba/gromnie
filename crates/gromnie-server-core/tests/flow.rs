@@ -27,6 +27,7 @@ use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::quests::{Completion, Progress};
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
@@ -1529,6 +1530,10 @@ impl Store for FlakyStore {
 
     fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
         self.inner.recipes()
+    }
+
+    fn spells(&self) -> StoreFuture<'_, Vec<SpellRecord>> {
+        self.inner.spells()
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {

@@ -60,6 +60,7 @@ and `ItemSetAppraiseInfo`, which are listed under Examining players.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
+| Spellbook and spell bars | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -157,7 +158,7 @@ starts it, and it's one command in `MovementSetObjectMovement`.
 | Combat | Event | `CombatHandleAttackDoneEvent`, `CombatHandleVictimNotificationEventSelf`, `CombatHandleVictimNotificationEventOther`, `CombatHandleAttackerNotificationEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CombatHandleCommenceAttackEvent` |
 | Data file patching | C2S | `DDDRequestDataMessage`, `DDDEndDDDMessage` |
 | Data file patching | S2C | `DDDDataMessage`, `DDDErrorMessage`, `DDDBeginDDDMessage` |
-| Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSetDesiredComponentLevel`, `CharacterSpellbookFilterEvent` |
+| Spellcasting | Action | `MagicCastUntargetedSpell`, `MagicCastTargetedSpell`, `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateSpell`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeEnchantments`, `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Crafting | Action | `InventoryCreateTinkeringTool` |
 | Crafting | Event | `InventorySalvageOperationsResultData` |

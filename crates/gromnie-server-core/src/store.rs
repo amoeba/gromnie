@@ -59,6 +59,7 @@ use crate::npcs::{self, NpcRecord};
 use crate::portals::{self, PortalRecord};
 use crate::quests::{Completion, Progress};
 use crate::recipes::{self, RecipeRecord};
+use crate::spells::{self, SpellRecord};
 use crate::stamps::{self, Stamp};
 
 /// How many characters an account can have, as in retail. Deleted ones count
@@ -531,6 +532,11 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>>;
 
+    /// All spells that players can know, in the order of their numbers.
+    fn spells(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>>;
+
     /// All monsters, in the order of their IDs.
     fn monsters(
         &self,
@@ -679,10 +685,10 @@ pub fn save_played_sql(prefix: Option<&str>) -> String {
 }
 
 /// Canonical schema for the world database (world info, looks, what kinds of items
-/// there are, recipes, NPCs, monsters, portals, quests, and items that lie in a
+/// there are, recipes, spells, NPCs, monsters, portals, quests, and items that lie in a
 /// place). The default rows are inserted by the schema migration; customize by
 /// updating them afterwards. See `items::definitions`, `items::placements`, `npcs`,
-/// `monsters`, `portals`, `recipes` and `stamps`.
+/// `monsters`, `portals`, `recipes`, `spells` and `stamps`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
@@ -692,13 +698,14 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
     let recipes = recipes::schema(prefix);
+    let spells = spells::schema(prefix);
     let npcs = npcs::schema(prefix);
     let monsters = monsters::schema(prefix);
     let portals = portals::schema(prefix);
     let quests = stamps::world_schema(prefix);
     let placements = placements::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {npcs} {monsters} {portals} {quests} {placements}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {spells} {npcs} {monsters} {portals} {quests} {placements}"
     )
 }
 
@@ -1411,6 +1418,12 @@ impl Store for MemoryStore {
             None => recipes::temporary().into(),
         };
         Box::pin(std::future::ready(Ok(recipes)))
+    }
+
+    fn spells(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>> {
+        Box::pin(std::future::ready(Ok(spells::temporary().into())))
     }
 
     fn monsters(

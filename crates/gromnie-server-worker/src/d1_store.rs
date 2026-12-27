@@ -30,6 +30,7 @@ use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::quests::{self, Completion, Progress};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::shard_sql;
+use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
@@ -188,6 +189,11 @@ impl From<ItemRow> for ItemRecord {
 #[derive(serde::Deserialize)]
 struct RecipeRow {
     recipe: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SpellRow {
+    spell: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1259,6 +1265,21 @@ impl Store for D1Store {
             let recipes = rows.iter();
             Ok(recipes
                 .filter_map(|row| serde_json::from_str(&row.recipe).ok())
+                .collect())
+        })
+    }
+
+    fn spells(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(spells::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<SpellRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let spells = rows.iter();
+            Ok(spells
+                .filter_map(|row| serde_json::from_str(&row.spell).ok())
                 .collect())
         })
     }

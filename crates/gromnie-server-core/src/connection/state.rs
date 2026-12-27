@@ -41,6 +41,11 @@ const INSCRIPTIONS: (u32, f64) = (10, 3.0);
 /// Dragging one item to a slot that has another is up to four.
 const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
 
+/// The same for changing the spell bars and what the spellbook shows. Each one
+/// writes to the database. The most that a player did at once in the retail
+/// captures would have needed 242.
+const SPELL_BAR_CHANGES: (u32, f64) = (300, 1.0);
+
 /// The same for adding and changing pages. Those that stay the same don't count.
 ///
 /// The maintainer chose this. It's enough to write a book at the speed of typing.
@@ -189,6 +194,8 @@ pub(crate) struct FlowState {
     pub(crate) inscriptions: Throttle,
     /// How often the player can change the shortcut bar.
     pub(crate) shortcut_changes: Throttle,
+    /// How often the player can change the spell bars.
+    pub(crate) spell_bar_changes: Throttle,
     /// How often the player can change a page.
     pub(crate) page_changes: Throttle,
     /// What the client was told about each item that changed.
@@ -251,6 +258,7 @@ impl FlowState {
             book_reads: Throttle::new(BOOK_READS.0, BOOK_READS.1),
             inscriptions: Throttle::new(INSCRIPTIONS.0, INSCRIPTIONS.1),
             shortcut_changes: Throttle::new(SHORTCUT_CHANGES.0, SHORTCUT_CHANGES.1),
+            spell_bar_changes: Throttle::new(SPELL_BAR_CHANGES.0, SPELL_BAR_CHANGES.1),
             page_changes: Throttle::new(PAGE_CHANGES.0, PAGE_CHANGES.1),
             item_sequences: HashMap::new(),
             load: Load::default(),

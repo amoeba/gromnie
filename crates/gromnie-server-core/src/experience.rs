@@ -34,6 +34,7 @@ use crate::examine::Disclosure;
 use crate::looks::Looks;
 use crate::shortcuts::Shortcuts;
 use crate::skills::{RaiseError, Skills};
+use crate::spells::Spellbook;
 use crate::squelch::{Kinds, Squelches};
 use crate::titles::Titles;
 use crate::towns::StartingTown;
@@ -283,6 +284,9 @@ pub struct CharacterStats {
     /// The shortcut bar.
     #[serde(default)]
     pub shortcuts: Shortcuts,
+    /// The spells that it knows, and the spell bars. Older characters have none.
+    #[serde(default)]
+    pub spells: Spellbook,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,
