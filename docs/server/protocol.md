@@ -98,7 +98,8 @@ Lite also uses `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieErrorWithString` and the messages of Fighting monsters in melee,
 Casting spells and Players who die. Player Killers use the same messages, and those of the
 corpses of players. The option to read who was defeated uses the same as the one to accept
-gifts, and `LoginPlayerDescription`.
+gifts, and `LoginPlayerDescription`. So does the one to accept permissions to loot corpses,
+which also use `CommunicationTextboxString` and `CommunicationTransientString`.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
@@ -117,7 +118,7 @@ gifts, and `LoginPlayerDescription`.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
-| Corpses of monsters and players | Action | `InventoryNoLongerViewingContents` |
+| Corpses of monsters and players | Action | `InventoryNoLongerViewingContents`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission`, `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList` |
 | Corpses of monsters and players | Event | `ItemStopViewingObjectContents` |
 | Chests | S2C | `QualitiesUpdateBool` |
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
@@ -251,7 +252,7 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 | --- | --- | --- |
 | Spellcasting | Action | `ItemQueryItemMana` |
 | Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `ItemQueryItemManaResponse` |
-| Death | Action | `CharacterSuicide`, `CharacterClearPlayerConsentList`, `CharacterDisplayPlayerConsentList`, `CharacterRemoveFromPlayerConsentList`, `CharacterAddPlayerPermission`, `CharacterRemovePlayerPermission` |
+| Death | Action | `CharacterSuicide` |
 | Housing | Action | `AllegianceDoAllegianceHouseAction`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
 ## Out

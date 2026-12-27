@@ -130,9 +130,14 @@ impl State {
     }
 
     /// Whether this character may open a container that nobody else looks into, or what
-    /// they're told if not.
-    fn may_open(&self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
-        self.corpses.may_loot(now, character, id)?;
+    /// they're told if not. This uses up the permission of a corpse's owner, if they need
+    /// that.
+    fn may_open(&mut self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
+        let may_loot = self.corpses.may_loot(now, character, id);
+        may_loot.or_else(|refused| {
+            let is_let = self.use_permit(now, character, id);
+            if is_let { Ok(()) } else { Err(refused) }
+        })?;
         self.chests.may_open(now, character, id)?;
         Ok(())
     }
@@ -173,16 +178,15 @@ impl State {
         hook.or_else(|| Some(self.chests.storage(id)?.1))
     }
 
-    /// Nobody looks into this container anymore. `is_empty` is `None` if the last one to
-    /// do so never saw what's in it.
-    fn closed(&mut self, now: f64, id: u32, is_empty: Option<bool>) {
-        self.corpses.closed(now, id, is_empty);
+    /// Nobody looks into this container anymore.
+    fn closed(&mut self, now: f64, id: u32, last: &Look) {
+        self.corpses.closed(now, last.viewer.0, id, last.is_empty);
         self.chest_closed(id);
     }
 
     fn close(&mut self, now: f64, id: u32) {
         if let Some(look) = self.opened.0.remove(&id) {
-            self.closed(now, id, look.is_empty);
+            self.closed(now, id, &look);
         }
     }
 

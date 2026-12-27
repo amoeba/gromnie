@@ -82,6 +82,8 @@ struct Lying {
     first: Option<u32>,
     /// If a player killed a Player Killer: who may do that too.
     looter: Option<u32>,
+    /// Those whom its owner let open it. They can do that again.
+    shared_with: BTreeSet<u32>,
     /// How long only they may, in seconds, unless they had closed it again. `None` is for
     /// as long as it's there.
     kept_for: Option<f64>,
@@ -153,8 +155,9 @@ impl Corpses {
         let is_kept = lying
             .kept_for
             .is_none_or(|kept_for| (0.0..kept_for).contains(&age));
-        let is_theirs =
-            lying.first.is_none_or(|first| first == character) || lying.looter == Some(character);
+        let is_theirs = lying.first.is_none_or(|first| first == character)
+            || lying.looter == Some(character)
+            || lying.shared_with.contains(&character);
         if is_theirs || lying.is_looted || !is_kept {
             return Ok(());
         }
@@ -167,9 +170,27 @@ impl Corpses {
         }))
     }
 
-    pub(super) fn closed(&mut self, now: f64, id: u32, is_empty: Option<bool>) {
+    /// Whose corpse this is, if they can let others loot it. As the client's help says,
+    /// that's never so if a player killed a Player Killer.
+    pub(super) fn can_be_shared_by(&self, id: u32) -> Option<u32> {
+        let lying = self.all.get(&id)?;
+        let is_player = matches!(lying.corpse.of, Body::Player(..));
+        lying.first.filter(|_| is_player && lying.looter.is_none())
+    }
+
+    /// Its owner lets this character open it.
+    pub(super) fn share(&mut self, id: u32, character: u32) {
         if let Some(lying) = self.all.get_mut(&id) {
-            lying.is_looted = true;
+            lying.shared_with.insert(character);
+        }
+    }
+
+    /// `character` closed it. `is_empty` is `None` if they never saw what's in it.
+    pub(super) fn closed(&mut self, now: f64, character: u32, id: u32, is_empty: Option<bool>) {
+        if let Some(lying) = self.all.get_mut(&id) {
+            // As a comment in ACE says (`Corpse.cs`), others still can't open it if it was
+            // only someone whom its owner let.
+            lying.is_looted |= !lying.shared_with.contains(&character);
             if is_empty == Some(true) {
                 lying.until = lying.until.min(now + EMPTY_LASTS);
             }
@@ -215,6 +236,7 @@ impl State {
             corpse: Arc::new(corpse),
             first: killer,
             looter: None,
+            shared_with: BTreeSet::new(),
             kept_for: Some(KEPT_FOR),
             since: now,
             until: now + lasts,
@@ -238,6 +260,7 @@ impl State {
             corpse: Arc::new(corpse),
             first: Some(record.character_id),
             looter: record.looter,
+            shared_with: BTreeSet::new(),
             // As in ACE, others can't until then.
             kept_for: None,
             since: record.since,

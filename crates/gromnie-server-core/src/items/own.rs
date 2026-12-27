@@ -70,14 +70,14 @@ impl Own {
         })
     }
 
-    pub(super) fn parse(text: &Arc<str>) -> Option<Self> {
+    pub(crate) fn parse(text: &Arc<str>) -> Option<Self> {
         Some(Self {
             text: text.clone(),
             values: Values::parse(text)?,
         })
     }
 
-    pub(super) fn text(&self) -> &Arc<str> {
+    pub(crate) fn text(&self) -> &Arc<str> {
         &self.text
     }
 

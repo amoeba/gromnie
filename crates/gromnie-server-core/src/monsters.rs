@@ -10,12 +10,14 @@
 //! TODO: How they look is one setup in one color: many of retail's also had other body
 //! parts, or held something.
 
-use asheron_rs::enums::{AttackHeight, Command, DamageType};
+use asheron_rs::enums::{AttackHeight, Command, DamageType, MaterialType};
 use serde::Deserialize;
 
 use crate::combat::{Damage, Swing};
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
+use crate::items::definitions::{CHAINMAIL_GIRTH, WAR_AXE};
+use crate::items::own::{Own, Values};
 use crate::movement::{Position, run_rate};
 use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
@@ -204,14 +206,18 @@ pub struct DropRecord {
     /// At least and at most this many, in one stack. Each number is as likely.
     pub least: u32,
     pub most: u32,
+    /// What makes it different from others of its class, as text like that in the
+    /// column of the same name in `items`. Empty if it's what its definition says.
+    pub own_values: String,
 }
 
 /// What a monster leaves in its corpse.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Drop {
     item: u32,
     least: u16,
     most: u16,
+    own: Option<Own>,
 }
 
 impl DropRecord {
@@ -219,10 +225,17 @@ impl DropRecord {
     fn drop(&self) -> Option<Drop> {
         let [least, most] = [self.least, self.most].map(|amount| u16::try_from(amount).ok());
         let (least, most) = (least?, most?);
+        let own = match &*self.own_values {
+            "" => None,
+            // Items in stacks can't have any.
+            _ if most > 1 => return None,
+            text => Some(Own::parse(&text.into())?),
+        };
         (1..=most).contains(&least).then_some(Drop {
             item: self.item,
             least,
             most,
+            own,
         })
     }
 }
@@ -231,7 +244,10 @@ impl Drop {
     /// `roll` is from 0 to 1, without 1.
     fn item(&self, roll: f64) -> NewItem {
         let kinds = f64::from(self.most - self.least) + 1.0;
-        NewItem::new(self.item, self.least + (roll * kinds) as u16)
+        NewItem {
+            own: self.own.clone(),
+            ..NewItem::new(self.item, self.least + (roll * kinds) as u16)
+        }
     }
 }
 
@@ -468,10 +484,11 @@ impl MonsterRecord {
 /// from 10 seconds to 40 minutes, and most often half an hour.
 ///
 /// 12 of the 66 corpses of Drudge Skulkers that players opened in the captures from
-/// Solclaim, Verdantine and Morningthaw had pyreals: from 1 to 46. TODO: Here, all have
-/// some, as they'd be empty without the rest, which was random treasure and sometimes
-/// a Peppermint Stick or a Drudge Charm. Nobody opened the corpse of a Tan Rat there. In
-/// ACE World, those have random treasure too, and sometimes a tail.
+/// Solclaim, Verdantine and Morningthaw had pyreals: from 1 to 46. On all nine servers,
+/// 300 of the 307 that players opened had one to three items with workmanship. TODO: Here,
+/// all have some pyreals and the same two items, as there's no random treasure yet.
+/// Retail's sometimes had a Peppermint Stick or a Drudge Charm, too. Nobody opened the
+/// corpse of a Tan Rat there. In ACE World, those have random treasure too, and sometimes a tail.
 ///
 /// The Mud Golem lives about 1.8 km west-southwest of there, where retail captures show
 /// one. The trees and rocks around it are 13.8 m away or more, and up to 12 m away, the
@@ -504,6 +521,28 @@ pub fn temporary() -> [MonsterRecord; 3] {
     let bite = |command, height| AttackRecord {
         kind: DamageType::PIERCING.bits(),
         ..fist(command, height, height, 0.2, 1.833)
+    };
+    let single = |item, values| DropRecord {
+        item,
+        least: 1,
+        most: 1,
+        own_values: Own::new(values).map_or(String::new(), |own| own.text().to_string()),
+    };
+    // Retail rolled what each had. These were in the corpses of two others.
+    // TODO: the axe also gave 2% melee defense.
+    let girth = Values {
+        value: Some(2030),
+        armor: Some(130),
+        material: Some(MaterialType::Steel as u32),
+        workmanship: Some(3),
+        ..Values::default()
+    };
+    let axe = Values {
+        value: Some(583),
+        damage: Some(16),
+        material: Some(MaterialType::Pine as u32),
+        workmanship: Some(5),
+        ..Values::default()
     };
     let drudge = MonsterRecord {
         id: 0x7EDE_E100,
@@ -540,11 +579,16 @@ pub fn temporary() -> [MonsterRecord; 3] {
             fist(Command::AttackMed2, medium, medium, 0.3, 0.9),
         ],
         spells: Vec::new(),
-        drops: vec![DropRecord {
-            item: PYREAL,
-            least: 1,
-            most: 46,
-        }],
+        drops: vec![
+            DropRecord {
+                item: PYREAL,
+                least: 1,
+                most: 46,
+                own_values: String::new(),
+            },
+            single(CHAINMAIL_GIRTH, girth),
+            single(WAR_AXE, axe),
+        ],
         icon: 0x1035,
         setup: 0x0200_07DD,
         motions: 0x0900_0008,
@@ -786,11 +830,12 @@ const TEXTURE_COLUMNS: [(&str, Column); 4] = [
 ];
 
 /// The columns of `monster_drops`, apart from `temporary`.
-const DROP_COLUMNS: [(&str, Column); 4] = [
+const DROP_COLUMNS: [(&str, Column); 5] = [
     ("class", CLASS),
     ("item", ANY),
     ("least", Column::Number(1, 0xFFFF)),
     ("most", Column::Number(1, 0xFFFF)),
+    ("own_values", Column::Text),
 ];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
@@ -889,8 +934,14 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     );
     let drops = monsters.iter().flat_map(|monster| {
         let row = |drop: &DropRecord| {
-            let DropRecord { item, least, most } = drop;
-            format!("{}, {item}, {least}, {most}", monster.class)
+            let DropRecord {
+                item,
+                least,
+                most,
+                own_values,
+            } = drop;
+            let own_values = own_values.replace('\'', "''");
+            format!("{}, {item}, {least}, {most}, '{own_values}'", monster.class)
         };
         monster.drops.iter().map(row)
     });
@@ -995,7 +1046,7 @@ mod tests {
             ..good
         };
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 51] = [
+        let changes: [fn(&mut MonsterRecord); 53] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -1047,6 +1098,8 @@ mod tests {
             |monster| monster.drops[0].least = monster.drops[0].most + 1,
             |monster| monster.drops[0].most = 0x1_0000, // More than a stack can have
             |monster| monster.drops = vec![monster.drops[0].clone(); MAX_DROPS + 1],
+            |monster| monster.drops[1].own_values = "armor=many".into(),
+            |monster| monster.drops[1].most = 2, // Only single items have their own values
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut monster = good.clone();
@@ -1060,11 +1113,8 @@ mod tests {
         let [drudge, rat, _] = temporary().map(|record| record.monster().unwrap());
         let coins = |roll: f64| {
             let left = drudge.leaves(|| roll);
-            let [coins] = &left[..] else {
-                panic!("{left:?}");
-            };
-            assert_eq!(coins.class, PYREAL);
-            coins.amount
+            assert_eq!(left[0].class, PYREAL);
+            left[0].amount
         };
         assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [1, 24, 46]);
         assert_eq!(rat.leaves(|| 0.5), []);
