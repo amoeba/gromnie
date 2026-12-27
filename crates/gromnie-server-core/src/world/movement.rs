@@ -12,7 +12,7 @@ use crate::portals::Way;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Changes {
     pub(crate) state: Snapshot,
-    /// Whether it's hidden, if that changed.
+    /// Whether it's hidden or frozen, if that changed.
     pub(crate) visibility: Option<Visibility>,
     pub(crate) position: bool,
     pub(crate) jump: bool,
@@ -43,9 +43,10 @@ impl Changes {
             let missed = jump.needs_position.wrapping_sub(told.position);
             !(1..0x8000).contains(&missed)
         });
+        let looks_same = state.hidden == visibility.hidden && state.frozen == visibility.frozen;
         let changes = Self {
             state: *state,
-            visibility: (state.hidden != visibility.hidden).then(|| visibility.next(state.hidden)),
+            visibility: (!looks_same).then(|| visibility.next(state.hidden, state.frozen)),
             position: new.position != told.position && !is_held_back,
             jump: jump.is_some(),
             motion,

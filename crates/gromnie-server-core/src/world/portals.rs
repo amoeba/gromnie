@@ -101,6 +101,9 @@ impl State {
         if session.passed_portal_at.is_some_and(waits) {
             return Some(Err(WeenieError::YouHaveBeenTeleportedTooRecently));
         }
+        if session.cannot_escape(now) {
+            return Some(Err(WeenieError::YouHaveBeenInPKBattleTooRecently));
+        }
         if let Some(reason) = portal.refuses(session.member.level) {
             return Some(Err(reason));
         }

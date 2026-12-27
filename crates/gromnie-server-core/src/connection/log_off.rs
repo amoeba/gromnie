@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 
-use asheron_rs::enums::{CharacterErrorType, GameMessageGroup};
+use asheron_rs::enums::{CharacterErrorType, ChatFragmentType, GameMessageGroup};
 use asheron_rs::messages::s2c::LoginLogOffCharacter;
 
 use super::Connection;
@@ -17,7 +17,11 @@ use crate::protocol::{
 };
 use crate::store::Played;
 use crate::world::character_locks::CharacterLocks;
+use crate::world::waits::LogOff;
 use crate::world::{Presence, SpeechKind};
+
+/// What retail told those who logged off soon after a fight with another player.
+const DELAYED: &str = "Beginning delayed player killer logoff...";
 
 /// The payloads of the character list and the world info, unless the store
 /// failed.
@@ -134,7 +138,7 @@ impl Connection {
         let now = (self.now_fn)();
         let started = self.presence.as_ref().and_then(|it| it.log_off(now));
         let work = self.store_log_off(id, played);
-        let Some((shown, state)) = started else {
+        let Some(started) = started else {
             // Another connection plays the character now.
             let roster = work.await;
             return self.finish_log_off(roster);
@@ -143,11 +147,24 @@ impl Connection {
             work: Some(Mutex::new(Box::pin(work))),
             roster: None,
         });
+        self.build_log_off(&started)
+    }
+
+    /// Show the client how its own character logs off.
+    pub(super) fn build_log_off(&mut self, log_off: &LogOff) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let LogOff { shown, state, .. } = log_off;
         let mut outputs = Vec::new();
-        if let Some(shown) = shown {
-            outputs.extend(self.build_visibility(id, shown));
+        if log_off.is_delayed {
+            outputs.extend(self.build_typed_textbox_string(DELAYED, ChatFragmentType::Default));
+            outputs.extend(self.build_own_motion(state, &state.motion));
         }
-        outputs.extend(self.build_own_log_out(id, &state));
+        if let Some(shown) = shown {
+            outputs.extend(self.build_visibility(id, *shown));
+        }
+        if !log_off.is_delayed {
+            outputs.extend(self.build_own_log_out(id, state));
+        }
         outputs
     }
 

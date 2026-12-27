@@ -159,7 +159,7 @@ Casting spells and Players who die.
 | Monsters that stand still | Action | `CombatQueryHealth` |
 | Monsters that stand still | Event | `CombatQueryHealthResponse` |
 | Fighting monsters in melee | Action | `CombatTargetedMeleeAttack`, `CombatChangeCombatMode`, `CombatCancelAttack` |
-| Fighting monsters in melee | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent` |
+| Fighting monsters in melee | Event | `CombatHandleAttackDoneEvent`, `CombatHandleAttackerNotificationEvent`, `CombatHandleEvasionAttackerNotificationEvent`, `CombatHandleCommenceAttackEvent`, `CombatHandleDefenderNotificationEvent`, `CombatHandleEvasionDefenderNotificationEvent`, `CommunicationTransientString` |
 | Fighting monsters in melee | S2C | `QualitiesPrivateUpdateAttribute2ndLevel` |
 | Monsters that die | Event | `CombatHandleVictimNotificationEventOther` |
 | Players who die | Event | `CombatHandleVictimNotificationEventSelf` |
@@ -193,6 +193,7 @@ their poses and gestures are part of `MovementMoveToState` and
 
 Neither has the logout animation. `LoginLogOffCharacter` in Character select
 starts it, and it's one command in `MovementSetObjectMovement`.
+Being frozen before it, after a fight with another player, is `ItemSetState`.
 
 Walking up to things has none either. The server sends `MovementSetObjectMovement`, and
 goes by the reports under Movement to find out when someone arrives. The answers are

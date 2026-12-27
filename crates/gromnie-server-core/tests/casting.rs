@@ -1611,7 +1611,11 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
         melee_defense: 0,
         ..dummy()
     };
-    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    // Enough stamina for all swings, as those of someone without any are weaker
+    let mut stats = wizard();
+    stats.attributes[1].innate = 100_000;
+    stats.vitals[1].current = 100_000;
+    let mut mage = Mage::ready(stats, std::slice::from_ref(&monster)).await;
     let axe = mage.test.give(AXE, 1).await;
     let me = mage.me;
     let words = Words(me, "Malar Aeril".into());

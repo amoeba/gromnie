@@ -4,9 +4,6 @@
 //! The server decides everything about an attack but its target, height and power.
 //! Nothing here runs by itself: `State::go_on_fighting` does what's due, and there's
 //! nothing to do for players who don't attack.
-//!
-//! TODO: Attacks don't cost stamina yet. In retail, they did, and someone without any
-//! was easier to hit.
 
 use std::collections::BTreeMap;
 
@@ -19,19 +16,22 @@ use super::errands::Manner;
 use super::examine::roll;
 use super::flights::Flying;
 use super::foes::Hit;
+use super::healing::STAMINA;
 use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
+use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
 use crate::bolts::CASTER_HEIGHT;
 use crate::combat::{
-    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
+    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, damage, free_defense_chance, hit_chance,
+    stamina_cost, swing, swing_speed,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Position, Sequences, Snapshot, Stance};
-use crate::skills::{QUICKNESS, STRENGTH};
+use crate::skills::{ENDURANCE, MELEE_DEFENSE, QUICKNESS, STRENGTH};
 use crate::vitae::Toll;
 
 /// How much of others' fights can wait for a player. They miss the rest.
@@ -156,6 +156,8 @@ pub(crate) enum Fight {
         error: WeenieErrorWithString,
         name: String,
     },
+    /// The player's character stood frozen for long enough, and logs off now.
+    LogsOff(LogOff),
     /// The player's character died.
     Fell(Fall),
     /// Dying made the player's character weaker.
@@ -183,6 +185,8 @@ pub(crate) enum Fight {
     /// How much the player's character has of a vital: its place in `Traits::vitals`, and
     /// the value.
     OwnVital(usize, u32),
+    /// The player's character has no stamina left.
+    Exhausted,
     /// Another player with this name used a healing kit on the player, for this much
     /// health, or in vain.
     Healed {
@@ -408,6 +412,39 @@ impl Session {
         held.find_map(|item| item.stack.definition.weapon())
     }
 
+    fn is_exhausted(&self) -> bool {
+        self.details.traits.vitals[STAMINA] == 0
+    }
+
+    /// How good the character is at evading melee attacks now. In the captures, those
+    /// without stamina hardly ever did.
+    pub(super) fn melee_defense(&self) -> u32 {
+        let skill = self.details.traits.melee_defense;
+        if self.is_exhausted() { 0 } else { skill }
+    }
+
+    /// How much stamina it costs to swing with this much of the power bar.
+    fn swing_cost(&self, power: f32) -> u32 {
+        let burden = self.held.iter().map(|item| item.stack.burden());
+        let burden = burden.fold(0, u32::saturating_add);
+        stamina_cost(burden, power, self.base_endurance(), roll())
+    }
+
+    /// How much stamina it costs to be attacked, whether that hits or not. Nothing at
+    /// peace, as in ACE.
+    fn defense_cost(&self) -> u32 {
+        if !self.body.state().motion.stance.fights() {
+            return 0;
+        }
+        let is_trained = self.details.stats.skills.get(MELEE_DEFENSE).is_some();
+        let is_free = is_trained && roll() < free_defense_chance(self.base_endurance());
+        u32::from(!is_free)
+    }
+
+    fn base_endurance(&self) -> u32 {
+        self.details.stats.attributes[ENDURANCE].base()
+    }
+
     fn change_stance(&mut self, stance: Stance, is_forced: bool) {
         // Whoever just died doesn't get up for it.
         if self.is_falling() {
@@ -584,7 +621,7 @@ impl State {
                 name: player.avatar.name.clone(),
                 place: *player.body.position(),
                 height: CASTER_HEIGHT as f32,
-                melee_defense: player.details.traits.melee_defense,
+                melee_defense: player.melee_defense(),
                 magic_defense: player.details.traits.magic_defense,
                 armor: 0.0,
                 resistance: 1.0,
@@ -735,6 +772,7 @@ impl State {
         let quickness = session.details.traits.attributes[QUICKNESS];
         let speed = swing_speed(quickness, weapon_time);
         let after = |seconds: f64| at + seconds / f64::from(speed);
+        let power = attack.order.power;
         attack.stage = Stage::Swinging(Some(after(swing.lands)), after(swing.lasts));
         if attack.is_repeated {
             session.tell_own(Fight::Began);
@@ -754,7 +792,31 @@ impl State {
             ..strike
         };
         self.show_fight(&here, Some(id), &Fight::Swing(strike));
+        let cost = self.sessions.get(&id).map(|it| it.swing_cost(power));
+        self.tire(now, id, cost.unwrap_or_default());
         true
+    }
+
+    /// Take stamina from a player who fights, as much as they have left.
+    fn tire(&mut self, now: f64, id: u32, cost: u32) {
+        // What someone who logs off has is stored already.
+        let can_tire = |it: &Session| it.leaves_at.is_none() && !it.is_exhausted();
+        if !self.sessions.get(&id).is_some_and(can_tire) {
+            return;
+        }
+        self.spend(now, id, STAMINA, cost);
+        if let Some(session) = self.sessions.get_mut(&id)
+            && session.is_exhausted()
+            && !session.fights.contains(&Fight::Exhausted)
+        {
+            session.tell_own(Fight::Exhausted);
+        }
+    }
+
+    /// Take the stamina that a melee attack costs the player who's attacked.
+    pub(super) fn tire_target(&mut self, now: f64, id: u32) {
+        let cost = self.sessions.get(&id).map(Session::defense_cost);
+        self.tire(now, id, cost.unwrap_or_default());
     }
 
     /// See whether the player hits the target, and what that does to it.
@@ -775,6 +837,8 @@ impl State {
             return;
         };
         let here = *session.body.position();
+        // In the captures, the exhausted hit as with an empty power bar.
+        let power = if session.is_exhausted() { 0.0 } else { power };
         let attacker = session.avatar.name.clone();
         let traits = &session.details.traits;
         let weapon = session.weapon();
@@ -800,6 +864,7 @@ impl State {
         if self.is_shielded(target) {
             return;
         }
+        self.tire_target(now, target);
         if roll() >= hit_chance(skill, hit.melee_defense) {
             if let Some(session) = self.sessions.get_mut(&id) {
                 session.tell_own(Fight::Missed(hit.name));
@@ -1204,6 +1269,48 @@ mod tests {
         assert_eq!(swings, 5);
     }
 
+    #[tokio::test]
+    async fn the_exhausted_do_not_evade_players() {
+        let (world, _player, _) = ready(|_| {}).await;
+        let defense = |stamina| {
+            let mut state = world.lock();
+            let details = &mut state.sessions.get_mut(&1).unwrap().details;
+            details.traits.vitals[STAMINA] = stamina;
+            let target = state.target(0.0, 1, DamageType::BLUDGEONING);
+            target.unwrap().melee_defense
+        };
+        assert!(defense(1) > 0);
+        assert_eq!(defense(0), 0);
+    }
+
+    #[tokio::test]
+    async fn the_exhausted_hit_as_with_an_empty_power_bar() {
+        for (stamina, most) in [(0, 20), (60, 60)] {
+            let (world, mut player, id) = ready(|_| {}).await;
+            player.attack(0.0, id, AttackHeight::High, 1.0);
+            let mut hits = Vec::new();
+            for step in 0..500 {
+                {
+                    let mut state = world.lock();
+                    let details = &mut state.sessions.get_mut(&1).unwrap().details;
+                    details.traits.vitals[1] = stamina;
+                }
+                let now = f64::from(step);
+                world.expire(now);
+                hits.extend(
+                    fights(&mut player, now)
+                        .iter()
+                        .filter_map(|fight| match fight {
+                            Fight::Hit { damage, .. } => Some(*damage),
+                            _ => None,
+                        }),
+                );
+            }
+            let top = hits.iter().max().copied().unwrap_or_default();
+            assert!((most / 2..=most).contains(&top), "{top} with {stamina}");
+        }
+    }
+
     /// Whether a swing began at `now`, and didn't hit or miss yet.
     fn only_begins(player: &mut Presence, now: f64) -> bool {
         let seen = fights(player, now);
@@ -1418,7 +1525,7 @@ mod tests {
         let (world, mut player, id) = ready(|_| {}).await;
         player.attack(0.0, id, AttackHeight::High, 1.0);
         fights(&mut player, 0.0);
-        let (_, state) = player.log_off(0.1).unwrap();
+        let state = player.log_off(0.1).unwrap().state;
         assert!(!state.motion.stance.fights());
         player.attack(0.2, id, AttackHeight::High, 1.0);
         player.change_stance(0.2, CombatMode::MELEE);
