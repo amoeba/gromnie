@@ -7,7 +7,10 @@ use super::chases::Whereabouts;
 use super::deaths::{Fate, Harm};
 use super::enchantments::Imperiled;
 use super::fights::Watched;
+use super::flights::FIRST_HELD_ID;
 use super::foes::Stage;
+use super::holding::SeenHeld;
+use super::monster_archery::Archer;
 use super::monster_magic::{KnownSpell, Plan};
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
@@ -29,6 +32,8 @@ pub(super) struct Living {
     pub(super) stage: Option<Stage>,
     /// What it casts sometimes.
     pub(super) spells: Vec<Arc<KnownSpell>>,
+    /// What it needs to shoot, if it does that.
+    pub(super) archer: Option<Archer>,
     /// How it attacks next, if it knows that already.
     pub(super) plan: Option<Plan>,
     /// Whether it's in the stance for fighting.
@@ -103,19 +108,40 @@ impl Monsters {
     }
 
     /// What changed in what `viewer` sees, who saw `seen` before.
-    pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
-        let look = |(id, living): (&u32, &Living)| {
-            match living.fate {
-                Fate::Alive => {}
-                // Nobody has to get to know it anymore.
-                Fate::Dying(_) if seen.contains_key(id) => {}
-                Fate::Dying(_) => return None,
-                Fate::Dead(_) => return seen.remove(id).map(|_| Sighting::Left(*id)),
+    pub(super) fn look(
+        &self,
+        viewer: &Viewer,
+        seen: &mut BTreeMap<u32, Shown>,
+        seen_held: &mut BTreeMap<u32, SeenHeld>,
+    ) -> Vec<Sighting> {
+        let mut sightings = Vec::new();
+        for (id, living) in &self.0 {
+            let news = living.look(*id, viewer, seen);
+            let Some(archer) = &living.archer else {
+                sightings.extend(news);
+                continue;
+            };
+            let held = seen_held.entry(*id).or_default();
+            let is_known = seen.get(id).is_some_and(|it| !it.is_forgotten(viewer.now));
+            let here = &living.monster.position;
+            match &news {
+                // The client drops what it held too.
+                Some(Sighting::Left(_)) => held.clear(),
+                // It may still know what it held before.
+                Some(_) => {
+                    let before = std::mem::take(held);
+                    sightings.extend(before.into_keys().map(Sighting::PutAway));
+                }
+                None => {}
             }
-            let appeared = || Sighting::MonsterAppeared(living.monster.clone(), living.bearing());
-            viewer.look_at(*id, &living.monster.position, seen, appeared)
-        };
-        self.0.iter().filter_map(look).collect()
+            sightings.extend(news);
+            if is_known {
+                let (gone, new) = archer.look(*id, here, held);
+                sightings.extend(gone.into_iter().map(Sighting::PutAway));
+                sightings.extend(new);
+            }
+        }
+        sightings
     }
 
     /// The monster with this ID and its health, if it's among those `seen` before
@@ -132,6 +158,21 @@ impl Monsters {
         }
         let sees = seen.contains_key(&id) && here.can_see(&living.monster.position, true);
         sees.then(|| (living.monster.clone(), living.health))
+    }
+}
+
+impl Living {
+    /// What changed about whether `viewer` sees it.
+    fn look(&self, id: u32, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Option<Sighting> {
+        match self.fate {
+            Fate::Alive => {}
+            // Nobody has to get to know it anymore.
+            Fate::Dying(_) if seen.contains_key(&id) => {}
+            Fate::Dying(_) => return None,
+            Fate::Dead(_) => return seen.remove(&id).map(|_| Sighting::Left(id)),
+        }
+        let appeared = || Sighting::MonsterAppeared(self.monster.clone(), self.bearing());
+        viewer.look_at(id, &self.monster.position, seen, appeared)
     }
 }
 
@@ -157,6 +198,12 @@ impl World {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;
             };
+            // The IDs only have to be free: nothing is stored about these.
+            let next = FIRST_HELD_ID + 2 * monsters.len() as u32;
+            let Some(archer) = Archer::with(store, &monster, next).await? else {
+                problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
+                continue;
+            };
             let monster = Arc::new(monster);
             let living = Living {
                 placed: monster.clone(),
@@ -165,6 +212,7 @@ impl World {
                 harm: Harm::default(),
                 stage: None,
                 spells,
+                archer,
                 plan: None,
                 is_roused: false,
                 motions: 0,

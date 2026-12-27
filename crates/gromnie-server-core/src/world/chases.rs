@@ -115,7 +115,7 @@ impl Living {
 
     /// Whether it's worth a look at what it could do, with players at these places.
     pub(super) fn is_busy(&self, players: &[Whereabouts]) -> bool {
-        let attacks = !self.monster.attacks.is_empty();
+        let attacks = !self.monster.attacks.is_empty() || self.archer.is_some();
         self.is_alive()
             && (self.stage.is_some() || attacks && players.iter().any(|it| self.notices(it)))
     }
@@ -125,6 +125,7 @@ impl Living {
         if self.is_alive() && self.stage.take().is_some() {
             self.monster = self.placed.clone();
             self.plan = None;
+            self.put_arrow_away();
             self.is_roused = false;
         }
     }
@@ -158,6 +159,11 @@ impl State {
     /// Nobody is in reach. Run after the one whom the monster fought, or after someone else
     /// whom it notices. If there's nobody, it goes home.
     pub(super) fn chase_someone(&mut self, id: u32, last: Option<u32>, now: f64) {
+        if self.monsters.get(id).is_some_and(|it| it.archer.is_some()) {
+            // It never comes any closer.
+            self.go_home(id, now);
+            return;
+        }
         let last = last.and_then(|last| Some((last, self.chased(id, last)?)));
         let next = last.or_else(|| {
             let noticed = self.noticed_by(id).into_iter();
@@ -229,9 +235,11 @@ impl State {
         };
         living.stage = None;
         living.plan = None;
+        living.put_arrow_away();
         if living.is_roused {
             let (here, state) = (living.monster.position, living.moves(false));
             self.show_fight(&here, None, &Fight::Calmed { monster: id, state });
+            self.tell_near([here; 2], None);
         }
     }
 

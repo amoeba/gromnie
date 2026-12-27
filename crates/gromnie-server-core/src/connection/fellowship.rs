@@ -11,7 +11,7 @@ use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
-use crate::fellowship::{Action, Error, Event, Fellow, Snapshot};
+use crate::fellowship::{Action, Error, Event, Fellow, Sharing, Snapshot};
 use crate::protocol::{CONFIRMATION_TYPE_FELLOWSHIP, encode_message};
 use crate::world::{News, Presence, Sighting};
 
@@ -76,8 +76,9 @@ fn encode_full_update(fellowship: &Snapshot) -> Vec<u8> {
         &mut out,
         &[
             fellowship.leader,
-            fellowship.share_xp.into(),
-            0, // Splits XP evenly
+            (fellowship.sharing != Sharing::Nothing).into(),
+            // In the captures, it's off if they share nothing.
+            (fellowship.sharing == Sharing::Evenly).into(),
             fellowship.open.into(),
             0, // Locked
         ],
@@ -339,7 +340,7 @@ mod tests {
         Snapshot {
             name: "Café".into(),
             leader: 17,
-            share_xp: true,
+            sharing: Sharing::Evenly,
             open: true,
             members: members
                 .iter()
@@ -357,7 +358,7 @@ mod tests {
 
         assert_eq!(read.name, "Café");
         assert_eq!(read.leader_id, ObjectId(17));
-        assert!(read.share_xp && read.open && !read.locked);
+        assert!(read.share_xp && read.even_xp_split && read.open && !read.locked);
         assert_eq!((read.members.count, read.members.max_size), (3, 16));
         assert_eq!(read.recently_departed.max_size, 32);
         assert_eq!(read.locks.max_size, 32);
@@ -366,6 +367,23 @@ mod tests {
         assert_eq!((member.max_stamina, member.current_stamina), (62, 50));
         assert_eq!((member.max_mana, member.current_mana), (60, 3));
         assert!(!member.share_loot);
+    }
+
+    #[test]
+    fn clients_are_told_how_fellows_share() {
+        for (sharing, expected) in [
+            (Sharing::Nothing, (false, false)),
+            (Sharing::ByLevel, (true, false)),
+            (Sharing::Evenly, (true, true)),
+        ] {
+            let payload = encode_full_update(&Snapshot {
+                sharing,
+                ..fellowship(&[17])
+            });
+            let read = FellowshipFullUpdate::read(&mut Cursor::new(&payload[..]));
+            let read = read.unwrap().fellowship;
+            assert_eq!((read.share_xp, read.even_xp_split), expected);
+        }
     }
 
     #[test]

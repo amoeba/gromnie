@@ -14,11 +14,13 @@ use super::archery::Nocking;
 use super::casting::{FACING, TURNING_SPEED};
 use super::fights::{Attempt, Fight, Stage, is_due, since};
 use super::flights::Load;
+use super::monster_archery::Bow;
 use super::{Presence, State};
 use crate::bolts::{Ballistics, HUMAN, path};
 use crate::bows::{Aim, STANDING_TIME, effective_skill, range, reload};
 use crate::combat::{Damage, coordination_factor};
 use crate::items::Definition;
+use crate::monsters::Monster;
 use crate::movement::{Forward, Position};
 use crate::skills::{COORDINATION, QUICKNESS};
 
@@ -42,6 +44,26 @@ pub(super) struct Shot {
 }
 
 impl Shot {
+    /// One by a monster. It has no accuracy bar.
+    pub(super) fn by_monster(
+        monster: &Monster,
+        target: u32,
+        height: AttackHeight,
+        bow: &Bow,
+    ) -> Self {
+        Self {
+            by: monster.id,
+            target,
+            height,
+            skill: monster.melee_attack,
+            damage: bow.damage,
+            kind: bow.kind,
+            factor: coordination_factor(monster.strength),
+            arrow: bow.arrow.clone(),
+            ballistics: bow.ballistics,
+        }
+    }
+
     /// The arrow that came `from` there arrives.
     pub(super) fn attempt(&self, from: Position) -> Attempt {
         Attempt {

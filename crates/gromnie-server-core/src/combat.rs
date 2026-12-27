@@ -71,7 +71,7 @@ pub(crate) fn natural_resistance(strength: u32, endurance: u32) -> f32 {
 /// and resistance there
 /// (`Entity/DamageEvent.cs`, `DoCalculateDamage`). A critical hit does twice the
 /// most that the weapon can do.
-fn whole_damage(
+pub(crate) fn whole_damage(
     weapon: Damage,
     roll: f32,
     critical: bool,
@@ -91,22 +91,14 @@ fn whole_damage(
     whole * armor_factor(armor) * resistance.max(0.0)
 }
 
-/// The damage of a hit by a player.
+/// The points of health that a hit by a player takes.
 ///
 /// ACE rounds to the nearest number, but retail rounded up: with a Training Cestus
 /// (4 to 8), 8,121 hits by a player with strength 10 all did 2
 /// or 3, and 931 of 932 critical hits did 5. No armor gives that with ACE's
 /// rounding.
-pub(crate) fn damage(
-    weapon: Damage,
-    roll: f32,
-    critical: bool,
-    power: f32,
-    attribute: f32,
-    armor: f32,
-    resistance: f32,
-) -> u32 {
-    whole_damage(weapon, roll, critical, power, attribute, armor, resistance).ceil() as u32
+pub(crate) fn points_by_player(damage: f32) -> u32 {
+    damage.ceil() as u32
 }
 
 /// The damage of a hit by a monster on a player before it's rounded. The effect
@@ -397,6 +389,19 @@ pub(crate) fn pick<T>(from: &[T], roll: f64) -> Option<&T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn damage(
+        weapon: Damage,
+        roll: f32,
+        critical: bool,
+        power: f32,
+        attribute: f32,
+        armor: f32,
+        resistance: f32,
+    ) -> u32 {
+        let whole = whole_damage(weapon, roll, critical, power, attribute, armor, resistance);
+        points_by_player(whole)
+    }
 
     #[test]
     fn monsters_hit_with_half_the_power_bar() {

@@ -25,9 +25,9 @@ use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
 use crate::bolts::HUMAN;
 use crate::combat::{
-    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, damage, free_defense_chance,
-    hit_chance, hit_location, natural_resistance, stamina_cost, strength_factor, swing,
-    swing_damage, swing_speed,
+    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, free_defense_chance, hit_chance,
+    hit_location, natural_resistance, points, points_by_player, stamina_cost, strength_factor,
+    swing, swing_damage, swing_speed, whole_damage,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
@@ -123,12 +123,13 @@ pub(crate) enum Fight {
     Swing(Strike),
     /// A monster swings at a player.
     MonsterSwing(Strike),
-    /// A monster begins to cast a spell.
+    /// A monster begins to cast a spell, or to aim.
     Casts {
         monster: u32,
         state: Snapshot,
     },
-    /// A monster gets ready to fight, or did cast a spell and stands again.
+    /// A monster gets ready to fight, puts an arrow on its bow, or did something and stands
+    /// again.
     Roused {
         monster: u32,
         state: Snapshot,
@@ -372,7 +373,7 @@ pub(super) struct Order {
     pub(super) power: f32,
 }
 
-/// An attack by a player that hits or not now.
+/// An attack by a player that hits or not now, or an arrow of a monster.
 pub(super) struct Attempt {
     pub(super) by: u32,
     pub(super) target: u32,
@@ -1036,7 +1037,9 @@ impl State {
             self.refuse_hit(id, target, refusal);
             return;
         }
+        let monster = || self.monsters.living(id).map(|it| it.name.clone());
         let attacker = self.sessions.get(&id).map(|it| it.avatar.name.clone());
+        let attacker = attacker.or_else(monster);
         let Some((attacker, hit)) = attacker.zip(self.target(now, target, kind)) else {
             return;
         };
@@ -1067,7 +1070,8 @@ impl State {
         let (armor, resistance) = player.map_or((hit.armor, hit.resistance), |player| {
             player.protection(&location, kind, &here)
         });
-        let damage = damage(
+        let is_monsters = !self.sessions.contains_key(&id);
+        let whole = whole_damage(
             attempt.weapon,
             roll() as f32,
             is_critical,
@@ -1076,6 +1080,11 @@ impl State {
             armor,
             resistance,
         );
+        let damage = if is_monsters {
+            points(whole)
+        } else {
+            points_by_player(whole)
+        };
         let share = f64::from(damage) / f64::from(hit.max_health.max(1));
         if self.sessions.contains_key(&target) {
             let blow = Blow {
@@ -1086,7 +1095,7 @@ impl State {
             };
             let hit = Hit {
                 damage,
-                whole: damage as f32,
+                whole: if is_monsters { whole } else { damage as f32 },
                 height,
                 location,
                 from: here,
