@@ -1744,9 +1744,10 @@ async fn worker_d1_sells_a_house_once() {
         client.send(0xF7B1, &words(&[0, pay, crystal.id, 1, *item]));
         client.wait_for(answer);
     }
-    let left = "SELECT SUM(amount) FROM items WHERE owner = ?1 AND class = 273";
-    let left: u32 = shard.query_row(left, [owner], |row| row.get(0)).unwrap();
-    assert_eq!(left, 5_000);
+    // The first stack is gone, and what they started with is still there.
+    let mut left = first.clone();
+    left.push((273, 5_000));
+    wait_for_items(&file, &left).await;
     let days = |days: u32| {
         let sql = "UPDATE owned_houses SET rent_since = rent_since - ?1";
         assert_eq!(shard.execute(sql, [days * 24 * 60 * 60]), Ok(1));
