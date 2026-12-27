@@ -39,6 +39,7 @@ use crate::spells::Spellbook;
 use crate::squelch::{Kinds, Squelches};
 use crate::titles::Titles;
 use crate::towns::StartingTown;
+use crate::vitae::Deaths;
 
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
@@ -301,6 +302,9 @@ pub struct CharacterStats {
     /// Spells that last, and what the character lost by dying.
     #[serde(default)]
     pub enchantments: Enchantments,
+    /// Older characters have none.
+    #[serde(default)]
+    pub deaths: Deaths,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,
@@ -334,8 +338,10 @@ impl CharacterStats {
     }
 
     /// Grant `amount` of experience, as far as the highest level goes, and the
-    /// levels that it reaches. Returns `true` when the character levelled up.
+    /// levels that it reaches. All of it reduces the vitae. Returns `true` when the
+    /// character levelled up.
     pub fn gain_experience(&mut self, amount: u64) -> bool {
+        self.recover(amount);
         let gained = amount.min(MAX_EXPERIENCE.saturating_sub(self.total_experience));
         self.total_experience += gained;
         self.available_experience = self.available_experience.saturating_add(gained);

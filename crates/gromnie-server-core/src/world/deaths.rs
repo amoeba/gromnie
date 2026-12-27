@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use super::fights::{Fight, is_due};
 use super::monsters::Living;
 use super::{Presence, State, World};
+use crate::experience::CharacterStats;
 use crate::regeneration::Regeneration;
 
 /// Whether a monster is there.
@@ -73,18 +74,62 @@ pub(super) struct Hurt {
     pub(super) is_fatal: bool,
 }
 
-/// What happened to a character in fights and isn't stored yet.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Earned {
-    pub(crate) experience: u64,
+/// What happened to a character in fights and isn't stored yet, in that order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Earned(Vec<Event>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Event {
+    Experience(u64),
     /// It died, which ends its spells.
-    pub(crate) has_died: bool,
+    Death {
+        /// Player Killers Lite lose nothing to each other.
+        is_weaker: bool,
+    },
 }
 
 impl Earned {
-    fn add(&mut self, other: Self) {
-        self.experience = self.experience.saturating_add(other.experience);
-        self.has_died |= other.has_died;
+    pub(super) fn gain(&mut self, experience: u64) {
+        if let Some(Event::Experience(before)) = self.0.last_mut() {
+            *before = before.saturating_add(experience);
+        } else {
+            self.0.push(Event::Experience(experience));
+        }
+    }
+
+    pub(super) fn die(&mut self, is_weaker: bool) {
+        self.0.push(Event::Death { is_weaker });
+    }
+
+    pub(super) fn has_died(&self) -> bool {
+        let mut events = self.0.iter();
+        events.any(|event| matches!(event, Event::Death { .. }))
+    }
+
+    /// What it does to a character's stats. Returns whether that ended any spells.
+    pub(crate) fn apply(&self, stats: &mut CharacterStats) -> bool {
+        for event in &self.0 {
+            if let Event::Experience(experience) = event {
+                stats.gain_experience(*experience);
+            }
+            event.weaken(stats);
+        }
+        self.has_died() && stats.enchantments.purge()
+    }
+
+    /// Only the part about deaths, apart from the spells.
+    pub(super) fn weaken(&self, stats: &mut CharacterStats) {
+        for event in &self.0 {
+            event.weaken(stats);
+        }
+    }
+}
+
+impl Event {
+    fn weaken(&self, stats: &mut CharacterStats) {
+        if let Self::Death { is_weaker: true } = self {
+            stats.weaken();
+        }
     }
 }
 
@@ -142,10 +187,7 @@ impl State {
             let session = self.sessions.get_mut(&player);
             if let Some(session) = session.filter(|it| it.leaves_at.is_none()) {
                 session.tell_about_players();
-                self.earned.entry(player).or_default().add(Earned {
-                    experience,
-                    has_died: false,
-                });
+                self.earned.entry(player).or_default().gain(experience);
             }
         }
         for session in self.sessions.values_mut() {
@@ -205,7 +247,9 @@ impl World {
     /// now or next.
     pub(crate) fn return_earned(&self, character: u32, earned: Earned) {
         let mut state = self.lock();
-        state.earned.entry(character).or_default().add(earned);
+        let since = state.earned.entry(character).or_default();
+        // What happened since then comes after that.
+        since.0.splice(0..0, earned.0);
     }
 }
 
@@ -213,8 +257,10 @@ impl Presence {
     /// Whether the character died, and that isn't stored yet.
     pub(crate) fn has_unstored_death(&self) -> bool {
         let state = self.world();
-        let earned = state.and_then(|state| state.earned.get(&self.character).copied());
-        earned.is_some_and(|earned| earned.has_died)
+        state.is_some_and(|state| {
+            let earned = state.earned.get(&self.character);
+            earned.is_some_and(Earned::has_died)
+        })
     }
 
     /// Whether there's experience to store, or a death.
@@ -228,9 +274,12 @@ impl Presence {
 mod tests {
     use std::sync::Arc;
 
+    use asheron_rs::enums::DamageType;
+
+    use super::super::player_deaths::Blow;
     use super::*;
     use crate::appearance::CharacterSetup;
-    use crate::experience::CharacterStats;
+
     use crate::fellowship::Fellow;
     use crate::monsters::temporary;
     use crate::store::MemoryStore;
@@ -246,6 +295,10 @@ mod tests {
         let players = players.iter().map(|player| enter(&world, *player));
         let players = players.collect();
         (world, players, id)
+    }
+
+    fn experience(amount: u64) -> Earned {
+        Earned(vec![Event::Experience(amount)])
     }
 
     fn enter(world: &Arc<World>, id: u32) -> Presence {
@@ -276,7 +329,7 @@ mod tests {
         assert!(state.may_attack(id, 1).is_err());
         assert_eq!(state.hurt_monster(0.0, 1, id + 1, 3), Hurt::default());
         drop(state);
-        assert_eq!(world.take_earned(1).experience, 1000, "only once");
+        assert_eq!(world.take_earned(1), experience(1000), "only once");
         assert_eq!(world.take_earned(1), Earned::default());
     }
 
@@ -294,8 +347,8 @@ mod tests {
         drop(state);
         assert!(players[0].has_earned() && !players[2].has_earned());
         assert_eq!(
-            [1, 2, 3].map(|it| world.take_earned(it).experience),
-            [500, 238, 0]
+            [1, 2, 3].map(|it| world.take_earned(it)),
+            [experience(500), experience(238), Earned::default()]
         );
     }
 
@@ -365,7 +418,43 @@ mod tests {
         let earned = world.take_earned(1);
         assert!(!player.has_earned());
         world.return_earned(1, earned);
-        assert_eq!(world.take_earned(1).experience, 1000);
+        assert_eq!(world.take_earned(1), experience(1000));
+    }
+
+    fn slay(world: &World, id: u32) {
+        let blow = Blow {
+            by: 9,
+            name: "Tan Rat",
+            kind: DamageType::SLASHING,
+            is_critical: false,
+        };
+        assert!(world.lock().hurt_player(0.0, id, 1000, &blow).is_fatal);
+    }
+
+    /// Someone else can kill the monster while they fall.
+    #[tokio::test]
+    async fn only_experience_from_after_a_death_makes_up_for_it() {
+        // What they get before and after, and the vitae and pool that are left
+        for (before, after, expected) in [(false, true, (1, 4)), (true, false, (5, 0))] {
+            let (world, _players, id) = world(&[1, 2]).await;
+            world.lock().hurt_monster(0.0, 1, id, 21);
+            if before {
+                world.lock().hurt_monster(0.0, 2, id, 21);
+            }
+            slay(&world, 1);
+            if after {
+                world.lock().hurt_monster(0.0, 2, id, 21);
+            }
+            // The store can fail.
+            let earned = world.take_earned(1);
+            world.return_earned(1, earned);
+            let mut stats = CharacterStats::new();
+            stats.level = 5;
+            world.take_earned(1).apply(&mut stats);
+            assert_eq!(stats.total_experience, 500);
+            let left = (stats.enchantments.vitae(), stats.deaths.pool);
+            assert_eq!(left, expected);
+        }
     }
 
     #[tokio::test]

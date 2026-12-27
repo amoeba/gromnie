@@ -240,6 +240,7 @@ impl Connection {
                 outputs.extend(self.end_actions());
                 outputs
             }
+            Fight::Weakened(toll) => self.build_weakened(toll),
             Fight::PlayerDied {
                 message,
                 killed,

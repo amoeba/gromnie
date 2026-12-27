@@ -32,6 +32,7 @@ use crate::items::{Item, Weapon};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Position, Sequences, Snapshot, Stance};
 use crate::skills::{QUICKNESS, STRENGTH};
+use crate::vitae::Toll;
 
 /// How much of others' fights can wait for a player. They miss the rest.
 pub(super) const MAX_WAITING: usize = 64;
@@ -157,6 +158,8 @@ pub(crate) enum Fight {
     },
     /// The player's character died.
     Fell(Fall),
+    /// Dying made the player's character weaker.
+    Weakened(Toll),
     /// Another player killed them, so they aren't a player killer anymore. The number is
     /// that of the change.
     Pacified {

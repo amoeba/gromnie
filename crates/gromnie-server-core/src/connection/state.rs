@@ -13,6 +13,7 @@ use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::packet_keys::PacketKeys;
 use crate::throttle::Throttle;
+use crate::vitae::Toll;
 use asheron_rs::network::crypto::Isaac;
 
 /// How often a client gets an answer to `/age` or `/birth`: this many times at
@@ -176,6 +177,10 @@ pub(crate) struct FlowState {
     pub(crate) rank_sequence: u8,
     /// Whether the player still has to get the allegiance's message of the day.
     pub(crate) awaits_motd: bool,
+    /// What the client knows about the character's deaths.
+    pub(crate) toll: Toll,
+    /// When its vitae ends that's down to 0 already.
+    pub(crate) vitae_ends_at: Option<f64>,
     /// Whether the client has finished loading the world.
     pub(crate) login_complete: bool,
     /// Whether the player is at the barber.
@@ -255,6 +260,8 @@ impl FlowState {
             allegiance_rank: 0,
             rank_sequence: 0,
             awaits_motd: false,
+            toll: Toll::default(),
+            vitae_ends_at: None,
             login_complete: false,
             at_barber: false,
             motion_table_sequence: 0,
@@ -294,6 +301,8 @@ impl FlowState {
         self.allegiance_room = 0;
         self.allegiance_rank = 0;
         self.rank_sequence = 0;
+        self.toll = Toll::default();
+        self.vitae_ends_at = None;
         self.login_complete = false;
         self.at_barber = false;
         self.motion_table_sequence = 0;
