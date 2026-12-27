@@ -31,7 +31,9 @@ Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent`,
 `EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, monsters that die use
 `QualitiesPrivateUpdateInt64`, the corpses of players use
-`CommunicationTextboxString` and the messages of Carrying items, and the option to repeat
+`CommunicationTextboxString` and the messages of Carrying items, vitae uses
+`MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `QualitiesPrivateUpdateInt`,
+`CommunicationTextboxString`, `EffectsSoundEvent` and `LoginPlayerDescription`, and the option to repeat
 attacks uses the same messages as the one to accept gifts. The spellbook and spell bars also use
 `LoginPlayerDescription`, which is the only message that tells clients about the bars.
 Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,

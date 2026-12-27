@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use super::fights::{Fight, is_due};
 use super::monsters::Living;
 use super::{Presence, State, World};
+use crate::experience::CharacterStats;
 use crate::regeneration::Regeneration;
 
 /// Whether a monster is there.
@@ -79,12 +80,24 @@ pub(crate) struct Earned {
     pub(crate) experience: u64,
     /// It died, which ends its spells.
     pub(crate) has_died: bool,
+    /// How many of its deaths make it weaker.
+    pub(crate) deaths: u32,
 }
 
 impl Earned {
+    /// What it does to a character's stats. Returns whether that ended any spells.
+    pub(crate) fn apply(&self, stats: &mut CharacterStats) -> bool {
+        stats.gain_experience(self.experience);
+        for _ in 0..self.deaths {
+            stats.weaken();
+        }
+        self.has_died && stats.enchantments.purge()
+    }
+
     fn add(&mut self, other: Self) {
         self.experience = self.experience.saturating_add(other.experience);
         self.has_died |= other.has_died;
+        self.deaths = self.deaths.saturating_add(other.deaths);
     }
 }
 
@@ -144,7 +157,7 @@ impl State {
                 session.tell_about_players();
                 self.earned.entry(player).or_default().add(Earned {
                     experience,
-                    has_died: false,
+                    ..Earned::default()
                 });
             }
         }
@@ -230,7 +243,7 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
-    use crate::experience::CharacterStats;
+
     use crate::fellowship::Fellow;
     use crate::monsters::temporary;
     use crate::store::MemoryStore;

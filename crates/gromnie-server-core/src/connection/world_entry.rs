@@ -25,7 +25,7 @@ use super::items::{content_profile, total_burden, total_coins, worn_items};
 use super::movement::write_position;
 use super::shortcuts;
 use super::skills::write_skill_table;
-use super::{enchantments, spells};
+use super::{enchantments, spells, vitae};
 use super::{gifts, trade};
 use crate::appearance::{Appearance, CharacterSetup, body_for};
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
@@ -39,6 +39,7 @@ use crate::protocol::{
     OPCODE_QUALITIES_PRIVATE_UPDATE_INT,
 };
 use crate::skills;
+use crate::vitae::Toll;
 use crate::world::Avatar;
 
 const EVENT_LOGIN_PLAYER_DESCRIPTION: u32 = 0x0013;
@@ -92,7 +93,7 @@ pub(crate) fn encode_login_player_description(
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
-    let int_props: [(u32, i32); 9] = [
+    let mut int_props = vec![
         (PropertyInt::TotalSkillCredits as u32, total_credits as i32),
         (
             PropertyInt::AvailableSkillCredits as u32,
@@ -117,6 +118,10 @@ pub(crate) fn encode_login_player_description(
         ),
         (PropertyInt::CoinValue as u32, total_coins(items.items())),
     ];
+    if stats.deaths.count > 0 {
+        let deaths = vitae::properties(&stats.deaths).into_iter();
+        int_props.extend(deaths.map(|(key, value)| (key as u32, value)));
+    }
     let int64_props: [(u32, i64); 2] = [
         (
             PropertyInt64::TotalExperience as u32,
@@ -395,6 +400,7 @@ impl Connection {
         setup: CharacterSetup,
         items: &Inventory,
     ) -> Vec<Vec<u8>> {
+        self.flow.toll = Toll::of(stats);
         let payload = encode_login_player_description(
             name,
             stats,

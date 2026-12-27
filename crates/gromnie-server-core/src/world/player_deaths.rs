@@ -5,9 +5,8 @@
 //! what retail servers did in January 2017, from the 84 deaths in the captures. Whoever
 //! leaves while they fall comes back like everyone else.
 //!
-//! What they lose, and their corpse, is in `player_corpses`.
-//!
-//! TODO: In retail, players also lost some of their abilities for a while (vitae).
+//! What they lose, and their corpse, is in `player_corpses`. That they're weaker for a
+//! while is in `vitae`.
 
 use asheron_rs::enums::DamageType;
 
@@ -18,8 +17,9 @@ use super::homes::Displaced;
 use super::{Presence, Session, State, World};
 use crate::appearance::Appearance;
 use crate::deaths::describe_death;
-use crate::experience::VITALS_COUNT;
+use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::movement::{Position, Snapshot};
+use crate::vitae::Toll;
 
 /// How long someone falls until they're somewhere else, in seconds: the median in the
 /// captures, where it took from 0.3 to 1.9. ACE has the whole animation and a second.
@@ -162,12 +162,20 @@ impl State {
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);
-        self.earned.entry(id).or_default().has_died = true;
+        let earned = self.earned.entry(id).or_default();
         // This ends its spells.
-        self.change_stats(now, id, |_| {});
+        earned.has_died = true;
         // Player Killers Lite lose nothing to each other.
-        if !is_beaten {
-            self.deaths.insert(id, died);
+        if is_beaten {
+            self.change_stats(now, id, |_| {});
+            return;
+        }
+        earned.deaths = earned.deaths.saturating_add(1);
+        self.change_stats(now, id, CharacterStats::weaken);
+        self.deaths.insert(id, died);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            let toll = Toll::of(&session.details.stats);
+            session.tell_own(Fight::Weakened(toll));
         }
     }
 
@@ -274,7 +282,6 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
-    use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::items::definitions::temporary;
     use crate::items::{Item, Stack};

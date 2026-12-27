@@ -583,16 +583,17 @@ impl Connection {
         old_level: u32,
         stats: &CharacterStats,
     ) -> Vec<Vec<u8>> {
-        if earned == 0 {
-            return Vec::new();
-        }
         let mut outputs = self.build_gain(earned, old_level, stats);
+        if earned == 0 {
+            return outputs;
+        }
         let text = format!("You've earned {} experience.", grouped(earned));
         outputs.extend(self.build_textbox_string(&text));
         outputs
     }
 
-    /// The same without the text about it, as for kills.
+    /// The same without the text about it, as for kills. The vitae comes first, which
+    /// even experience beyond the highest level reduces.
     ///
     /// TODO: undecided: what others see when someone reaches a level.
     pub(super) fn build_gain(
@@ -601,13 +602,14 @@ impl Connection {
         old_level: u32,
         stats: &CharacterStats,
     ) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_recovery(stats);
         if earned == 0 {
-            return Vec::new();
+            return outputs;
         }
-        let mut outputs = self.build_private_update_int64(
+        outputs.extend(self.build_private_update_int64(
             PropertyInt64::TotalExperience,
             stats.total_experience as i64,
-        );
+        ));
         outputs.extend(self.build_private_update_int64(
             PropertyInt64::AvailableExperience,
             stats.available_experience as i64,

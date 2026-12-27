@@ -131,10 +131,14 @@ fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
     }
 }
 
+pub(super) fn vitae_id() -> LayeredSpellId {
+    layered(VITAE, 0)
+}
+
 /// What the client gets for a character that lost this many percent by dying.
 pub(super) fn vitae_to_client(percent: u8) -> EnchantmentData {
     EnchantmentData {
-        id: layered(VITAE, 0),
+        id: vitae_id(),
         spell_category: SpellCategory::Vitae,
         has_equipment_set: 1,
         power_level: VITAE_POWER,

@@ -124,6 +124,7 @@ mod time_played;
 pub mod titles;
 mod towns;
 pub mod vendors;
+pub mod vitae;
 pub mod world;
 
 pub use connection::Connection;

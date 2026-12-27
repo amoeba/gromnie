@@ -95,7 +95,15 @@ impl Presence {
     /// Other stats are stored for the character now, as in `State::change_stats`.
     pub(crate) fn set_stats(&self, now: f64, stats: &CharacterStats) {
         if let Some(mut state) = self.world() {
-            state.change_stats(now, self.character, |known| *known = stats.clone());
+            let earned = state.earned.get(&self.character);
+            let deaths = earned.map_or(0, |earned| earned.deaths);
+            state.change_stats(now, self.character, |known| {
+                *known = stats.clone();
+                // The store doesn't know about these yet.
+                for _ in 0..deaths {
+                    known.weaken();
+                }
+            });
         }
     }
 
@@ -183,6 +191,20 @@ mod tests {
         world.lock().earned.entry(1).or_default().has_died = true;
         player.set_stats(0.0, &stats);
         assert_eq!(known(&world), melee_defense);
+    }
+
+    /// The same for how weak the character is.
+    #[test]
+    fn older_stats_do_not_make_up_for_a_death() {
+        let (world, player) = player();
+        let mut stats = CharacterStats::new();
+        stats.level = 5;
+        world.lock().earned.entry(1).or_default().deaths = 2;
+        for _ in 0..2 {
+            player.set_stats(0.0, &stats);
+            let known = world.lock().sessions[&1].details.stats.clone();
+            assert_eq!((known.enchantments.vitae(), known.deaths.count), (10, 2));
+        }
     }
 
     #[tokio::test]

@@ -63,6 +63,7 @@ mod titles;
 mod trade;
 mod training;
 mod vendors;
+mod vitae;
 mod waking;
 mod world_entry;
 
