@@ -21,7 +21,7 @@ use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::placements::{self, PlacementRecord};
-use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
+use gromnie_server_core::items::store::{self as item_store, ContainedItem, Moved, MovedRow};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
@@ -187,6 +187,14 @@ struct ItemRow {
     container: u32,
     place: u32,
     uses: Option<u16>,
+}
+
+/// A row of `list_items_of`.
+#[derive(serde::Deserialize)]
+struct OwnedItemRow {
+    owner: u32,
+    #[serde(flatten)]
+    item: ItemRow,
 }
 
 impl From<ItemRow> for ItemRecord {
@@ -664,9 +672,9 @@ impl D1Store {
             house,
             now,
             deal,
-            chests,
+            storage,
         } = purchase;
-        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(None, chests);
+        let [claim, pay, clean_up, empty, note, unmark] = ownership::buy(None, storage);
         let claim = (claim, &[buyer, *house, *now][..]);
         let after = vec![empty, note, unmark];
         self.pay_for_house(buyer, *house, deal, claim, [pay, clean_up], after)
@@ -1009,6 +1017,24 @@ impl Store for D1Store {
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<ItemRow> = result.results().map_err(err)?;
             Ok(rows.into_iter().map(Into::into).collect())
+        })
+    }
+
+    fn list_items_of<'a>(
+        &'a self,
+        containers: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContainedItem>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let containers = serde_json::to_string(containers).map_err(err)?;
+            let stmt = self
+                .shard
+                .prepare(item_store::list_items_of(None))
+                .bind(&[JsValue::from_str(&containers)])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<OwnedItemRow> = result.results().map_err(err)?;
+            let rows = rows.into_iter();
+            Ok(rows.map(|row| (row.owner, row.item.into())).collect())
         })
     }
 

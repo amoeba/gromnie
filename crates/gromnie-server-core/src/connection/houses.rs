@@ -122,7 +122,7 @@ impl Connection {
             house: offer.number,
             now,
             deal: payment.deal.clone(),
-            chests: self.world.chests_of(offer.number),
+            storage: self.world.storage_of(offer.number),
         };
         let bought = self.store.buy_house(id, &purchase).await;
         let bought = bought.map_err(|it| failed(it, "buy_house"));

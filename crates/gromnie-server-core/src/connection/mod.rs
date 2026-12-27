@@ -12,6 +12,7 @@
 
 mod admission;
 mod allegiance;
+mod altars;
 mod barber;
 mod bolts;
 mod books;
@@ -38,6 +39,7 @@ mod gifts;
 mod guests;
 mod hand_ins;
 mod healing;
+mod hooks;
 mod houses;
 mod inscriptions;
 mod items;
@@ -132,6 +134,7 @@ pub struct Connection {
     casting: Option<casting::Casting>,
     /// While the character uses a lifestone.
     attuning: Option<lifestones::Attuning>,
+    praying: Option<altars::Praying>,
     /// What to do once the character has walked there.
     errand: Option<errands::Errand>,
     /// The number of the last dialog about that.
@@ -177,6 +180,7 @@ impl Connection {
             reading: None,
             casting: None,
             attuning: None,
+            praying: None,
             errand: None,
             last_question: 0,
             meal: None,
@@ -809,7 +813,7 @@ impl Connection {
                             id: parsed_enter.character_id,
                             name: name.clone(),
                             appearance: Appearance { setup, look },
-                            killer_status: KillerStatus::default(),
+                            killer_status: KillerStatus::of(&stats),
                         };
                         let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();

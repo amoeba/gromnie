@@ -8,7 +8,8 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 
 use super::chests::Chests;
-use super::homes::{self, Homes};
+use super::homes;
+use super::hooks::Hooks;
 use super::view::{Outlook, Pace, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::chests::Chest;
@@ -33,8 +34,8 @@ pub(super) struct Fixtures(AssertUnwindSafe<OnceCell<BTreeMap<u32, Arc<Fixture>>
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Door {
     pub(crate) is_open: bool,
-    /// How often it was opened or closed. Clients only follow motions with a
-    /// higher number than the last.
+    /// How often it was opened or closed, or how often an altar was used. Clients only
+    /// follow motions with a higher number than the last.
     pub(crate) moves: u16,
     /// Doors never are.
     pub(crate) is_locked: bool,
@@ -105,6 +106,8 @@ pub(super) struct Told {
     tenancies: u16,
     /// `Tenancy::owners`
     owners: u16,
+    /// `Hung::changes`
+    hung: u16,
 }
 
 impl Fixtures {
@@ -121,9 +124,7 @@ impl Fixtures {
     pub(super) fn look(
         &self,
         viewer: &Viewer,
-        doors: &Doors,
-        chests: &Chests,
-        homes: &Homes,
+        state: &State,
         seen: &mut BTreeMap<u32, Seen>,
         pace: &mut Pace,
     ) -> Vec<Sighting> {
@@ -131,8 +132,13 @@ impl Fixtures {
         let mut new = Vec::new();
         for fixture in self.all() {
             let id = fixture.id;
-            let door = doors.of(fixture, chests);
-            let tenancy = homes.get(fixture.house());
+            let mut door = state.doors.of(fixture, &state.chests);
+            let is_altar = matches!(fixture.kind, Kind::Altar(_));
+            if is_altar {
+                door.moves = state.altars.moves(id);
+            }
+            let tenancy = state.homes.get(fixture.house());
+            let hung = state.hooks.get(id);
             let before = seen.remove(&id);
             let mut shown = before.map(|before| before.shown);
             let outlook = viewer.look(&fixture.position, &mut shown);
@@ -143,13 +149,14 @@ impl Fixtures {
                     turns: door.turns,
                     tenancies: tenancy.changes,
                     owners: tenancy.owners,
+                    hung: hung.changes,
                 },
             };
             let now = shown.map(|shown| (id, Seen { shown, told: news }));
             if let Outlook::New | Outlook::Again = outlook {
                 // As if nobody had looked at it, unless its turn comes.
                 seen.extend(before.map(|before| (id, before)));
-                let sighting = Sighting::FixtureAppeared(fixture.clone(), door, tenancy);
+                let sighting = Sighting::FixtureAppeared(fixture.clone(), door, tenancy, hung);
                 let distance = viewer.here.distance(&fixture.position);
                 new.push((distance, (now, sighting)));
                 continue;
@@ -162,7 +169,14 @@ impl Fixtures {
                         sightings.push(Sighting::LockTurned(id, door));
                     }
                     if told.moves != news.moves {
-                        sightings.push(Sighting::DoorMoved(id, door));
+                        sightings.push(match is_altar {
+                            true => Sighting::AltarUsed(id, door.moves),
+                            false => Sighting::DoorMoved(id, door),
+                        });
+                    }
+                    if told.hung != news.hung {
+                        let tenancy = tenancy.clone();
+                        sightings.push(Sighting::HookChanged(fixture.clone(), tenancy, hung));
                     }
                     if told.owners != news.owners {
                         sightings.push(Sighting::TenancyChanged(fixture.clone(), tenancy));
@@ -234,18 +248,23 @@ impl World {
             let grounds: Vec<Grounds> = grounds.collect();
             for fixture in fixtures.values_mut() {
                 let cell = fixture.position.cell;
-                if let Kind::Chest(Chest::Storage { house }) = &mut fixture.kind {
-                    let around = grounds.iter().find(|it| it.cells.contains(&cell));
-                    *house = around.map(|it| it.house);
-                }
+                let house = match &mut fixture.kind {
+                    Kind::Chest(Chest::Storage { house }) => house,
+                    Kind::Hook(hook) => &mut hook.house,
+                    _ => continue,
+                };
+                let around = grounds.iter().find(|it| it.cells.contains(&cell));
+                *house = around.map(|it| it.house);
             }
             let fixtures = fixtures.into_iter().map(|(id, it)| (id, Arc::new(it)));
             let fixtures: BTreeMap<u32, Arc<Fixture>> = fixtures.collect();
             let homes = homes::load(store).await?;
             let chests = Chests::new(fixtures.values());
+            let hooks = Hooks::load(store, &fixtures, &homes).await?;
             let mut state = self.lock();
             state.set_homes(homes);
             state.set_chests(chests);
+            state.set_hooks(hooks);
             drop(state);
             is_new = true;
             Ok(fixtures)
@@ -278,11 +297,11 @@ impl World {
         crystal.cloned()
     }
 
-    /// The chests in a house.
-    pub(crate) fn chests_of(&self, house: u32) -> Vec<u32> {
+    /// Whatever has items of players in it at a house: its chest and its hooks.
+    pub(crate) fn storage_of(&self, house: u32) -> Vec<u32> {
         let parts = self.fixtures.all().filter(|it| it.house() == Some(house));
-        let chests = parts.filter(|it| matches!(it.kind, Kind::Chest(_)));
-        chests.map(|it| it.id).collect()
+        let storage = parts.filter(|it| matches!(it.kind, Kind::Chest(_) | Kind::Hook(_)));
+        storage.map(|it| it.id).collect()
     }
 
     /// The house that this cell belongs to.

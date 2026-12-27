@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::corpses::Corpse;
 use super::homes::Tenancy;
+use super::hooks::Hung;
 use super::{Door, News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
 use crate::experience::CharacterStats;
@@ -154,7 +155,7 @@ pub(crate) enum Examined {
     Monster(Arc<Monster>, u32),
     Corpse(Arc<Corpse>),
     Portal(Arc<Portal>),
-    Fixture(Arc<Fixture>, Door, Tenancy),
+    Fixture(Arc<Fixture>, Door, Tenancy, Hung),
 }
 
 impl Session {
@@ -205,7 +206,8 @@ impl Presence {
         if let Some(fixture) = self.fixture_in_sight(here, target) {
             let door = state.doors.of(&fixture, &state.chests);
             let tenancy = state.homes.get(fixture.house());
-            return Some(Examined::Fixture(fixture, door, tenancy));
+            let hung = state.hooks.get(target);
+            return Some(Examined::Fixture(fixture, door, tenancy, hung));
         }
         let seen = &self.seen_monsters;
         if let Some((monster, health)) = state.monsters.in_sight(here, seen, target) {

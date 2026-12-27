@@ -4,7 +4,7 @@
 //! In the captures from Solclaim, Verdantine and Morningthaw, players used a container
 //! to open it, and used it again to close it. If it wasn't possible, they read why.
 
-use asheron_rs::enums::{GameEvent, Sound, WeenieError};
+use asheron_rs::enums::{GameEvent, Sound, WeenieError, WeenieErrorWithString};
 use asheron_rs::gameactions::InventoryNoLongerViewingContents;
 use asheron_rs::gameevents::ItemStopViewingObjectContents;
 use asheron_rs::types::ObjectId;
@@ -58,6 +58,11 @@ impl Connection {
                 outputs.extend(self.build_sound_of(id, Sound::OpenFailDueToLock, 1.0));
                 return Some(outputs);
             }
+            Opening::NotTheirs(Some(name)) => {
+                let error = WeenieErrorWithString::ItemUnusableOnHookCannotOpen;
+                self.build_error_about(error, &name)
+            }
+            Opening::NotTheirs(None) => self.build_error(WeenieError::HookItemNotUsableCannotOpen),
             Opening::TooFar => Vec::new(),
         };
         outputs.extend(self.build_use_done(WeenieError::None));

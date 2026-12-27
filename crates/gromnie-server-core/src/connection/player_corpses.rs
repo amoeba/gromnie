@@ -7,11 +7,20 @@ use super::Connection;
 use crate::world::player_corpses::Prepared;
 
 impl Connection {
-    /// Whether the character died, and its corpse isn't there yet. While the character
-    /// logs off, that's up to `store_log_off`.
+    /// Whether the character died, and its corpse isn't there yet.
     pub(super) fn has_to_leave_corpse(&self) -> bool {
         let has_died = self.presence.as_ref().is_some_and(|it| it.has_died());
-        has_died && self.logging_off.is_none()
+        has_died && self.can_store_death()
+    }
+
+    /// Whether this connection stores what a death does. While the character logs off,
+    /// that's up to `store_log_off`, or to `World::leave_late_corpses` if it doesn't come
+    /// back before that.
+    pub(super) fn can_store_death(&self) -> bool {
+        let Some(logging_off) = &self.logging_off else {
+            return true;
+        };
+        logging_off.is_stored() && !self.is_falling()
     }
 
     /// Leave a corpse with what the character loses, if it just died. Returns what the
