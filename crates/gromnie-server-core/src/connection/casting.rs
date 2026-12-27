@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use asheron_rs::enums::{ChatFragmentType, Sound, WeenieError};
+use asheron_rs::enums::{ChatFragmentType, PropertyInt, Sound, WeenieError};
 use asheron_rs::gameactions::{MagicCastTargetedSpell, MagicCastUntargetedSpell};
 use asheron_rs::messages::s2c::CommunicationHearSpeech;
 use asheron_rs::types::{LayeredSpellId, ObjectId};
@@ -16,6 +16,7 @@ use asheron_rs::types::{LayeredSpellId, ObjectId};
 use super::Connection;
 use super::items::parse;
 use super::waking::time_left;
+use crate::components::{self, COMPONENTS};
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
 use crate::spells::SpellRecord;
@@ -80,6 +81,12 @@ impl Connection {
             outputs.extend(self.build_use_done(WeenieError::MagicInvalidSpellType));
             return outputs;
         };
+        let Some(items) = self.load_payment(own).await else {
+            return self.build_use_done(WeenieError::ActionCancelled);
+        };
+        if !components::has_all(&items, spell.skill) {
+            return self.build_cast_error(WeenieError::YouDontHaveAllTheComponents);
+        }
         let cast = Cast {
             fizzles: roll() >= spell.chance(skill),
             effect,
@@ -202,11 +209,17 @@ impl Connection {
         let Some(mut landing) = landing else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
-        let mut enchantment = Vec::new();
+        // Clients read packets in the order in which they're built. Mana comes first, then
+        // health.
+        let mut outputs = self.drain_mailbox();
+        outputs.extend(self.burn_components(cast).await);
         let mut is_refreshed = false;
         if landing == Landing::Enchanted {
             match self.enchant(&cast.spell).await {
-                Some((outputs, refreshed)) => (enchantment, is_refreshed) = (outputs, refreshed),
+                Some((enchantment, refreshed)) => {
+                    outputs.extend(enchantment);
+                    is_refreshed = refreshed;
+                }
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
@@ -215,10 +228,7 @@ impl Connection {
         {
             presence.show_enchanted(cast);
         }
-        let (id, _) = self.actor_identity();
-        // Mana comes first, then health.
-        let mut outputs = self.drain_mailbox();
-        outputs.extend(enchantment);
+        outputs.extend(self.drain_mailbox());
         let spell = &cast.spell.name;
         let text = match &landing {
             Landing::Fizzled(_) => {
@@ -256,25 +266,79 @@ impl Connection {
             outputs.extend(self.build_fight(Fight::Killed(kill.clone())));
         }
         let stands = self.presence.as_ref().and_then(|it| it.end_pose(now));
-        let stands = stands.map(|state| self.build_own_motion(&state, &state.motion));
-        let stands = stands.unwrap_or_default();
-        let effect = match landing {
-            Landing::Fizzled(speed) => self.build_script(id, FIZZLE, speed),
-            Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
-            Landing::Launched(ref flying) => self.build_launch(flying),
-            Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
-            _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
-        };
         // Those who heal or strengthen themselves see the effect first.
-        let rest = match landing {
-            Landing::Healed(_) | Landing::Enchanted => [effect, stands],
-            _ => [stands, effect],
-        };
-        outputs.extend(rest.into_iter().flatten());
+        let effect_first = matches!(landing, Landing::Healed(_) | Landing::Enchanted);
+        if effect_first {
+            outputs.extend(self.build_effect(cast, &landing));
+        }
+        if let Some(state) = stands {
+            outputs.extend(self.build_own_motion(&state, &state.motion));
+        }
+        if !effect_first {
+            outputs.extend(self.build_effect(cast, &landing));
+        }
         self.casting = Some(Casting {
             stage: Stage::Recovering,
             ends_at: now + f64::from(cast.spell.recovers),
         });
+        outputs
+    }
+
+    /// What the caster sees or hears of how the spell went.
+    fn build_effect(&mut self, cast: &Cast, landing: &Landing) -> Vec<Vec<u8>> {
+        match landing {
+            Landing::Fizzled(speed) => {
+                let (id, _) = self.actor_identity();
+                self.build_script(id, FIZZLE, *speed)
+            }
+            Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
+            Landing::Launched(flying) => self.build_launch(flying),
+            Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
+            _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
+        }
+    }
+
+    /// Use up some components, also for a spell that fizzles. Those that the character
+    /// doesn't have anymore don't matter, as in ACE.
+    async fn burn_components(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
+        let burned = COMPONENTS.iter();
+        let burned = burned.filter(|it| it.burns(&cast.spell, cast.skill, roll()));
+        let burned: Vec<u32> = burned.map(|it| it.class).collect();
+        if burned.is_empty() {
+            return Vec::new();
+        }
+        let Some(_locks) = self.lock_items(None).await else {
+            return Vec::new();
+        };
+        let (own, _) = self.actor_identity();
+        let Some(inventory) = self.load_payment(own).await else {
+            return Vec::new();
+        };
+        let Some(mut exchange) = inventory.use_up(&burned) else {
+            return Vec::new();
+        };
+        let moved = match self.store.make_deal(own, &exchange.deal).await {
+            Ok(Some(moved)) => moved,
+            other => {
+                self.log(&match other {
+                    Err(err) => format!("STORE_ERROR make_deal({own}): {err}"),
+                    Ok(_) => format!("OUTDATED_COMPONENTS of {own}"),
+                });
+                return Vec::new();
+            }
+        };
+        let settled = self.settle_exchange("Spell", own, &inventory, &mut exchange, moved);
+        let (mut outputs, old) = settled;
+        let burden = self.flow.load.burden();
+        if burden != old.burden() {
+            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
+        }
+        outputs.extend(self.build_used_up(&exchange.taken));
+        let names = exchange.taken.iter();
+        let names: Vec<_> = names.map(|it| &*it.stack.definition.name).collect();
+        let names = names.join(", ");
+        let text = format!("The spell consumed the following components: {names}");
+        outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
         outputs
     }
 

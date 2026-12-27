@@ -42,7 +42,8 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `CommunicationTransientString`, `CommunicationTextboxString`, `CommunicationHearSpeech`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
 `CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and
-`QualitiesPrivateUpdateAttribute2ndLevel`. Bolts also use `ItemCreateObject`,
+`QualitiesPrivateUpdateAttribute2ndLevel`, and those of Carrying items and
+`QualitiesPrivateUpdateInt` for the components. Bolts also use `ItemCreateObject`,
 `ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
 Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.

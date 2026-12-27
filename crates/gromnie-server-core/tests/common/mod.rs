@@ -995,8 +995,15 @@ impl Player {
 
     fn read(&mut self, datagrams: Vec<Vec<u8>>) -> Vec<Received> {
         let mut received = Vec::new();
+        let mut last = 0;
         for datagram in datagrams {
             let flags = u32::from_le_bytes(datagram[4..8].try_into().unwrap());
+            if flags & 4 != 0 {
+                let sequence = u32::from_le_bytes(datagram[..4].try_into().unwrap());
+                // Clients read them in this order.
+                assert!(last < sequence, "packet {sequence} comes after {last}");
+                last = sequence;
+            }
             let mut rest = if flags & 4 == 0 { &[] } else { &datagram[20..] };
             while !rest.is_empty() {
                 let u16_at = |at: usize| u16::from_le_bytes([rest[at], rest[at + 1]]);

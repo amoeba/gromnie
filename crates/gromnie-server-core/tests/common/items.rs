@@ -154,6 +154,8 @@ pub enum Told {
     Contains(u32, u32, u32),
     /// The same for a pack, which has its place among the other packs.
     ContainsPack(u32, u32, u32),
+    /// The same for something else that takes the place of a pack.
+    ContainsFocus(u32, u32, u32),
     /// Item, amount and value.
     Size(u32, u32, u32),
     Gone(u32),
@@ -342,7 +344,7 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let told = match contain.container_type {
                 ContainerProperties::None => Told::Contains,
                 ContainerProperties::Container => Told::ContainsPack,
-                other => panic!("unexpected container type: {other:?}"),
+                ContainerProperties::Foci => Told::ContainsFocus,
             };
             return told(
                 contain.object_id.0,

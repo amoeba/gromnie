@@ -201,6 +201,11 @@ impl Stack {
         self.definition.burden.saturating_mul(self.amount.into())
     }
 
+    /// `Definition::takes_pack_slot`
+    pub fn takes_pack_slot(&self) -> bool {
+        self.definition.takes_pack_slot()
+    }
+
     /// How many items fit in it, if it's a pack.
     pub fn capacity(&self) -> Option<u8> {
         self.definition.items_capacity

@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::books::{Page, PageChange};
+use super::definitions::REQUIRES_PACK_SLOT;
 use super::inscriptions::Inscription;
 use super::moves::{ChangedItem, Recipient};
 use super::{
@@ -93,7 +94,7 @@ pub fn list_items(prefix: Option<&str>) -> String {
 }
 
 /// Parameters: the character's name, in any case, the class, the amount, and
-/// whether it's a pack. Returns the item's `id`, or nothing if there's no such
+/// whether it takes the place of a pack. Returns the item's `id`, or nothing if there's no such
 /// character or their main pack is full. Older databases can have the same name
 /// more than once; the first of them counts.
 ///
@@ -101,7 +102,7 @@ pub fn list_items(prefix: Option<&str>) -> String {
 /// databases are apart.
 pub fn give_item(shard: &str, world: &str) -> String {
     format!(
-        "INSERT INTO {shard}.items (class, amount, owner) SELECT ?2, ?3, c.id FROM {shard}.characters c WHERE c.name = ?1 COLLATE NOCASE AND (SELECT COUNT(*) FROM {shard}.items WHERE owner = c.id AND container = 0 AND (class IN (SELECT class FROM {world}.item_definitions WHERE items_capacity IS NOT NULL)) = ?4) < CASE WHEN ?4 THEN {MAX_SIDE_PACKS} ELSE {MAX_PACK_ITEMS} END AND NOT EXISTS (SELECT 1 FROM {shard}.characters o WHERE o.name = c.name COLLATE NOCASE AND o.id < c.id) RETURNING id"
+        "INSERT INTO {shard}.items (class, amount, owner) SELECT ?2, ?3, c.id FROM {shard}.characters c WHERE c.name = ?1 COLLATE NOCASE AND (SELECT COUNT(*) FROM {shard}.items WHERE owner = c.id AND container = 0 AND (class IN (SELECT class FROM {world}.item_definitions WHERE items_capacity IS NOT NULL OR behavior & {REQUIRES_PACK_SLOT})) = ?4) < CASE WHEN ?4 THEN {MAX_SIDE_PACKS} ELSE {MAX_PACK_ITEMS} END AND NOT EXISTS (SELECT 1 FROM {shard}.characters o WHERE o.name = c.name COLLATE NOCASE AND o.id < c.id) RETURNING id"
     )
 }
 
@@ -365,10 +366,10 @@ impl Items {
     }
 
     pub(crate) fn give(&mut self, owner: u32, stack: Stack) -> Result<GiveItem, StoreError> {
-        let is_pack = stack.capacity().is_some();
+        let is_pack = stack.takes_pack_slot();
         let is_pack_class = |class| {
             let mut all = definitions::temporary().into_iter();
-            all.any(|other| other.class == class && other.items_capacity.is_some())
+            all.any(|other| other.class == class && other.takes_pack_slot())
         };
         let max = if is_pack {
             MAX_SIDE_PACKS

@@ -290,7 +290,7 @@ impl SqliteStore {
     pub fn give_item(&self, name: &str, stack: Stack) -> Result<GiveItem, StoreError> {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        let is_pack = stack.capacity().is_some();
+        let is_pack = stack.takes_pack_slot();
         let params = (name, stack.class(), stack.amount(), is_pack);
         let given = transaction
             .query_row(&item_store::give_item("shard", "world"), params, |row| {

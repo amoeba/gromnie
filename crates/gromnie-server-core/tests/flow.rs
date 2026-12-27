@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use asheron_rs::enums::NetAuthType;
+use asheron_rs::enums::{NetAuthType, SkillAdvancementClass, SkillId};
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::contracts::{ContractRecord, Tracked};
@@ -579,6 +579,31 @@ async fn character_creation_sends_roster() {
             && payload.windows(16).any(|name| name == b"Pathwarden Token")
     });
     assert!(has_token, "one of the starting items");
+}
+
+/// As in ACE's `starterGear.json`. Retail's new characters had as many scarabs and tapers
+/// for one school.
+#[tokio::test]
+async fn new_mages_start_with_what_their_spells_need() {
+    let store = Arc::new(MemoryStore::new());
+    let mut t = TestConn::with_store(store.clone());
+    t.handle(&login_request_datagram("flow-mage", "pw")).await;
+    t.handle(&connect_response_datagram(1)).await;
+    let mut payload = chargen_payload("flow-mage", "Magus");
+    let skills = payload.len() - string_bytes("Magus").len() - 4 * 4 - 55 * 4;
+    for skill in [SkillId::LifeMagic, SkillId::WarMagic] {
+        let at = skills + 4 * skill as usize;
+        let trained = SkillAdvancementClass::Trained as u32;
+        payload[at..at + 4].copy_from_slice(&trained.to_le_bytes());
+    }
+    let replies = t.handle(&c2s_fragment(0xF656, &payload)).await;
+    assert_eq!(t.codes(&replies), [0xF643, 0xF658]);
+    let items = store.list_items(FIRST_ID).await.unwrap();
+    let items: Vec<_> = items.iter().map(|it| (it.class, it.amount)).collect();
+    let everyones = [(258, 5), (259, 5), (273, 100), (33613, 1)];
+    // A wand, both foci, scarabs and tapers
+    let mages = [(12748, 1), (15270, 1), (691, 10), (20631, 50), (15271, 1)];
+    assert_eq!(items, [&everyones[..], &mages[..]].concat());
 }
 
 #[tokio::test]

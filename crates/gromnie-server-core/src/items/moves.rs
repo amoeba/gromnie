@@ -231,7 +231,7 @@ impl Inventory {
         for record in &records {
             let item = record.item(definitions).filter(|item| {
                 [0, WORN].contains(&item.container)
-                    || (item.stack.capacity().is_none() && packs.contains(&item.container))
+                    || (!item.stack.takes_pack_slot() && packs.contains(&item.container))
             });
             match item {
                 Some(item) => items.push(item),
@@ -858,7 +858,7 @@ impl Inventory {
         container: u32,
         position: u32,
     ) -> Result<(u32, Position, Vec<ChangedItem>), Refusal> {
-        let is_pack = stack.capacity().is_some();
+        let is_pack = stack.takes_pack_slot();
         let capacity = match container {
             0 if is_pack => MAX_SIDE_PACKS,
             0 => MAX_PACK_ITEMS,
@@ -874,7 +874,7 @@ impl Inventory {
         };
         let others: Vec<&Item> = self
             .contents(container)
-            .filter(|item| item.stack.capacity().is_some() == is_pack)
+            .filter(|item| item.stack.takes_pack_slot() == is_pack)
             .filter(|item| Some(item.id) != moving)
             .collect();
         let was_there = moving
@@ -935,7 +935,7 @@ impl Inventory {
         };
         let others: Vec<&Item> = self
             .contents(0)
-            .filter(|item| item.stack.capacity().is_some() == is_pack)
+            .filter(|item| item.stack.takes_pack_slot() == is_pack)
             .collect();
         if others.len() + self.hidden(0) + count > usize::from(capacity) {
             return None;

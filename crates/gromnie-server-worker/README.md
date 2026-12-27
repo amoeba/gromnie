@@ -268,7 +268,10 @@ that change the same skill add up. With an `effect` of 0, nobody can cast the sp
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,
-`most`, `share` and `returns`). Changes need a restart. `name` is what players read.
+`most`, `share` and `returns`). Each cast also needs a Lead Scarab, a Prismatic Taper and
+the focus of the school: see `crates/gromnie-server-core/src/components.rs`. `loss`, from 0
+to 1, is how likely someone whose skill isn't above `power` uses up the taper. With more
+skill it's less, and for the scarab it's a tenth. Changes need a restart. `name` is what players read.
 
 The spells that are there are temporary, like the NPCs: the server puts them back
 when it starts. To keep a change to one, also set its `temporary` to 0. If new

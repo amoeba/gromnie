@@ -90,6 +90,7 @@ const MAX_LOAD: u32 = 3;
 pub(super) fn container_type(item: &Item) -> ContainerProperties {
     match item.stack.capacity() {
         Some(_) => ContainerProperties::Container,
+        None if item.stack.takes_pack_slot() => ContainerProperties::Foci,
         None => ContainerProperties::None,
     }
 }
