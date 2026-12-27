@@ -888,6 +888,21 @@ async fn a_page_that_is_added_too_soon_is_added_later() {
     assert_eq!(texts(&test, book).await.len(), 11, "it's added once");
 }
 
+#[tokio::test]
+async fn adding_pages_to_a_full_book_does_not_count_towards_the_limit() {
+    let test = Test::new().await;
+    let guide = test.give(GUIDE, 1).await;
+    let book = test.give(BOOK, 1).await;
+    let mut ari = test.play().await;
+    for (id, pages) in [(guide, 3), (0, 0)] {
+        for _ in 0..12 {
+            let refused = told(&ari.send(add_page(id)).await);
+            assert_eq!(refused, [Told::Added(id, pages, false)]);
+        }
+    }
+    assert_eq!(use_up_pages(&test, &mut ari, book).await, 10);
+}
+
 /// The same limit counts for reading. Waiting for one doesn't use up the other.
 #[tokio::test]
 async fn a_page_that_is_added_after_reading_too_fast_is_added_later() {

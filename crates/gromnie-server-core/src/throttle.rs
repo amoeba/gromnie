@@ -39,7 +39,14 @@ impl Throttle {
         allowed
     }
 
-    /// The same, but it isn't a use.
+    /// Undo one use, if it wasn't earned back since then.
+    pub(crate) fn give_back(&mut self, key: &str) {
+        if let Some(full_at) = self.full_at.get_mut(key) {
+            *full_at -= self.interval;
+        }
+    }
+
+    /// The same as `allow`, but it isn't a use.
     pub(crate) fn is_ready(&mut self, now: f64, key: &str) -> bool {
         let latest = now + self.window;
         let Some(full_at) = self.full_at.get_mut(key) else {
@@ -79,6 +86,18 @@ mod tests {
         assert!(throttle.allow(0.0, "a"));
         assert!(!throttle.is_ready(9.0, "a"));
         assert!(throttle.is_ready(10.0, "a"));
+    }
+
+    #[test]
+    fn a_use_can_be_given_back() {
+        let mut throttle = Throttle::new(3, 10.0);
+        throttle.give_back("a");
+        assert_eq!(uses(&mut throttle, 0.0, "a"), 3);
+        throttle.give_back("a");
+        assert_eq!(uses(&mut throttle, 0.0, "a"), 1);
+        assert!(throttle.allow(100.0, "a"));
+        throttle.give_back("a");
+        assert_eq!(uses(&mut throttle, 100.0, "a"), 3, "never more than that");
     }
 
     #[test]

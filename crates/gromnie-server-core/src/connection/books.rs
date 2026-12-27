@@ -75,13 +75,23 @@ enum Ask {
     Book(u32),
 }
 
+/// What came of adding a page.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Added {
+    Yes,
+    /// The player can't add one to this book.
+    Refused,
+    /// The store didn't add it.
+    Failed,
+}
+
 /// What came of an `Ask`.
 pub(super) enum Answer {
     /// `None` if there's no such page, or it can't be loaded.
     Page(Option<Page>),
     /// How many pages there were, and whether there's one more now. `None` if the
     /// book can't be loaded.
-    AddPage(Option<(u32, bool)>),
+    AddPage(Option<(u32, Added)>),
     /// `None` if it can't be loaded.
     Book(Option<WritingBookOpen>),
 }
@@ -345,27 +355,33 @@ impl Connection {
         author: &str,
         id: u32,
         is_traded: bool,
-    ) -> Option<(u32, bool)> {
+    ) -> Option<(u32, Added)> {
         let book = self.find_book(character_id, id).await.ok().flatten()?;
         let number = book.pages.len() as u32;
-        let success = book.is_writable
-            && number < book.max_pages
-            && !is_traded
-            && self
-                .store_page(character_id, id, number, PageChange::Add { author })
-                .await;
-        Some((number, success))
+        if !book.is_writable || number >= book.max_pages || is_traded {
+            return Some((number, Added::Refused));
+        }
+        let add = PageChange::Add { author };
+        match self.store_page(character_id, id, number, add).await {
+            true => Some((number, Added::Yes)),
+            false => Some((number, Added::Failed)),
+        }
     }
 
-    fn build_added(&mut self, id: u32, added: Option<(u32, bool)>) -> Vec<Vec<u8>> {
+    fn build_added(&mut self, id: u32, added: Option<(u32, Added)>) -> Vec<Vec<u8>> {
+        let (page_number, outcome) = added.unwrap_or((0, Added::Refused));
+        let success = outcome == Added::Yes;
+        if outcome == Added::Refused {
+            // Nothing was written.
+            self.flow.page_changes.give_back("");
+        }
         // If this fails, the client asks for the book again. If that's empty, it
         // adds a page again, which would never end.
-        if added == Some((0, false)) {
+        if added.is_some() && page_number == 0 && !success {
             let mut outputs = self.build_open(&no_book(id));
             outputs.extend(self.explain_refusal(id));
             return outputs;
         }
-        let (page_number, success) = added.unwrap_or((0, false));
         let response = protocol::encode_message(&WritingBookAddPageResponse {
             book_id: ObjectId(id),
             page_number,
