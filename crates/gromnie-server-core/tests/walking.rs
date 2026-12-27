@@ -577,7 +577,7 @@ async fn eating_ends_the_walk() {
         walk(&ari.send(use_it(id)).await, test.ari);
         let eats = ari.send(use_it(apples)).await;
         // This is the answer about the NPC.
-        assert_eq!(without_motions(eats), [DONE], "{mode:?}");
+        assert_eq!(without_motions(eats), [CANCELLED, DONE], "{mode:?}");
         // Nothing is left to wait for once the meal is over.
         while ari.conn.wakes_in().is_some() {
             ari.wake().await;
