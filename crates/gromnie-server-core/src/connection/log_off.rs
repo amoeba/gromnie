@@ -100,6 +100,7 @@ impl Connection {
         self.meal = None;
         self.healing = None;
         self.reading = None;
+        self.casting = None;
         self.attuning = None;
         self.errand = None;
         self.recalling = None;
@@ -122,6 +123,7 @@ impl Connection {
         self.meal = None;
         self.healing = None;
         self.reading = None;
+        self.casting = None;
         self.attuning = None;
         self.errand = None;
         self.recalling = None;

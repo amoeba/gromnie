@@ -309,6 +309,20 @@ impl Position {
         [x * cos + y * sin > 0.0, y * cos - x * sin >= 0.0]
     }
 
+    /// How far someone here has to turn to face `other`, in radians.
+    pub(crate) fn angle_to(&self, other: &Self) -> f64 {
+        let [x, y, _] = self.offset_to(other);
+        // The same as `turn`, but the other way around
+        let [w, z] = self.heading.map(f64::from);
+        let (cos, sin) = (w * w - z * z, 2.0 * w * z);
+        f64::atan2(x * cos + y * sin, y * cos - x * sin).abs()
+    }
+
+    /// Whether `other` is within this many meters.
+    pub(crate) fn is_in_range(&self, other: &Self, range: f32) -> bool {
+        self.is_within(f64::from(range), other)
+    }
+
     /// Whether `other` is in sight, given whether it was already.
     pub(crate) fn can_see(&self, other: &Self, already: bool) -> bool {
         self.is_within(if already { LOST_RANGE } else { SIGHT_RANGE }, other)
@@ -378,6 +392,8 @@ pub(crate) enum Stance {
     /// With a weapon in one hand
     OneHanded,
     OneHandedAndShield,
+    /// With something to cast spells with
+    Magic,
 }
 
 impl Stance {
@@ -390,6 +406,7 @@ impl Stance {
         match self {
             Self::Peace => CombatMode::NON_COMBAT,
             Self::BareHands | Self::OneHanded | Self::OneHandedAndShield => CombatMode::MELEE,
+            Self::Magic => CombatMode::MAGIC,
         }
     }
 }
@@ -1158,6 +1175,12 @@ impl Body {
     pub(crate) fn fight(&mut self, stance: Stance) -> Snapshot {
         // Its client also stops walking.
         if self.state.motion.stance != stance || self.walks_on {
+            // There are no gestures for spells in other stances.
+            let casts =
+                matches!(self.state.motion.forward, Some(Forward::Pose(pose)) if pose.is_casting());
+            if casts {
+                self.state.motion = self.state.motion.standing();
+            }
             self.state.motion.stance = stance;
             bump(&mut self.state.sequences.movement);
             self.has_news = true;
@@ -1334,6 +1357,17 @@ impl Body {
         self.state.motion.forward = pose.map(Forward::Pose);
         self.has_news = true;
         self.take_control()
+    }
+
+    /// The character has turned to this.
+    pub(crate) fn face(&mut self, other: &Position) {
+        self.state.position = self.state.position.facing(other);
+    }
+
+    /// Turn to something. Returns what to tell its own client, and what to tell others.
+    pub(crate) fn turn_to(&mut self) -> [Snapshot; 2] {
+        self.stand_here();
+        [self.take_control(), self.state]
     }
 
     /// Start to use a lifestone. Returns the same as `gesture_by_server`.

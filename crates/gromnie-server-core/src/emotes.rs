@@ -98,6 +98,13 @@ const POSE: u32 = 0x4300;
 /// The same for `ATOYOT` only.
 const ATOYOT_POSE: u32 = 0x4200;
 
+/// The gestures for spells.
+const CASTING: [Command; 3] = [
+    Command::MagicSelfHeart,
+    Command::MagicHarm,
+    Command::MagicTransfer,
+];
+
 /// A command that's in one of the lists.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pose(&'static Command);
@@ -121,8 +128,29 @@ impl Pose {
     /// Reading a scroll. That's the server's doing, so no client can ask for it.
     pub(crate) const READING: Self = Self(&Command::Reading);
 
+    /// The gesture for a spell. That's the server's doing too.
+    pub(crate) fn casting(number: u32) -> Option<Self> {
+        let command = CASTING.iter().find(|it| (*it).clone() as u32 == number);
+        command.map(Self)
+    }
+
+    /// Whether the server has the character do this, for some time.
+    pub(crate) fn is_servers(self) -> bool {
+        self == Self::READING || self.is_casting()
+    }
+
+    /// Whether it's the gesture of a spell.
+    pub(crate) fn is_casting(self) -> bool {
+        CASTING.contains(self.0)
+    }
+
     pub(crate) fn command(self) -> Command {
         self.0.clone()
+    }
+
+    /// How fast it is. In the captures, all spells had twice the usual speed.
+    pub(crate) fn speed(self) -> f32 {
+        if self.is_casting() { 2.0 } else { 1.0 }
     }
 }
 

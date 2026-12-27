@@ -606,7 +606,7 @@ async fn putting_the_weapon_away_ends_the_fight() {
     assert_eq!(modes(&received), [CombatMode::NON_COMBAT.bits() as i32]);
 }
 
-/// Clients only ask for these with a bow or a wand, which nobody can fight with yet.
+/// Clients only ask for these modes with a bow or a wand.
 #[tokio::test]
 async fn nobody_shoots_or_casts_with_an_axe() {
     let test = Test::new().await;

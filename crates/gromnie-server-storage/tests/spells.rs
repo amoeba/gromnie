@@ -55,8 +55,8 @@ async fn the_operator_can_replace_and_add_spells() {
         .execute_batch(
             "UPDATE spells SET name = 'It''s mine', place = 0, temporary = 0 WHERE id = 27;
              UPDATE spells SET name = 'This one is not' WHERE id = 86;
-             INSERT INTO spells (id, name, skill, training, place)
-                 VALUES (35, 'Mine too', 32, 3, 20);",
+             INSERT INTO spells
+                 VALUES (35, 'Mine too', 32, 3, 20, 0, 0, 0, 0, '', 0, 0, 0, 0, 0, 0, 0, 0, 0);",
         )
         .unwrap();
     drop(world);
@@ -70,6 +70,7 @@ async fn the_operator_can_replace_and_add_spells() {
         skill: 32,
         training: 3,
         place: 20,
+        ..SpellRecord::default()
     });
     expected.sort_by_key(|spell| spell.id);
     assert_eq!(spells(&dir.open()).await, expected);
@@ -88,6 +89,10 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE spells SET training = 1",
         "UPDATE spells SET training = 4",
         "UPDATE spells SET place = 'first'",
+        "UPDATE spells SET effect = 4",
+        "UPDATE spells SET mana = -1",
+        "UPDATE spells SET lands = -1",
+        "UPDATE spells SET recovers = 11",
         "INSERT INTO spells SELECT * FROM spells",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");

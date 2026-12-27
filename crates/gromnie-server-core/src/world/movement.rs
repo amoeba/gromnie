@@ -275,7 +275,7 @@ impl Presence {
         Some(body)
     }
 
-    /// Stop eating or reading. Returns how the character moves, for its own client,
+    /// Stop eating, reading or casting a spell. Returns how the character moves, for its own client,
     /// unless it does something else already.
     pub(crate) fn end_pose(&self, now: f64) -> Option<Snapshot> {
         let mut state = self.world()?;

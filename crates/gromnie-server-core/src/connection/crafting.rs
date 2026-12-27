@@ -139,6 +139,7 @@ impl Connection {
             || self.reading.is_some()
             || self.attuning.is_some()
             || self.recalling.is_some()
+            || self.casting.is_some()
             || self.is_falling()
     }
 
@@ -150,6 +151,7 @@ impl Connection {
         self.turning = None;
         let uses = [
             self.crafting.take().is_some(),
+            self.casting.take().is_some(),
             self.meal.take().is_some(),
             self.healing.take().is_some(),
             self.reading.take().is_some(),
