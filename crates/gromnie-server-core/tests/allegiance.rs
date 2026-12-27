@@ -318,9 +318,8 @@ async fn players_can_refuse_all_offers() {
     let received = players[3].enter(ids[3]).await;
     let description = &events(&received, PLAYER_DESCRIPTION)[0];
     let options = word(description, description.len() - 4 * (2 + 2 + 8 + 1));
-    // As well as repeating attacks, hearing the allegiance and accepting gifts, which
-    // are on at first
-    assert_eq!(options, 0x4000_0046);
+    // IgnoreAllegianceRequests, as well as what's on at first: see options.rs
+    assert_eq!(options, 0x50C4_A542 | 0x4);
     let told = texts(&players[0].swear(ids[3]).await);
     assert_eq!(told, ["Char d isn't accepting offers."]);
     players[3].option(IGNORE_REQUESTS, false).await;
