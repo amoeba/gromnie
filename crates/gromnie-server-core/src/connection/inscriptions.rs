@@ -193,6 +193,9 @@ mod tests {
             "Shoes",
             "Brogord's Axe",
             "Iron Heart",
+            "Contract for Drudge Hideout",
+            "Contract for Holtburg Redoubt",
+            "Contract for Facilty Hub",
         ];
         assert_eq!(
             names,

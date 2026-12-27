@@ -123,9 +123,11 @@ wrangler d1 execute gromnie-shard --remote --command \
 The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), three
 books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
-can write in, and two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492). A stack has at most 25,000 pyreals, or 100 of any food or ingredient;
-sacks, books and baking pans don't stack. The main pack has room for 7 packs
+can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
+(30492), and three that give a contract to whoever uses them: Contract for Drudge
+Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
+(44907, spelled as in retail). A stack has at most 25,000 pyreals, or 100 of any food or ingredient;
+sacks, books, baking pans and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
@@ -194,7 +196,8 @@ this: the client never offers it items, and using it opens the shop. `quests` an
 `contract_definitions` has the contracts that players can get. `id` is the number of
 the contract in the client's data, which also has everything that players read about
 it. `started` and `finished` are the quests whose stamps show that a player is working
-on it, or done. Who has which is in `character_contracts` in the shard database.
+on it, or done. Either can be empty. `contract` in `item_definitions` is the number of
+the one that an item gives. Who has which is in `character_contracts` in the shard database.
 
 Monsters work the same way as NPCs, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an

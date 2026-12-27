@@ -289,7 +289,7 @@ async fn contracts_come_with_the_reward_until_they_are_abandoned() {
 async fn stores_have_the_same_contracts() {
     let [memory, sqlite] = stores();
     let contracts = memory.contracts().await.unwrap();
-    assert_eq!(contracts.len(), 2);
+    assert_eq!(contracts.len(), 5);
     assert_eq!(sqlite.contracts().await.unwrap(), contracts);
 }
 

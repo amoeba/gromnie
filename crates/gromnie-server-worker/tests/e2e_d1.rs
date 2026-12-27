@@ -2136,6 +2136,11 @@ async fn worker_d1_keeps_contracts_in_a_new_world_database() {
         let _ = std::fs::remove_file(file);
     }
     assert!(!old.exists());
+    // An item that gives the contract Drudge Hideout
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let sql = "INSERT INTO items (class, amount, owner) VALUES (44900, 1, ?1) RETURNING id";
+    let item: u32 = shard.query_row(sql, [FIRST_ID], |row| row.get(0)).unwrap();
+    drop(shard);
     let (mut worker, port) = start("starts over");
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
     let client = SkillClient::connect_as(port, "ari");
@@ -2149,6 +2154,14 @@ async fn worker_d1_keeps_contracts_in_a_new_world_database() {
     let sql = "SELECT (SELECT COUNT(*) FROM character_contracts), (SELECT COUNT(*) FROM character_stamps)";
     let left = shard.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)));
     assert_eq!(left, Ok((0, 1)));
+
+    client.send(0xF7B1, &words(&[0, use_event, item]));
+    let hideout = ContractId::Contract191DrudgeHideout as u32;
+    let new = [0, hideout, ContractStage::New as u32, 0, 0, 0, 0, 1, 1];
+    client.wait_for(&words(&new));
+    let sql = "SELECT (SELECT contract FROM character_contracts), (SELECT COUNT(*) FROM items WHERE id = ?1)";
+    let left = shard.query_row(sql, [item], |row| Ok((row.get(0)?, row.get(1)?)));
+    assert_eq!(left, Ok((hideout, 0)));
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }

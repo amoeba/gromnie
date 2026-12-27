@@ -21,7 +21,7 @@ use crate::combat::{
     swing_speed,
 };
 use crate::monsters::Attack;
-use crate::movement::{Position, Snapshot};
+use crate::movement::{Position, Snapshot, Stance};
 
 /// The longest pause between two swings, in seconds. It's random. ACE has the same
 /// unless a monster has another one, and it fits the captures of Drudge Skulkers: half
@@ -50,7 +50,9 @@ fn pause() -> f64 {
 impl Living {
     fn state(&self) -> Snapshot {
         let mut state = Snapshot::at(self.monster.position);
-        state.motion.fights = self.is_roused;
+        if self.is_roused {
+            state.motion.stance = Stance::BareHands;
+        }
         state.sequences.movement = self.motions;
         state.sequences.position = self.motions;
         state

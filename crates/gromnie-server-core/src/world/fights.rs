@@ -18,7 +18,7 @@ use super::{Presence, Seen, Session, State};
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
 };
-use crate::movement::{Position, Sequences, Snapshot};
+use crate::movement::{Position, Sequences, Snapshot, Stance};
 use crate::skills::{QUICKNESS, STRENGTH};
 
 /// How much of others' fights can wait for a player. They miss the rest.
@@ -253,8 +253,17 @@ impl Session {
         self.tell_own(Fight::OwnHealth(self.health().0));
     }
 
-    fn change_stance(&mut self, fights: bool, is_forced: bool) {
-        let state = self.body.fight(fights);
+    /// How the character fights with what it holds. `Peace` if it can't.
+    fn stance_with_held(&self) -> Stance {
+        if self.held.is_empty() {
+            Stance::BareHands
+        } else {
+            Stance::Peace
+        }
+    }
+
+    fn change_stance(&mut self, stance: Stance, is_forced: bool) {
+        let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
     }
 
@@ -279,16 +288,16 @@ impl Session {
         }
     }
 
-    /// Stop fighting if there's anything in the character's hands.
-    pub(super) fn fight_only_with_bare_hands(&mut self) {
-        if !self.held.is_empty() {
+    /// Stop fighting if that takes another stance now.
+    pub(super) fn fight_only_with_what_is_held(&mut self) {
+        if self.stance_with_held() != self.body.state().motion.stance {
             self.stop_fighting();
         }
     }
 
     /// Stop if the character is ready to fight.
     pub(super) fn stop_fighting(&mut self) {
-        if self.body.state().motion.fights {
+        if self.body.state().motion.stance.fights() {
             self.calm_down();
         }
     }
@@ -296,7 +305,7 @@ impl Session {
     /// The same, but the client is told in any case.
     pub(super) fn calm_down(&mut self) {
         self.give_up();
-        self.change_stance(false, true);
+        self.change_stance(Stance::Peace, true);
     }
 
     /// The swing ends. Another one may follow.
@@ -512,7 +521,7 @@ impl State {
         let Some(living) = living.filter(|it| here.can_charge(&it.monster.position)) else {
             return;
         };
-        let monster = &living.monster;
+        let monster = living.monster.clone();
         let name = monster.name.clone();
         let traits = &session.details.traits;
         let (skill, strength) = (traits.unarmed, traits.attributes[STRENGTH]);
@@ -530,8 +539,6 @@ impl State {
             monster.bludgeon_armor as f32,
             monster.bludgeon_resistance,
         );
-        // TODO: Monsters can't die yet.
-        living.health = living.health.saturating_sub(damage).max(1);
         let share = f64::from(damage) / f64::from(monster.max_health);
         let there = monster.position;
         session.tell_own(Fight::Hit {
@@ -547,7 +554,22 @@ impl State {
             blood: 1.0,
             wound: (share >= WOUND).then_some(DamageType::BLUDGEONING),
         };
+        self.hurt_monster(target, damage);
         self.show_fight(&there, None, &struck);
+    }
+
+    /// Take this much health from a monster, whatever does that. Returns how much it
+    /// lost. Armor and resistance come before this, and whoever calls it tells
+    /// players about the hit.
+    ///
+    /// TODO: Monsters can't die yet, so they keep at least 1 health.
+    pub(super) fn hurt_monster(&mut self, id: u32, damage: u32) -> u32 {
+        let Some(living) = self.monsters.get_mut(id) else {
+            return 0;
+        };
+        let taken = damage.min(living.health.saturating_sub(1));
+        living.health -= taken;
+        taken
     }
 
     /// Tell everyone near `place` about something, except for one character. Someone
@@ -573,14 +595,17 @@ impl Presence {
         }
     }
 
-    /// Get ready to fight with bare hands, or stop that. That needs empty hands.
+    /// Get ready to fight with what the character holds, or stop that.
     pub(crate) fn change_stance(&self, now: f64, fights: bool) {
         self.in_fight(|session| {
-            let can_fight = fights && session.held.is_empty();
-            if !can_fight {
+            let stance = match fights {
+                true => session.stance_with_held(),
+                false => Stance::Peace,
+            };
+            if !stance.fights() {
                 session.give_up();
             }
-            session.change_stance(can_fight, can_fight != fights);
+            session.change_stance(stance, stance.fights() != fights);
         });
         if let Some(mut state) = self.world() {
             state.announce(self.character, now);
@@ -591,7 +616,7 @@ impl Presence {
     pub(crate) fn is_ready_to_fight(&self) -> bool {
         let state = self.world();
         let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
-        session.is_some_and(|session| session.body.state().motion.fights)
+        session.is_some_and(|session| session.body.state().motion.stance.fights())
     }
 
     /// Attack a monster that the client was told about, until the player stops.
@@ -609,7 +634,7 @@ impl Presence {
         let here = &body.position;
         let monster = state.monsters.in_sight(here, &self.seen_monsters, target);
         let is_near = monster.is_some_and(|(monster, _)| here.can_charge(&monster.position));
-        let can_fight = body.motion.fights && !body.hidden && session.leaves_at.is_none();
+        let can_fight = body.motion.stance.fights() && !body.hidden && session.leaves_at.is_none();
         if refusal.is_some() || !is_near || !can_fight {
             if session.attack.is_some() {
                 session.stop_attacking();
@@ -703,6 +728,19 @@ mod tests {
         player.change_stance(0.0, true);
         player.look(0.0);
         (world, player, id)
+    }
+
+    #[tokio::test]
+    async fn a_monster_loses_no_more_health_than_it_has_to_lose() {
+        let (world, _player, id) = ready(|_| {}).await;
+        let mut state = world.lock();
+        let (_, max) = state.monsters.health(id).unwrap();
+        assert_eq!(state.hurt_monster(id, 5), 5);
+        assert_eq!(state.monsters.health(id), Some((max - 5, max)));
+        assert_eq!(state.hurt_monster(id, u32::MAX), max - 6);
+        assert_eq!(state.hurt_monster(id, 3), 0);
+        assert_eq!(state.monsters.health(id), Some((1, max)));
+        assert_eq!(state.hurt_monster(id + 1, 3), 0, "there's no such monster");
     }
 
     fn enter(world: &Arc<World>, id: u32) -> Presence {
@@ -1024,7 +1062,7 @@ mod tests {
         player.attack(0.0, id, AttackHeight::High, 1.0);
         fights(&mut player, 0.0);
         let (_, state) = player.log_off(0.1).unwrap();
-        assert!(!state.motion.fights);
+        assert!(!state.motion.stance.fights());
         player.attack(0.2, id, AttackHeight::High, 1.0);
         player.change_stance(0.2, true);
         world.expire(2.0);

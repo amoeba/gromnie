@@ -12,7 +12,7 @@ use super::world_entry::{push_u16, write_u32s};
 use crate::emotes::{BY_PLAYER, clap_command, log_out_command, pk_lite_command};
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
-    Sequences, Sidestep, Snapshot,
+    Sequences, Sidestep, Snapshot, Stance,
 };
 use crate::protocol::{
     self, GAME_ACTION_MOVEMENT_AUTONOMOUS_POSITION, GAME_ACTION_MOVEMENT_JUMP,
@@ -82,11 +82,9 @@ fn describe_motion(
         Sidestep::Right => (Command::SideStepRight, sideways),
     });
     let turn = motion.turn.map(|speed| (Command::TurnRight, speed));
-    let (stance, style) = match motion.fights {
-        true => (StanceMode::HandCombat, Some(StanceMode::HandCombat)),
-        false => (StanceMode::NonCombat, None),
-    };
-    let mut flags = (gestures.len() as u32) << 7 | u32::from(motion.fights);
+    let stance = stance_mode(motion.stance);
+    let style = motion.stance.fights().then(|| stance.clone());
+    let mut flags = (gestures.len() as u32) << 7 | u32::from(motion.stance.fights());
     let is_players_doing = gestures
         .iter()
         .all(|it| it.packed_sequence & BY_PLAYER != 0);
@@ -120,6 +118,13 @@ fn describe_motion(
             commands: gestures,
         },
         sticky_object: None,
+    }
+}
+
+fn stance_mode(stance: Stance) -> StanceMode {
+    match stance {
+        Stance::Peace => StanceMode::NonCombat,
+        Stance::BareHands => StanceMode::HandCombat,
     }
 }
 
@@ -158,7 +163,7 @@ fn describe_approach(state: &Snapshot, target: u32, at: &Position) -> MovementDa
         object_server_control_sequence: state.sequences.server_control,
         autonomous: 0,
         option_flags: MovementOption::None,
-        stance: StanceMode::HandCombat,
+        stance: stance_mode(state.motion.stance),
         target: ObjectId(target),
         origin: Origin {
             landcell: LandcellId(at.cell),
