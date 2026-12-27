@@ -67,6 +67,38 @@ the game's own, so don't publish it. It's about 42 MB. In D1, the lists take 22 
 and 3,481 rows. Going into a dungeon that nobody visited since the world started
 reads one row, or up to 4 for the largest.
 
+## Databases from another version
+
+The world database (`gromnie-world`) has what the server comes with, such as NPCs and
+kinds of items. If a new version needs other columns there, it refuses the old
+database. Then nobody can log in, and this is in the Worker's log and in the `error`
+of its web page:
+
+> the world database is from another version: some of its tables have other columns.
+> Delete that database to start with a new one. What characters have isn't in it
+
+The server changed nothing by then. Accounts, characters and all they have are in the
+other two databases, `gromnie-auth` and `gromnie-shard`: don't touch those. Replace
+only `gromnie-world`:
+
+1. Save what you changed in it or added to it, as that will be gone. This writes all of
+   it to a file: `wrangler d1 export gromnie-world --remote --output world.sql`
+2. Delete it: `wrangler d1 delete gromnie-world`
+3. Create a new one: `wrangler d1 create gromnie-world`
+4. Put the new `database_id` under the `WORLD` binding in `wrangler.toml`.
+5. Run `wrangler deploy`. The server fills the new database when it starts.
+6. Import the [looks](#what-players-look-like) and the
+   [rooms](#what-players-see-in-dungeons) again, and make your own changes again.
+   The old file doesn't fit the new columns, so don't import all of it.
+
+On your own machine, stop workerd and delete only the file in `data` that has the
+world database, with those next to it that have the same name and end in `-wal` or
+`-shm`. This finds it:
+
+```bash
+grep -rl npc_definitions data
+```
+
 ## Passwords
 
 Passwords are stored as Argon2id hashes. Each login makes one, which takes about
@@ -151,13 +183,20 @@ And these actions:
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
   has to be the last step.
 - 22: stamp the player for the quest in `text`.
+- 119: give the player the contract with the number `amount`, if it's in
+  `contract_definitions`.
 
 If a step can't work, the server leaves out everything that leads to it and logs that
 (`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do any of
 this: the client never offers it items, and using it opens the shop. `quests` and
 `character_quests`, which a database from before can still have, aren't used anymore.
 
-Monsters work the same way, with `monster_definitions` and `monster_placements`:
+`contract_definitions` has the contracts that players can get. `id` is the number of
+the contract in the client's data, which also has everything that players read about
+it. `started` and `finished` are the quests whose stamps show that a player is working
+on it, or done. Who has which is in `character_contracts` in the shard database.
+
+Monsters work the same way as NPCs, with `monster_definitions` and `monster_placements`:
 see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of an
 NPC.
 

@@ -11,6 +11,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
@@ -179,6 +180,11 @@ impl From<ItemRow> for ItemRecord {
             place: row.place,
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ContractRow {
+    contract: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -512,11 +518,13 @@ impl D1Store {
             };
             let [old_times, old_time] = numbers(stamp.and_then(|stamp| stamp.before));
             let [new_times, new_time] = numbers(stamp.map(|stamp| stamp.after));
-            let [mark, record, change, clean_up, unmark] = hand_ins::hand_in(None);
+            let [mark, record, give, change, clean_up, unmark] = hand_ins::hand_in(None);
             let bind = |sql, params: &[&JsValue]| {
                 let params: Vec<_> = params.iter().copied().cloned().collect();
                 self.shard.prepare(sql).bind(&params).map_err(err)
             };
+            let contract = hand_in.contract;
+            let contract = contract.map_or(JsValue::NULL, JsValue::from);
             vec![
                 bind(
                     mark,
@@ -525,13 +533,14 @@ impl D1Store {
                     ],
                 )?,
                 bind(record, &[&id, &marked, &quest, &new_times, &new_time])?,
+                bind(give, &[&id, &marked, &contract])?,
                 bind(change, &[&id, &marked, &owners, &before, &changed])?,
                 self.shard.prepare(clean_up),
                 bind(unmark, &[&id, &marked, &new])?,
             ]
         };
         let results = self.run_batch(statements).await?;
-        let [marked, _, moved, ..] = &results[..] else {
+        let [marked, _, _, moved, ..] = &results[..] else {
             return Err(StoreError::new("a batch returned nothing"));
         };
         let marked: Vec<serde_json::Value> = marked.results().map_err(err)?;
@@ -983,6 +992,30 @@ impl Store for D1Store {
         })
     }
 
+    fn tracked(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Tracked, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(contracts::tracked(None));
+            let stmt = stmt.bind(&[character_id.into()]).map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<TrackedRow> = result.results().map_err(err)?;
+            Ok(rows.into_iter().collect())
+        })
+    }
+
+    fn abandon_contract(
+        &self,
+        character_id: u32,
+        contract: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(SendFuture::new(async move {
+            let key = [character_id.into(), contract.into()];
+            self.run_on_shard(&contracts::abandon(None), &key).await
+        }))
+    }
+
     fn hand_in<'a>(
         &'a self,
         character_id: u32,
@@ -1227,6 +1260,21 @@ impl Store for D1Store {
             let npcs = rows.iter();
             Ok(npcs
                 .filter_map(|row| serde_json::from_str(&row.npc).ok())
+                .collect())
+        })
+    }
+
+    fn contracts(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ContractRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(contracts::list(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<ContractRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let contracts = rows.iter();
+            Ok(contracts
+                .filter_map(|row| serde_json::from_str(&row.contract).ok())
                 .collect())
         })
     }

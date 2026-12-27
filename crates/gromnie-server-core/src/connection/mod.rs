@@ -19,6 +19,7 @@ mod character_deletion;
 mod character_info;
 mod charter;
 mod combat;
+mod contracts;
 mod crafting;
 mod effects;
 mod examine;
@@ -635,13 +636,14 @@ impl Connection {
                         let _lock = self.world.lock_characters(&[id], clock).await;
                         let friends = self.load_friends(id).await;
                         let items = self.load_items(id).await;
+                        let tracker = self.load_tracker(id).await;
                         // Another session can have played the character until
                         // now.
                         let unsaved = self.world.take_played(id, (self.now_fn)());
                         let progress = self.save_played(id, Some(unsaved)).await;
                         let heritage = self.flow.character_setup.heritage_group;
-                        let gained = match (&friends, &items, &progress) {
-                            (Some(_), Some(items), Some(_)) => {
+                        let gained = match (&friends, &items, &progress, &tracker) {
+                            (Some(_), Some(items), Some(_), Some(_)) => {
                                 self.update_stats(id, |stats| {
                                     stats.titles.fill_in(heritage);
                                     stats.settle_ranks();
@@ -658,7 +660,8 @@ impl Connection {
                             Some(friends),
                             Some(items),
                             Some(progress),
-                        ) = (gained, friends, items, progress)
+                            Some(tracker),
+                        ) = (gained, friends, items, progress, tracker)
                         else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
@@ -675,6 +678,7 @@ impl Connection {
                             return outputs;
                         };
                         self.flow.load = Load::new(items.items());
+                        self.flow.tracker = tracker;
                         // The client isn't told about the other items, but they
                         // can come back.
                         stats.shortcuts.retain(|item| item == id || items.has(item));
@@ -726,6 +730,7 @@ impl Connection {
                                 &stats.titles,
                             ),
                         );
+                        outputs.extend(self.build_contracts());
                         // Enter the world here, so that the client gets news about
                         // its friends from when this list was made.
                         let fellow = Fellow::new(parsed_enter.character_id, &name, &stats);

@@ -13,7 +13,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use asheron_rs::enums::{GameAction, GameEvent, PacketHeaderFlags, S2CMessage};
+use asheron_rs::enums::{
+    ContractId, ContractStage, GameAction, GameEvent, PacketHeaderFlags, S2CMessage,
+};
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
 use gromnie_client::client::Scene;
@@ -706,11 +708,16 @@ impl SkillClient {
     }
 
     fn enter_as(&self, account: &str, character: u32) {
+        self.enter_with(account, character, b"Welcome to gromnie.");
+    }
+
+    /// Enter the world, and wait for a datagram that has these bytes.
+    fn enter_with(&self, account: &str, character: u32, expected: &[u8]) {
         self.send(0xF7C8, &[]);
         self.wait_for(&0xF7DFu32.to_le_bytes());
         let who = [words(&[character]), string_bytes(account)];
         self.send(0xF657, &who.concat());
-        self.wait_for(b"Welcome to gromnie.");
+        self.wait_for(expected);
     }
 }
 
@@ -1966,6 +1973,86 @@ async fn worker_d1_hands_in_items_once() {
     client.wait_for(b"Make sure you stop by the Pathwarden");
     assert_eq!(state(), Some([Some(3), Some(40_300)]));
     assert_eq!(rewards(), once);
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// An operator who deletes the world database doesn't lose what characters have, as the
+/// README says. Contracts are the example here: this also shows that D1 keeps them.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_keeps_contracts_in_a_new_world_database() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-contracts",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let worker = WorkerGuard::new("contracts", udp, http, &persist, label);
+        (worker, udp)
+    };
+    let world_file = || file_with(&persist, "npc_placements").expect("a world database");
+    let change_world = |sql: &str| {
+        let database = rusqlite::Connection::open(world_file()).unwrap();
+        database.execute_batch(sql).unwrap();
+    };
+    // Find the Pathwarden, with version 0
+    let contract = |stage| [0, ContractId::Contract189FindThePathwarden as u32, stage];
+
+    let (mut worker, port) = start("new");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    let [greeter, _, _, buckminster, _] = npcs::temporary();
+    change_world(&format!(
+        "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id = {}",
+        greeter.cell, greeter.x, greeter.y, buckminster.id
+    ));
+    let (mut worker, port) = start("gives");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let use_event = GameAction::InventoryUseEvent as u32;
+    client.send(0xF7B1, &words(&[0, use_event, buckminster.id]));
+    client.wait_for(&words(&contract(ContractStage::New as u32)));
+    let in_progress = contract(ContractStage::InProgress as u32);
+    client.wait_for(&words(&in_progress));
+    drop(worker);
+
+    // An older version had no such column.
+    change_world("ALTER TABLE npc_emotes RENAME COLUMN gift TO something");
+    let (worker, port) = start("refuses");
+    let answer = worker.first_answer();
+    assert!(answer.contains("\"migrated\":false"), "{answer}");
+    let what = "the world database is from another version";
+    assert!(answer.contains(what), "{answer}");
+    assert_eq!(logs_in(port, "ari", "pw"), None);
+    let log = std::fs::read_to_string(worker.temp_dir.join("wrangler.log")).unwrap();
+    assert!(log.contains(what), "{log}");
+    drop(worker);
+
+    let old = world_file();
+    for end in ["", "-wal", "-shm"] {
+        let mut file = old.clone().into_os_string();
+        file.push(end);
+        let _ = std::fs::remove_file(file);
+    }
+    assert!(!old.exists());
+    let (mut worker, port) = start("starts over");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_with("ari", FIRST_ID, &words(&in_progress));
+    let abandon = GameAction::SocialAbandonContract as u32;
+    client.send(0xF7B1, &words(&[0, abandon, in_progress[1]]));
+    // Both times are 0. The client removes it, and doesn't show it first.
+    let gone = [&in_progress[..], &[0, 0, 0, 0, 1, 0]].concat();
+    client.wait_for(&words(&gone));
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let sql = "SELECT (SELECT COUNT(*) FROM character_contracts), (SELECT COUNT(*) FROM character_stamps)";
+    let left = shard.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)));
+    assert_eq!(left, Ok((0, 1)));
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }

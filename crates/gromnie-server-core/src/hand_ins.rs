@@ -1,12 +1,13 @@
 //! Handing an item to an NPC who wants it, or getting something from one for nothing:
 //! see `npc_emotes` for what the NPC does then.
 //!
-//! Taking the item, stamping the player and giving the reward is one change in the
-//! store, before the NPC says anything. So whatever happens while it talks, nobody gets
+//! Taking the item, stamping the player and giving the reward, which can be a contract,
+//! is one change in the store, before the NPC says anything. So whatever happens while it talks, nobody gets
 //! a reward twice or loses one. As in retail, there's no limit to how often someone can
 //! hand something in, but there can be one to how often they get the item, and to how
 //! often they do a quest: see `stamps`.
 
+use crate::contracts;
 use crate::experience::CharacterStats;
 use crate::items::deals::Deal;
 use crate::items::store::{
@@ -24,6 +25,9 @@ pub struct HandIn {
     pub deal: Deal,
     pub old_stats: CharacterStats,
     pub stats: CharacterStats,
+    /// The number of a contract that the NPC gives. Nothing changes about it if the
+    /// character has it already.
+    pub contract: Option<u32>,
 }
 
 /// The new stats as the first statement of `hand_in` writes them. Nothing else ever
@@ -34,13 +38,13 @@ pub fn marked(stats: &str) -> String {
 
 /// Statements that have to run in one transaction, in this order. The first replaces
 /// the stats, if everything is still as it was before. The others only do
-/// something after that: stamping the character, changing the items, which returns a
-/// `MovedRow` for each, removing what's gone, and removing the mark from the stats.
+/// something after that: stamping the character, giving a contract, changing the items,
+/// which returns a `MovedRow` for each, removing what's gone, and removing the mark from the stats.
 ///
 /// The mark is there because the new stats alone don't prove anything. Someone who
 /// hands in two items at once gets the same ones for either.
 ///
-/// Parameters: `?1` is the character's ID in all but the fourth, which has none.
+/// Parameters: `?1` is the character's ID in all but the fifth, which has none.
 ///
 /// 1. The text of the old stats, the marked new ones, the first two of
 ///    `item_parameters`, the quest, and how often and when in the old stamp. Those last
@@ -48,9 +52,10 @@ pub fn marked(stats: &str) -> String {
 ///    a row if it did something.
 /// 2. The marked stats, the quest, and how often and when in the new stamp, or three
 ///    nulls.
-/// 3. The marked stats, and all three of `item_parameters`.
-/// 5. The marked stats, and the new ones without the mark.
-pub fn hand_in(prefix: Option<&str>) -> [String; 5] {
+/// 3. The marked stats, and the contract or null.
+/// 4. The marked stats, and all three of `item_parameters`.
+/// 6. The marked stats, and the new ones without the mark.
+pub fn hand_in(prefix: Option<&str>) -> [String; 6] {
     let stats = table_name(prefix, "character_stats");
     let had_all = has_all(prefix, "?4", "?5");
     let had_stamp = has_stamp(prefix, ["?6", "?7", "?8"]);
@@ -65,6 +70,7 @@ pub fn hand_in(prefix: Option<&str>) -> [String; 5] {
             ["?3", "?4", "?5"],
             &format!("?3 IS NOT NULL AND {is_marked}"),
         ),
+        contracts::give(prefix, "?3", &is_marked),
         change_items(prefix, ["?3", "?4", "?5"], &is_marked),
         remove_gone(prefix),
         format!("UPDATE {stats} SET stats = ?3 WHERE character_id = ?1 AND stats = ?2"),
@@ -77,7 +83,7 @@ pub fn item_parameters(character_id: u32, hand_in: &HandIn) -> [String; 3] {
 }
 
 /// What came of `hand_in`: whether its first statement returned a row, and what
-/// the third did. `None` if something wasn't as it was before.
+/// the fourth did. `None` if something wasn't as it was before.
 pub fn handed_in(
     hand_in: &HandIn,
     is_marked: bool,
