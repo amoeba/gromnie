@@ -228,7 +228,9 @@ that the client's own data reserves for it, so there's no point in changing them
 
 `owned_houses` in the shard database says who owns a house, and `house_purchases`
 when each account last bought one: it can't buy another for 30 days. To free a house,
-stop the server and delete its row in `owned_houses`.
+stop the server and delete its row in `owned_houses`. `rent_since` in there is when the
+current 30 days of rent started, in seconds, and `rent_paid` how many pyreals of it are
+paid. `lost_houses` has the owners who lost theirs and haven't read so yet.
 
 ## Spells
 

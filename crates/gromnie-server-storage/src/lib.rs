@@ -46,7 +46,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
-use gromnie_server_core::ownership::{self, OwnedHouse, Purchase};
+use gromnie_server_core::ownership::{self, OwnedHouse, Purchase, Rent, RentPayment};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::rooms::store as room_store;
@@ -523,30 +523,86 @@ impl SqliteStore {
         Ok(moved)
     }
 
-    /// Buy a house, completely or not at all. This runs every statement, also if the
-    /// first one did nothing, so that it's the same as D1.
-    fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
-        let [owners, before, changed] = ownership::item_parameters(buyer, purchase);
-        let house = purchase.house;
-        let [claim, pay, clean_up, note, unmark] = ownership::buy(SHARD);
+    /// Pay for a house or its rent, completely or not at all. `claim` marks the house,
+    /// `after` are the statements that take its number, after the items changed. This runs
+    /// every statement, also if the first one did nothing, so that it's the same as D1.
+    fn pay_for_house(
+        &self,
+        house: u32,
+        deal: &Deal,
+        items: &[String; 3],
+        claim: (&str, impl rusqlite::Params),
+        [pay, clean_up]: [&str; 2],
+        after: &[&str],
+    ) -> Result<bool, StoreError> {
+        let [owners, before, changed] = items;
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        let params = (buyer, house, purchase.now, &owners, &before);
-        let claimed = transaction.query_row(&claim, params, |_| Ok(()));
-        let is_new = claimed.optional().map_err(err)?.is_some();
+        let claimed = transaction.query_row(claim.0, claim.1, |_| Ok(()));
+        let is_marked = claimed.optional().map_err(err)?.is_some();
         let rows: Vec<MovedRow> = {
-            let mut stmt = transaction.prepare(&pay).map_err(err)?;
-            let rows = stmt.query_map((house, &owners, &before, &changed), moved_row);
+            let mut stmt = transaction.prepare(pay).map_err(err)?;
+            let rows = stmt.query_map((house, owners, before, changed), moved_row);
             let rows = rows.map_err(err)?;
             rows.collect::<Result<_, _>>().map_err(err)?
         };
-        transaction.execute(&clean_up, []).map_err(err)?;
-        transaction.execute(&note, [house]).map_err(err)?;
-        transaction.execute(&unmark, [house]).map_err(err)?;
+        transaction.execute(clean_up, []).map_err(err)?;
+        for sql in after {
+            transaction.execute(sql, [house]).map_err(err)?;
+        }
         // An error undoes it.
-        let is_bought = ownership::bought(purchase, is_new, &rows)?;
+        let is_paid = ownership::paid(deal, is_marked, &rows)?;
         transaction.commit().map_err(err)?;
-        Ok(is_bought)
+        Ok(is_paid)
+    }
+
+    fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
+        let Purchase { house, now, deal } = purchase;
+        let items = ownership::item_parameters(buyer, deal);
+        let [claim, pay, clean_up, note, unmark] = ownership::buy(SHARD);
+        let params = (buyer, house, now, &items[0], &items[1]);
+        let claim = (&*claim, params);
+        self.pay_for_house(
+            *house,
+            deal,
+            &items,
+            claim,
+            [&pay, &clean_up],
+            &[&note, &unmark],
+        )
+    }
+
+    fn finish_rent(&self, payer: u32, payment: &RentPayment) -> Result<bool, StoreError> {
+        let RentPayment { rent, paid, deal } = payment;
+        let items = ownership::item_parameters(payer, deal);
+        let [claim, pay, clean_up, unmark] = ownership::pay(SHARD);
+        let Rent {
+            house,
+            owner,
+            since,
+            paid: before,
+        } = rent;
+        let params = (house, owner, since, before, paid, &items[0], &items[1]);
+        let claim = (&*claim, params);
+        self.pay_for_house(*house, deal, &items, claim, [&pay, &clean_up], &[&unmark])
+    }
+
+    fn take_house(&self, rent: &Rent) -> Result<bool, StoreError> {
+        let Rent {
+            house,
+            owner,
+            since,
+            paid,
+        } = rent;
+        let [note, lose] = ownership::lose(SHARD);
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction().map_err(err)?;
+        let params = (house, owner, since, paid);
+        transaction.execute(&note, params).map_err(err)?;
+        let lost = transaction.query_row(&lose, params, |_| Ok(()));
+        let is_lost = lost.optional().map_err(err)?.is_some();
+        transaction.commit().map_err(err)?;
+        Ok(is_lost)
     }
 }
 
@@ -1360,6 +1416,8 @@ impl Store for SqliteStore {
                     owner_name: row.get(2)?,
                     account: row.get(3)?,
                     bought_at: row.get(4)?,
+                    rent_since: row.get(5)?,
+                    rent_paid: row.get(6)?,
                 })
             });
             houses.map_err(err)?.collect::<Result<_, _>>().map_err(err)
@@ -1395,6 +1453,45 @@ impl Store for SqliteStore {
             let conn = self.lock()?;
             let house = conn.query_row(&sql, [character_id], |row| row.get(0));
             house.optional().map_err(err)
+        })
+    }
+
+    fn pay_rent<'a>(
+        &'a self,
+        payer: u32,
+        payment: &'a RentPayment,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.finish_rent(payer, payment) })
+    }
+
+    fn collect_rent<'a>(
+        &'a self,
+        rent: &'a Rent,
+        next: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let params = (rent.house, rent.owner, rent.since, rent.paid, next);
+            let conn = self.lock()?;
+            let collected = conn.query_row(&ownership::collect(SHARD), params, |_| Ok(()));
+            Ok(collected.optional().map_err(err)?.is_some())
+        })
+    }
+
+    fn lose_house<'a>(
+        &'a self,
+        rent: &'a Rent,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move { self.take_house(rent) })
+    }
+
+    fn forget_loss(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let lost = conn.query_row(&ownership::forget_loss(SHARD), [character_id], |_| Ok(()));
+            Ok(lost.optional().map_err(err)?.is_some())
         })
     }
 
