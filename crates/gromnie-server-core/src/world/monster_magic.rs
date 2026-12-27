@@ -220,7 +220,11 @@ mod tests {
         let (casts, swings) = (count(&seen, is_cast), count(&seen, is_swing));
         let share = casts as f64 / (casts + swings) as f64;
         assert!((0.04..0.08).contains(&share), "{casts} and {swings}");
-        assert_eq!(count(&seen, |it| matches!(it, Fight::Launched(_))), casts);
+        // The last one may not have left yet.
+        let casting = world.lock().monsters.get(golem_id()).unwrap().stage.clone();
+        let is_open = matches!(casting, Some(Stage::Casting { lands: Some(_), .. }));
+        let launched = count(&seen, |it| matches!(it, Fight::Launched(_)));
+        assert_eq!(launched + usize::from(is_open), casts);
     }
 
     /// Otherwise, one that has to run far would nearly always cast in the end.
