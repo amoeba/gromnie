@@ -738,10 +738,6 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        // Another player can have killed them after their connection was gone.
-                        // `collect_experience` stores that later.
-                        let respite = self.world.unstored_respite(id);
-                        stats.respite_until = respite.or(stats.respite_until);
                         if let Some(vitals) = progress.vitals {
                             stats.set_vitals(vitals);
                         }
@@ -794,6 +790,10 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         }
+                        // Another player can have killed them until now, if the character was
+                        // still in the world. `collect_experience` stores that later.
+                        let respite = self.world.unstored_respite(id);
+                        stats.respite_until = respite.or(stats.respite_until);
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,

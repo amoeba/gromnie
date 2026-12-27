@@ -8,6 +8,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use asheron_rs::enums::{
@@ -1272,6 +1273,60 @@ async fn someone_killed_after_losing_the_connection_has_a_respite_too() {
     assert!(stats.respite_until.is_some());
     let [_, by_bo] = pass(&server, 5, [&mut ari, &mut bo]);
     assert_eq!(statuses(&by_bo), []);
+}
+
+/// Their old connection still plays them until they're in the world.
+#[tokio::test]
+async fn someone_killed_while_they_log_in_again_has_a_respite_too() {
+    let mut killed = 0;
+    for uses in 0.. {
+        let inner = MemoryStore::new();
+        let mut store = FlakyStore::default();
+        store.inner = inner.clone();
+        let store = Arc::new(store);
+        // Whoever comes next loads them, which takes a while.
+        store.failing_portals.store(true, Ordering::Relaxed);
+        let server = Server::with_store(store.clone());
+        let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+        endanger(&inner, "Ari", ids[0]).await;
+        endanger(&inner, "Bo", ids[1]).await;
+        let bo_id = ids[1];
+        let nearly_dead = Played {
+            vitals: Some([1, 100, 100]),
+            ..Played::default()
+        };
+        inner.save_played(bo_id, nearly_dead).await.unwrap();
+        let mut ari = server.enter("Ari", ids[0]).await;
+        let mut old = server.enter("Bo", bo_id).await;
+        ari.send(loaded()).await;
+        old.send(loaded()).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.pushed();
+        ari.send(attack(bo_id)).await;
+
+        store.failing_portals.store(false, Ordering::Relaxed);
+        let mut bo = server.log_in("Bo").await;
+        let Ok(entering) = store.pause_after(uses, bo.enter(bo_id)) else {
+            break;
+        };
+        let mut is_dead = false;
+        for _ in 0..600 {
+            server.wait_millis(100);
+            server.world.expire(server.now());
+            is_dead = is_dead || !deaths(&ari.pushed()).is_empty();
+            if is_dead {
+                break;
+            }
+        }
+        let is_in = entered(&entering.await);
+        if !is_dead || !is_in {
+            continue;
+        }
+        killed += 1;
+        let status = status_of(&mut bo, bo_id).await;
+        assert_eq!(status, Some(NOT_A_KILLER), "after {uses}");
+    }
+    assert!(killed > 0);
 }
 
 /// Closing the client is no way out, and neither is coming back at once.
