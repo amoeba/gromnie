@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     ChatFragmentType, Command, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason,
-    EquipMask, GameAction, GameEvent, MaterialType, ParentLocation, PropertyBool,
-    PropertyInstanceId, PropertyInt, PropertyInt64, S2CMessage, SkillId, Sound, TradeSide,
-    WeenieError, WeenieErrorWithString,
+    EquipMask, GameAction, GameEvent, MaterialType, ParentLocation, PropertyBool, PropertyDataId,
+    PropertyInstanceId, PropertyInt, PropertyInt64, PropertyString, S2CMessage, SkillId, Sound,
+    TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -20,10 +20,10 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
-    ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize,
+    ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateObject, ItemUpdateStackSize,
     MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateInt,
-    QualitiesPrivateUpdateInt64, QualitiesUpdateBool, QualitiesUpdateInstanceId,
-    QualitiesUpdateInt,
+    QualitiesPrivateUpdateInt64, QualitiesUpdateBool, QualitiesUpdateDataId,
+    QualitiesUpdateInstanceId, QualitiesUpdateInt, QualitiesUpdateString,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
@@ -217,6 +217,13 @@ pub enum Told {
     Unspent(i64),
     /// Text about reaching a level.
     Advanced(String),
+    /// Text about something that a player made.
+    Crafted(String),
+    /// Who tinkered this item, and its icon.
+    TinkeredBy(u32, String),
+    Icon(u32, u32),
+    /// How an item is now that it changed: its name and value.
+    Changed(u32, String, u32),
     /// The red text over the world.
     Status(String),
     /// Text in a window of its own.
@@ -268,6 +275,21 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let update: QualitiesUpdateInt = read(payload);
             assert_eq!(update.key, PropertyInt::CurrentWieldedLocation);
             return Told::SlotsAre(update.object_id.0, update.value as u32);
+        }
+        if is(S2CMessage::QualitiesUpdateString) {
+            let update: QualitiesUpdateString = read(payload);
+            assert_eq!(update.key, PropertyString::TinkerName);
+            return Told::TinkeredBy(update.object_id.0, update.value);
+        }
+        if is(S2CMessage::QualitiesUpdateDataId) {
+            let update: QualitiesUpdateDataId = read(payload);
+            assert_eq!(update.key, PropertyDataId::Icon);
+            return Told::Icon(update.object_id.0, update.value);
+        }
+        if is(S2CMessage::ItemUpdateObject) {
+            let update: ItemUpdateObject = read(payload);
+            let about = update.weenie_desc;
+            return Told::Changed(update.object_id.0, about.name, about.value.unwrap_or(0));
         }
         if is(S2CMessage::QualitiesUpdateBool) {
             let update: QualitiesUpdateBool = read(payload);
@@ -354,6 +376,9 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let text: CommunicationTextboxString = read(payload);
             if text.type_ == ChatFragmentType::Advancement {
                 return Told::Advanced(text.text);
+            }
+            if text.type_ == ChatFragmentType::Craft {
+                return Told::Crafted(text.text);
             }
             assert_eq!(text.type_, ChatFragmentType::Default);
             return Told::Text(text.text);

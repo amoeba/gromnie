@@ -2,7 +2,7 @@
 
 use asheron_rs::types::PackedMotionCommand;
 
-use super::{Passage, Presence, Session, State, VANISHING_TIME};
+use super::{News, Passage, Presence, Session, State, VANISHING_TIME};
 use crate::appearance::body_for;
 use crate::emotes::Pose;
 use crate::movement::{Correction, Motion, Position, Report, Sequences, Snapshot, Visibility};
@@ -250,6 +250,19 @@ impl Presence {
         let body = session.body.clap(now);
         state.announce(self.character, now);
         Some(body)
+    }
+
+    /// Everyone near reads this about the item that the character tinkered.
+    pub(crate) fn tell_of_tinkering(&self, text: &str) {
+        let Some(state) = self.world() else { return };
+        let Some(own) = state.sessions.get(&self.character) else {
+            return;
+        };
+        for (id, session) in &state.sessions {
+            if *id != self.character && session.is_near(own) {
+                session.chat(News::Tinkered(text.into()));
+            }
+        }
     }
 
     /// Start to read a scroll. Someone who's ready to fight stops that first, as in ACE.

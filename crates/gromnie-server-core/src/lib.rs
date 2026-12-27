@@ -128,6 +128,7 @@ pub mod stamps;
 pub mod store;
 mod throttle;
 mod time_played;
+mod tinkering;
 pub mod titles;
 mod towns;
 pub mod vendors;

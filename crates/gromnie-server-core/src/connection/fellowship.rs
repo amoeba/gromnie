@@ -170,6 +170,7 @@ impl Connection {
             News::Attunes(lifestone) => self.build_sound_of(lifestone, Sound::LifestoneOn, 1.0),
             News::Answered(id) => self.build_sound_of(id, super::altars::ANSWER, 1.0),
             News::Starts(text) => self.build_starts(&text),
+            News::Tinkered(text) => self.build_tinkered(&text),
             News::Permit(text) => self.build_textbox_string(&text),
             News::Players => self.build_sightings(),
             News::Assessed(name) => self.build_assessed(&name),

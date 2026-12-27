@@ -91,7 +91,9 @@ impl Exchange {
     /// Everything there is after it. `new_ids` are the IDs of what
     /// was given.
     pub(crate) fn after(&self, inventory: &Inventory, new_ids: &[u32]) -> Vec<Item> {
-        inventory.after_with(self.deal.change(), new_ids, &self.given)
+        // What's taken can stay with other values, as when it's tinkered.
+        let others = [&self.given[..], &self.taken].concat();
+        inventory.after_with(self.deal.change(), new_ids, &others)
     }
 }
 
@@ -269,6 +271,31 @@ impl Inventory {
         let result = outcome.result.iter();
         let result = result.map(|it| (it.definition.clone(), it.amount.into()));
         self.exchange(taken, &result.collect::<Vec<_>>())
+    }
+
+    /// Use up a bag of salvage on an item, by their IDs, which becomes this, or is destroyed.
+    pub(crate) fn tinker(
+        &self,
+        bag: u32,
+        target: u32,
+        improved: Option<Stack>,
+    ) -> Result<Exchange, NoDeal> {
+        if bag == target {
+            return Err(NoDeal::BadRequest);
+        }
+        let carried = |id| self.carried(id).cloned().map_err(|_| NoDeal::BadRequest);
+        let (mut bag, mut target) = (carried(bag)?, carried(target)?);
+        bag.stack.amount = 0;
+        match improved {
+            Some(improved) => target.stack = improved,
+            None => target.stack.amount = 0,
+        }
+        let is_gone = |id| id == bag.id || (id == target.id && target.stack.amount == 0);
+        // Also what nobody sees now
+        if self.records.iter().any(|it| is_gone(it.container)) {
+            return Err(NoDeal::NotEmpty);
+        }
+        self.exchange(vec![bag, target], &[])
     }
 
     /// Salvage all of these, by their IDs, for one bag.

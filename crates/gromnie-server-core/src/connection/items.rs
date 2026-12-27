@@ -533,22 +533,32 @@ impl Connection {
         self.build_ordered_game_event(character_id, event, &list)
     }
 
+    /// One of the player's own items, wherever it is.
+    pub(super) fn describe_own(
+        &self,
+        character_id: u32,
+        item: &Item,
+        contents: u32,
+    ) -> ItemCreateObject {
+        let position = self.presence.as_ref().and_then(Presence::footing);
+        let place = match item.worn_in() {
+            Some(slots) => Place::On(character_id, slots, position, hand(slots), 0),
+            None => Place::In(container_id(item.container, character_id)),
+        };
+        describe(item, place, contents)
+    }
+
     pub(super) fn build_objects(
         &mut self,
         character_id: u32,
         inventory: &Inventory,
         items: &[Item],
     ) -> Vec<Vec<u8>> {
-        let position = self.presence.as_ref().and_then(Presence::footing);
         let payloads: Vec<Vec<u8>> = items
             .iter()
             .map(|item| {
                 let contents = burdens(inventory.contents(item.id)).fold(0, u32::saturating_add);
-                let place = match item.worn_in() {
-                    Some(slots) => Place::On(character_id, slots, position, hand(slots), 0),
-                    None => Place::In(container_id(item.container, character_id)),
-                };
-                protocol::encode_message(&describe(item, place, contents))
+                protocol::encode_message(&self.describe_own(character_id, item, contents))
             })
             .collect();
         let messages: Vec<_> = payloads

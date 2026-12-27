@@ -115,7 +115,7 @@ impl Connection {
         let definition = Arc::new(definitions.into_iter().next()?);
         let (ids, parts): (Vec<u32>, Vec<Part>) = parts.iter().cloned().unzip();
         let salvage = salvage(&parts, &skills, definition.max_uses?);
-        let own = Own::new(salvage.values)?;
+        let own = Own::new(salvage.values.clone())?;
         let bag = Stack::with_own(&definition, 1, Some(salvage.units), Some(own))?;
         Some(Plan {
             exchange: inventory.salvage(&ids, bag).ok()?,

@@ -1,5 +1,7 @@
 //! Inscribing items, and what an item looks like up close.
 
+use std::sync::Arc;
+
 use asheron_rs::enums::{
     MaterialType, ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString, SkillId,
     WeaponHighlightMask,
@@ -58,6 +60,9 @@ pub(super) struct ItemSheet {
     /// How many items were salvaged for it, if it's a bag of salvage.
     pub(super) salvaged_items: Option<u32>,
     pub(super) material: Option<MaterialType>,
+    /// How often it was tinkered, and by whom the last time.
+    pub(super) tinkers: Option<u32>,
+    pub(super) tinkerer: Option<Arc<str>>,
 }
 
 /// What a weapon does.
@@ -155,6 +160,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
             None => (PropertyInt::AppraisalLongDescDecoration, WITH_WORKMANSHIP),
         });
     }
+    if let Some(tinkers) = sheet.tinkers {
+        ints.push((PropertyInt::NumTimesTinkered, int(tinkers)));
+    }
     if let Some(material) = sheet.material {
         ints.push((PropertyInt::MaterialType, material as i32));
     }
@@ -169,6 +177,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(inscription) = sheet.inscription {
         strings.push((PropertyString::Inscription, inscription.text));
         strings.push((PropertyString::ScribeName, inscription.scribe));
+    }
+    if let Some(name) = sheet.tinkerer {
+        strings.push((PropertyString::TinkerName, name.to_string()));
     }
     if sheet.spell.is_some() {
         strings.push((PropertyString::Use, READ.into()));
@@ -292,6 +303,11 @@ impl Connection {
             workmanship,
             salvaged_items,
             material: stack.own.as_ref().and_then(Own::material),
+            tinkers: stack.own.as_ref().and_then(|own| own.values().tinkers),
+            tinkerer: stack
+                .own
+                .as_ref()
+                .and_then(|own| own.values().tinkerer.clone()),
         }
     }
 
