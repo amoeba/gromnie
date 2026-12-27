@@ -30,7 +30,8 @@ Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
 `ItemDeleteObject` and the messages of Examining players too. Fights with them also
 use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent`,
 `EffectsPlayScriptType` and `QualitiesPrivateUpdateInt`, monsters that die use
-`QualitiesPrivateUpdateInt64`, and the option to repeat
+`QualitiesPrivateUpdateInt64`, the corpses of players use
+`CommunicationTextboxString` and the messages of Carrying items, and the option to repeat
 attacks uses the same messages as the one to accept gifts. The spellbook and spell bars also use
 `LoginPlayerDescription`, which is the only message that tells clients about the bars.
 Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,
@@ -99,8 +100,8 @@ Casting spells and Players who die.
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
 | Carrying items | Event | `ItemServerSaysContainId`, `ItemOnViewContents`, `ItemServerSaysMoveItem`, `CharacterServerSaysAttemptFailed` |
-| Corpses of monsters | Action | `InventoryNoLongerViewingContents` |
-| Corpses of monsters | Event | `ItemStopViewingObjectContents` |
+| Corpses of monsters and players | Action | `InventoryNoLongerViewingContents` |
+| Corpses of monsters and players | Event | `ItemStopViewingObjectContents` |
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |

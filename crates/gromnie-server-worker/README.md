@@ -233,6 +233,9 @@ stop the server and delete its row in `owned_houses`. `rent_since` in there is w
 current 30 days of rent started, in seconds, and `rent_paid` how many pyreals of it are
 paid. `lost_houses` has the owners who lost theirs and haven't read so yet.
 
+`player_corpses` has the corpses of players. What's in one is in `items`, with the
+corpse's ID as its `owner`.
+
 ## Spells
 
 `spells` in the world database has the spells that players can know. `id` is the

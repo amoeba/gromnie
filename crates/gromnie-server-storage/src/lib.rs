@@ -27,6 +27,7 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
+use gromnie_server_core::corpses::{self, CorpseRecord};
 use gromnie_server_core::experience::{CharacterStats, VITALS_COUNT};
 use gromnie_server_core::fixtures::{self, FixtureRecord};
 use gromnie_server_core::hand_ins::{self, HandIn};
@@ -1510,6 +1511,60 @@ impl Store for SqliteStore {
             let conn = self.lock()?;
             let lost = conn.query_row(&ownership::forget_loss(SHARD), [character_id], |_| Ok(()));
             Ok(lost.optional().map_err(err)?.is_some())
+        })
+    }
+
+    fn corpses(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CorpseRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&corpses::list(SHARD)).map_err(err)?;
+            let corpses = stmt.query_map([], |row| {
+                Ok(CorpseRecord {
+                    id: row.get(0)?,
+                    character_id: row.get(1)?,
+                    name: row.get(2)?,
+                    heritage_group: row.get(3)?,
+                    gender: row.get(4)?,
+                    killer: row.get(5)?,
+                    place: row.get(6)?,
+                    since: row.get(7)?,
+                    until: row.get(8)?,
+                })
+            });
+            corpses.map_err(err)?.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
+    fn add_corpse<'a>(
+        &'a self,
+        corpse: &'a CorpseRecord,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let fields = rusqlite::params![
+                corpse.id,
+                corpse.character_id,
+                corpse.name,
+                corpse.heritage_group,
+                corpse.gender,
+                corpse.killer,
+                corpse.place,
+                corpse.since,
+                corpse.until,
+            ];
+            let added = self.lock()?.execute(&corpses::add(SHARD), fields);
+            added.map(drop).map_err(err)
+        })
+    }
+
+    fn remove_corpse(
+        &self,
+        id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let removed = self.lock()?.execute(&corpses::remove(SHARD), [id]);
+            removed.map(drop).map_err(err)
         })
     }
 

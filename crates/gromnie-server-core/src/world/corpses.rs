@@ -1,25 +1,35 @@
-//! What's left of monsters: corpses, which players can look into for a while.
+//! What's left of monsters and players: corpses, which players can look into for a while.
 //!
-//! They're only in memory, so after a restart there are none. What's in one is decided
-//! when the monster dies, but only stored once somebody opens it: see `containers`. If
-//! something was left in it, `World::clear_corpses` removes that.
+//! Those of monsters are only in memory, so after a restart there are none. What's in one
+//! is decided when the monster dies, but only stored once somebody opens it: see
+//! `containers`. Those of players are stored: see `player_corpses`. If
+//! something was left in one, `World::clear_corpses` removes that.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use tokio::sync::MutexGuard;
+
 use super::containers::Container;
 use super::examine::roll;
+use super::player_deaths::Death;
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
+use crate::appearance::{Appearance, CharacterSetup};
+use crate::corpses::CorpseRecord;
 use crate::items::{Move, NewItem};
 use crate::monsters::Monster;
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
 
-/// The IDs that corpses can have. No other objects do. They start over with each start of
+/// The IDs that corpses of monsters can have. No other objects do. They start over with each start of
 /// the server, so an earlier corpse with the same ID can have left something in the store.
 const FIRST_CORPSE_ID: u32 = 0x6000_0000;
 const LAST_CORPSE_ID: u32 = 0x60FF_FFFF;
+/// The same for those of players. They go on after a restart, from the last one that's
+/// still there.
+const FIRST_PLAYER_CORPSE_ID: u32 = 0x6100_0000;
+const LAST_PLAYER_CORPSE_ID: u32 = 0x61FF_FFFF;
 
 /// How long a corpse lasts, in seconds. In the captures from Solclaim, Verdantine and
 /// Morningthaw, 64,587 lasted from 300 to 320, and few of the others longer. ACE has the
@@ -40,26 +50,45 @@ pub(crate) const USE_RADIUS: f32 = 2.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Corpse {
     pub(crate) id: u32,
-    /// The monster that it was, where it died.
-    pub(crate) monster: Arc<Monster>,
-    /// The name of whoever killed it, if they were still there.
+    /// Who it was.
+    pub(crate) of: Body,
+    /// Where they died.
+    pub(crate) position: Position,
+    /// The name of whoever killed them, if they were still there.
     pub(crate) killer: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Body {
+    Monster(Arc<Monster>),
+    /// A player with this name. TODO: after a restart, nobody knows anymore what they
+    /// wore and what their face was like.
+    Player(String, Appearance),
 }
 
 impl Corpse {
     pub(crate) fn name(&self) -> String {
-        format!("Corpse of {}", self.monster.name)
+        let name = match &self.of {
+            Body::Monster(monster) => &monster.name,
+            Body::Player(name, _) => name,
+        };
+        format!("Corpse of {name}")
     }
 }
 
 struct Lying {
     corpse: Arc<Corpse>,
-    /// Who may open it first.
-    killer: Option<u32>,
+    /// Who may open it first: whoever killed the monster, or the player whose it is.
+    first: Option<u32>,
+    /// How long only they may, in seconds, unless they had closed it again. `None` is for
+    /// as long as it's there.
+    kept_for: Option<f64>,
     /// Since when it's there.
     since: f64,
     /// When it's gone.
     until: f64,
+    /// How far ahead that can be, in seconds. If it's further, the clock was set back.
+    lasts: f64,
     /// Whether somebody had opened it and closed it again.
     is_looted: bool,
     /// What's in it, until that's stored.
@@ -70,8 +99,7 @@ struct Lying {
 
 impl Lying {
     fn is_over(&self, now: f64) -> bool {
-        // It's never further ahead, unless the clock was set back.
-        self.until <= now || self.until > now + LASTS
+        self.until <= now || self.until > now + self.lasts
     }
 }
 
@@ -79,6 +107,10 @@ impl Lying {
 pub(super) struct Corpses {
     all: BTreeMap<u32, Lying>,
     last_id: Option<u32>,
+    last_player_corpse: Option<u32>,
+    /// Whether those of players that are stored are here. Only `World::corpses_known`
+    /// lets someone load them.
+    are_loaded: bool,
     /// Those that are gone, and that the store can still have items of.
     leftovers: BTreeSet<u32>,
 }
@@ -105,7 +137,7 @@ impl Corpses {
         let corpse = self.get(id)?;
         Some(Container {
             name: corpse.name(),
-            position: corpse.monster.position,
+            position: corpse.position,
             radius: USE_RADIUS,
         })
     }
@@ -115,8 +147,11 @@ impl Corpses {
         let Some(lying) = self.all.get(&id) else {
             return Ok(());
         };
-        let is_kept = (0.0..KEPT_FOR).contains(&(now - lying.since));
-        let is_theirs = lying.killer.is_none_or(|killer| killer == character);
+        let age = now - lying.since;
+        let is_kept = lying
+            .kept_for
+            .is_none_or(|kept_for| (0.0..kept_for).contains(&age));
+        let is_theirs = lying.first.is_none_or(|first| first == character);
         if is_theirs || lying.is_looted || !is_kept {
             return Ok(());
         }
@@ -144,7 +179,7 @@ impl Corpses {
             is_there
         });
         sightings.extend(self.all.iter().filter_map(|(id, lying)| {
-            let place = &lying.corpse.monster.position;
+            let place = &lying.corpse.position;
             let appeared = || Sighting::CorpseAppeared(lying.corpse.clone());
             viewer.look_at(*id, place, seen, appeared)
         }));
@@ -164,19 +199,48 @@ impl State {
         let corpse = Corpse {
             id,
             killer: session.map(|session| session.avatar.name.clone()),
-            monster,
+            position: monster.position,
+            of: Body::Monster(monster),
         };
         let lasts = if new.is_empty() { EMPTY_LASTS } else { LASTS };
         let lying = Lying {
             corpse: Arc::new(corpse),
-            killer,
+            first: killer,
+            kept_for: Some(KEPT_FOR),
             since: now,
             until: now + lasts,
+            lasts,
             is_looted: false,
             new: Some(new),
             is_in_store: false,
         };
         self.corpses.all.insert(id, lying);
+    }
+
+    /// The corpse of a player is there, with its items in the store.
+    fn add_player_corpse(&mut self, record: &CorpseRecord, position: Position, looks: Appearance) {
+        let corpse = Corpse {
+            id: record.id,
+            of: Body::Player(record.name.clone(), looks),
+            position,
+            killer: Some(record.killer.clone()),
+        };
+        let lying = Lying {
+            corpse: Arc::new(corpse),
+            first: Some(record.character_id),
+            // As in ACE, others can't until then.
+            kept_for: None,
+            since: record.since,
+            until: record.until,
+            // The clock can have been ahead by as long as it lasts, as with items on the
+            // ground.
+            lasts: 2.0 * (record.until - record.since),
+            is_looted: false,
+            new: None,
+            is_in_store: true,
+        };
+        self.corpses.all.insert(record.id, lying);
+        self.tell_near([position; 2], None);
     }
 
     /// Take away the corpses that were there for long enough. One that somebody looks into
@@ -198,7 +262,7 @@ impl State {
             if lying.is_in_store {
                 self.corpses.leftovers.insert(id);
             }
-            self.tell_near([lying.corpse.monster.position; 2], None);
+            self.tell_near([lying.corpse.position; 2], None);
         }
     }
 }
@@ -220,8 +284,23 @@ impl World {
         }
     }
 
+    /// Load the corpses of players, leave those that are late, and clear away what's gone.
+    pub(super) async fn go_on_with_stored_corpses(
+        &self,
+        store: &dyn Store,
+        now: f64,
+    ) -> Result<(), StoreError> {
+        if !self.try_load_corpses(store).await? {
+            return Ok(());
+        }
+        if self.has_leftovers() {
+            self.clear_corpses(store).await?;
+        }
+        self.leave_late_corpses(store, now).await
+    }
+
     /// Remove what was left in corpses that are gone.
-    pub(super) async fn clear_corpses(&self, store: &dyn Store) -> Result<(), StoreError> {
+    async fn clear_corpses(&self, store: &dyn Store) -> Result<(), StoreError> {
         let next = || self.lock().corpses.leftovers.first().copied();
         while let Some(id) = next() {
             let items = store.list_items(id).await?;
@@ -232,12 +311,78 @@ impl World {
                     return Ok(());
                 }
             }
+            if id >= FIRST_PLAYER_CORPSE_ID {
+                store.remove_corpse(id).await?;
+            }
             self.lock().corpses.leftovers.remove(&id);
         }
         Ok(())
     }
 
-    pub(super) fn has_leftovers(&self) -> bool {
+    /// Make sure that the world has the corpses of players that are stored, unless someone
+    /// else loads them. Returns whether it has them.
+    async fn try_load_corpses(&self, store: &dyn Store) -> Result<bool, StoreError> {
+        if !self.lock().corpses.are_loaded {
+            let Ok(turn) = self.corpses_known.try_lock() else {
+                return Ok(false);
+            };
+            self.load_corpses(turn, store).await?;
+        }
+        Ok(true)
+    }
+
+    async fn load_corpses(
+        &self,
+        _turn: MutexGuard<'_, ()>,
+        store: &dyn Store,
+    ) -> Result<(), StoreError> {
+        if self.lock().corpses.are_loaded {
+            return Ok(());
+        }
+        let stored = store.corpses().await?;
+        let mut state = self.lock();
+        state.corpses.are_loaded = true;
+        state.corpses.last_player_corpse = stored.iter().map(|record| record.id).max();
+        for record in stored {
+            match Position::from_text(&record.place) {
+                Some(position) => {
+                    let setup = CharacterSetup::from_raw(record.heritage_group, record.gender);
+                    state.add_player_corpse(&record, position, setup.into());
+                }
+                // Nobody can get there.
+                None => drop(state.corpses.leftovers.insert(record.id)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The ID for a new corpse of a player. `None` if there are none left.
+    pub(crate) async fn next_player_corpse(
+        &self,
+        store: &dyn Store,
+    ) -> Result<Option<u32>, StoreError> {
+        // Nobody waits for a turn if they're loaded.
+        let are_loaded = self.lock().corpses.are_loaded;
+        if !are_loaded {
+            let turn = self.corpses_known.lock().await;
+            self.load_corpses(turn, store).await?;
+        }
+        let last = &mut self.lock().corpses.last_player_corpse;
+        let next = last.map_or(FIRST_PLAYER_CORPSE_ID, |last| last + 1);
+        let next = (FIRST_PLAYER_CORPSE_ID..=LAST_PLAYER_CORPSE_ID)
+            .contains(&next)
+            .then_some(next);
+        *last = next.or(*last);
+        Ok(next)
+    }
+
+    /// The new corpse of a player is stored, so everyone can see it now.
+    pub(crate) fn lay_out(&self, record: &CorpseRecord, death: &Death) {
+        let looks = death.appearance.clone();
+        self.lock().add_player_corpse(record, death.position, looks);
+    }
+
+    fn has_leftovers(&self) -> bool {
         !self.lock().corpses.leftovers.is_empty()
     }
 }
@@ -252,8 +397,70 @@ impl Presence {
         id: u32,
     ) -> Option<Arc<Corpse>> {
         let corpse = state.corpses.get(id)?;
-        let sees =
-            self.seen_corpses.contains_key(&id) && here.can_see(&corpse.monster.position, true);
+        let sees = self.seen_corpses.contains_key(&id) && here.can_see(&corpse.position, true);
         sees.then(|| corpse.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    use super::*;
+    use crate::store::MemoryStore;
+
+    /// The time can be from a server whose clock was a bit ahead. Otherwise, players would
+    /// lose what's in there.
+    #[test]
+    fn corpses_of_players_stay_if_the_clock_was_set_back() {
+        let world = World::new();
+        let id = FIRST_PLAYER_CORPSE_ID;
+        let record = CorpseRecord {
+            id,
+            character_id: 1,
+            name: "Ari".into(),
+            heritage_group: 1,
+            gender: 1,
+            killer: "Tan Rat".into(),
+            place: Position::HOLTBURG.to_text(),
+            since: 10_000.0,
+            until: 13_600.0,
+        };
+        let looks = Appearance::default();
+        let mut state = world.lock();
+        state.add_player_corpse(&record, Position::HOLTBURG, looks);
+        for now in [9_999.0, 6_401.0, 13_599.0] {
+            state.go_on_with_corpses(now);
+            assert!(state.corpses.get(id).is_some(), "{now}");
+            assert_eq!(state.corpses.may_loot(now, 1, id), Ok(()));
+            assert!(state.corpses.may_loot(now, 2, id).is_err(), "{now}");
+        }
+        // But not for ages.
+        state.go_on_with_corpses(6_399.0);
+        assert!(state.corpses.get(id).is_none());
+    }
+
+    /// Whoever has the turn can be work of the same connection that calls this, which
+    /// doesn't go on in the meantime.
+    #[test]
+    fn upkeep_does_not_wait_for_others_who_load_corpses() {
+        let (world, store) = (World::new(), MemoryStore::new());
+        let mut context = Context::from_waker(Waker::noop());
+        let mut is_done = || {
+            let cleared = pin!(world.clear_ground(&store, 0.0));
+            cleared.poll(&mut context).is_ready()
+        };
+        let turn = world.corpses_known.try_lock().unwrap();
+        assert!(is_done());
+        drop(turn);
+        assert!(is_done());
+        // Someone still waits for their turn, but nobody needs it anymore.
+        let turn = world.corpses_known.try_lock().unwrap();
+        assert!(is_done());
+        let mut next = pin!(world.next_player_corpse(&store));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(next.as_mut().poll(&mut context).is_ready());
+        drop(turn);
     }
 }
