@@ -190,8 +190,7 @@ impl Connection {
             Fight::Turn { by, state, target } => self.build_turn(by, &state, target),
             Fight::Words { by, name, text } => self.build_spell_words(by, &name, &text),
             Fight::Effect { on, script, speed } => self.build_script(on, script, speed),
-            Fight::Swing(strike) => self.build_swing(&strike),
-            Fight::MonsterSwing(strike) => self.build_monster_swing(&strike),
+            Fight::Swing(strike) | Fight::MonsterSwing(strike) => self.build_swing(&strike),
             Fight::Casts { monster, state } => {
                 // It turned to its target.
                 let mut outputs = self.build_position(monster, &state);

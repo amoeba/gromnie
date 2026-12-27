@@ -14,6 +14,7 @@ use asheron_rs::enums::{AttackHeight, DamageLocation};
 
 use super::State;
 use super::chases::{GETTING_READY, Walk, Whereabouts};
+use super::clinging::Cling;
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
 use super::monster_magic::{KnownSpell, Plan};
@@ -96,6 +97,7 @@ impl Living {
 
     /// Start with another motion. Clients also hear where it is.
     pub(super) fn moves(&mut self, fights: bool) -> Snapshot {
+        self.cling = None;
         self.is_roused = fights;
         self.motions = self.motions.wrapping_add(1);
         self.positions = self.positions.wrapping_add(1);
@@ -147,6 +149,7 @@ impl State {
         // Each step makes the next one due later, so this ends. A swing with the pause
         // before it has three.
         const MOST_STEPS: usize = 6;
+        self.cling(id, now);
         for _ in 0..MOST_STEPS {
             let Some(living) = self.monsters.get_mut(id) else {
                 return;
@@ -328,11 +331,11 @@ impl State {
             living.stage = None;
             return;
         };
-        // Clients would move the monster to the player if it stuck to them like in
-        // retail. So it only turns to them.
         if let Some(there) = there {
             Arc::make_mut(&mut living.monster).position = here.facing(&there);
         }
+        // Near walls, it stays where it is, as the server doesn't know about those.
+        let clings = there.is_some_and(|there| living.may_go_to(&there));
         let speed = swing_speed(living.monster.quickness, UNARMED_TIME);
         let after = |seconds: f64| at + seconds / f64::from(speed);
         let strike = Strike {
@@ -341,7 +344,9 @@ impl State {
             command: attack.swing.command.clone(),
             speed,
             state: living.moves(true),
+            clings,
         };
+        living.cling = clings.then(|| Cling::to(target, at));
         living.stage = Some(Stage::Swinging {
             target,
             lands: Some(after(attack.swing.lands)),

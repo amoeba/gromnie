@@ -282,6 +282,8 @@ pub(crate) struct Strike {
     pub(crate) command: Command,
     pub(crate) speed: f32,
     pub(crate) state: Snapshot,
+    /// Whether they stay with the target for a moment.
+    pub(crate) clings: bool,
 }
 
 impl Fight {
@@ -953,6 +955,7 @@ impl State {
             command: swing.command,
             speed,
             state: own,
+            clings: true,
         };
         session.tell_own(Fight::Swing(strike.clone()));
         let strike = Strike {

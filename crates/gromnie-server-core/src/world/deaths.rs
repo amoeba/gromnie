@@ -174,6 +174,7 @@ impl Living {
         self.stage = None;
         self.plan = None;
         self.put_arrow_away();
+        self.cling = None;
         self.is_roused = false;
         self.provoked_by.clear();
         self.regeneration = Regeneration::default();
@@ -207,6 +208,8 @@ impl State {
     ///
     /// TODO: Patrons get some too.
     fn kill(&mut self, now: f64, id: u32) {
+        // It falls where clients have it.
+        self.cling(id, now);
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };

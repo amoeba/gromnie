@@ -44,6 +44,7 @@ pub(crate) mod casting;
 pub(crate) mod character_locks;
 pub(crate) mod chases;
 mod chests;
+mod clinging;
 pub(crate) mod containers;
 mod contracts;
 pub(crate) mod corpses;
@@ -1996,6 +1997,7 @@ mod tests {
                 target,
                 command: asheron_rs::enums::Command::Invalid,
                 speed: 1.0,
+                clings: false,
                 state: state_of_fighter,
             };
             let struck = |target| fights::Fight::Struck {
