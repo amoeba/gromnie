@@ -44,7 +44,7 @@ const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
 
 /// The same for changing the spell bars and what the spellbook shows. Each one
 /// writes to the database. The most that a player did at once in the retail
-/// captures would have needed 242.
+/// captures would have needed 241.
 const SPELL_BAR_CHANGES: (u32, f64) = (300, 1.0);
 
 /// The same for adding and changing pages. Those that stay the same don't count.

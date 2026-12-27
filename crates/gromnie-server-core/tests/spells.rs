@@ -297,7 +297,7 @@ async fn impossible_changes_to_spell_bars_do_nothing() {
     assert_eq!(test.enter().await.1, before);
 }
 
-/// The most that a player did at once in the captures would have needed 242.
+/// The most that a player did at once in the captures would have needed 241.
 #[tokio::test]
 async fn spell_bars_can_only_change_so_often() {
     let test = Test::new(MAGE).await;
