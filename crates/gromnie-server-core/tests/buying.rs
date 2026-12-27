@@ -129,7 +129,8 @@ async fn refused_purchases_say_why() {
 
 #[tokio::test]
 async fn only_vendors_nearby_sell_and_only_their_own_goods() {
-    let [orla, tomas] = temporary();
+    let [_, tomas] = temporary();
+    let orla = vendor();
     let second = NpcRecord {
         id: orla.id + 7,
         class: orla.class + 7,

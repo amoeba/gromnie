@@ -226,7 +226,7 @@ impl Definition {
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 15] {
+pub(crate) fn temporary() -> [Definition; 20] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -258,6 +258,13 @@ pub(crate) fn temporary() -> [Definition; 15] {
         bonded: None,
         quest: None,
         description: None,
+    };
+    let ingredient = |class, name: &str, plural: &str, icon, setup_id| Definition {
+        kind: ItemType::CRAFT_COOKING_BASE.bits(),
+        behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+        usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
+        target_kind: Some((ItemType::FOOD | ItemType::CRAFT_COOKING_BASE).bits()),
+        ..food(class, name, Some(plural), icon, setup_id)
     };
     // The file is the one that character creation has for this class, in the
     // client's data. Retail's items had many colors and shades: each has one that
@@ -351,6 +358,34 @@ pub(crate) fn temporary() -> [Definition; 15] {
             value: 10,
             burden: 25,
             ..book(365, "Parchment", 0x1310, 0x0200_0155, 1)
+        },
+        // TODO: retail's water also has a palette and textures, like the sacks.
+        Definition {
+            value: 2,
+            ..food(4746, "Water", Some("Flasks of Water"), 0x1CA8, 0x0200_00AB)
+        },
+        Definition {
+            value: 3,
+            ..ingredient(4761, "Flour", "Bags of Flour", 0x1A07, 0x0200_0606)
+        },
+        Definition {
+            value: 5,
+            ..ingredient(4760, "Dough", "Batches of Dough", 0x1A02, 0x0200_0600)
+        },
+        // Retail's could also hang on a hook in a house.
+        Definition {
+            plural: None,
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            value: 50,
+            burden: 150,
+            max_stack: 1,
+            ..ingredient(4754, "Baking Pan", "", 0x1A29, 0x0200_0601)
+        },
+        Definition {
+            value: 22,
+            burden: 75,
+            ..food(4709, "Apple Pie", Some("Apple Pies"), 0x19F6, 0x0200_060A)
         },
         // TODO: retail's also had palettes and textures, which matter when they're
         // held or lie on the ground.

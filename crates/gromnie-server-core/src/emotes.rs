@@ -155,6 +155,7 @@ impl Gesture {
 pub(crate) const BY_PLAYER: u16 = 0x8000;
 
 static LOG_OUT: Command = Command::LogOut;
+static CLAP: Command = Command::ClapHands;
 
 /// The animation for logging off. In the retail captures, it's never the
 /// player's doing.
@@ -163,6 +164,14 @@ pub(crate) fn log_out_command(number: u16) -> PackedMotionCommand {
         command_id: LOG_OUT.clone(),
         packed_sequence: number & !BY_PLAYER,
         speed: 1.0,
+    }
+}
+
+/// The clap of someone who crafts, for their own client. The server starts it.
+pub(crate) fn clap_command(number: u16) -> PackedMotionCommand {
+    PackedMotionCommand {
+        command_id: CLAP.clone(),
+        ..log_out_command(number)
     }
 }
 
@@ -188,6 +197,14 @@ impl Gestures {
         self.recent.rotate_left(1);
         self.recent[REMEMBERED - 1] = Some(gesture.command);
         self.count = self.count.wrapping_add(1);
+    }
+
+    /// Clap while crafting. To others, it looks like any other gesture.
+    pub(crate) fn clap(&mut self) {
+        self.add(&Gesture {
+            command: &CLAP,
+            number: 0,
+        });
     }
 
     /// Log off. That's the server's doing, so no client can ask for it.
