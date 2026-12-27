@@ -64,6 +64,8 @@ struct Lying {
     is_looted: bool,
     /// What's in it, until that's stored.
     new: Option<Vec<NewItem>>,
+    /// Whether the store can have something of it, even if nobody heard about that.
+    is_in_store: bool,
 }
 
 impl Lying {
@@ -172,6 +174,7 @@ impl State {
             until: now + lasts,
             is_looted: false,
             new: Some(new),
+            is_in_store: false,
         };
         self.corpses.all.insert(id, lying);
     }
@@ -192,7 +195,7 @@ impl State {
             let Some(lying) = self.corpses.all.remove(&id) else {
                 continue;
             };
-            if lying.new.is_none() {
+            if lying.is_in_store {
                 self.corpses.leftovers.insert(id);
             }
             self.tell_near([lying.corpse.monster.position; 2], None);
@@ -202,9 +205,13 @@ impl State {
 
 impl World {
     /// What has to be stored before the client can be told what's in this container, if
-    /// anything. Call `has_stored` after that.
+    /// anything. Call `has_stored` after that. From now on, the store counts as
+    /// having some of it.
     pub(crate) fn unstored(&self, container: u32) -> Option<Vec<NewItem>> {
-        self.lock().corpses.all.get(&container)?.new.clone()
+        let mut state = self.lock();
+        let lying = state.corpses.all.get_mut(&container)?;
+        lying.is_in_store = true;
+        lying.new.clone()
     }
 
     pub(crate) fn has_stored(&self, container: u32) {

@@ -437,3 +437,31 @@ async fn a_corpse_that_could_not_be_opened_is_still_kept_for_the_killer() {
     assert_eq!(news(&bo.send(use_object(corpse)).await), not_yet);
     assert_eq!(open(&mut ari, corpse).await.len(), 1);
 }
+
+#[tokio::test]
+async fn an_emptied_corpse_is_gone_soon_after_the_player_left() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let (mut bo, _) = visitor(&test, "bo").await;
+    let coins = open(&mut ari, corpse).await[0];
+    ari.send(put(coins, test.ari, 0)).await;
+    drop(ari);
+    let told = news(&pass(&test, &mut bo, 8));
+    assert!(told.contains(&Told::Vanishes(corpse)), "{told:?}");
+}
+
+#[tokio::test]
+async fn nothing_stays_in_the_store_after_a_failed_opening() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    // It was stored, but nobody heard about that.
+    test.store.lost_moves.store(true, Ordering::Relaxed);
+    ari.send(use_object(corpse)).await;
+    test.store.lost_moves.store(false, Ordering::Relaxed);
+    assert_eq!(test.store.inner.list_items(corpse).await.unwrap().len(), 1);
+    pass(&test, &mut ari, 301);
+    let (world, store) = (&test.server.world, &test.server.store);
+    world
+        .clear_ground(&**store, test.server.now())
+        .await
+        .unwrap();
+    assert_eq!(test.store.inner.list_items(corpse).await.unwrap(), []);
+}

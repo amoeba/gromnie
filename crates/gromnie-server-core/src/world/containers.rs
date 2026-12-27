@@ -43,9 +43,16 @@ pub(crate) enum Opening {
 /// Who looks into a container: a character, and the token of its connection.
 type Viewer = (u32, u64);
 
+struct Look {
+    viewer: Viewer,
+    /// Whether the viewer saw that there's nothing left in it, or `None` if they never
+    /// saw what's in it.
+    is_empty: Option<bool>,
+}
+
 /// The containers that somebody looks into, by ID. Nobody looks into two.
 #[derive(Default)]
-pub(super) struct Opened(BTreeMap<u32, Viewer>);
+pub(super) struct Opened(BTreeMap<u32, Look>);
 
 impl Opened {
     pub(super) fn has(&self, container: u32) -> bool {
@@ -54,8 +61,21 @@ impl Opened {
 
     fn by(&self, viewer: Viewer) -> Option<u32> {
         let mut opened = self.0.iter();
-        let found = opened.find(|(_, other)| **other == viewer);
+        let found = opened.find(|(_, look)| look.viewer == viewer);
         found.map(|(container, _)| *container)
+    }
+
+    fn is_by(&self, container: u32, viewer: Viewer) -> bool {
+        let look = self.0.get(&container);
+        look.is_some_and(|look| look.viewer == viewer)
+    }
+
+    /// The viewer sees that this container is empty, or that it isn't.
+    fn shows(&mut self, container: u32, viewer: Viewer, is_empty: bool) {
+        let look = self.0.get_mut(&container);
+        if let Some(look) = look.filter(|look| look.viewer == viewer) {
+            look.is_empty = Some(is_empty);
+        }
     }
 }
 
@@ -84,9 +104,9 @@ impl State {
         self.corpses.closed(now, id, is_empty);
     }
 
-    fn close(&mut self, now: f64, id: u32, is_empty: Option<bool>) {
-        if self.opened.0.remove(&id).is_some() {
-            self.closed(now, id, is_empty);
+    fn close(&mut self, now: f64, id: u32) {
+        if let Some(look) = self.opened.0.remove(&id) {
+            self.closed(now, id, look.is_empty);
         }
     }
 
@@ -96,7 +116,8 @@ impl State {
         if self.opened.0.is_empty() {
             return;
         }
-        let is_there = |container: &u32, (character, token): &Viewer| {
+        let is_there = |container: &u32, look: &Look| {
+            let (character, token) = &look.viewer;
             let container = self.container(*container);
             let session = self.sessions.get(character);
             let session = session.filter(|it| it.token == *token && it.leaves_at.is_none());
@@ -105,10 +126,10 @@ impl State {
             })
         };
         let opened = self.opened.0.iter();
-        let deserted = opened.filter(|(id, viewer)| !is_there(id, viewer));
+        let deserted = opened.filter(|(id, look)| !is_there(id, look));
         let deserted: Vec<u32> = deserted.map(|(id, _)| *id).collect();
         for id in deserted {
-            self.close(now, id, None);
+            self.close(now, id);
         }
     }
 }
@@ -147,13 +168,9 @@ impl Presence {
             return None;
         };
         let viewer = (self.character, self.token);
-        let was_empty = |id: u32| {
-            let contents = contents.as_ref().filter(|it| it.container == id);
-            contents.map(|it| it.items.is_empty())
-        };
         // Whoever walked away can still close it.
-        if state.opened.0.get(&id) == Some(&viewer) {
-            state.close(now, id, was_empty(id));
+        if state.opened.is_by(id, viewer) {
+            state.close(now, id);
             return Some(Opening::Closed);
         }
         let refusal = if !here.can_reach(&container.position) {
@@ -176,32 +193,39 @@ impl Presence {
         }
         let instead_of = state.opened.by(viewer);
         if let Some(other) = instead_of {
-            state.close(now, other, was_empty(other));
+            state.close(now, other);
         }
-        state.opened.0.insert(id, viewer);
+        let look = Look {
+            viewer,
+            is_empty: None,
+        };
+        state.opened.0.insert(id, look);
         Some(Opening::Opened { instead_of })
     }
 
     /// The player doesn't look into this container anymore, if they did.
     pub(crate) fn close(&mut self, now: f64, id: u32) {
         let viewer = (self.character, self.token);
-        let contents = self.contents.take_if(|it| it.container == id);
+        self.contents.take_if(|it| it.container == id);
         let mut state = self.world.lock();
-        if state.opened.0.get(&id) == Some(&viewer) {
-            state.close(now, id, contents.map(|it| it.items.is_empty()));
+        if state.opened.is_by(id, viewer) {
+            state.close(now, id);
         }
     }
 
     /// The player couldn't look into it after all. That doesn't count as closing it.
     pub(crate) fn give_up_opening(&self, id: u32) {
         let mut state = self.world.lock();
-        if state.opened.0.get(&id) == Some(&(self.character, self.token)) {
+        if state.opened.is_by(id, (self.character, self.token)) {
             state.opened.0.remove(&id);
         }
     }
 
     /// The client is told that this is in the container which the player opened.
     pub(crate) fn look_into(&mut self, container: u32, items: Vec<Item>) {
+        let viewer = (self.character, self.token);
+        let is_empty = items.is_empty();
+        self.world.lock().opened.shows(container, viewer, is_empty);
         self.contents = Some(Contents { container, items });
     }
 
@@ -211,7 +235,7 @@ impl Presence {
         contents.items.iter().find(|it| it.id == item)?;
         let state = self.world()?;
         let id = contents.container;
-        if state.opened.0.get(&id) != Some(&(self.character, self.token)) {
+        if !state.opened.is_by(id, (self.character, self.token)) {
             // It was closed since then, so the item can be anywhere.
             return None;
         }
@@ -239,13 +263,16 @@ impl Presence {
                 left.is_some()
             });
         }
+        let viewer = (self.character, self.token);
+        let (container, is_empty) = (contents.container, contents.items.is_empty());
+        self.world.lock().opened.shows(container, viewer, is_empty);
     }
 
     /// An item in the container that the player looks into.
     pub(super) fn item_inside(&self, state: &State, id: u32) -> Option<&Item> {
         let contents = self.contents.as_ref()?;
-        let viewer = state.opened.0.get(&contents.container);
-        let looks = viewer == Some(&(self.character, self.token));
+        let viewer = (self.character, self.token);
+        let looks = state.opened.is_by(contents.container, viewer);
         let mut items = contents.items.iter().filter(|_| looks);
         items.find(|item| item.id == id)
     }
