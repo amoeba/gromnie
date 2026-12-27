@@ -522,19 +522,24 @@ impl Presence {
         Some(session.body.footing())
     }
 
+    fn lying<'a>(&self, state: &'a State, id: u32) -> Option<&'a Lying> {
+        let seen = self.seen_items.get(&id)?;
+        let lying = state.ground.items.get(&id)?;
+        (seen.token == lying.token).then_some(lying)
+    }
+
+    /// Where an item lies that the client was told about.
+    pub(super) fn lying_in_sight(&self, state: &State, id: u32) -> Option<Spot> {
+        self.lying(state, id).map(|lying| lying.spot)
+    }
+
     /// An item on the ground that the character can pick up, where it lies, and why
     /// if the world has it there. Do this during a `Turn`.
     pub(crate) fn reach_for(&self, id: u32) -> Result<Found, OutOfReach> {
         let state = self.world().ok_or(OutOfReach::Unknown)?;
         let session = state.sessions.get(&self.character);
         let here = session.ok_or(OutOfReach::Unknown)?.body.position();
-        let lying = state.ground.items.get(&id);
-        let lying = lying
-            .filter(|lying| {
-                let seen = self.seen_items.get(&id);
-                seen.is_some_and(|seen| seen.token == lying.token)
-            })
-            .ok_or(OutOfReach::Unknown)?;
+        let lying = self.lying(&state, id).ok_or(OutOfReach::Unknown)?;
         if !here.can_reach(&lying.spot.position) {
             return Err(OutOfReach::TooFar);
         }

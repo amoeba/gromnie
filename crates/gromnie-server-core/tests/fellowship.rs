@@ -1239,15 +1239,17 @@ async fn raising_vitals_again_and_again_sends_few_updates() {
     assert_eq!(leader.pushed(), []);
     server.wait(1);
     server.world.expire(server.now());
-    let last = vitals(&leader.pushed());
-    assert_eq!(last.len(), 1);
+    // By now, others got some stamina back.
+    let mut last = vitals(&leader.pushed());
+    last.retain(|(id, _)| *id == second.id);
     let seen = leader.act(UPDATE_REQUEST, 1).await;
     let health = only_update(&seen).members.table[&ObjectId(second.id)].max_health;
     assert_eq!(last, [(second.id, [health, 60, 60])]);
     assert!(health > 56);
+    // Then they only hear that all of them got some health, stamina and mana back.
     server.wait(60);
     server.world.expire(server.now());
-    assert_eq!(leader.pushed(), []);
+    assert_eq!(vitals(&leader.pushed()).len(), 3);
 }
 
 #[tokio::test]

@@ -396,7 +396,7 @@ async fn only_the_last_page_that_a_client_asked_for_waits() {
     let answer = told(&ari.send(ask_for_page(book, 1)).await);
     assert_eq!(number_of(&answer), 1);
     keep_current(&test);
-    assert_eq!(ari.pushed(), []);
+    assert_eq!(ari.news(), []);
 }
 
 /// Hosts stop waiting for news whenever something else happens, and start again.

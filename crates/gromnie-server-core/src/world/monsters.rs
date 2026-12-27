@@ -9,6 +9,7 @@ use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
 use crate::monsters::Monster;
 use crate::movement::Position;
+use crate::regeneration::Regeneration;
 use crate::store::{Store, StoreError};
 
 /// A monster in the world, and what happened to it.
@@ -21,6 +22,7 @@ pub(super) struct Living {
     pub(super) is_roused: bool,
     /// The number of its latest motion.
     pub(super) motions: u16,
+    pub(super) regeneration: Regeneration,
 }
 
 /// All monsters, by ID.
@@ -30,6 +32,10 @@ pub(super) struct Monsters(BTreeMap<u32, Living>);
 impl Monsters {
     pub(super) fn has(&self, id: u32) -> bool {
         self.0.contains_key(&id)
+    }
+
+    pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Living> {
+        self.0.values_mut()
     }
 
     pub(super) fn get_mut(&mut self, id: u32) -> Option<&mut Living> {
@@ -109,6 +115,7 @@ impl World {
                 stage: None,
                 is_roused: false,
                 motions: 0,
+                regeneration: Regeneration::default(),
                 monster: Arc::new(monster),
             };
             monsters.insert(id, living);

@@ -1,5 +1,6 @@
 //! What takes a character some time: an NPC goes on talking after a pause, and a
-//! craft is done after a clap. A host waits for that, as there are no timers here.
+//! craft is done after a clap, and someone who doesn't get to where they walk stops. A
+//! host waits for that, as there are no timers here.
 
 use std::time::Duration;
 
@@ -14,7 +15,13 @@ impl Connection {
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
-        talks.chain(craft).chain(turning).chain(reading).min()
+        let errand = self.errand.as_ref().map(|it| it.time_left(now));
+        talks
+            .chain(craft)
+            .chain(turning)
+            .chain(reading)
+            .chain(errand)
+            .min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
@@ -28,6 +35,11 @@ impl Connection {
             if self.is_in_world() {
                 outputs.extend(self.finish_reading(&reading).await);
             }
+            return outputs;
+        }
+        let errand = self.errand.as_ref().map(|it| it.time_left(now));
+        if errand.is_some_and(|left| left.is_zero()) {
+            outputs.extend(self.settle_errand().await);
             return outputs;
         }
         let craft = self

@@ -40,7 +40,7 @@ const MISS: u32 = GameEvent::CombatHandleEvasionAttackerNotificationEvent as u32
 const DESCRIPTION: u32 = GameEvent::LoginPlayerDescription as u32;
 const HURT: u32 = GameEvent::CombatHandleDefenderNotificationEvent as u32;
 const EVADED: u32 = GameEvent::CombatHandleEvasionDefenderNotificationEvent as u32;
-const OWN_HEALTH: u32 = 0x02E9;
+const OWN_LEVEL: u32 = 0x02E9;
 const DONE: u32 = GameEvent::CombatHandleAttackDoneEvent as u32;
 const BEGAN: u32 = GameEvent::CombatHandleCommenceAttackEvent as u32;
 
@@ -310,7 +310,9 @@ async fn a_player_fights_until_they_stop() {
     let miss: CombatHandleEvasionAttackerNotificationEvent = read(&misses[0]);
     assert_eq!(miss.defender_name, "Drudge Skulker");
     let left = health(&mut ari, monster.id).await;
-    assert!((left - (1000 - damage) as f32 / 1000.0).abs() < 1e-6);
+    // It got 1 back every 75 seconds at most.
+    let back = (left * 1000.0).round() as u32 + damage - 1000;
+    assert!(back <= 3, "{back}");
 
     // Both hear and see each hit. Misses have neither.
     for received in [&received, &seen] {
@@ -645,9 +647,9 @@ fn all<T: asheron_rs::readers::ACDataType>(received: &[Received], opcode: u32) -
 
 /// What the client is told about its own health.
 fn own_health(received: &[Received]) -> Vec<u32> {
-    let levels = all::<QualitiesPrivateUpdateAttribute2ndLevel>(received, OWN_HEALTH);
-    assert!(levels.iter().all(|it| it.key == CurVitalId::CurrentHealth));
-    levels.iter().map(|it| it.value).collect()
+    let levels = all::<QualitiesPrivateUpdateAttribute2ndLevel>(received, OWN_LEVEL).into_iter();
+    let health = levels.filter(|it| it.key == CurVitalId::CurrentHealth);
+    health.map(|it| it.value).collect()
 }
 
 /// Get someone hurt, and return how much health they have left.
@@ -719,10 +721,9 @@ async fn monsters_attack_players_who_come_close() {
     let evaded: CombatHandleEvasionDefenderNotificationEvent = read(&evaded[0]);
     assert_eq!(evaded.attacker_name, "Drudge Skulker");
     let mut health = 50;
-    let levels = own_health(&received);
-    assert_eq!(levels.len(), hits.len());
+    let mut levels = own_health(&received).into_iter().peekable();
     let mut blood = all::<EffectsPlayScriptType>(&received, SCRIPT).into_iter();
-    for (hit, level) in hits.iter().zip(levels) {
+    for hit in &hits {
         let hit: CombatHandleDefenderNotificationEvent = read(hit);
         assert_eq!(hit.attacker_name, "Drudge Skulker");
         assert_eq!(hit.type_, DamageType::BLUDGEONING);
@@ -730,8 +731,10 @@ async fn monsters_attack_players_who_come_close() {
         assert!((1..=7).contains(&hit.damage), "{}", hit.damage);
         assert_eq!(hit.critical, hit.damage > 3);
         assert_eq!(hit.damage_percent, f64::from(hit.damage) / 55.0);
+        // The player may have got some back.
+        health += u32::from(levels.next_if_eq(&(health + 1)).is_some());
         health = u32::max(health - hit.damage, 1);
-        assert_eq!(level, health);
+        assert_eq!(levels.next(), Some(health));
 
         let blood = blood.next().expect("blood for each hit");
         assert_eq!(blood.object_id.0, id);
@@ -757,7 +760,7 @@ async fn monsters_attack_players_who_come_close() {
     }
     // Only the player who's in the fight hears about the rest.
     assert!(events(&seen, HURT).is_empty() && events(&seen, EVADED).is_empty());
-    assert!(own_health(&seen).is_empty());
+    assert!(own_health(&seen).iter().all(|health| *health > 50));
 }
 
 /// Clients take a number that's much too high for an old one, and don't show the

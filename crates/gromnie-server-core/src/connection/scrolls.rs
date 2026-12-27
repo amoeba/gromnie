@@ -50,15 +50,19 @@ impl Connection {
         if self.is_busy() {
             return Err(WeenieError::YoureTooBusy);
         }
+        // The client stops walking to read.
+        let mut outputs = self.end_errand();
         let now = (self.now_fn)();
-        let state = self.presence.as_ref().and_then(|it| it.read(now));
-        let state = state.ok_or(WeenieError::YoureTooBusy)?;
+        let Some(state) = self.presence.as_ref().and_then(|it| it.read(now)) else {
+            outputs.extend(self.build_use_done(WeenieError::YoureTooBusy));
+            return Ok(Some(outputs));
+        };
         self.reading = Some(Reading {
             scroll: id,
             ends_at: now + READING_TIME,
         });
         // If they were ready to fight, the client is told first that they aren't.
-        let mut outputs = self.drain_mailbox();
+        outputs.extend(self.drain_mailbox());
         outputs.extend(self.build_own_motion(&state, &state.motion));
         Ok(Some(outputs))
     }

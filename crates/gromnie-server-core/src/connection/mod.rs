@@ -22,6 +22,7 @@ mod combat;
 mod contracts;
 mod crafting;
 mod effects;
+mod errands;
 mod examine;
 mod fellowship;
 mod fixtures;
@@ -111,6 +112,8 @@ pub struct Connection {
     crafting: Option<crafting::Crafting>,
     /// The scroll that the character reads.
     reading: Option<scrolls::Reading>,
+    /// What to do once the character has walked there.
+    errand: Option<errands::Errand>,
     /// The number of the last dialog about that.
     last_question: u32,
     /// While the character becomes a Player Killer Lite.
@@ -143,6 +146,7 @@ impl Connection {
             waiting: None,
             crafting: None,
             reading: None,
+            errand: None,
             last_question: 0,
             turning: None,
             login: None,

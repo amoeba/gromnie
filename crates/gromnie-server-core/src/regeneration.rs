@@ -1,0 +1,124 @@
+//! How health, stamina and mana come back over time.
+//!
+//! The rates are those of ACE World 0.9.296 (properties 1 and 3 to 5 of classes 1, 7 and
+//! 4131), and the rules are ACE's (`WorldObjects/Creature_Vitals.cs`, at commit
+//! 5929bee). Retail captures from January 2017 agree: it happened about every 5
+//! seconds, many characters got 1 mana each time, and either 3 stamina, or 1 and 2 by
+//! turns, which is half of that.
+
+use crate::experience::VITALS_COUNT;
+use crate::movement::{Forward, Motion};
+use crate::skills::{ENDURANCE, STRENGTH};
+
+/// The time between two gains, in seconds.
+const BEAT: f64 = 5.0;
+/// What players gain each time: health, stamina and mana.
+const PLAYERS: [f64; VITALS_COUNT] = [0.3, 3.0, 1.0];
+/// How much health monsters gain each time. Both of those that there are have the same.
+pub(crate) const MONSTERS: f64 = 0.067;
+
+/// When someone gains something next, and what they have of it so far.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Regeneration {
+    next_at: Option<f64>,
+    /// Parts of a point, for each vital.
+    parts: [f64; VITALS_COUNT],
+}
+
+impl Regeneration {
+    /// How many times something is due by now. The first time is a `BEAT` after the
+    /// first call. It can be more than one if nobody asked for a while.
+    pub(crate) fn beats(&mut self, now: f64) -> u32 {
+        // The clock may have been set back.
+        let next_at = self.next_at.filter(|at| *at <= now + BEAT);
+        let next_at = next_at.unwrap_or(now + BEAT);
+        let beats = if next_at <= now {
+            ((now - next_at) / BEAT).floor() + 1.0
+        } else {
+            0.0
+        };
+        self.next_at = Some(next_at + beats * BEAT);
+        beats as u32
+    }
+
+    /// The new value of a vital that gets this much each time.
+    pub(crate) fn gain(&mut self, index: usize, rate: f64, beats: u32, from: [u32; 2]) -> u32 {
+        let [current, max] = from;
+        if current >= max {
+            return current;
+        }
+        let part = self.parts[index] + rate * f64::from(beats);
+        self.parts[index] = part.fract();
+        current.saturating_add(part as u32).min(max)
+    }
+}
+
+/// How much of each vital a player gains each time. Those who are strong and above all
+/// enduring get more health, and those who fight or run get less health and stamina.
+///
+/// TODO: Resting, spells and augmentations, which gave more.
+pub(crate) fn rates(attributes: &[u32], motion: &Motion) -> [f64; VITALS_COUNT] {
+    let fitness = f64::from(attributes[STRENGTH]) + 2.0 * f64::from(attributes[ENDURANCE]);
+    let fitness = (1.0 + (fitness - 200.0) / 600.0).clamp(1.0, 2.1);
+    let is_busy = motion.stance.fights() || motion.forward == Some(Forward::Run);
+    let pace = if is_busy { 0.5 } else { 1.0 };
+    let [health, stamina, mana] = PLAYERS;
+    [health * fitness * pace, stamina * pace, mana]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::movement::Stance;
+
+    #[test]
+    fn it_happens_every_five_seconds() {
+        let mut regeneration = Regeneration::default();
+        let beats =
+            [100.0, 104.9, 105.0, 105.2, 110.1, 130.0, 131.0].map(|now| regeneration.beats(now));
+        assert_eq!(beats, [0, 0, 1, 0, 1, 4, 0]);
+        assert_eq!(regeneration.beats(50.0), 0, "the clock was set back");
+        assert_eq!(regeneration.beats(55.0), 1);
+    }
+
+    #[test]
+    fn parts_of_a_point_add_up() {
+        let mut regeneration = Regeneration::default();
+        let mut stamina = 50;
+        let gained = [(); 4].map(|()| {
+            stamina = regeneration.gain(1, 1.5, 1, [stamina, 60]);
+            stamina
+        });
+        assert_eq!(gained, [51, 53, 54, 56]);
+        assert_eq!(regeneration.gain(1, 3.0, 1, [59, 60]), 60);
+        assert_eq!(
+            regeneration.gain(1, 3.0, 1, [70, 60]),
+            70,
+            "nothing is lost"
+        );
+        assert_eq!(regeneration.gain(0, 0.067, 15, [1, 42]), 2);
+        assert_eq!(regeneration.gain(0, 0.067, u32::MAX, [1, 42]), 42);
+    }
+
+    #[test]
+    fn fit_players_heal_faster_and_busy_ones_slower() {
+        let still = Motion::default();
+        assert_eq!(rates(&[10; 6], &still), PLAYERS);
+        // Strength 100 and endurance 100: 100 more than 200
+        let health = rates(&[100; 6], &still)[0];
+        assert!((health - 0.35).abs() < 1e-9, "{health}");
+        let health = rates(&[u32::MAX; 6], &still)[0];
+        assert!((health - 0.63).abs() < 1e-9, "{health}");
+        let runs = Motion {
+            forward: Some(Forward::Run),
+            ..still
+        };
+        let fights = Motion {
+            stance: Stance::BareHands,
+            ..still
+        };
+        for busy in [runs, fights] {
+            assert_eq!(rates(&[10; 6], &busy), [0.15, 1.5, 1.0]);
+        }
+    }
+}

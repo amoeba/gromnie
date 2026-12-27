@@ -19,6 +19,7 @@ use crate::protocol::{
     GAME_ACTION_MOVEMENT_MOVE_TO_STATE, OPCODE_MOVEMENT_POSITION_EVENT,
     OPCODE_MOVEMENT_SET_OBJECT_MOVEMENT, OPCODE_MOVEMENT_VECTOR_UPDATE,
 };
+use crate::world::errands::{ITEM_RADIUS, Manner};
 use crate::world::fights::Strike;
 use crate::world::{Avatar, Changes, Presence};
 
@@ -156,10 +157,24 @@ fn describe_swing(strike: &Strike) -> MovementDataType0 {
     data
 }
 
-/// Someone walks up to something to hit it. The numbers are what retail sent for
+/// Someone walks up to something. The numbers are what retail sent for
 /// that, apart from how fast they run.
-fn describe_approach(state: &Snapshot, target: u32, at: &Position) -> MovementDataType6 {
+fn describe_approach(
+    state: &Snapshot,
+    target: u32,
+    at: &Position,
+    manner: Manner,
+) -> MovementDataType6 {
     let [x, y, z] = at.origin;
+    // The first ones are flags that ACE names in MovementParams. asheron-rs has no names
+    // for them. ACE has none for the upper half either, which had one of two values in
+    // the captures.
+    let (bitmember, distance_to_object, min_distance, fail_distance, animation_speed) = match manner
+    {
+        Manner::Attack => (0x0041_EFF0, 0.5, 0.1, CHARGING_RANGE, 1.5),
+        Manner::Use(radius) => (0x0041_EE4F, radius, 0.0, f32::MAX, 1.0),
+        Manner::PickUp => (0x0041_EE0F, ITEM_RADIUS, 0.0, f32::MAX, 1.0),
+    };
     MovementDataType6 {
         object_movement_sequence: state.sequences.movement,
         object_server_control_sequence: state.sequences.server_control,
@@ -172,13 +187,11 @@ fn describe_approach(state: &Snapshot, target: u32, at: &Position) -> MovementDa
             location: Vector3 { x, y, z },
         },
         move_to_params: MoveToMovementParameters {
-            // Flags that ACE names in MovementParams. asheron-rs has no names for
-            // them. This is the value in all of the captures.
-            bitmember: 0x0041_EFF0,
-            distance_to_object: 0.5,
-            min_distance: 0.1,
-            fail_distance: CHARGING_RANGE,
-            animation_speed: 1.5,
+            bitmember,
+            distance_to_object,
+            min_distance,
+            fail_distance,
+            animation_speed,
             walk_run_threshold: 15.0,
             desired_heading: 0.0,
         },
@@ -241,11 +254,17 @@ impl Connection {
             }
             outputs.extend(self.build_correction(correction));
         }
+        let passes = matches!(followed.passage, Some(Ok(_)));
         if let Some(passage) = followed.passage {
             outputs.extend(self.build_passage(passage));
         }
         self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
+        outputs.extend(if passes {
+            self.end_errand()
+        } else {
+            self.go_on_with_errand(followed.takes_over).await
+        });
         outputs
     }
 
@@ -267,10 +286,10 @@ impl Connection {
         }
         let (id, actor_name) = self.actor_identity();
         self.log(&format!("Teleporting {actor_name} ({id}) via {name}"));
+        let mut outputs = self.end_errand();
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let correction = presence.and_then(|presence| go(presence, now));
-        let mut outputs = Vec::new();
         if let Some(correction) = correction {
             outputs.extend(self.build_correction(correction));
         }
@@ -368,8 +387,9 @@ impl Connection {
         state: &Snapshot,
         target: u32,
         at: &Position,
+        manner: Manner,
     ) -> Vec<Vec<u8>> {
-        let data = describe_approach(state, target, at);
+        let data = describe_approach(state, target, at, manner);
         self.build_fighter(by, state, MovementData::Type6(data))
     }
 

@@ -534,7 +534,7 @@ pub fn flinrala() -> NpcRecord {
     NpcRecord {
         cell: SPAWN_CELL,
         x,
-        y: y + 4.5,
+        y: y + 4.0,
         z,
         ..flinrala
     }
