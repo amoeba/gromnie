@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::deaths::{Fate, Harm};
+use super::enchantments::Imperiled;
 use super::fights::Watched;
 use super::foes::Stage;
 use super::view::{Shown, Viewer};
@@ -28,6 +29,7 @@ pub(super) struct Living {
     /// The number of its latest motion.
     pub(super) motions: u16,
     pub(super) regeneration: Regeneration,
+    pub(super) imperiled: Option<Imperiled>,
 }
 
 /// All monsters, by ID.
@@ -56,6 +58,11 @@ impl Monsters {
     pub(super) fn living(&self, id: u32) -> Option<&Monster> {
         let living = self.0.get(&id).filter(|it| it.is_alive())?;
         Some(&living.monster)
+    }
+
+    /// What a spell adds to a monster's armor now.
+    pub(super) fn more_armor(&self, id: u32, now: f64) -> f32 {
+        self.0.get(&id).map_or(0.0, |it| it.more_armor(now))
     }
 
     /// Where a living monster stands.
@@ -150,6 +157,7 @@ impl World {
                 is_roused: false,
                 motions: 0,
                 regeneration: Regeneration::default(),
+                imperiled: None,
                 monster,
             };
             monsters.insert(id, living);

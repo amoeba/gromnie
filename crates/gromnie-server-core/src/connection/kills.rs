@@ -3,21 +3,27 @@
 
 use std::time::Duration;
 
+use asheron_rs::enums::GameEvent;
+use asheron_rs::gameevents::MagicPurgeEnchantments;
+
 use super::Connection;
 use super::hand_ins::Talk;
 use super::waking::time_left;
 use crate::experience::CharacterStats;
+use crate::world::deaths::Earned;
 
 /// How long to wait after the store failed, in seconds.
-const RETRY_AFTER: f64 = 5.0;
+pub(super) const RETRY_AFTER: f64 = 5.0;
 
 impl Connection {
-    /// How long until there's experience to store, if there is any. While the character
+    /// How long until there's something to store that happened in fights: experience, or
+    /// a death, which ends all spells. That waits until the character is back, as retail
+    /// told players then. While the character
     /// logs off, that's up to `store_log_off`. It can hold the character's lock, and
     /// doesn't go on while this connection waits for that.
     pub(super) fn earned_in(&self, now: f64) -> Option<Duration> {
         let has_earned = self.presence.as_ref().is_some_and(|it| it.has_earned());
-        let is_mine = has_earned && self.logging_off.is_none();
+        let is_mine = has_earned && self.logging_off.is_none() && !self.is_falling();
         is_mine.then(|| time_left(self.earning_waits_until, now, RETRY_AFTER))
     }
 
@@ -35,10 +41,11 @@ impl Connection {
         let earned = self.world.take_earned(id);
         let change = |stats: &mut CharacterStats| {
             let before = (stats.granted_level(), stats.total_experience);
-            stats.gain_experience(earned);
-            (before.0, stats.total_experience - before.1)
+            stats.gain_experience(earned.experience);
+            let is_purged = earned.has_died && stats.enchantments.purge();
+            (before.0, stats.total_experience - before.1, is_purged)
         };
-        let Some((stats, (before, gained))) = self.update_stats(id, change).await else {
+        let Some((stats, (before, gained, is_purged))) = self.update_stats(id, change).await else {
             self.world.return_earned(id, earned);
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
@@ -54,7 +61,12 @@ impl Connection {
         let granted = granted.fold(before, u32::max);
         let told = stats.without_experience(untold, granted);
         let old_level = told.without_experience(gained, granted).level;
-        self.build_gain(gained, old_level, &told)
+        let mut outputs = self.build_gain(gained, old_level, &told);
+        if is_purged {
+            let content = MagicPurgeEnchantments {};
+            outputs.extend(self.build_event(GameEvent::MagicPurgeEnchantments, &content));
+        }
+        outputs
     }
 
     /// Store what the character `id` earned before it left, without telling anyone. If
@@ -65,10 +77,15 @@ impl Connection {
             return;
         }
         let earned = self.world.take_earned(id);
-        if earned == 0 {
+        if earned == Earned::default() {
             return;
         }
-        let stored = self.update_stats(id, |stats| stats.gain_experience(earned));
+        let stored = self.update_stats(id, |stats| {
+            stats.gain_experience(earned.experience);
+            if earned.has_died {
+                stats.enchantments.purge();
+            }
+        });
         if stored.await.is_none() {
             self.world.return_earned(id, earned);
         }

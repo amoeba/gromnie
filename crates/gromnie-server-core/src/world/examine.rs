@@ -9,6 +9,7 @@ use super::corpses::Corpse;
 use super::homes::Tenancy;
 use super::{Door, News, Presence, Session, State};
 use crate::examine::{Disclosure, Sheet, Traits, chance};
+use crate::experience::CharacterStats;
 use crate::experience::VITALS_COUNT;
 use crate::fixtures::Fixture;
 use crate::items::Stack;
@@ -29,6 +30,8 @@ const FAILURE_LASTS: f64 = 5.0;
 pub(super) struct Details {
     pub(super) traits: Traits,
     disclosure: Disclosure,
+    /// What the traits come from. Its vitals and its settings can be older ones.
+    pub(super) stats: CharacterStats,
     /// When the character was created, in seconds.
     created_at: Option<f64>,
     /// How many seconds it had been played, and when that was.
@@ -36,20 +39,33 @@ pub(super) struct Details {
 }
 
 impl Details {
-    pub(super) fn new(traits: Traits, disclosure: Disclosure) -> Self {
+    pub(super) fn new(stats: CharacterStats) -> Self {
         Self {
-            traits,
-            disclosure,
+            traits: Traits::of(&stats),
+            disclosure: stats.disclosure,
+            stats,
             created_at: None,
             age: None,
         }
     }
 
-    fn age(&self, now: f64) -> Option<u32> {
+    pub(super) fn age(&self, now: f64) -> Option<u32> {
+        let (seconds, more) = self.exact_age(now)?;
+        Some(seconds.saturating_add(more as u32))
+    }
+
+    /// How many seconds until the character has been played for `age` seconds.
+    pub(super) fn time_until(&self, now: f64, age: u32) -> Option<f64> {
+        let (seconds, more) = self.exact_age(now)?;
+        Some((f64::from(age) - f64::from(seconds) - more).max(0.0))
+    }
+
+    /// When it was stored last, and the seconds since then.
+    fn exact_age(&self, now: f64) -> Option<(u32, f64)> {
         let (seconds, at) = self.age?;
         // As much as will count when it's stored, so that it never goes back. The
         // time since then is negative if the clock was set back.
-        Some(seconds.saturating_add((now - at).clamp(0.0, MAX_STEP) as u32))
+        Some((seconds, (now - at).clamp(0.0, MAX_STEP)))
     }
 }
 
@@ -241,17 +257,6 @@ impl Presence {
             .is_some()
     }
 
-    /// Change what others see when they examine this character. Its vitals stay as
-    /// they are, as `traits` doesn't have those from after a fight.
-    pub(crate) fn set_traits(&self, traits: Traits) {
-        self.change_details(|details| {
-            details.traits = Traits {
-                vitals: details.traits.vitals,
-                ..traits
-            };
-        });
-    }
-
     /// What the character's vitals are now.
     pub(crate) fn vitals(&self) -> Option<[u32; VITALS_COUNT]> {
         let state = self.world()?;
@@ -435,7 +440,7 @@ mod tests {
 
     #[test]
     fn the_age_counts_no_more_than_the_clock_does() {
-        let mut details = Details::new(Traits::of(&CharacterStats::new()), Disclosure::default());
+        let mut details = Details::new(CharacterStats::new());
         assert_eq!(details.age(5.0), None);
         details.age = Some((100, 50.0));
         assert_eq!(details.age(60.9), Some(110));

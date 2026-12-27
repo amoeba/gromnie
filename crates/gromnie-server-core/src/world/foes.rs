@@ -319,7 +319,6 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
-    use crate::examine::Traits;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::monsters::{MonsterRecord, temporary};
@@ -571,8 +570,9 @@ mod tests {
         let mut player = play(&world, 0.0, 1);
         pass(&world, &mut player, 0.0, 10.0, 0.2);
         let vitals = player.vitals();
-        let stats = CharacterStats::new();
-        player.set_traits(Traits::of(&stats));
+        let mut stats = CharacterStats::new();
+        stats.vitals[0].innate = 1045;
+        player.set_stats(10.0, &stats);
         assert_eq!(player.vitals(), vitals);
         player.update(10.0, Fellow::new(1, "Player 1", &stats));
         assert_eq!(world.lock().fellowships.vitals_of(1), vitals);

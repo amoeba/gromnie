@@ -103,6 +103,10 @@ pub(crate) enum Landing {
     Harmed(String, u32, Option<Kill>),
     /// It's on its way now.
     Launched(Flying),
+    /// It works on the caster once `connection::enchantments` has stored it.
+    Enchanted,
+    /// This monster's armor is less now. `true` if it was already.
+    Imperiled(String, bool),
     /// How much the caster got.
     Drained(String, u32, Option<Kill>),
 }
@@ -136,7 +140,11 @@ impl Presence {
             .body
             .position();
         let is_own = cast.target == self.character;
-        if cast.effect == SpellEffect::HealSelf && is_own {
+        let is_for_self = matches!(
+            cast.effect,
+            SpellEffect::HealSelf | SpellEffect::EnchantSelf
+        );
+        if is_for_self && is_own {
             return Ok(0.0);
         }
         let monster = state
@@ -156,7 +164,7 @@ impl Presence {
                 None => WeenieError::TargetNotAcquired.into(),
             });
         };
-        if cast.effect == SpellEffect::HealSelf {
+        if is_for_self {
             return Err(Refusal::WrongTarget(monster.name.clone()));
         }
         let allowed = state.may_attack(self.character, cast.target);
@@ -250,8 +258,8 @@ impl Presence {
             self.work(state, now, cast)
         };
         let seen = match &landing {
-            // `State::launch` told everyone.
-            Landing::Failed(_) | Landing::Launched(_) => None,
+            // `State::launch` told everyone, and `show_enchanted` does once it's stored.
+            Landing::Failed(_) | Landing::Launched(_) | Landing::Enchanted => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
             Landing::Resisted(_) => there.map(|there| (there, resisted)),
             _ => {
@@ -265,6 +273,19 @@ impl Presence {
             state.show_fight(&place, Some(self.character), &seen);
         }
         Some(landing)
+    }
+
+    /// Show the others near that a spell works on the character itself, once it's stored.
+    pub(crate) fn show_enchanted(&self, cast: &Cast) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let session = state.sessions.get(&self.character);
+        let Some(here) = session.map(|session| *session.body.position()) else {
+            return;
+        };
+        let seen = effect(self.character, cast.spell.script as i32, 0.0);
+        state.show_fight(&here, Some(self.character), &seen);
     }
 
     fn work(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
@@ -281,6 +302,9 @@ impl Presence {
         if cast.effect == SpellEffect::HealSelf {
             let healed = state.restore(now, self.character, HEALTH, cast.spell.points(roll()));
             return Landing::Healed(healed.unwrap_or_default());
+        }
+        if cast.effect == SpellEffect::EnchantSelf {
+            return Landing::Enchanted;
         }
         if cast.effect == SpellEffect::Bolt {
             let here = *session.body.position();
@@ -304,6 +328,10 @@ impl Presence {
         // The same chance as in melee: ACE's `MagicDefenseCheck` in `WorldObject_Magic.cs`.
         if roll() >= hit_chance(cast.skill, living.monster.magic_defense) {
             return Landing::Resisted(name);
+        }
+        if cast.effect == SpellEffect::Imperil {
+            let is_refreshed = living.imperil(now, &cast.spell);
+            return Landing::Imperiled(name, is_refreshed);
         }
         if cast.effect == SpellEffect::Harm {
             let hurt = state.hurt_monster(now, me, cast.target, cast.spell.points(roll()));

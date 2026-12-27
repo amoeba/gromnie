@@ -41,7 +41,7 @@ pub(crate) const HEALING: u32 = 21;
 pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
-const MELEE_DEFENSE: u32 = 6;
+pub(crate) const MELEE_DEFENSE: u32 = 6;
 
 // Where the attributes are in `CharacterStats::attributes`.
 pub(crate) const STRENGTH: usize = 0;
@@ -431,9 +431,23 @@ impl CharacterStats {
 
     /// How good the character is at a skill that it has trained.
     pub fn skill_level(&self, skill: &SkillInfo) -> Option<u32> {
+        let level = self.base_skill_level(skill)?;
+        Some(self.enchantments.skill(skill.id, level))
+    }
+
+    /// The same without enchantments, which the client adds itself.
+    pub(crate) fn base_skill_level(&self, skill: &SkillInfo) -> Option<u32> {
         let stat = self.skills.get(skill.id)?;
         let points = stat.innate_points() + u32::from(stat.ranks());
         Some(self.attributes_share(skill).saturating_add(points))
+    }
+
+    /// The same for a skill that also works without training. Then only the attributes
+    /// count, and enchantments.
+    fn untrained_level(&self, skill: &SkillInfo) -> u32 {
+        let level = self.base_skill_level(skill);
+        let level = level.unwrap_or_else(|| self.attributes_share(skill));
+        self.enchantments.skill(skill.id, level)
     }
 
     /// What the character's attributes add to a skill.
@@ -449,10 +463,7 @@ impl CharacterStats {
     /// the attributes count.
     pub(crate) fn one_handed_skills(&self) -> [u32; ONE_HANDED.len()] {
         ONE_HANDED.map(|id| {
-            let level = info(id).map(|skill| {
-                let trained = self.skill_level(skill);
-                trained.unwrap_or_else(|| self.attributes_share(skill))
-            });
+            let level = info(id).map(|skill| self.untrained_level(skill));
             level.unwrap_or_default()
         })
     }
@@ -463,10 +474,7 @@ impl CharacterStats {
     /// TODO: Weapons, burden and stances change this too.
     pub(crate) fn melee_defense(&self) -> u32 {
         let skill = info(MELEE_DEFENSE);
-        let level = skill.map(|skill| {
-            let trained = self.skill_level(skill);
-            trained.unwrap_or_else(|| self.attributes_share(skill))
-        });
+        let level = skill.map(|skill| self.untrained_level(skill));
         level.unwrap_or_default()
     }
 }
