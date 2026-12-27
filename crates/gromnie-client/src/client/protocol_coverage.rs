@@ -595,7 +595,6 @@ fn handle_character_logoff(client: &mut Client, _message: RawMessage) {
 
 pub const ALL_S2C_OPCODES: &[S2CMessage] = &[
     S2CMessage::ItemServerSaysRemove,
-    S2CMessage::CharacterServerSaysAttemptFailed,
     S2CMessage::ItemUpdateStackSize,
     S2CMessage::CombatHandlePlayerDeathEvent,
     S2CMessage::QualitiesPrivateRemoveIntEvent,
@@ -614,6 +613,7 @@ pub const ALL_S2C_OPCODES: &[S2CMessage] = &[
     S2CMessage::QualitiesRemovePositionEvent,
     S2CMessage::CommunicationHearEmote,
     S2CMessage::CommunicationHearSoulEmote,
+    S2CMessage::HouseUpdateRestrictions,
     S2CMessage::QualitiesPrivateRemoveInt64Event,
     S2CMessage::QualitiesRemoveInt64Event,
     S2CMessage::CommunicationHearSpeech,
@@ -693,8 +693,6 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
     match opcode {
         S2CMessage::ItemServerSaysRemove => S2cCoverage::Parsed(parse_s2c_message),
 
-        S2CMessage::CharacterServerSaysAttemptFailed => S2cCoverage::Parsed(parse_s2c_message),
-
         S2CMessage::ItemUpdateStackSize => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::CombatHandlePlayerDeathEvent => S2cCoverage::Parsed(parse_s2c_message),
@@ -732,6 +730,8 @@ pub fn s2c_coverage(opcode: S2CMessage) -> S2cCoverage {
         S2CMessage::CommunicationHearSoulEmote => {
             S2cCoverage::Typed(communication_hear_soul_emote_handler)
         }
+
+        S2CMessage::HouseUpdateRestrictions => S2cCoverage::Parsed(parse_s2c_message),
 
         S2CMessage::QualitiesPrivateRemoveInt64Event => S2cCoverage::Parsed(parse_s2c_message),
 
@@ -914,6 +914,7 @@ pub const ALL_GAME_EVENT_OPCODES: &[GameEvent] = &[
     GameEvent::ItemStopViewingObjectContents,
     GameEvent::VendorVendorInfo,
     GameEvent::CharacterStartBarber,
+    GameEvent::CharacterServerSaysAttemptFailed,
     GameEvent::FellowshipQuit,
     GameEvent::FellowshipDismiss,
     GameEvent::WritingBookOpen,
@@ -961,7 +962,6 @@ pub const ALL_GAME_EVENT_OPCODES: &[GameEvent] = &[
     GameEvent::HouseHouseStatus,
     GameEvent::HouseUpdateRentTime,
     GameEvent::HouseUpdateRentPayment,
-    GameEvent::HouseUpdateRestrictions,
     GameEvent::HouseUpdateHAR,
     GameEvent::HouseHouseTransaction,
     GameEvent::ItemQueryItemManaResponse,
@@ -1040,6 +1040,10 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
         GameEvent::VendorVendorInfo => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::CharacterStartBarber => GameEventCoverage::Parsed(parse_game_event_message),
+
+        GameEvent::CharacterServerSaysAttemptFailed => {
+            GameEventCoverage::Parsed(parse_game_event_message)
+        }
 
         GameEvent::FellowshipQuit => GameEventCoverage::Typed(wire_decoded_game_handler),
 
@@ -1172,8 +1176,6 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
         GameEvent::HouseUpdateRentTime => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::HouseUpdateRentPayment => GameEventCoverage::Parsed(parse_game_event_message),
-
-        GameEvent::HouseUpdateRestrictions => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::HouseUpdateHAR => GameEventCoverage::Parsed(parse_game_event_message),
 

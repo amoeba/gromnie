@@ -971,8 +971,8 @@ fn game_event_msg_to_wit(event: &GameEventMsg) -> Option<gromnie::scripting::hos
         GameEventMsg::TradeItemRemoved { item_id } => {
             WitGameEventMsg::TradeItemRemoved(TradeItemRemovedMsg { item_id: *item_id })
         }
-        GameEventMsg::TradeAccepted => WitGameEventMsg::TradeAccepted,
-        GameEventMsg::TradeDeclined => WitGameEventMsg::TradeDeclined,
+        GameEventMsg::TradeAccepted { .. } => WitGameEventMsg::TradeAccepted,
+        GameEventMsg::TradeDeclined { .. } => WitGameEventMsg::TradeDeclined,
         GameEventMsg::TradeReset => WitGameEventMsg::TradeReset,
         GameEventMsg::TradeFailure { reason, .. } => {
             WitGameEventMsg::TradeFailure(TradeFailureMsg { reason: *reason })

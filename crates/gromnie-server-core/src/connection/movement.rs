@@ -9,7 +9,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
-use crate::emotes::{BY_PLAYER, log_out_command};
+use crate::emotes::{BY_PLAYER, clap_command, log_out_command};
 use crate::movement::{
     CHARGING_RANGE, Correction, Forward, INSTANCE_SEQUENCE, Jump, Motion, Position, Report,
     Sequences, Sidestep, Snapshot,
@@ -350,6 +350,22 @@ impl Connection {
         } = state.sequences;
         let commands = vec![log_out_command(gestures)];
         self.build_motion(id, &Motion::default(), commands, movement, state)
+    }
+
+    /// Clap while crafting. Returns what the client is told. Whatever else the
+    /// character does goes on.
+    pub(super) fn clap(&mut self) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let state = self.presence.as_ref().and_then(|it| it.clap(now));
+        let Some(state) = state else {
+            return Vec::new();
+        };
+        let (id, _) = self.actor_identity();
+        let Sequences {
+            movement, gestures, ..
+        } = state.sequences;
+        let clap = vec![clap_command(gestures)];
+        self.build_motion(id, &state.motion, clap, movement, &state)
     }
 
     /// Show the client a character that it doesn't know yet.

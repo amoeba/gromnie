@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::hand_ins::Talk;
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
@@ -43,7 +44,7 @@ const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
 
 /// The same for adding and changing pages. Those that stay the same don't count.
 ///
-/// TODO: undecided. This is enough to write a book at the speed of typing.
+/// The maintainer chose this. It's enough to write a book at the speed of typing.
 const PAGE_CHANGES: (u32, f64) = (10, 3.0);
 
 /// Update sequence numbers of an item.
@@ -170,6 +171,8 @@ pub(crate) struct FlowState {
     pub(crate) at_barber: bool,
     /// Update sequence number of the character's motion table.
     pub(crate) motion_table_sequence: u8,
+    /// What NPCs still have to say to the player.
+    pub(crate) talks: Vec<Talk>,
     /// How often the player can choose a title.
     pub(crate) title_changes: Throttle,
     /// When the character was created, in seconds.
@@ -239,6 +242,7 @@ impl FlowState {
             login_complete: false,
             at_barber: false,
             motion_table_sequence: 0,
+            talks: Vec::new(),
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
             queries: Throttle::new(QUERIES.0, QUERIES.1),
@@ -278,6 +282,7 @@ impl FlowState {
         self.load = Load::default();
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
+        self.talks.clear();
     }
 }
 

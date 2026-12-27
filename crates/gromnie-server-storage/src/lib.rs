@@ -27,9 +27,12 @@ use std::sync::MutexGuard;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::hand_ins::{self, HandIn};
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{self, Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::{self, Inscription};
+use gromnie_server_core::items::placements::{self, PlacementRecord};
 use gromnie_server_core::items::store::{self as item_store, Moved, MovedRow};
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
@@ -42,13 +45,15 @@ use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions}
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
-use gromnie_server_core::quests::{self, Completion, Progress};
+use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::shard_sql;
+use gromnie_server_core::stamps::{self, Stamp};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Store, StoreError, WorldInfo,
-    add_time_played_sql, auth_schema, old_accounts_sql, shard_schema, world_schema,
+    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
+    auth_schema, old_accounts_sql, save_played_sql, shard_schema, world_schema,
 };
+use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params_from_iter,
 };
@@ -370,10 +375,35 @@ impl SqliteStore {
         let params = item_store::move_parameters(character_id, planned);
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
-        let [change, clean_up] = item_store::move_items(SHARD);
+        let [mut change, clean_up] = item_store::move_items(SHARD);
         let rows: Vec<MovedRow> = {
+            let [owners, before, changed] = params;
+            let mut params: Vec<SqlValue> = Vec::new();
+            if let Some(stamp) = planned.stamp() {
+                let [record, change_after, _] = stamps::move_items(SHARD);
+                let old = stamp.before;
+                let key = rusqlite::params![
+                    character_id,
+                    stamp.quest,
+                    stamp.after.times,
+                    stamp.after.stamped_at,
+                    old.map(|stamp| stamp.times),
+                    old.map(|stamp| stamp.stamped_at),
+                    owners,
+                    before,
+                ];
+                transaction.execute(&record, key).map_err(err)?;
+                change = change_after;
+                params.extend([
+                    character_id.into(),
+                    stamp.quest.clone().into(),
+                    stamp.after.times.into(),
+                    stamp.after.stamped_at.into(),
+                ]);
+            }
+            params.extend([owners, before, changed].map(SqlValue::from));
             let mut stmt = transaction.prepare(&change).map_err(err)?;
-            let rows = stmt.query_map(params, moved_row);
+            let rows = stmt.query_map(params_from_iter(params), moved_row);
             let rows = rows.map_err(err)?;
             rows.collect::<Result<_, _>>().map_err(err)?
         };
@@ -384,22 +414,16 @@ impl SqliteStore {
         Ok(moved)
     }
 
-    /// Complete a quest, all of it or not at all. This runs every statement, also
-    /// if the first one did nothing, so that it's the same as D1.
-    fn finish_quest(
+    /// Hand in an item, completely or not at all. This runs every statement, also if
+    /// the first one did nothing, so that it's the same as D1.
+    fn finish_hand_in(
         &self,
         character_id: u32,
-        completion: &Completion,
+        hand_in: &HandIn,
     ) -> Result<Option<Moved>, StoreError> {
-        let new = serde_json::to_string(&completion.stats).map_err(err)?;
-        let [owners, before, changed] = quests::item_parameters(character_id, completion);
-        let Progress {
-            times,
-            completed_at,
-        } = completion.after;
-        let old_times = completion.before.map(|progress| progress.times);
-        let old_time = completion.before.map(|progress| progress.completed_at);
-        let quest = completion.quest;
+        let new = serde_json::to_string(&hand_in.stats).map_err(err)?;
+        let marked = hand_ins::marked(&new);
+        let [owners, before, changed] = hand_ins::item_parameters(character_id, hand_in);
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
         let old: Option<String> = transaction
@@ -415,44 +439,27 @@ impl SqliteStore {
         };
         // As in `replace_stats`
         let parsed: CharacterStats = serde_json::from_str(&old).map_err(err)?;
-        if parsed != completion.old_stats {
+        if parsed != hand_in.old_stats {
             return Ok(None);
         }
-        let [record, change, clean_up, replace] = quests::complete(SHARD);
-        let params = rusqlite::params![
-            character_id,
-            quest,
-            times,
-            completed_at,
-            old_times,
-            old_time,
-            old,
-            owners,
-            before
-        ];
-        let recorded: Option<u32> = transaction
-            .query_row(&record, params, |row| row.get(0))
+        let [mark, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
+        let params = rusqlite::params![character_id, old, marked, owners, before];
+        let is_marked = transaction
+            .query_row(&mark, params, |_| Ok(()))
             .optional()
-            .map_err(err)?;
+            .map_err(err)?
+            .is_some();
         let rows: Vec<MovedRow> = {
             let mut stmt = transaction.prepare(&change).map_err(err)?;
-            let params = rusqlite::params![
-                character_id,
-                quest,
-                times,
-                completed_at,
-                owners,
-                before,
-                changed
-            ];
+            let params = rusqlite::params![character_id, marked, owners, before, changed];
             let rows = stmt.query_map(params, moved_row).map_err(err)?;
             rows.collect::<Result<_, _>>().map_err(err)?
         };
         transaction.execute(&clean_up, []).map_err(err)?;
-        let params = (character_id, quest, times, completed_at, old, new);
-        transaction.execute(&replace, params).map_err(err)?;
+        let params = (character_id, marked, new);
+        transaction.execute(&unmark, params).map_err(err)?;
         // An error undoes it.
-        let moved = quests::completed(completion, recorded.is_some(), &rows)?;
+        let moved = hand_ins::handed_in(hand_in, is_marked, &rows)?;
         transaction.commit().map_err(err)?;
         Ok(moved)
     }
@@ -728,15 +735,20 @@ impl Store for SqliteStore {
         })
     }
 
-    fn add_time_played(
+    fn save_played(
         &self,
         character_id: u32,
         seconds: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        place: Option<Position>,
+    ) -> Pin<Box<dyn Future<Output = Result<Played, StoreError>> + Send + '_>> {
         Box::pin(async move {
-            let sql = add_time_played_sql(Some("shard"));
+            let sql = save_played_sql(Some("shard"));
+            let place = place.map(Position::to_text);
             self.lock()?
-                .query_row(&sql, [character_id, seconds], |row| row.get(0))
+                .query_row(&sql, (character_id, seconds, place), |row| {
+                    let place: Option<String> = row.get(1)?;
+                    Ok(Played::from_row(row.get(0)?, place.as_deref()))
+                })
                 .map_err(err)
         })
     }
@@ -888,17 +900,32 @@ impl Store for SqliteStore {
         Box::pin(async move { self.change_items(character_id, deal.change()) })
     }
 
-    fn quest_progress(
+    fn item_placements(
         &self,
-        character_id: u32,
-        quest: u32,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Progress>, StoreError>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlacementRecord>, StoreError>> + Send + '_>> {
         Box::pin(async move {
             let conn = self.lock()?;
-            conn.query_row(&quests::progress(SHARD), [character_id, quest], |row| {
-                Ok(Progress {
+            let mut stmt = conn.prepare(&placements::list(WORLD)).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let placements = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(placements.collect())
+        })
+    }
+
+    fn stamp<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let key = (character_id, quest);
+            conn.query_row(&stamps::find(SHARD), key, |row| {
+                Ok(Stamp {
                     times: row.get(0)?,
-                    completed_at: row.get(1)?,
+                    stamped_at: row.get(1)?,
                 })
             })
             .optional()
@@ -906,12 +933,12 @@ impl Store for SqliteStore {
         })
     }
 
-    fn complete_quest<'a>(
+    fn hand_in<'a>(
         &'a self,
         character_id: u32,
-        completion: &'a Completion,
+        hand_in: &'a HandIn,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move { self.finish_quest(character_id, completion) })
+        Box::pin(async move { self.finish_hand_in(character_id, hand_in) })
     }
 
     fn list_friends<'a>(
@@ -1136,6 +1163,20 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let npcs = rows.iter().filter_map(|npc| serde_json::from_str(npc).ok());
             Ok(npcs.collect())
+        })
+    }
+
+    fn recipes(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare(&recipes::list(Some("world"))).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let recipes = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(recipes.collect())
         })
     }
 

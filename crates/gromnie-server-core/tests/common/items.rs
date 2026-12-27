@@ -4,27 +4,29 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, ContainerProperties, EndTradeReason, EquipMask, GameAction, GameEvent,
-    ParentLocation, PropertyInstanceId, PropertyInt, PropertyInt64, S2CMessage, TradeSide,
-    WeenieError, WeenieErrorWithString,
+    ChatFragmentType, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason, EquipMask,
+    GameAction, GameEvent, ParentLocation, PropertyInstanceId, PropertyInt, PropertyInt64,
+    S2CMessage, TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
-    CommunicationHearDirectSpeech, CommunicationTransientString, CommunicationWeenieError,
-    CommunicationWeenieErrorWithString, ItemOnViewContents, ItemServerSaysContainId,
-    ItemServerSaysMoveItem, ItemWearItem, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
-    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
+    CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationTransientString,
+    CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemOnViewContents,
+    ItemServerSaysContainId, ItemServerSaysMoveItem, ItemWearItem, TradeAcceptTrade,
+    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade,
+    TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
-    CharacterServerSaysAttemptFailed, CommunicationTextboxString, InventoryPickupEvent,
-    ItemCreateObject, ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize,
-    MovementPositionEvent, QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64,
-    QualitiesUpdateInstanceId, QualitiesUpdateInt,
+    CommunicationTextboxString, InventoryPickupEvent, ItemCreateObject, ItemDeleteObject,
+    ItemParentEvent, ItemServerSaysRemove, ItemUpdateStackSize, MovementPositionEvent,
+    QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64, QualitiesUpdateInstanceId,
+    QualitiesUpdateInt,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjectId;
 use gromnie_server_core::items::{GiveItem, Stack};
-use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::npc_emotes::EmoteRecord;
+use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -35,6 +37,11 @@ pub const SACK: u32 = 166;
 pub const APPLE: u32 = 258;
 pub const BREAD: u32 = 259;
 pub const PYREAL: u32 = 273;
+pub const APPLE_PIE: u32 = 4709;
+pub const WATER: u32 = 4746;
+pub const BAKING_PAN: u32 = 4754;
+pub const DOUGH: u32 = 4760;
+pub const FLOUR: u32 = 4761;
 pub const DAGGER: u32 = 314;
 pub const BUCKLER: u32 = 44;
 pub const CAP: u32 = 118;
@@ -65,8 +72,12 @@ impl Test {
     }
 
     pub async fn with_npcs(npcs: Vec<NpcRecord>) -> Self {
+        Self::with_store(MemoryStore::new().with_npcs(npcs)).await
+    }
+
+    pub async fn with_store(inner: MemoryStore) -> Self {
         let store = Arc::new(FlakyStore {
-            inner: MemoryStore::new().with_npcs(npcs),
+            inner,
             ..Default::default()
         });
         let server = Server::with_store(store.clone());
@@ -142,6 +153,8 @@ pub enum Told {
     Burden(i32),
     Coins(i32),
     Refused(u32, WeenieError),
+    /// Why something didn't work. The client has the text.
+    Mistake(WeenieError),
     /// The reason, and whom it's about.
     Error(WeenieErrorWithString, String),
     Text(String),
@@ -307,7 +320,7 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         if let Some(told) = told_about_trade(event, &payload[12..]) {
             return told;
         }
-        assert_eq!(event, S2CMessage::CharacterServerSaysAttemptFailed as u32);
+        assert_eq!(event, GameEvent::CharacterServerSaysAttemptFailed as u32);
         let failed: CharacterServerSaysAttemptFailed = read(&payload[12..]);
         Told::Refused(failed.object_id.0, failed.reason)
     };
@@ -342,9 +355,10 @@ fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
     } else if is(GameEvent::TradeClearTradeAcceptance) {
         Told::NobodyAccepts
     } else if is(GameEvent::CommunicationWeenieError) {
-        let error = read::<CommunicationWeenieError>(payload).type_;
-        assert_eq!(error, WeenieError::TradeComplete);
-        Told::TradeIsDone
+        match read::<CommunicationWeenieError>(payload).type_ {
+            WeenieError::TradeComplete => Told::TradeIsDone,
+            error => Told::Mistake(error),
+        }
     } else {
         return None;
     })
@@ -467,4 +481,43 @@ pub fn taken_off(item: u32, is_held: bool) -> Vec<Told> {
 /// says that someone else wields it when they get it later.
 pub fn put_away(item: u32) -> [Told; 2] {
     [Told::WielderIs(item, 0), Told::Taken(item)]
+}
+
+/// Flinrala Ryndmad, close enough to new characters.
+pub fn flinrala() -> NpcRecord {
+    let [_, flinrala] = npcs::temporary();
+    let [x, y, z] = SPAWN;
+    NpcRecord {
+        cell: SPAWN_CELL,
+        x,
+        y: y + 4.5,
+        z,
+        ..flinrala
+    }
+}
+
+/// Someone who takes this item, says thanks, and gives this much experience a
+/// second later.
+pub fn wanting(item: u32, experience: u32) -> NpcRecord {
+    let thanks = EmoteRecord {
+        category: EmoteCategory::GiveEmoteCategory as u32,
+        item,
+        step: 1,
+        action: EmoteType::TellEmoteType as u32,
+        delay: 0.0,
+        text: "Thanks!".into(),
+        amount: 0,
+    };
+    let reward = EmoteRecord {
+        step: 2,
+        action: EmoteType::AwardNoShareXPEmoteType as u32,
+        delay: 1.0,
+        text: String::new(),
+        amount: experience,
+        ..thanks.clone()
+    };
+    NpcRecord {
+        emotes: vec![thanks, reward],
+        ..flinrala()
+    }
 }

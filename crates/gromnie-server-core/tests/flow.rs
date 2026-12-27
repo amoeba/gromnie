@@ -11,9 +11,12 @@ use asheron_rs::enums::NetAuthType;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::hand_ins::HandIn;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
+use gromnie_server_core::items::placements::PlacementRecord;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -23,10 +26,11 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
-use gromnie_server_core::quests::{Completion, Progress};
+use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::{Connection, protocol};
 
@@ -734,6 +738,19 @@ async fn disconnects_are_logged_and_get_no_reply() {
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
 
+/// The client harness waits for this before it types anything.
+#[tokio::test]
+async fn a_client_that_has_loaded_the_world_is_logged() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-loaded", FIRST_ID).await;
+    assert!(!t.log_contains("WORLD_LOADED"));
+
+    let loaded = asheron_rs::enums::GameAction::CharacterLoginCompleteNotification as u32;
+    let action = [1u32.to_le_bytes(), loaded.to_le_bytes()].concat();
+    t.handle(&c2s_fragment(0xF7B1, &action)).await;
+    assert!(t.log_contains("WORLD_LOADED account=flow-loaded "));
+}
+
 #[tokio::test]
 async fn unhandled_c2s_is_logged_not_crashing() {
     let mut t = TestConn::new();
@@ -1363,8 +1380,13 @@ impl Store for FlakyStore {
         self.inner.find_character(key)
     }
 
-    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
-        self.inner.add_time_played(id, seconds)
+    fn save_played(
+        &self,
+        id: u32,
+        seconds: u32,
+        place: Option<Position>,
+    ) -> StoreFuture<'_, Played> {
+        self.inner.save_played(id, seconds, place)
     }
 
     fn list_items(&self, id: u32) -> StoreFuture<'_, Vec<ItemRecord>> {
@@ -1417,16 +1439,16 @@ impl Store for FlakyStore {
         self.inner.make_deal(id, deal)
     }
 
-    fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {
-        self.inner.quest_progress(id, quest)
+    fn item_placements(&self) -> StoreFuture<'_, Vec<PlacementRecord>> {
+        self.inner.item_placements()
     }
 
-    fn complete_quest<'a>(
-        &'a self,
-        id: u32,
-        completion: &'a Completion,
-    ) -> StoreFuture<'a, Option<Moved>> {
-        self.inner.complete_quest(id, completion)
+    fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
+        self.inner.stamp(id, quest)
+    }
+
+    fn hand_in<'a>(&'a self, id: u32, hand_in: &'a HandIn) -> StoreFuture<'a, Option<Moved>> {
+        self.inner.hand_in(id, hand_in)
     }
 
     fn list_friends(&self, id: u32) -> StoreFuture<'_, Vec<FriendRecord>> {
@@ -1495,6 +1517,10 @@ impl Store for FlakyStore {
 
     fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
         self.inner.break_oath(vassal, patron)
+    }
+
+    fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
+        self.inner.recipes()
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {

@@ -332,6 +332,7 @@ async fn connection_task(
     leaving.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     while !conn.is_over() {
+        let wakes_in = conn.wakes_in();
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
@@ -348,6 +349,10 @@ async fn connection_task(
             // This says nothing about the client, so it doesn't count as
             // activity.
             pushes = conn.next_push() => {
+                ctx.send(pushes, client).await;
+            }
+            () = tokio::time::sleep(wakes_in.unwrap_or_default()), if wakes_in.is_some() => {
+                let pushes = conn.wake().await;
                 ctx.send(pushes, client).await;
             }
             // To see if it has left by now
@@ -498,6 +503,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use gromnie_server_core::items::{GiveItem, Stack};
+    use gromnie_server_core::npcs::{self, NpcRecord};
     use gromnie_server_core::store::{AddCharacter, MemoryStore};
 
     fn login_request(account: &str) -> Vec<u8> {
@@ -732,6 +738,71 @@ mod tests {
         }
     }
 
+    /// The client doesn't send anything while it waits.
+    #[tokio::test]
+    async fn an_npc_goes_on_talking_after_a_pause() {
+        let [greeter, flinrala] = npcs::temporary();
+        let near = NpcRecord {
+            cell: greeter.cell,
+            x: greeter.x,
+            y: greeter.y,
+            ..flinrala
+        };
+        let store = Arc::new(MemoryStore::new().with_npcs(vec![near.clone()]));
+        let started = std::time::Instant::now();
+        let ctx = ConnectionCtx {
+            store: store.clone(),
+            now: Arc::new(move || started.elapsed().as_secs_f64()),
+            ..test_ctx(Duration::from_secs(60)).await
+        };
+        let client = Client::enter(&ctx, "ari").await;
+        let wanted = near.emotes[0].item;
+        let axe = store.item_definitions(&[wanted]).await.unwrap().remove(0);
+        let given = store.give_item("ari", Stack::new(axe, 1).unwrap());
+        let GiveItem::Given(axe) = given.unwrap() else {
+            panic!("couldn't give it");
+        };
+        let request = [near.id, axe, 1].map(u32::to_le_bytes).concat();
+        client.action(0xCD, &request).await; // Inventory_GiveObjectRequest
+        for line in &near.emotes[..3] {
+            let said = client.receive(0x2BD).await; // Communication_HearDirectSpeech
+            let text = line.text.as_bytes();
+            assert!(said.windows(text.len()).any(|part| part == text));
+        }
+        client.receive(0x2CF).await; // Qualities_PrivateUpdateInt64
+    }
+
+    #[tokio::test]
+    async fn crafting_takes_a_second_whatever_else_the_client_sends() {
+        let started = std::time::Instant::now();
+        let store = Arc::new(MemoryStore::new());
+        let ctx = ConnectionCtx {
+            store: store.clone(),
+            now: Arc::new(move || started.elapsed().as_secs_f64()),
+            ..test_ctx(Duration::from_secs(60)).await
+        };
+        let cook = Client::enter(&ctx, "cook").await;
+        let mut items = Vec::new();
+        for class in [4761, 4746] {
+            // Flour and water
+            let definition = store.item_definitions(&[class]).await.unwrap().remove(0);
+            let one = Stack::new(definition, 1).unwrap();
+            let GiveItem::Given(id) = store.give_item("cook", one).unwrap() else {
+                panic!("couldn't give {class}");
+            };
+            items.extend(id.to_le_bytes());
+        }
+        let started = std::time::Instant::now();
+        cook.action(0x35, &items).await; // InventoryUseWithTargetEvent
+        for _ in 0..8 {
+            cook.action(0x1E9, &1u32.to_le_bytes()).await; // CharacterRequestPing
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        cook.receive(0xF7E0).await; // CommunicationTextboxString
+        let taken = started.elapsed();
+        assert!(taken >= Duration::from_secs(1), "{taken:?}");
+    }
+
     #[tokio::test]
     async fn dropped_items_disappear_after_ten_minutes() {
         let store = Arc::new(MemoryStore::new());
@@ -774,7 +845,12 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), client.handle.tx.closed())
             .await
             .expect("the client should be dropped once it's idle");
-        let played = ctx.store.add_time_played(client.id, 0).await.unwrap();
+        let played = ctx
+            .store
+            .save_played(client.id, 0, None)
+            .await
+            .unwrap()
+            .seconds;
         assert!((1..10).contains(&played), "{played}");
     }
 

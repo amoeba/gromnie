@@ -30,7 +30,7 @@ use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
-use crate::store::{CharacterKey, MemberRecord};
+use crate::store::{CharacterKey, MemberRecord, Played};
 use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
@@ -44,6 +44,7 @@ mod monsters;
 mod npcs;
 mod oaths;
 mod portals;
+mod recipes;
 mod staff;
 pub(crate) mod trades;
 
@@ -103,6 +104,7 @@ pub struct World {
     npcs: npcs::Npcs,
     /// Whether the world has the monsters. A panic can't leave a wrong value.
     monsters_known: AssertUnwindSafe<tokio::sync::Mutex<bool>>,
+    recipes: recipes::Cookbook,
     portals: portals::Portals,
 }
 
@@ -132,6 +134,8 @@ pub(crate) enum News {
     Assessed(String),
     /// Friends came or went. Use `Presence::changed_friends` to find out who.
     Friends,
+    /// It may be time for what the player waits for to turn the pages of a book.
+    PageDue,
     /// Someone tried to give this player something, but they don't want gifts.
     Offered {
         from: String,
@@ -289,9 +293,10 @@ struct State {
     sessions: HashMap<u32, Session>,
     last_token: u64,
     fellowships: Fellowships,
-    /// The seconds that characters who left were played and that aren't stored,
-    /// by character. They count when the character comes back.
-    unsaved_time: HashMap<u32, u32>,
+    /// What isn't stored about characters who left, by character: the seconds that
+    /// they were played since, and where they were. It counts when the character
+    /// comes back.
+    unsaved: HashMap<u32, Played>,
     /// When `keep_current` last did something.
     kept_current_at: f64,
     watch: friends::Watch,
@@ -308,6 +313,9 @@ struct State {
     examinations: Throttle,
     /// By account.
     uses: Throttle,
+    /// NPCs who take something, and when they're done with it. `None` is while it's
+    /// being stored: see `npcs::Talking`.
+    talking: HashMap<u32, Option<f64>>,
     /// By account.
     haircuts: Throttle,
     /// By account.
@@ -356,6 +364,9 @@ struct Session {
     appears_offline: bool,
     /// Whether `News::Friends` already waits in the mailbox.
     has_friends_news: bool,
+    /// Whether the player waits to turn the pages of a book, and hasn't got
+    /// `News::PageDue` for it.
+    waits_for_page: bool,
     /// What others did with the player since the last look.
     deliveries: Vec<Delivery>,
     refuses_gifts: bool,
@@ -404,13 +415,14 @@ impl Default for World {
                 orders: Throttle::new(ORDERS.0, ORDERS.1),
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
                 uses: Throttle::new(npcs::USES.0, npcs::USES.1),
+                talking: HashMap::new(),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
                 trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
                 deletions: Throttle::new(DELETIONS.0, DELETIONS.1),
                 held: HashSet::new(),
                 watch: friends::Watch::default(),
-                unsaved_time: HashMap::new(),
+                unsaved: HashMap::new(),
                 kept_current_at: f64::NEG_INFINITY,
             }),
             accounts: Arc::default(),
@@ -418,6 +430,7 @@ impl Default for World {
             ground_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
             npcs: npcs::Npcs::default(),
             monsters_known: AssertUnwindSafe(tokio::sync::Mutex::new(false)),
+            recipes: recipes::Cookbook::default(),
             portals: portals::Portals::default(),
         }
     }
@@ -453,6 +466,12 @@ impl World {
         state.announce_all(now);
         state.tell_friends(now);
         state.expire_offers(now);
+        for session in state.sessions.values_mut() {
+            // If the mailbox is full, this has to wait for another call.
+            if session.waits_for_page {
+                session.waits_for_page = session.mailbox.try_send(News::PageDue).is_err();
+            }
+        }
     }
 
     /// The same, for a host where every connection does it. It costs no more
@@ -495,24 +514,29 @@ impl World {
     }
 
     /// Take the seconds that a character was played until `now`, by anyone, and
-    /// that haven't been stored.
-    pub(crate) fn take_time_played(&self, character: u32, now: f64) -> u32 {
+    /// that haven't been stored, and where it is if that may not be stored.
+    pub(crate) fn take_played(&self, character: u32, now: f64) -> Played {
         let mut state = self.lock();
-        let kept = state.unsaved_time.remove(&character).unwrap_or_default();
-        let session = state.sessions.get_mut(&character);
-        kept.saturating_add(session.map_or(0, |session| {
+        let mut progress = state.unsaved.remove(&character).unwrap_or_default();
+        if let Some(session) = state.sessions.get_mut(&character) {
             session.clock.advance(now);
-            session.clock.take()
-        }))
+            let played = session.take_played();
+            progress.seconds = progress.seconds.saturating_add(played.seconds);
+            progress.place = played.place;
+        }
+        progress
     }
 
-    /// Give back time that `take_time_played` returned and that
-    /// couldn't be stored, to whoever plays the character now or next.
-    pub(crate) fn return_time_played(&self, character: u32, seconds: u32) {
+    /// Give back what `take_played` returned and what couldn't be stored, to
+    /// whoever plays the character now or next.
+    pub(crate) fn return_played(&self, character: u32, progress: Played) {
         let mut state = self.lock();
         match state.sessions.get_mut(&character) {
-            Some(session) => session.clock.put_back(seconds),
-            None => state.keep_time(character, seconds),
+            // It has a newer place.
+            Some(session) if session.leaves_at.is_none() => {
+                session.clock.put_back(progress.seconds);
+            }
+            _ => state.keep_played(character, progress),
         }
     }
 
@@ -545,7 +569,8 @@ impl World {
     }
 
     /// Bring a character into the world, until the returned guard is dropped.
-    /// If it already is in the world, that session ends.
+    /// If it already is in the world, that session ends. It enters at `place`, or
+    /// in its town if that's `None`.
     pub(crate) fn enter(
         self: &Arc<Self>,
         now: f64,
@@ -553,13 +578,12 @@ impl World {
         appearance: impl Into<Appearance>,
         account: String,
         stats: CharacterStats,
+        place: Option<Position>,
     ) -> Presence {
         let appearance = appearance.into();
         let setup = appearance.setup;
         let home = stats.starting_town.position();
         let (sender, mailbox) = mpsc::channel(MAILBOX_SIZE);
-        let mut body = Body::enter(now, home);
-        body.run_rate = stats.run_rate();
         let character = fellow.id;
         let details = examine::Details::new(Traits::of(&stats), stats.disclosure);
         let mut state = self.lock();
@@ -572,7 +596,12 @@ impl World {
             .map(|session| std::mem::take(&mut session.clock))
             .unwrap_or_default();
         state.leave(character);
-        clock.put_back(state.unsaved_time.remove(&character).unwrap_or_default());
+        let unsaved = state.unsaved.remove(&character).unwrap_or_default();
+        clock.put_back(unsaved.seconds);
+        // The session before it can have moved after `place` was stored.
+        let place = unsaved.place.or(place).unwrap_or(home);
+        let mut body = Body::enter(now, home, place);
+        body.run_rate = stats.run_rate();
         state.last_token += 1;
         let token = state.last_token;
         state.sessions.insert(
@@ -612,6 +641,7 @@ impl World {
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,
                 has_friends_news: false,
+                waits_for_page: false,
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
                 fights: Vec::new(),
@@ -629,7 +659,7 @@ impl World {
         );
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow);
-        state.tell_near([home; 2], Some(character));
+        state.tell_near([place; 2], Some(character));
         state.watch.note(character);
         drop(state);
         Presence {
@@ -660,6 +690,14 @@ impl Drop for Hold {
 }
 
 impl Session {
+    /// What there is to store about it. The time counts once.
+    fn take_played(&mut self) -> Played {
+        Played {
+            seconds: self.clock.take(),
+            place: Some(self.body.ground()),
+        }
+    }
+
     fn person(&self) -> Person<'_> {
         Person {
             id: self.avatar.id,
@@ -715,11 +753,12 @@ impl State {
         }
     }
 
-    /// Remember time that isn't stored, for when the character comes back.
-    fn keep_time(&mut self, character: u32, seconds: u32) {
-        if seconds > 0 {
-            let time = self.unsaved_time.entry(character).or_default();
-            *time = time.saturating_add(seconds);
+    /// Remember what isn't stored, for when the character comes back.
+    fn keep_played(&mut self, character: u32, progress: Played) {
+        if progress != Played::default() {
+            let unsaved = self.unsaved.entry(character).or_default();
+            unsaved.seconds = unsaved.seconds.saturating_add(progress.seconds);
+            unsaved.place = progress.place.or(unsaved.place);
         }
     }
 
@@ -739,7 +778,12 @@ impl State {
     fn leave(&mut self, character: u32) {
         self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
-            self.keep_time(character, session.clock.take());
+            let mut progress = session.take_played();
+            if session.leaves_at.is_some() {
+                // Whoever logged it off stores that.
+                progress.place = None;
+            }
+            self.keep_played(character, progress);
             self.watch.leave(character, &session.friends);
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
@@ -826,8 +870,12 @@ impl Presence {
         let own = session.body.log_out();
         let shown = session.body.take_visibility();
         // What was played and not stored counts when the character comes back.
-        let played = std::mem::take(&mut session.clock).take();
-        state.keep_time(self.character, played);
+        let seconds = std::mem::take(&mut session.clock).take();
+        let played = Played {
+            seconds,
+            place: None,
+        };
+        state.keep_played(self.character, played);
         state.end_trade(self.character);
         state.announce(self.character, now);
         Some((shown, own))
@@ -840,12 +888,19 @@ impl Presence {
         }
     }
 
-    /// Take the seconds that were played and haven't been stored. Returns
-    /// `None` if another connection plays this character now.
-    pub(crate) fn take_time_played(&self) -> Option<u32> {
+    /// Take the seconds that were played and haven't been stored, and where the
+    /// character is. Returns `None` if another connection plays it now.
+    pub(crate) fn take_played(&self) -> Option<Played> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        Some(session.clock.take())
+        Some(session.take_played())
+    }
+
+    /// Where the character is. `None` if another connection plays it now.
+    pub(crate) fn position(&self) -> Option<Position> {
+        let state = self.world()?;
+        let session = state.sessions.get(&self.character)?;
+        Some(*session.body.position())
     }
 
     /// Do something as this character.
@@ -863,6 +918,15 @@ impl Presence {
                 outbox.retain(|(id, event)| !matches!(event, Event::Chat { .. }) || !blocks(id));
             }
             state.deliver(outbox);
+        }
+    }
+
+    /// Get `News::PageDue` when the world is next kept current.
+    pub(crate) fn wait_for_page(&self) {
+        if let Some(mut state) = self.world()
+            && let Some(session) = state.sessions.get_mut(&self.character)
+        {
+            session.waits_for_page = true;
         }
     }
 
@@ -1281,7 +1345,14 @@ mod tests {
             setup_id,
             ..CharacterSetup::default()
         };
-        world.enter(0.0, fellow, setup, String::new(), CharacterStats::new())
+        world.enter(
+            0.0,
+            fellow,
+            setup,
+            String::new(),
+            CharacterStats::new(),
+            None,
+        )
     }
 
     fn online(world: &World) -> usize {
@@ -1366,6 +1437,23 @@ mod tests {
         }
         assert!(news.contains(&News::Players), "{news:?}");
         assert_eq!(names(&watcher.look(0.0)), ["+2"]);
+    }
+
+    #[test]
+    fn a_full_mailbox_does_not_lose_the_page_that_a_player_waits_for() {
+        let world = Arc::new(World::new());
+        let mut reader = enter(&world, fellow(1), 0);
+        for _ in 0..MAILBOX_SIZE {
+            reader.act(0.0, Action::SetOpen(true)); // An error, without a fellowship
+        }
+        reader.wait_for_page();
+        world.expire(0.0);
+        let mut news = std::iter::from_fn(|| reader.try_next());
+        assert!(news.all(|news| news != News::PageDue), "there was no room");
+        world.expire(1.0);
+        assert_eq!(reader.try_next(), Some(News::PageDue));
+        world.expire(2.0);
+        assert_eq!(reader.try_next(), None, "once is enough");
     }
 
     #[test]

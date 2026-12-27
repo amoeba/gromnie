@@ -46,6 +46,10 @@ impl Connection {
         }
         // The client has to hear of everything in the order of the events' numbers.
         let mut outputs = self.drain_mailbox();
+        if opcode == protocol::GAME_ACTION_ADD_TO_TRADE {
+            // Nobody can change a book once it's offered.
+            outputs.extend(self.finish_started_work().await);
+        }
         let now = (self.now_fn)();
         outputs.extend(match opcode {
             protocol::GAME_ACTION_OPEN_TRADE => self.open_trade(action_data),
@@ -141,6 +145,7 @@ impl Connection {
         let inventory = inventory.ok_or(NoOffer::NotTheirs)?;
         let item = inventory.carried(id).cloned();
         let item = item.map_err(|_| NoOffer::NotTheirs)?;
+        inventory.loose(id).map_err(|_| NoOffer::Attuned)?;
         // TODO: undecided: a pack has to be empty, as for gifts.
         inventory.check_empty(id).map_err(|_| NoOffer::NotEmpty)?;
         let presence = self.presence.as_ref().ok_or(NoOffer::NoTrade)?;

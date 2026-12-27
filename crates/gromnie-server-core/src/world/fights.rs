@@ -452,6 +452,13 @@ impl Presence {
         }
     }
 
+    /// Whether the character is in a stance for fighting.
+    pub(crate) fn is_ready_to_fight(&self) -> bool {
+        let state = self.world();
+        let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
+        session.is_some_and(|session| session.body.state().motion.fights)
+    }
+
     /// Attack a monster that the client was told about, until the player stops.
     /// During an attack, this is what to do next.
     pub(crate) fn attack(&self, now: f64, target: u32, height: AttackHeight, power: f32) {
@@ -562,7 +569,7 @@ mod tests {
         stats.attributes[0].innate = 1000;
         let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
         let setup = CharacterSetup::default();
-        let player = world.enter(0.0, fellow, setup, String::new(), stats);
+        let player = world.enter(0.0, fellow, setup, String::new(), stats, None);
         player.finish_loading(0.0);
         player
     }

@@ -3,6 +3,7 @@
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Store, WorldInfo,
 };
@@ -277,13 +278,54 @@ async fn time_played_adds_up_to_a_limit() {
             (3, u32::MAX, MAX_TIME_PLAYED),
             (2, 0, 7),
         ] {
-            assert_eq!(store.add_time_played(id, seconds).await.unwrap(), total);
+            assert_eq!(
+                store.save_played(id, seconds, None).await.unwrap().seconds,
+                total
+            );
         }
     }
 }
 
 #[tokio::test]
-async fn an_older_database_gets_a_place_for_time_played() {
+async fn a_place_stays_until_there_is_a_newer_one() {
+    let place = |text| Position::from_text(text).unwrap();
+    let [town, cave] = ["2847146009 84 7.1 94.005 1 0", "23200209 60 -10 12 0 -1"].map(place);
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        for (id, new, stored) in [
+            (1, None, None),
+            (1, Some(town), Some(town)),
+            (2, Some(cave), Some(cave)),
+            (1, None, Some(town)),
+            (1, Some(cave), Some(cave)),
+        ] {
+            assert_eq!(store.save_played(id, 0, new).await.unwrap().place, stored);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stored_place_that_makes_no_sense_counts_as_none() {
+    use gromnie_server_storage::SqliteStore;
+    let dir = std::env::temp_dir().join(format!("gromnie-places-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(SqliteStore::open_file(&dir).unwrap());
+    let database = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
+    for text in ["", "home", "2847146009 500 7.1 94.005 1 0", "0 0 0 0 1 0"] {
+        let sql = "INSERT OR REPLACE INTO character_played VALUES (?1, 60, ?2)";
+        database.execute(sql, (FIRST_ID, text)).unwrap();
+        let store = SqliteStore::open_file(&dir).unwrap();
+        let played = store.save_played(FIRST_ID, 0, None).await.unwrap();
+        assert_eq!((played.seconds, played.place), (60, None), "{text:?}");
+    }
+    drop(database);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_older_database_gets_a_table_for_time_played() {
     use gromnie_server_storage::SqliteStore;
     let dir = std::env::temp_dir().join(format!("gromnie-time-played-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -294,14 +336,27 @@ async fn an_older_database_gets_a_place_for_time_played() {
     assert_eq!(added, AddCharacter::Added(FIRST_ID));
     drop(store);
     let old = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
-    old.execute_batch("DROP TABLE time_played").unwrap();
+    // This one counted the time elsewhere. That time isn't kept, but the
+    // characters are.
+    old.execute_batch(
+        "DROP TABLE character_played;
+        CREATE TABLE time_played (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL);
+        INSERT INTO time_played VALUES (1342177281, 500);",
+    )
+    .unwrap();
     drop(old);
 
     let store = SqliteStore::open_file(&dir).unwrap();
-    assert_eq!(store.add_time_played(FIRST_ID, 60).await.unwrap(), 60);
+    assert_eq!(
+        store.save_played(FIRST_ID, 60, None).await.unwrap().seconds,
+        60
+    );
     drop(store);
     let store = SqliteStore::open_file(&dir).unwrap();
-    assert_eq!(store.add_time_played(FIRST_ID, 0).await.unwrap(), 60);
+    assert_eq!(
+        store.save_played(FIRST_ID, 0, None).await.unwrap().seconds,
+        60
+    );
     assert_eq!(store.list_characters("one").await.unwrap().len(), 1);
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();

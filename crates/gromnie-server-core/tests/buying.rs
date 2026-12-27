@@ -12,7 +12,7 @@ use common::allegiance::words;
 use common::items::*;
 use common::vendors::*;
 use common::*;
-use gromnie_server_core::npcs::{NpcRecord, temporary};
+use gromnie_server_core::npcs::NpcRecord;
 
 const EXPENSIVE: &str = "You don't have enough pyreals.";
 const NO_ROOM: &str = "You don't have enough room in your main pack to buy that.";
@@ -129,15 +129,15 @@ async fn refused_purchases_say_why() {
 
 #[tokio::test]
 async fn only_vendors_nearby_sell_and_only_their_own_goods() {
-    let [orla, tomas] = temporary();
+    let orla = vendor();
     let second = NpcRecord {
         id: orla.id + 7,
         class: orla.class + 7,
         ..orla.clone()
     };
-    let (test, mut ari) = shopping(vec![orla.clone(), tomas.clone(), second.clone()]).await;
+    let (test, mut ari) = shopping(vec![orla.clone(), flinrala(), second.clone()]).await;
     let one = [(APPLES, 1)];
-    for id in [second.id, tomas.id, orla.id + 100, test.ari, 0] {
+    for id in [second.id, flinrala().id, orla.id + 100, test.ari, 0] {
         assert_eq!(refused(&test, &mut ari, buy_from(id, &one)).await, FAILED);
     }
     // The IDs of the second vendor's goods come after those of the first.

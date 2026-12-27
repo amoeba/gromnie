@@ -10,6 +10,7 @@ use asheron_rs::enums::{AttackHeight, Command};
 /// What bare hands do. The variance is ACE's (`WorldObjects/Player_Combat.cs`,
 /// `GetBaseDamageMod`). ACE has 2 for the most, but in the captures, new players
 /// with nothing in or on their hands did more: about 2.4 to 2.7 fits their hits.
+/// 2.5 is the maintainer's pick from that range, not a value that's known.
 pub(crate) const UNARMED: Damage = Damage {
     most: 2.5,
     variance: 0.75,

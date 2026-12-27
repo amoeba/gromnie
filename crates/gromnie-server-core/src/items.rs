@@ -6,15 +6,17 @@
 //! New characters start with a few. Apart from that, nothing that a client sends
 //! can create an item out of nothing: a `Move` only puts what's already there
 //! somewhere else, such as on the ground, and a `Deal` with a vendor needs something
-//! of at least the same value for it. A reward for a quest can be worth more than the
-//! item that was handed in, but only comes with a `quests::Completion`, which limits
-//! how often. Only the operator can do more, outside of the game.
+//! of at least the same value for it. What someone crafts can be worth more than what
+//! they used, and is what the recipe in the world database says. The world itself
+//! puts items on the ground: see `placements`. Only the operator can do more, outside
+//! of the game.
 
 pub mod books;
 pub mod deals;
 pub mod definitions;
 pub mod inscriptions;
 pub mod moves;
+pub mod placements;
 pub mod store;
 
 use std::collections::HashMap;

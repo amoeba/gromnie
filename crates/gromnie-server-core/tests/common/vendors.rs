@@ -12,15 +12,20 @@ pub const SHOP: u32 = GameEvent::VendorVendorInfo as u32;
 pub const REASON: u32 = GameEvent::CommunicationTransientString as u32;
 pub const SOUND: u32 = S2CMessage::EffectsSoundEvent as u32;
 
-// What the temporary vendor sells, for 7, 5 and 65 pyreals.
+// What `vendor` sells, for 7, 5 and 65 pyreals.
 pub const APPLES: u32 = 0x7F00_0000;
 pub const LOAVES: u32 = 0x7F00_0001;
 pub const SACKS: u32 = 0x7F00_0002;
 
 pub const FAR: &str = "You're too far away.";
 
+/// The temporary vendor, but with fewer goods, and prices that are easier to check.
 pub fn vendor() -> NpcRecord {
-    let [orla, _] = temporary();
+    let [mut orla, _] = temporary();
+    if let Some(shop) = &mut orla.shop {
+        shop.sell_rate = 1.0;
+        shop.goods = vec![APPLE, BREAD, SACK];
+    }
     orla
 }
 
@@ -83,7 +88,7 @@ pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> Stri
     let before = test.has().await;
     let received = player.send(message).await;
     let kinds: Vec<u32> = received.iter().map(event).collect();
-    let failed = S2CMessage::CharacterServerSaysAttemptFailed as u32;
+    let failed = GameEvent::CharacterServerSaysAttemptFailed as u32;
     assert_eq!(kinds, [REASON, failed, USED]);
     assert_eq!(
         told(&received[1..2]),

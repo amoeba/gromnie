@@ -227,6 +227,16 @@ impl Presence {
         })
     }
 
+    /// Clap while crafting. Returns how the character moves, for its own client,
+    /// unless another connection plays it now.
+    pub(crate) fn clap(&self, now: f64) -> Option<Snapshot> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let body = session.body.clap(now);
+        state.announce(self.character, now);
+        Some(body)
+    }
+
     /// The client has loaded the place where its character is. Returns what to
     /// tell it, unless that's no news.
     pub(crate) fn finish_loading(&self, now: f64) -> Option<Visibility> {

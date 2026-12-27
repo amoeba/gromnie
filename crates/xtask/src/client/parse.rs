@@ -1,5 +1,7 @@
 //! The parts of the client harness that don't touch the system.
 
+use std::path::PathBuf;
+
 use anyhow::{Result, bail};
 
 /// A window as the driver sees it, inside Wine.
@@ -113,6 +115,14 @@ pub fn check_text(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The program that `cargo build` made, from its JSON messages.
+pub fn executable(messages: &str) -> Option<PathBuf> {
+    messages.lines().rev().find_map(|line| {
+        let message: serde_json::Value = serde_json::from_str(line).ok()?;
+        message["executable"].as_str().map(PathBuf::from)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +183,17 @@ mod tests {
         assert_eq!(client_pid(ps, 9200, "bob"), Some(78716));
         // Someone's own client on another server is never ours.
         assert_eq!(client_pid(ps, 9100, "bob"), None);
+    }
+
+    #[test]
+    fn the_program_is_where_cargo_says() {
+        let messages = r#"{"reason":"compiler-artifact","target":{"name":"clap"},"executable":null}
+{"reason":"compiler-artifact","executable":"/tmp/other/debug/gromnie-server"}
+{"reason":"build-finished","success":true}
+"#;
+        let expected = PathBuf::from("/tmp/other/debug/gromnie-server");
+        assert_eq!(executable(messages), Some(expected));
+        assert_eq!(executable("{\"executable\":null}\n"), None);
     }
 
     #[test]

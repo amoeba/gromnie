@@ -7,9 +7,9 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{EquipMask, ItemType, WeenieError};
+use asheron_rs::enums::{EquipMask, GameAction, ItemType, WeenieError};
 use common::items::{
-    APPLE, CAP, DAGGER, PANTS, SHIRT, Told, drop_item, give, put, shirt, tell, told, wear,
+    APPLE, CAP, DAGGER, PANTS, SHIRT, Told, action, drop_item, give, put, shirt, tell, told, wear,
 };
 use common::looks::{
     CAP_MODEL, CHEST, CHOICE, Choice, DRESSED, HEAD, LEG, OBJ_DESC_EVENT, SHIRT_MODEL, changed,
@@ -18,7 +18,8 @@ use common::looks::{
 use common::trading::{accept, offer, open};
 use common::vendors::{sell, vendor};
 use common::*;
-use gromnie_server_core::store::Store;
+use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::store::{MemoryStore, Store};
 
 const HAIR: (u8, u32) = (HEAD, 0x401);
 
@@ -134,6 +135,32 @@ async fn clothes_that_are_gone_arent_shown() {
     assert_eq!(test.change(sell(&[(caps[1], 1)])).await.0, [HAIR]);
     let left = test.store.inner.list_items(test.id).await.unwrap();
     assert!(left.iter().all(|item| !caps.contains(&item.id)));
+}
+
+#[tokio::test]
+async fn clothes_that_a_recipe_uses_up_come_off() {
+    let recipe = RecipeRecord {
+        source: APPLE,
+        target: CAP,
+        source_used: 1,
+        target_used: 1,
+        result: APPLE,
+        amount: 1,
+        text: "It's stained.".into(),
+    };
+    let items = MemoryStore::new().with_recipes(vec![recipe]);
+    let items = common::items::Test::with_store(items).await;
+    items.store.inner.set_look_tables(tables()).unwrap();
+    let common::items::Test { server, store, .. } = items;
+    let mut test = Dressing::with(server, store, CHOICE).await;
+    let [apple, cap] = [test.give(APPLE).await, test.give(CAP).await];
+    test.change(wear(cap, EquipMask::HEAD)).await;
+    // It stays on until the clap is over.
+    let use_on = action(GameAction::InventoryUseWithTargetEvent, &[apple, cap]);
+    test.keep(use_on).await;
+    let own = changed(&test.player.wake().await);
+    assert_eq!((own.0, shown(&own.1).0), (test.id, vec![HAIR]));
+    assert_eq!(changed(&test.watcher.pushed()), own);
 }
 
 #[tokio::test]

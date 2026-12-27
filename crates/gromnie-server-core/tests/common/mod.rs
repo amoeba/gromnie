@@ -24,9 +24,12 @@ use gromnie_server_core::Connection;
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::hand_ins::HandIn;
+use gromnie_server_core::items::Position;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
+use gromnie_server_core::items::placements::PlacementRecord;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -36,10 +39,11 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
-use gromnie_server_core::quests::{Completion, Progress};
+use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 use messages::queue_of;
@@ -134,6 +138,8 @@ type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + S
 pub struct FlakyStore {
     pub inner: MemoryStore,
     pub failing: AtomicBool,
+    /// Whether to wait before reading stats.
+    pub hanging_reads: AtomicBool,
     /// Whether to wait before replacing stats.
     pub hanging_stats: AtomicBool,
     /// Only for replacing stats.
@@ -148,18 +154,22 @@ pub struct FlakyStore {
     pub failing_clothing: AtomicBool,
     /// Only for reading what characters have.
     pub failing_items: AtomicBool,
+    /// Whether reading them only works on the third try.
+    pub slow_items: AtomicBool,
     /// Only for reading the NPCs.
     pub failing_npcs: AtomicBool,
     /// Only for reading the monsters.
     pub failing_monsters: AtomicBool,
+    /// Only for reading the recipes.
+    pub failing_recipes: AtomicBool,
     /// Only for reading the portals.
     pub failing_portals: AtomicBool,
     /// Only for moving items.
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
     pub failing_books: AtomicBool,
-    /// Only for completing quests.
-    pub failing_quests: AtomicBool,
+    /// Only for handing items to NPCs.
+    pub failing_hand_ins: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
     /// Only for inscriptions.
@@ -236,7 +246,13 @@ impl FlakyStore {
 
 impl Store for FlakyStore {
     fn get_stats(&self, id: u32) -> StoreFuture<'_, Option<CharacterStats>> {
-        self.unless_failing(self.inner.get_stats(id))
+        let result = self.unless_failing(self.inner.get_stats(id));
+        Box::pin(async move {
+            while self.hanging_reads.load(Ordering::Relaxed) {
+                tokio::task::yield_now().await;
+            }
+            result.await
+        })
     }
 
     fn save_stats<'a>(&'a self, id: u32, stats: &'a CharacterStats) -> StoreFuture<'a, ()> {
@@ -302,8 +318,13 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.find_character(key))
     }
 
-    fn add_time_played(&self, id: u32, seconds: u32) -> StoreFuture<'_, u32> {
-        let result = self.unless_failing(self.inner.add_time_played(id, seconds));
+    fn save_played(
+        &self,
+        id: u32,
+        seconds: u32,
+        place: Option<Position>,
+    ) -> StoreFuture<'_, Played> {
+        let result = self.unless_failing(self.inner.save_played(id, seconds, place));
         Box::pin(async move {
             std::future::poll_fn(|_| match self.hanging.load(Ordering::Relaxed) {
                 true => Poll::Pending,
@@ -390,7 +411,13 @@ impl Store for FlakyStore {
         }
         let strays = self.stray_items.lock().unwrap().clone();
         let items = self.unless_failing(self.inner.list_items(id));
-        Box::pin(async move { Ok([items.await?, strays].concat()) })
+        let tries = 3 * usize::from(self.slow_items.load(Ordering::Relaxed));
+        Box::pin(async move {
+            for _ in 1..tries {
+                tokio::task::yield_now().await;
+            }
+            Ok([items.await?, strays].concat())
+        })
     }
 
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
@@ -486,16 +513,8 @@ impl Store for FlakyStore {
         })
     }
 
-    fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {
-        self.unless_failing(self.inner.quest_progress(id, quest))
-    }
-
-    fn complete_quest<'a>(
-        &'a self,
-        id: u32,
-        completion: &'a Completion,
-    ) -> StoreFuture<'a, Option<Moved>> {
-        if self.failing_quests.load(Ordering::Relaxed) {
+    fn hand_in<'a>(&'a self, id: u32, hand_in: &'a HandIn) -> StoreFuture<'a, Option<Moved>> {
+        if self.failing_hand_ins.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         let earlier = self.earlier_move.lock().unwrap().take();
@@ -503,7 +522,7 @@ impl Store for FlakyStore {
             if let Some((owner, earlier)) = earlier {
                 assert!(self.inner.move_items(owner, &earlier).await?.is_some());
             }
-            let moved = self.unless_failing(self.inner.complete_quest(id, completion));
+            let moved = self.unless_failing(self.inner.hand_in(id, hand_in));
             let moved = moved.await?;
             self.unless_stuck().await;
             Ok(moved)
@@ -531,6 +550,13 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.clear_friends(id))
     }
 
+    fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
+        if self.failing_recipes.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.recipes())
+    }
+
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         if self.failing_npcs.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
@@ -538,6 +564,12 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.npcs())
     }
 
+    fn item_placements(&self) -> StoreFuture<'_, Vec<PlacementRecord>> {
+        self.unless_failing(self.inner.item_placements())
+    }
+    fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
+        self.unless_failing(self.inner.stamp(id, quest))
+    }
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         if self.failing_monsters.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
@@ -729,6 +761,17 @@ impl Player {
         self.send(message(ENTER_WORLD_REQUEST, &[])).await;
         let data = [&id.to_le_bytes()[..], &string_bytes(&self.account)].concat();
         self.send(message(ENTER_WORLD, &data)).await
+    }
+
+    /// What the server sends once it's time for what this character does, which a
+    /// host waits for. That's now if nothing takes any time.
+    pub async fn wake(&mut self) -> Vec<Received> {
+        if let Some(time) = self.conn.wakes_in() {
+            let seconds = time.as_secs_f64().ceil() as u64;
+            self.now.fetch_add(seconds, Ordering::Relaxed);
+        }
+        let pushes = self.conn.wake().await;
+        self.read(pushes)
     }
 
     /// Ask to log off, and wait until that's done.

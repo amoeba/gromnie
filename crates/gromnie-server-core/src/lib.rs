@@ -44,9 +44,10 @@
 //! and when it was created. Players whose connections share a `world` can form fellowships.
 //! They can also swear allegiance to each other, which lasts when they log off.
 //! Characters carry the items that the operator gave them (`items`). NPCs stand in
-//! the world, say a line to players who use them (`npcs`), and give them something
-//! for items that they want (`quests`). Monsters stand in it too (`monsters`), and
-//! players can see their health. Portals take players somewhere else (`portals`).
+//! the world, say a line to players who use them (`npcs`), and give them
+//! experience for items that they want (`npc_emotes`). Monsters stand in it too
+//! (`monsters`), and players can see their health. Portals take players somewhere
+//! else (`portals`).
 //!
 //! Moderators that the operator chose can boot, ban and gag players from chat,
 //! and players can report others (`moderation`). They have chat channels of their
@@ -65,7 +66,7 @@
 //! allegiances, `squelch` whom players don't want to hear, `titles` what
 //! characters can call themselves, `examine` what they see of each other,
 //! `time_played` how long they have been
-//! played, `world` what connections share, `throttle` how often things may
+//! played, `world` what connections share, `recipes` what they can make out of items, `throttle` how often things may
 //! happen, `passwords` how those are stored, and `store` the persistence
 //! contract.
 
@@ -82,6 +83,7 @@ mod examine;
 pub mod experience;
 mod fellowship;
 mod fragments;
+pub mod hand_ins;
 pub mod handshake;
 pub mod items;
 pub mod looks;
@@ -89,16 +91,18 @@ pub mod moderation;
 pub mod monsters;
 mod movement;
 mod name;
+pub mod npc_emotes;
 pub mod npcs;
 mod packet_keys;
 pub mod passwords;
 pub mod portals;
 pub mod protocol;
-pub mod quests;
+pub mod recipes;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;
 pub mod squelch;
+pub mod stamps;
 pub mod store;
 mod throttle;
 mod time_played;
