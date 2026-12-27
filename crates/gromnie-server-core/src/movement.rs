@@ -407,8 +407,6 @@ pub(crate) enum Forward {
     Pose(Pose),
 }
 
-const EATS: Forward = Forward::Pose(Pose::EATING);
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Sidestep {
     Left,
@@ -809,6 +807,8 @@ pub(crate) struct Body {
     /// Others know that already, so standing isn't news when it lands, or when the
     /// player lets go of a key.
     walks_on: bool,
+    /// Whether its client was told to show it eating, until something else moves it.
+    eats: bool,
 }
 
 impl Body {
@@ -851,6 +851,7 @@ impl Body {
             needs_position: 0,
             resumes_at: None,
             walks_on: false,
+            eats: false,
         }
     }
 }
@@ -960,8 +961,8 @@ impl Body {
             Kind::Position => {}
             Kind::Motion(motion) => {
                 let now_does = self.state.motion;
-                let eats = now_does.forward == Some(EATS);
-                let motion = if eats && (is_late || motion.is_standing()) {
+                self.eats &= is_late || motion.is_standing();
+                let motion = if self.eats {
                     now_does // The client was told to eat, or is about to be.
                 } else if self.walks_on && is_late {
                     motion.standing() // The client starts to walk any moment.
@@ -982,7 +983,10 @@ impl Body {
                     self.has_news = true;
                 }
             }
-            Kind::Jump(velocity) => self.jump(now, velocity),
+            Kind::Jump(velocity) => {
+                self.eats = false;
+                self.jump(now, velocity);
+            }
         }
         self.answer(now).map(Correction::Unneeded)
     }
@@ -1166,6 +1170,7 @@ impl Body {
     /// with the numbers of the motion and the action.
     fn take_control(&mut self) -> Snapshot {
         self.walks_on = false;
+        self.eats = false;
         bump(&mut self.own_movement);
         bump(&mut self.state.sequences.server_control);
         let mut state = self.state;
@@ -1252,15 +1257,18 @@ impl Body {
     /// Stop, and eat or drink. Returns what to tell its own client.
     pub(crate) fn eat(&mut self) -> Snapshot {
         self.stand();
-        self.state.motion.forward = Some(EATS);
+        self.state.motion.forward = Some(Forward::Pose(Pose::EATING));
         bump(&mut self.state.sequences.movement);
         self.has_news = true;
-        self.take_control()
+        let own = self.take_control();
+        self.eats = true;
+        own
     }
 
     /// Stop eating, unless the character does something else already. Returns the same.
     pub(crate) fn stop_eating(&mut self) -> Option<Snapshot> {
-        (self.state.motion.forward == Some(EATS)).then(|| {
+        // Its client goes on even if a teleport stopped it for everyone else.
+        self.eats.then(|| {
             self.stand();
             bump(&mut self.state.sequences.movement);
             self.has_news = true;
@@ -1413,10 +1421,22 @@ mod tests {
                 report.server_control = told.sequences.server_control;
             }
             body.follow(1.0, &report);
-            let eats = body.state().motion.forward == Some(EATS);
+            let eats = body.state().motion.forward == Some(Forward::Pose(Pose::EATING));
             assert_eq!(eats, goes_on, "{motion:?} {has_heard}");
             assert_eq!(body.stop_eating().is_some(), goes_on);
         }
+    }
+
+    #[test]
+    fn someone_who_is_teleported_stops_eating_too() {
+        let mut body = loaded_body();
+        body.eat();
+        body.teleport(1.0, Position::HOLTBURG);
+        let told = body
+            .stop_eating()
+            .expect("its client still shows it eating");
+        assert!(told.motion.is_standing());
+        assert_eq!(body.stop_eating(), None);
     }
 
     #[test]
