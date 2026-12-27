@@ -120,6 +120,8 @@ pub struct Connection {
     waiting: Option<books::Waiting>,
     /// While the character claps, or the player is asked whether to go on.
     crafting: Option<crafting::Crafting>,
+    /// The character was here when its house was lost, and may not know yet.
+    may_have_lost_house: bool,
     /// The scroll that the character reads.
     reading: Option<scrolls::Reading>,
     /// The spell that it casts.
@@ -167,6 +169,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            may_have_lost_house: false,
             reading: None,
             casting: None,
             attuning: None,
@@ -752,6 +755,7 @@ impl Connection {
                         self.load_portals().await;
                         self.load_fixtures().await;
                         self.world.add_resident(&account, parsed_enter.character_id);
+                        self.settle_rents().await;
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.
                         if !hold.is_current() {
@@ -845,6 +849,9 @@ impl Connection {
                         }
                         self.load_rooms().await;
                         outputs.extend(self.build_sightings());
+                        // Not before the character is in the world for sure
+                        let lost_house = self.forget_loss(parsed_enter.character_id).await;
+                        outputs.extend(self.build_house_reminder(lost_house));
                         if let Some(notice) = self.gag_notice() {
                             outputs.extend(self.build_textbox_string(&notice));
                         }

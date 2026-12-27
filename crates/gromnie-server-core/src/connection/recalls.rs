@@ -52,8 +52,9 @@ impl Connection {
 
     /// Start to go to the crystal of the account's house. As in retail, that's refused
     /// without one.
-    pub(super) fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
+    pub(super) async fn handle_house_recall(&mut self, name: &str) -> Vec<Vec<u8>> {
         let account = self.flow.account.clone().unwrap_or_default();
+        self.settle_rents().await;
         let house = self.world.home_of(&account).map(|home| home.house.house);
         self.start_recall(name, |presence, now| match house {
             Some(house) => presence.recall_to_house(now, house),

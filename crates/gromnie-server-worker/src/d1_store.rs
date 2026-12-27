@@ -29,7 +29,7 @@ use gromnie_server_core::moderation::store::{self as moderation_store, Statement
 use gromnie_server_core::moderation::{Record, Report, Role, Sanction, Sanctions};
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::{self, NpcRecord};
-use gromnie_server_core::ownership::{self, OwnedHouse, Purchase};
+use gromnie_server_core::ownership::{self, OwnedHouse, Purchase, Rent, RentPayment};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::recipes::{self, RecipeRecord};
 use gromnie_server_core::rooms::Rooms;
@@ -588,25 +588,34 @@ impl D1Store {
         hand_ins::handed_in(hand_in, !marked.is_empty(), &moved)
     }
 
-    /// Buy a house, completely or not at all.
-    async fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
+    /// Pay for a house or its rent, completely or not at all. `claim` marks the house,
+    /// and has its own parameters before those about items. `after` are the statements
+    /// that take its number, after the items changed.
+    async fn pay_for_house(
+        &self,
+        payer: u32,
+        house: u32,
+        deal: &Deal,
+        claim: (String, &[u32]),
+        [pay, clean_up]: [String; 2],
+        after: Vec<String>,
+    ) -> Result<bool, StoreError> {
         let statements = {
-            let items = ownership::item_parameters(buyer, purchase);
+            let items = ownership::item_parameters(payer, deal);
             let [owners, before, changed] = items.map(JsValue::from);
-            let numbers = [buyer, purchase.house, purchase.now];
-            let [buyer, house, now] = numbers.map(|it| JsValue::from_f64(it.into()));
-            let [claim, pay, clean_up, note, unmark] = ownership::buy(None);
-            let bind = |sql, params: &[&JsValue]| {
-                let params: Vec<_> = params.iter().copied().cloned().collect();
-                self.shard.prepare(sql).bind(&params).map_err(err)
-            };
-            vec![
-                bind(claim, &[&buyer, &house, &now, &owners, &before])?,
-                bind(pay, &[&house, &owners, &before, &changed])?,
+            let number = |it: u32| JsValue::from_f64(it.into());
+            let bind = |sql, params: &[JsValue]| self.shard.prepare(sql).bind(params).map_err(err);
+            let mut params: Vec<_> = claim.1.iter().map(|it| number(*it)).collect();
+            params.extend([owners.clone(), before.clone()]);
+            let mut statements = vec![
+                bind(claim.0, &params)?,
+                bind(pay, &[number(house), owners, before, changed])?,
                 self.shard.prepare(clean_up),
-                bind(note, &[&house])?,
-                bind(unmark, &[&house])?,
-            ]
+            ];
+            for sql in after {
+                statements.push(bind(sql, &[number(house)])?);
+            }
+            statements
         };
         let results = self.run_batch(statements).await?;
         let [claimed, paid, ..] = &results[..] else {
@@ -614,7 +623,48 @@ impl D1Store {
         };
         let claimed: Vec<serde_json::Value> = claimed.results().map_err(err)?;
         let paid: Vec<MovedRow> = paid.results().map_err(err)?;
-        ownership::bought(purchase, !claimed.is_empty(), &paid)
+        ownership::paid(deal, !claimed.is_empty(), &paid)
+    }
+
+    async fn finish_purchase(&self, buyer: u32, purchase: &Purchase) -> Result<bool, StoreError> {
+        let Purchase { house, now, deal } = purchase;
+        let [claim, pay, clean_up, note, unmark] = ownership::buy(None);
+        let claim = (claim, &[buyer, *house, *now][..]);
+        let after = vec![note, unmark];
+        self.pay_for_house(buyer, *house, deal, claim, [pay, clean_up], after)
+            .await
+    }
+
+    async fn finish_rent(&self, payer: u32, payment: &RentPayment) -> Result<bool, StoreError> {
+        let RentPayment { rent, paid, deal } = payment;
+        let [claim, pay, clean_up, unmark] = ownership::pay(None);
+        let numbers = [rent.house, rent.owner, rent.since, rent.paid, *paid];
+        let claim = (claim, &numbers[..]);
+        self.pay_for_house(
+            payer,
+            rent.house,
+            deal,
+            claim,
+            [pay, clean_up],
+            vec![unmark],
+        )
+        .await
+    }
+
+    async fn take_house(&self, rent: &Rent) -> Result<bool, StoreError> {
+        let statements = {
+            let numbers = [rent.house, rent.owner, rent.since, rent.paid];
+            let params = numbers.map(|it| JsValue::from_f64(it.into()));
+            let statements = ownership::lose(None).map(|sql| self.shard.prepare(sql).bind(&params));
+            let statements = statements.into_iter().collect::<Result<Vec<_>, _>>();
+            statements.map_err(err)?
+        };
+        let results = self.run_batch(statements).await?;
+        let [_, lost] = &results[..] else {
+            return Err(StoreError::new("a batch returned nothing"));
+        };
+        let lost: Vec<serde_json::Value> = lost.results().map_err(err)?;
+        Ok(!lost.is_empty())
     }
 }
 
@@ -1461,6 +1511,49 @@ impl Store for D1Store {
             let stmt = stmt.bind(&[id]).map_err(err)?;
             let house = SendFuture::new(stmt.first(Some("house"))).await;
             house.map_err(err)
+        })
+    }
+
+    fn pay_rent<'a>(
+        &'a self,
+        payer: u32,
+        payment: &'a RentPayment,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(self.finish_rent(payer, payment))
+    }
+
+    fn collect_rent<'a>(
+        &'a self,
+        rent: &'a Rent,
+        next: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(ownership::collect(None));
+            let numbers = [rent.house, rent.owner, rent.since, rent.paid, next];
+            let params = numbers.map(|it| JsValue::from_f64(it.into()));
+            let stmt = stmt.bind(&params).map_err(err)?;
+            let house = SendFuture::new(stmt.first::<u32>(Some("house"))).await;
+            Ok(house.map_err(err)?.is_some())
+        })
+    }
+
+    fn lose_house<'a>(
+        &'a self,
+        rent: &'a Rent,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(self.take_house(rent))
+    }
+
+    fn forget_loss(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.shard.prepare(ownership::forget_loss(None));
+            let id = JsValue::from_f64(character_id.into());
+            let stmt = stmt.bind(&[id]).map_err(err)?;
+            let owner = SendFuture::new(stmt.first::<u32>(Some("owner"))).await;
+            Ok(owner.map_err(err)?.is_some())
         })
     }
 

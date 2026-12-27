@@ -1233,6 +1233,24 @@ async fn dying_ends_enchantments() {
     assert!(!told.contains(&Purged), "there's nothing left");
 }
 
+/// Whoever logs off right after dying doesn't keep them either.
+#[tokio::test]
+async fn logging_off_while_dead_ends_enchantments() {
+    let monster = killer();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.protect().await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    let told = mage.pass(10);
+    assert!(told.contains(&Dies(mage.me)), "{told:?}");
+    let told = answers(&mage.ari.log_off().await);
+    assert!(!told.contains(&Purged), "it isn't back yet: {told:?}");
+    let stats = mage.test.store.inner.get_stats(mage.me).await;
+    let stats = stats.unwrap().unwrap();
+    assert_eq!(stats.enchantments, Default::default());
+    let entered = mage.ari.enter(mage.me).await;
+    assert_eq!(registry(&entered), None);
+}
+
 #[tokio::test]
 async fn nothing_lasts_if_it_cannot_be_stored() {
     let mut mage = Mage::ready(wizard(), &[]).await;

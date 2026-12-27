@@ -229,7 +229,9 @@ that the client's own data reserves for it, so there's no point in changing them
 
 `owned_houses` in the shard database says who owns a house, and `house_purchases`
 when each account last bought one: it can't buy another for 30 days. To free a house,
-stop the server and delete its row in `owned_houses`.
+stop the server and delete its row in `owned_houses`. `rent_since` in there is when the
+current 30 days of rent started, in seconds, and `rent_paid` how many pyreals of it are
+paid. `lost_houses` has the owners who lost theirs and haven't read so yet.
 
 ## Spells
 
@@ -243,8 +245,9 @@ bar. Changes to these apply to the next character that's created.
 monster, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
 in `crates/gromnie-server-core/src/bolts.rs`. 5 changes one of the caster's skills, and 6
 a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
-say what changes, and `category` which spells don't add up: they're the numbers that
-clients get, as in ACE. With 0, nobody can cast it. The other columns
+say what changes, and `category` which spells are of the same sort: they're the numbers that
+clients get, as in ACE. The server doesn't use `category` itself yet, so different spells
+that change the same skill add up. With an `effect` of 0, nobody can cast the spell. The other columns
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,

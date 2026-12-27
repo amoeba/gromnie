@@ -235,17 +235,21 @@ pub(super) fn describe_examined(
     match &fixture.kind {
         Kind::Sign => properties(fixture.id, worth(), about(&fixture.text)),
         Kind::House(_) => properties(fixture.id, worth(), vec![]),
-        // TODO: it can also have been paid, once players can pay rent.
-        Kind::Crystal(_) if tenancy.home.is_some() => properties(
-            fixture.id,
-            vec![],
-            about("The current maintenance has not been paid.\n"),
-        ),
-        Kind::Crystal(offer) => properties(
-            fixture.id,
-            vec![(PropertyInt::MinLevel, int(offer.min_level))],
-            about("This house is available for purchase.\n"),
-        ),
+        Kind::Crystal(offer) => match &tenancy.home {
+            Some(home) if home.house.rent_paid < offer.rent.amount => {
+                let text = "The current maintenance has not been paid.\n";
+                properties(fixture.id, vec![], about(text))
+            }
+            Some(_) => {
+                let text = "The current maintenance has been paid.\n";
+                properties(fixture.id, vec![], about(text))
+            }
+            None => properties(
+                fixture.id,
+                vec![(PropertyInt::MinLevel, int(offer.min_level))],
+                about("This house is available for purchase.\n"),
+            ),
+        },
         // TODO: Retail also said how hard its lock is, and how likely the player
         // could pick it, even if it wasn't locked.
         Kind::Door => {
@@ -264,10 +268,21 @@ pub(super) fn describe_examined(
     }
 }
 
-pub(super) fn payments(costs: &[Cost], is_paid: bool) -> PackableList<HousePayment> {
-    let list = costs.iter().map(|cost| HousePayment {
+pub(super) fn price(costs: &[Cost], is_paid: bool) -> PackableList<HousePayment> {
+    let costs = costs.iter();
+    payments(costs.map(|cost| (cost, if is_paid { cost.amount } else { 0 })))
+}
+
+/// The rent, and how much of it is paid.
+pub(super) fn rent(offer: &Offer, home: Option<&Home>) -> PackableList<HousePayment> {
+    let paid = home.map_or(0, |home| home.house.rent_paid);
+    payments(std::iter::once((&offer.rent, paid)))
+}
+
+fn payments<'a>(costs: impl Iterator<Item = (&'a Cost, u32)>) -> PackableList<HousePayment> {
+    let list = costs.map(|(cost, paid)| HousePayment {
         required: cost.amount,
-        paid: if is_paid { cost.amount } else { 0 },
+        paid,
         weenie_class_id: cost.item,
         name: cost.name.clone(),
         plural_name: cost.plural.clone().unwrap_or_default(),
@@ -294,8 +309,8 @@ pub(super) fn profile(crystal: u32, offer: &Offer, home: Option<&Home>) -> House
             maintenance_free: false,
             type_: offer.kind.clone(),
             owner_name: home.map_or(String::new(), |home| home.house.owner_name.clone()),
-            buy: payments(&offer.price, home.is_some()),
-            rent: payments(&offer.rent, false),
+            buy: price(&offer.price, home.is_some()),
+            rent: rent(offer, home),
         },
     }
 }
