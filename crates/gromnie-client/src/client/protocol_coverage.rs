@@ -1151,6 +1151,18 @@ pub fn game_event_coverage(opcode: GameEvent) -> GameEventCoverage {
 
         GameEvent::TradeTradeFailure => GameEventCoverage::Typed(trade_trade_failure_game_handler),
 
+        // This doesn't change the trade that the client remembers. The retail client only
+        // empties the trade window: the items and whether the partner has accepted stay
+        // until the trade is reset or closed.
+        //
+        // Source: Mag-nus/acclient-AI-RE, commit 6d74cf58, 2013-09 build, TradeSystem.c,
+        // `ClientTradeSystem::Handle_Trade__Recv_ClearTradeAcceptance`. Compare
+        // `Handle_Trade__Recv_ResetTrade` and `Handle_Trade__Recv_CloseTrade` there, which
+        // do empty it. The 2015-10 build does the same.
+        //
+        // Retail servers sent this 11 times in the captures from January 2017. The four
+        // accepts that players sent later in those trades show that their clients still had
+        // the old items.
         GameEvent::TradeClearTradeAcceptance => GameEventCoverage::Parsed(parse_game_event_message),
 
         GameEvent::HouseHouseProfile => GameEventCoverage::Parsed(parse_game_event_message),
