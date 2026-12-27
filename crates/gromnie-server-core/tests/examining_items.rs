@@ -240,10 +240,11 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         ..axe.clone()
     };
     // The axe has a description too. The other parts are numbers and the weapon.
-    for (class, flags, kind, weapon) in [
-        (5027, 0x2D, 3, axe),
-        (DAGGER, 0x25, 6, dagger),
-        (12741, 0x25, 8, bow),
+    // 160 is `DoubleSlash` and `DoubleThrust`.
+    for (class, flags, kind, attacks, weapon) in [
+        (5027, 0x2D, 3, Some(4), axe),
+        (DAGGER, 0x25, 6, Some(160), dagger),
+        (12741, 0x25, 8, None, bow),
     ] {
         let item = test.give(class, 1).await;
         let info = appraise(&mut ari, item).await;
@@ -251,6 +252,7 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         assert_eq!(info.weapon_profile, Some(weapon));
         let ints = info.int_properties.unwrap().table;
         assert_eq!(ints[&PropertyInt::WeaponType], kind);
+        assert_eq!(ints.get(&PropertyInt::AttackType).copied(), attacks);
         let floats = info.float_properties.unwrap().table;
         assert_eq!(floats.len(), 1);
         assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.0);

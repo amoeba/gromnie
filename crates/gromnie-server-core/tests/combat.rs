@@ -128,6 +128,11 @@ fn attack(target: u32, height: AttackHeight, power: f32) -> Vec<u8> {
     game_action(GameAction::CombatTargetedMeleeAttack as u32, &data)
 }
 
+/// Turn off repeating attacks (AutoRepeatAttacks in ACE's CharacterOption).
+fn only_once() -> Vec<u8> {
+    game_action(SET_OPTION, &words(&[0, 0]))
+}
+
 /// The motions of a character.
 fn motions(received: &[Received], id: u32) -> Vec<MovementData> {
     let motions = received.iter().filter(|(opcode, _)| *opcode == MOTION);
@@ -523,8 +528,7 @@ async fn without_auto_repeat_a_player_swings_once() {
     let monster = dummy();
     let server = server(std::slice::from_ref(&monster));
     let (mut ari, id) = enter(&server, "ari").await;
-    // AutoRepeatAttacks in ACE's CharacterOption
-    ari.send(game_action(SET_OPTION, &words(&[0, 0]))).await;
+    ari.send(only_once()).await;
     ari.send(change_mode(CombatMode::MELEE)).await;
     let high = AttackHeight::High;
     let received = ari.send(attack(monster.id, high.clone(), 0.2)).await;
@@ -671,17 +675,16 @@ fn modes(received: &[Received]) -> Vec<i32> {
     modes.map(|int| int.value).collect()
 }
 
-/// In the captures, thrusts always pierced and slashes never did. How much of the power bar
-/// makes the difference, and that a dagger only thrusts with a shield, is as in ACE.
+/// The commands are those of the captures, where thrusts always pierced and slashes never
+/// did. That it takes a shield for this weapon to thrust, whatever the power, is as in ACE.
 #[tokio::test]
-async fn a_dagger_thrusts_or_slashes() {
-    use Command::{BackhandMed, SlashMed, ThrustMed};
+async fn a_dagger_strikes_twice_with_each_swing() {
+    use Command::{DoubleSlashMed, DoubleThrustMed};
     for (with_shield, power, command, kind, most, critical) in [
-        (false, 0.2, ThrustMed, DamageType::PIERCING, 2, 4),
-        (false, 0.5, BackhandMed, DamageType::SLASHING, 4, 7),
-        (false, 0.9, SlashMed, DamageType::SLASHING, 5, 9),
-        (true, 0.2, ThrustMed, DamageType::PIERCING, 2, 4),
-        (true, 0.9, ThrustMed, DamageType::PIERCING, 4, 8),
+        (false, 0.2, DoubleSlashMed, DamageType::SLASHING, 3, 5),
+        (false, 0.9, DoubleSlashMed, DamageType::SLASHING, 5, 9),
+        (true, 0.2, DoubleThrustMed, DamageType::PIERCING, 2, 4),
+        (true, 0.9, DoubleThrustMed, DamageType::PIERCING, 4, 8),
     ] {
         let monster = dummy();
         let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
@@ -696,27 +699,33 @@ async fn a_dagger_thrusts_or_slashes() {
         }
         let received = ari.send(change_mode(CombatMode::MELEE)).await;
         assert!(modes(&received).is_empty(), "the client was right");
+        ari.send(only_once()).await;
 
-        // Without a pause for the power bar
-        test.server.wait(5);
-        let mut received = ari
-            .send(attack(monster.id, AttackHeight::Medium, power))
-            .await;
+        let (mut hits, mut both_hit) = (Vec::new(), false);
         // They may miss for a while.
-        for second in 0..120 {
-            if second >= 20 && !events(&received, HIT).is_empty() {
+        for _ in 0..40 {
+            // Without a pause for the power bar
+            test.server.wait(5);
+            let mut received = ari
+                .send(attack(monster.id, AttackHeight::Medium, power))
+                .await;
+            received.extend(pass(&test.server, &mut ari, 5));
+            let swings = swings(&received, test.ari);
+            assert_eq!(swings.len(), 1);
+            assert_eq!(swings[0].0, command);
+            // Quickness 10, and the dagger's 20
+            let speed = 1.0 / (1.0 - 10.0 / 300.0 + 20.0 / 150.0);
+            assert!((swings[0].2 - speed).abs() < 1e-5, "{swings:?}");
+            let new = events(&received, HIT);
+            assert_eq!(new.len() + events(&received, MISS).len(), 2);
+            assert_eq!(done(&received).len(), 1);
+            both_hit |= new.len() == 2;
+            hits.extend(new.iter().map(|hit| hit.to_vec()));
+            if both_hit && hits.len() > 10 {
                 break;
             }
-            received.extend(pass(&test.server, &mut ari, 1));
         }
-        let swings = swings(&received, test.ari);
-        assert!(swings.len() > 3);
-        assert!(swings.iter().all(|it| it.0 == command), "{swings:?}");
-        // Quickness 10, and the dagger's 20
-        let speed = 1.0 / (1.0 - 10.0 / 300.0 + 20.0 / 150.0);
-        assert!((swings[0].2 - speed).abs() < 1e-5, "{swings:?}");
-        let hits = events(&received, HIT);
-        assert!(!hits.is_empty());
+        assert!(both_hit);
         for hit in &hits {
             // 1 to 4, or 8 for a critical hit, times the power bar and what the drudge's armor
             // of 5 and its resistance of 0.75 or 0.86 leave

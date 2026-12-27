@@ -24,7 +24,7 @@ use super::store::{quote, table};
 use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW, YUMI};
 use crate::chests::PATHWARDEN_LOCK;
-use crate::combat::{Damage, SLASHES_AND_PIERCES};
+use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -124,6 +124,8 @@ pub struct Definition {
     pub weapon_time: Option<u32>,
     /// `WeaponType`, which players see when they examine it.
     pub weapon_type: Option<u32>,
+    /// `AttackType`: how it can attack, all of them together.
+    pub attack_type: Option<u32>,
     /// What a bow multiplies the damage of its arrows by.
     pub damage_factor: Option<f32>,
     /// How fast it shoots them, in m/s.
@@ -153,12 +155,14 @@ pub(super) const REQUIRES_PACK_SLOT: u32 = ObjectDescriptionFlag::REQUIRES_PACK_
 pub(crate) struct Weapon {
     pub(crate) damage: Damage,
     pub(crate) kind: DamageType,
+    /// `AttackType`: how it can attack, all of them together.
+    pub(crate) attacks: u32,
     pub(crate) skill: u32,
     pub(crate) time: u32,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 58] = [
+const COLUMNS: [(&str, Column); 59] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -205,6 +209,7 @@ const COLUMNS: [(&str, Column); 58] = [
     ("weapon_skill", Column::OptionalNumber),
     ("weapon_time", Column::OptionalNumber),
     ("weapon_type", Column::OptionalNumber),
+    ("attack_type", Column::OptionalNumber),
     ("damage_factor", Column::OptionalLength),
     ("missile_speed", Column::OptionalLength),
     ("ammunition_type", Column::OptionalShort),
@@ -294,7 +299,7 @@ impl Definition {
 
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
     ///
-    /// TODO: Weapons that only thrust, or strike more than once at a time, and those that use
+    /// TODO: Weapons that can thrust with a single strike, or strike more than twice at a time, and those that use
     /// Finesse Weapons, which coordination makes stronger instead of strength.
     pub(crate) fn weapon(&self) -> Option<Weapon> {
         let kinds = [
@@ -302,10 +307,12 @@ impl Definition {
             DamageType::BLUDGEONING,
             SLASHES_AND_PIERCES,
         ];
+        let attacks = [SLASHES, STRIKES_TWICE];
         let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons].map(|it| it as u32);
         let weapon = self.any_weapon()?;
         let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
             && kinds.contains(&weapon.kind)
+            && attacks.contains(&weapon.attacks)
             && skills.contains(&weapon.skill);
         can_use.then_some(weapon)
     }
@@ -318,6 +325,7 @@ impl Definition {
                 variance: self.damage_variance?,
             },
             kind: DamageType::from_bits(self.damage_type?)?,
+            attacks: self.attack_type.unwrap_or_default(),
             skill: self.weapon_skill?,
             time: self.weapon_time?,
         })
@@ -393,6 +401,7 @@ impl Definition {
             number(self.weapon_skill),
             number(self.weapon_time),
             number(self.weapon_type),
+            number(self.attack_type),
             length(self.damage_factor),
             length(self.missile_speed),
             number(self.ammunition_type.map(Into::into)),
@@ -465,6 +474,7 @@ pub(crate) fn temporary() -> [Definition; 53] {
         weapon_skill: None,
         weapon_time: None,
         weapon_type: None,
+        attack_type: None,
         damage_factor: None,
         missile_speed: None,
         ammunition_type: None,
@@ -779,6 +789,8 @@ pub(crate) fn temporary() -> [Definition; 53] {
             weapon_skill: Some(SkillId::LightWeapons as u32),
             weapon_time: Some(20),
             weapon_type: Some(WeaponType::Dagger as u32),
+            // As in the captures. ACE's can also strike once.
+            attack_type: Some(STRIKES_TWICE),
             combat_use: Some(CombatUse::Melee as u8),
             hooks: Some(HookType::WALL.bits()),
             ..wearable(
@@ -908,6 +920,7 @@ pub(crate) fn temporary() -> [Definition; 53] {
             weapon_skill: Some(SkillId::LightWeapons as u32),
             weapon_time: Some(60),
             weapon_type: Some(WeaponType::Axe as u32),
+            attack_type: Some(SLASHES),
             combat_use: Some(CombatUse::Melee as u8),
             ..bound(
                 stamps::AXE_QUEST,
@@ -967,6 +980,7 @@ pub(crate) fn temporary() -> [Definition; 53] {
             weapon_skill: Some(SkillId::HeavyWeapons as u32),
             weapon_time: Some(60),
             weapon_type: Some(WeaponType::Axe as u32),
+            attack_type: Some(SLASHES),
             combat_use: Some(CombatUse::Melee as u8),
             hooks: Some(HookType::WALL.bits()),
             ..wearable(
@@ -1458,14 +1472,18 @@ mod tests {
                 variance: 0.5,
             },
             kind: DamageType::SLASHING,
-            skill: 45, // Light Weapons
+            attacks: 4, // Slash
+            skill: 45,  // Light Weapons
             time: 60,
         };
         assert_eq!(axe.weapon(), Some(expected));
         let dagger = find(314).unwrap();
         assert!(dagger.weapon().is_some());
         assert_eq!(dagger.weapon(), dagger.any_weapon());
-        let changes: [fn(&mut Definition); 6] = [
+        assert_eq!(dagger.weapon().unwrap().attacks, 160); // DoubleSlash, DoubleThrust
+        let changes: [fn(&mut Definition); 8] = [
+            |it| it.attack_type = None,
+            |it| it.attack_type = Some(0x40), // TripleSlash
             |it| it.damage = None,
             |it| it.damage_type = Some(DamageType::PIERCING.bits()),
             |it| it.damage_type = Some((DamageType::SLASHING | DamageType::FIRE).bits()),
