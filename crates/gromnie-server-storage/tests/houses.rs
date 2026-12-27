@@ -137,7 +137,7 @@ async fn items_of_several_containers_come_at_once() {
         let amounts: Vec<_> = found.iter().map(|(id, item)| (*id, item.amount)).collect();
         assert_eq!(amounts, [(HOOKS[0], 2), (HOOKS[2], 1)]);
         let alone = store.list_items(HOOKS[0]).await.unwrap();
-        assert_eq!(alone, [found[0].1]);
+        assert_eq!(alone, [found[0].1.clone()]);
         assert_eq!(store.list_items_of(&[]).await.unwrap(), []);
         assert_eq!(apples(store, ari).await, 5);
     }

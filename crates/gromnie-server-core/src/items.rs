@@ -97,7 +97,7 @@ fn needs_same_hand(slots: EquipMask, others: EquipMask) -> bool {
 }
 
 /// An item to create, by its class.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NewItem {
     pub class: u32,
     pub amount: u16,
@@ -249,7 +249,7 @@ impl Item {
 }
 
 /// An item as it's stored. There may be no definition of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ItemRecord {
     pub id: u32,
     pub class: u32,
@@ -266,7 +266,7 @@ impl ItemRecord {
     /// `None` if there's no definition of it, or more than a client can be told.
     /// More than `max_stack` are fine: definitions can change, and nobody may
     /// lose an item because of that.
-    pub(crate) fn item(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Item> {
+    pub(crate) fn item(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Item> {
         let stack = Stack {
             definition: definitions.get(&self.class)?.clone(),
             amount: u16::try_from(self.amount).ok()?,

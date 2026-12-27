@@ -69,7 +69,7 @@ pub enum Refusal {
 }
 
 /// How one item changes. Where it's new, it has no ID yet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChangedItem {
     pub(crate) id: Option<u32>,
     pub(crate) class: u32,
@@ -236,7 +236,7 @@ impl Inventory {
             });
             match item {
                 Some(item) => items.push(item),
-                None => wrong.push(*record),
+                None => wrong.push(record.clone()),
             }
         }
         items.sort_by_key(|item| (item.place, item.id));
@@ -808,7 +808,6 @@ impl Inventory {
                 theirs,
                 ..(&item).into()
             };
-            changed.insert(item.id, new);
             self.records.push(ItemRecord {
                 id: item.id,
                 class: new.class,
@@ -817,6 +816,7 @@ impl Inventory {
                 place,
                 uses: new.uses,
             });
+            changed.insert(item.id, new);
             self.items.push(item);
             self.items.sort_by_key(|item| (item.place, item.id));
         }
@@ -1526,7 +1526,7 @@ mod tests {
             record(16, APPLE, 19),
             record(17, APPLE, 12),
         ];
-        let all = [vec![inside, sack, inner, apple], wrong.to_vec()].concat();
+        let all = [vec![inside, sack, inner.clone(), apple], wrong.to_vec()].concat();
         let (inventory, left_out) = Inventory::new(all.clone(), &by_class(temporary().into()));
         let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
         assert_eq!(ids, [11, 13, 14]);

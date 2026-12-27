@@ -616,13 +616,13 @@ mod tests {
         let coins = ItemRecord {
             id: 2,
             amount: 50,
-            ..records[0]
+            ..records[0].clone()
         };
-        records.push(coins);
+        records.push(coins.clone());
         records.extend((3..103).map(|id| ItemRecord {
             id,
             class: 12_345,
-            ..coins
+            ..coins.clone()
         }));
         let (inventory, _) = Inventory::new(records, &by_class(temporary().into()));
         assert_eq!(inventory.buy(1.0, &one), Err(NoDeal::NoRoom));

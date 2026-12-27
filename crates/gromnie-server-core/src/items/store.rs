@@ -345,7 +345,7 @@ pub(crate) struct Items {
 impl Items {
     pub(crate) fn list(&self, owner: u32) -> Vec<ItemRecord> {
         let items = self.items.values().filter(|(other, _)| *other == owner);
-        items.map(|(_, item)| *item).collect()
+        items.map(|(_, item)| item.clone()).collect()
     }
 
     pub(crate) fn on_ground(&self) -> Vec<GroundRow> {
@@ -443,7 +443,8 @@ impl Items {
             .into_iter()
             .partition(|item| item.container == ON_GROUND);
         let is_there = |item: &ItemRecord| {
-            self.items.get(&item.id) == Some(&(GROUND, *item))
+            let there = self.items.get(&item.id);
+            there.is_some_and(|(owner, there)| *owner == GROUND && there == item)
                 && self.locations.get(&item.id).map(|at| &at.0) == spot.as_ref().map(|at| &at.0)
         };
         let has_all = |to: &Recipient| {
