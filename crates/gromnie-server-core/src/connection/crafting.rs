@@ -138,6 +138,7 @@ impl Connection {
         self.turning.is_some()
             || self.reading.is_some()
             || self.attuning.is_some()
+            || self.praying.is_some()
             || self.recalling.is_some()
             || self.casting.is_some()
             || self.is_falling()
@@ -156,6 +157,7 @@ impl Connection {
             self.healing.take().is_some(),
             self.reading.take().is_some(),
             self.attuning.take().is_some(),
+            self.praying.take().is_some(),
         ];
         if uses.contains(&true) {
             outputs.extend(self.build_use_done(WeenieError::ActionCancelled));

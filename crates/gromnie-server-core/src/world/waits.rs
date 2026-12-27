@@ -189,7 +189,6 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
-    use crate::world::Sighting;
     use crate::world::player_deaths::Blow;
 
     fn enter(world: &Arc<World>, id: u32) -> Presence {

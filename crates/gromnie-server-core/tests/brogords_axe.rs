@@ -98,7 +98,7 @@ async fn players_bring_the_axe_and_the_letter_from_the_cave_to_flinrala() {
         sequence: 0,
         teleport: 0,
     };
-    let [cave, surface] = portals::temporary();
+    let [cave, surface, ..] = portals::temporary();
     let [_, flinrala, ..] = npcs::temporary();
 
     // Neither lies in Holtburg, or on the way to the portal.

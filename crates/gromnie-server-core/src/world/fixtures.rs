@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::OnceCell;
 
+use super::altars::Altars;
 use super::chests::Chests;
 use super::homes::{self, Homes};
 use super::view::{Outlook, Pace, Shown, Viewer};
@@ -33,7 +34,7 @@ pub(super) struct Fixtures(AssertUnwindSafe<OnceCell<BTreeMap<u32, Arc<Fixture>>
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Door {
     pub(crate) is_open: bool,
-    /// How often it was opened or closed. Clients only follow motions with a
+    /// How often it was opened or closed, or how often an altar was used. Clients only follow motions with a
     /// higher number than the last.
     pub(crate) moves: u16,
     /// Doors never are.
@@ -123,6 +124,7 @@ impl Fixtures {
         viewer: &Viewer,
         doors: &Doors,
         chests: &Chests,
+        altars: &Altars,
         homes: &Homes,
         seen: &mut BTreeMap<u32, Seen>,
         pace: &mut Pace,
@@ -131,7 +133,11 @@ impl Fixtures {
         let mut new = Vec::new();
         for fixture in self.all() {
             let id = fixture.id;
-            let door = doors.of(fixture, chests);
+            let mut door = doors.of(fixture, chests);
+            let is_altar = matches!(fixture.kind, Kind::Altar(_));
+            if is_altar {
+                door.moves = altars.moves(id);
+            }
             let tenancy = homes.get(fixture.house());
             let before = seen.remove(&id);
             let mut shown = before.map(|before| before.shown);
@@ -162,7 +168,10 @@ impl Fixtures {
                         sightings.push(Sighting::LockTurned(id, door));
                     }
                     if told.moves != news.moves {
-                        sightings.push(Sighting::DoorMoved(id, door));
+                        sightings.push(match is_altar {
+                            true => Sighting::AltarUsed(id, door.moves),
+                            false => Sighting::DoorMoved(id, door),
+                        });
                     }
                     if told.owners != news.owners {
                         sightings.push(Sighting::TenancyChanged(fixture.clone(), tenancy));

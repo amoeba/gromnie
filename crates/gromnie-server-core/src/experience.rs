@@ -305,6 +305,10 @@ pub struct CharacterStats {
     /// Older characters have none.
     #[serde(default)]
     pub deaths: Deaths,
+    /// Whether the character is a Player Killer. A Lite one is only that until it leaves
+    /// the world.
+    #[serde(default)]
+    pub is_player_killer: bool,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,

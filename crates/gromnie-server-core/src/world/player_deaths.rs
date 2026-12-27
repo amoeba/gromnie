@@ -18,6 +18,7 @@ use super::{Presence, Session, State, World};
 use crate::appearance::Appearance;
 use crate::deaths::describe_death;
 use crate::experience::{CharacterStats, VITALS_COUNT};
+use crate::killers::KillerStatus;
 use crate::movement::{Position, Snapshot};
 use crate::vitae::Toll;
 
@@ -139,10 +140,11 @@ impl State {
 
     fn fell(&mut self, now: f64, id: u32, blow: &Blow) {
         self.end_trade(id);
-        let is_beaten = self.sessions.contains_key(&blow.by);
+        let by_player = self.sessions.contains_key(&blow.by);
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
+        let is_beaten = by_player && session.avatar.killer_status == KillerStatus::Lite;
         let name = session.avatar.name.clone();
         let death = describe_death(&name, blow.name, blow.kind, blow.is_critical, roll());
         session.is_beaten = is_beaten;
@@ -296,7 +298,6 @@ mod tests {
     use crate::fellowship::Fellow;
     use crate::items::definitions::temporary;
     use crate::items::{Item, Stack};
-    use crate::killers::KillerStatus;
     use crate::movement::{Forward, Position};
     use crate::store::Played;
     use crate::world::containers::Reached;

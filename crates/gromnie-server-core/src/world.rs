@@ -5,6 +5,7 @@
 //! Everything is behind one mutex, so an operation that involves several
 //! players happens completely or not at all. It's never held across an await.
 
+pub(crate) mod altars;
 mod movement;
 
 pub(crate) use movement::Changes;
@@ -165,6 +166,8 @@ pub(crate) enum News {
     Fireworks(u32),
     /// Someone near uses this lifestone.
     Attunes(u32),
+    /// An altar is done with this character.
+    Answered(u32),
     /// Someone near starts something that takes a while, such as recalling. This is what
     /// players read about it.
     Starts(String),
@@ -298,6 +301,8 @@ pub(crate) enum Sighting {
     DoorMoved(u32, Door),
     /// This chest was locked or unlocked.
     LockTurned(u32, Door),
+    /// Someone used this altar. This is how often that happened.
+    AltarUsed(u32, u16),
     /// Someone bought this house or abandoned it: its crystal, or its own object.
     TenancyChanged(Arc<Fixture>, homes::Tenancy),
     /// The same owner lets others into this house than before.
@@ -360,6 +365,7 @@ struct State {
     opened: containers::Opened,
     doors: fixtures::Doors,
     chests: chests::Chests,
+    altars: altars::Altars,
     homes: homes::Homes,
     sessions: HashMap<u32, Session>,
     last_token: u64,
@@ -506,6 +512,7 @@ impl Default for World {
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
                 chests: chests::Chests::default(),
+                altars: altars::Altars::default(),
                 homes: homes::Homes::default(),
                 sessions: HashMap::new(),
                 last_token: 0,
@@ -757,7 +764,7 @@ impl World {
                     id: character,
                     name: fellow.name.clone(),
                     appearance,
-                    killer_status: KillerStatus::default(),
+                    killer_status: KillerStatus::of(&stats),
                 },
                 killer_changes: 0,
                 member: MemberRecord {
@@ -1480,6 +1487,7 @@ impl Presence {
             &viewer,
             &state.doors,
             &state.chests,
+            &state.altars,
             &state.homes,
             &mut self.seen_fixtures,
             &mut self.pace,
@@ -1641,6 +1649,7 @@ mod tests {
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),
+            Sighting::AltarUsed(id, _) => format!("altar {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),
             Sighting::Moved(id, _) => format!("{id}"),

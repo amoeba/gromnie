@@ -59,6 +59,8 @@ commands.
 Lifestones use the same messages as doors, `EffectsSoundEvent`,
 `CommunicationTextboxString`, `QualitiesPrivateUpdateAttribute2ndLevel` from Fighting
 monsters in melee, and `CommunicationWeenieError`.
+Altars use the same messages as lifestones, `QualitiesUpdateInt` for a player's new status, and
+`CommunicationWeenieErrorWithString` for someone who has to wait for another player.
 Chests use the same messages as doors and corpses, `InventoryUseWithTargetEvent`,
 `EffectsSoundEvent`, `CommunicationTextboxString`, `CommunicationTransientString` and those
 of Carrying items.
