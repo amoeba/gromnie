@@ -80,13 +80,14 @@ struct Lying {
     corpse: Arc<Corpse>,
     /// Who may open it first: whoever killed the monster, or the player whose it is.
     first: Option<u32>,
-    /// How long only they may, in seconds, unless they had closed it again.
-    kept_for: f64,
+    /// How long only they may, in seconds, unless they had closed it again. `None` is for
+    /// as long as it's there.
+    kept_for: Option<f64>,
     /// Since when it's there.
     since: f64,
     /// When it's gone.
     until: f64,
-    /// How long that is at most, in seconds.
+    /// How far ahead that can be, in seconds. If it's further, the clock was set back.
     lasts: f64,
     /// Whether somebody had opened it and closed it again.
     is_looted: bool,
@@ -98,7 +99,6 @@ struct Lying {
 
 impl Lying {
     fn is_over(&self, now: f64) -> bool {
-        // It's never further ahead, unless the clock was set back.
         self.until <= now || self.until > now + self.lasts
     }
 }
@@ -147,7 +147,10 @@ impl Corpses {
         let Some(lying) = self.all.get(&id) else {
             return Ok(());
         };
-        let is_kept = (0.0..lying.kept_for).contains(&(now - lying.since));
+        let age = now - lying.since;
+        let is_kept = lying
+            .kept_for
+            .is_none_or(|kept_for| (0.0..kept_for).contains(&age));
         let is_theirs = lying.first.is_none_or(|first| first == character);
         if is_theirs || lying.is_looted || !is_kept {
             return Ok(());
@@ -203,7 +206,7 @@ impl State {
         let lying = Lying {
             corpse: Arc::new(corpse),
             first: killer,
-            kept_for: KEPT_FOR,
+            kept_for: Some(KEPT_FOR),
             since: now,
             until: now + lasts,
             lasts,
@@ -226,10 +229,12 @@ impl State {
             corpse: Arc::new(corpse),
             first: Some(record.character_id),
             // As in ACE, others can't until then.
-            kept_for: f64::INFINITY,
+            kept_for: None,
             since: record.since,
             until: record.until,
-            lasts: record.until - record.since,
+            // The clock can have been ahead by as long as it lasts, as with items on the
+            // ground.
+            lasts: 2.0 * (record.until - record.since),
             is_looted: false,
             new: None,
             is_in_store: true,
@@ -404,6 +409,37 @@ mod tests {
 
     use super::*;
     use crate::store::MemoryStore;
+
+    /// The time can be from a server whose clock was a bit ahead. Otherwise, players would
+    /// lose what's in there.
+    #[test]
+    fn corpses_of_players_stay_if_the_clock_was_set_back() {
+        let world = World::new();
+        let id = FIRST_PLAYER_CORPSE_ID;
+        let record = CorpseRecord {
+            id,
+            character_id: 1,
+            name: "Ari".into(),
+            heritage_group: 1,
+            gender: 1,
+            killer: "Tan Rat".into(),
+            place: Position::HOLTBURG.to_text(),
+            since: 10_000.0,
+            until: 13_600.0,
+        };
+        let looks = Appearance::default();
+        let mut state = world.lock();
+        state.add_player_corpse(&record, Position::HOLTBURG, looks);
+        for now in [9_999.0, 6_401.0, 13_599.0] {
+            state.go_on_with_corpses(now);
+            assert!(state.corpses.get(id).is_some(), "{now}");
+            assert_eq!(state.corpses.may_loot(now, 1, id), Ok(()));
+            assert!(state.corpses.may_loot(now, 2, id).is_err(), "{now}");
+        }
+        // But not for ages.
+        state.go_on_with_corpses(6_399.0);
+        assert!(state.corpses.get(id).is_none());
+    }
 
     /// Whoever has the turn can be work of the same connection that calls this, which
     /// doesn't go on in the meantime.
