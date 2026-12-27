@@ -1264,6 +1264,16 @@ impl Body {
         [self.take_control(), self.state]
     }
 
+    /// How many swings and gestures the server had the character make.
+    pub(crate) fn actions(&self) -> u16 {
+        self.own_actions
+    }
+
+    /// Whether the server has the character walk up to something, as far as it knows.
+    pub(crate) fn walks_on(&self) -> bool {
+        self.walks_on
+    }
+
     /// Walk up to something to hit it. Returns the same as `strike`, but nothing for
     /// others if they heard too much already: a client can ask for this at any time.
     pub(crate) fn approach(&mut self, now: f64) -> (Snapshot, Option<Snapshot>) {

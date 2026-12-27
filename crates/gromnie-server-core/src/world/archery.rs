@@ -17,8 +17,8 @@ pub(super) enum Nocking {
     /// Nothing, as they aren't ready to shoot.
     #[default]
     Idle,
-    /// They raise the bow until then.
-    Raising(f64),
+    /// They raise the bow until then. The number is that of `Body::actions` before.
+    Raising(f64, u16),
     /// They put the arrow on it until then.
     Reloading(f64),
     /// One of the arrows with this ID is in their hand.
@@ -60,13 +60,20 @@ impl Session {
     pub(super) fn raise_bow(&mut self, now: f64) {
         let is_ready = self.body.state().motion.stance == Stance::Bow;
         if is_ready && self.nocking == Nocking::Idle {
-            self.nocking = Nocking::Raising(now + RAISING_TIME);
+            self.nocking = Nocking::Raising(now + RAISING_TIME, self.body.actions());
         }
     }
 
     /// The arrow goes back to the others.
     pub(super) fn put_arrow_away(&mut self) {
-        if let Nocking::Nocked(arrows) = std::mem::take(&mut self.nocking) {
+        let Nocking::Nocked(arrows) = std::mem::take(&mut self.nocking) else {
+            return;
+        };
+        // The arrows can be elsewhere by the time that the client hears of this, so it's
+        // better if it never knew.
+        let waiting = self.fights.len();
+        self.fights.retain(|it| *it != Fight::Nocked(arrows));
+        if self.fights.len() == waiting {
             self.tell_own(Fight::Unnocked(arrows));
         }
     }
@@ -77,7 +84,7 @@ impl Session {
             self.put_arrow_away();
             return false;
         }
-        if let Nocking::Raising(at) = self.nocking
+        if let Nocking::Raising(at, actions) = self.nocking
             && is_due(at, now)
         {
             let body = self.body.state();
@@ -88,12 +95,16 @@ impl Session {
             };
             let quickness = self.details.traits.attributes[QUICKNESS];
             let (speed, seconds) = reload(quickness, time);
-            let state = self.body.reload(speed);
             self.nocking = Nocking::Reloading(since(at, now) + seconds);
-            self.tell_own(Fight::Stance {
-                state,
-                is_forced: false,
-            });
+            // The motion would end a walk to something, or hide a gesture. Then the arrow
+            // is just there after the same time.
+            if !self.body.walks_on() && self.body.actions() == actions {
+                let state = self.body.reload(speed);
+                self.tell_own(Fight::Stance {
+                    state,
+                    is_forced: false,
+                });
+            }
         }
         if let Nocking::Reloading(at) = self.nocking
             && is_due(at, now)
@@ -118,7 +129,10 @@ impl State {
     pub(super) fn go_on_nocking(&mut self, now: f64) {
         let mut nocked = Vec::new();
         for (id, session) in &mut self.sessions {
-            let is_busy = matches!(session.nocking, Nocking::Raising(_) | Nocking::Reloading(_));
+            let is_busy = matches!(
+                session.nocking,
+                Nocking::Raising(..) | Nocking::Reloading(_)
+            );
             if is_busy && session.go_on_nocking(now) {
                 nocked.push((*id, *session.body.announced(), *session.body.position()));
             }
@@ -225,6 +239,43 @@ mod tests {
         world.expire(READY);
         assert!(nocks(&mut archer, READY));
         assert_eq!(forward(&world), None);
+    }
+
+    /// The motion would replace what the client shows already, and end a walk to something.
+    #[test]
+    fn reloading_does_not_interrupt_a_walk_or_a_gesture() {
+        for walks in [true, false] {
+            let world = Arc::new(World::new());
+            let mut archer = archer(&world);
+            if walks {
+                let mut state = world.lock();
+                state.sessions.get_mut(&1).unwrap().body.approach(0.2);
+            } else {
+                archer.clap(0.2).unwrap();
+            }
+            archer.look(0.2);
+            world.expire(RELOADING);
+            assert_eq!(forward(&world), None);
+            world.expire(READY);
+            let seen = archer.look(READY);
+            assert!(seen.contains(&Sighting::Fight(Fight::Nocked(ARROWS))));
+            let moves = |it: &Sighting| matches!(it, Sighting::Fight(Fight::Stance { .. }));
+            assert!(!seen.iter().any(moves), "{seen:?}");
+        }
+    }
+
+    /// The client would take them out of the world, even if they lie on the ground by then.
+    #[test]
+    fn nobody_hears_of_an_arrow_that_was_put_away_before() {
+        let world = Arc::new(World::new());
+        let mut archer = archer(&world);
+        world.expire(RELOADING);
+        world.expire(READY);
+        archer.let_go(&[]);
+        let seen = archer.look(READY);
+        for fight in [Fight::Nocked(ARROWS), Fight::Unnocked(ARROWS)] {
+            assert!(!seen.contains(&Sighting::Fight(fight)), "{seen:?}");
+        }
     }
 
     #[test]
