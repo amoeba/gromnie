@@ -104,3 +104,62 @@ impl Presence {
         session.is_some_and(|session| session.dying.is_some())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::store::Played;
+    use crate::world::World;
+
+    /// Three Player Killers. The second and then the third hurt the first this much, and
+    /// leave. Returns who may loot the first after `/die`, and who killed them.
+    fn looter_after(damages: [u32; 2]) -> (Option<u32>, String) {
+        let world = Arc::new(World::new());
+        let [ari, bo, cy] = [1, 2, 3].map(|id| {
+            let stats = CharacterStats {
+                is_player_killer: true,
+                ..CharacterStats::new()
+            };
+            let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+            let setup = CharacterSetup::default();
+            let stored = Played::default();
+            let player = world.enter(0.0, fellow, setup, format!("{id}"), stats, stored);
+            player.finish_loading(0.0);
+            player
+        });
+        for (by, damage) in [2, 3].into_iter().zip(damages) {
+            let blow = Blow {
+                by,
+                name: &format!("Player {by}"),
+                kind: DamageType::SLASHING,
+                is_critical: false,
+            };
+            world.lock().hurt_player(0.0, 1, damage, &blow);
+        }
+        bo.leave();
+        cy.leave();
+        ari.start_dying(0.0).unwrap();
+        for second in 1..=17 {
+            world.expire(f64::from(second));
+        }
+        let death = world.take_death(1).unwrap();
+        (death.looter, death.killer)
+    }
+
+    #[test]
+    fn whoever_hurt_a_player_killer_most_is_the_killer_even_if_they_left() {
+        assert_eq!(looter_after([1, 2]), (Some(3), "Player 3".into()));
+        assert_eq!(looter_after([2, 1]), (Some(2), "Player 2".into()));
+    }
+
+    /// Such as with a spell that drains health when the caster misses none
+    #[test]
+    fn a_hit_that_took_nothing_does_not_count() {
+        assert_eq!(looter_after([0, 0]), (None, "Player 1".into()));
+    }
+}

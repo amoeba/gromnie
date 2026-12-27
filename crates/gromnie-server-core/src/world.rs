@@ -514,6 +514,8 @@ struct Session {
     is_beaten: bool,
     /// What other players did to them since they were last unhurt.
     harm: deaths::Harm,
+    /// The names of those in `harm`, who may have left since.
+    attackers: BTreeMap<u32, String>,
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
@@ -852,6 +854,7 @@ impl World {
                 life: Default::default(),
                 is_beaten: false,
                 harm: Default::default(),
+                attackers: BTreeMap::new(),
                 behind: false,
             },
         );

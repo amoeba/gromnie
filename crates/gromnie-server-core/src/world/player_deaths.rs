@@ -133,6 +133,8 @@ impl State {
         let vitals = session.details.traits.vitals;
         if by_player {
             session.harm.add(blow.by, taken);
+            session.attackers.insert(blow.by, blow.name.into());
+            session.attackers.retain(|id, _| session.harm.is_by(*id));
         }
         self.note_fight(now, blow.by, id);
         if is_fatal {
@@ -156,6 +158,7 @@ impl State {
         };
         let status = session.avatar.killer_status;
         let harm = std::mem::take(&mut session.harm);
+        let mut attackers = std::mem::take(&mut session.attackers);
         // As in ACE (`Die` in `Player_Death.cs`), `/die` is no way out for someone whom a
         // player hurt.
         let by_player = if by_themselves {
@@ -185,18 +188,17 @@ impl State {
         session.dying = None;
         session.life = Life::Falling(now + FALLING_TIME);
         session.stop_waiting(now + FALLING_TIME);
-        let mut died = Death {
+        let killer = looter
+            .filter(|_| by_themselves)
+            .and_then(|looter| attackers.remove(&looter));
+        let died = Death {
             name,
             appearance: session.avatar.appearance.clone(),
             position: session.body.footing(),
-            killer: blow.name.into(),
+            killer: killer.unwrap_or_else(|| blow.name.into()),
             looter,
         };
         let state = session.body.fall();
-        let looting = looter.and_then(|looter| self.sessions.get(&looter));
-        if let Some(looter) = looting.filter(|_| by_themselves) {
-            died.killer = looter.avatar.name.clone();
-        }
         // In ACE, nobody is said to have defeated someone who used `/die`.
         let defeated_by = looter.filter(|_| !by_themselves);
         if defeated_by.is_some() {
