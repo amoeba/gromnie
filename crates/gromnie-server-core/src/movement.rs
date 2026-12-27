@@ -788,6 +788,9 @@ pub(crate) struct Body {
     /// When to tell others how it moves after a jump, if it hasn't landed by
     /// then.
     resumes_at: Option<f64>,
+    /// Whether the server had it walk somewhere while it was in the air. Others know
+    /// that already when it lands.
+    walks_on: bool,
 }
 
 impl Body {
@@ -829,6 +832,7 @@ impl Body {
             hidden_since: None,
             needs_position: 0,
             resumes_at: None,
+            walks_on: false,
         }
     }
 }
@@ -903,7 +907,9 @@ impl Body {
         if landed {
             self.resumes_at = None;
             // Others saw the character stop for the jump.
-            bump(&mut self.state.sequences.movement);
+            if !std::mem::take(&mut self.walks_on) {
+                bump(&mut self.state.sequences.movement);
+            }
         }
         let silent = self.state.jump.is_some() && self.can_hide(now);
         // Someone who came during a jump saw the character in the air, so
@@ -923,6 +929,7 @@ impl Body {
         match report.kind {
             Kind::Position => {}
             Kind::Motion(motion) => {
+                self.walks_on = false;
                 self.state.motion = Motion {
                     stance: self.state.motion.stance,
                     ..motion
@@ -1032,6 +1039,7 @@ impl Body {
         }
         self.hidden_since.get_or_insert(now);
         self.resumes_at = Some(now + RESUME_DELAY);
+        self.walks_on = false;
         let [x, y, up] = velocity.map(f64::from);
         let slower = (MAX_SPEED / x.hypot(y)).min(1.0);
         let [x, y] = self.state.position.turn([x * slower, y * slower]);
@@ -1054,6 +1062,7 @@ impl Body {
 
     /// Stop, but stay ready to fight.
     fn stand(&mut self) {
+        self.walks_on = false;
         self.state.motion = self.state.motion.standing();
     }
 
@@ -1082,6 +1091,8 @@ impl Body {
     /// others if they heard too much already: a client can ask for this at any time.
     pub(crate) fn approach(&mut self, now: f64) -> (Snapshot, Option<Snapshot>) {
         self.stand_for_fight();
+        self.walks_on = self.state.jump.is_some();
+        self.resumes_at = None;
         self.state.run_rate = self.run_rate;
         let own = self.take_control();
         if self.news.spend(now, 1.0) {

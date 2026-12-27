@@ -153,6 +153,7 @@ impl Connection {
                     };
                     let mode = mode.bits() as i32;
                     outputs.extend(self.build_item_total(PropertyInt::CombatMode, mode));
+                    outputs.extend(self.forget_errand());
                 }
                 outputs
             }

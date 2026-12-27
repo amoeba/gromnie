@@ -8,7 +8,7 @@ mod common;
 use asheron_rs::enums::{CombatMode, GameAction, GameEvent, S2CMessage, StanceMode, WeenieError};
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
-use common::allegiance::words;
+use common::allegiance::{events, words};
 use common::items::*;
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
@@ -59,6 +59,16 @@ async fn press(player: &mut Player, number: u32, key: Option<u32>, meters: f32) 
     player.send(message(0xF7B1, &data)).await
 }
 
+/// Say that the character jumps where characters enter the world.
+fn jump(number: u32) -> Vec<u8> {
+    let standing = stand_at(number, SPAWN);
+    let place = &standing[standing.len() - 44..standing.len() - 4];
+    let mut data = words(&[number, JUMP]);
+    data.extend([0.5f32, 0.0, 0.0, 5.0].map(f32::to_le_bytes).concat());
+    data.extend(place);
+    message(0xF7B1, &data)
+}
+
 fn motions(received: &[Received], id: u32) -> Vec<MovementData> {
     let motions = received.iter().filter(|(opcode, _)| *opcode == MOTION);
     let motions = motions.map(|(_, payload)| read::<MovementSetObjectMovement>(payload));
@@ -96,6 +106,11 @@ fn without_motions(received: Vec<Received>) -> Vec<Told> {
         !(*opcode == MOTION || [STATE, POSITION].contains(opcode) && is_character)
     });
     told(&rest.collect::<Vec<_>>())
+}
+
+/// How many events of this kind the client is told about.
+fn told_events(received: &[Received], kind: GameEvent) -> usize {
+    events(received, kind as u32).len()
 }
 
 fn distances(how: &MoveToMovementParameters) -> [f32; 6] {
@@ -239,12 +254,7 @@ async fn jumping_ends_the_walk() {
     let npc = npc(12.0);
     let (test, mut ari) = ready(vec![npc.clone()]).await;
     ari.send(use_it(npc.id)).await;
-    let standing = stand_at(1, SPAWN);
-    let place = &standing[standing.len() - 44..standing.len() - 4];
-    let mut data = words(&[1, JUMP]);
-    data.extend([0.5f32, 0.0, 0.0, 5.0].map(f32::to_le_bytes).concat());
-    data.extend(place);
-    let received = ari.send(message(0xF7B1, &data)).await;
+    let received = ari.send(jump(1)).await;
     assert_eq!(without_motions(received), [DONE]);
     let received = walk_to(&test, &mut ari, 2, 10.0).await;
     assert_eq!(without_motions(received), []);
@@ -388,13 +398,48 @@ async fn other_motions_end_the_walk() {
         ari.send(use_it(npc.id)).await;
         let received = ari.send(message).await;
         assert!(opcodes(&received).contains(&MOTION));
-        let answered = received.iter().filter(|(opcode, payload)| {
-            let event = GameEvent::ItemUseDone as u32;
-            *opcode == GAME_EVENT && payload[8..12] == event.to_le_bytes()
-        });
-        assert_eq!(answered.count(), 1);
+        assert_eq!(told_events(&received, GameEvent::ItemUseDone), 1);
         ari.wake().await; // Whatever that takes
         let received = walk_to(&test, &mut ari, test.server.now() as u32, 0.0).await;
         assert!(!opcodes(&received).contains(&GAME_EVENT));
     }
+}
+
+/// Holding something ends a fight with bare hands, and the client is told to stand.
+#[tokio::test]
+async fn the_end_of_a_fight_ends_the_walk() {
+    let npc = npc(12.0);
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let dagger = test.give(DAGGER, 1).await;
+    let mut ari = test.play().await;
+    let mode = GameAction::CombatChangeCombatMode;
+    ari.send(action(mode, &[CombatMode::MELEE.bits()])).await;
+    ari.send(use_it(npc.id)).await;
+    let mut received = ari.send(wear(dagger, HAND)).await;
+    received.extend(ari.pushed());
+    assert!(opcodes(&received).contains(&MOTION));
+    let done = told_events(&received, GameEvent::ItemUseDone);
+    assert_eq!(done, 1);
+    assert_eq!(ari.conn.wakes_in(), None);
+
+    // In peace, it doesn't matter.
+    ari.send(use_it(npc.id)).await;
+    ari.send(put(dagger, test.ari, 0)).await;
+    assert!(ari.conn.wakes_in().is_some());
+}
+
+#[tokio::test]
+async fn others_see_someone_walk_who_was_in_the_air() {
+    let npc = npc(12.0);
+    let (test, mut ari) = ready(vec![npc.clone()]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.send(jump(1)).await;
+    bob.pushed();
+    ari.send(use_it(npc.id)).await;
+    let mut seen = bob.pushed();
+    walk_to(&test, &mut ari, 2, 0.5).await;
+    seen.extend(bob.pushed());
+    let last = motions(&seen, test.ari).pop();
+    assert!(matches!(last, Some(MovementData::Type6(_))), "{last:?}");
 }

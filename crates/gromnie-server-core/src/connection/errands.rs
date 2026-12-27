@@ -169,6 +169,14 @@ impl Connection {
         outputs
     }
 
+    /// The client was just told something that makes it stop walking.
+    pub(super) fn forget_errand(&mut self) -> Vec<Vec<u8>> {
+        match self.errand.take() {
+            Some(Errand { task, .. }) => self.build_undone(&task, WeenieError::ActionCancelled),
+            None => Vec::new(),
+        }
+    }
+
     fn halt(&mut self) -> Vec<Vec<u8>> {
         if let Some(presence) = &self.presence {
             presence.halt((self.now_fn)());
