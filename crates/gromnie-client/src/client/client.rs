@@ -2580,6 +2580,92 @@ mod tests {
         }
     }
 
+    /// Receive these messages one after the other, and return what the client says
+    /// about each: how it was handled, and its number or that of its event.
+    async fn handled(messages: Vec<Vec<u8>>) -> Vec<(&'static str, u32)> {
+        let (event_tx, mut event_rx) = event_queue();
+        let (mut client, _action_tx) = Client::new_with_transport(
+            1,
+            "127.0.0.1:9000".to_string(),
+            "acct".to_string(),
+            "pw".to_string(),
+            None,
+            event_tx,
+            false,
+            Box::new(NoopTransport),
+        )
+        .await;
+        let number = |data: &[u8], at: usize| {
+            u32::from_le_bytes(data[at..at + 4].try_into().expect("four bytes"))
+        };
+        for (sequence, data) in (1..).zip(&messages) {
+            client.handle_fragment(fragment(sequence, 1, 0, data.clone()));
+        }
+        client.process_messages();
+        let kinds: Vec<u32> = messages
+            .iter()
+            .map(|data| match number(data, 0) {
+                0xF7B0 => number(data, 12),
+                opcode => opcode,
+            })
+            .collect();
+        std::iter::from_fn(|| event_rx.try_recv().ok())
+            .filter_map(|event| match event {
+                ClientEvent::Protocol(ProtocolEvent::Parsed(parsed)) => {
+                    Some(("parsed", kinds[parsed.sequence as usize - 1]))
+                }
+                ClientEvent::Protocol(ProtocolEvent::Unhandled(unhandled)) => {
+                    Some(("unhandled", kinds[unhandled.sequence as usize - 1]))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn words(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    /// Who may enter a house: the sequence, the house and the rules, with no players
+    fn house_restrictions() -> Vec<u8> {
+        let rules = words(&[0x78DE_3097, 0x1000_0002, 0, 0, 0x0300_0000]);
+        [vec![0], rules].concat()
+    }
+
+    /// An item that couldn't be moved, as an event, for `reason`
+    fn failed_attempt(reason: u32) -> Vec<u8> {
+        words(&[0xF7B0, 0x5000_0001, 7, 0xA0, 0x8000_0001, reason])
+    }
+
+    /// Retail servers sent it as a message of its own, but ACE sends an event, which
+    /// asheron-rs doesn't know.
+    #[tokio::test]
+    async fn aces_house_restrictions_dont_stop_the_next_message() {
+        let from_ace = words(&[0xF7B0, 0x5000_0001, 7, 0x0248]);
+        let from_ace = [from_ace, house_restrictions()].concat();
+        assert_eq!(
+            handled(vec![from_ace, failed_attempt(0)]).await,
+            [("unhandled", 0x0248), ("parsed", 0xA0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn retails_house_restrictions_are_read() {
+        let message = [words(&[0x0248]), house_restrictions()].concat();
+        assert_eq!(handled(vec![message]).await, [("parsed", 0x0248)]);
+    }
+
+    /// The second reason is `CannotCarryAnymore`, which comes with a text in an event of
+    /// its own.
+    #[tokio::test]
+    async fn failed_attempts_with_items_are_read() {
+        let messages = vec![failed_attempt(0x1D), failed_attempt(0x2B)];
+        assert_eq!(
+            handled(messages).await,
+            [("parsed", 0xA0), ("parsed", 0xA0)]
+        );
+    }
+
     #[test]
     fn unhandled_message_log_line_is_stable() {
         let message = raw_message(0xDEAD_BEEF, vec![0x42; 3]);
