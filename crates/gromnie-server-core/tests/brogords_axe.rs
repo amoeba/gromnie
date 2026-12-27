@@ -98,7 +98,7 @@ async fn players_bring_the_axe_and_the_letter_from_the_cave_to_flinrala() {
         teleport: 0,
     };
     let [cave, surface] = portals::temporary();
-    let [_, flinrala] = npcs::temporary();
+    let [_, flinrala, ..] = npcs::temporary();
 
     // Neither lies in Holtburg, or on the way to the portal.
     let to_the_cave = [
@@ -114,7 +114,7 @@ async fn players_bring_the_axe_and_the_letter_from_the_cave_to_flinrala() {
         let received = ari.go(cell, place).await;
         assert_eq!(seen(&received, AXE).or(seen(&received, LETTER)), None);
     }
-    // They can be seen from far away.
+    // Without the lists of rooms, they can be seen from far away.
     let mut received = ari.use_portal(cave.id).await;
 
     // Not farther at once than the server believes.
