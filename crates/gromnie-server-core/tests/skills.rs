@@ -27,6 +27,7 @@ use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::rooms::Rooms;
 use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
@@ -277,6 +278,14 @@ impl Store for TestStore {
 
     fn look_table(&self, heritage: u32, gender: u32) -> StoreFuture<'_, Option<LookTable>> {
         self.inner.look_table(heritage, gender)
+    }
+
+    fn rooms(&self, landblock: u16) -> StoreFuture<'_, Option<Rooms>> {
+        self.inner.rooms(landblock)
+    }
+
+    fn has_rooms(&self) -> StoreFuture<'_, bool> {
+        self.inner.has_rooms()
     }
 
     fn world_info(&self) -> StoreFuture<'_, WorldInfo> {

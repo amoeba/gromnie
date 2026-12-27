@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use tokio::sync::MutexGuard;
 
+use super::view::{Outlook, Shown, Viewer};
 use super::{Presence, State, World};
 use crate::items::placements::Placement;
 use crate::items::{GroundRow, Item, Move, ON_GROUND, Spot, Stack, definitions};
@@ -96,7 +97,7 @@ pub(super) struct Ground {
 
 impl Ground {
     /// Returns the item's token.
-    fn put(&mut self, item: Item, spot: Spot) -> u64 {
+    pub(super) fn put(&mut self, item: Item, spot: Spot) -> u64 {
         self.last_token += 1;
         let id = item.id;
         let lying = Lying {
@@ -163,49 +164,74 @@ impl Ground {
     pub(super) fn in_sight(
         &self,
         here: &Position,
-        seen: &BTreeMap<u32, u64>,
+        seen: &BTreeMap<u32, Seen>,
         id: u32,
     ) -> Option<Stack> {
         let lying = self.items.get(&id)?;
-        let sees = seen.get(&id) == Some(&lying.token) && here.can_see(&lying.spot.position, true);
+        let is_told = seen.get(&id).is_some_and(|seen| seen.token == lying.token);
+        let sees = is_told && here.can_see(&lying.spot.position, true);
         sees.then(|| lying.item.stack.clone())
     }
 
-    /// The items that someone who's `here` sees changed. `seen` has the tokens
-    /// of those that they saw before.
-    pub(super) fn look(&self, here: &Position, seen: &mut BTreeMap<u32, u64>) -> Changed {
+    /// The items that `viewer` sees changed. `seen` has those that they saw
+    /// before.
+    pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Seen>) -> Changed {
         let mut gone = Vec::new();
-        seen.retain(|id, token| {
+        let mut again = Vec::new();
+        seen.retain(|id, seen| {
             let lying = self.items.get(id);
-            let stays = lying.is_some_and(|lying| {
-                lying.token == *token && here.can_see(&lying.spot.position, true)
+            let lying = lying.filter(|lying| lying.token == seen.token);
+            let outlook = lying.map(|lying| {
+                let mut shown = Some(seen.shown);
+                let outlook = viewer.look(&lying.spot.position, &mut shown);
+                seen.shown = shown.unwrap_or(seen.shown);
+                outlook
             });
-            if !stays {
-                gone.push(*id);
+            match outlook {
+                // It's as new as the others.
+                Some(Outlook::Again) => {
+                    again.push(*id);
+                    false
+                }
+                None | Some(Outlook::Gone) => {
+                    gone.push(*id);
+                    false
+                }
+                Some(_) => true,
             }
-            stays
         });
-        let mut new: Vec<&Lying> = self
-            .items
-            .iter()
-            .filter(|(id, lying)| {
-                !seen.contains_key(id) && here.can_see(&lying.spot.position, false)
+        let unseen = self.items.iter().filter(|(id, _)| !seen.contains_key(id));
+        let mut new: Vec<(&Lying, Shown)> = unseen
+            .filter_map(|(_, lying)| {
+                let mut shown = None;
+                viewer.look(&lying.spot.position, &mut shown);
+                Some((lying, shown?))
             })
-            .map(|(_, lying)| lying)
             .collect();
         // The nearest first
-        new.sort_by(|a, b| {
-            let distance = |lying: &Lying| here.distance(&lying.spot.position);
+        new.sort_by(|(a, _), (b, _)| {
+            let distance = |lying: &Lying| viewer.here.distance(&lying.spot.position);
             distance(a).total_cmp(&distance(b))
         });
-        new.truncate(MAX_SEEN.saturating_sub(seen.len()));
-        let new = new.into_iter().map(|lying| {
-            seen.insert(lying.item.id, lying.token);
+        let has = |seen: &&Seen| !seen.shown.is_forgotten(viewer.now);
+        new.truncate(MAX_SEEN.saturating_sub(seen.values().filter(has).count()));
+        let new = new.into_iter().map(|(lying, shown)| {
+            let token = lying.token;
+            seen.insert(lying.item.id, Seen { token, shown });
             (lying.item.clone(), lying.spot.position)
         });
         let new = new.collect();
+        // The client may still have those that don't fit anymore.
+        gone.extend(again.into_iter().filter(|id| !seen.contains_key(id)));
         Changed { gone, new }
     }
+}
+
+/// What a client knows about an item on the ground.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Seen {
+    token: u64,
+    shown: Shown,
 }
 
 pub(super) struct Changed {
@@ -264,15 +290,29 @@ impl Turn<'_> {
         spot: Spot,
         by: Option<&mut Presence>,
     ) {
-        let mut seen = BTreeMap::new();
+        let mut tokens = Vec::new();
         let mut state = self.world.lock();
         state.remove(gone, self.now);
         for item in new {
-            let id = item.id;
-            seen.insert(id, state.ground.put(item, spot));
+            tokens.push((item.id, state.ground.put(item, spot)));
         }
         if let Some(presence) = by {
             presence.seen_items.retain(|id, _| !gone.contains(id));
+            let mut shown = None;
+            let viewer = self.world.viewer(spot.position, self.now);
+            viewer.look(&spot.position, &mut shown);
+            let seen = shown.into_iter().flat_map(|shown| {
+                let tokens = tokens.iter();
+                tokens.map(move |(id, token)| {
+                    (
+                        *id,
+                        Seen {
+                            token: *token,
+                            shown,
+                        },
+                    )
+                })
+            });
             presence.seen_items.extend(seen);
         }
         state.tell_near([spot.position; 2], None);
@@ -490,7 +530,10 @@ impl Presence {
         let here = session.ok_or(OutOfReach::Unknown)?.body.position();
         let lying = state.ground.items.get(&id);
         let lying = lying
-            .filter(|lying| self.seen_items.get(&id) == Some(&lying.token))
+            .filter(|lying| {
+                let seen = self.seen_items.get(&id);
+                seen.is_some_and(|seen| seen.token == lying.token)
+            })
             .ok_or(OutOfReach::Unknown)?;
         if !here.can_reach(&lying.spot.position) {
             return Err(OutOfReach::TooFar);
@@ -538,16 +581,39 @@ mod tests {
             ground.put(item(id), at(east(-0.25 * id as f32), 0.0));
         }
         let mut seen = BTreeMap::new();
-        let changed = ground.look(&Position::HOLTBURG, &mut seen);
+        let viewer = World::new().viewer(Position::HOLTBURG, 0.0);
+        let changed = ground.look(&viewer, &mut seen);
         let ids: Vec<u32> = changed.new.iter().map(|(item, _)| item.id).collect();
         assert_eq!(ids, Vec::from_iter(0..200));
 
         // The next one has its turn when one is gone.
         ground.items.remove(&7);
-        let changed = ground.look(&Position::HOLTBURG, &mut seen);
+        let changed = ground.look(&viewer, &mut seen);
         assert_eq!(changed.gone, [7]);
         assert_eq!(changed.new[0].0.id, 200);
         assert_eq!(seen.len(), MAX_SEEN);
+    }
+
+    /// The client may still have it, so it has to hear that it's gone.
+    #[tokio::test]
+    async fn an_item_that_no_longer_fits_when_it_comes_back_is_gone() {
+        use super::super::tests::{in_room, in_two_rooms};
+        let world = in_two_rooms().await;
+        let mut ground = Ground::default();
+        let mut far = in_room(0x101);
+        far.origin[0] = 5.0;
+        ground.put(item(1000), at(far, 0.0));
+        let mut seen = BTreeMap::new();
+        let mut look = |ground: &Ground, now: f64, room: u32| {
+            let changed = ground.look(&world.viewer(in_room(room), now), &mut seen);
+            (changed.gone, changed.new.len())
+        };
+        assert_eq!(look(&ground, 0.0, 0x100), (vec![], 1));
+        assert_eq!(look(&ground, 1.0, 0x102), (vec![], 0));
+        for id in 0..MAX_SEEN as u32 {
+            ground.put(item(id), at(in_room(0x101), 1.0));
+        }
+        assert_eq!(look(&ground, 23.0, 0x100), (vec![1000], MAX_SEEN));
     }
 
     /// Right after someone's turn, another player can have theirs, before the

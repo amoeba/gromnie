@@ -50,6 +50,23 @@ wrangler d1 execute gromnie-world --remote --file looks.sql
 Players look the way they chose the next time they enter the world. The file is
 made from the game's own, so don't publish it.
 
+## What players see in dungeons
+
+Until you import which rooms can be seen from which, players miss objects in
+dungeons, as [mechanics.md](../../docs/server/mechanics.md#dungeons) explains.
+The lists come from your own game client too:
+
+```bash
+cargo run --release -p gromnie-server -- import-rooms "path/to/client_cell_1.dat" --sql rooms.sql
+wrangler d1 execute gromnie-world --remote --file rooms.sql
+```
+
+The world reads the lists of a dungeon when someone goes in, and then keeps them,
+so do this while nobody plays, or deploy again afterwards. The file is made from
+the game's own, so don't publish it. It's about 42 MB. In D1, the lists take 22 MB
+and 3,481 rows. Going into a dungeon that nobody visited since the world started
+reads one row, or up to 4 for the largest.
+
 ## Databases from another version
 
 The world database (`gromnie-world`) has what the server comes with, such as NPCs and
@@ -70,7 +87,8 @@ only `gromnie-world`:
 3. Create a new one: `wrangler d1 create gromnie-world`
 4. Put the new `database_id` under the `WORLD` binding in `wrangler.toml`.
 5. Run `wrangler deploy`. The server fills the new database when it starts.
-6. [Import the looks](#what-players-look-like) again, and make your own changes again.
+6. Import the [looks](#what-players-look-like) and the
+   [rooms](#what-players-see-in-dungeons) again, and make your own changes again.
    The old file doesn't fit the new columns, so don't import all of it.
 
 On your own machine, stop workerd and delete only the file in `data` that has the

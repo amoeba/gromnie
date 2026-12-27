@@ -7,12 +7,13 @@
 //! TODO: Attacks don't cost stamina yet, as nothing restores that. In retail, they
 //! did, and someone without any was easier to hit.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use asheron_rs::enums::{AttackHeight, Command, WeenieError};
 
 use super::examine::roll;
 use super::monsters::share;
+use super::view::Shown;
 use super::{Presence, Seen, Session, State};
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED, UNARMED_TIME, damage, hit_chance, swing, swing_speed,
@@ -117,17 +118,20 @@ pub(crate) struct Strike {
 }
 
 impl Fight {
-    /// Whether to tell the player `me` about this. That's part of what they know
-    /// about whoever swings.
+    /// Whether to tell the player `me` about this at `now`. That's part of what they
+    /// know about whoever swings. Their client can't do anything with what happens to
+    /// those that it has dropped.
     pub(super) fn is_seen_by(
         &self,
         me: u32,
+        now: f64,
         seen: &mut BTreeMap<u32, Seen>,
-        monsters: &BTreeSet<u32>,
+        monsters: &BTreeMap<u32, Shown>,
     ) -> bool {
+        let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
-            Self::Struck { target, .. } => monsters.contains(target),
-            Self::Health { monster, .. } => monsters.contains(monster),
+            Self::Struck { target, .. } => knows(monsters.get(target)),
+            Self::Health { monster, .. } => knows(monsters.get(monster)),
             Self::Swing(Strike { by, state, .. }) | Self::Approach { by, state, .. }
                 if *by != me =>
             {
@@ -137,7 +141,9 @@ impl Fight {
                 let new = state.sequences;
                 let ahead = new.movement.wrapping_sub(seen.told.movement);
                 // Otherwise it's from before they came into sight.
-                let is_news = (1..0x8000).contains(&ahead) && seen.gone_at.is_none();
+                let is_news = (1..0x8000).contains(&ahead)
+                    && seen.gone_at.is_none()
+                    && knows(seen.shown.as_ref());
                 if is_news {
                     seen.told = Sequences {
                         look: seen.told.look,

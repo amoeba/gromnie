@@ -274,7 +274,7 @@ impl Connection {
         let used = presence.and_then(|p| p.use_object(target));
         if let Some(Used::Portal(portal)) = &used {
             let passage = presence.and_then(|p| p.pass(now, portal));
-            return self.build_portal_used(passage);
+            return self.build_portal_used(passage).await;
         }
         if let Some(Used::Npc(npc)) = &used
             && let Some(reaction) = &npc.used
