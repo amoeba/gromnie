@@ -52,6 +52,9 @@ pub(super) struct WeaponSheet {
     weapon: Weapon,
     /// `WeaponType`
     kind: Option<u32>,
+    /// What it multiplies the damage of what it shoots by, and how fast it shoots that.
+    factor: f32,
+    missile_speed: f32,
     /// What spells on whoever holds it add to its damage.
     bonus: f32,
 }
@@ -71,10 +74,10 @@ impl WeaponSheet {
             skill: SkillId::try_from(i32::try_from(*skill).ok()?).ok()?,
             damage: (damage.most + self.bonus).max(0.0) as u32,
             variance: damage.variance.into(),
-            // The rest is the same for all weapons for one hand in the captures.
-            modifier: 1.0,
-            length: 0.0,
-            max_velocity: 0.0,
+            modifier: self.factor.into(),
+            length: 0.0, // For all weapons in the captures
+            max_velocity: self.missile_speed.into(),
+            // TODO: Weapons that make it easier or harder to hit.
             offsense: 1.0,
             max_velocity_estimated: 0,
         })
@@ -238,6 +241,8 @@ impl Connection {
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
                 weapon,
                 kind: stack.definition.weapon_type,
+                factor: stack.definition.damage_factor.unwrap_or(1.0),
+                missile_speed: stack.definition.missile_speed.unwrap_or(0.0),
                 bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
             }),
         }

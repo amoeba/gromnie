@@ -124,6 +124,10 @@ pub struct Definition {
     pub weapon_time: Option<u32>,
     /// `WeaponType`, which players see when they examine it.
     pub weapon_type: Option<u32>,
+    /// What a bow multiplies the damage of its arrows by.
+    pub damage_factor: Option<f32>,
+    /// How fast it shoots them, in m/s.
+    pub missile_speed: Option<f32>,
     /// `AmmoType`: what it shoots, or what it is if something else shoots it.
     pub ammunition_type: Option<u16>,
     /// How well it protects whoever wears it, if it's armor or a shield, and what that's
@@ -154,7 +158,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 56] = [
+const COLUMNS: [(&str, Column); 58] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -201,6 +205,8 @@ const COLUMNS: [(&str, Column); 56] = [
     ("weapon_skill", Column::OptionalNumber),
     ("weapon_time", Column::OptionalNumber),
     ("weapon_type", Column::OptionalNumber),
+    ("damage_factor", Column::OptionalLength),
+    ("missile_speed", Column::OptionalLength),
     ("ammunition_type", Column::OptionalShort),
     ("armor", Column::OptionalNumber),
     ("armor_slashing", Column::OptionalLength),
@@ -383,6 +389,8 @@ impl Definition {
             number(self.weapon_skill),
             number(self.weapon_time),
             number(self.weapon_type),
+            length(self.damage_factor),
+            length(self.missile_speed),
             number(self.ammunition_type.map(Into::into)),
             number(self.armor),
             length(self.armor_slashing),
@@ -449,6 +457,8 @@ pub(crate) fn temporary() -> [Definition; 50] {
         weapon_skill: None,
         weapon_time: None,
         weapon_type: None,
+        damage_factor: None,
+        missile_speed: None,
         ammunition_type: None,
         armor: None,
         armor_slashing: None,
@@ -914,12 +924,20 @@ pub(crate) fn temporary() -> [Definition; 50] {
                 book(30492, "Letter to Ryndya", 0x1310, 0x0200_0155, 1),
             )
         },
-        // TODO: retail's also had palettes, textures and parts. The bow's time is from ACE
-        // World, which says that it weighs 400, and so is what the arrow does.
+        // TODO: retail's also had palettes, textures and parts. ACE World says that
+        // the bow weighs 400, and that it doesn't change the damage of its arrows. What an
+        // arrow does is from there too.
         Definition {
             value: 25,
             burden: 100,
+            damage: Some(0),
+            damage_variance: Some(0.0),
+            damage_type: Some(DamageType::empty().bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
             weapon_time: Some(40),
+            weapon_type: Some(WeaponType::Bow as u32),
+            damage_factor: Some(0.8),
+            missile_speed: Some(22.5),
             combat_use: Some(CombatUse::Missile as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
             ..wearable(
