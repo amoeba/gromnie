@@ -380,10 +380,11 @@ impl MonsterRecord {
 }
 
 /// TODO: These are temporary, until there's data for real ones. They live on the plain
-/// about 300 m northwest of where new characters arrive in Holtburg. The ground there is flat
-/// for 24 m around each, according to client_cell_1.dat, and nothing is in the way, according
-/// to the client. Closer to the town, there's no such place. What they're like is from retail captures. How well they fight is from ACE World 0.9.296, with
-/// the armor of an average part of the body.
+/// north-northwest of where new characters arrive in Holtburg, about 290 m away. The ground
+/// there is flat for 24 m around each, according to client_cell_1.dat, and nothing is in the
+/// way, according to the client. Closer to the town, there's no such place. What they're
+/// like is from retail captures. How well they fight is from ACE World 0.9.296, with the
+/// armor of an average part of the body.
 ///
 /// The ways to attack, their heights and how long they take are from the client's
 /// combat and motion tables, and fit the captures. There, skulkers hit players low
