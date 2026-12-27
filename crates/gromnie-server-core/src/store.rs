@@ -67,8 +67,9 @@ use crate::stamps::{self, Stamp};
 pub const MAX_CHARACTERS: usize = 11;
 
 /// The IDs that characters can have, which is the range of ACE's player GUIDs.
-/// The client only takes someone for a player if their ID is in it. Otherwise it
-/// doesn't let the player reply to their tells, for example.
+/// The client only takes someone for a player if their ID is from 0x5000_0001 to
+/// 0x6FFF_FFFF. Otherwise it doesn't let the player reply to their tells, for
+/// example.
 pub const FIRST_CHARACTER_ID: u32 = 0x5000_0001;
 pub const LAST_CHARACTER_ID: u32 = 0x5FFF_FFFF;
 

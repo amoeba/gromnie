@@ -2,6 +2,10 @@
 //!
 //! All of this is what retail servers sent in January 2017.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
+
 use asheron_rs::enums::{GameEvent, WeenieError};
 use asheron_rs::gameactions::{
     WritingBookAddPage, WritingBookData, WritingBookDeletePage, WritingBookModifyPage,
@@ -16,6 +20,7 @@ use asheron_rs::types::{ObjectId, PackableList, PageData, PageDataList};
 use super::Connection;
 use super::items::parse;
 use crate::items::books::{MAX_PAGE_LENGTH, Page, PageChange};
+use crate::items::inscriptions::Inscription;
 use crate::items::{Definition, is_item_id};
 use crate::protocol;
 
@@ -41,6 +46,119 @@ fn page_data(page: Page, with_text: bool) -> PageData {
     }
 }
 
+/// What the client gets instead of a page that it can't have. It asks again when
+/// the player turns back to it.
+///
+/// Nobody is the author, as the client takes an empty page of the player's own
+/// for one to remove. Mag-nus/acclient-AI-RE at 6d74cf58, 2013 build:
+/// `gmBookUI::CloseCurPage` and `gmBookUI::SetCurPage`.
+///
+/// TODO: Retail servers answered every request in the captures with the text, so
+/// it isn't known what they did here.
+fn no_text() -> PageData {
+    let page = Page {
+        author_id: None,
+        author: String::new(),
+        text: String::new(),
+    };
+    page_data(page, false)
+}
+
+/// Something that the client can't turn pages without. It only waits for one of
+/// these at a time.
+#[derive(Clone)]
+enum Ask {
+    Page(WritingBookPageData),
+    /// To add a page to the book with this ID.
+    AddPage(u32),
+    /// The whole book with this ID.
+    Book(u32),
+}
+
+/// What came of adding a page.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Added {
+    Yes,
+    /// The player can't add one to this book.
+    Refused,
+    /// The store didn't add it.
+    Failed,
+}
+
+/// What came of an `Ask`.
+pub(super) enum Answer {
+    /// `None` if there's no such page, or it can't be loaded.
+    Page(Option<Page>),
+    /// How many pages there were, and whether there's one more now. `None` if the
+    /// book can't be loaded.
+    AddPage(Option<(u32, Added)>),
+    /// `None` if it can't be loaded.
+    Book(Option<WritingBookOpen>),
+}
+
+type Work = Pin<Box<dyn Future<Output = Answer> + Send>>;
+
+/// What the client asked for too soon after other things, and so gets later.
+pub(super) struct Waiting {
+    ask: Ask,
+    /// Gets the answer, once it's time. The mutex is only there because
+    /// connections have to be `Sync`.
+    work: Option<Mutex<Work>>,
+}
+
+impl Waiting {
+    /// Finish once there's an answer, but only once. It's safe to cancel this and
+    /// call it again, which goes on where it was.
+    pub(super) async fn answer(&mut self) -> Answer {
+        let Some(work) = &mut self.work else {
+            return std::future::pending().await;
+        };
+        let work = work.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let answer = work.await;
+        self.work = None;
+        answer
+    }
+}
+
+/// What the client gets for a book that it can't have, or can't add the first page
+/// to. It waits for a book after it hears that a page couldn't be added. This one
+/// has no room for pages, or the client would try to add one at once, and so on.
+/// Mag-nus/acclient-AI-RE at 6d74cf58, 2013 build:
+/// `gmBookUI::BookAddPageResponseEvent`, `OpenBook` and `SetCurPage`.
+///
+/// TODO: It isn't known what retail servers did. In the captures, they never
+/// refused to add a page.
+fn no_book(id: u32) -> WritingBookOpen {
+    open_message(id, 0, Vec::new(), None)
+}
+
+fn open_message(
+    id: u32,
+    max_pages: u32,
+    list: Vec<PageData>,
+    inscription: Option<Inscription>,
+) -> WritingBookOpen {
+    let (scribe_id, scribe_name, inscription) = match inscription {
+        Some(it) => (it.scribe_id, it.scribe, it.text),
+        None => Default::default(),
+    };
+    WritingBookOpen {
+        book_id: ObjectId(id),
+        max_num_pages: max_pages,
+        page_data: PageDataList {
+            max_num_pages: max_pages,
+            max_num_chars_per_page: MAX_PAGE_LENGTH,
+            pages: PackableList {
+                count: list.len() as u32,
+                list,
+            },
+        },
+        inscription,
+        scribe_id: ObjectId(scribe_id),
+        scribe_name,
+    }
+}
+
 /// A book that a character has.
 pub(super) struct Book {
     pub(super) max_pages: u32,
@@ -61,42 +179,31 @@ impl Connection {
     /// Open a book. Returns `None` if it isn't one that the character has.
     pub(super) async fn open_book(&mut self, id: u32) -> Result<Option<Vec<Vec<u8>>>, WeenieError> {
         let (character_id, _) = self.actor_identity();
+        let open = self.load_open(character_id, id).await?;
+        Ok(open.map(|open| self.build_open(&open)))
+    }
+
+    async fn load_open(
+        &self,
+        character_id: u32,
+        id: u32,
+    ) -> Result<Option<WritingBookOpen>, WeenieError> {
         let Some(book) = self.find_book(character_id, id).await? else {
             return Ok(None);
         };
-        let max_pages = book.max_pages;
         let pages = book.pages.into_iter();
-        let list: Vec<_> = pages.map(|page| page_data(page, false)).collect();
+        let list = pages.map(|page| page_data(page, false)).collect();
         let inscription = self.load_inscription(id).await;
-        let (scribe_id, scribe_name, inscription) = match inscription {
-            Some(it) => (it.scribe_id, it.scribe, it.text),
-            None => Default::default(),
-        };
-        let open = protocol::encode_message(&WritingBookOpen {
-            book_id: ObjectId(id),
-            max_num_pages: max_pages,
-            page_data: PageDataList {
-                max_num_pages: max_pages,
-                max_num_chars_per_page: MAX_PAGE_LENGTH,
-                pages: PackableList {
-                    count: list.len() as u32,
-                    list,
-                },
-            },
-            inscription,
-            scribe_id: ObjectId(scribe_id),
-            scribe_name,
-        });
-        let event = GameEvent::WritingBookOpen as u32;
-        Ok(Some(self.build_ordered_game_event(
-            character_id,
-            event,
-            &open,
-        )))
+        Ok(Some(open_message(id, book.max_pages, list, inscription)))
     }
 
-    /// Send the text of a page. The client doesn't wait for it, and asks again
-    /// when the player turns back to that page.
+    fn build_open(&mut self, open: &WritingBookOpen) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let event = GameEvent::WritingBookOpen as u32;
+        self.build_ordered_game_event(character_id, event, &protocol::encode_message(open))
+    }
+
+    /// Send the text of a page.
     pub(super) async fn handle_page_request(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(ask) = parse::<WritingBookPageData>(action_data) else {
             self.log(&format!(
@@ -105,26 +212,7 @@ impl Connection {
             ));
             return Vec::new();
         };
-        if !self.has_character() || !self.flow.book_reads.allow((self.now_fn)(), "") {
-            return Vec::new();
-        }
-        let (character_id, _) = self.actor_identity();
-        let ObjectId(id) = ask.object_id;
-        let Ok(Some(book)) = self.find_book(character_id, id).await else {
-            return Vec::new();
-        };
-        let number = usize::try_from(ask.page_num).ok();
-        let page = number.and_then(|number| book.pages.into_iter().nth(number));
-        let Some(page) = page else {
-            return Vec::new();
-        };
-        let response = protocol::encode_message(&WritingBookPageDataResponse {
-            object_id: ask.object_id,
-            page: ask.page_num.unsigned_abs(),
-            page_data: page_data(page, true),
-        });
-        let event = GameEvent::WritingBookPageDataResponse as u32;
-        self.build_ordered_game_event(character_id, event, &response)
+        self.handle_ask(Ask::Page(ask)).await
     }
 
     /// Send a whole book again. The client asks for this if a page that it added
@@ -137,43 +225,184 @@ impl Connection {
             ));
             return Vec::new();
         };
-        if !self.has_character() || !self.flow.book_reads.allow((self.now_fn)(), "") {
-            return Vec::new();
-        }
-        let opened = self.open_book(ask.object_id.0).await;
-        opened.ok().flatten().unwrap_or_default()
+        self.handle_ask(Ask::Book(ask.object_id.0)).await
     }
 
     /// Add an empty page after the last one. The client sends this when the player
-    /// turns to it, or opens an empty book, and can't turn pages until there's an
-    /// answer.
+    /// turns to it, or opens an empty book.
     pub(super) async fn handle_add_page(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(add) = parse::<WritingBookAddPage>(action_data) else {
             return self.log_unparseable_change(action_data);
         };
-        let ObjectId(id) = add.object_id;
-        let Some(book) = self.book_to_change(id).await else {
-            return Vec::new();
+        self.handle_ask(Ask::AddPage(add.object_id.0)).await
+    }
+
+    /// The client can't turn pages until there's an answer, unless the player opens
+    /// the book again. So there always is one, even if it's late or a refusal.
+    async fn handle_ask(&mut self, ask: Ask) -> Vec<Vec<u8>> {
+        let mut outputs = self.finish_started_work().await;
+        // The client only waits for one answer, so it gave up on any before this.
+        self.waiting = None;
+        if !self.has_character() {
+            return outputs;
+        }
+        if !self.allow(&ask) {
+            self.wait_with(ask);
+            return outputs;
+        }
+        let answer = self.work_on(&ask).await;
+        outputs.extend(self.build_answer(&ask, answer));
+        outputs
+    }
+
+    /// If the server has started on what the client waits for, finish that and send
+    /// it. Otherwise a page could still be added to a book after the player did
+    /// something else with it.
+    pub(super) async fn finish_started_work(&mut self) -> Vec<Vec<u8>> {
+        match &mut self.waiting {
+            Some(waiting) if waiting.work.is_some() => {
+                let answer = waiting.answer().await;
+                self.finish_waiting_work(answer)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the client may have this now. If so, that counts.
+    fn allow(&mut self, ask: &Ask) -> bool {
+        let now = (self.now_fn)();
+        let flow = &mut self.flow;
+        let mut limits = vec![&mut flow.book_reads];
+        if let Ask::AddPage(_) = ask {
+            limits.push(&mut flow.page_changes);
+        }
+        // Otherwise, waiting for one of them would use up the other.
+        limits.iter_mut().all(|limit| limit.is_ready(now, ""))
+            && limits.iter_mut().all(|limit| limit.allow(now, ""))
+    }
+
+    /// Try again after `News::PageDue`, which comes in a moment.
+    fn wait_with(&mut self, ask: Ask) {
+        self.waiting = Some(Waiting { ask, work: None });
+        if let Some(presence) = &self.presence {
+            presence.wait_for_page();
+        }
+    }
+
+    /// Start on what the client waits for, unless it's still too soon.
+    pub(super) fn start_waiting_work(&mut self) {
+        let Some(waiting) = self.waiting.take_if(|it| it.work.is_none()) else {
+            return;
         };
+        let ask = waiting.ask;
+        if !self.allow(&ask) {
+            return self.wait_with(ask);
+        }
+        let work = Some(Mutex::new(Box::pin(self.work_on(&ask)) as Work));
+        self.waiting = Some(Waiting { ask, work });
+    }
+
+    /// Send what the client waited for.
+    pub(super) fn finish_waiting_work(&mut self, answer: Answer) -> Vec<Vec<u8>> {
+        match self.waiting.take() {
+            Some(waiting) if self.has_character() => self.build_answer(&waiting.ask, answer),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Get the answer. This doesn't borrow the connection, which can go on in the
+    /// meantime.
+    fn work_on(&self, ask: &Ask) -> impl Future<Output = Answer> + Send + 'static {
         let (character_id, name) = self.actor_identity();
+        let is_traded = matches!(ask, Ask::AddPage(id) if self.is_traded(*id));
+        let (helper, ask) = (self.helper(), ask.clone());
+        async move {
+            match ask {
+                Ask::Page(ask) => Answer::Page(helper.find_page(character_id, &ask).await),
+                Ask::AddPage(id) => {
+                    Answer::AddPage(helper.add_page(character_id, &name, id, is_traded).await)
+                }
+                Ask::Book(id) => {
+                    let open = helper.load_open(character_id, id).await;
+                    Answer::Book(open.ok().flatten())
+                }
+            }
+        }
+    }
+
+    /// The refusals are the same for everything that the player can't read, so they
+    /// don't tell them anything about what others have.
+    fn build_answer(&mut self, ask: &Ask, answer: Answer) -> Vec<Vec<u8>> {
+        match (ask, answer) {
+            (Ask::Page(ask), Answer::Page(page)) => self.build_page(ask, page),
+            (Ask::AddPage(id), Answer::AddPage(added)) => self.build_added(*id, added),
+            (Ask::Book(id), Answer::Book(open)) => {
+                self.build_open(&open.unwrap_or_else(|| no_book(*id)))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A page of a book that the character has. `None` if there's no such page, or
+    /// it can't be loaded.
+    async fn find_page(&self, character_id: u32, ask: &WritingBookPageData) -> Option<Page> {
+        let ObjectId(id) = ask.object_id;
+        let number = usize::try_from(ask.page_num).ok()?;
+        let book = self.find_book(character_id, id).await.ok().flatten()?;
+        book.pages.into_iter().nth(number)
+    }
+
+    fn build_page(&mut self, ask: &WritingBookPageData, page: Option<Page>) -> Vec<Vec<u8>> {
+        let response = protocol::encode_message(&WritingBookPageDataResponse {
+            object_id: ask.object_id,
+            page: ask.page_num.cast_unsigned(),
+            page_data: page.map_or_else(no_text, |page| page_data(page, true)),
+        });
+        let (character_id, _) = self.actor_identity();
+        let event = GameEvent::WritingBookPageDataResponse as u32;
+        self.build_ordered_game_event(character_id, event, &response)
+    }
+
+    /// Returns the same as `Answer::AddPage`.
+    async fn add_page(
+        &self,
+        character_id: u32,
+        author: &str,
+        id: u32,
+        is_traded: bool,
+    ) -> Option<(u32, Added)> {
+        let book = self.find_book(character_id, id).await.ok().flatten()?;
         let number = book.pages.len() as u32;
-        let success = book.is_writable
-            && number < book.max_pages
-            && !self.is_traded(id)
-            && self.flow.page_changes.allow((self.now_fn)(), "")
-            && self
-                .store_page(character_id, id, number, PageChange::Add { author: &name })
-                .await;
+        if !book.is_writable || number >= book.max_pages || is_traded {
+            return Some((number, Added::Refused));
+        }
+        let add = PageChange::Add { author };
+        match self.store_page(character_id, id, number, add).await {
+            true => Some((number, Added::Yes)),
+            false => Some((number, Added::Failed)),
+        }
+    }
+
+    fn build_added(&mut self, id: u32, added: Option<(u32, Added)>) -> Vec<Vec<u8>> {
+        let (page_number, outcome) = added.unwrap_or((0, Added::Refused));
+        let success = outcome == Added::Yes;
+        if outcome == Added::Refused {
+            // Nothing was written.
+            self.flow.page_changes.give_back("");
+        }
         // If this fails, the client asks for the book again. If that's empty, it
         // adds a page again, which would never end.
-        if !success && number == 0 {
-            return self.explain_refusal(id);
+        if added.is_some() && page_number == 0 && !success {
+            let mut outputs = self.build_open(&no_book(id));
+            outputs.extend(self.explain_refusal(id));
+            return outputs;
         }
         let response = protocol::encode_message(&WritingBookAddPageResponse {
-            book_id: add.object_id,
-            page_number: number,
+            book_id: ObjectId(id),
+            page_number,
             success,
         });
+        let (character_id, _) = self.actor_identity();
         let event = GameEvent::WritingBookAddPageResponse as u32;
         let mut outputs = self.build_ordered_game_event(character_id, event, &response);
         if !success {
