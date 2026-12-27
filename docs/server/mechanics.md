@@ -162,8 +162,8 @@ Players can own the 8 cottages of Evensong Settlement:
   account whose rent isn't paid is warned whenever it enters the world. After 30 days,
   the rent is collected, or the owner loses the house and everything in it, and reads
   about that at once or at the next login. That also counts for the time when the server
-  was off. There's no timer: the server checks it when someone enters the world, uses a
-  crystal or does something else about a house.
+  was off. There's no timer: the server checks it when someone enters the world, uses or
+  examines a crystal, or does something else about a house.
 - **Giving it up:** the owner can do that with `/house abandon`. The price isn't
   returned. A house is also free again when its owner's character is removed for good.
 - **Going home:** `/house recall` takes all of the account's characters to the

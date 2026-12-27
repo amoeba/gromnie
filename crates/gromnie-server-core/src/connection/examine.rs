@@ -396,6 +396,9 @@ impl Connection {
         if target == 0 {
             return Vec::new();
         }
+        if self.world.is_crystal(target) {
+            self.settle_rents().await;
+        }
         let now = (self.now_fn)();
         let examined = self
             .presence

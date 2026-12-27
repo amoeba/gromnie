@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use asheron_rs::enums::{GameAction, GameEvent, S2CMessage, WeenieError};
+use asheron_rs::enums::{GameAction, GameEvent, PropertyString, S2CMessage, WeenieError};
+use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::ItemCreateObject;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::temporary;
@@ -222,6 +223,14 @@ impl Visitor {
         let count = u32::try_from(items.len()).unwrap();
         self.act(PAY_RENT, &[&[crystal, count], items].concat())
             .await
+    }
+
+    /// What they read when they examine a crystal.
+    pub async fn examine(&mut self, crystal: u32) -> String {
+        let received = self.act(EXAMINE, &[crystal]).await;
+        let info: ItemSetAppraiseInfo = read(&events(&received, EXAMINED)[0]);
+        let mut texts = info.string_properties.unwrap().table;
+        texts.remove(&PropertyString::LongDesc).unwrap()
     }
 
     /// Say that the character is at this place now.

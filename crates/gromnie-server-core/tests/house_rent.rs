@@ -190,6 +190,28 @@ async fn paid_rent_is_collected_after_30_days() {
     assert_eq!(settlement.owned().await, [(NUMBER, ari.id)]);
 }
 
+/// The texts are those of the captures.
+#[tokio::test]
+async fn the_crystal_tells_whether_the_rent_is_paid() {
+    const PAID: &str = "The current maintenance has been paid.\n";
+    const UNPAID: &str = "The current maintenance has not been paid.\n";
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    let coins = settlement.give("Ari", &[(PYREAL, 25_000), (PYREAL, 5_000)]);
+    let coins = coins.await;
+    ari.pay_rent(CRYSTAL, &coins[..1]).await;
+    assert_eq!(bo.examine(CRYSTAL).await, UNPAID, "only a part");
+    ari.pay_rent(CRYSTAL, &coins[1..]).await;
+    settlement.server.wait(10);
+    assert_eq!(bo.examine(CRYSTAL).await, PAID);
+    settlement.server.wait(30 * DAY);
+    assert_eq!(bo.examine(CRYSTAL).await, UNPAID, "the next period");
+    settlement.server.wait(30 * DAY);
+    let text = bo.examine(CRYSTAL).await;
+    assert_eq!(text, "This house is available for purchase.\n");
+}
+
 /// The messages are those of 8 logins in the captures.
 #[tokio::test]
 async fn an_owner_who_does_not_pay_loses_the_house() {

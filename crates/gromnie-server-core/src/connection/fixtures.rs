@@ -231,17 +231,21 @@ pub(super) fn describe_examined(
     match &fixture.kind {
         Kind::Sign => properties(fixture.id, worth(), about(&fixture.text)),
         Kind::House(_) => properties(fixture.id, worth(), vec![]),
-        // TODO: it can also have been paid, once players can pay rent.
-        Kind::Crystal(_) if tenancy.home.is_some() => properties(
-            fixture.id,
-            vec![],
-            about("The current maintenance has not been paid.\n"),
-        ),
-        Kind::Crystal(offer) => properties(
-            fixture.id,
-            vec![(PropertyInt::MinLevel, int(offer.min_level))],
-            about("This house is available for purchase.\n"),
-        ),
+        Kind::Crystal(offer) => match &tenancy.home {
+            Some(home) if home.house.rent_paid < offer.rent.amount => {
+                let text = "The current maintenance has not been paid.\n";
+                properties(fixture.id, vec![], about(text))
+            }
+            Some(_) => {
+                let text = "The current maintenance has been paid.\n";
+                properties(fixture.id, vec![], about(text))
+            }
+            None => properties(
+                fixture.id,
+                vec![(PropertyInt::MinLevel, int(offer.min_level))],
+                about("This house is available for purchase.\n"),
+            ),
+        },
         // TODO: Retail also said how hard its lock is, and how likely the player
         // could pick it, even if it wasn't locked.
         Kind::Door => {

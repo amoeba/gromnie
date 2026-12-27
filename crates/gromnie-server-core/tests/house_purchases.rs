@@ -10,7 +10,6 @@ use asheron_rs::enums::{
     GameAction, PropertyInstanceId, PropertyInt, PropertyString, S2CMessage, WeenieError,
     WeenieErrorWithString,
 };
-use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::ItemCreateObject;
 use common::allegiance::{events, texts, word, words};
 use common::houses::*;
@@ -129,10 +128,7 @@ async fn those_who_come_later_see_the_owner() {
     let other = shown(&received, OTHER_CRYSTAL).weenie_description;
     assert_eq!((other.name.as_str(), other.owner_id), ("Cottage", None));
 
-    let received = bo.act(EXAMINE, &[CRYSTAL]).await;
-    let info: ItemSetAppraiseInfo = read(&events(&received, EXAMINED)[0]);
-    let text = info.string_properties.unwrap().table;
-    let text = &text[&PropertyString::LongDesc];
+    let text = bo.examine(CRYSTAL).await;
     assert_eq!(text, "The current maintenance has not been paid.\n");
 }
 
