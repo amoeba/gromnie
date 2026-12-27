@@ -335,3 +335,28 @@ async fn nothing_changes_if_it_cannot_be_stored() {
     test.store.failing_moves.store(false, Ordering::Relaxed);
     assert_eq!(list().await, before);
 }
+
+/// Retail's text also had that, for "Gold Chainmail Pauldrons inscribed by" someone.
+#[tokio::test]
+async fn the_text_says_who_inscribed_the_item() {
+    let (_test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    ari.send(inscribe(ids[1], "Mine")).await;
+    let told = told(&tinker(&mut ari, ids[0], ids[1]).await);
+    let text = "Ari successfully applies the Steel Salvage (100) (workmanship 8.00) to the Gold Chainmail Girth inscribed by Ari.";
+    assert!(told.contains(&Told::Crafted(text.into())), "{told:?}");
+}
+
+#[tokio::test]
+async fn players_can_say_no() {
+    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
+    let before = test.has().await;
+    let (number, _) = ask(&mut ari, ids[0], ids[1]).await;
+    let answer = [ConfirmationType::Craft as u32, number, 0];
+    let answer = action(GameAction::CharacterConfirmationResponse, &answer);
+    let refused = WeenieError::YouChickenOut;
+    assert_eq!(
+        tell(&mut ari, answer).await,
+        [Told::Mistake(refused.clone()), Told::Used(refused)]
+    );
+    assert_eq!(test.has().await, before);
+}
