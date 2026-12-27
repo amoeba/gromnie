@@ -195,6 +195,13 @@ impl World {
 }
 
 impl Presence {
+    /// Whether the character died, and that isn't stored yet.
+    pub(crate) fn has_unstored_death(&self) -> bool {
+        let state = self.world();
+        let earned = state.and_then(|state| state.earned.get(&self.character).copied());
+        earned.is_some_and(|earned| earned.has_died)
+    }
+
     /// Whether there's experience to store, or a death.
     pub(crate) fn has_earned(&self) -> bool {
         let state = self.world();

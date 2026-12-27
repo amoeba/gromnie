@@ -1240,3 +1240,26 @@ async fn monsters_can_resist_imperil() {
     let text = "Drudge Skulker resists your spell";
     assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
 }
+
+/// The experience is stored later, and doesn't get in the way of the spell.
+#[tokio::test]
+async fn a_spell_works_while_a_bolt_kills_something() {
+    let mut monster = far_dummy();
+    monster.y = SPAWN[1] + 27.0;
+    monster.health = 3;
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.launch(monster.id).await;
+    mage.wait(1.02).await; // Done
+    mage.cast(INVULNERABILITY, mage.me).await;
+    // Both are due now.
+    mage.test.server.wait(1);
+    let told = answers(&mage.ari.woken().await);
+    assert!(told.iter().any(|it| matches!(it, Kills(_))), "{told:?}");
+    assert!(told.contains(&Says(MAGIC, PROTECTED.into())), "{told:?}");
+
+    mage.ari.woken().await;
+    let stats = mage.test.store.inner.get_stats(mage.me).await;
+    let stats = stats.unwrap().unwrap();
+    assert!(stats.total_experience > 0);
+    assert_ne!(stats.enchantments, Default::default());
+}

@@ -47,8 +47,8 @@ impl Connection {
     pub(super) async fn enchant(&mut self, spell: &SpellRecord) -> Option<(Vec<Vec<u8>>, bool)> {
         let _locks = self.lock_items(None).await?;
         let presence = self.presence.as_ref()?;
-        // Something else has to be stored first, such as a death that ends all spells.
-        if presence.has_earned() {
+        // A death has to be stored first, as that ends all spells.
+        if presence.has_unstored_death() {
             return None;
         }
         let (id, _) = self.actor_identity();
