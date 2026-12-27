@@ -790,6 +790,10 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         }
+                        // Another player can have killed them until now, if the character was
+                        // still in the world. `collect_experience` stores that later.
+                        let respite = self.world.unstored_respite(id);
+                        stats.respite_until = respite.or(stats.respite_until);
                         self.flow.allegiance_rank = self.world.rank_of(parsed_enter.character_id);
                         outputs.extend(self.build_character_description(
                             parsed_enter.character_id,
@@ -814,7 +818,7 @@ impl Connection {
                             id: parsed_enter.character_id,
                             name: name.clone(),
                             appearance: Appearance { setup, look },
-                            killer_status: KillerStatus::of(&stats),
+                            killer_status: KillerStatus::of(&stats, age),
                         };
                         let appearance = avatar.appearance.clone();
                         let now = (self.now_fn)();

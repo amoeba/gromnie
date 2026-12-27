@@ -219,10 +219,14 @@ struct Archer {
 
 impl Archer {
     async fn new(monsters: &[MonsterRecord], arrows: u32) -> Self {
+        Self::with_stats(&marksman(), monsters, arrows).await
+    }
+
+    async fn with_stats(stats: &CharacterStats, monsters: &[MonsterRecord], arrows: u32) -> Self {
         let store = MemoryStore::new().with_monsters(monsters.to_vec());
         let test = Test::with_store(store).await;
         let me = test.ari;
-        let saved = test.store.inner.save_stats(me, &marksman()).await;
+        let saved = test.store.inner.save_stats(me, stats).await;
         saved.unwrap();
         let bow = test.give(BOW, 1).await;
         let arrows = test.give(ARROW, arrows).await;
@@ -439,6 +443,26 @@ async fn killers_can_shoot_each_other() {
     let told = seen(&bo.send(recall).await);
     let refused = [WeenieError::YouHaveBeenInPKBattleTooRecently];
     assert_eq!(told, refused.map(Error));
+}
+
+#[tokio::test]
+async fn an_arrow_can_defeat_a_player_killer() {
+    let mut stats = marksman();
+    stats.is_player_killer = true;
+    let mut archer = Archer::with_stats(&stats, &[], 250).await;
+    stats.vitals[0].current = 1;
+    let mut bo = archer.enter("bo", "Bo", &stats).await;
+    let target = archer.test.store.find("Bo").await;
+    archer.send(shoot(target, 1.0)).await;
+    archer.pass(8.0).await;
+    bo.pushed();
+    bo.woken().await;
+    let store = &archer.test.store.inner;
+    let stats = store.get_stats(target).await.unwrap().unwrap();
+    assert!(stats.respite_until.is_some());
+    archer.ari.woken().await;
+    let stats = store.get_stats(archer.me).await.unwrap().unwrap();
+    assert!(stats.killed_at.is_some());
 }
 
 /// The shot is called off, but they still turn.

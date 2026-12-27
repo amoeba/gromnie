@@ -13,7 +13,7 @@ use super::waking::time_left;
 use crate::experience::CharacterStats;
 use crate::fixtures::Fixture;
 use crate::killers::{ALTAR_REFUSES, Altar, KillerStatus};
-use crate::world::altars::Silence;
+use crate::world::altars::{Answer, Silence};
 
 /// What the player's character sounds like once an altar is done with it.
 pub(super) const ANSWER: Sound = Sound::Open;
@@ -22,12 +22,13 @@ pub(super) const ANSWER: Sound = Sound::Open;
 #[derive(Debug)]
 pub(super) struct Praying {
     altar: Altar,
+    answer: Answer,
     ends_at: f64,
 }
 
 impl Praying {
     pub(super) fn time_left(&self, now: f64) -> Duration {
-        time_left(self.ends_at, now, self.altar.time())
+        time_left(self.ends_at, now, self.answer.time(self.altar))
     }
 }
 
@@ -42,12 +43,13 @@ impl Connection {
             return self.build_use_done(WeenieError::YoureTooBusy);
         };
         let mut outputs = match presence.use_altar(now, fixture) {
-            Ok(()) => {
+            Ok(answer) => {
                 // As in ACE, where being busy ends an attack, but not the stance.
                 presence.stop_attacking();
                 self.praying = Some(Praying {
                     altar,
-                    ends_at: now + altar.time(),
+                    answer,
+                    ends_at: now + answer.time(altar),
                 });
                 return self.drain_mailbox();
             }
@@ -55,6 +57,9 @@ impl Connection {
             Err(Silence::InUse) => {
                 let error = WeenieErrorWithString::TheIsCurrentlyInUse;
                 self.build_error_about(error, &fixture.name)
+            }
+            Err(Silence::IsRecovering) => {
+                self.build_error(WeenieError::CannotChangePKStatusWhileRecovering)
             }
             Err(Silence::Refuses) => {
                 self.build_typed_textbox_string(ALTAR_REFUSES, ChatFragmentType::Default)
@@ -66,6 +71,11 @@ impl Connection {
 
     /// The time is over.
     pub(super) async fn finish_praying(&mut self, praying: &Praying) -> Vec<Vec<u8>> {
+        if praying.answer == Answer::Abhors {
+            let mut outputs = self.build_error(WeenieError::YouFeelAHarshDissonance);
+            outputs.extend(self.build_use_done(WeenieError::None));
+            return outputs;
+        }
         let altar = praying.altar;
         // Nobody can become a Player Killer Lite meanwhile.
         let Some(_locks) = self.lock_items(None).await else {
@@ -75,6 +85,10 @@ impl Connection {
         let status = altar.makes();
         let is_killer = status == KillerStatus::Killer;
         let change = |stats: &mut CharacterStats| {
+            if stats.is_player_killer != is_killer {
+                // An old one, or that of someone who isn't a Player Killer anymore.
+                stats.respite_until = None;
+            }
             std::mem::replace(&mut stats.is_player_killer, is_killer) != is_killer
         };
         let Some((stats, is_change)) = self.update_stats(id, change).await else {
@@ -86,7 +100,7 @@ impl Connection {
         outputs.extend(self.build_sound_of(id, ANSWER, 1.0));
         self.show_stats(&stats);
         let presence = self.presence.as_ref();
-        if let Some(number) = presence.and_then(|it| it.finish_altar(status)) {
+        if let Some(number) = presence.and_then(|it| it.finish_altar((self.now_fn)(), status)) {
             self.log(&format!("KILLER_STATUS {name} ({id}) {status:?}"));
             outputs.extend(self.build_killer_status(id, status, number));
         }

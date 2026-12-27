@@ -28,8 +28,9 @@ use common::examining::event;
 use common::items::{read, stand_at};
 use common::looks::object;
 use common::*;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::{FixtureRecord, temporary};
-use gromnie_server_core::store::MemoryStore;
+use gromnie_server_core::store::{MemoryStore, Store};
 
 const BAEL_ZHARON: u32 = 0x7018_A10B;
 const ASHERON: u32 = 0x7018_A10C;
@@ -50,6 +51,8 @@ const SILENT: &str = "The altar simply remains silent.";
 enum Told {
     /// This altar moves, for the nth time.
     Moves(u32, u16),
+    /// The same, but it doesn't help.
+    Refuses(u32, u16),
     Reads(String),
     Done(WeenieError),
     Sound(u32),
@@ -79,9 +82,12 @@ fn told(received: &[Received]) -> Vec<Told> {
             let moves = data.object_movement_sequence;
             assert_eq!(data.object_server_control_sequence, moves);
             assert_eq!((data.autonomous, data.state.flags), (0, 0x80));
-            assert_eq!(command.command_id, Command::Twitch1);
             assert_eq!((command.packed_sequence, command.speed), (moves, 1.0));
-            return Some(Moves(id, moves));
+            return Some(match command.command_id {
+                Command::Twitch1 => Moves(id, moves),
+                Command::Twitch2 => Refuses(id, moves),
+                _ => panic!("{command:?}"),
+            });
         }
         if is(S2CMessage::EffectsSoundEvent) {
             let sound: EffectsSoundEvent = read(payload);
@@ -288,30 +294,97 @@ async fn whoever_is_that_already_is_only_told_so() {
     }
 }
 
+/// A Player Killer who killed another one this many seconds ago.
+async fn come_after_killing(place: &Place, seconds: u64) -> (Player, u32) {
+    let id = place.server.add("Ari", "Ari").await;
+    let mut stats = CharacterStats::new();
+    stats.is_player_killer = true;
+    stats.killed_at = Some(place.server.now() as u64 - seconds);
+    stats.respite_until = Some(0);
+    place.store.inner.save_stats(id, &stats).await.unwrap();
+    (place.come_back("Ari", id).await.0, id)
+}
+
+/// As in ACE, with the motion, the time and the text of the altar's record in ACE-World.
+#[tokio::test]
+async fn asheron_does_not_take_killers_back_for_15_minutes() {
+    let place = Place::new();
+    let (mut ari, ari_id) = come_after_killing(&place, 880).await;
+    let (mut bo, _) = place.come("Bo").await;
+    ari.pushed();
+    assert_eq!(pray(&mut ari, ASHERON).await, [Refuses(ASHERON, 1)]);
+    assert_eq!(told(&bo.pushed()), [Refuses(ASHERON, 1)]);
+    let wait = ari.conn.wakes_in().unwrap().as_secs_f64();
+    assert!((wait - 4.33).abs() < 0.01, "{wait}");
+    let refused = [
+        Mistake(WeenieError::YouFeelAHarshDissonance),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(told(&ari.wake().await), refused);
+    assert_eq!(told(&bo.pushed()), []);
+    assert_eq!(status_of(&mut ari, ari_id).await, Some(KILLER));
+
+    // Bael'Zharon doesn't mind.
+    let welcome = turn(&mut ari, BAEL_ZHARON).await;
+    assert_eq!(welcome[0], Reads(JOINED_BEFORE.into()));
+    place.server.wait(20);
+    assert_eq!(pray(&mut ari, ASHERON).await, [Moves(ASHERON, 2)]);
+    let answer = told(&ari.wake().await);
+    assert_eq!(answer.last(), Some(&Status(ari_id, NOT_A_KILLER, 1)));
+    // Nothing is left of an old respite, for if they become a Player Killer again.
+    let stats = place.store.inner.get_stats(ari_id).await.unwrap().unwrap();
+    assert_eq!(stats.respite_until, None);
+}
+
+/// The error is in ACE and in the client, but in no captures.
+#[tokio::test]
+async fn altars_change_nobody_during_their_respite() {
+    let place = Place::new();
+    let id = place.server.add("Ari", "Ari").await;
+    let mut stats = CharacterStats::new();
+    stats.is_player_killer = true;
+    stats.respite_until = Some(100);
+    place.store.inner.save_stats(id, &stats).await.unwrap();
+    let (mut ari, _) = place.come_back("Ari", id).await;
+    for altar in [BAEL_ZHARON, ASHERON] {
+        let refused = [
+            Mistake(WeenieError::CannotChangePKStatusWhileRecovering),
+            Done(WeenieError::None),
+        ];
+        assert_eq!(pray(&mut ari, altar).await, refused);
+    }
+}
+
 /// This far west of the altars
 fn stand_away(number: u32, meters: f32) -> Vec<u8> {
     stand_at(number, [85.0 - meters, 7.1, 94.005])
 }
 
-/// Clients stop walking once there are 5 m in between, so the altar's center is further
-/// away than that.
+/// How far from the center of each altar the client stops walking, in meters: 5 m, the
+/// character's radius of 0.68 m and the altar's own, which are in `client_portal.dat`.
+const STOPS: [(u32, f32); 2] = [(BAEL_ZHARON, 8.19), (ASHERON, 7.11)];
+
 #[tokio::test]
 async fn altars_work_from_where_players_stop_walking() {
-    let place = Place::new();
-    let (mut ari, _) = place.come("Ari").await;
-    ari.send(stand_away(1, 6.0)).await;
-    assert_eq!(pray(&mut ari, ASHERON).await, [Moves(ASHERON, 1)]);
+    for (altar, meters) in STOPS {
+        let place = Place::new();
+        let (mut ari, _) = place.come("Ari").await;
+        ari.send(stand_away(1, meters)).await;
+        assert_eq!(pray(&mut ari, altar).await, [Moves(altar, 1)]);
+    }
 }
 
 #[tokio::test]
 async fn players_walk_up_to_an_altar_that_is_too_far_away() {
-    let place = Place::new();
-    let (mut ari, _) = place.come("Ari").await;
-    ari.send(stand_away(1, 15.0)).await;
-    assert_eq!(pray(&mut ari, ASHERON).await, []);
-    assert_eq!(told(&ari.send(stand_away(2, 7.0)).await), []);
-    let arrived = told(&ari.send(stand_away(3, 6.2)).await);
-    assert_eq!(arrived, [Moves(ASHERON, 1)]);
+    for (altar, meters) in STOPS {
+        let place = Place::new();
+        let (mut ari, _) = place.come("Ari").await;
+        ari.send(stand_away(1, 15.0)).await;
+        assert_eq!(pray(&mut ari, altar).await, []);
+        assert_eq!(told(&ari.send(stand_away(2, meters + 1.5)).await), []);
+        let arrived = told(&ari.send(stand_away(3, meters)).await);
+        assert_eq!(arrived, [Moves(altar, 1)]);
+    }
 }
 
 /// As in ACE.
@@ -453,6 +526,13 @@ async fn examining_an_altar_says_what_it_does() {
 #[test]
 fn values_have_the_numbers_of_retail_captures() {
     assert_eq!(Command::Twitch1 as u16, 0x51);
+    // These are from ACE-World and ACE.
+    assert_eq!(Command::Twitch2 as u16, 0x52);
+    assert_eq!(
+        WeenieError::CannotChangePKStatusWhileRecovering as u32,
+        0x4EC
+    );
+    assert_eq!(WeenieError::YouFeelAHarshDissonance as u32, 0x4F0);
     assert_eq!(Sound::Open as u32, 0x42);
     assert_eq!(ChatFragmentType::Default as u32, 0);
     assert_eq!(PropertyString::ShortDesc as u32, 15);

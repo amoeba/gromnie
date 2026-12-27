@@ -187,7 +187,7 @@ mod tests {
         player.set_stats(0.0, &stats);
         let known = |world: &World| world.lock().sessions[&1].details.traits.melee_defense;
         assert_eq!(known(&world), melee_defense + 10);
-        world.lock().earned.entry(1).or_default().die(false);
+        world.lock().earned.entry(1).or_default().die(false, None);
         player.set_stats(0.0, &stats);
         assert_eq!(known(&world), melee_defense);
     }
@@ -199,7 +199,7 @@ mod tests {
         let mut stats = CharacterStats::new();
         stats.level = 5;
         for _ in 0..2 {
-            world.lock().earned.entry(1).or_default().die(true);
+            world.lock().earned.entry(1).or_default().die(true, None);
         }
         for _ in 0..2 {
             player.set_stats(0.0, &stats);
@@ -213,7 +213,7 @@ mod tests {
         let (world, player) = player();
         let mut stats = CharacterStats::new();
         stats.level = 5;
-        world.lock().earned.entry(1).or_default().die(true);
+        world.lock().earned.entry(1).or_default().die(true, None);
         player.set_stats(0.0, &stats);
         player.update(0.0, Fellow::new(1, "Ari", &stats));
         let state = world.lock();

@@ -124,7 +124,8 @@ impl Presence {
         }
         if let Some(fixture) = self.fixture_in_sight(here, id) {
             let radius = fixture.kind.use_radius()?;
-            return Some((fixture.position, Manner::Use(radius), radius));
+            let from_center = fixture.kind.use_radius_from_center()?;
+            return Some((fixture.position, Manner::Use(radius), from_center));
         }
         let npc = self.npc_in_sight(here, id)?;
         Some((npc.position, Manner::Use(NPC_RADIUS), NPC_RADIUS))

@@ -48,7 +48,7 @@ impl World {
         classes.dedup();
         let definitions = by_class(store.item_definitions(&classes).await?);
         let (inventory, _) = Inventory::new(records, &definitions);
-        let losses = losses(level, inventory.items(), roll);
+        let losses = losses(level, death.looter.is_some(), inventory.items(), roll);
         if losses.is_empty() {
             return Ok(None);
         }
@@ -63,6 +63,7 @@ impl World {
             heritage_group: setup.heritage_group,
             gender: setup.gender,
             killer: death.killer.clone(),
+            looter: death.looter,
             place: death.position.to_text(),
             since: now,
             until: now + LASTS.max(f64::from(level) * LASTS_PER_LEVEL),
