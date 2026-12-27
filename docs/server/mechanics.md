@@ -48,7 +48,7 @@ A mechanic that isn't listed is **undecided**.
 | Monsters that stand still | Players near them see them, on the radar too, and can select and examine them. They see how much health a selected monster or player has. The client shows none for NPCs. Monsters come from the world database, which is read once: changes need a restart. The two in Holtburg, a Drudge Skulker and a Tan Rat, are temporary | Undecided: what Assess Creature shows of them, more detailed looks, and what they hold |
 | Fighting monsters with bare hands | Players with empty hands can switch to melee mode, which everyone near sees, and attack a monster within 15 m at one of three heights. If it's more than 4 m away, their client walks them up to it, which everyone near sees. The character swings again until the player stops, or once if they turned off repeating attacks. A longer power bar takes longer and does more damage. The server decides whether a swing hits, from the best of Heavy, Light and Finesse Weapons against the monster's defense, and how much damage it does, from the player's Strength and the monster's armor. The attacker reads about hits, critical hits and misses, and everyone near sees the swings and the blood and hears the hits. Whoever selected the monster sees its health go down, within 5 seconds as in retail. Holding anything ends the fight, and nobody can make things out of items while ready to fight. How well monsters defend themselves is in the world database | Monsters that fight back, die, and get their health back: they keep at least 1 health for now. Stamina, which attacks don't cost yet; the twitch of a monster that's hit; armor for each part of its body. Undecided: kicks |
 | Player Killer Lite | Players become one with `/pklite`. Everyone near sees the motion and reads that they're looking for a fight, and 15 seconds later sees the new status: on the radar, and when examining them. It doesn't work for someone who's more than 5 m from where they started by then, and nobody can recall, craft or get ready to fight during it. It ends when they log off | Fights between players, see [PvP](#in-but-not-built-yet). Whether retail let players recall during the 15 seconds: as in ACE, it's refused |
-| Portals | Players near a portal see it, on the radar too, and can examine it: where it leads, and from which level to which it takes players. Walking or jumping into it, or using it within 5 m, takes them there, if their level fits and they didn't go through another in the last 10 seconds, as in retail. A trade ends then. They come from the world database, which is read once: changes need a restart. The first two lead into the Cave of Alabree, west of Holtburg, for levels 1 to 20, and back out. The cave is empty | Undecided: walking players to a portal that's too far away, other portals, and all other limits that retail's had, such as quests. Summoning portals and recalling to one are part of spellcasting |
+| Portals | Players near a portal see it, on the radar too, and can examine it: where it leads, and from which level to which it takes players. Walking or jumping into it, or using it within 5 m, takes them there, if their level fits and they didn't go through another in the last 10 seconds, as in retail. A trade ends then. They come from the world database, which is read once: changes need a restart. The first two lead into the Cave of Alabree, west of Holtburg, for levels 1 to 20, and back out | Undecided: walking players to a portal that's too far away, other portals, and all other limits that retail's had, such as quests. Summoning portals and recalling to one are part of spellcasting |
 | Signs, doors and houses | The 8 cottages of Evensong Settlement, 1.7 km east of Holtburg, can be [bought](#houses). Until then, anyone can walk in. Using a cottage's crystal within 5 m shows what it costs, how much its rent is and which level a buyer needs, as in retail. Players near can open and close its door, which everyone near sees. An open door closes after 5 minutes, as in retail; after a restart, all are closed. Signs, doors, crystals and houses can be examined. They come from the world database, which is read once: changes need a restart | The chests and hooks in the cottages: see Housing below. Undecided: other doors and signs, how hard a lock is to pick when examining a door, and walking players to a door that's too far away |
 | Vendors | An NPC can be a vendor. Using one within 5 m also shows what it sells, at which prices, and what it would buy. Players can buy any amount, for pyreals from any of their packs, if it fits in their main pack and isn't too heavy: up to three times what the character can carry without slowing down. Prices are rounded up. They can also sell what they carry, in whole or in part, if the vendor buys that kind of item, except for coins and packs that aren't empty. The vendor pays in pyreals, rounded down, but at least 1. All of that comes from the world database, with the NPCs. The one in Holtburg sells apples, bread, sacks, flour, water and baking pans, and is temporary. It sells for 1.35 times the value and pays 0.9 times, like Shopkeeper Renald the Elder, who sold the same ingredients in the retail captures | Undecided: what vendors should sell and at which rates, vendors that run out of things, resell what players sold them or take something else than pyreals, services, promissory notes, buying into other packs when the main one is full, whether players who carry too much can sell things (retail refused a few times, but it isn't clear from which burden on), and what vendors say or do when players buy, come and go |
 | Simple quests | An NPC can want an item. It takes one from a player within 5 m, says a few lines to that player alone, with pauses, and gives experience. The experience is safe at once, even if the player leaves before the NPC mentions it. While an NPC talks, it takes nothing else, from anyone, as in retail. It leaves whatever it doesn't want with the player. How often someone can do that isn't limited, but quests can limit how often they get the item.<br><br>An NPC can also have a script for players who use it. Besides saying lines, scripts can show server texts and pop-ups, and give experience, items and coins. What an NPC does can depend on whether the player did a quest, and it can give them the stamp for one. A quest can have a wait, and a limit to how often someone can ever do it. Everything that the player gets is saved at once, together with the stamp. If an item doesn't fit or is too heavy, the player reads that the NPC "tries to give" it and never gets it, but the rest counts. Most likely, that's what retail did. Using an NPC that's still talking does nothing. What NPCs want and do is in the world database (`npc_emotes`), in the shape of ACE's data. A vendor can't do any of this, as the client sells what players drop on one. The quests so far are [Brogord's Axe](#brogords-axe) and the [first steps in Holtburg](#first-steps-in-holtburg) | Undecided: which other quests there should be, taking packs that aren't empty (now refused), walking players to an NPC that's too far away, how fast players may hand in items (now the limit for moving items: 30 at once, then 1 a second), quests that want more than one item at once, what others see when someone reaches a level, and what else NPCs do when they get something, such as turning to the player, playing a sound or speaking to everyone near |
@@ -62,8 +62,8 @@ A mechanic that isn't listed is **undecided**.
 This is the quest that the server is meant to have as it was in retail. Players
 find two items, Brogord's Axe and Letter to Ryndya, and bring them to Flinrala Ryndmad:
 
-- The items lie in a certain place until someone takes them. 25 seconds later, another
-  one is there.
+- The items lie in the Cave of Alabree west of Holtburg, where they were in retail,
+  until someone takes them. 25 seconds later, another one is there.
 - Whoever takes one can't take the next one of the same kind for 20 hours, counted
   from then. The server keeps that as a stamp, as ACE does. Someone who's too early
   is told how long they still have to wait.
@@ -80,9 +80,8 @@ What's still missing:
   uses her, she only says the first of the four lines that she had, and doesn't give
   them a Facility Hub Portal Gem.
 - Worcer, whose own quest led players to the cave.
-- The places of the items. In retail, both were in the Cave of Alabree near Holtburg.
-  For now, they lie a few steps from where new characters start in Holtburg. The cave
-  also had monsters, chests and a locked door in front of the axe.
+- The cave's monsters (Blood Shreths and a Hunter Shreth), its four chests, and the
+  Armory Door in front of the axe. The way to the axe is open.
 - The axe's inscription by its maker, its colors, and what it does as a weapon.
 - Bound items staying with someone who dies, as nobody can die yet.
 - What other quests need: a limit to how often someone can ever take an item, stamps
@@ -183,8 +182,10 @@ Hearing others goes by distance, as before. For a server on Cloudflare, see
 
 ## In, but not built yet
 
-The maintainer approved these on 2026-12-26. When a pull request delivers a part,
-it moves that part to the table above. The undecided parts need the maintainer first.
+The maintainer approved these on 2026-12-26. Each is meant to work as in retail, but
+with one or two real examples instead of everything that retail had. When a pull
+request delivers a part, it moves that part to the table above. The undecided parts
+need the maintainer first.
 
 | Mechanic | What's in | Undecided |
 | --- | --- | --- |
@@ -195,6 +196,10 @@ it moves that part to the table above. The undecided parts need the maintainer f
 | Advanced crafting | Skill checks and failures, tinkering, salvage and imbues, with the chance shown first | Random loot, augmentations, dyes, tailoring, lockpicking |
 | Contracts | Contract items and vendors for them, with the limit of 100 contracts, and the rest of retail's starter contracts in Holtburg: Pathwarden Thorolf's token, key and chest | The starter contracts of the other towns, all other contracts |
 | Housing | Everything else about the cottages of Evensong Settlement, which players can [buy](#houses) already: rent, guests, storage, and losing the house if the rent isn't paid, as in retail. Hooks come after storage | Villas, mansions, apartments, access for allegiances |
+| Food, potions and healing kits | Using one that the player carries, on themselves, and healing kits on others too, as in retail. One or two real items of each kind | |
+| Lifestones | Using one makes it the place where the player comes back after dying, and where `/lifestone` leads. The one in Holtburg is enough | Other lifestones |
+| Walking up to things | Using, picking up or giving something from too far away walks the player there first, as in retail. That goes for items, NPCs, vendors, portals, doors and other players. The rows above that still call this undecided change when it's built | |
+| Monsters that move | Monsters wander, chase players who are near or attack them, and go back when they lose them. It needs research first: there's no physics, so the server can't know where walls are | Fleeing, and calling others for help |
 
 ## Out
 
@@ -203,7 +208,7 @@ it moves that part to the table above. The undecided parts need the maintainer f
 | Animations | Motions and stances that no mechanic above needs |
 | Physics | Collision, gravity, line of sight, simulating projectiles and other objects |
 | Data file patching | Sending data files to clients; the "up to date" check at login is in |
-| Items and inventory | Using items other than for the mechanics above, and giving them to anyone but players and NPCs. Carrying, dropping, giving, trading, wearing, holding and examining items and examining players are in |
-| Monsters and NPCs | Monsters that walk around or chase players, and NPCs that move. NPCs that say more than one line are only in for quests and contracts. NPCs that stand still and speak, vendors, simple quests and monsters that stand still are in |
+| Items and inventory | Using items other than for the mechanics above, and giving them to anyone but players and NPCs. Carrying, dropping, giving, trading, wearing, holding and examining items, examining players, and food, potions and healing kits are in |
+| Monsters and NPCs | NPCs that move. NPCs that say more than one line are only in for quests and contracts. NPCs that stand still and speak, vendors, simple quests, and monsters that stand still or move are in |
 | Chess | The board game |
 | Sounds and visual effects | All that no mechanic above needs, such as weather and portal storms (portals are in) |
