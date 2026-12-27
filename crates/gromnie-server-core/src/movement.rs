@@ -1017,11 +1017,18 @@ impl Body {
         [self.take_control(), self.state]
     }
 
-    /// Walk up to something to hit it. Returns the same as `strike`.
-    pub(crate) fn approach(&mut self) -> [Snapshot; 2] {
+    /// Walk up to something to hit it. Returns the same as `strike`, but nothing for
+    /// others if they heard too much already: a client can ask for this at any time.
+    pub(crate) fn approach(&mut self, now: f64) -> (Snapshot, Option<Snapshot>) {
         self.stand_for_fight();
         self.state.run_rate = self.run_rate;
-        [self.take_control(), self.state]
+        let own = self.take_control();
+        if self.news.spend(now, 1.0) {
+            (own, Some(self.state))
+        } else {
+            self.has_news = true;
+            (own, None)
+        }
     }
 
     /// Stop for something in a fight that others are told with where it is.

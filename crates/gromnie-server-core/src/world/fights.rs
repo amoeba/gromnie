@@ -341,7 +341,7 @@ impl State {
         if !here.can_strike(&there) {
             if !matches!(attack.stage, Stage::Approaching) {
                 attack.stage = Stage::Approaching;
-                let [own, others] = session.body.approach();
+                let (own, others) = session.body.approach(now);
                 let approach = |state| Fight::Approach {
                     by: id,
                     state,
@@ -349,8 +349,16 @@ impl State {
                     at: there,
                 };
                 session.tell_own(approach(own));
-                self.show_fight(&here, Some(id), &approach(others));
+                if let Some(others) = others {
+                    self.show_fight(&here, Some(id), &approach(others));
+                }
             }
+            return false;
+        }
+        // They can ask for more power on the way.
+        let full = session.swung_at + f64::from(attack.order.power);
+        if matches!(attack.stage, Stage::Approaching) && !is_due(full, now) {
+            attack.stage = Stage::Waiting(full);
             return false;
         }
         let swing = swing(&attack.order.height, attack.order.power);
@@ -514,8 +522,14 @@ impl Presence {
                 attack.next = Some(order);
                 attack.is_cancelled = false;
             }
-            // It didn't start yet, or the player is still on the way, so this one
-            // replaces it.
+            Some(attack)
+                if matches!(attack.stage, Stage::Approaching) && attack.order.target == target =>
+            {
+                attack.order = order;
+                attack.next = None;
+            }
+            // It didn't start yet, or the player is on the way to something else, so
+            // this one replaces it.
             attack => {
                 // The client's power bar fills after each swing, so nobody has more
                 // power than this sooner.
@@ -781,6 +795,48 @@ mod tests {
         assert_eq!(count(&fights(&mut player, 2.0), approaches), 1);
         player.attack(2.1, near, AttackHeight::High, 0.0);
         assert_eq!(swings_at(&mut player, 2.1), [near]);
+    }
+
+    #[tokio::test]
+    async fn others_are_not_told_too_often_who_walks_up_to_a_monster() {
+        let (world, mut player, id) = ready(|monster| monster.x += 8.0).await;
+        let mut other = enter(&world, 2);
+        other.look(0.0);
+        let approaches = |fight: &Fight| matches!(fight, Fight::Approach { .. });
+        let mut told = [0, 0];
+        for _ in 0..1000 {
+            player.attack(0.0, id, AttackHeight::High, 0.0);
+            told[0] += count(&fights(&mut player, 0.0), approaches);
+        }
+        assert_eq!(told[0], 1, "the player is on the way already");
+        for _ in 0..1000 {
+            player.stop_attacking();
+            player.attack(0.0, id, AttackHeight::High, 0.0);
+            told[1] += count(&fights(&mut other, 0.0), approaches);
+        }
+        // The same limit as for all motions
+        assert!((1..=30).contains(&told[1]), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn more_power_on_the_way_takes_longer() {
+        let (world, mut player, [_, far, _]) = on_the_way(10.0).await;
+        // The first swing ends at 1.305 s.
+        world.expire(1.4);
+        player.attack(1.4, far, AttackHeight::High, 1.0);
+        fights(&mut player, 1.4);
+        let step = |x: f32| {
+            let mut state = player.world().unwrap();
+            let mut there = Position::HOLTBURG;
+            there.origin[0] += x;
+            let body = &mut state.sessions.get_mut(&1).unwrap().body;
+            body.teleport(1.4, there);
+        };
+        step(8.0);
+        world.expire(2.2);
+        assert!(swings_at(&mut player, 2.2).is_empty());
+        world.expire(2.4);
+        assert_eq!(swings_at(&mut player, 2.4), [far]);
     }
 
     #[tokio::test]
