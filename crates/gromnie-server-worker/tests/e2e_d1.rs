@@ -1509,7 +1509,7 @@ async fn worker_d1_shows_portals() {
     drop(enter(port, "ari", "Ari").await);
     drop(worker);
     // Both are too far away to be seen, so the operator moves one.
-    let [cave, _] = portals::temporary();
+    let [cave, ..] = portals::temporary();
     let file = file_with(&persist, "portal_placements").expect("a world database");
     let world = rusqlite::Connection::open(&file).unwrap();
     let sql = "UPDATE portal_placements SET cell = 0xA9B40019, x = 90.0, y = 7.1, z = 94.005, temporary = 0 WHERE id = ?1";
@@ -1576,7 +1576,7 @@ async fn worker_d1_shows_what_is_in_view_in_dungeons() {
     let count = "SELECT count(*) FROM rooms";
     let parts: u32 = world.query_row(count, [], |row| row.get(0)).unwrap();
     assert!(parts > 1);
-    let [cave, surface] = portals::temporary();
+    let [cave, surface, ..] = portals::temporary();
     for (portal, cell) in [(&surface, 0x0107_0200), (&cave, 0x0107_0101)] {
         let sql = "UPDATE portal_placements SET cell = ?1, x = 9.0, y = 9.0, z = 0.0, temporary = 0 WHERE id = ?2";
         assert_eq!(world.execute(sql, [cell, portal.id]), Ok(1));

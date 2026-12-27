@@ -56,7 +56,7 @@ fn bytes(hex: &str) -> Vec<u8> {
 
 /// The way into the Cave of Alabree, but this far east of where players start.
 fn portal(east: f32) -> PortalRecord {
-    let [cave, _] = temporary();
+    let [cave, ..] = temporary();
     PortalRecord {
         cell: HOLTBURG,
         x: START[0] + east,
@@ -152,7 +152,7 @@ impl<'a> Traveler<'a> {
 
     /// Use the portal without walking there, from less than 5 m away.
     async fn use_portal(&mut self) -> Vec<Received> {
-        let [cave, _] = temporary();
+        let [cave, ..] = temporary();
         let received = self.act(USE, &words(&[cave.id])).await;
         if self.player.conn.wakes_in().is_none() {
             return received;
@@ -202,7 +202,7 @@ async fn players_see_both_portals_as_retail_showed_them() {
         "07307B7A11000000038001000C0C00000800000000003D0000000000000000000001B3A7E325EB42ECF1064360E5C54126EA2CBF0000000000000000C2C63C3F03000009D205000200000100000000000000010000000000AC1A0000300080000F0043617665206F6620416C616272656500000049136B10000001001400040020000000CDCCCCBD04000000",
         "1D20167011000000038001000C0C00000800000000003D000000000000000000EC016201AFB48C42A549B9BFF4FD3E41F30435BF0000000000000000F30435BF03000009B30100020000010000000000000001000000000050010000300080000700537572666163650000004A136B10000001001400040020000000CDCCCCBD04000000",
     ];
-    let [cave, surface] = temporary();
+    let [cave, surface, ..] = temporary();
     let server = server(&[cave.clone(), surface.clone()]);
     let (mut ari, received) = Traveler::enter(&server, "Ari", 5).await;
     let objects = |received: &[Received]| -> Vec<Vec<u8>> {
@@ -249,7 +249,7 @@ async fn players_see_both_portals_as_retail_showed_them() {
 
 #[tokio::test]
 async fn examining_a_portal_shows_where_it_leads_and_for_whom() {
-    let [cave, surface] = temporary();
+    let [cave, surface, ..] = temporary();
     let out = PortalRecord {
         id: surface.id,
         class: surface.class,
@@ -345,7 +345,7 @@ async fn walking_into_a_portal_takes_the_player_there_without_a_message() {
 #[tokio::test]
 async fn a_portal_on_the_way_to_an_npc_ends_the_walk() {
     let [greeter, ..] = npcs::temporary();
-    let [_, back] = temporary();
+    let [_, back, ..] = temporary();
     let npc = npcs::NpcRecord {
         x: START[0] + 20.0,
         y: START[1],
@@ -537,7 +537,7 @@ async fn a_portal_refuses_those_who_were_walked_there_once() {
 
 #[tokio::test]
 async fn a_portal_that_is_out_of_sight_does_nothing() {
-    let [_, surface] = temporary();
+    let [_, surface, ..] = temporary();
     let server = server(std::slice::from_ref(&surface));
     let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
     let received = ari.act(USE, &words(&[surface.id])).await;

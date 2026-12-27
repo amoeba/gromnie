@@ -36,7 +36,7 @@ use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::{GiveItem, Stack};
 use gromnie_server_core::portals::{PortalRecord, temporary};
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 const TEXT: u32 = 0xF7E0;
 const SOUND: u32 = 0xF750;
@@ -737,7 +737,7 @@ const TOO_RECENTLY: [WeenieError; 1] = [WeenieError::YouHaveBeenInPKBattleTooRec
 
 /// A server with a portal 2 m from where players start.
 fn with_portal() -> (Server, u32) {
-    let [cave, _] = temporary();
+    let [cave, ..] = temporary();
     let id = cave.id;
     let near = PortalRecord {
         cell: 0xA9B4_0019,
@@ -918,6 +918,128 @@ async fn logging_off_after_a_hit_takes_20_seconds_longer() {
     // By now, the hit was more than 2 minutes ago.
     let received = bo.start_log_off().await;
     assert_eq!(slowly(&received, bo_id), [LogsOut]);
+}
+
+/// Make a character one that has something to lose: a Player Killer of level 20 with money.
+async fn endanger(store: &MemoryStore, name: &str, id: u32) {
+    let mut stats = CharacterStats::new();
+    stats.level = 20;
+    stats.is_player_killer = true;
+    store.save_stats(id, &stats).await.unwrap();
+    let coins = store.item_definitions(&[PYREAL]).await.unwrap().remove(0);
+    store
+        .give_item(name, Stack::new(coins, 7).unwrap())
+        .unwrap();
+}
+
+/// Unlike Player Killers Lite, they lose what everyone loses who dies.
+#[tokio::test]
+async fn player_killers_lose_things_to_each_other() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let [ari_id, bo_id] = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+    endanger(&store, "Ari", ari_id).await;
+    endanger(&store, "Bo", bo_id).await;
+    let mut ari = server.enter("Ari", ari_id).await;
+    let mut bo = server.enter("Bo", bo_id).await;
+    ari.send(loaded()).await;
+    bo.send(loaded()).await;
+    defeat(&server, &mut ari, &mut bo, bo_id).await;
+    pass(&server, 2, [&mut ari, &mut bo]);
+    bo.woken().await;
+    assert_eq!(store.corpses().await.unwrap().len(), 1);
+    assert_eq!(store.list_items(bo_id).await.unwrap()[0].amount, 3);
+    let stats = store.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments.vitae(), 5);
+    assert!(stats.is_player_killer);
+}
+
+/// The second of these players hits the first, logs off and is killed while frozen.
+/// They're Player Killers already, or become Lite ones.
+async fn killed_while_frozen(
+    store: &MemoryStore,
+    server: &Server,
+    [ari_id, bo_id]: [u32; 2],
+    is_lite: bool,
+) -> [Player; 2] {
+    let nearly_dead = Played {
+        vitals: Some([1, 100, 100]),
+        ..Played::default()
+    };
+    // Every attack can miss.
+    for _ in 0..50 {
+        store.save_played(bo_id, nearly_dead).await.unwrap();
+        let mut ari = server.enter("Ari", ari_id).await;
+        let mut bo = server.enter("Bo", bo_id).await;
+        for player in [&mut ari, &mut bo] {
+            player.send(loaded()).await;
+            if is_lite {
+                turn(player).await;
+            }
+        }
+        hit(server, &mut bo, &mut ari, ari_id).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.pushed();
+        bo.start_log_off().await;
+        bo.pushed(); // This stores what they played.
+        ari.send(attack(bo_id)).await;
+        for _ in 0..17 {
+            let [_, told] = pass(server, 1, [&mut ari, &mut bo]);
+            if !deaths(&told).is_empty() {
+                return [ari, bo];
+            }
+        }
+        ari.conn.close().await;
+        bo.conn.close().await;
+        for _ in 0..200 {
+            server.wait(1);
+            server.world.expire(server.now());
+        }
+    }
+    panic!("nobody died");
+}
+
+/// As in ACE (`Player_Death.cs`): the wait goes on, so they come back first and log off
+/// from there.
+#[tokio::test]
+async fn someone_killed_while_frozen_comes_back_before_logging_off() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, true).await;
+    let bo_id = ids[1];
+    let [own, _] = pass(&server, 2, [&mut bo, &mut ari]);
+    assert!(opcodes(&own).contains(&TELEPORT));
+    assert_eq!(
+        slowly(&bo.send(loaded()).await, bo_id),
+        [Slowly::Frozen(true)]
+    );
+
+    let mut told = Vec::new();
+    for _ in 0..25 {
+        let [own, _] = pass(&server, 1, [&mut bo, &mut ari]);
+        told.extend(slowly(&own, bo_id));
+    }
+    use Slowly::*;
+    assert_eq!(told, [Frozen(false), LogsOut, Gone]);
+}
+
+/// Like everyone else, they leave their corpse when they're back, not when they're gone.
+#[tokio::test]
+async fn someone_killed_while_frozen_leaves_a_corpse() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let ids = [server.add("Ari", "Ari").await, server.add("Bo", "Bo").await];
+    endanger(&store, "Ari", ids[0]).await;
+    endanger(&store, "Bo", ids[1]).await;
+    let [mut ari, mut bo] = killed_while_frozen(&store, &server, ids, false).await;
+    assert_eq!(store.corpses().await.unwrap(), []);
+    pass(&server, 2, [&mut ari, &mut bo]);
+    assert_eq!(bo.conn.wakes_in(), Some(Duration::ZERO));
+    bo.woken().await;
+    assert_eq!(store.corpses().await.unwrap().len(), 1);
+    let stats = store.get_stats(ids[1]).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments.vitae(), 5);
 }
 
 /// Closing the client is no way out, and neither is coming back at once.
