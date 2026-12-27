@@ -26,7 +26,7 @@ use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
-use crate::world::chases::WALKING_RANGE;
+use crate::world::chases::{STROLL_SPACE, WALKING_RANGE};
 
 /// The most health that a monster can have. In the captures from WintersEbb, it's
 /// far less than this.
@@ -269,6 +269,12 @@ pub(crate) enum Idle {
 }
 
 impl IdleRecord {
+    /// Whether clients have a monster with this radius run there, if it's too far to walk.
+    fn fits(&self, radius: f32) -> bool {
+        let runs = WALKING_RANGE + STROLL_SPACE + radius;
+        !matches!(self.idle(), Some((_, Idle::Cross([x, y]))) if x.hypot(y) <= runs)
+    }
+
     /// `None` if clients couldn't be told about it, or it makes no sense.
     fn idle(&self) -> Option<(f32, Idle)> {
         const GESTURE: u32 = EmoteType::MotionEmoteType as u32;
@@ -510,6 +516,7 @@ impl MonsterRecord {
             && (0.0..=MAX_TURN_SPEED).contains(&self.turn_speed)
             && self.peaceful <= 1
             && (2.0..=MAX_PAUSE).contains(&self.idles_every)
+            && self.idles.iter().all(|idle| idle.fits(self.radius * self.scale))
             && self.idles.len() <= MAX_IDLES
             && self.attacks.len() <= MAX_ATTACKS
             && self.spells.len() <= MAX_SPELLS
@@ -642,6 +649,16 @@ impl MonsterRecord {
 /// for where it goes. No capture shows a chicken that fights. It stops at ACE's distance, and
 /// TODO: where it hits someone is the height of its attack. ACE World has some chickens leave
 /// meat, and TODO: here, their corpses are empty.
+///
+/// The Chicken lives where ACE World has it, and where the captures from four servers show
+/// it. The ground is flat for 20 m around its home. The trees next to its way are 4 m away or
+/// more, and those next to the circle where it may go are more than a meter outside. It looks
+/// the same as the other chicken in the captures. ACE World gives both the same attributes,
+/// health, armor, defenses and attacks, but this one is worth 30 experience, and its skill
+/// at attacking is 25 instead of 40, plus 3 from its attributes with ACE's formula. Where it
+/// runs, how fast and how often is from the captures: 78 times in about 226 beats of 10
+/// seconds. In all others that could be seen, it made the same gesture. ACE World has it
+/// cross less far, and gives it a second gesture.
 ///
 /// The Small Shadow Child stands about 1.2 km north-northeast of where new characters arrive,
 /// at the place where a capture shows one with a bow. The nearest tree is 13 m away. Its
@@ -1563,6 +1580,17 @@ mod tests {
             let mut monster = good.clone();
             change(&mut monster);
             assert_eq!(monster.monster(), None, "change {i}");
+        }
+    }
+
+    /// Clients leave out the space at the end and the monster's radius of 0.285 m when they
+    /// decide whether it runs.
+    #[test]
+    fn a_monster_only_crosses_where_clients_have_it_run() {
+        for (y, fits) in [(16.0, false), (17.2, false), (17.3, true), (-17.97, true)] {
+            let [.., mut road] = temporary();
+            road.idles[1].y = y;
+            assert_eq!(road.monster().is_some(), fits, "{y}");
         }
     }
 
