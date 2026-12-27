@@ -81,6 +81,7 @@ impl Connection {
     fn forget_character(&mut self) {
         self.logging_off = None;
         self.waiting = None;
+        self.crafting = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {
@@ -94,6 +95,8 @@ impl Connection {
         let (id, name) = self.actor_identity();
         self.log(&format!("LOG_OFF {name} ({id})"));
         self.waiting = None;
+        // Nothing has been used up yet.
+        self.crafting = None;
         self.count_time();
         let played = self.take_time_played();
         let now = (self.now_fn)();

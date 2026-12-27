@@ -44,6 +44,7 @@ use crate::experience::CharacterStats;
 use crate::items::books::{self, Page, PageChange};
 use crate::items::deals::Deal;
 use crate::items::inscriptions::{self, Inscription};
+use crate::items::placements::{self, PlacementRecord};
 use crate::items::store::{Items, Moved};
 use crate::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
@@ -56,6 +57,8 @@ use crate::monsters::{self, MonsterRecord};
 use crate::npcs::{self, NpcRecord};
 use crate::portals::{self, PortalRecord};
 use crate::quests::{Completion, Progress};
+use crate::recipes::{self, RecipeRecord};
+use crate::stamps::{self, Stamp};
 
 /// How many characters an account can have, as in retail. Deleted ones count
 /// until they're removed.
@@ -366,9 +369,11 @@ pub trait Store: Send + Sync + 'static {
         change: PageChange<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
-    /// Move, merge, split, drop or pick up items, completely or not at all.
+    /// Move, merge, split, drop or pick up items, completely or not at all, and
+    /// with the stamp that comes with it. The world also puts items on the ground
+    /// like this, as character 0.
     /// Returns `None` without doing anything if what the character has, or the
-    /// item on the ground, isn't exactly what the move was planned with. This has
+    /// item on the ground or the stamp, isn't exactly what the move was planned with. This has
     /// to be atomic, so that no two connections can lose or double an item.
     fn move_items<'a>(
         &'a self,
@@ -383,6 +388,19 @@ pub trait Store: Send + Sync + 'static {
         character_id: u32,
         deal: &'a Deal,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>>;
+
+    /// The items that the world has in certain places, in the order of their IDs.
+    fn item_placements(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlacementRecord>, StoreError>> + Send + '_>>;
+
+    /// The stamp that a character has for a quest, if there's one. A move can
+    /// change it.
+    fn stamp<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>>;
 
     /// What a character did about a quest, or `None` if it never completed it.
     fn quest_progress(
@@ -506,6 +524,11 @@ pub trait Store: Send + Sync + 'static {
     fn npcs(&self)
     -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>>;
 
+    /// All recipes for crafting.
+    fn recipes(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>>;
+
     /// All monsters, in the order of their IDs.
     fn monsters(
         &self,
@@ -616,8 +639,9 @@ pub fn shard_schema(prefix: Option<&str>) -> String {
     let inscriptions = inscriptions::schema(prefix);
     let pages = books::item_schema(prefix);
     let quests = crate::quests::shard_schema(prefix);
+    let stamps = stamps::shard_schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions} {pages} {quests}"
+        "CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, created_at REAL NOT NULL, setup_id INTEGER NOT NULL DEFAULT 33554433, heritage_group INTEGER NOT NULL DEFAULT 1, gender INTEGER NOT NULL DEFAULT 1); CREATE TABLE IF NOT EXISTS {stats_table} (character_id INTEGER PRIMARY KEY, stats TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {friends_table} (character_id INTEGER NOT NULL, friend_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (character_id, friend_id)); CREATE TABLE IF NOT EXISTS {time_table} (character_id INTEGER PRIMARY KEY, seconds INTEGER NOT NULL); {deletion} {oaths} {items} {inscriptions} {pages} {quests} {stamps}"
     )
 }
 
@@ -635,9 +659,10 @@ pub fn add_time_played_sql(prefix: Option<&str>) -> String {
 }
 
 /// Canonical schema for the world database (world info, looks, what kinds of items
-/// there are, NPCs, monsters and portals). The default rows are inserted by the schema migration;
-/// customize by updating them afterwards. See `items::definitions`, `npcs`,
-/// `monsters` and `portals`.
+/// there are, recipes, NPCs, monsters, portals, quests, and items that lie in a
+/// place). The default rows are inserted by the schema migration; customize by
+/// updating them afterwards. See `items::definitions`, `items::placements`, `npcs`,
+/// `monsters`, `portals`, `recipes` and `stamps`.
 pub fn world_schema(prefix: Option<&str>) -> String {
     let table = match prefix {
         Some(p) => format!("{p}.world_info"),
@@ -646,11 +671,14 @@ pub fn world_schema(prefix: Option<&str>) -> String {
     let items = definitions::schema(prefix);
     let books = books::schema(prefix);
     let looks = crate::looks::store::schema(prefix);
+    let recipes = recipes::schema(prefix);
     let npcs = npcs::schema(prefix);
     let monsters = monsters::schema(prefix);
     let portals = portals::schema(prefix);
+    let quests = stamps::world_schema(prefix);
+    let placements = placements::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {npcs} {monsters} {portals}"
+        "CREATE TABLE IF NOT EXISTS {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT OR IGNORE INTO {table} (key, value) VALUES ('name', 'gromnie'), ('max_connections', '1'); {items} {books} {looks} {recipes} {npcs} {monsters} {portals} {quests} {placements}"
     )
 }
 
@@ -677,6 +705,9 @@ pub struct MemoryStore {
     quests: Arc<Mutex<HashMap<(u32, u32), Progress>>>,
     npcs: Arc<Vec<NpcRecord>>,
     monsters: Arc<Vec<MonsterRecord>>,
+    /// Those from `recipes::temporary`, unless there are others.
+    recipes: Option<Arc<Vec<RecipeRecord>>>,
+    placements: Arc<Vec<PlacementRecord>>,
     portals: Arc<Vec<PortalRecord>>,
 }
 
@@ -698,10 +729,23 @@ impl MemoryStore {
         self
     }
 
+    /// Have these recipes instead of the temporary ones.
+    pub fn with_recipes(mut self, recipes: Vec<RecipeRecord>) -> Self {
+        self.recipes = Some(Arc::new(recipes));
+        self
+    }
+
     /// Have these monsters. Without this, there are none.
     pub fn with_monsters(mut self, mut monsters: Vec<MonsterRecord>) -> Self {
         monsters.sort_by_key(|monster| monster.id);
         self.monsters = Arc::new(monsters);
+        self
+    }
+
+    /// Have these items in the world. Without this, there are none.
+    pub fn with_placements(mut self, mut placements: Vec<PlacementRecord>) -> Self {
+        placements.sort_by_key(|placement| placement.id);
+        self.placements = Arc::new(placements);
         self
     }
 
@@ -1031,6 +1075,20 @@ impl Store for MemoryStore {
         Box::pin(async move { lock(&self.items)?.change(character_id, deal.change()) })
     }
 
+    fn item_placements(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlacementRecord>, StoreError>> + Send + '_>> {
+        Box::pin(std::future::ready(Ok(self.placements.to_vec())))
+    }
+
+    fn stamp<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.items)?.stamp(character_id, quest)) })
+    }
+
     fn quest_progress(
         &self,
         character_id: u32,
@@ -1320,6 +1378,16 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<NpcRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.npcs.to_vec()) })
+    }
+
+    fn recipes(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RecipeRecord>, StoreError>> + Send + '_>> {
+        let recipes = match &self.recipes {
+            Some(recipes) => recipes.to_vec(),
+            None => recipes::temporary().into(),
+        };
+        Box::pin(std::future::ready(Ok(recipes)))
     }
 
     fn monsters(

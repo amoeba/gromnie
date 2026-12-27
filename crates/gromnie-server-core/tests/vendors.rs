@@ -88,7 +88,7 @@ async fn using_a_vendor_opens_the_shop() {
     assert_eq!(profile.categories, ItemType::FOOD | ItemType::CONTAINER);
     assert_eq!((profile.min_value, profile.max_value), (0, 100_000));
     assert!(profile.deals_magic);
-    assert_eq!((profile.buy_price, profile.sell_price), (0.9, 1.0));
+    assert_eq!((profile.buy_price, profile.sell_price), (0.9, 1.35));
     assert_eq!((profile.currency_id, profile.currency_amount), (0, 0));
     assert_eq!(profile.currency_name, "");
 
@@ -112,6 +112,9 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_0000, APPLE, "Apple", Some(7), Some(1)),
             (0x7F00_0001, BREAD, "Bread", Some(5), Some(1)),
             (0x7F00_0002, SACK, "Sack", Some(65), None),
+            (0x7F00_0003, 4761, "Flour", Some(3), Some(1)),
+            (0x7F00_0004, 4746, "Water", Some(2), Some(1)),
+            (0x7F00_0005, 4754, "Baking Pan", Some(50), None),
         ]
     );
 }

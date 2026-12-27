@@ -17,6 +17,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use gromnie_server_core::Connection;
 use gromnie_server_core::handshake::Handshake;
+use gromnie_server_core::items::placements;
 use gromnie_server_core::looks;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
@@ -105,7 +106,8 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
         console_log!("gromnie-server: D1 bindings absent; using in-memory store");
         let store = MemoryStore::new()
             .with_npcs(npcs::temporary().to_vec())
-            .with_monsters(monsters::temporary().to_vec());
+            .with_monsters(monsters::temporary().to_vec())
+            .with_placements(placements::temporary().to_vec());
         return Ok(Arc::new(store));
     };
     store.migrate().await?;
@@ -183,6 +185,7 @@ async fn relay_datagrams(
     // object awake once everyone has left.
     let mut upkeep = pin!(Delay::from(UPKEEP_INTERVAL));
     loop {
+        let wakes_in = connection.wakes_in();
         let datagrams = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(WebsocketEvent::Message(message))) => {
@@ -193,6 +196,9 @@ async fn relay_datagrams(
                 Some(Err(err)) => return Err(err),
             },
             pushes = connection.next_push() => pushes,
+            () = Delay::from(wakes_in.unwrap_or_default()), if wakes_in.is_some() => {
+                connection.wake().await
+            }
             () = &mut upkeep => {
                 if world.keep_current(now())
                     && let Err(err) = world.clear_ground(store, now()).await

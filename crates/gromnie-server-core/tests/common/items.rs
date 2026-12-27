@@ -35,6 +35,11 @@ pub const SACK: u32 = 166;
 pub const APPLE: u32 = 258;
 pub const BREAD: u32 = 259;
 pub const PYREAL: u32 = 273;
+pub const APPLE_PIE: u32 = 4709;
+pub const WATER: u32 = 4746;
+pub const BAKING_PAN: u32 = 4754;
+pub const DOUGH: u32 = 4760;
+pub const FLOUR: u32 = 4761;
 pub const DAGGER: u32 = 314;
 pub const BUCKLER: u32 = 44;
 pub const CAP: u32 = 118;
@@ -65,8 +70,12 @@ impl Test {
     }
 
     pub async fn with_npcs(npcs: Vec<NpcRecord>) -> Self {
+        Self::with_store(MemoryStore::new().with_npcs(npcs)).await
+    }
+
+    pub async fn with_store(inner: MemoryStore) -> Self {
         let store = Arc::new(FlakyStore {
-            inner: MemoryStore::new().with_npcs(npcs),
+            inner,
             ..Default::default()
         });
         let server = Server::with_store(store.clone());
@@ -142,6 +151,8 @@ pub enum Told {
     Burden(i32),
     Coins(i32),
     Refused(u32, WeenieError),
+    /// Why something didn't work. The client has the text.
+    Mistake(WeenieError),
     /// The reason, and whom it's about.
     Error(WeenieErrorWithString, String),
     Text(String),
@@ -342,9 +353,10 @@ fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
     } else if is(GameEvent::TradeClearTradeAcceptance) {
         Told::NobodyAccepts
     } else if is(GameEvent::CommunicationWeenieError) {
-        let error = read::<CommunicationWeenieError>(payload).type_;
-        assert_eq!(error, WeenieError::TradeComplete);
-        Told::TradeIsDone
+        match read::<CommunicationWeenieError>(payload).type_ {
+            WeenieError::TradeComplete => Told::TradeIsDone,
+            error => Told::Mistake(error),
+        }
     } else {
         return None;
     })

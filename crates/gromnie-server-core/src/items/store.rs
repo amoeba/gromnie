@@ -13,6 +13,7 @@ use super::{
     FIRST_ITEM_ID, GROUND, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
     MAX_SIDE_PACKS, Move, NewItem, ON_GROUND, Stack, definitions,
 };
+use crate::stamps::Stamp;
 use crate::store::StoreError;
 
 /// A move that was made.
@@ -134,6 +135,8 @@ pub fn remove_ground_items(prefix: Option<&str>) -> String {
 /// does nothing if someone who takes part doesn't have exactly what they had
 /// before, or if an item isn't where it was on the ground. The second is
 /// `remove_gone`.
+///
+/// A move that comes with a stamp needs `stamps::move_items` instead.
 pub fn move_items(prefix: Option<&str>) -> [String; 2] {
     [
         change_items(prefix, ["?1", "?2", "?3"], "TRUE"),
@@ -278,6 +281,8 @@ pub(crate) struct Items {
     inscriptions: BTreeMap<u32, Inscription>,
     /// What players wrote in books, by the ID of the book.
     pages: BTreeMap<u32, Vec<Page>>,
+    /// By character and quest.
+    stamps: BTreeMap<(u32, String), Stamp>,
 }
 
 impl Items {
@@ -390,6 +395,7 @@ impl Items {
         if self.list(owner) != carried
             || !lying.iter().all(is_there)
             || !planned.to.iter().all(has_all)
+            || !self.has_stamp(owner, planned)
         {
             return Ok(None);
         }
@@ -397,6 +403,10 @@ impl Items {
         let new = planned.changed.iter().filter(|item| item.id.is_none());
         let new_ids = self.next_ids(new.count())?;
         let mut unused = new_ids.iter().copied();
+        if let Some(stamp) = &planned.stamp {
+            let key = (owner, stamp.quest.clone());
+            self.stamps.insert(key, stamp.after);
+        }
         for change in &planned.changed {
             let ChangedItem {
                 id,
@@ -431,8 +441,19 @@ impl Items {
         Ok(Some(Moved { new_ids }))
     }
 
+    fn has_stamp(&self, character: u32, planned: &Move) -> bool {
+        let stamp = planned.stamp.as_ref();
+        stamp.is_none_or(|stamp| self.stamp(character, &stamp.quest) == stamp.before)
+    }
+
+    pub(crate) fn stamp(&self, character: u32, quest: &str) -> Option<Stamp> {
+        self.stamps.get(&(character, quest.into())).copied()
+    }
+
     pub(crate) fn remove_owners(&mut self, owners: &[u32]) {
         self.items.retain(|_, (owner, _)| !owners.contains(owner));
+        self.stamps
+            .retain(|(character, _), _| !owners.contains(character));
         self.remove_lost_texts();
     }
 

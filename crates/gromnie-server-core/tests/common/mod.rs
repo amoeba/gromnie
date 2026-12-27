@@ -27,6 +27,7 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
+use gromnie_server_core::items::placements::PlacementRecord;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -37,6 +38,8 @@ use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::quests::{Completion, Progress};
+use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -154,6 +157,8 @@ pub struct FlakyStore {
     pub failing_npcs: AtomicBool,
     /// Only for reading the monsters.
     pub failing_monsters: AtomicBool,
+    /// Only for reading the recipes.
+    pub failing_recipes: AtomicBool,
     /// Only for reading the portals.
     pub failing_portals: AtomicBool,
     /// Only for moving items.
@@ -539,6 +544,13 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.clear_friends(id))
     }
 
+    fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
+        if self.failing_recipes.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.recipes())
+    }
+
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {
         if self.failing_npcs.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
@@ -546,6 +558,12 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.npcs())
     }
 
+    fn item_placements(&self) -> StoreFuture<'_, Vec<PlacementRecord>> {
+        self.unless_failing(self.inner.item_placements())
+    }
+    fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
+        self.unless_failing(self.inner.stamp(id, quest))
+    }
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         if self.failing_monsters.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
@@ -737,6 +755,17 @@ impl Player {
         self.send(message(ENTER_WORLD_REQUEST, &[])).await;
         let data = [&id.to_le_bytes()[..], &string_bytes(&self.account)].concat();
         self.send(message(ENTER_WORLD, &data)).await
+    }
+
+    /// What the server sends once it's time for what this character does, which a
+    /// host waits for. That's now if nothing takes any time.
+    pub async fn wake(&mut self) -> Vec<Received> {
+        if let Some(time) = self.conn.wakes_in() {
+            let seconds = time.as_secs_f64().ceil() as u64;
+            self.now.fetch_add(seconds, Ordering::Relaxed);
+        }
+        let pushes = self.conn.wake().await;
+        self.read(pushes)
     }
 
     /// Ask to log off, and wait until that's done.

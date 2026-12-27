@@ -71,10 +71,12 @@ wrangler d1 execute gromnie-shard --remote --command \
   "INSERT INTO items (class, amount, owner) SELECT 258, 5, id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1"
 ```
 
-The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), and three
+The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
+(4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), three
 books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
-can write in. A stack has at most 100 apples or loaves, or
-25,000 pyreals; sacks and books don't stack. The main pack has room for 7 packs
+can write in, and two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
+(30492). A stack has at most 25,000 pyreals, or 100 of any food or ingredient;
+sacks, books and baking pans don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
@@ -90,6 +92,14 @@ the `class` of the book. Pages have at most 1000 characters. Once a book has a
 page of yours, with `temporary` = 0, the pages that came with the server are
 removed from it. What players write is in `item_pages` in the `gromnie-shard`
 database, by the ID of the book.
+
+Some items lie in the same place for anyone who finds them. `item_placements`, also in
+`gromnie-world`, says which `class` lies where, and how many seconds after someone
+took it another one appears (`respawn`). If the item's definition has a `quest`,
+`quest_definitions` says how many seconds someone has to wait until they can take
+the next one (`min_delta`). An item whose quest isn't in there doesn't appear. The
+server reads these when the first player enters, so changes need a restart. Who
+took what, and when, is in `character_stamps` in the shard database.
 
 ## NPCs
 
@@ -121,6 +131,16 @@ says where the portal leads (`to_cell` and so on), and from which level to which
 players may use it. 0 is for no limit. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
+
+## Recipes
+
+`recipes` in the world database says what players can make: using the item `source`
+on the item `target` makes `amount` of the item `result`, and tells the player
+`text`. All three are classes of items. `source_used` and `target_used` are how many
+of each that uses up, or 0 to keep them. It doesn't work the other way around,
+unless there's a recipe for that too. The server reads them once, when someone first
+crafts, so changes need a restart. The three that are there are temporary, like the
+NPCs. `crates/gromnie-server-core/src/recipes.rs` says where they come from.
 
 ## Moderators
 

@@ -135,6 +135,9 @@ struct Client {
     player: String,
     port: u16,
     wine: String,
+    /// The input driver, wherever cargo put it
+    #[serde(default)] // So that `stop` works on sessions from older versions
+    driver: PathBuf,
     /// The window handle and process id in Wine, once it has a window
     window: u32,
     wine_pid: u32,
@@ -208,7 +211,7 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
     }
 
     // Before the server starts, which would keep running if this fails.
-    build(&["-p", "gromnie-client-driver", "--target", DRIVER_TARGET])?;
+    let driver = build(&["-p", "gromnie-client-driver", "--target", DRIVER_TARGET])?;
 
     let running = match Session::load() {
         Ok(session) if session.server_running()? => Some(session),
@@ -242,6 +245,7 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
         player: player.to_owned(),
         port: session.port,
         wine: session.wine.clone(),
+        driver,
         window: 0,
         wine_pid: 0,
     };
@@ -273,7 +277,7 @@ fn start_server(args: &StartArgs) -> Result<Session> {
         UdpSocket::bind((HOST, port))
             .with_context(|| format!("port {port} is taken. Choose another with --port"))?;
     }
-    build(&["-p", "gromnie-server"])?;
+    let server = build(&["-p", "gromnie-server"])?;
 
     let dir = dir()?;
     let data = dir.join("data");
@@ -282,7 +286,7 @@ fn start_server(args: &StartArgs) -> Result<Session> {
     }
     fs::create_dir_all(&dir)?;
     let server = spawn(
-        Command::new(crate::project_root()?.join("target/debug/gromnie-server"))
+        Command::new(server)
             .args(["--host", HOST, "--port", &port.to_string()])
             .env("DATA_DIR", &data)
             .env("NO_COLOR", "1"),
@@ -404,9 +408,8 @@ impl Client {
         wait_for("the client to start", Duration::from_secs(60), || {
             self.pid()
         })?;
-        let window = wait_for("the client's window", Duration::from_secs(60), || {
-            let found = self.driver(&["find"]).ok();
-            Ok(found.and_then(|output| parse::wine_window(&output)))
+        let window = retry("the client's window", Duration::from_secs(60), || {
+            parse::wine_window(&self.driver(&["find"])?).context("the driver didn't find it")
         })?;
         self.window = window.handle;
         self.wine_pid = window.pid;
@@ -449,11 +452,7 @@ impl Client {
 
     /// Runs the input driver inside the client's Wine prefix.
     fn driver(&self, args: &[&str]) -> Result<String> {
-        let driver = crate::project_root()?
-            .join("target")
-            .join(DRIVER_TARGET)
-            .join("debug/gromnie-client-driver.exe");
-        output(self.wine()?.arg(driver).args(args))
+        output(self.wine()?.arg(&self.driver).args(args))
     }
 
     /// Sends an action to the client's own window.
@@ -540,14 +539,14 @@ impl Client {
     fn enter_world_at(&self, x: u16, y: u16) -> Result<()> {
         let entering = format!("LOGIN_SEND_ENTER_WORLD received account={} ", self.player);
         let entered = count_in_log(&entering)?;
+        let loading = format!("WORLD_LOADED account={} ", self.player);
+        let loaded = count_in_log(&loading)?;
         self.click(x, y, false, 1)?;
         wait_for_log(&entering, entered + 1, Duration::from_secs(20))
             .context("couldn't enter the world. Take a screenshot to see why")?;
-        // The client grows its window for the world, then loads it.
-        wait_for("the world to load", Duration::from_secs(60), || {
-            Ok((self.window()?.width > 800).then_some(()))
-        })?;
-        sleep(Duration::from_secs(5));
+        // What's typed before that gets lost.
+        wait_for_log(&loading, loaded + 1, Duration::from_secs(120))
+            .context("the world didn't load. Take a screenshot to see why")?;
         println!("In the world.");
         Ok(())
     }
@@ -622,16 +621,20 @@ fn save_png(picture: &RgbaImage, path: &Path) -> Result<()> {
     Ok(picture.save_with_format(path, image::ImageFormat::Png)?)
 }
 
-fn build(args: &[&str]) -> Result<()> {
-    let status = Command::new(crate::cargo_bin()?)
-        .arg("build")
+/// Builds a program. Returns where it is, which `CARGO_TARGET_DIR` and cargo's
+/// settings can change.
+fn build(args: &[&str]) -> Result<PathBuf> {
+    let output = Command::new(crate::cargo_bin()?)
+        .args(["build", "--message-format", "json-render-diagnostics"])
         .args(args)
         .current_dir(crate::project_root()?)
-        .status()?;
-    if !status.success() {
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
         bail!("cargo build {} failed", args.join(" "));
     }
-    Ok(())
+    parse::executable(&String::from_utf8_lossy(&output.stdout))
+        .with_context(|| format!("cargo build {} made no program", args.join(" ")))
 }
 
 /// Starts a program that keeps running after this one exits.
@@ -675,6 +678,18 @@ fn wait_for<T>(
             bail!("gave up waiting for {what}");
         }
         sleep(Duration::from_millis(250));
+    }
+}
+
+/// Tries until it works. Otherwise, the error says why it didn't the last time.
+fn retry<T>(what: &str, timeout: Duration, mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut last = None;
+    let found = wait_for(what, timeout, || {
+        Ok(attempt().map_err(|error| last = Some(error)).ok())
+    });
+    match (found, last) {
+        (Err(error), Some(last)) => Err(last.context(error)),
+        (found, _) => found,
     }
 }
 
@@ -727,6 +742,20 @@ mod tests {
             assert_eq!(fs::read_to_string(own.join("system.reg")).unwrap(), "own");
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn giving_up_says_why() {
+        let mut errors = ["no driver", "no window"].into_iter();
+        let result = retry("it", Duration::from_millis(100), || {
+            errors.next().map_or(Ok(()), |error| bail!(error))
+        });
+        // The second attempt is the last one.
+        assert_eq!(
+            format!("{:#}", result.unwrap_err()),
+            "gave up waiting for it: no window"
+        );
+        assert!(retry("it", Duration::ZERO, || Ok(())).is_ok());
     }
 
     #[test]

@@ -14,6 +14,7 @@ use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::books::{Page, PageChange};
 use gromnie_server_core::items::deals::Deal;
 use gromnie_server_core::items::inscriptions::Inscription;
+use gromnie_server_core::items::placements::PlacementRecord;
 use gromnie_server_core::items::store::Moved;
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem};
 use gromnie_server_core::looks::clothing::ClothingTables;
@@ -24,6 +25,8 @@ use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::portals::PortalRecord;
 use gromnie_server_core::quests::{Completion, Progress};
+use gromnie_server_core::recipes::RecipeRecord;
+use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Store, StoreError, WorldInfo,
@@ -734,6 +737,19 @@ async fn disconnects_are_logged_and_get_no_reply() {
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
 
+/// The client harness waits for this before it types anything.
+#[tokio::test]
+async fn a_client_that_has_loaded_the_world_is_logged() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-loaded", FIRST_ID).await;
+    assert!(!t.log_contains("WORLD_LOADED"));
+
+    let loaded = asheron_rs::enums::GameAction::CharacterLoginCompleteNotification as u32;
+    let action = [1u32.to_le_bytes(), loaded.to_le_bytes()].concat();
+    t.handle(&c2s_fragment(0xF7B1, &action)).await;
+    assert!(t.log_contains("WORLD_LOADED account=flow-loaded "));
+}
+
 #[tokio::test]
 async fn unhandled_c2s_is_logged_not_crashing() {
     let mut t = TestConn::new();
@@ -1417,6 +1433,14 @@ impl Store for FlakyStore {
         self.inner.make_deal(id, deal)
     }
 
+    fn item_placements(&self) -> StoreFuture<'_, Vec<PlacementRecord>> {
+        self.inner.item_placements()
+    }
+
+    fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
+        self.inner.stamp(id, quest)
+    }
+
     fn quest_progress(&self, id: u32, quest: u32) -> StoreFuture<'_, Option<Progress>> {
         self.inner.quest_progress(id, quest)
     }
@@ -1495,6 +1519,10 @@ impl Store for FlakyStore {
 
     fn break_oath(&self, vassal: u32, patron: u32) -> StoreFuture<'_, bool> {
         self.inner.break_oath(vassal, patron)
+    }
+
+    fn recipes(&self) -> StoreFuture<'_, Vec<RecipeRecord>> {
+        self.inner.recipes()
     }
 
     fn npcs(&self) -> StoreFuture<'_, Vec<NpcRecord>> {

@@ -87,8 +87,8 @@ async fn the_operator_decides_what_vendors_sell() {
     world
         .execute_batch(&format!(
             "UPDATE npc_vendors SET sell_rate = 1.5, temporary = 0;
-             UPDATE vendor_goods SET place = 5, temporary = 0 WHERE item = 166;
-             UPDATE vendor_goods SET place = 6, temporary = 0 WHERE item = 258;
+             UPDATE vendor_goods SET place = 15, temporary = 0 WHERE item = 166;
+             UPDATE vendor_goods SET place = 16, temporary = 0 WHERE item = 258;
              INSERT INTO vendor_goods (vendor, item, place) VALUES ({}, 273, 0);
              INSERT INTO npc_vendors (class, kinds, min_value, max_value, buy_rate, sell_rate)
                  VALUES ({}, 32, 1, 2, 0, 1);",
@@ -100,7 +100,7 @@ async fn the_operator_decides_what_vendors_sell() {
     let shops = npcs(&dir.open()).await.into_iter().map(|npc| npc.shop);
     let changed = ShopRecord {
         sell_rate: 1.5,
-        goods: vec![273, 259, 166, 258],
+        goods: vec![273, 259, 4761, 4746, 4754, 166, 258],
         ..first.shop.unwrap()
     };
     let empty = ShopRecord {
