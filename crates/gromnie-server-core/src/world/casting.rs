@@ -165,6 +165,18 @@ impl Presence {
         Ok(here.angle_to(&monster.position))
     }
 
+    /// The lifestone doesn't protect those who cast spells. In ACE, that ends when they
+    /// start (`MagicState.OnCastStart`).
+    pub(crate) fn give_up_protection(&self) {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|state| state.sessions.get_mut(&self.character));
+        if let Some(session) = session {
+            session.give_up_protection();
+        }
+    }
+
     /// Have the character turn to something. Its client is told with the next news.
     pub(crate) fn turn_to(&self, target: u32) {
         let Some(mut state) = self.world() else {
@@ -216,7 +228,7 @@ impl Presence {
         let mut state = self.world()?;
         let state = &mut *state;
         let session = state.sessions.get_mut(&self.character)?;
-        if session.leaves_at.is_some() {
+        if session.leaves_at.is_some() || session.is_falling() {
             return None;
         }
         // They may have put the wand away.
@@ -301,7 +313,7 @@ impl Session {
     /// Whether the character can cast spells now.
     fn check_magic(&self) -> Result<(), WeenieError> {
         let body = self.body.state();
-        if self.leaves_at.is_some() {
+        if self.leaves_at.is_some() || self.is_falling() {
             Err(WeenieError::ActionCancelled)
         } else if body.motion.stance != Stance::Magic || body.hidden {
             Err(WeenieError::YouAreUnpreparedToCastASpell)

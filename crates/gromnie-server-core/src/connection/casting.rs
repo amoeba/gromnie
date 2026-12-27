@@ -100,14 +100,17 @@ impl Connection {
             cast.spell.name
         ));
         let mut outputs = self.end_errand();
+        if let Some(presence) = &self.presence {
+            presence.give_up_protection();
+            if turning > 0.0 {
+                presence.turn_to(target);
+            }
+        }
+        outputs.extend(self.drain_mailbox());
         if turning == 0.0 {
             outputs.extend(self.begin_gesture(cast));
             return outputs;
         }
-        if let Some(presence) = &self.presence {
-            presence.turn_to(target);
-        }
-        outputs.extend(self.drain_mailbox());
         self.casting = Some(Casting {
             ends_at: (self.now_fn)() + turning,
             stage: Stage::Turning(cast),

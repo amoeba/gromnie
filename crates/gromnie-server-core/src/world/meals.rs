@@ -21,7 +21,7 @@ impl State {
     /// Give a character this much of a vital back, up to the most that it can have.
     /// Health is 0, stamina 1 and mana 2. Its own client and its fellowship are told if
     /// that's more than nothing. Returns how much it is, or `None` if the character
-    /// isn't in the world.
+    /// isn't in the world, or just died.
     pub(super) fn restore(
         &mut self,
         now: f64,
@@ -29,7 +29,8 @@ impl State {
         vital: usize,
         amount: u32,
     ) -> Option<u32> {
-        let session = self.sessions.get_mut(&character)?;
+        let session = self.sessions.get_mut(&character);
+        let session = session.filter(|it| !it.is_falling())?;
         let gained = session.missing(vital, amount);
         let vitals = &mut session.details.traits.vitals;
         vitals[vital] += gained;
@@ -53,7 +54,7 @@ impl Presence {
         let session = state.sessions.get_mut(&self.character)?;
         let body = session.body.state();
         // Both as in ACE (`Food.ActOnUse`)
-        if body.hidden || session.leaves_at.is_some() {
+        if body.hidden || session.leaves_at.is_some() || session.is_falling() {
             return Some(Err(WeenieError::YoureTooBusy));
         }
         if body.jump.is_some() {
@@ -72,16 +73,18 @@ impl Presence {
     /// Everyone near sees the character eat. Returns how it moves, for its own client.
     pub(crate) fn eat(&self, now: f64) -> Option<Snapshot> {
         let mut state = self.world()?;
-        let session = state.sessions.get_mut(&self.character)?;
+        let session = state.sessions.get_mut(&self.character);
+        let session = session.filter(|it| !it.is_falling())?;
         let body = session.body.pose(Pose::EATING);
         state.announce(self.character, now);
         Some(body)
     }
 
-    /// The vitals that the character would have after `restore`.
+    /// The vitals that the character would have after `restore`. `None` like there.
     pub(crate) fn vitals_with(&self, vital: usize, amount: u32) -> Option<[u32; VITALS_COUNT]> {
         let state = self.world()?;
-        let session = state.sessions.get(&self.character)?;
+        let session = state.sessions.get(&self.character);
+        let session = session.filter(|it| !it.is_falling())?;
         let mut vitals = session.details.traits.vitals;
         vitals[vital] += session.missing(vital, amount);
         Some(vitals)

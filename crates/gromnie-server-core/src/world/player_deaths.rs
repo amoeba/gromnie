@@ -1,0 +1,417 @@
+//! How players die and come back.
+//!
+//! Whoever has no health left falls, and can't do anything. A moment later, they're where
+//! they started, and nothing hurts them for a while unless they attack. All of that is
+//! what retail servers did in January 2017, from the 84 deaths in the captures. Whoever
+//! leaves while they fall comes back like everyone else.
+//!
+//! TODO: In retail, players also left a corpse with some of their items, and lost some of
+//! their abilities for a while (vitae).
+
+use asheron_rs::enums::DamageType;
+
+use super::deaths::Hurt;
+use super::examine::roll;
+use super::fights::{Fight, is_due};
+use super::homes::Displaced;
+use super::{Presence, Session, State};
+use crate::deaths::describe_death;
+use crate::experience::VITALS_COUNT;
+use crate::movement::Snapshot;
+
+/// How long someone falls until they're somewhere else, in seconds: the median in the
+/// captures, where it took from 0.3 to 1.9. ACE has the whole animation and a second.
+const FALLING_TIME: f64 = 1.1;
+
+/// How much of each vital players come back with, as in ACE (`Player_Death.cs`). In the
+/// captures, it was 0.71 to 0.72 of their health: this, and the first 5% of vitae.
+const LEFT: f64 = 0.75;
+
+/// How long the lifestone protects someone, in seconds. In the captures, that ended 60.7
+/// to 61.9 seconds after they died, and it's the same in ACE.
+const PROTECTION_TIME: f64 = 60.0;
+
+/// Whether a player can be hurt.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Life {
+    #[default]
+    Mortal,
+    /// They died, and fall until this time.
+    Falling(f64),
+    /// Nothing hurts them until this time.
+    Protected(f64),
+}
+
+/// What hurts a player.
+pub(super) struct Blow<'a> {
+    pub(super) by: u32,
+    pub(super) name: &'a str,
+    pub(super) kind: DamageType,
+    pub(super) is_critical: bool,
+}
+
+/// Someone died, as their own client is told.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fall {
+    pub(crate) message: String,
+    pub(crate) state: Snapshot,
+}
+
+impl Session {
+    pub(super) fn is_falling(&self) -> bool {
+        matches!(self.life, Life::Falling(_))
+    }
+
+    /// The vitals that they come back with after dying.
+    pub(super) fn vitals_after_death(&self) -> [u32; VITALS_COUNT] {
+        let max = self.details.traits.max_vitals;
+        max.map(|max| (f64::from(max) * LEFT).round() as u32)
+    }
+
+    /// The player does something that ends the protection, if there is any.
+    pub(super) fn give_up_protection(&mut self) {
+        if matches!(self.life, Life::Protected(_)) {
+            self.life = Life::Mortal;
+            self.tell_own(Fight::Unprotected { by_acting: true });
+        }
+    }
+}
+
+impl State {
+    /// Whether the lifestone protects this player from an attack. Everyone near sees it
+    /// if so. Ask this before anything else about whether the attack hits.
+    pub(super) fn is_shielded(&mut self, id: u32) -> bool {
+        let Some(session) = self.sessions.get(&id) else {
+            return false;
+        };
+        let there = *session.body.position();
+        let is_protected = matches!(session.life, Life::Protected(_));
+        if is_protected {
+            self.show_fight(&there, None, &Fight::Shielded(id));
+        }
+        is_protected
+    }
+
+    /// A player loses this much health, whatever does that. They die if they have none
+    /// left, and everyone near reads about that. Whoever calls this tells them about the
+    /// hit if it isn't fatal, and checks before whether it can hurt them at all.
+    pub(super) fn hurt_player(&mut self, now: f64, id: u32, damage: u32, blow: &Blow) -> Hurt {
+        let session = self.sessions.get_mut(&id);
+        let Some(session) = session.filter(|it| !it.is_falling()) else {
+            return Hurt::default();
+        };
+        let health = &mut session.details.traits.vitals[0];
+        let taken = damage.min(*health);
+        *health -= taken;
+        let is_fatal = *health == 0;
+        let vitals = session.details.traits.vitals;
+        if is_fatal {
+            self.fell(now, id, blow);
+        }
+        let outbox = self.fellowships.set_vitals(now, id, vitals);
+        self.deliver(outbox);
+        Hurt { taken, is_fatal }
+    }
+
+    fn fell(&mut self, now: f64, id: u32, blow: &Blow) {
+        self.end_trade(id);
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let name = &session.avatar.name;
+        let death = describe_death(name, blow.name, blow.kind, blow.is_critical, roll());
+        session.give_up();
+        session.mode_after_meal = None;
+        session.life = Life::Falling(now + FALLING_TIME);
+        let state = session.body.fall();
+        session.tell_own(Fight::OwnVital(0, 0));
+        session.tell_own(Fight::Fell(Fall {
+            message: death.for_victim,
+            state,
+        }));
+        let here = *session.body.position();
+        let dies = Fight::PlayerDied {
+            message: death.for_others,
+            killed: id,
+            killer: blow.by,
+        };
+        self.show_fight(&here, None, &dies);
+        self.announce(id, now);
+    }
+
+    /// Take those who fell to where they come back, and end the protection of those who
+    /// had it for long enough.
+    pub(super) fn go_on_with_dead_players(&mut self, now: f64) {
+        let mut back = Vec::new();
+        for (id, session) in &mut self.sessions {
+            match session.life {
+                // Whoever is leaving is gone soon, and what they come back with is stored.
+                Life::Falling(until) if is_due(until, now) && session.leaves_at.is_none() => {
+                    back.push(*id);
+                }
+                // It's never further ahead, unless the clock was set back.
+                Life::Protected(until) if until <= now || until > now + PROTECTION_TIME => {
+                    session.life = Life::Mortal;
+                    session.tell_own(Fight::Unprotected { by_acting: false });
+                }
+                _ => {}
+            }
+        }
+        for id in back {
+            self.come_back(now, id);
+        }
+    }
+
+    fn come_back(&mut self, now: f64, id: u32) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        session.life = Life::Mortal;
+        let home = session.body.home;
+        let vitals = session.vitals_after_death();
+        session.details.traits.vitals = vitals;
+        session.tell_own_vitals();
+        let correction = self.teleport(now, id, home);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.displaced = correction.map(|correction| Displaced {
+                evicted_by: None,
+                correction,
+            });
+            session.life = Life::Protected(now + PROTECTION_TIME);
+            session.calm_down();
+        }
+        self.announce(id, now);
+        let outbox = self.fellowships.set_vitals(now, id, vitals);
+        self.deliver(outbox);
+    }
+}
+
+impl Presence {
+    /// Whether the character died since the last look.
+    pub(crate) fn has_news_of_death(&self) -> bool {
+        let state = self.world();
+        let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
+        let is_death = |fight: &Fight| matches!(fight, Fight::Fell(_));
+        session.is_some_and(|session| session.fights.iter().any(is_death))
+    }
+
+    /// Whether the character just died, and can't do anything until it's back.
+    pub(crate) fn is_falling(&self) -> bool {
+        let state = self.world();
+        let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
+        session.is_some_and(Session::is_falling)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::movement::{Forward, Position};
+    use crate::store::Played;
+    use crate::world::fights::MAX_WAITING;
+    use crate::world::{Sighting, World};
+
+    const AWAY: [f32; 3] = [100.0, 100.0, 20.0];
+
+    fn after_death(world: &World) -> [u32; VITALS_COUNT] {
+        world.lock().sessions[&1].vitals_after_death()
+    }
+
+    /// Someone who isn't where they started.
+    fn enter(world: &Arc<World>) -> Presence {
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(1, "Ari", &stats);
+        let setup = CharacterSetup::default();
+        let place = Position {
+            origin: AWAY,
+            ..Position::HOLTBURG
+        };
+        let mut player = world.enter(0.0, fellow, setup, String::new(), stats, Some(place));
+        player.finish_loading(0.0);
+        player.look(0.0);
+        player
+    }
+
+    fn hurt(world: &World, now: f64, damage: u32) -> Hurt {
+        let blow = Blow {
+            by: 9,
+            name: "Tan Rat",
+            kind: DamageType::SLASHING,
+            is_critical: false,
+        };
+        world.lock().hurt_player(now, 1, damage, &blow)
+    }
+
+    fn fights(player: &mut Presence, now: f64) -> Vec<Fight> {
+        let sightings = player.look(now).into_iter();
+        let fights = sightings.filter_map(|sighting| match sighting {
+            Sighting::Fight(fight) => Some(fight),
+            _ => None,
+        });
+        fights.collect()
+    }
+
+    /// Where they come back, and with what.
+    fn assert_is_back(world: &World, played: Played) {
+        assert_eq!(played.place, Some(Position::HOLTBURG));
+        assert_eq!(played.vitals, Some(after_death(world)));
+    }
+
+    #[test]
+    fn nobody_dies_twice() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        let result = |taken, is_fatal| Hurt { taken, is_fatal };
+        assert_eq!(hurt(&world, 0.0, 10), result(10, false));
+        let left = player.vitals().unwrap()[0];
+        assert_eq!(hurt(&world, 0.0, u32::MAX), result(left, true));
+        assert_eq!(hurt(&world, 0.5, 1), Hurt::default());
+        let died = fights(&mut player, 0.5);
+        let falls = died.iter().filter(|it| matches!(it, Fight::Fell(_)));
+        assert_eq!(falls.count(), 1);
+        // Nothing comes back meanwhile, and nobody goes anywhere.
+        assert!(player.recall(0.5).is_none());
+        world.expire(1.0);
+        assert!(player.is_falling());
+        assert_eq!(player.vitals().unwrap()[0], 0);
+        world.expire(1.1);
+        assert!(!player.is_falling());
+        assert_eq!(player.vitals(), Some(after_death(&world)));
+        assert_eq!(player.position(), Some(Position::HOLTBURG));
+    }
+
+    #[test]
+    fn someone_with_a_lot_of_news_still_hears_that_they_died() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        for _ in 0..MAX_WAITING {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.tell_own(Fight::Began);
+        }
+        hurt(&world, 0.0, u32::MAX);
+        world.expire(1.1);
+        let sightings = player.look(1.1);
+        let fell = |it: &Sighting| matches!(it, Sighting::Fight(Fight::Fell(_)));
+        assert!(sightings.iter().any(fell));
+        let back = |it: &Sighting| matches!(it, Sighting::Displaced(_));
+        assert!(sightings.iter().any(back));
+    }
+
+    #[test]
+    fn another_connection_comes_back_after_the_death_too() {
+        let world = Arc::new(World::new());
+        let _player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        let played = world.take_played(1, 0.5);
+        assert_is_back(&world, played);
+    }
+
+    #[test]
+    fn someone_killed_while_they_leave_comes_back_the_next_time() {
+        let world = Arc::new(World::new());
+        let player = enter(&world);
+        let before = player.take_played().unwrap();
+        player.log_off(0.0).unwrap();
+        hurt(&world, 1.0, u32::MAX);
+        let expected = after_death(&world);
+        world.expire(4.9);
+        assert!(player.is_falling(), "they don't get up anymore");
+        world.expire(5.0);
+        assert!(!world.has(1));
+        // What was stored when they left is older, even if that comes later.
+        world.return_played(1, before);
+        let played = world.take_played(1, 5.0);
+        assert_eq!(played.place, Some(Position::HOLTBURG));
+        assert_eq!(played.vitals, Some(expected));
+    }
+
+    #[test]
+    fn the_protection_ends_after_a_minute() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        hurt(&world, 100.0, u32::MAX);
+        world.expire(101.5);
+        fights(&mut player, 101.5);
+        let ends = |player: &mut Presence, now| -> Vec<Fight> {
+            world.expire(now);
+            let fights = fights(player, now).into_iter();
+            fights
+                .filter(|it| matches!(it, Fight::Unprotected { .. }))
+                .collect()
+        };
+        assert_eq!(ends(&mut player, 161.4), []);
+        assert!(world.lock().is_shielded(1));
+        let over = [Fight::Unprotected { by_acting: false }];
+        assert_eq!(ends(&mut player, 161.5), over);
+        assert!(!world.lock().is_shielded(1));
+        assert_eq!(ends(&mut player, 200.0), []);
+
+        // It doesn't last for ages if the clock was set back.
+        hurt(&world, 200.0, u32::MAX);
+        world.expire(201.5);
+        assert_eq!(ends(&mut player, 10.0), over);
+    }
+
+    #[test]
+    fn going_somewhere_else_ends_the_protection() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        world.expire(1.1);
+        fights(&mut player, 1.1);
+        player.recall(2.0).unwrap();
+        let ended = fights(&mut player, 2.0);
+        assert!(ended.contains(&Fight::Unprotected { by_acting: true }));
+        assert!(!world.lock().is_shielded(1));
+    }
+
+    #[test]
+    fn nothing_gets_someone_up_who_fell() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        player.halt(0.5);
+        player.stay_calm(0.5);
+        assert!(player.eat(0.5).is_none());
+        assert!(!player.end_meal(0.5));
+        assert_eq!(player.vitals_with(0, 10), None);
+        assert_eq!(player.restore(0.5, 0, 10), None);
+        assert_eq!(player.vitals().unwrap()[0], 0);
+        let state = *world.lock().sessions[&1].body.state();
+        assert_eq!(state.motion.forward, Some(Forward::Dead));
+        let told = fights(&mut player, 0.5);
+        let fell = told.iter().position(|it| matches!(it, Fight::Fell(_)));
+        let after = &told[fell.unwrap()..];
+        assert!(!after.iter().any(|it| matches!(it, Fight::Stance { .. })));
+    }
+
+    #[test]
+    fn nobody_heals_the_dead_or_is_healed_by_them() {
+        let world = Arc::new(World::new());
+        let mut player = enter(&world);
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(2, "Bo", &stats);
+        let setup = CharacterSetup::default();
+        let place = *world.lock().sessions[&1].body.position();
+        let mut other = world.enter(0.0, fellow, setup, "b".into(), stats, Some(place));
+        other.finish_loading(0.0);
+        other.look(0.0);
+        player.look(0.0);
+        hurt(&world, 0.0, 1);
+        assert!(other.treatment(1).is_some() && player.treatment(1).is_some());
+        assert_eq!(other.refuses_to_heal(1), None);
+        hurt(&world, 0.0, u32::MAX);
+        assert_eq!(other.treatment(1), None);
+        assert_eq!(player.treatment(1), None);
+        assert!(other.refuses_to_heal(1).is_some());
+        assert!(player.refuses_to_heal(1).is_some());
+        assert_eq!(other.heal(0.0, 1, 10, 0), 0);
+        assert_eq!(player.vitals().unwrap()[0], 0);
+    }
+}

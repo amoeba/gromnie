@@ -79,7 +79,9 @@ fn answer((opcode, payload): &Received) -> Answer {
         let id = event.object_id.0;
         return match event.movement_data {
             MovementData::Type0(data) => {
-                assert!(data.state.commands.is_empty());
+                if !data.state.commands.is_empty() {
+                    return Other(*opcode); // A monster swings.
+                }
                 let Some(command) = data.state.forward_command else {
                     return Stands(id, data.stance);
                 };
@@ -120,7 +122,9 @@ fn answer((opcode, payload): &Received) -> Answer {
     }
     if is(S2CMessage::EffectsSoundEvent) {
         let sound: EffectsSoundEvent = read(payload);
-        assert_eq!(sound.volume, 1.0);
+        if sound.sound_type == Sound::ResistSpell {
+            assert_eq!(sound.volume, 1.0);
+        }
         return Sound(sound.object_id.0, sound.sound_type);
     }
     if *opcode != GAME_EVENT {
@@ -616,6 +620,72 @@ async fn a_spell_ends_a_walk_that_began_during_the_turn() {
         matches!(told[..], [Other(event), Words(..), Gesture(..)] if event == failed),
         "{told:?}"
     );
+}
+
+/// A drudge that always hits, and kills whoever it hits.
+fn killer() -> MonsterRecord {
+    let [mut drudge, _] = temporary();
+    for attack in &mut drudge.attacks {
+        attack.damage = 1000.0;
+    }
+    MonsterRecord {
+        melee_attack: 1_000_000,
+        attacks: drudge.attacks,
+        ..dummy()
+    }
+}
+
+impl Mage {
+    /// Let some time pass, as a host does, without going on with the spell.
+    fn pass(&mut self, seconds: u64) -> Vec<Answer> {
+        let mut told = Vec::new();
+        for _ in 0..seconds {
+            self.test.server.wait(1);
+            self.test.server.world.expire(self.test.server.now());
+            told.extend(answers(&self.ari.pushed()));
+        }
+        told
+    }
+}
+
+#[tokio::test]
+async fn the_dead_cast_nothing() {
+    // During the turn, or during the gesture
+    for turns in [true, false] {
+        let mut monster = killer();
+        if turns {
+            monster.y = SPAWN[1] - 2.0;
+        }
+        let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+        let told = mage.cast(HARM_OTHER, monster.id).await;
+        assert_eq!(matches!(told[..], [Turns(..)]), turns);
+        let mut told = mage.pass(10);
+        assert!(told.contains(&Dies(mage.me)), "{told:?}");
+        told.extend(answers(&mage.ari.woken().await));
+        let done = told.iter().filter(|it| matches!(it, Done(_)));
+        assert!(done.eq([&Done(WeenieError::ActionCancelled)]), "{told:?}");
+        let has_begun = |it: &Answer| matches!(it, Words(..) | Gesture(..) | Effect(_, 0x20, _));
+        assert!(!told.iter().any(has_begun), "{told:?}");
+        assert_eq!(mage.ari.conn.wakes_in(), None);
+    }
+}
+
+/// As in ACE, that's when they begin to turn.
+#[tokio::test]
+async fn casting_ends_the_protection_of_the_lifestone() {
+    let monster = killer();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.pass(6);
+    mage.ari.send(loaded()).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.pass(1);
+    let end = "Your actions have dispelled the Lifestone's magic!";
+    let end = Says(MAGIC, end.into());
+    // Not if nothing happens
+    let refused = mage.cast(HARM_OTHER, 0x7000_0001).await;
+    assert!(!refused.contains(&end), "{refused:?}");
+    let told = mage.cast(HARM_OTHER, monster.id).await;
+    assert!(told.contains(&end), "{told:?}");
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ impl State {
         for (id, session) in &mut self.sessions {
             let beats = session.regeneration.beats(now);
             // What someone who logs off has is stored already.
-            if beats == 0 || session.leaves_at.is_some() {
+            if beats == 0 || session.leaves_at.is_some() || session.is_falling() {
                 continue;
             }
             let motion = session.body.state().motion;

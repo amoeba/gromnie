@@ -19,6 +19,7 @@ use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::temporary;
 use gromnie_server_core::items::Position;
+use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs;
 use gromnie_server_core::store::{MemoryStore, Played, Store};
 
@@ -840,4 +841,35 @@ async fn an_abandoned_house_stays_free_while_someone_reads_who_owned_it() {
         let why = format!("after {uses} uses");
         assert_free(&bo.player.pushed(), &why);
     }
+}
+
+#[tokio::test]
+async fn the_dead_buy_no_houses() {
+    // It stands 1 m from the buyer, who is in `FRONT`.
+    let [drudge, _] = monsters::temporary();
+    let mut drudge = MonsterRecord {
+        cell: 2_998_075_423,
+        x: 87.0,
+        y: 150.0,
+        z: 116.0,
+        melee_attack: 1000,
+        ..drudge
+    };
+    for attack in &mut drudge.attacks {
+        attack.damage = 1000.0;
+    }
+    let settlement = Settlement::with(|store| store.with_monsters(vec![drudge]));
+    let (mut buyer, items) = settlement.buyer("Ari", FRONT).await;
+    buyer.act(LOADED, &[]).await;
+    let died = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+    let falls = |buyer: &mut Visitor| {
+        settlement.server.wait(1);
+        settlement.server.world.expire(settlement.server.now());
+        !events(&buyer.player.pushed(), died).is_empty()
+    };
+    assert!((0..10).any(|_| falls(&mut buyer)), "nobody died");
+    let received = buyer.buy(CRYSTAL, &items).await;
+    assert!(!bought(&received));
+    assert_eq!(settlement.owned().await, []);
+    assert_eq!(buyer.has(&settlement).await, items.len());
 }

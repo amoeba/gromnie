@@ -33,6 +33,7 @@ impl Connection {
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);
+        outputs.extend(self.hear_of_death());
         let now = (self.now_fn)();
         let reading = self.reading.take_if(|it| it.time_left(now).is_zero());
         if let Some(reading) = reading {

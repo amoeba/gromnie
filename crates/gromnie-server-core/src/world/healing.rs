@@ -72,14 +72,16 @@ impl Helper {
 
 impl Presence {
     /// This character or another player whom the client was told about. `None` if they
-    /// can't be healed.
+    /// can't be healed, or if this one just died.
     fn find_patient<'a>(&self, state: &'a State, id: u32) -> Option<&'a Session> {
-        let healer = state.sessions.get(&self.character)?;
+        let healer = state.sessions.get(&self.character);
+        let healer = healer.filter(|it| !it.is_falling())?;
         if id == self.character {
             return Some(healer);
         }
         let patient = self.player_in_sight(state, healer.body.position(), id)?;
-        let is_there = !patient.body.state().hidden && patient.leaves_at.is_none();
+        let is_there =
+            !patient.body.state().hidden && patient.leaves_at.is_none() && !patient.is_falling();
         is_there.then_some(patient)
     }
 

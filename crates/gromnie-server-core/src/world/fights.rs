@@ -17,6 +17,7 @@ use asheron_rs::enums::{
 use super::errands::Manner;
 use super::examine::roll;
 use super::monsters::share;
+use super::player_deaths::Fall;
 use super::view::Shown;
 use super::{Presence, Seen, Session, State};
 use crate::combat::{
@@ -144,6 +145,20 @@ pub(crate) enum Fight {
         /// How much the player has left.
         health: u32,
     },
+    /// The player's character died.
+    Fell(Fall),
+    /// A player died. Everyone near reads that, and they do too.
+    PlayerDied {
+        message: String,
+        killed: u32,
+        killer: u32,
+    },
+    /// The lifestone protected this player from an attack.
+    Shielded(u32),
+    /// The lifestone doesn't protect the player anymore, maybe because of what they did.
+    Unprotected {
+        by_acting: bool,
+    },
     /// The player evaded the attack of this monster.
     Evaded(String),
     /// How much the player's character has of a vital: its place in `Traits::vitals`, and
@@ -207,6 +222,7 @@ impl Fight {
             | Self::Health { target, .. }
             | Self::Words { by: target, .. }
             | Self::Effect { on: target, .. }
+            | Self::Shielded(target)
             | Self::Sound { by: target, .. } => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
                 *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
@@ -345,6 +361,10 @@ impl Session {
     }
 
     fn change_stance(&mut self, stance: Stance, is_forced: bool) {
+        // Whoever just died doesn't get up for it.
+        if self.is_falling() {
+            return;
+        }
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
     }
@@ -461,8 +481,13 @@ impl State {
         let is_living_monster = |id| self.monsters.is_alive(id);
         let is_allowed = match self.sessions.get(&target) {
             // Nobody can hurt someone whose client still loads.
-            Some(player) => is_living_monster(by) && !player.body.state().hidden,
-            None => is_living_monster(target) && self.sessions.contains_key(&by),
+            Some(player) => {
+                is_living_monster(by) && !player.body.state().hidden && !player.is_falling()
+            }
+            None => {
+                let player = self.sessions.get(&by);
+                is_living_monster(target) && player.is_some_and(|it| !it.is_falling())
+            }
         };
         if is_allowed {
             Ok(())
@@ -602,6 +627,7 @@ impl State {
         if attack.is_repeated {
             session.tell_own(Fight::Began);
         }
+        session.give_up_protection();
         let [own, others] = session.body.strike();
         let strike = Strike {
             by: id,
@@ -711,6 +737,7 @@ impl Presence {
         if let Some(mut state) = self.world()
             && let Some(session) = state.sessions.get_mut(&self.character)
             && session.leaves_at.is_none()
+            && !session.is_falling()
         {
             act(session);
         }
