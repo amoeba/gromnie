@@ -734,6 +734,19 @@ async fn disconnects_are_logged_and_get_no_reply() {
     assert!(!t.log_contains("UNHANDLED_MESSAGE"));
 }
 
+/// The client harness waits for this before it types anything.
+#[tokio::test]
+async fn a_client_that_has_loaded_the_world_is_logged() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-loaded", FIRST_ID).await;
+    assert!(!t.log_contains("WORLD_LOADED"));
+
+    let loaded = asheron_rs::enums::GameAction::CharacterLoginCompleteNotification as u32;
+    let action = [1u32.to_le_bytes(), loaded.to_le_bytes()].concat();
+    t.handle(&c2s_fragment(0xF7B1, &action)).await;
+    assert!(t.log_contains("WORLD_LOADED account=flow-loaded "));
+}
+
 #[tokio::test]
 async fn unhandled_c2s_is_logged_not_crashing() {
     let mut t = TestConn::new();
