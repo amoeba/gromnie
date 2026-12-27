@@ -21,7 +21,7 @@ pub const FAR: &str = "You're too far away.";
 
 /// The temporary vendor, but with fewer goods, and prices that are easier to check.
 pub fn vendor() -> NpcRecord {
-    let [mut orla, _] = temporary();
+    let [mut orla, ..] = temporary();
     if let Some(shop) = &mut orla.shop {
         shop.sell_rate = 1.0;
         shop.goods = vec![APPLE, BREAD, SACK];

@@ -623,7 +623,7 @@ async fn an_npc_does_not_take_a_pack_that_is_not_empty() {
 /// The client never offers a vendor anything, so nobody could give it that.
 #[tokio::test]
 async fn a_vendor_wants_nothing() {
-    let [orla, _] = temporary();
+    let [orla, ..] = temporary();
     let vendor = NpcRecord {
         shop: orla.shop,
         ..wanting(APPLE, 200)

@@ -1,16 +1,15 @@
 //! Quest stamps: which quests a character did, how often, and when they last did.
 //!
 //! This is how ACE keeps them, with quests by the name that its data has for them.
-//! A quest says how long someone has to wait until they can do it again. In
-//! `quest_definitions` in the world database are the quests, and in
-//! `character_stamps` in the shard database is what each character did.
+//! A quest says how long someone has to wait until they can do it again, and how
+//! often they ever can. In `quest_definitions` in the world database are the quests,
+//! and in `character_stamps` in the shard database is what each character did.
 //!
-//! What gives someone a stamp so far is taking an item that the world has for a
-//! quest: see `items::placements`.
+//! Two things give someone a stamp so far: taking an item that the world has for a
+//! quest (see `items::placements`), and NPCs (see `npc_emotes`).
 //!
-//! TODO: undecided: a limit to how often someone can ever do a quest, which ACE's
-//! data has as `max_solves`, and other things that gave stamps or needed them, such
-//! as doors, portals and killing monsters.
+//! TODO: undecided: other things that gave stamps or needed them, such as doors,
+//! portals and killing monsters.
 
 use serde::Deserialize;
 
@@ -23,6 +22,30 @@ pub struct Stamp {
     pub times: u32,
     /// When they last did, in seconds since 1970.
     pub stamped_at: f64,
+}
+
+/// A quest: a row of `quest_definitions`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Quest {
+    pub(crate) name: String,
+    /// How many seconds someone has to wait until they can do it again.
+    pub(crate) wait: u32,
+    /// How often someone can ever do it, or 0 if there's no limit.
+    pub(crate) max_solves: u32,
+}
+
+impl Quest {
+    /// Whether someone with this stamp did it too often to do it again.
+    pub(crate) fn is_used_up(&self, stamp: Option<Stamp>) -> bool {
+        self.max_solves > 0 && stamp.is_some_and(|stamp| stamp.times >= self.max_solves)
+    }
+
+    /// Whether someone with this stamp can do it now, as in ACE
+    /// (`QuestManager.CanSolve`).
+    pub(crate) fn is_open(&self, stamp: Option<Stamp>, now: f64) -> bool {
+        let waits = stamp.is_some_and(|it| time_left(it.stamped_at, self.wait, now).is_some());
+        !waits && !self.is_used_up(stamp)
+    }
 }
 
 /// A character gets a stamp, as part of a `Move`.
@@ -71,27 +94,50 @@ pub(crate) fn duration(seconds: u32) -> String {
     parts.join(" ")
 }
 
-/// A quest: its name, and how many seconds someone has to wait.
+/// The name, wait and limit of each quest.
 ///
 /// TODO: These are temporary, until there's data for all quests. The names are
-/// ACE's. Both waits are what players were told in retail captures.
-const TEMPORARY: [(&str, u32); 2] = [(AXE_QUEST, 20 * 60 * 60), (LETTER_QUEST, 20 * 60 * 60)];
+/// ACE's, and so are the limits. Both waits are what players were told in retail
+/// captures. The last three are what newcomers do in Holtburg. The client's own list
+/// of contracts has their names too.
+const TEMPORARY: [(&str, u32, u32); 5] = [
+    (AXE_QUEST, 20 * 60 * 60, 0),
+    (LETTER_QUEST, 20 * 60 * 60, 0),
+    (LIFESTONE_QUEST, 0, 1),
+    (BARTENDER_QUEST, 0, 1),
+    (PATHWARDEN_QUEST, 0, 1),
+];
 pub(crate) const AXE_QUEST: &str = "AxeBrogordQuest";
 pub(crate) const LETTER_QUEST: &str = "HoltburgNoteBrogord1204";
+pub(crate) const LIFESTONE_QUEST: &str = "LifestoneFound1111";
+pub(crate) const BARTENDER_QUEST: &str = "BartenderFound1111";
+pub(crate) const PATHWARDEN_QUEST: &str = "PathwardenFound1111";
+
+fn temporary(quest: &str) -> Option<&(&str, u32, u32)> {
+    TEMPORARY.iter().find(|(name, ..)| *name == quest)
+}
 
 /// The wait of a temporary quest.
 pub(crate) fn temporary_wait(quest: &str) -> Option<u32> {
-    let quest = TEMPORARY.iter().find(|(name, _)| *name == quest);
-    quest.map(|(_, wait)| *wait)
+    temporary(quest).map(|(_, wait, _)| *wait)
+}
+
+/// How often someone can ever do a temporary quest.
+pub(crate) fn temporary_limit(quest: &str) -> Option<u32> {
+    temporary(quest).map(|(.., max_solves)| *max_solves)
 }
 
 /// The columns of `quest_definitions`, apart from `temporary`.
-const QUESTS: [(&str, Column); 2] = [("name", Column::Name), ("min_delta", ANY)];
+const QUESTS: [(&str, Column); 3] = [
+    ("name", Column::Name),
+    ("min_delta", ANY),
+    ("max_solves", ANY),
+];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
 pub(crate) fn world_schema(prefix: Option<&str>) -> String {
-    let rows = TEMPORARY.map(|(name, wait)| format!("'{name}', {wait}"));
+    let rows = TEMPORARY.map(|(name, wait, max_solves)| format!("'{name}', {wait}, {max_solves}"));
     table(&table_name(prefix, "quest_definitions"), &QUESTS, 1, &rows)
 }
 
@@ -114,6 +160,28 @@ pub fn find(prefix: Option<&str>) -> String {
     format!("SELECT times, stamped_at FROM {stamps} WHERE character_id = ?1 AND quest = ?2")
 }
 
+/// A condition: the character ?1 has exactly this stamp for `quest`, or none if
+/// `times` is null. All three are parameters.
+pub(crate) fn has_stamp(prefix: Option<&str>, [quest, times, time]: [&str; 3]) -> String {
+    let stamps = stamps(prefix);
+    format!(
+        "(SELECT COUNT(*) FROM {stamps} WHERE character_id = ?1 AND quest = {quest}) = ({times} IS NOT NULL) AND ({times} IS NULL OR EXISTS (SELECT 1 FROM {stamps} WHERE character_id = ?1 AND quest = {quest} AND times = {times} AND stamped_at = {time}))"
+    )
+}
+
+/// Stamps the character ?1, if `condition` is met. The others are the parameters with
+/// the new stamp.
+pub(crate) fn record(
+    prefix: Option<&str>,
+    [quest, times, time]: [&str; 3],
+    condition: &str,
+) -> String {
+    let stamps = stamps(prefix);
+    format!(
+        "INSERT INTO {stamps} (character_id, quest, times, stamped_at) SELECT ?1, {quest}, {times}, {time} WHERE {condition} ON CONFLICT (character_id, quest) DO UPDATE SET times = excluded.times, stamped_at = excluded.stamped_at"
+    )
+}
+
 /// Statements that have to run in one transaction, in this order, for a move that
 /// comes with a stamp. The first stamps the character, if everything is still as
 /// it was before. The others are those of `items::store::move_items`, which only do
@@ -130,12 +198,15 @@ pub fn find(prefix: Option<&str>) -> String {
 pub fn move_items(prefix: Option<&str>) -> [String; 3] {
     let stamps = stamps(prefix);
     let had_all = has_all(prefix, "?7", "?8");
+    let had_stamp = has_stamp(prefix, ["?2", "?5", "?6"]);
     let is_stamped = format!(
         "EXISTS (SELECT 1 FROM {stamps} WHERE character_id = ?1 AND quest = ?2 AND times = ?3 AND stamped_at = ?4)"
     );
     [
-        format!(
-            "INSERT INTO {stamps} (character_id, quest, times, stamped_at) SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM {stamps} WHERE character_id = ?1 AND quest = ?2) = (?5 IS NOT NULL) AND (?5 IS NULL OR EXISTS (SELECT 1 FROM {stamps} WHERE character_id = ?1 AND quest = ?2 AND times = ?5 AND stamped_at = ?6)) AND {had_all} ON CONFLICT (character_id, quest) DO UPDATE SET times = excluded.times, stamped_at = excluded.stamped_at"
+        record(
+            prefix,
+            ["?2", "?3", "?4"],
+            &format!("{had_stamp} AND {had_all}"),
         ),
         change_items(prefix, ["?5", "?6", "?7"], &is_stamped),
         remove_gone(prefix),
@@ -168,6 +239,35 @@ mod tests {
             (90061, "1d 1h 1m 1s"),
         ] {
             assert_eq!(duration(seconds), text);
+        }
+    }
+
+    /// ACE's data has quests with a wait, with a limit, and with both.
+    #[test]
+    fn a_quest_is_open_until_it_is_done_too_often_or_too_early() {
+        let did = |times| {
+            Some(Stamp {
+                times,
+                stamped_at: 1000.0,
+            })
+        };
+        for (wait, max_solves, stamp, now, is_open) in [
+            (60, 1, None, 0.0, true),
+            (0, 0, did(500), 1000.0, true),
+            (60, 0, did(1), 1059.0, false),
+            (60, 0, did(1), 1060.0, true),
+            (0, 1, did(1), 9999.0, false),
+            (0, 2, did(1), 1000.0, true),
+            (60, 2, did(1), 1059.0, false),
+            (60, 2, did(2), 9999.0, false),
+        ] {
+            let name = "Quest".into();
+            let quest = Quest {
+                name,
+                wait,
+                max_solves,
+            };
+            assert_eq!(quest.is_open(stamp, now), is_open, "{quest:?} {stamp:?}");
         }
     }
 

@@ -80,7 +80,7 @@ async fn refused_sales_say_why() {
 /// Others' items, and vendors that are too far away or aren't any.
 #[tokio::test]
 async fn players_sell_only_their_own_and_only_to_vendors_nearby() {
-    let [orla, _] = temporary();
+    let [orla, ..] = temporary();
     let picky = NpcRecord {
         id: orla.id + 7,
         class: orla.class + 7,

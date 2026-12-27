@@ -539,7 +539,7 @@ async fn going_through_a_portal_ends_a_trade() {
 
 #[tokio::test]
 async fn portals_that_make_no_sense_are_left_out() {
-    let [npc, _] = npcs::temporary();
+    let [npc, ..] = npcs::temporary();
     let [monster, _] = monsters::temporary();
     let bad = PortalRecord {
         id: portal(4.0).id + 1,

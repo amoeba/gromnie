@@ -543,13 +543,13 @@ fn columns() -> String {
     format!("{columns}, temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1))")
 }
 
-/// Selects `count`: 1 if there's a table with other columns. This has to run
-/// before the schema, which couldn't add its rows to that one.
+/// Selects `count`: how many tables of the world database have other columns. This has
+/// to run before the schema, which couldn't add its rows to those.
 pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND name = 'item_definitions' AND instr(sql, '{columns}') = 0"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0))"
     )
 }
 
@@ -559,7 +559,7 @@ pub fn check_old_tables(count: u32) -> Result<(), StoreError> {
         return Ok(());
     }
     Err(StoreError::new(
-        "the world database is from another version: its item definitions have other columns. Delete that database to start with a new one. What characters have isn't in it",
+        "the world database is from another version: some of its tables have other columns. Delete that database to start with a new one. What characters have isn't in it",
     ))
 }
 
