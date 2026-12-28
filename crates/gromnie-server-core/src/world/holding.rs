@@ -322,7 +322,7 @@ impl Presence {
         let Some(own) = state.sessions.get(&self.character) else {
             return 0.0;
         };
-        let holder = if own.held.iter().any(|item| item.id == id) {
+        let holder = if own.still_held().iter().any(|item| item.id == id) {
             Some(own)
         } else {
             let held = self.held_in_sight(&state.sessions, own.body.position(), id);

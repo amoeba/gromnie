@@ -1658,6 +1658,16 @@ mod tests {
         assert!((seconds.unwrap() - 1.151).abs() < 1e-9);
         assert_eq!(stance(&world), Stance::OneHanded);
         assert!(!player.holds(dagger.id));
+        // Spells only add to a weapon that's in the hand.
+        world
+            .lock()
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .details
+            .traits
+            .weapon_damage = 2.0;
+        assert_eq!(player.weapon_bonus(dagger.id), 0.0);
         // Something else changed.
         player.let_go(std::slice::from_ref(&in_pack));
         player.hold(std::slice::from_ref(&in_pack));
@@ -1672,6 +1682,7 @@ mod tests {
         assert!(player.change_hands(5.0, &[in_pack.clone()]).is_some());
         assert_eq!(stance(&world), Stance::BareHands);
         assert!(player.holds(dagger.id));
+        assert_eq!(player.weapon_bonus(dagger.id), 2.0);
         player.keep_hands();
         assert_eq!(stance(&world), Stance::OneHanded);
         assert!(player.holds(dagger.id));
