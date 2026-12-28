@@ -68,7 +68,7 @@ pub(crate) const WORN: u32 = 2;
 
 /// As an item's container, while a move is planned: it's in something that isn't the
 /// character's, such as a corpse. In the store, such an item has the ID of that as its
-/// owner, and is in its main pack.
+/// owner, and is in its main pack. What's in a pack there has the ID of the pack here too.
 pub(crate) const ELSEWHERE: u32 = 3;
 
 /// The slot of weapons for two hands, in the captures and in ACE (`EquipMask.TwoHanded`).
