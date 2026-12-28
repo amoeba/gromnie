@@ -60,7 +60,7 @@ fn wound_sound(kind: &DamageType) -> Sound {
 }
 
 impl Connection {
-    /// Get ready to fight, or stop that. Thrown weapons don't work yet.
+    /// Get ready to fight, or stop that.
     /// Returns what the client is told.
     pub(super) fn handle_combat_mode(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(CombatChangeCombatMode { mode }) = parse(action_data) else {

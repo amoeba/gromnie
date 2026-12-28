@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, CurVitalId, DamageType, EquipMask, GameAction, GameEvent,
-    PhysicsState, Placement, SkillId, Sound, StanceMode, WeenieError,
+    ParentLocation, PhysicsState, Placement, SkillId, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -504,6 +504,42 @@ async fn throwing_a_dagger_uses_up_one_of_those_in_the_hand() {
         let done = archer.pass(0.1).await;
         assert!(done.contains(&Done(0)), "{done:?}");
     }
+}
+
+#[tokio::test]
+async fn everyone_near_sees_the_hand_of_a_thrower() {
+    let dummy = dummy(5.0);
+    let mut archer = Archer::thrower(std::slice::from_ref(&dummy), 20, false).await;
+    let (me, daggers) = (archer.me, archer.arrows);
+    let mut bo = archer.enter("bo", "Bo", &CharacterStats::new()).await;
+    // Whether the daggers come into the hand, or leave it
+    let changes = |received: &[Received]| -> Vec<bool> {
+        let change = |(opcode, payload): &Received| match *opcode {
+            CREATE_OBJECT => {
+                let object: ItemCreateObject = read(payload);
+                let body = object.physics_description;
+                (object.object_id.0 == daggers).then(|| {
+                    assert_eq!(body.parent_id, Some(ObjectId(me)));
+                    assert_eq!(body.parent_location, Some(ParentLocation::RightHand));
+                    true
+                })
+            }
+            0xF74A => {
+                (read::<InventoryPickupEvent>(payload).object_id.0 == daggers).then_some(false)
+            }
+            _ => None,
+        };
+        received.iter().filter_map(change).collect()
+    };
+    archer.send(shoot(dummy.id, 0.0)).await;
+    archer.pass(0.39).await;
+    assert_eq!(changes(&bo.pushed()), []);
+    archer.pass(0.1).await;
+    assert_eq!(changes(&bo.pushed()), [false]);
+    archer.pass(0.5).await;
+    assert_eq!(changes(&bo.pushed()), []);
+    archer.pass(0.2).await;
+    assert_eq!(changes(&bo.pushed()), [true]);
 }
 
 /// In the captures, 4 of 4 players heard so once they'd have had the next one in the hand.
