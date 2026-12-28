@@ -1,6 +1,7 @@
-//! The options that only matter to a player's client, and the one to show the helmet. The
-//! server keeps them and sends them back when the character enters the world. The others that
-//! change what the server does are stored with what they're about.
+//! The options that only matter to a player's client, and those to show the helmet and to
+//! accept all invitations to fellowships. The server keeps them and sends them back when the
+//! character enters the world. The others that change what the server does are stored with
+//! what they're about.
 
 use asheron_rs::enums::{CharacterOptions1, CharacterOptions2};
 use serde::{Deserialize, Serialize};
