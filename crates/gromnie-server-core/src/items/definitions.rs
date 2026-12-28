@@ -22,7 +22,10 @@ use serde::Deserialize;
 
 use super::store::{quote, table};
 use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
-use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW, YUMI};
+use crate::bows::{
+    TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART, TRAINING_QUARREL,
+    TRAINING_SHORTBOW, YUMI,
+};
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
 use crate::salvage::{PINE_BAG, STEEL_BAG, UST};
@@ -436,7 +439,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 56] {
+pub(crate) fn temporary() -> [Definition; 60] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1102,6 +1105,91 @@ pub(crate) fn temporary() -> [Definition; 56] {
                 EquipMask::AMMUNITION,
                 0x10E6,
                 0x0200_0124,
+            )
+        },
+        // The captures show what this one and the atlatl weigh, how fast they are and that they
+        // change the damage as the bow does. ACE World has other numbers for the weights and the
+        // damage. What a quarrel or a dart does is from there.
+        Definition {
+            value: 25,
+            burden: 300,
+            damage: Some(0),
+            damage_variance: Some(0.0),
+            damage_type: Some(DamageType::empty().bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
+            weapon_time: Some(70),
+            weapon_type: Some(WeaponType::Crossbow as u32),
+            damage_factor: Some(0.8),
+            missile_speed: Some(22.5),
+            combat_use: Some(CombatUse::Missile as u8),
+            ammunition_type: Some(AmmoType::BOLT.bits()),
+            ..wearable(
+                TRAINING_CROSSBOW,
+                "Light Training Crossbow",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::MISSILE_WEAPON,
+                0x15B6,
+                0x0200_012D,
+            )
+        },
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            value: 1,
+            burden: 7,
+            max_stack: 1000,
+            damage: Some(12),
+            damage_variance: Some(0.25),
+            damage_type: Some(DamageType::PIERCING.bits()),
+            combat_use: Some(CombatUse::Ammo as u8),
+            ammunition_type: Some(AmmoType::BOLT.bits()),
+            ..wearable(
+                TRAINING_QUARREL,
+                "Quarrel",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::AMMUNITION,
+                0x10C0,
+                0x0200_012A,
+            )
+        },
+        Definition {
+            value: 25,
+            burden: 100,
+            damage: Some(0),
+            damage_variance: Some(0.0),
+            damage_type: Some(DamageType::empty().bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
+            weapon_time: Some(20),
+            weapon_type: Some(WeaponType::Thrown as u32),
+            damage_factor: Some(0.8),
+            missile_speed: Some(22.5),
+            combat_use: Some(CombatUse::Missile as u8),
+            ammunition_type: Some(AmmoType::DART.bits()),
+            ..wearable(
+                TRAINING_ATLATL,
+                "Training Atlatl",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::MISSILE_WEAPON,
+                0x2374,
+                0x0200_0BB9,
+            )
+        },
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            value: 1,
+            burden: 7,
+            max_stack: 1000,
+            damage: Some(14),
+            damage_variance: Some(0.25),
+            damage_type: Some(DamageType::PIERCING.bits()),
+            combat_use: Some(CombatUse::Ammo as u8),
+            ammunition_type: Some(AmmoType::DART.bits()),
+            ..wearable(
+                TRAINING_DART,
+                "Atlatl Dart",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::AMMUNITION,
+                0x2375,
+                0x0200_0BBA,
             )
         },
         // A monster holds this. Its looks are from the captures, and the rest is from ACE World,

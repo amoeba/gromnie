@@ -31,6 +31,14 @@ use gromnie_server_core::store::{MemoryStore, Store};
 
 const BOW: u32 = 12741;
 const ARROW: u32 = 31717;
+const CROSSBOW: u32 = 12749;
+const QUARREL: u32 = 31716;
+const ATLATL: u32 = 12746;
+const DART: u32 = 31715;
+
+/// Places in `CharacterStats::attributes`
+const STRENGTH: usize = 0;
+const COORDINATION: usize = 3;
 
 /// ACE's `PlayScript.Launch`
 const LAUNCH: i32 = 4;
@@ -164,7 +172,8 @@ fn check_arrow(object: &ItemCreateObject) {
     let about = &object.weenie_description;
     // Without the one for hooks in houses
     assert_eq!(about.header, 0x0021_3318);
-    assert_eq!(about.name, "Arrow");
+    let names = ["Arrow", "Quarrel", "Atlatl Dart"];
+    assert!(names.contains(&about.name.as_str()), "{}", about.name);
     assert_eq!(about.stack_size, Some(1));
     assert_eq!(about.container_id, None::<ObjectId>);
     assert_eq!(about.valid_slots, Some(EquipMask::AMMUNITION));
@@ -229,13 +238,22 @@ impl Archer {
     }
 
     async fn with_stats(stats: &CharacterStats, monsters: &[MonsterRecord], arrows: u32) -> Self {
+        Self::armed(stats, monsters, BOW, (ARROW, arrows)).await
+    }
+
+    async fn armed(
+        stats: &CharacterStats,
+        monsters: &[MonsterRecord],
+        weapon: u32,
+        (ammunition, amount): (u32, u32),
+    ) -> Self {
         let store = MemoryStore::new().with_monsters(monsters.to_vec());
         let test = Test::with_store(store).await;
         let me = test.ari;
         let saved = test.store.inner.save_stats(me, stats).await;
         saved.unwrap();
-        let bow = test.give(BOW, 1).await;
-        let arrows = test.give(ARROW, arrows).await;
+        let bow = test.give(weapon, 1).await;
+        let arrows = test.give(ammunition, amount).await;
         let mut ari = test.play().await;
         ari.send(loaded()).await;
         // New characters don't look exactly north.
@@ -249,7 +267,7 @@ impl Archer {
             me,
             arrows,
         };
-        let ready = archer.pass(1.5).await;
+        let ready = archer.pass(2.0).await;
         assert!(ready.contains(&Nocked(arrows)), "{ready:?}");
         archer
     }
@@ -346,6 +364,104 @@ async fn an_archer_hits_a_monster() {
     let done = archer.pass(0.3).await;
     // They go on until they stop.
     assert_eq!(done[..2], [Done(0), Began]);
+}
+
+/// Like a bow, but the pause after the next quarrel is longer: 1.26 s and not 0.74.
+#[tokio::test]
+async fn a_crossbow_shoots_quarrels() {
+    let dummy = dummy(15.0);
+    let monsters = std::slice::from_ref(&dummy);
+    let mut archer = Archer::armed(&marksman(), monsters, CROSSBOW, (QUARREL, 250)).await;
+    let (me, quarrels) = (archer.me, archer.arrows);
+    let aims = archer.send(shoot(dummy.id, 0.0)).await;
+    assert_eq!(aims[0], Does(me, Command::AimHigh15));
+    assert_eq!(archer.pass(0.09).await, []);
+    let shot = archer.pass(0.02).await;
+    let release = [
+        Does(me, Command::Reload),
+        Sound(me, Sound::CrossbowRelease, 1.0),
+    ];
+    assert_eq!(shot[..2], release);
+    assert!(shot.contains(&Left(quarrels, 249)), "{shot:?}");
+
+    // With quickness 10 and the crossbow's time of 70: 0.274 s at 0.689 times the speed
+    let reloads = archer.pass(0.37).await;
+    assert!(!reloads.contains(&Nocked(quarrels)), "{reloads:?}");
+    let ready = archer.pass(0.04).await;
+    let expected = [Stands(me, StanceMode::CrossbowCombat), Nocked(quarrels)];
+    assert_eq!(ready[..2], expected);
+    let landed = archer.pass(1.2).await;
+    let hits = |it: &Seen| matches!(it, Hit(DamageType::PIERCING, _));
+    assert!(landed.iter().any(hits), "{landed:?}");
+    assert!(!landed.contains(&Done(0)), "{landed:?}");
+    let done = archer.pass(0.1).await;
+    assert!(done.contains(&Done(0)), "{done:?}");
+}
+
+/// Throwing a dart takes 0.4 s, however high it goes. In the captures, the motion of the
+/// next one came then.
+#[tokio::test]
+async fn an_atlatl_throws_darts() {
+    let dummy = dummy(5.0);
+    let monsters = std::slice::from_ref(&dummy);
+    let mut archer = Archer::armed(&marksman(), monsters, ATLATL, (DART, 250)).await;
+    let (me, darts) = (archer.me, archer.arrows);
+    let aims = archer.send(shoot(dummy.id, 0.0)).await;
+    assert_eq!(aims[0], Does(me, Command::AimLevel));
+    assert_eq!(archer.pass(0.39).await, []);
+    let shot = archer.pass(0.02).await;
+    let release = [
+        Does(me, Command::Reload),
+        Sound(me, Sound::ThrownWeaponRelease1, 1.0),
+    ];
+    assert_eq!(shot[..2], release);
+    assert!(shot.contains(&Left(darts, 249)), "{shot:?}");
+
+    // With quickness 10 and the atlatl's time of 20: 0.667 s at 0.906 times the speed
+    let reloads = archer.pass(0.7).await;
+    assert!(!reloads.contains(&Nocked(darts)), "{reloads:?}");
+    let hits = |it: &Seen| matches!(it, Hit(DamageType::PIERCING, _));
+    assert!(reloads.iter().any(hits), "{reloads:?}");
+    let ready = archer.pass(0.06).await;
+    let expected = [Stands(me, StanceMode::AtlatlCombat), Nocked(darts)];
+    assert_eq!(ready[..2], expected);
+}
+
+/// As in ACE: coordination counts for quarrels, and strength for darts.
+#[tokio::test]
+async fn what_makes_a_missile_hurt_more_depends_on_the_weapon() {
+    let dummy = dummy(5.0);
+    // Only the attribute that counts makes it more than the 12 or 14 of the ammunition.
+    for (weapon, ammunition, attribute, more) in [
+        (CROSSBOW, QUARREL, COORDINATION, true),
+        (CROSSBOW, QUARREL, STRENGTH, false),
+        (ATLATL, DART, STRENGTH, true),
+        (ATLATL, DART, COORDINATION, false),
+    ] {
+        let mut stats = CharacterStats::new();
+        stats.attributes[attribute].innate = 1000;
+        let missiles = skills::info(SkillId::MissleWeapons as u32).unwrap();
+        stats
+            .train_skill(missiles, missiles.training_cost, 1)
+            .unwrap();
+        let monsters = std::slice::from_ref(&dummy);
+        let mut archer = Archer::armed(&stats, monsters, weapon, (ammunition, 250)).await;
+        archer.send(shoot(dummy.id, 1.0)).await;
+        let seen = archer.pass(30.0).await;
+        let hits = seen.iter().filter_map(|it| match it {
+            Hit(DamageType::PIERCING, damage) => Some(*damage),
+            _ => None,
+        });
+        let hits: Vec<_> = hits.collect();
+        assert!(!hits.is_empty(), "{weapon} {attribute}");
+        // The least with it, before armor: 0.75 of 12 x 0.8 x 8.56. The most without it, a
+        // critical hit, is twice as much as 14 x 0.8.
+        let is_more = |damage: &u32| *damage > 28;
+        assert!(
+            hits.iter().all(|it| is_more(it) == more),
+            "{weapon} {attribute}: {hits:?}"
+        );
+    }
 }
 
 /// It's at home 22 m away, where an arrow would fly for 1 s, and comes closer by 1 m/s.

@@ -7,9 +7,8 @@ use asheron_rs::enums::EquipMask;
 use super::fights::{Fight, is_due, since};
 use super::{Session, State};
 use crate::bolts::Ballistics;
-use crate::bows::{RAISING_TIME, ballistics, reload};
+use crate::bows::{Launcher, ballistics};
 use crate::items::Item;
-use crate::movement::Stance;
 use crate::skills::QUICKNESS;
 
 /// What an archer does with the next arrow.
@@ -32,7 +31,7 @@ impl Session {
         held.find(|item| item.worn_in() == Some(slots))
     }
 
-    /// The bow that the character holds.
+    /// The bow, crossbow or atlatl that the character holds.
     pub(super) fn bow(&self) -> Option<&Item> {
         self.worn_in(EquipMask::MISSILE_WEAPON)
     }
@@ -50,6 +49,10 @@ impl Session {
         speed.filter(|speed| *speed > 0.0).map(ballistics)
     }
 
+    pub(super) fn launcher(&self) -> Option<Launcher> {
+        Launcher::of(&self.bow()?.stack.definition)
+    }
+
     pub(super) fn lacks_arrows(&self) -> bool {
         self.bow().is_some() && self.arrows().is_none()
     }
@@ -65,9 +68,10 @@ impl Session {
     /// Start to get an arrow ready, if the character is in the stance for that and
     /// didn't yet.
     pub(super) fn raise_bow(&mut self, now: f64) {
-        let is_ready = self.body.state().motion.stance == Stance::Bow;
-        if is_ready && self.nocking == Nocking::Idle {
-            self.nocking = Nocking::Raising(now + RAISING_TIME, self.body.actions());
+        let launcher = self.body.state().motion.stance.launcher();
+        if let Some(launcher) = launcher.filter(|_| self.nocking == Nocking::Idle) {
+            let raised_at = now + launcher.raising_time();
+            self.nocking = Nocking::Raising(raised_at, self.body.actions());
         }
     }
 
@@ -102,10 +106,11 @@ impl Session {
 
     /// Do what's due with the next arrow. Returns whether it's in the hand now.
     fn go_on_nocking(&mut self, now: f64) -> bool {
-        if self.is_falling() || self.body.state().motion.stance != Stance::Bow {
+        let launcher = self.body.state().motion.stance.launcher();
+        let Some(launcher) = launcher.filter(|_| !self.is_falling()) else {
             self.put_arrow_away();
             return false;
-        }
+        };
         if let Nocking::Raising(at, actions) = self.nocking
             && is_due(at, now)
         {
@@ -116,7 +121,7 @@ impl Session {
                 return false;
             };
             let quickness = self.details.traits.attributes[QUICKNESS];
-            let (speed, seconds) = reload(quickness, time);
+            let (speed, seconds) = launcher.load(quickness, time);
             self.nocking = Nocking::Reloading(since(at, now) + seconds);
             // The motion would end a walk to something, or hide a gesture. Then the arrow
             // is just there after the same time.

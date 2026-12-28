@@ -239,12 +239,22 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         max_velocity: 22.5,
         ..axe.clone()
     };
+    let crossbow = WeaponProfile {
+        speed: 70,
+        ..bow.clone()
+    };
+    let atlatl = WeaponProfile {
+        speed: 20,
+        ..bow.clone()
+    };
     // The axe has a description too. The other parts are numbers and the weapon.
     // 160 is `DoubleSlash` and `DoubleThrust`.
     for (class, flags, kind, attacks, weapon) in [
         (5027, 0x2D, 3, Some(4), axe),
         (DAGGER, 0x25, 6, Some(160), dagger),
         (12741, 0x25, 8, None, bow),
+        (12749, 0x25, 9, None, crossbow),
+        (12746, 0x25, 10, None, atlatl),
     ] {
         let item = test.give(class, 1).await;
         let info = appraise(&mut ari, item).await;

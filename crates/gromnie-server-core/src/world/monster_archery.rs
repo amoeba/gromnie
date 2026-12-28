@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use asheron_rs::enums::{AttackHeight, DamageType, EquipMask, Sound};
+use asheron_rs::enums::{AttackHeight, DamageType, EquipMask};
 
 use super::examine::roll;
 use super::fights::Fight;
@@ -18,7 +18,7 @@ use super::monsters::Living;
 use super::shots::Shot;
 use super::{Sighting, State};
 use crate::bolts::{Ballistics, Build, path};
-use crate::bows::{Aim, ballistics, reload};
+use crate::bows::{Aim, Launcher, ballistics};
 use crate::combat::{Damage, pick};
 use crate::items::{Definition, Item, NOCKED, Stack, WORN, hand};
 use crate::monsters::Monster;
@@ -69,7 +69,10 @@ impl Archer {
     }
 
     fn of(definitions: Vec<Definition>, id: u32) -> Option<Self> {
-        let is_bow = |it: &Definition| it.missile_speed.is_some_and(|speed| speed > 0.0);
+        let is_bow = |it: &Definition| {
+            let shoots = it.missile_speed.is_some_and(|speed| speed > 0.0);
+            shoots && Launcher::of(it) == Some(Launcher::Bow)
+        };
         let (bows, arrows): (Vec<_>, Vec<_>) = definitions.into_iter().partition(is_bow);
         let ([bow], [arrow]) = (&bows[..], &arrows[..]) else {
             return None;
@@ -166,7 +169,7 @@ impl State {
         let aim = Aim::along(way.velocity);
         let mut state = living.moves(true);
         state.motion.forward = Some(Forward::Aim(aim));
-        let until = at + aim.seconds();
+        let until = at + Launcher::Bow.aiming_time(aim);
         living.stage = Some(Stage::Aiming { target, until });
         self.show_fight(&here, None, &Fight::Casts { monster: id, state });
     }
@@ -192,7 +195,7 @@ impl State {
         let shot = Shot::by_monster(&living.monster, target, height, &archer.bow);
         let here = living.monster.position;
         self.reload(id, Some(target), at);
-        let sound = Sound::BowRelease;
+        let sound = Launcher::Bow.sound();
         self.show_fight(&here, None, &Fight::Sound { by: id, sound });
         self.launch(now, &here, Load::Arrow(shot));
         self.tell_near([here; 2], None);
@@ -206,7 +209,7 @@ impl State {
         let Some(archer) = &living.archer else {
             return;
         };
-        let (speed, seconds) = reload(living.monster.quickness, archer.bow.time);
+        let (speed, seconds) = Launcher::Bow.reload(living.monster.quickness, archer.bow.time);
         let until = at + seconds;
         living.stage = Some(Stage::Reloading { until, last });
         let mut state = living.moves(true);
