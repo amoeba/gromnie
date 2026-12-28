@@ -188,9 +188,10 @@ mostly because random loot is for later, or because they touch something else th
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
   scrolls as loot.
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
-- **To decide:** spells on items that are always the same are in since 2026-12-27. Item Enchantment is
-  undecided. *Recommended: yes, but only with spells of level I that players can cast here already.* Most of tier 1's spells are others,
-  so this gets better with each spell that Spellcasting adds.
+- **To decide:** which spells random items may have. *Recommended: only those of level I that
+  players can cast here already.* Most of tier 1's spells are others, so this gets better with each
+  spell that Spellcasting adds. Items that are always the same are in since 2026-12-27, with the
+  spells that they had in retail.
 
 #### 8. A higher tier
 
