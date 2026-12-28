@@ -86,6 +86,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
+| What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #PRNUM |
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
 
 ## Less certain

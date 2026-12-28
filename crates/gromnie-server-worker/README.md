@@ -205,9 +205,20 @@ And these actions:
   has to be the last step. After the name of the quest, there can be an `@` and more
   text: then it goes on with the rows that have all of that as their `quest`.
 - 22: stamp the player for the quest in `text`. There can be two different ones at
-  most in one talk, also after a question.
+  most in one talk, also after a question. 70 and 31 count as well.
+- 30: ask whether the player did the quest in `text` at least `min` and at most `max` times,
+  and go on like 21, with 12 if they did.
+- 70: from now on, the player did the quest in `text` this `amount` of times. With 0, a
+  quest that counts kills begins.
+- 31: erase the stamp for the quest in `text`.
+- 49: give experience for the player's level: `percent` of what there is between it and the
+  next one, where 1 is all of that, at least `min` and at most `max`. 0 is no limit.
+- 34: give the player the title with the number `amount`.
 - 119: give the player the contract with the number `amount`, if it's in
   `contract_definitions`.
+
+After a question about a quest, `%tqt` in `text` stands for how long the player has to wait
+until they can do it again, `%tqc` for how often they did it, and `%tqm` for its limit.
 
 If a step can't work, the server leaves out everything that leads to it and logs that
 (`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do any of
@@ -239,6 +250,9 @@ crossbow or atlatl), and arrows for it. It shoots with those instead of its atta
 corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its coordination,
 and `home_radius` is how far away a player can get before it gives them up, as it never
 leaves its place.
+`monster_quests` has the quests that count how many of a class someone killed. It counts for
+players who have a stamp for the `quest`, up to its `max_solves` in `quest_definitions`. A
+monster whose quest isn't there, or has no limit, doesn't appear.
 `missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
 two thirds of it.

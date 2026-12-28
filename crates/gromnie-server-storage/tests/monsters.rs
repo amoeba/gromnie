@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use gromnie_server_core::monsters::{
-    AttackRecord, DropRecord, HoldRecord, IdleRecord, KnownSpellRecord, MonsterRecord, temporary,
+    AttackRecord, DropRecord, HoldRecord, IdleRecord, KillQuestRecord, KnownSpellRecord,
+    MonsterRecord, all, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
@@ -35,13 +36,18 @@ impl Drop for TempDir {
     }
 }
 
+/// These in the place of the temporary ones, and then all others that come with the server.
+fn with_the_rest<const N: usize>(monsters: [MonsterRecord; N]) -> Vec<MonsterRecord> {
+    [monsters.to_vec(), all().split_off(temporary().len())].concat()
+}
+
 async fn monsters(store: &dyn Store) -> Vec<MonsterRecord> {
     store.monsters().await.unwrap()
 }
 
 #[tokio::test]
 async fn every_store_has_the_temporary_monsters() {
-    let expected = temporary();
+    let expected = all();
     let reversed = expected.iter().rev().cloned().collect();
     let memory = MemoryStore::new().with_monsters(reversed);
     assert_eq!(monsters(&memory).await, expected);
@@ -78,7 +84,7 @@ async fn the_operator_can_replace_and_move_monsters() {
     let moved = MonsterRecord { x: 1.0, ..second };
     assert_eq!(
         monsters(&dir.open()).await,
-        [mine, moved, third, chicken, child, road, copy]
+        with_the_rest([mine, moved, third, chicken, child, road, copy])
     );
 }
 
@@ -112,7 +118,7 @@ async fn the_operator_can_change_how_monsters_attack() {
     second.idles.clear();
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        with_the_rest([first, second, third, chicken, child, road])
     );
 }
 
@@ -145,7 +151,7 @@ async fn the_operator_can_change_what_monsters_leave() {
     });
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        with_the_rest([first, second, third, chicken, child, road])
     );
 }
 
@@ -178,7 +184,7 @@ async fn the_operator_can_change_what_monsters_cast_hold_and_look_like() {
     first.holds = [12741, 31717].map(|item| HoldRecord { item }).to_vec();
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        with_the_rest([first, second, third, chicken, child, road])
     );
 }
 
@@ -208,8 +214,37 @@ async fn the_operator_can_change_what_calm_monsters_do() {
     chicken.idles[20].x = -2.5;
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        with_the_rest([first, second, third, chicken, child, road])
     );
+}
+
+/// How many a quest asks for is its limit. One that isn't there can't be done.
+#[tokio::test]
+async fn the_operator_decides_which_quests_count_a_monster() {
+    let dir = TempDir::new("quests");
+    let mut expected = all();
+    let mukkir = expected.pop().unwrap();
+    let counter = mukkir.quests[0].quest.clone();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE quest_definitions SET max_solves = 20, temporary = 0 WHERE name = '{counter}';
+             INSERT INTO monster_quests (class, quest) VALUES (7, '{counter}'), (7, 'Bob''s');"
+        ))
+        .unwrap();
+    drop(world);
+    let quest = |quest: &str, max_solves| KillQuestRecord {
+        quest: quest.into(),
+        max_solves,
+    };
+    expected[0].quests = vec![quest("Bob's", 0), quest(&counter, 20)];
+    let mut mukkirs = [expected.pop().unwrap(), mukkir];
+    for mukkir in &mut mukkirs {
+        mukkir.quests = vec![quest(&counter, 20)];
+    }
+    expected.extend(mukkirs);
+    assert_eq!(monsters(&dir.open()).await, expected);
 }
 
 #[test]
@@ -238,6 +273,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_textures SET part = 256",
         "UPDATE monster_textures SET new = 0x5000001",
         "UPDATE monster_holds SET item = -1",
+        "UPDATE monster_quests SET quest = ''",
         "UPDATE monster_drops SET least = 0",
         "UPDATE monster_drops SET most = 65536",
         "UPDATE monster_drops SET own_values = NULL",

@@ -15,8 +15,9 @@ use asheron_rs::gameevents::{
     CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
     InventorySalvageOperationsResultData, ItemOnViewContents, ItemServerSaysContainId,
     ItemServerSaysMoveItem, ItemStopViewingObjectContents, ItemUseDone, ItemWearItem,
-    SocialSendClientContractTracker, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
-    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
+    SocialAddOrSetCharacterTitle, SocialSendClientContractTracker, TradeAcceptTrade,
+    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade,
+    TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
@@ -228,6 +229,8 @@ pub enum Told {
     Changed(u32, String, u32),
     /// The red text over the world.
     Status(String),
+    /// A title that the player has now, and whether they show it.
+    Title(u32, bool),
     /// Text in a window of its own.
     PopUp(String),
     /// The client starts to show a contract, or stops to if it does already. The other
@@ -456,6 +459,10 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let tell: CommunicationHearDirectSpeech = read(&payload[12..]);
             assert_eq!(tell.type_, ChatFragmentType::Tell);
             return Told::Says(tell.sender_id.0, tell.message);
+        }
+        if event == GameEvent::SocialAddOrSetCharacterTitle as u32 {
+            let title: SocialAddOrSetCharacterTitle = read(&payload[12..]);
+            return Told::Title(title.new_title, title.set_as_display_title);
         }
         if event == GameEvent::SocialSendClientContractTracker as u32 {
             let update: SocialSendClientContractTracker = read(&payload[12..]);

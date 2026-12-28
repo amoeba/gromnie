@@ -522,7 +522,25 @@ impl Items {
 
     pub(crate) fn add_stamp(&mut self, character: u32, stamp: &StampChange) {
         let key = (character, stamp.quest.clone());
-        self.stamps.insert(key, stamp.after);
+        match stamp.after {
+            Some(after) => self.stamps.insert(key, after),
+            None => self.stamps.remove(&key),
+        };
+    }
+
+    pub(crate) fn count_kill(
+        &mut self,
+        character: u32,
+        quest: &str,
+        goal: u32,
+        now: f64,
+    ) -> Option<u32> {
+        let stamp = self.stamps.get_mut(&(character, quest.into()))?;
+        *stamp = Stamp {
+            times: stamp.times.saturating_add(1).min(goal),
+            stamped_at: now,
+        };
+        Some(stamp.times)
     }
 
     pub(crate) fn stamp(&self, character: u32, quest: &str) -> Option<Stamp> {

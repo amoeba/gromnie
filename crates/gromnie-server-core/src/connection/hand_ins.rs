@@ -66,8 +66,12 @@ enum News {
     /// has it.
     Gift(String, Option<Item>),
     Contract(Arc<Contract>),
+    /// The number of a title that the player didn't have.
+    Title(u32),
     /// The player did this quest, which their contracts can be about.
     Stamp(String),
+    /// The same, but they lost the stamp for it.
+    Erased(String),
     /// Only its pause is left.
     Nothing,
 }
@@ -146,7 +150,11 @@ fn lines(
                 None => News::Text(format!("{} tries to give you {}.", npc.name, stack.label())),
             },
             Action::Contract(contract) => News::Contract(contract),
-            Action::Stamp(quest) => News::Stamp(quest.name),
+            Action::Title(title) if stats.titles.earn(title) => News::Title(title),
+            Action::Stamp(quest) | Action::SetTimes(quest, _) => News::Stamp(quest.name),
+            Action::Erase(quest) => News::Erased(quest.name),
+            // They have that title, or `react` made this `Experience` already.
+            Action::Title(_) | Action::LevelExperience { .. } => News::Nothing,
         };
         lines.push_back(Line { delay, news });
         delay = 0.0;
@@ -275,21 +283,24 @@ impl Connection {
         while let Some(test) = &reaction.test {
             let stamp = self.stamp(character_id, &test.quest.name).await?;
             stamps.insert(&test.quest.name, stamp);
-            reaction = match test.quest.is_open(stamp, now) {
-                true => &test.open,
-                false => &test.done,
-            };
-            steps.extend_from_slice(&reaction.steps);
+            steps.extend(test.steps(stamp, now));
+            reaction = test.answer(stamp, now);
         }
         let mut changes = Vec::new();
         for step in &steps {
-            if let Action::Stamp(quest) = &step.action {
-                let before = match stamps.get(quest.name.as_str()) {
-                    Some(stamp) => *stamp,
-                    None => self.stamp(character_id, &quest.name).await?,
-                };
-                changes.push(StampChange::new(&quest.name, before, now));
-            }
+            let Some(quest) = step.action.stamps() else {
+                continue;
+            };
+            let name = quest.name.as_str();
+            let before = match stamps.get(name) {
+                Some(stamp) => *stamp,
+                None => self.stamp(character_id, name).await?,
+            };
+            changes.push(match step.action {
+                Action::SetTimes(_, times) => StampChange::set(name, before, times, now),
+                Action::Erase(_) => StampChange::erase(name, before),
+                _ => StampChange::new(name, before, now),
+            });
         }
         Ok((steps, changes))
     }
@@ -310,7 +321,10 @@ impl Connection {
         let (stamp, second_stamp) = (stamps.next(), stamps.next());
         let is_reward = |step: &Step| {
             use Action::*;
-            matches!(step.action, Experience(_) | Give(_) | Contract(_))
+            matches!(
+                step.action,
+                Experience(_) | LevelExperience { .. } | Title(_) | Give(_) | Contract(_)
+            )
         };
         if offer.is_none() && stamp.is_none() && !steps.iter().any(is_reward) {
             self.npc_in_reach(npc.id)?;
@@ -341,6 +355,12 @@ impl Connection {
                 return Err(failed());
             }
         };
+        let level = old_stats.level;
+        let for_level = |step: Step| Step {
+            action: step.action.for_level(level),
+            ..step
+        };
+        let steps: Vec<Step> = steps.into_iter().map(for_level).collect();
         let gifts = steps.iter().filter_map(|step| match &step.action {
             Action::Give(stack) => Some(stack),
             _ => None,
@@ -355,6 +375,11 @@ impl Connection {
         };
         let mut stats = old_stats.clone();
         stats.gain_experience(experience(&steps));
+        for step in &steps {
+            if let Action::Title(title) = step.action {
+                stats.titles.earn(title);
+            }
+        }
         let mut hand_in = HandIn {
             deal: exchange.deal.clone(),
             old_stats,
@@ -391,6 +416,10 @@ impl Connection {
             }
         };
         self.show_stats(&hand_in.stats);
+        if let Some(presence) = &self.presence {
+            let (new, erased) = (hand_in.new_stamps(), hand_in.erased());
+            presence.change_quests(new.into_iter().flatten(), erased.into_iter().flatten());
+        }
         let (mut outputs, old) =
             self.settle_exchange("Hand-in", npc.id, &inventory, &mut exchange, moved);
         drop(locks); // What the NPC says takes time.
@@ -546,7 +575,9 @@ impl Connection {
             }
             Some(News::Gift(label, item)) => self.build_npc_gift(&npc, &label, item),
             Some(News::Contract(contract)) => self.build_new_contract(contract),
+            Some(News::Title(title)) => self.build_new_title(title),
             Some(News::Stamp(quest)) => self.build_stamped(quest),
+            Some(News::Erased(quest)) => self.build_erased(&quest),
             Some(News::Nothing) | None => Vec::new(),
         }
     }

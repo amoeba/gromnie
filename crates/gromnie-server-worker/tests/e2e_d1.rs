@@ -14,8 +14,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use asheron_rs::enums::{
-    C2SMessage, ContractId, ContractStage, GameAction, GameEvent, PacketHeaderFlags, S2CMessage,
-    SkillId,
+    AttackHeight, C2SMessage, CombatMode, ContractId, ContractStage, GameAction, GameEvent,
+    PacketHeaderFlags, S2CMessage, SkillId,
 };
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
@@ -1502,13 +1502,14 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     let world = file_with(&persist, "monster_placements").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
     let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, temporary = 0";
-    assert_eq!(world.execute(sql, []), Ok(6));
+    assert_eq!(world.execute(sql, []), Ok(8));
     drop(world);
 
     let (worker, port) = start("near");
     let (client, mut events, _) = enter(port, "ari", "Ari").await;
     let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
-    let monsters = monsters::temporary().map(|monster| (monster.id, monster.name));
+    let monsters = monsters::all().into_iter();
+    let monsters: Vec<_> = monsters.map(|it| (it.id, it.name)).collect();
     let mut expected = [&npcs[..], &monsters].concat();
     let creatures = async {
         while !expected.is_empty() {
@@ -2616,7 +2617,7 @@ async fn worker_d1_hands_in_items_once() {
     // Flinrala stands 2 m from new characters, so nobody has to walk to her, and wants
     // apples, until she has one.
     // Buckminster and Thorolf are there too.
-    let [greeter, flinrala, _, buckminster, thorolf] = npcs::temporary();
+    let [greeter, flinrala, _, buckminster, thorolf, _] = npcs::temporary();
     let world = format!(
         "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id IN ({}, {}, {}); UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
         greeter.cell, 84.0, 9.1, flinrala.id, buckminster.id, thorolf.id
@@ -2683,6 +2684,83 @@ async fn worker_d1_hands_in_items_once() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// D1 has to accept the schema for quests that count kills. It begins one, counts, and ends
+/// it with one stamp more and the counter gone.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_counts_kills() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-kills",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("kills", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    let [.., guard] = npcs::temporary();
+    let mukkir = monsters::all().pop().unwrap();
+    let world = file_with(&persist, "monster_placements").expect("a world database");
+    let world = rusqlite::Connection::open(world).unwrap();
+    let place = "cell = 0xA9B40019, x = 84.0, z = 94.005, temporary = 0";
+    world
+        .execute_batch(&format!(
+            "UPDATE npc_placements SET {place}, y = 9.1 WHERE id = {};
+             UPDATE monster_placements SET {place}, y = 8.1 WHERE id = {};
+             UPDATE monster_definitions SET health = 1, melee_defense = 0, temporary = 0 WHERE class = {};",
+            guard.id, mukkir.id, mukkir.class
+        ))
+        .unwrap();
+    drop(world);
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let stamps = || -> Option<String> {
+        let sql = "SELECT group_concat(quest || ' ' || times, ', ') FROM character_stamps";
+        shard.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+
+    let (worker, port) = start("counts");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let act = |action: GameAction, content: &[u32]| {
+        client.send(0xF7B1, &words(&[&[0, action as u32], content].concat()));
+    };
+    act(GameAction::CharacterLoginCompleteNotification, &[]);
+    act(GameAction::InventoryUseEvent, &[guard.id]);
+    client.wait_for(b"kill 15 of the Small Mukkir Fledglings");
+    let counter = &mukkir.quests[0].quest;
+    assert_eq!(stamps(), Some(format!("{counter} 0")));
+    act(
+        GameAction::CombatChangeCombatMode,
+        &[CombatMode::MELEE.bits()],
+    );
+    let attack = [mukkir.id, AttackHeight::Medium as u32, 0.0f32.to_bits()];
+    act(GameAction::CombatTargetedMeleeAttack, &attack);
+    client.wait_for(b"You have killed 1 Small Fledgling Mukkirs!");
+    assert_eq!(stamps(), Some(format!("{counter} 1")));
+    drop((client, worker));
+
+    let sql = "UPDATE character_stamps SET times = 15";
+    assert_eq!(shard.execute(sql, []), Ok(1));
+    let (worker, port) = start("rewards");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let use_event = GameAction::InventoryUseEvent as u32;
+    client.send(0xF7B1, &words(&[0, use_event, guard.id]));
+    client.wait_for(b"The Royal Guard grants you the");
+    let done = "KillTaskSmallFledglingMukkirCompleted0806 1";
+    assert_eq!(stamps(), Some(done.into()));
+    client.send(0xF7B1, &words(&[0, use_event, guard.id]));
+    client.wait_for(b"You may complete this quest again in 19h 59m");
+    drop((client, worker));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// An operator who deletes the world database doesn't lose what characters have, as the
 /// README says. Contracts are the example here: this also shows that D1 keeps them.
 #[tokio::test]
@@ -2711,7 +2789,7 @@ async fn worker_d1_keeps_contracts_in_a_new_world_database() {
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
     drop(enter(port, "ari", "Ari").await);
     drop(worker);
-    let [greeter, _, _, buckminster, _] = npcs::temporary();
+    let [greeter, _, _, buckminster, ..] = npcs::temporary();
     change_world(&format!(
         "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id = {}",
         greeter.cell, greeter.x, greeter.y, buckminster.id

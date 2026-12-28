@@ -419,11 +419,12 @@ impl SqliteStore {
             if let Some(stamp) = planned.stamp() {
                 let [record, change_after, _] = stamps::move_items(SHARD);
                 let old = stamp.before;
+                let new = stamp.given()?;
                 let key = rusqlite::params![
                     character_id,
                     stamp.quest,
-                    stamp.after.times,
-                    stamp.after.stamped_at,
+                    new.times,
+                    new.stamped_at,
                     old.map(|stamp| stamp.times),
                     old.map(|stamp| stamp.stamped_at),
                     owners,
@@ -434,8 +435,8 @@ impl SqliteStore {
                 params.extend([
                     character_id.into(),
                     stamp.quest.clone().into(),
-                    stamp.after.times.into(),
-                    stamp.after.stamped_at.into(),
+                    new.times.into(),
+                    new.stamped_at.into(),
                 ]);
             }
             params.extend([owners, before, changed].map(SqlValue::from));
@@ -479,7 +480,7 @@ impl SqliteStore {
         if parsed != hand_in.old_stats {
             return Ok(None);
         }
-        let [mark, stamp, give, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
+        let [mark, stamp, erase, give, change, clean_up, unmark] = hand_ins::hand_in(SHARD);
         let stamps = hand_in.stamps();
         let quests = stamps.map(|it| it.map(|stamp| stamp.quest.as_str()));
         let had = stamps.map(|it| it.and_then(|stamp| stamp.before));
@@ -501,17 +502,19 @@ impl SqliteStore {
             .optional()
             .map_err(err)?
             .is_some();
-        for (quest, new) in quests.into_iter().zip(stamps) {
-            let new = new.map(|stamp| stamp.after);
+        for new in hand_in.new_stamps() {
             let params = rusqlite::params![
                 character_id,
                 marked,
-                quest,
-                new.map(|stamp| stamp.times),
-                new.map(|stamp| stamp.stamped_at),
+                new.map(|(quest, _)| quest),
+                new.map(|(_, stamp)| stamp.times),
+                new.map(|(_, stamp)| stamp.stamped_at),
             ];
             transaction.execute(&stamp, params).map_err(err)?;
         }
+        let [first, second] = hand_in.erased();
+        let params = (character_id, &marked, first, second);
+        transaction.execute(&erase, params).map_err(err)?;
         let params = (character_id, &marked, hand_in.contract);
         transaction.execute(&give, params).map_err(err)?;
         let rows: Vec<MovedRow> = {
@@ -1119,6 +1122,22 @@ impl Store for SqliteStore {
             })
             .optional()
             .map_err(err)
+        })
+    }
+
+    fn count_kill<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+        goal: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let params = (character_id, quest, goal, now);
+            conn.query_row(&stamps::count_kill(SHARD), params, |row| row.get(0))
+                .optional()
+                .map_err(err)
         })
     }
 

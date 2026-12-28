@@ -3,13 +3,21 @@
 //! All of it is only in memory: after a restart, every monster is alive. Experience is
 //! stored by the connections of those who earned it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::fights::{Fight, is_due};
 use super::monsters::Living;
 use super::{Presence, State, World};
 use crate::experience::CharacterStats;
+use crate::monsters::KillQuest;
+use crate::movement::Position;
 use crate::regeneration::Regeneration;
+use crate::stamps::Stamp;
+
+/// How far away fellows can be for a kill to count for them too, in meters, outdoors and
+/// indoors. It's how far the client's radar shows others, as in ACE (`Fellowship.WithinRange`).
+const CREDIT_RANGE: [f64; 2] = [75.0, 25.0];
 
 /// Whether a monster is there.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +39,12 @@ impl Harm {
         if damage > 0 {
             *self.0.entry(by).or_default() += f64::from(damage);
         }
+    }
+
+    /// Everyone who still counts.
+    fn players(&self) -> impl Iterator<Item = u32> {
+        let damage = self.0.iter().filter(|(_, damage)| **damage > 0.0);
+        damage.map(|(player, _)| *player)
     }
 
     pub(super) fn is_by(&self, player: u32) -> bool {
@@ -85,7 +99,7 @@ pub(super) struct Hurt {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Earned(Vec<Event>);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Event {
     Experience(u64),
     /// It died, which ends its spells.
@@ -97,6 +111,8 @@ enum Event {
     },
     /// It killed a Player Killer at this time, in seconds.
     Kill(u64),
+    /// A monster died that counts for this quest.
+    Slain(Arc<KillQuest>),
 }
 
 impl Earned {
@@ -117,6 +133,28 @@ impl Earned {
 
     pub(super) fn kill(&mut self, at: u64) {
         self.0.push(Event::Kill(at));
+    }
+
+    fn slay(&mut self, quest: Arc<KillQuest>) {
+        self.0.push(Event::Slain(quest));
+    }
+
+    /// Take out the quests that a monster counts for, in the order of the kills. Everything
+    /// else is about the character's stats.
+    pub(crate) fn take_slain(&mut self) -> Vec<Arc<KillQuest>> {
+        let slain = self
+            .0
+            .extract_if(.., |event| matches!(event, Event::Slain(_)));
+        let quests = slain.filter_map(|event| match event {
+            Event::Slain(quest) => Some(quest),
+            _ => None,
+        });
+        quests.collect()
+    }
+
+    /// Only these kills, which couldn't be counted.
+    pub(crate) fn uncounted(quests: impl IntoIterator<Item = Arc<KillQuest>>) -> Self {
+        Self(quests.into_iter().map(Event::Slain).collect())
     }
 
     pub(super) fn has_died(&self) -> bool {
@@ -156,7 +194,7 @@ impl Event {
                 stats.respite_until = respite_until.or(stats.respite_until);
             }
             Self::Kill(at) => stats.killed_at = Some(*at),
-            Self::Experience(_) => {}
+            Self::Experience(_) | Self::Slain(_) => {}
         }
     }
 }
@@ -181,6 +219,15 @@ impl Living {
         self.harm = Harm::default();
         self.imperiled = None;
     }
+}
+
+/// Whether someone at `there` is near enough to a fellow for that one's kills to count for
+/// them too.
+fn is_near(here: &Position, there: &Position) -> bool {
+    let [outdoors, indoors] = CREDIT_RANGE;
+    let range = if here.is_indoors() { indoors } else { outdoors };
+    let [x, y, _] = here.offset_to(there);
+    x.hypot(y) <= range && here.can_see(there, true)
 }
 
 impl State {
@@ -216,10 +263,15 @@ impl State {
         living.fate = Fate::Dying(now + f64::from(living.monster.falls_for));
         living.stage = None;
         let shares = living.harm.split(living.monster.experience);
+        let quests = living.monster.quests.clone();
+        let slayers: Vec<u32> = living.harm.players().collect();
         let (here, state) = (living.monster.position, living.falls());
         self.show_fight(&here, None, &Fight::Died { monster: id, state });
         for (player, experience) in shares {
             self.share_out(player, experience, true);
+        }
+        for quest in quests {
+            self.credit(&slayers, &quest);
         }
         for session in self.sessions.values_mut() {
             if session.watched.take_if(|it| it.target == id).is_some() {
@@ -227,6 +279,35 @@ impl State {
                     target: id,
                     share: 0.0,
                 });
+            }
+        }
+    }
+
+    /// A monster died that this quest counts, and these players hurt it. It counts once for
+    /// each of them who has the quest and is still here, and for their fellows who have it too
+    /// and are near. That's what ACE does (`OnDeath_HandleKillTask` in `Creature_Death.cs`).
+    /// In most of the captures, players only read about it who hurt the monster or were in a
+    /// fellowship.
+    fn credit(&mut self, slayers: &[u32], quest: &Arc<KillQuest>) {
+        let place = |state: &Self, id: u32| {
+            let session = state.sessions.get(&id)?;
+            let counts = session.leaves_at.is_none() && session.quests.contains(&quest.name);
+            counts.then(|| *session.body.position())
+        };
+        let mut credited = BTreeSet::new();
+        for slayer in slayers {
+            let Some(here) = place(self, *slayer) else {
+                continue;
+            };
+            credited.insert(*slayer);
+            let fellows = self.fellowships.fellows(*slayer).into_iter();
+            let near = fellows.filter(|it| place(self, *it).is_some_and(|it| is_near(&here, &it)));
+            credited.extend(near);
+        }
+        for player in credited {
+            self.earned.entry(player).or_default().slay(quest.clone());
+            if let Some(session) = self.sessions.get_mut(&player) {
+                session.tell_about_players();
             }
         }
     }
@@ -323,6 +404,37 @@ impl World {
 }
 
 impl Presence {
+    /// These are all quests that the character has a stamp for.
+    pub(crate) fn set_quests(&self, quests: BTreeSet<String>) {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|it| it.sessions.get_mut(&self.character));
+        if let Some(session) = session {
+            session.quests = quests;
+        }
+    }
+
+    /// The character got these stamps, and lost those for the quests in `erased`.
+    pub(crate) fn change_quests<'a>(
+        &self,
+        new: impl IntoIterator<Item = (&'a str, Stamp)>,
+        erased: impl IntoIterator<Item = &'a str>,
+    ) {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|it| it.sessions.get_mut(&self.character));
+        let Some(session) = session else {
+            return;
+        };
+        for quest in erased {
+            session.quests.remove(quest);
+        }
+        let new = new.into_iter().map(|(quest, _)| quest.to_string());
+        session.quests.extend(new);
+    }
+
     /// How much the character keeps of experience that it shares, from 0 to 1.
     pub(crate) fn own_share(&self) -> f64 {
         let Some(state) = self.world() else {
@@ -461,6 +573,65 @@ mod tests {
                 "{distance}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_kill_counts_once_for_those_who_hurt_it_and_their_fellows() {
+        // How far away the fellow is, who hurt it, who has the quest, and whom it counts for
+        let cases: [(f32, [&[u32]; 3]); 8] = [
+            (0.0, [&[1], &[1, 2, 3], &[1, 2]]),
+            (75.0, [&[1], &[1, 2, 3], &[1, 2]]),
+            (75.1, [&[1], &[1, 2, 3], &[1]]),
+            (75.1, [&[1, 2], &[1, 2, 3], &[1, 2]]),
+            (0.0, [&[1, 2, 3], &[1, 2, 3], &[1, 2, 3]]),
+            (0.0, [&[1, 3], &[2, 3], &[3]]),
+            (0.0, [&[1], &[1], &[1]]),
+            (0.0, [&[1], &[], &[]]),
+        ];
+        for (distance, [slayers, have_it, expected]) in cases {
+            let mut all = crate::monsters::all().into_iter();
+            let mukkir = all.find(|it| !it.quests.is_empty()).unwrap();
+            let (id, quest) = (mukkir.id, mukkir.quests[0].quest.clone());
+            let world = Arc::new(World::new());
+            world.load_npcs(&MemoryStore::new()).await.unwrap();
+            let store = MemoryStore::new().with_monsters(vec![mukkir]);
+            world.load_monsters(&store).await.unwrap();
+            let players = [1, 2, 3].map(|it| enter(&world, it));
+            for player in have_it {
+                players[*player as usize - 1].set_quests([quest.clone()].into());
+            }
+            let mut state = world.lock();
+            state.fellowships.found(&[1, 2], false);
+            let body = &mut state.sessions.get_mut(&2).unwrap().body;
+            let mut place = *body.position();
+            place.origin[0] += distance;
+            body.jump_from(place, 0.0);
+            for slayer in slayers {
+                state.hurt_monster(0.0, *slayer, id, 10);
+            }
+            state.hurt_monster(0.0, slayers[0], id, u32::MAX);
+            drop(state);
+            let credited = [1, 2, 3].into_iter().filter(|it| {
+                let slain = world.take_earned(*it).take_slain();
+                assert!(slain.len() <= 1);
+                slain.iter().all(|it| it.name == quest) && slain.len() == 1
+            });
+            let credited: Vec<u32> = credited.collect();
+            assert_eq!(credited, expected, "{distance} {slayers:?} {have_it:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quest_that_was_handed_in_counts_no_more_kills() {
+        let (world, players, _) = world(&[1]).await;
+        let quests = || world.lock().sessions[&1].quests.clone();
+        let stamp = Stamp {
+            times: 0,
+            stamped_at: 0.0,
+        };
+        players[0].set_quests(["A".to_string(), "B".to_string()].into());
+        players[0].change_quests([("C", stamp)], ["A"]);
+        assert_eq!(quests(), ["B".to_string(), "C".to_string()].into());
     }
 
     /// Neither the first one to hit it, nor the last.

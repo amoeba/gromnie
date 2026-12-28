@@ -4,16 +4,21 @@
 //! `monster_definitions` and `monster_placements`. How they attack is in a third one,
 //! `monster_attacks`, which spells they cast in `monster_spells`, what their corpses hold in
 //! `monster_drops`, what they hold in `monster_holds`, which textures they have instead of
-//! their setup's in `monster_textures`, and what they do while they're calm in
-//! `monster_idles`. The server reads them once, so changes need a restart. What happens
+//! their setup's in `monster_textures`, what they do while they're calm in
+//! `monster_idles`, and which quests count how many of them someone killed in
+//! `monster_quests`. The server reads them once, so changes need a restart. What happens
 //! to a monster is only in memory: see `world::monsters`.
 //!
 //! TODO: How they look is one setup in one color: many of retail's also had other body
 //! parts. What they can hold is only a bow with arrows.
 
+mod mukkirs;
+
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::f32::consts::FRAC_1_SQRT_2;
+use std::sync::Arc;
 
 use crate::bows::{TRAINING_ARROW, YUMI};
 use crate::combat::{Damage, Swing};
@@ -59,6 +64,8 @@ const MAX_DROPS: usize = 32;
 const MAX_HELD: usize = 2;
 /// How many textures it can have. Clients are told the number in one byte.
 const MAX_TEXTURES: usize = 255;
+/// How many quests can count it.
+const MAX_QUESTS: usize = 8;
 /// How many things it can do while it's calm.
 const MAX_IDLES: usize = 64;
 /// How far to each side of its home one of those can take it, in meters. Clients would run
@@ -70,7 +77,8 @@ const MAX_CROSSING: f32 = 20.0;
 const MAX_PAUSE: f32 = 60.0;
 /// The fastest that a monster can turn, in radians per second.
 const MAX_TURN_SPEED: f32 = 20.0;
-/// The first and the last of the client's commands for attacks without weapons.
+/// The first and the last of the client's commands for attacks without weapons, apart from
+/// `Command::SpecialAttack1`.
 const ATTACKS: [Command; 2] = [Command::AttackHigh1, Command::AttackLow3];
 /// The first and the last of those for what monsters do while they're calm.
 const GESTURES: [Command; 2] = [Command::Twitch1, Command::Twitch4];
@@ -152,6 +160,8 @@ pub struct MonsterRecord {
     /// What it has in its hands, in the order of the classes: nothing, or a bow and arrows
     /// for it. With those, it shoots at players instead of any of its `attacks`.
     pub holds: Vec<HoldRecord>,
+    /// The quests that count how many of these someone killed, in the order of their names.
+    pub quests: Vec<KillQuestRecord>,
     /// What the client shows when the monster is selected, without the 0x06000000
     /// that such IDs start with.
     pub icon: u32,
@@ -188,6 +198,37 @@ pub struct MonsterRecord {
     /// One with a bow always stays where it is. This is how far away a player can get
     /// before it gives them up.
     pub home_radius: f32,
+}
+
+/// A quest that counts kills, as it's stored: a row of `monster_quests` with the limit of
+/// that quest.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct KillQuestRecord {
+    pub quest: String,
+    /// How many it asks for, or 0 if there's no such quest or it has no limit.
+    pub max_solves: u32,
+}
+
+/// A quest that counts how many of one kind of monster someone killed.
+#[derive(Debug, PartialEq)]
+pub(crate) struct KillQuest {
+    pub(crate) name: String,
+    /// How many it asks for. It doesn't count any more than that.
+    pub(crate) goal: u32,
+    /// What the player reads about several of these monsters.
+    plural: String,
+}
+
+impl KillQuest {
+    /// What a player reads who killed this many so far, as in the captures.
+    pub(crate) fn describe(&self, kills: u32) -> String {
+        let Self { goal, plural, .. } = self;
+        let rest = match kills >= *goal {
+            true => "Your task is complete!".into(),
+            false => format!("You must kill {goal} to complete your task."),
+        };
+        format!("You have killed {kills} {plural}! {rest}")
+    }
 }
 
 /// A way in which a monster attacks, as it's stored: a row of `monster_attacks`.
@@ -378,7 +419,8 @@ impl AttackRecord {
         let command = u16::try_from(self.command).ok()?;
         let [first, last] = ATTACKS.map(|command| command as u16);
         let kind = DamageType::from_bits(self.kind)?;
-        let fits = (first..=last).contains(&command)
+        let is_special = command == Command::SpecialAttack1 as u16;
+        let fits = (is_special || (first..=last).contains(&command))
             && kind.bits().is_power_of_two()
             && self.lands >= 0.0
             && self.lands <= self.lasts
@@ -473,6 +515,7 @@ pub(crate) struct Monster {
     pub(crate) is_peaceful: bool,
     /// The classes of what it holds.
     pub(crate) holds: Vec<u32>,
+    pub(crate) quests: Vec<Arc<KillQuest>>,
     pub(crate) icon: u32,
     pub(crate) setup: u32,
     pub(crate) motions: u32,
@@ -525,6 +568,8 @@ impl MonsterRecord {
             && (0.0..=MAX_HEIGHT).contains(&self.height)
             && self.drops.len() <= MAX_DROPS
             && self.holds.len() <= MAX_HELD
+            && self.quests.len() <= MAX_QUESTS
+            && self.quests.iter().all(|it| it.max_solves > 0)
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
         let attacks = self.attacks.iter().map(AttackRecord::attack);
@@ -536,6 +581,16 @@ impl MonsterRecord {
         let idles = self.idles.iter().map(IdleRecord::idle);
         let idles: Option<Vec<(f32, Idle)>> = idles.collect();
         let idles = idles?;
+        // TODO: Some of retail's monsters had another plural, such as Blood Shreth.
+        let plural = format!("{}s", self.name);
+        let quests = self.quests.into_iter().map(|it| {
+            Arc::new(KillQuest {
+                name: it.quest,
+                goal: it.max_solves,
+                plural: plural.clone(),
+            })
+        });
+        let quests = quests.collect();
         let colors = [self.base_palette, self.palette];
         let run_rate = run_rate(self.run);
         let legs = Legs {
@@ -585,6 +640,7 @@ impl MonsterRecord {
             idles_every: self.idles_every.into(),
             is_peaceful: self.peaceful == 1,
             holds: self.holds.iter().map(|held| held.item).collect(),
+            quests,
             icon: self.icon,
             setup: self.setup,
             motions: self.motions,
@@ -781,6 +837,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
             gesture(Command::Twitch1, 0.005),
         ]),
         holds: Vec::new(),
+        quests: Vec::new(),
         icon: 0x1035,
         setup: 0x0200_07DD,
         motions: 0x0900_0008,
@@ -970,6 +1027,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         idles_every: 5.0,
         idles: numbered(wandering(gesture)),
         holds: Vec::new(),
+        quests: Vec::new(),
         textures: Vec::new(),
         icon: 0x2C41,
         setup: 0x0200_05A2,
@@ -1068,6 +1126,13 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ..chicken.clone()
     };
     [drudge, rat, golem, chicken, shadow_child, road_chicken]
+}
+
+/// All monsters that come with the server, in the order of their IDs.
+pub fn all() -> Vec<MonsterRecord> {
+    let mut monsters = temporary().to_vec();
+    monsters.extend(mukkirs::monsters());
+    monsters
 }
 
 fn numbered(mut idles: Vec<IdleRecord>) -> Vec<IdleRecord> {
@@ -1245,12 +1310,18 @@ const IDLE_COLUMNS: [(&str, Column); 8] = [
 ];
 /// The columns of `monster_holds`, apart from `temporary`.
 const HOLD_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("item", CLASS)];
+/// The columns of `monster_quests`, apart from `temporary`.
+const QUEST_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("quest", Column::Name)];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
-    let monsters = temporary();
-    let definitions = monsters.each_ref().map(|monster| {
+    let placed = all();
+    // Several can be of the same class.
+    let mut classes = BTreeSet::new();
+    let monsters = placed.iter().filter(|it| classes.insert(it.class));
+    let monsters: Vec<&MonsterRecord> = monsters.collect();
+    let definitions = monsters.iter().map(|monster| {
         let name = monster.name.replace('\'', "''");
         let looks = [
             monster.icon,
@@ -1299,7 +1370,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.palette,
         )
     });
-    let placements = monsters.each_ref().map(|monster| {
+    let placements = placed.iter().map(|monster| {
         let place = [monster.x, monster.y, monster.z, monster.qw, monster.qz];
         let place = place.map(|number| format!("{number:?}")).join(", ");
         format!(
@@ -1388,6 +1459,19 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         2,
         &holds.collect::<Vec<_>>(),
     );
+    let quests = monsters.iter().flat_map(|monster| {
+        let row = |it: &KillQuestRecord| {
+            let quest = it.quest.replace('\'', "''");
+            format!("{}, '{quest}'", monster.class)
+        };
+        monster.quests.iter().map(row)
+    });
+    let quests = table(
+        &table_name(prefix, "monster_quests"),
+        &QUEST_COLUMNS,
+        2,
+        &quests.collect::<Vec<_>>(),
+    );
     let attacks = table(
         &table_name(prefix, "monster_attacks"),
         &ATTACK_COLUMNS,
@@ -1398,15 +1482,17 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         &table_name(prefix, "monster_definitions"),
         &DEFINITIONS,
         1,
-        &definitions,
+        &definitions.collect::<Vec<_>>(),
     );
     let placements = table(
         &table_name(prefix, "monster_placements"),
         &placement_columns(),
         1,
-        &placements,
+        &placements.collect::<Vec<_>>(),
     );
-    format!("{definitions} {placements} {attacks} {spells} {textures} {drops} {idles} {holds}")
+    format!(
+        "{definitions} {placements} {attacks} {spells} {textures} {drops} {idles} {holds} {quests}"
+    )
 }
 
 /// Selects `monster`: a `MonsterRecord` as JSON. Leaves out placements of a class
@@ -1421,6 +1507,8 @@ pub fn list(prefix: Option<&str>) -> String {
         drops,
         idles,
         holds,
+        quests,
+        known_quests,
     ] = [
         "monster_definitions",
         "monster_placements",
@@ -1430,6 +1518,8 @@ pub fn list(prefix: Option<&str>) -> String {
         "monster_drops",
         "monster_idles",
         "monster_holds",
+        "monster_quests",
+        "quest_definitions",
     ]
     .map(|name| table_name(prefix, name));
     let of_placement = placement_columns();
@@ -1455,8 +1545,11 @@ pub fn list(prefix: Option<&str>) -> String {
     let drops = list(&drops, &DROP_COLUMNS, "item");
     let idles = list(&idles, &IDLE_COLUMNS, "number");
     let holds = list(&holds, &HOLD_COLUMNS, "item");
+    let quests = format!(
+        "json((SELECT json_group_array(json_object('quest', t.quest, 'max_solves', t.max_solves)) FROM (SELECT m.quest, COALESCE(q.max_solves, 0) AS max_solves FROM {quests} m LEFT JOIN {known_quests} q ON q.name = m.quest WHERE m.class = d.class ORDER BY m.quest) t))"
+    );
     format!(
-        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'idles', {idles}, 'holds', {holds}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'idles', {idles}, 'holds', {holds}, 'quests', {quests}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -1465,8 +1558,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn players_read_how_many_are_left_as_in_retail() {
+        let mukkir = all().pop().and_then(MonsterRecord::monster).unwrap();
+        let [quest] = &*mukkir.quests else {
+            panic!("one quest");
+        };
+        for (kills, expected) in [
+            (
+                1,
+                "You have killed 1 Small Fledgling Mukkirs! You must kill 15 to complete your task.",
+            ),
+            (
+                15,
+                "You have killed 15 Small Fledgling Mukkirs! Your task is complete!",
+            ),
+        ] {
+            assert_eq!(quest.describe(kills), expected);
+        }
+    }
+
+    #[test]
+    fn a_monster_that_counts_for_no_real_quest_is_left_out() {
+        let mukkir = all().pop().unwrap();
+        assert!(mukkir.clone().monster().is_some());
+        let mut unknown = mukkir.clone();
+        unknown.quests[0].max_solves = 0;
+        assert_eq!(unknown.monster(), None);
+        let mut busy = mukkir.clone();
+        busy.quests = vec![mukkir.quests[0].clone(); MAX_QUESTS + 1];
+        assert_eq!(busy.monster(), None);
+    }
+
+    /// `Command::SpecialAttack1` isn't one of those for claws and fists.
+    #[test]
+    fn mukkirs_have_a_breath() {
+        assert_eq!(Command::SpecialAttack1 as u32, 0xCD);
+        let mukkir = all().pop().and_then(MonsterRecord::monster).unwrap();
+        let breaths = mukkir
+            .attacks
+            .iter()
+            .filter(|it| it.kind == DamageType::COLD);
+        assert_eq!(breaths.count(), 3);
+    }
+
+    #[test]
     fn the_temporary_monsters_leave_those_alone_who_arrive() {
-        for record in temporary() {
+        for record in all() {
             let monster = record.monster().unwrap();
             let way = Position::HOLTBURG.distance(&monster.position);
             let legs = monster.legs;
