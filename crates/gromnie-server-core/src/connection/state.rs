@@ -12,7 +12,7 @@ use crate::contracts::Tracker;
 use crate::experience::VITALS_COUNT;
 use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
-use crate::packet_keys::PacketKeys;
+use crate::packet_keys::{FIRST_SEQUENCE, PacketKeys};
 use crate::sent_packets::SentPackets;
 use crate::throttle::Throttle;
 use crate::vitae::Toll;
@@ -244,7 +244,7 @@ pub(crate) struct FlowState {
 impl FlowState {
     pub(crate) fn new() -> Self {
         Self {
-            server_sequence: 2, // the connect request itself goes out at sequence 0;
+            server_sequence: FIRST_SEQUENCE, // the connect request itself goes out at sequence 0;
             // encrypted packets start at sequence 2 (ACE: UIntSequence(1))
             fragment_sequence: 1,
             cookie: 1,

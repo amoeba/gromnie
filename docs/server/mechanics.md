@@ -16,7 +16,7 @@ A mechanic that isn't listed is **undecided**.
 
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
-| Sessions | Log in, connect, acknowledge packets every two seconds, answer pings, disconnect, send lost packets again when the client asks for them | Telling the client which packets it won't get anymore, and asking for those that it sent and that got lost (#179) |
+| Sessions | Log in, connect, acknowledge packets every two seconds, answer pings, disconnect, send lost packets again when the client asks for them, or say that they're gone | Asking for lost packets of the client (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
 | World entry | New characters start in the town chosen at creation: Holtburg, Shoushi, Yaraq or Sanamar, and Olthoi in their lair. These are the places where retail's Training Academy let players out. After that, characters enter the world where they left it, even if they lost the connection. If that was in the air, it's where they were last on the ground, as the server doesn't work out where they would land. The server stores the place when they leave, and every 5 minutes, like ACE and GDLE. If a stored place makes no sense, they enter in their town. The server keeps all of a player's options, also those that only matter to the client. New characters have the same ones as in the captures, where they were always the same, so they share experience in fellowships that they create. One differs: they listen to Roleplay | The Training Academy, where retail's new characters started: they skip it here. Places that retail didn't let characters come back to, such as some dungeons: none of them can be reached yet |
 | Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). The clothes are items, see [New characters](#new-characters). In dungeons, players see each other if their [rooms](#dungeons) are in view | A new body for those already near when the barber changes it |
@@ -256,6 +256,17 @@ which 23 players used their key on it. These aren't in the captures, and are as 
   stays unlocked until somebody has opened and closed it.
 - Why a key does nothing: it's for another lock, or the chest is open or unlocked already.
   The key isn't used up then.
+
+**Walking away from a chest:** the client closes the window once the player is further away
+than the chest's use radius, and tells the server with another use, which closes the chest
+at once, wherever the player is, as in retail. It can't while it's busy, such as when
+the player walks to an item on the ground. Then the chest stays in use, and nobody else can
+open it, until the player uses it again, opens something else, goes out of sight or leaves
+the world. The server doesn't close it by itself. The same goes for corpses, and for the
+chests and hooks of houses. In the captures, retail didn't close chests either: 126 times, a
+player had opened one and was then 6 to 40 m away for at least 5 seconds without their
+client closing it, and its lid stayed open each time. That others couldn't open it
+meanwhile is inferred from that, not seen.
 
 What's in a chest and which key fits is in the world database (`chests` and
 `chest_contents`), which is read once: changes need a restart.

@@ -7,6 +7,9 @@ use asheron_rs::writers::ACWritable;
 use crate::client::constants::*;
 use asheron_rs::network::crypto::checksum;
 
+const FLAGS_FIELD: std::ops::Range<usize> = 4..8;
+const CHECKSUM_FIELD: std::ops::Range<usize> = CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4;
+
 /// Extension trait for C2SPacket to add serialization with checksum
 /// TODO: Consider putting this in acprotocol
 pub trait C2SPacketExt {
@@ -64,16 +67,37 @@ pub trait C2SPacketExt {
     ) -> Self;
 }
 
+/// The part of a serialized packet's checksum that's about the header
+fn header_checksum(packet: &[u8]) -> u32 {
+    let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
+    header[CHECKSUM_FIELD].copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+    checksum(&header)
+}
+
+/// The rest of its checksum, which is about the body
+fn body_checksum(packet: &[u8]) -> u32 {
+    let mut total = [0; 4];
+    total.copy_from_slice(&packet[CHECKSUM_FIELD]);
+    u32::from_le_bytes(total).wrapping_sub(header_checksum(packet))
+}
+
 /// Encrypt the checksum of a serialized packet that has its plain one. The key
 /// only applies to the part that isn't about the header.
 pub fn encrypt_checksum(packet: &mut [u8], key: u32) {
-    let checksum_field = CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4;
-    let mut header = packet[..PACKET_HEADER_SIZE].to_vec();
-    let plain = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-    header[checksum_field.clone()].copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
-    let header = checksum(&header);
-    let encrypted = header.wrapping_add(plain.wrapping_sub(header) ^ key);
-    packet[checksum_field].copy_from_slice(&encrypted.to_le_bytes());
+    let encrypted = header_checksum(packet).wrapping_add(body_checksum(packet) ^ key);
+    packet[CHECKSUM_FIELD].copy_from_slice(&encrypted.to_le_bytes());
+}
+
+/// Set the flag of a serialized packet that says that it's sent again. The part of
+/// the checksum that's about the body stays encrypted with the same key.
+pub fn mark_as_resent(packet: &mut [u8]) {
+    let body = body_checksum(packet);
+    let flag = PacketHeaderFlags::RETRANSMISSION.bits().to_le_bytes();
+    for (byte, flag) in packet[FLAGS_FIELD].iter_mut().zip(flag) {
+        *byte |= flag;
+    }
+    let total = header_checksum(packet).wrapping_add(body);
+    packet[CHECKSUM_FIELD].copy_from_slice(&total.to_le_bytes());
 }
 
 impl C2SPacketExt for C2SPacket {
