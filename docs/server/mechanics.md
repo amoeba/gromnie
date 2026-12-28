@@ -410,7 +410,9 @@ The others work on whoever wears the item, and make an attribute 15 better: stre
 endurance (leggings), quickness (sollerets), coordination (gauntlets), or focus and self (helm).
 The robe has those for strength, endurance, focus and self. The player reads "Pathwarden Helm cast
 Focus Self II on you", and sees the spells in the list of those that work on the character. They
-count for everything that depends on the attribute, such as skills, vitals and burden. If another
+count for skills, the highest vitals, burden and the damage of weapons. As in ACE, natural resistance,
+how fast vitals come back and how much stamina fighting costs go by the attributes without spells.
+If another
 spell already changes the same attribute, only the stronger one works, and the text says so. Dying
 doesn't end them, as in retail. The trinket's spell, which gives more experience, doesn't do
 anything yet.
