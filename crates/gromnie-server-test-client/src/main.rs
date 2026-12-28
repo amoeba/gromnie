@@ -252,7 +252,8 @@ fn ace_character_creation(account: &str, name: &str) -> Result<Vec<u8>, String> 
     for _ in 0..6 {
         write_u64(&mut cursor, 0).map_err(write_error)?;
     }
-    for value in [1, 10, 0, 0, 0, 0, 0, 0, 0] {
+    // Template, attributes, slot and class
+    for value in [1, 10, 10, 10, 10, 10, 10, 0, 0] {
         write_u32(&mut cursor, value).map_err(write_error)?;
     }
     write_packable_list(
