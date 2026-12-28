@@ -5,14 +5,18 @@
 //! `monster_attacks`, which spells they cast in `monster_spells`, what their corpses hold in
 //! `monster_drops`, what they hold in `monster_holds`, which textures they have instead of
 //! their setup's in `monster_textures`, and what they do while they're calm in
-//! `monster_idles`. The server reads them once, so changes need a restart. What happens
+//! `monster_idles`. Where those in dungeons can go is in `monster_floors`. The server reads them once, so changes need a restart. What happens
 //! to a monster is only in memory: see `world::monsters`.
 //!
 //! TODO: How they look is one setup in one color: many of retail's also had other body
 //! parts. What they can hold is only a bow with arrows.
 
+mod cave_of_alabree;
+mod floors;
+
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::f32::consts::FRAC_1_SQRT_2;
 
 use crate::bows::{TRAINING_ARROW, YUMI};
@@ -23,10 +27,12 @@ use crate::items::definitions::{CHAINMAIL_GIRTH, WAR_AXE};
 use crate::items::own::{Own, Values};
 use crate::movement::{Position, run_rate};
 use crate::npcs::{
-    ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
+    ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
 use crate::world::chases::{STROLL_SPACE, WALKING_RANGE};
+pub(crate) use floors::Floor;
+pub use floors::TileRecord;
 
 /// The most health that a monster can have. In the captures from WintersEbb, it's
 /// far less than this.
@@ -72,8 +78,14 @@ const MAX_PAUSE: f32 = 60.0;
 const MAX_TURN_SPEED: f32 = 20.0;
 /// The first and the last of the client's commands for attacks without weapons.
 const ATTACKS: [Command; 2] = [Command::AttackHigh1, Command::AttackLow3];
-/// The first and the last of those for what monsters do while they're calm.
-const GESTURES: [Command; 2] = [Command::Twitch1, Command::Twitch4];
+/// Those for what monsters do while they're calm.
+const GESTURES: [Command; 5] = [
+    Command::ChestBeat,
+    Command::Twitch1,
+    Command::Twitch2,
+    Command::Twitch3,
+    Command::Twitch4,
+];
 
 /// A monster as it's stored: a row of `monster_placements` with its definition.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -188,6 +200,11 @@ pub struct MonsterRecord {
     /// One with a bow always stays where it is. This is how far away a player can get
     /// before it gives them up.
     pub home_radius: f32,
+    /// The number of the floor that it can walk on in a dungeon, or 0. With that, it goes after
+    /// players anywhere on it, and leaves all others alone unless they attack it.
+    pub floor: u32,
+    /// What that floor consists of, in the order of the rooms.
+    pub tiles: Vec<TileRecord>,
 }
 
 /// A way in which a monster attacks, as it's stored: a row of `monster_attacks`.
@@ -283,10 +300,8 @@ impl IdleRecord {
         let is_within = |meters: f32| self.x.abs() <= meters && self.y.abs() <= meters;
         let idle = match self.kind {
             GESTURE => {
-                let command = u16::try_from(self.command).ok()?;
-                let [first, last] = GESTURES.map(|command| command as u16);
-                let fits = (first..=last).contains(&command);
-                Idle::Gesture(Command::try_from(command).ok().filter(|_| fits)?)
+                let mut gestures = GESTURES.into_iter();
+                Idle::Gesture(gestures.find(|it| it.clone() as u32 == self.command)?)
             }
             TURN if (0.0..360.0).contains(&self.heading) => Idle::Turn(self.heading),
             MOVE if is_within(MAX_OFFSET) => Idle::Move([self.x, self.y]),
@@ -484,6 +499,8 @@ pub(crate) struct Monster {
     pub(crate) colors: Option<[u32; 2]>,
     pub(crate) textures: Vec<TextureRecord>,
     pub(crate) position: Position,
+    /// The floor that it can walk on, if it's in a dungeon.
+    pub(crate) floor: Option<Floor>,
 }
 
 impl MonsterRecord {
@@ -491,6 +508,11 @@ impl MonsterRecord {
     pub(crate) fn monster(self) -> Option<Monster> {
         let origin = [self.x, self.y, self.z];
         let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
+        let floor = match self.floor {
+            0 => None,
+            _ => Some(Floor::around(&position, self.tiles)?),
+        };
+        let walks = self.home_radius > 0.0 || floor.is_some();
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
             && self.class <= MAX_CLASS
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
@@ -507,12 +529,10 @@ impl MonsterRecord {
             && (0.0..=MAX_HOME_RADIUS).contains(&self.awareness)
             && (0.0..=MAX_HOME_RADIUS).contains(&self.stops_at)
             && (0.0..=MAX_HOME_RADIUS).contains(&self.home_radius)
-            // Those who go anywhere have to get there, and back. Indoors, there are walls.
-            && (self.home_radius == 0.0
-                || self.walk_speed > 0.0
-                    && self.run_speed > 0.0
-                    && self.turn_speed > 0.0
-                    && !position.is_indoors())
+            // Those who go anywhere have to get there, and back.
+            && (!walks || self.walk_speed > 0.0 && self.run_speed > 0.0 && self.turn_speed > 0.0)
+            // Indoors, there are walls.
+            && (self.home_radius == 0.0 || !position.is_indoors())
             && (0.0..=MAX_TURN_SPEED).contains(&self.turn_speed)
             && self.peaceful <= 1
             && (2.0..=MAX_PAUSE).contains(&self.idles_every)
@@ -595,6 +615,7 @@ impl MonsterRecord {
             colors: (!colors.contains(&0)).then_some(colors),
             textures: self.textures,
             position,
+            floor,
         })
     }
 }
@@ -800,6 +821,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         qz: -0.922905,
         respawn: 60,
         home_radius: 24.0,
+        floor: 0,
+        tiles: Vec::new(),
     };
     let rat = MonsterRecord {
         id: 0x7EDE_E101,
@@ -988,6 +1011,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         qz: -0.993,
         respawn: 60,
         home_radius: 5.0,
+        floor: 0,
+        tiles: Vec::new(),
     };
     let shadow_child = MonsterRecord {
         id: 0x7EDE_E104,
@@ -1068,6 +1093,13 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ..chicken.clone()
     };
     [drudge, rat, golem, chicken, shadow_child, road_chicken]
+}
+
+/// All monsters that come with the server, in the order of their IDs.
+pub fn all() -> Vec<MonsterRecord> {
+    let mut monsters = temporary().to_vec();
+    monsters.extend(cave_of_alabree::monsters());
+    monsters
 }
 
 fn numbered(mut idles: Vec<IdleRecord>) -> Vec<IdleRecord> {
@@ -1183,9 +1215,20 @@ const DEFINITIONS: [(&str, Column); 38] = [
 ];
 
 /// The columns of `monster_placements` that those of NPCs don't have.
-const OF_MONSTERS: [(&str, Column); 2] = [
+const OF_MONSTERS: [(&str, Column); 3] = [
     ("respawn", Column::Number(1, u32::MAX)),
     ("home_radius", Column::Real(0, MAX_HOME_RADIUS as i32)),
+    ("floor", ANY),
+];
+
+/// The columns of `monster_floors`, apart from `temporary`.
+const FLOOR_COLUMNS: [(&str, Column); 6] = [
+    ("floor", Column::Number(1, u32::MAX)),
+    ("cell", ANY),
+    ("west", LENGTH),
+    ("south", LENGTH),
+    ("east", LENGTH),
+    ("north", LENGTH),
 ];
 
 /// The columns of `monster_placements`, apart from `temporary`.
@@ -1249,8 +1292,27 @@ const HOLD_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("item", CLASS)];
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
-    let monsters = temporary();
-    let definitions = monsters.each_ref().map(|monster| {
+    let placed = all();
+    // Several can be of the same class, and on the same floor.
+    let mut classes = BTreeSet::new();
+    let monsters = placed.iter().filter(|it| classes.insert(it.class));
+    let monsters: Vec<&MonsterRecord> = monsters.collect();
+    let mut numbers = BTreeSet::new();
+    let floors = placed.iter().filter(|it| numbers.insert(it.floor));
+    let floors = floors.flat_map(|monster| {
+        monster.tiles.iter().map(|tile| {
+            let sides = [tile.west, tile.south, tile.east, tile.north];
+            let sides = sides.map(|side| format!("{side:?}")).join(", ");
+            format!("{}, {}, {sides}", monster.floor, tile.cell)
+        })
+    });
+    let floors = table(
+        &table_name(prefix, "monster_floors"),
+        &FLOOR_COLUMNS,
+        2,
+        &floors.collect::<Vec<_>>(),
+    );
+    let definitions = monsters.iter().map(|monster| {
         let name = monster.name.replace('\'', "''");
         let looks = [
             monster.icon,
@@ -1299,12 +1361,17 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.palette,
         )
     });
-    let placements = monsters.each_ref().map(|monster| {
+    let placements = placed.iter().map(|monster| {
         let place = [monster.x, monster.y, monster.z, monster.qw, monster.qz];
         let place = place.map(|number| format!("{number:?}")).join(", ");
         format!(
-            "{}, {}, {}, {place}, {}, {:?}",
-            monster.id, monster.class, monster.cell, monster.respawn, monster.home_radius
+            "{}, {}, {}, {place}, {}, {:?}, {}",
+            monster.id,
+            monster.class,
+            monster.cell,
+            monster.respawn,
+            monster.home_radius,
+            monster.floor
         )
     });
     let attacks = monsters.iter().flat_map(|monster| {
@@ -1398,15 +1465,17 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         &table_name(prefix, "monster_definitions"),
         &DEFINITIONS,
         1,
-        &definitions,
+        &definitions.collect::<Vec<_>>(),
     );
     let placements = table(
         &table_name(prefix, "monster_placements"),
         &placement_columns(),
         1,
-        &placements,
+        &placements.collect::<Vec<_>>(),
     );
-    format!("{definitions} {placements} {attacks} {spells} {textures} {drops} {idles} {holds}")
+    format!(
+        "{definitions} {placements} {attacks} {spells} {textures} {drops} {idles} {holds} {floors}"
+    )
 }
 
 /// Selects `monster`: a `MonsterRecord` as JSON. Leaves out placements of a class
@@ -1421,6 +1490,7 @@ pub fn list(prefix: Option<&str>) -> String {
         drops,
         idles,
         holds,
+        floors,
     ] = [
         "monster_definitions",
         "monster_placements",
@@ -1430,6 +1500,7 @@ pub fn list(prefix: Option<&str>) -> String {
         "monster_drops",
         "monster_idles",
         "monster_holds",
+        "monster_floors",
     ]
     .map(|name| table_name(prefix, name));
     let of_placement = placement_columns();
@@ -1440,15 +1511,19 @@ pub fn list(prefix: Option<&str>) -> String {
         .map(|(table, name)| format!("'{name}', {table}.{name}"))
         .collect();
     let fields = fields.join(", ");
-    // The rows of another table for this class, as a JSON array.
-    let list = |table: &str, columns: &[(&str, Column)], order: &str| {
+    // The rows of another table with the same key, as a JSON array.
+    let rows = |table: &str, columns: &[(&str, Column)], key: &str, order: &str| {
         let fields = columns[1..].iter();
         let fields = fields.map(|(name, _)| format!("'{name}', t.{name}"));
         let fields = fields.collect::<Vec<_>>().join(", ");
         format!(
-            "json((SELECT json_group_array(json_object({fields})) FROM (SELECT * FROM {table} WHERE class = d.class ORDER BY {order}) t))"
+            "json((SELECT json_group_array(json_object({fields})) FROM (SELECT * FROM {table} WHERE {key} ORDER BY {order}) t))"
         )
     };
+    let list = |table: &str, columns: &[(&str, Column)], order: &str| {
+        rows(table, columns, "class = d.class", order)
+    };
+    let tiles = rows(&floors, &FLOOR_COLUMNS, "floor = p.floor", "cell");
     let attacks = list(&attacks, &ATTACK_COLUMNS, "command, height");
     let spells = list(&spells, &SPELL_COLUMNS, "spell");
     let textures = list(&textures, &TEXTURE_COLUMNS, "part, old");
@@ -1456,7 +1531,7 @@ pub fn list(prefix: Option<&str>) -> String {
     let idles = list(&idles, &IDLE_COLUMNS, "number");
     let holds = list(&holds, &HOLD_COLUMNS, "item");
     format!(
-        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'idles', {idles}, 'holds', {holds}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'idles', {idles}, 'holds', {holds}, 'tiles', {tiles}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -1466,7 +1541,7 @@ mod tests {
 
     #[test]
     fn the_temporary_monsters_leave_those_alone_who_arrive() {
-        for record in temporary() {
+        for record in all() {
             let monster = record.monster().unwrap();
             let way = Position::HOLTBURG.distance(&monster.position);
             let legs = monster.legs;
@@ -1578,6 +1653,26 @@ mod tests {
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut monster = good.clone();
+            change(&mut monster);
+            assert_eq!(monster.monster(), None, "change {i}");
+        }
+    }
+
+    #[test]
+    fn a_monster_on_a_floor_is_in_a_dungeon_and_can_walk() {
+        let shreth = all().pop().unwrap();
+        assert!(shreth.clone().monster().is_some());
+        let changes: [fn(&mut MonsterRecord); 7] = [
+            |monster| monster.tiles.clear(), // There's no such floor
+            |monster| monster.tiles[0].east -= 1.0,
+            |monster| monster.home_radius = 5.0,
+            |monster| monster.walk_speed = 0.0,
+            |monster| monster.run_speed = 0.0,
+            |monster| monster.turn_speed = 0.0,
+            |monster| monster.y += 20.0,
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut monster = shreth.clone();
             change(&mut monster);
             assert_eq!(monster.monster(), None, "change {i}");
         }

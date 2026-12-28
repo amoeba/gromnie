@@ -47,6 +47,17 @@ impl State {
 }
 
 impl World {
+    /// A character left or is about to, after this many seconds in the world. Others in its
+    /// allegiance still see that.
+    pub(crate) fn keep_age(&self, character: u32, now: f64, seconds: u32) {
+        let mut state = self.lock();
+        match state.sessions.get_mut(&character) {
+            Some(session) if session.leaves_at.is_none() => {} // It's back already.
+            Some(session) => session.details.age = Some((seconds, now)),
+            None => state.allegiances.set_played(character, seconds),
+        }
+    }
+
     /// This character earned experience, and that's stored. Give its patron some of that.
     /// If the store can't take that, it's lost for patrons who aren't in the world, and for
     /// the total that the vassal passed up. If it has to say first who swore to whom and

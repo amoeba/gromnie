@@ -23,8 +23,8 @@ use serde::Deserialize;
 use super::store::{quote, table};
 use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
 use crate::bows::{
-    TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART, TRAINING_QUARREL,
-    TRAINING_SHORTBOW, YUMI,
+    THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
+    TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
 };
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
@@ -340,8 +340,8 @@ impl Definition {
         })
     }
 
-    /// What it does when it's shot, and the kind of damage. `None` for anything else than
-    /// ammunition.
+    /// What it does when it's shot, and the kind of damage. `None` for anything but
+    /// ammunition and things to throw.
     pub(crate) fn missile_damage(&self) -> Option<(Damage, DamageType)> {
         let damage = Damage {
             most: self.damage? as f32,
@@ -349,7 +349,7 @@ impl Definition {
         };
         let kind = DamageType::from_bits(self.damage_type?)?;
         let is_ammunition = self.slots == Some(EquipMask::AMMUNITION.bits());
-        is_ammunition.then_some((damage, kind))
+        (is_ammunition || is_thrown(self)).then_some((damage, kind))
     }
 
     /// What more than one are called. Without a plural of their own, retail's server
@@ -439,7 +439,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 60] {
+pub(crate) fn temporary() -> [Definition; 61] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1190,6 +1190,30 @@ pub(crate) fn temporary() -> [Definition; 60] {
                 EquipMask::AMMUNITION,
                 0x2375,
                 0x0200_0BBA,
+            )
+        },
+        // All of this is from the captures, but its speed in the air is ACE's
+        // `DefaultProjectileSpeed`. In retail, it depended on who threw it, and nobody knows how.
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            value: 3,
+            burden: 6,
+            max_stack: 100,
+            damage: Some(8),
+            damage_variance: Some(0.25),
+            damage_type: Some(DamageType::PIERCING.bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
+            weapon_time: Some(10),
+            weapon_type: Some(WeaponType::Thrown as u32),
+            missile_speed: Some(20.0),
+            combat_use: Some(CombatUse::Missile as u8),
+            ..wearable(
+                THROWING_DAGGER,
+                "Throwing Dagger",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::MISSILE_WEAPON,
+                0x10C6,
+                0x0200_012E,
             )
         },
         // A monster holds this. Its looks are from the captures, and the rest is from ACE World,

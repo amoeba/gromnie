@@ -31,8 +31,10 @@ impl Connection {
         let progress = progress?;
         match self.store.save_played(id, progress).await {
             Ok(stored) => {
-                if let Some(presence) = &self.presence {
-                    presence.set_age((self.now_fn)(), stored.seconds);
+                let now = (self.now_fn)();
+                match &self.presence {
+                    Some(presence) => presence.set_age(now, stored.seconds),
+                    None => self.world.keep_age(id, now, stored.seconds),
                 }
                 Some(stored)
             }

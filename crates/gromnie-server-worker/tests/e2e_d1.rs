@@ -1501,15 +1501,17 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     // The monsters live too far away to be seen from here.
     let world = file_with(&persist, "monster_placements").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
-    let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, temporary = 0";
-    assert_eq!(world.execute(sql, []), Ok(6));
+    let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, floor = 0, temporary = 0";
+    assert_eq!(world.execute(sql, []), Ok(monsters::all().len()));
     drop(world);
 
     let (worker, port) = start("near");
     let (client, mut events, _) = enter(port, "ari", "Ari").await;
     let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
-    let monsters = monsters::temporary().map(|monster| (monster.id, monster.name));
-    let mut expected = [&npcs[..], &monsters].concat();
+    let monsters = monsters::all().into_iter();
+    let monsters = monsters.map(|monster| (monster.id, monster.name));
+    let mut expected = npcs.to_vec();
+    expected.extend(monsters);
     let creatures = async {
         while !expected.is_empty() {
             let event = events.recv().await.unwrap();

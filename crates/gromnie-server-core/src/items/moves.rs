@@ -17,6 +17,7 @@ use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
     Spot, Stack, WORN, grouped, needs_same_hand,
 };
+use crate::bows::is_thrown;
 use crate::chests::Capacity;
 use crate::stamps::StampChange;
 
@@ -27,8 +28,8 @@ const PAIRS: [EquipMask; 2] = [
 ];
 
 /// Whether this can be worn or held in exactly these slots. In the captures,
-/// clients asked for all of an item's slots, or for one side of a pair. Only ammunition
-/// can be a stack.
+/// clients asked for all of an item's slots, or for one side of a pair. Only ammunition and
+/// things to throw can be a stack.
 fn fits(stack: &Stack, slots: EquipMask) -> bool {
     let Some(all) = stack.definition.slots.map(EquipMask::from_bits_retain) else {
         return false;
@@ -37,7 +38,8 @@ fn fits(stack: &Stack, slots: EquipMask) -> bool {
         true => all.contains(slots) && slots.bits().count_ones() == 1,
         false => slots == all && !all.is_empty(),
     };
-    (stack.amount == 1 || slots == EquipMask::AMMUNITION) && is_there
+    let fits_whole = slots == EquipMask::AMMUNITION || is_thrown(&stack.definition);
+    (stack.amount == 1 || fits_whole) && is_there
 }
 
 /// How far apart items at the end of a pack are, in `ItemRecord::place`. The
@@ -568,6 +570,15 @@ impl Inventory {
                 (Some(new), Some(there)) => new & there != 0,
                 _ => {
                     let there = EquipMask::from_bits_retain(other.place);
+                    // Things can be thrown past a shield.
+                    let thrown = match (slots, there) {
+                        (EquipMask::SHIELD, EquipMask::MISSILE_WEAPON) => known,
+                        (EquipMask::MISSILE_WEAPON, EquipMask::SHIELD) => Some(&item),
+                        _ => None,
+                    };
+                    if thrown.is_some_and(|it| is_thrown(&it.stack.definition)) {
+                        return false;
+                    }
                     needs_same_hand(slots, there) || there.intersects(slots)
                 }
             }

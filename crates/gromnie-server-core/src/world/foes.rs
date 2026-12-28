@@ -308,12 +308,8 @@ impl State {
         let Some(living) = living else {
             return Vec::new();
         };
-        let here = living.monster.position;
-        let sessions = self
-            .sessions
-            .iter()
-            .filter(|(id, _)| living.may_fight(**id));
-        let near = sessions.filter(|(_, it)| here.can_strike(it.body.position()));
+        let sessions = self.sessions.iter();
+        let near = sessions.filter(|(id, it)| living.reaches(&Whereabouts::of(**id, &it.body)));
         let near = near.map(|(player, _)| *player);
         near.filter(|player| self.may_attack(id, *player).is_ok())
             .collect()

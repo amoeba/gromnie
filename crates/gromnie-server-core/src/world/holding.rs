@@ -32,12 +32,16 @@ fn for_fights(items: &[Item]) -> impl Iterator<Item = &Item> {
     items.filter(move |item| item.worn_in().is_some_and(is_for_fights))
 }
 
-/// What others see in someone's hands: each item, its slots, and which hand it's in.
+/// What others see in someone's hands: each item, its slots, and which hand it's in. While
+/// someone takes the next one to throw, the stack isn't there.
 fn in_hands(
     session: &Session,
 ) -> impl Iterator<Item = (&Item, EquipMask, (ParentLocation, Placement))> {
     let nocked = session.nocked();
-    session.held.iter().filter_map(move |item| {
+    let out_of_hand = session.out_of_hand();
+    let held = session.held.iter();
+    let held = held.filter(move |item| Some(item.id) != out_of_hand);
+    held.filter_map(move |item| {
         let slots = item.worn_in()?;
         let nocked = (nocked == Some(item.id)).then_some(NOCKED);
         Some((item, slots, item.hand().or(nocked)?))
@@ -97,6 +101,8 @@ impl State {
             let is_other = places(&session.held) != places(&held);
             session.held = held;
             let mut approaches = false;
+            // Whoever threw the last one is about to stop.
+            let is_other = is_other && !session.threw_last();
             if is_other && session.body.state().motion.stance.fights() {
                 approaches = session.is_approaching();
                 session.give_up();

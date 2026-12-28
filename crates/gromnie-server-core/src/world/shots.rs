@@ -1,4 +1,4 @@
-//! Shots with a bow, crossbow or atlatl: archers turn to the target, aim, let the arrow go,
+//! Shots with a bow, crossbow or atlatl, and throws: archers turn to the target, aim, let the arrow go,
 //! and put the next one on. The arrow hits or misses when it gets there, wherever the target
 //! is then, as the bolts of spells do.
 //!
@@ -17,7 +17,7 @@ use super::flights::Load;
 use super::monster_archery::Bow;
 use super::{Presence, State};
 use crate::bolts::{Ballistics, HUMAN, path};
-use crate::bows::{Aim, effective_skill, range};
+use crate::bows::{Aim, Launcher, effective_skill, range};
 use crate::combat::{Damage, coordination_factor};
 use crate::items::Definition;
 use crate::monsters::Monster;
@@ -309,6 +309,11 @@ impl Presence {
         if let Some(flying) = flying {
             session.tell_own(Fight::Launched(flying));
         }
+        if launcher == Launcher::Thrown {
+            session.take_next_to_throw(left, is_ready_at);
+            state.announce(self.character, now);
+            return;
+        }
         session.put_arrow_away();
         if left == 0 {
             session.tell_own(Fight::OutOfArrows);
@@ -324,7 +329,6 @@ mod tests {
     use asheron_rs::enums::CombatMode;
 
     use super::*;
-    use crate::bows::Launcher;
     use crate::killers::KillerStatus;
     use crate::movement::Stance;
     use crate::world::archery::tests::{ARROWS, READY, RELOADING, archer, enter};

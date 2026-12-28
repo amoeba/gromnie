@@ -60,8 +60,7 @@ fn wound_sound(kind: &DamageType) -> Sound {
 }
 
 impl Connection {
-    /// Get ready to fight, or stop that. Thrown weapons don't work yet.
-    /// Returns what the client is told.
+    /// Get ready to fight, or stop that. Returns what the client is told.
     pub(super) fn handle_combat_mode(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(CombatChangeCombatMode { mode }) = parse(action_data) else {
             self.log(&format!(
@@ -180,6 +179,8 @@ impl Connection {
             }
             Fight::Nocked(arrows) => self.build_nocked(arrows),
             Fight::Unnocked(arrows) => self.build_unnocked(arrows),
+            Fight::HandEmptied(stack) => self.build_hand_emptied(stack),
+            Fight::HandFilled(stack) => self.build_hand_filled(stack),
             Fight::OutOfArrows => self.build_status("You are out of ammunition!"),
             Fight::Approach {
                 by,
