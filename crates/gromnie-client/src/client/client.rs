@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -29,7 +29,9 @@ use crate::client::event_queue::EventSender;
 use crate::client::connection::ServerInfo;
 use crate::client::messages::{OutgoingMessage, OutgoingMessageContent};
 use crate::client::pending_message::PendingMessage;
-use crate::client::protocol::{C2SPacketExt, encode_login_request, encrypt_checksum};
+use crate::client::protocol::{
+    C2SPacketExt, encode_login_request, encrypt_checksum, mark_as_resent,
+};
 use crate::client::scene::{
     CharacterCreateScene, CharacterSelectScene, ClientError,
     ConnectingProgress as SceneConnectingProgress, ConnectingScene, EnteringWorldState, ErrorScene,
@@ -42,7 +44,7 @@ use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{BlobFragments, ConnectRequestHeader};
+use asheron_rs::types::{BlobFragments, ConnectRequestHeader, PackableList};
 use asheron_rs::writers::{ACWritable, write_string, write_u32};
 use tracing::{debug, error, info, warn};
 
@@ -67,6 +69,11 @@ use gromnie_events::{ParsedProtocolMessage, ProtocolEvent};
 /// Maximum number of packets we can send without receiving before considering connection dead
 const MAX_UNACKED_SENDS: u32 = 20;
 
+/// How many packets are kept in case the server asks for them again. Retail clients
+/// keep all until the server acknowledges them. This is for servers that don't, or not
+/// for a long time. It's as many as gromnie-server keeps for a client.
+const MOST_SENT_PACKETS: usize = 4096;
+
 // NOTE: ConnectingProgress and PatchingProgress are now defined in scene.rs
 // Import them from there instead
 use crate::client::scene::{ConnectingProgress, PatchingProgress};
@@ -85,6 +92,9 @@ pub struct Client {
     pub scene: Scene,           // UI state
 
     pub send_count: u32,
+    /// The encrypted packets that the server hasn't acknowledged, by sequence number.
+    /// It can ask for them again.
+    sent_packets: BTreeMap<u32, Vec<u8>>,
     pub recv_count: u32,
     last_ack_sent: u32,      // Track the last sequence we ACKed to the server
     unacked_send_count: u32, // Track how many sends we've done without receiving a packet
@@ -128,6 +138,31 @@ pub struct Client {
     pub(crate) pending_trade: Option<PendingTradeState>,
     /// Set by `ClientCommand::Disconnect`: send a Disconnect packet when the loop exits.
     pub(crate) send_disconnect_on_exit: bool,
+}
+
+/// A packet that only has a header. Sending it fills in the rest.
+fn empty_packet(client_id: u16, table: u16) -> C2SPacket {
+    C2SPacket {
+        sequence: 0,
+        flags: PacketHeaderFlags::empty(),
+        checksum: 0,
+        recipient_id: client_id,
+        time_since_last_packet: 0,
+        size: 0,
+        iteration: table,
+        server_switch: None,
+        retransmit_sequences: None,
+        reject_sequences: None,
+        ack_sequence: None,
+        login_request: None,
+        world_login_request: None,
+        connect_response: None,
+        cicmd_command: None,
+        time: None,
+        echo_time: None,
+        flow: None,
+        fragments: None,
+    }
 }
 
 /// The fragment group for a message's queue in protocol.xml.
@@ -279,6 +314,7 @@ impl Client {
             scene,
 
             send_count: 0,
+            sent_packets: BTreeMap::new(),
             recv_count: 0,
             last_ack_sent: 0,             // Initialize to 0
             unacked_send_count: 0,        // Initialize to 0
@@ -315,6 +351,7 @@ impl Client {
         self.pending_fragments.clear();
         self.pending_trade = None;
         self.send_count = 0;
+        self.sent_packets.clear();
         self.recv_count = 0;
         self.last_ack_sent = 0;
         self.unacked_send_count = 0;
@@ -402,6 +439,7 @@ impl Client {
             let key = self.encrypt(&mut packet)?;
             let mut buffer = packet.serialize()?;
             encrypt_checksum(&mut buffer, key);
+            self.keep(packet.sequence, &buffer);
             buffer
         };
 
@@ -425,6 +463,45 @@ impl Client {
             .send(&self.server, dest_channel, buffer)
             .await?;
         Ok(())
+    }
+
+    /// Keep an encrypted packet, as the server can ask for it again
+    fn keep(&mut self, sequence: u32, packet: &[u8]) {
+        self.sent_packets.insert(sequence, packet.to_vec());
+        if self.sent_packets.len() > MOST_SENT_PACKETS {
+            self.sent_packets.pop_first();
+        }
+    }
+
+    /// Send the packets again that the server asks for. Like retail clients, reject
+    /// the request for those that aren't kept anymore.
+    async fn resend(&mut self, sequences: &[u32]) -> Result<(), std::io::Error> {
+        let mut gone = Vec::new();
+        for sequence in sequences {
+            let Some(mut packet) = self.sent_packets.get(sequence).cloned() else {
+                gone.push(*sequence);
+                continue;
+            };
+            mark_as_resent(&mut packet);
+            debug!(target: "net", "Sending packet {} again", sequence);
+            self.transport
+                .send(&self.server, TransportChannel::Login, packet)
+                .await?;
+        }
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let connection = self
+            .session
+            .connection
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("Session not established"))?;
+        let packet = empty_packet(connection.client_id, connection.table);
+        let gone = PackableList {
+            count: gone.len() as u32,
+            list: gone,
+        };
+        self.send_packet(packet.with_reject_sequences(gone)).await
     }
 
     pub async fn recv_packet(
@@ -831,27 +908,8 @@ impl Client {
         } else {
             (0, 0)
         };
-        let packet = C2SPacket {
-            sequence: 0,
-            flags: PacketHeaderFlags::DISCONNECT,
-            checksum: 0,
-            recipient_id,
-            time_since_last_packet: 0,
-            size: 0,
-            iteration,
-            server_switch: None,
-            retransmit_sequences: None,
-            reject_sequences: None,
-            ack_sequence: None,
-            login_request: None,
-            world_login_request: None,
-            connect_response: None,
-            cicmd_command: None,
-            time: None,
-            echo_time: None,
-            flow: None,
-            fragments: None,
-        };
+        let mut packet = empty_packet(recipient_id, iteration);
+        packet.flags = PacketHeaderFlags::DISCONNECT;
         info!(target: "net", "Sending Disconnect packet");
         self.send_packet(packet).await
     }
@@ -1320,6 +1378,7 @@ impl Client {
         let total_checksum = header_checksum.wrapping_add(fragment_checksum);
         buffer[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4].copy_from_slice(&total_checksum.to_le_bytes());
         encrypt_checksum(&mut buffer, key);
+        self.keep(packet.sequence, &buffer);
 
         debug!(target: "net", "Sending fragmented message: seq={}, frag_seq={}, size={}",
             packet.sequence, frag_sequence, buffer.len());
@@ -1688,19 +1747,25 @@ impl Client {
             info!(target: "net", "Emitted Connected event - connection handshake complete");
         }
 
-        if flags.contains(PacketHeaderFlags::ACK_SEQUENCE) {
-            // Read the sequence number that the server is acknowledging
-            let mut cursor = Cursor::new(&buffer[..size]);
-            // Skip past the packet header to read the payload
-            cursor.set_position(PACKET_HEADER_SIZE as u64);
-            let acked_seq = u32::read(&mut cursor).unwrap();
-
-            debug!(target: "net", "📨 Received ACK from server for our seq={} (packet.seq={}, recv_count={})",
-                acked_seq, packet.sequence, self.recv_count);
-
-            // Server is acknowledging our packets - we could track this to resend unacked packets
-            // For now, we just note that we received the ACK
-            // TODO: Track last_acked_by_server for retransmission logic
+        if flags.intersects(PacketHeaderFlags::ACK_SEQUENCE | PacketHeaderFlags::REQUEST_RETRANSMIT)
+        {
+            let (acknowledged, lost) = match S2CPacket::read(&mut Cursor::new(&buffer[..size])) {
+                Ok(packet) => (packet.ack_sequence, packet.retransmit_sequences),
+                Err(e) => {
+                    warn!(target: "net", "Failed to read the packet's headers: {}", e);
+                    (None, None)
+                }
+            };
+            if let Some(acknowledged) = acknowledged {
+                debug!(target: "net", "Server acknowledged our packet {}", acknowledged);
+                // Like retail clients, keep the one that's named
+                self.sent_packets = self.sent_packets.split_off(&acknowledged);
+            }
+            if let Some(lost) = lost
+                && let Err(e) = self.resend(&lost.list).await
+            {
+                warn!(target: "net", "Failed to send lost packets again: {}", e);
+            }
         }
 
         if flags.contains(PacketHeaderFlags::TIME_SYNC) {
@@ -3693,6 +3758,22 @@ mod tests {
         packet
     }
 
+    fn assert_checksum(datagram: &[u8], key: u32) {
+        let packet = C2SPacket::read(&mut Cursor::new(datagram)).unwrap();
+        let (header, body) = datagram.split_at(PACKET_HEADER_SIZE);
+        let mut header = header.to_vec();
+        header[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+            .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
+        let body_checksum = if packet.fragments.is_some() {
+            let (fragment_header, data) = body.split_at(FRAGMENT_HEADER_SIZE);
+            checksum(fragment_header).wrapping_add(checksum(data))
+        } else {
+            checksum(body)
+        };
+        let expected = checksum(&header).wrapping_add(body_checksum ^ key);
+        assert_eq!(packet.checksum, expected, "{:?}", packet.flags);
+    }
+
     /// Each of the 34 million encrypted packets that retail clients sent in
     /// captures of whole sessions used the key with the index of its sequence
     /// number, and the first one had number 2.
@@ -3724,18 +3805,7 @@ mod tests {
             let packet = C2SPacket::read(&mut Cursor::new(&datagram)).unwrap();
             let encrypted = packet.flags.contains(PacketHeaderFlags::ENCRYPTED_CHECKSUM);
             let key = if encrypted { keys.next_key() } else { 0 };
-            let (header, body) = datagram.split_at(PACKET_HEADER_SIZE);
-            let mut header = header.to_vec();
-            header[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
-                .copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
-            let body_checksum = if packet.fragments.is_some() {
-                let (fragment_header, data) = body.split_at(FRAGMENT_HEADER_SIZE);
-                checksum(fragment_header).wrapping_add(checksum(data))
-            } else {
-                checksum(body)
-            };
-            let expected = checksum(&header).wrapping_add(body_checksum ^ key);
-            assert_eq!(packet.checksum, expected, "{:?}", packet.flags);
+            assert_checksum(&datagram, key);
             let kind = packet.flags
                 - PacketHeaderFlags::ENCRYPTED_CHECKSUM
                 - PacketHeaderFlags::ACK_SEQUENCE;
@@ -3753,6 +3823,95 @@ mod tests {
                 (5, true, PacketHeaderFlags::DISCONNECT),
             ]
         );
+    }
+
+    /// Has everything up to `acknowledged`, and asks for `lost`.
+    fn request_for_lost(acknowledged: u32, lost: &[u32]) -> Vec<u8> {
+        let mut packet = vec![0; PACKET_HEADER_SIZE];
+        let flags = PacketHeaderFlags::REQUEST_RETRANSMIT | PacketHeaderFlags::ACK_SEQUENCE;
+        packet[4..8].copy_from_slice(&flags.bits().to_le_bytes());
+        for value in [&[lost.len() as u32], lost, &[acknowledged]].concat() {
+            packet.extend_from_slice(&value.to_le_bytes());
+        }
+        let size = (packet.len() - PACKET_HEADER_SIZE) as u16;
+        packet[16..18].copy_from_slice(&size.to_le_bytes());
+        packet
+    }
+
+    #[tokio::test]
+    async fn sends_lost_packets_again() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let peer = "127.0.0.1:9000".parse().unwrap();
+        let request = connect_request(1, 0xC1E27);
+        client.process_packet(&request, request.len(), &peer).await;
+        client
+            .send_fragmented_message(vec![1; 500], GameMessageGroup::Weenie)
+            .await
+            .unwrap();
+        client.send_keepalive().await.unwrap();
+        // Without the ConnectResponse. These have the numbers 2 to 4.
+        let first = transport.0.lock().unwrap().split_off(1);
+        let mut isaac = Isaac::new(0xC1E27);
+        let keys: Vec<u32> = (0..4).map(|_| isaac.next_key()).collect();
+
+        let request = request_for_lost(2, &[2, 4]);
+        client.process_packet(&request, request.len(), &peer).await;
+        let again = transport.0.lock().unwrap().split_off(1);
+        assert_eq!(again.len(), 2);
+        for (again, (first, key)) in again
+            .iter()
+            .zip([(&first[0], keys[0]), (&first[2], keys[2])])
+        {
+            assert_checksum(again, key);
+            let mut expected = first.clone();
+            let flags = u32::from_le_bytes(first[4..8].try_into().unwrap())
+                | PacketHeaderFlags::RETRANSMISSION.bits();
+            expected[4..8].copy_from_slice(&flags.to_le_bytes());
+            expected[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]
+                .copy_from_slice(&again[CHECKSUM_OFFSET..CHECKSUM_OFFSET + 4]);
+            assert_eq!(*again, expected);
+        }
+
+        // Number 3 arrived, so it isn't kept anymore
+        let request = request_for_lost(4, &[3, 4]);
+        client.process_packet(&request, request.len(), &peer).await;
+        let answer = transport.0.lock().unwrap().split_off(1);
+        assert_eq!(answer.len(), 2);
+        assert_eq!(answer[0], again[1]);
+        assert_checksum(&answer[1], keys[3]);
+        let rejection = C2SPacket::read(&mut Cursor::new(&answer[1])).unwrap();
+        assert_eq!(rejection.sequence, 5);
+        assert_eq!(rejection.reject_sequences.unwrap().list, [3]);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_acknowledges_nothing_does_not_use_up_memory() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        let transport = RecordingTransport::default();
+        client.transport = Box::new(transport.clone());
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let peer = "127.0.0.1:9000".parse().unwrap();
+        let request = connect_request(1, 0xC1E27);
+        client.process_packet(&request, request.len(), &peer).await;
+        for _ in 0..=MOST_SENT_PACKETS {
+            client.send_keepalive().await.unwrap();
+        }
+        assert_eq!(client.sent_packets.len(), MOST_SENT_PACKETS);
+        transport.0.lock().unwrap().clear();
+
+        // The oldest has number 2
+        let request = request_for_lost(1, &[2, 3]);
+        client.process_packet(&request, request.len(), &peer).await;
+        let answer = transport.0.lock().unwrap().clone();
+        let answer: Vec<_> = answer
+            .iter()
+            .map(|datagram| C2SPacket::read(&mut Cursor::new(datagram)).unwrap())
+            .collect();
+        assert_eq!(answer[0].sequence, 3);
+        assert_eq!(answer[1].reject_sequences.as_ref().unwrap().list, [2]);
     }
 
     /// gromnie-server uses the same cookie when a player starts over.
