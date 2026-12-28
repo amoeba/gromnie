@@ -11,6 +11,7 @@ use asheron_rs::messages::s2c::{EffectsPlayerTeleport, ItemCreateObject};
 use common::allegiance::words;
 use common::items::{self, action, give, put};
 use common::*;
+use gromnie_server_core::fixtures;
 use gromnie_server_core::items::placements;
 use gromnie_server_core::npcs;
 use gromnie_server_core::portals;
@@ -18,6 +19,7 @@ use gromnie_server_core::store::MemoryStore;
 
 const AXE: u32 = 5027;
 const LETTER: u32 = 30492;
+const ARMORY_DOOR: u32 = 5030;
 
 /// A player who goes from place to place.
 struct Traveler {
@@ -88,6 +90,7 @@ async fn players_bring_the_axe_and_the_letter_from_the_cave_to_flinrala() {
     let store = MemoryStore::new()
         .with_npcs(npcs::temporary().into())
         .with_portals(portals::temporary().into())
+        .with_fixtures(fixtures::temporary())
         .with_placements(placements::temporary().into());
     let server = Server::with_store(Arc::new(store));
     let id = server.add("alice", "Ari").await;
@@ -127,6 +130,16 @@ async fn players_bring_the_axe_and_the_letter_from_the_cave_to_flinrala() {
         (AXE, 0x0162_018C, [89.5741, -162.328, 6.0]),
     ] {
         received.extend(ari.go(cell, halls[1]).await);
+        if class == AXE {
+            // Clients don't let anyone through while it's closed.
+            received.extend(ari.go(0x0162_018A, [90.0, -153.5, 6.0]).await);
+            let door = seen(&received, ARMORY_DOOR).expect("it's in front of the axe");
+            let opened = ari
+                .player
+                .send(action(GameAction::InventoryUseEvent, &[door]));
+            let motion = S2CMessage::MovementSetObjectMovement as u32;
+            assert!(opcodes(&opened.await).contains(&motion));
+        }
         let [x, y, z] = place;
         received.extend(ari.go(cell, [x + 1.0, y, z]).await);
         let item = seen(&received, class).expect("it lies there");

@@ -276,7 +276,8 @@ for the object that stands for a house, 3 for the crystal that sells one, 4 for 
 lifestone, 5 for a chest with a lock, 6 for a chest that keeps what players put in, 7 for
 an altar that makes Player Killers, 8 for one that takes that away, and 9 to 12 for a hook
 on a wall, on the floor, on the ceiling and in the yard. `text` is what a sign or an altar
-says when players examine it. Chests of kind 6 and hooks belong to the house whose cells
+says when players examine it. `sounds` is the sound table of a door, and `state` its physics
+state while it's closed. Both are 0 for the others. Chests of kind 6 and hooks belong to the house whose cells
 they're in: its owner's account can use both, and guests who may use the storage only the
 chests. `hooks` in `item_definitions` says which hooks an item can hang on,
 as the sum of the client's numbers: 1 for floors, 2 for walls, 4 for ceilings and 8 for

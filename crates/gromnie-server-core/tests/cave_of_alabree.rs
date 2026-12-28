@@ -1,6 +1,6 @@
-//! Integration tests for the monsters in the Cave of Alabree, where the server knows a piece
-//! of open floor around each one's home. Where they live and what they're worth is from
-//! retail captures of January 2017.
+//! Integration tests for the monsters and the door in the Cave of Alabree, where the
+//! server knows a piece of open floor around each monster's home. Where they live and what
+//! they're worth is from retail captures of January 2017.
 
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use asheron_rs::enums::{AttackHeight, CombatMode, GameAction, S2CMessage};
+use asheron_rs::enums::{AttackHeight, CombatMode, Command, GameAction, S2CMessage};
 use asheron_rs::messages::s2c::{
     ItemCreateObject, MovementPositionEvent, MovementSetObjectMovement,
 };
@@ -17,6 +17,7 @@ use common::allegiance::words;
 use common::items::{action, read};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures;
 use gromnie_server_core::items::Position;
 use gromnie_server_core::monsters::{MonsterRecord, all};
 use gromnie_server_core::rooms::Rooms;
@@ -62,7 +63,9 @@ impl Cave {
     }
 
     fn in_rooms(monsters: Vec<MonsterRecord>, rooms: Option<Rooms>) -> Self {
-        let store = MemoryStore::new().with_monsters(monsters);
+        let store = MemoryStore::new()
+            .with_monsters(monsters)
+            .with_fixtures(fixtures::temporary());
         if let Some(rooms) = rooms {
             store.set_rooms([(CAVE, rooms)].into()).unwrap();
         }
@@ -84,9 +87,10 @@ impl Cave {
             ..Played::for_seconds(0)
         };
         self.server.store.save_played(id, played).await.unwrap();
-        let mut player = self.server.enter(name, id).await;
+        let mut player = self.server.log_in(name).await;
+        let mut received = player.enter(id).await;
         let loaded = GameAction::CharacterLoginCompleteNotification;
-        let received = player.send(action(loaded, &[])).await;
+        received.extend(player.send(action(loaded, &[])).await);
         let visitor = Visitor {
             server: &self.server,
             player,
@@ -249,6 +253,39 @@ async fn a_shreth_leaves_those_alone_whom_walls_or_floors_keep_away() {
         assert_eq!(ari.places(shreth.id), [], "{home:?}");
         assert_eq!(ari.swings(shreth.id), 0, "{home:?}");
     }
+}
+
+/// In five captures, players opened it by using it, without a key.
+#[tokio::test]
+async fn a_player_opens_the_armory_door_and_meets_the_shreth_behind_it() {
+    const DOOR: u32 = 0x7016_2012;
+    let shreth = nearest([90.0, -160.0, 6.0]);
+    let cave = Cave::with(vec![shreth.clone()]);
+    let (mut ari, _) = cave.enter("ari", 0x18A, [90.0, -153.6, 6.0]).await;
+    let mut names = ari.appeared().into_iter();
+    let door = names.find(|it| it.object_id.0 == DOOR).unwrap();
+    assert_eq!(door.weenie_description.name, "Armory Door");
+    // It's closer than it notices players.
+    ari.pass(10);
+    assert_eq!(ari.swings(shreth.id), 0);
+
+    let received = ari
+        .player
+        .send(action(GameAction::InventoryUseEvent, &[DOOR]));
+    let received = received.await;
+    ari.received.extend(received);
+    let moves: Vec<MovementSetObjectMovement> = ari.all(S2CMessage::MovementSetObjectMovement);
+    let moves = moves.iter().filter(|it| it.object_id.0 == DOOR);
+    let poses: Vec<Option<Command>> = moves
+        .map(|it| match &it.movement_data {
+            MovementData::Type0(motion) => motion.state.forward_command.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(poses, [Some(Command::On)]);
+    ari.go(0x18C, [90.0, -157.0, 6.0]).await;
+    ari.pass(8);
+    assert!(ari.swings(shreth.id) > 0);
 }
 
 /// They gave as much in the captures.
