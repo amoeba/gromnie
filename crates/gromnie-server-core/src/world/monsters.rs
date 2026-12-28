@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::chases::Whereabouts;
+use super::clinging::Cling;
 use super::deaths::{Fate, Harm};
 use super::enchantments::Imperiled;
 use super::fights::Watched;
@@ -34,6 +35,8 @@ pub(super) struct Living {
     pub(super) spells: Vec<Arc<KnownSpell>>,
     /// What it needs to shoot, if it does that.
     pub(super) archer: Option<Archer>,
+    /// Whom it stays with, at the start of a swing.
+    pub(super) cling: Option<Cling>,
     /// How it attacks next, if it knows that already.
     pub(super) plan: Option<Plan>,
     /// Whether it's in the stance for fighting.
@@ -222,6 +225,7 @@ impl World {
                 motions: 0,
                 positions: 0,
                 idles_at: 0.0,
+                cling: None,
                 provoked_by: BTreeSet::new(),
                 regeneration: Regeneration::default(),
                 imperiled: None,

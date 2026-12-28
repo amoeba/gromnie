@@ -19,7 +19,7 @@ use crate::components;
 use crate::experience::CharacterStats;
 use crate::items::starting_items;
 use crate::name::format_character_name;
-use crate::options::ClientOptions;
+use crate::options::{ClientOptions, SHOW_HELM};
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
@@ -366,7 +366,7 @@ impl Connection {
 
     /// Change one option. Only those for chat channels, allegiances, gifts, trades,
     /// invitations to fellowships, attacks, crafting, defeats, looting corpses, being
-    /// examined and appearing offline do something here. The others are only stored: see
+    /// examined, showing the helmet and appearing offline do something here. The others are only stored: see
     /// `options`. Returns what the client is told.
     async fn handle_set_option(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some((option, on)) = protocol::parse_character_option(action_data) else {
@@ -400,7 +400,10 @@ impl Connection {
                 }
             })
             .await;
-            return Vec::new();
+            return match option {
+                SHOW_HELM => self.show_helm(on),
+                _ => Vec::new(),
+            };
         }
         let index = option.checked_sub(LISTEN_TO_GENERAL);
         let Some((channel, channel_name)) =
@@ -451,6 +454,7 @@ impl Connection {
         self.set_defeat_option(options).await;
         let kept = ClientOptions::new(first, options);
         self.save(|stats| stats.client_options = kept).await;
+        let mut outputs = self.show_helm(kept.shows_helm());
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels
@@ -459,7 +463,8 @@ impl Connection {
         })
         .await;
         let hide = options.contains(CharacterOptions2::APPEAR_OFFLINE);
-        self.handle_appear_offline(hide).await
+        outputs.extend(self.handle_appear_offline(hide).await);
+        outputs
     }
 
     /// Change and store which chat channels the player doesn't listen to.

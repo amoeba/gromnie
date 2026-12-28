@@ -16,6 +16,7 @@ use crate::skills;
 pub(crate) const UST: u32 = 20646;
 
 pub(crate) const STEEL_BAG: u32 = 20993;
+pub(crate) const PINE_BAG: u32 = 20990;
 
 /// The most that a bag is worth, as in ACE and GDLE.
 const MAX_VALUE: u32 = 75_000;
@@ -34,6 +35,7 @@ const TINKERING: [SkillId; 4] = [
 fn bag_class(material: &MaterialType) -> Option<u32> {
     match material {
         MaterialType::Steel => Some(STEEL_BAG),
+        MaterialType::Pine => Some(PINE_BAG),
         _ => None,
     }
 }

@@ -20,12 +20,20 @@ const MAX_TINKERS: u32 = 10;
 /// How much harder each of these is than the first, in tenths.
 const ATTEMPTS: [u32; MAX_TINKERS as usize] = [10, 11, 13, 16, 20, 25, 30, 35, 40, 45];
 
-const STEEL_ARMOR: u32 = 20;
+/// What a material does to an item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Effect {
+    /// Steel
+    Armor,
+    /// Pine
+    LowerValue,
+}
 
 /// A full bag of salvage and an item that it can be used on.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tinkering {
     pub(crate) skill: &'static SkillInfo,
+    effect: Effect,
     /// How hard the material is to use.
     hardness: u32,
     /// The average of the bag, and that of the item.
@@ -54,8 +62,11 @@ pub(crate) fn find(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>
 }
 
 fn plan(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>> {
-    let (skill, hardness) = match bag.own.as_ref()?.material()? {
-        MaterialType::Steel if takes_steel(item) => (SkillId::ArmorTinkering, 12),
+    let (skill, hardness, effect) = match bag.own.as_ref()?.material()? {
+        MaterialType::Steel if takes_steel(item) => (SkillId::ArmorTinkering, 12, Effect::Armor),
+        MaterialType::Pine if item.definition.value > 0 => {
+            (SkillId::ItemTinkering, 11, Effect::LowerValue)
+        }
         _ => return None,
     };
     let workmanship = item.workmanship().filter(|it| *it > 0)?;
@@ -71,6 +82,7 @@ fn plan(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>> {
     }
     Some(Ok(Tinkering {
         skill: skills::info(skill as u32)?,
+        effect,
         hardness,
         bag: bag.average_workmanship()?.into(),
         item: workmanship,
@@ -110,7 +122,14 @@ impl Tinkering {
     /// The item after this player tinkered it. `None` if that's impossible.
     pub(crate) fn improve(&self, item: &Stack, tinkerer: &str) -> Option<Stack> {
         let mut values = item.own.as_ref()?.values().clone();
-        values.armor = Some(item.definition.armor?.saturating_add(STEEL_ARMOR));
+        match self.effect {
+            Effect::Armor => values.armor = Some(item.definition.armor?.saturating_add(20)),
+            // A quarter less, rounded down as in ACE
+            Effect::LowerValue => {
+                let value = u64::from(item.definition.value) * 3 / 4;
+                values.value = Some(value.try_into().ok()?);
+            }
+        }
         values.tinkers = Some(self.tinkers + 1);
         values.tinkerer = Some(tinkerer.into());
         let own = Some(Own::new(values)?);
@@ -163,6 +182,7 @@ mod tests {
     fn tinkering(bag: f64, item: u32, tinkers: u32) -> Tinkering {
         Tinkering {
             skill: skills::info(SkillId::ArmorTinkering as u32).unwrap(),
+            effect: Effect::Armor,
             hardness: 12,
             bag,
             item,
