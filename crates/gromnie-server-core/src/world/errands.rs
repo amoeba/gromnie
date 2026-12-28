@@ -50,10 +50,14 @@ pub(crate) enum Manner {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Progress {
     pub(crate) here: Position,
+    /// Where they go.
+    pub(crate) there: Position,
     /// Whether they're as near as the client was told to go.
     pub(crate) is_near: bool,
-    /// Whether they could do it from here too, if they don't get any nearer.
-    pub(crate) is_in_reach: bool,
+    /// Whether they can do it from here if they don't get any nearer. Retail didn't have that,
+    /// but the client can stop a bit further away than the server thinks, as that doesn't
+    /// know how wide everything is, and some clients can't walk.
+    pub(crate) is_enough: bool,
 }
 
 /// Where a goal is.
@@ -97,16 +101,29 @@ impl Presence {
                 (id, at, Manner::Heal, beside(HEALING_RADIUS))
             }
         };
+        let is_near = here.is_within(reach, &at);
+        let is_enough =
+            is_near || here.can_reach(&at) && !self.closes_from_afar(state, &here, goal);
         Some(Way {
             target,
             at,
             manner,
             progress: Progress {
                 here,
-                is_near: here.is_within(reach, &at),
-                is_in_reach: here.can_reach(&at),
+                there: at,
+                is_near,
+                is_enough,
             },
         })
+    }
+
+    /// Whether it's a container, which the client closes again if the player isn't as near as
+    /// the client was told to go.
+    fn closes_from_afar(&self, state: &State, here: &Position, goal: Goal) -> bool {
+        let Goal::Use(id) = goal else {
+            return false;
+        };
+        self.container_in_sight(state, here, id).is_some()
     }
 
     /// Where a player is whom this one could deal with.
