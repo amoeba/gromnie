@@ -249,7 +249,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         attacks: attacks([5.0, 10.0]),
         spells: Vec::new(),
         drops: vec![
-            DropRecord::coins(16.0 / 185.0),
+            DropRecord::coins(16.0 / 185.0, [7, 50]),
             DropRecord::trophy(LITTLE_GREEN_SEEDS, 0.01),
             DropRecord::trophy(MORE_GREEN_SEEDS, 0.01),
         ],

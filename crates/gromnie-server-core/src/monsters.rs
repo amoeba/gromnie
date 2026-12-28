@@ -478,13 +478,14 @@ impl DropRecord {
         }
     }
 
-    /// From 5 to 50 pyreals, as in ACE for the weakest monsters (`coinRanges` in
-    /// `LootGenerationFactory.cs`). All 87 stacks that players found in the corpses of these
-    /// monsters had from 7 to 50. TODO: They're part of retail's random treasure.
-    fn coins(chance: f32) -> Self {
+    /// Pyreals: from the least to the most that players found in the corpses of that monster
+    /// in the captures. ACE has 5 to 50 for the weakest monsters (`coinRanges` in
+    /// `LootGenerationFactory.cs`), which fits all of them. TODO: They're part of retail's
+    /// random treasure.
+    fn coins(chance: f32, [least, most]: [u32; 2]) -> Self {
         Self {
-            least: 5,
-            most: 50,
+            least,
+            most,
             ..Self::trophy(PYREAL, chance)
         }
     }
@@ -1003,7 +1004,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ],
         spells: Vec::new(),
         drops: vec![
-            DropRecord::coins(14.0 / 107.0),
+            DropRecord::coins(14.0 / 107.0, [8, 48]),
             always(CHAINMAIL_GIRTH, girth),
             DropRecord::trophy(DRUDGE_CHARM, 0.02),
             DropRecord::trophy(PEPPERMINT_STICK, 0.1),
@@ -1168,7 +1169,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
             })
             .to_vec(),
         drops: vec![
-            DropRecord::coins(27.0 / 54.0),
+            DropRecord::coins(27.0 / 54.0, [8, 48]),
             DropRecord::trophy(PYREAL_MOTE, 0.005),
             DropRecord::trophy(MUD_GOLEM_HEART, 0.05),
         ],
@@ -1328,7 +1329,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
             })
             .to_vec(),
         drops: vec![
-            DropRecord::coins(1.0 / 45.0),
+            // There was only one stack, of 19, so this is how many all monsters here had.
+            DropRecord::coins(1.0 / 45.0, [7, 50]),
             DropRecord::trophy(DARK_SPECK, 7.0 / 45.0),
         ],
         idles: Vec::new(),
@@ -2303,7 +2305,7 @@ mod tests {
             assert_eq!(left[0].class, PYREAL);
             left[0].amount
         };
-        assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [5, 28, 50]);
+        assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [8, 28, 48]);
     }
 
     /// Retail's chances: those of the captures if there are enough corpses, or else ACE World's.
@@ -2364,6 +2366,29 @@ mod tests {
             assert_eq!(classes(name, 0.0).len(), drops.len(), "{name}");
         }
         assert_eq!(classes("The Chicken", 0.0), [0; 0]);
+        // At least and at most how many pyreals, from the captures
+        let amounts = |name: &str| {
+            let monster = monsters
+                .iter()
+                .find(|monster| monster.name == name)
+                .unwrap();
+            let coins = monster.drops.iter().find(|drop| drop.item == PYREAL);
+            coins.map(|coins| (coins.least, coins.most))
+        };
+        for name in ["Drudge Skulker", "Mud Golem", "Mud Golem Sludge Lord"] {
+            assert_eq!(amounts(name), Some((8, 48)), "{name}");
+        }
+        for name in [
+            "Blood Shreth",
+            "Hunter Shreth",
+            "Small Shadow Child",
+            "Small Fledgling Mukkir",
+        ] {
+            assert_eq!(amounts(name), Some((7, 50)), "{name}");
+        }
+        for name in ["Tan Rat", "Chicken"] {
+            assert_eq!(amounts(name), None, "{name}");
+        }
         // It has a bow, but that isn't for players.
         let child = monsters.iter().find(|it| it.name == "Small Shadow Child");
         assert_eq!(child.unwrap().holds, [YUMI, TRAINING_ARROW]);

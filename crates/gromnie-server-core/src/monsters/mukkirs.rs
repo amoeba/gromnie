@@ -95,7 +95,8 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
             breath(low),
         ],
         spells: Vec::new(),
-        drops: vec![DropRecord::coins(1.0 / 31.0)],
+        // There was only one stack, of 40, so this is how many all monsters here had.
+        drops: vec![DropRecord::coins(1.0 / 31.0, [7, 50])],
         idles_every: 5.0,
         idles: Vec::new(),
         holds: Vec::new(),
