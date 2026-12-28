@@ -472,12 +472,13 @@ async fn the_operator_decides_what_npcs_want() {
                  VALUES (1000001, 6, 166, '', 2, 62, 0.5, '', 0, 5, 0, 0, 0.0), (1000001, 6, 166, '', 1, 10, 0.0, 'Yes', 0, 0, 0, 0, 0.0);",
         )
         .unwrap();
-    let [_, flinrala, ..] = temporary();
+    let [greeter, flinrala, ..] = temporary();
     let npcs = dir.open().npcs().await.unwrap();
+    let emotes = |id| &npcs.iter().find(|npc| npc.id == id).unwrap().emotes;
     let mut expected = flinrala.emotes;
     expected[0].text = "It's mine.".into();
-    assert_eq!(npcs[1].emotes, expected);
-    let theirs = npcs[0].emotes.iter();
+    assert_eq!(*emotes(flinrala.id), expected);
+    let theirs = emotes(greeter.id).iter();
     let theirs = theirs.map(|emote| (emote.step, emote.action, emote.delay, emote.amount));
     assert_eq!(
         theirs.collect::<Vec<_>>(),
@@ -500,6 +501,7 @@ async fn the_operator_decides_about_quests_and_gifts() {
     // What comes after an `@` isn't part of the name.
     let is_about = |emote: &EmoteRecord| emote.text.split('@').next() == Some(QUEST);
     let mut expected = temporary();
+    expected.sort_by_key(|npc| npc.id);
     let mut changed = (0, 0);
     for emote in expected.iter_mut().flat_map(|npc| &mut npc.emotes) {
         if is_about(emote) {

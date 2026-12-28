@@ -182,6 +182,7 @@ impl Inventory {
             let definition = &item.stack.definition;
             let value = item.stack.unit_value();
             let is_wanted = definition.class != PYREAL
+                && definition.sellable != Some(0)
                 && definition.kind & terms.kinds != 0
                 && (terms.min_value..=terms.max_value).contains(&value);
             if !is_wanted {
