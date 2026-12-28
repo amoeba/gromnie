@@ -257,6 +257,17 @@ which 23 players used their key on it. These aren't in the captures, and are as 
 - Why a key does nothing: it's for another lock, or the chest is open or unlocked already.
   The key isn't used up then.
 
+**Walking away from a chest:** the client closes the window once the player is further away
+than the chest's use radius, and tells the server with another use, which closes the chest
+at once, wherever the player is, as in retail. It can't while it's busy, such as when
+the player walks to an item on the ground. Then the chest stays in use, and nobody else can
+open it, until the player uses it again, opens something else, goes out of sight or leaves
+the world. The server doesn't close it by itself. The same goes for corpses, and for the
+chests and hooks of houses. In the captures, retail didn't close chests either: 126 times, a
+player had opened one and was then 6 to 40 m away for at least 5 seconds without their
+client closing it, and its lid stayed open each time. That others couldn't open it
+meanwhile is inferred from that, not seen.
+
 What's in a chest and which key fits is in the world database (`chests` and
 `chest_contents`), which is read once: changes need a restart.
 
