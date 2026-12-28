@@ -213,7 +213,10 @@ impl Connection {
         // Clients read packets in the order in which they're built. Those who change their
         // own health, stamina or mana stand first, and see the effect before they read
         // about it. That's how most of 900 captured casts were.
-        let on_vitals = matches!(landing, Landing::Restored(..) | Landing::Moved(_));
+        // So were 7,664 casts with the gesture of Heal Other I.
+        let helps = cast.effect.helps_others() && cast.target != self.actor_identity().0;
+        let on_vitals = matches!(landing, Landing::Restored(..) | Landing::Moved(_))
+            || helps && !matches!(landing, Landing::Fizzled(_));
         let mut outputs = Vec::new();
         if on_vitals {
             outputs.extend(self.build_end_of_gesture(now));
@@ -228,6 +231,12 @@ impl Connection {
                     outputs.extend(enchantment);
                     suffix = self.describe_standing(&cast.spell, standing).await;
                 }
+                None => landing = Landing::Failed(WeenieError::ActionCancelled),
+            }
+        }
+        if let Landing::Strengthened(_) = &landing {
+            match self.enchant_other(cast).await {
+                Some(standing) => suffix = self.describe_standing(&cast.spell, standing).await,
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
@@ -268,7 +277,13 @@ impl Connection {
                 ))
             }
             Landing::Enchanted => Some(format!("You cast {spell} on yourself{suffix}")),
-            Landing::Weakened(name, _) => Some(format!("You cast {spell} on {name}{suffix}")),
+            Landing::Helped(name, points, vital) => Some(format!(
+                "With {spell} you restore {} of {vital} to {name}.",
+                count(*points)
+            )),
+            Landing::Weakened(name, _) | Landing::Strengthened(name) => {
+                Some(format!("You cast {spell} on {name}{suffix}"))
+            }
             Landing::Harmed(name, points, _) => Some(format!(
                 "With {spell} you drain {} of health from {name}.",
                 count(*points)

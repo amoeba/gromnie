@@ -32,6 +32,7 @@ use crate::combat::{
     stamina_cost, strength_factor, swing, swing_damage, swing_speed, whole_damage,
 };
 use crate::deaths::describe_kill;
+use crate::enchantments::Enchantment;
 use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
@@ -267,6 +268,8 @@ pub(crate) enum Fight {
         target: u32,
         share: f32,
     },
+    /// Another player's spell works on the player's character from now on.
+    Enchanted(Enchantment),
     /// The caster or the target reads this about a spell.
     Magic(String),
     /// Someone threw a bolt or shot an arrow.
@@ -471,11 +474,17 @@ pub(super) fn since(at: f64, now: f64) -> f64 {
 impl Session {
     /// Something in a fight that the player's client has to know.
     ///
-    /// Only the latest value of each vital waits, so there's always room for it.
+    /// Only the latest value of each vital waits, and of each spell on the character, so
+    /// there's always room for it.
     pub(super) fn tell_own(&mut self, fight: Fight) {
         if let Fight::OwnVital(index, _) = fight {
             self.fights
                 .retain(|it| !matches!(it, Fight::OwnVital(old, _) if *old == index));
+        }
+        if let Fight::Enchanted(new) = &fight {
+            let is_same = |it: &Enchantment| (it.spell, it.layer) == (new.spell, new.layer);
+            self.fights
+                .retain(|it| !matches!(it, Fight::Enchanted(old) if is_same(old)));
         }
         self.fights.push(fight);
         self.tell_about_players();

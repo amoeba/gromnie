@@ -248,6 +248,7 @@ impl Connection {
             Fight::Exhausted => self.build_status("You're exhausted!"),
             Fight::Healed { healer, amount } => self.build_healed(&healer, amount),
             Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
+            Fight::Enchanted(enchantment) => self.build_enchantment(&enchantment),
             Fight::Magic(text) => self.build_typed_textbox_string(&text, ChatFragmentType::Magic),
             Fight::Launched(flying) => self.build_launch(&flying),
             Fight::Burst(id, bolt, intensity) => self.build_burst(id, bolt, intensity),

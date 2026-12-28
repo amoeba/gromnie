@@ -3,9 +3,10 @@
 
 use std::panic::AssertUnwindSafe;
 
-use asheron_rs::enums::{DamageType, Sound, WeenieError};
+use asheron_rs::enums::{DamageType, Sound, WeenieError, WeenieErrorWithString};
 use tokio::sync::OnceCell;
 
+use super::deaths::Earned;
 use super::examine::roll;
 use super::fights::{self, Fight, MAX_WAITING};
 use super::flights::{Flying, Load, Throw};
@@ -15,8 +16,8 @@ use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
 use crate::deaths::describe_kill;
 use crate::emotes::Pose;
-use crate::enchantments::Standing;
-use crate::experience::find_vital;
+use crate::enchantments::{Enchantment, Standing};
+use crate::experience::{CharacterStats, find_vital};
 use crate::movement::{Snapshot, Stance};
 use crate::spells::{SpellEffect, SpellRecord};
 use crate::store::{Store, StoreError};
@@ -124,6 +125,10 @@ pub(crate) enum Landing {
     Enchanted,
     /// It works on this monster, next to others of its category.
     Weakened(String, Standing),
+    /// This other player got this much of this vital.
+    Helped(String, u32, &'static str),
+    /// It works on this other player once `connection::enchantments` has stored it.
+    Strengthened(String),
     /// How much the caster got.
     Drained(String, u32, Option<Kill>),
 }
@@ -157,11 +162,9 @@ impl Presence {
             .body
             .position();
         let is_own = cast.target == self.character;
-        let is_for_self = matches!(
-            cast.effect,
-            SpellEffect::RestoreSelf | SpellEffect::EnchantSelf | SpellEffect::MoveOwn
-        );
-        if is_for_self && is_own {
+        let is_for_self = cast.effect.is_for_self();
+        // As in ACE, spells for others work on the caster too. No capture shows that.
+        if is_own && (is_for_self || cast.effect.helps_others()) {
             return Ok(0.0);
         }
         let monster = state
@@ -287,9 +290,11 @@ impl Presence {
             self.work(state, now, cast)
         };
         let seen = match &landing {
-            // `State::launch` told everyone, and `show_enchanted` does once it's stored.
-            Landing::Failed(_) | Landing::Launched(_) | Landing::Enchanted => None,
-            Landing::Refused | Landing::Shielded => None,
+            // `State::launch` told everyone, and `show_enchanted` or `strengthen` do once
+            // it's stored. `help` told the others.
+            Landing::Failed(_) | Landing::Launched(_) => None,
+            Landing::Enchanted | Landing::Strengthened(_) => None,
+            Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
             Landing::Resisted(_) => there.map(|there| (there, resisted)),
             _ => {
@@ -316,13 +321,18 @@ impl Presence {
             Err(Refusal::Error(error)) => return Landing::Failed(error),
             Err(Refusal::WrongTarget(_)) => return Landing::Failed(WeenieError::TargetNotAcquired),
         }
+        if cast.effect.helps_others() && cast.target != self.character {
+            return self.help(state, now, cast);
+        }
         let Some(session) = state.sessions.get(&self.character) else {
             return Landing::Failed(WeenieError::ActionCancelled);
         };
         let traits = &session.details.traits;
         let missing = |vital: usize| traits.max_vitals[vital].saturating_sub(traits.vitals[vital]);
-        if cast.effect == SpellEffect::RestoreSelf
-            && let Some((vital, name)) = find_vital(cast.spell.vital)
+        if matches!(
+            cast.effect,
+            SpellEffect::RestoreSelf | SpellEffect::RestoreOther
+        ) && let Some((vital, name)) = find_vital(cast.spell.vital)
         {
             let restored = state.restore(now, self.character, vital, cast.spell.points(roll()));
             return Landing::Restored(restored.unwrap_or_default(), name);
@@ -343,7 +353,10 @@ impl Presence {
             return Landing::Moved([(lost, from_name), (gained, to_name)]);
         }
         let missing = missing(HEALTH);
-        if cast.effect == SpellEffect::EnchantSelf {
+        if matches!(
+            cast.effect,
+            SpellEffect::EnchantSelf | SpellEffect::StrengthenOther
+        ) {
             return Landing::Enchanted;
         }
         if cast.effect == SpellEffect::Bolt {
@@ -408,6 +421,98 @@ impl Presence {
         });
         state.restore(now, me, HEALTH, gained);
         Landing::Drained(name, gained, kill)
+    }
+}
+
+impl Presence {
+    /// A helpful spell gets to another player, or a monster. Nobody resists those.
+    fn help(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
+        let me = self.character;
+        let gone = Landing::Failed(WeenieError::TargetNotAcquired);
+        let Some(caster) = state.sessions.get(&me) else {
+            return gone;
+        };
+        let name = caster.avatar.name.clone();
+        let status = caster.avatar.killer_status;
+        if let Some(monster) = state.monsters.living(cast.target) {
+            // In 11 captured casts, players read that at the end. ACE refuses to cast it.
+            let refused = Fight::Refused {
+                error: WeenieErrorWithString::YouFailToAffectWithBeneficialSpells,
+                name: monster.name.clone(),
+            };
+            if let Some(caster) = state.sessions.get_mut(&me) {
+                caster.tell_own(refused);
+            }
+            return Landing::Refused;
+        }
+        let Some(target) = self.find_patient(state, cast.target) else {
+            return gone;
+        };
+        let target_name = target.avatar.name.clone();
+        let there = *target.body.position();
+        if let Err(mismatch) = status.may_help(target.avatar.killer_status) {
+            state.refuse_hit(me, cast.target, fights::Refusal::Mismatch(mismatch));
+            return Landing::Refused;
+        }
+        if cast.effect == SpellEffect::StrengthenOther {
+            return Landing::Strengthened(target_name);
+        }
+        let Some((vital, vital_name)) = find_vital(cast.spell.vital) else {
+            return gone;
+        };
+        let points = state.restore(now, cast.target, vital, cast.spell.points(roll()));
+        let points = points.unwrap_or_default();
+        let seen = effect(cast.target, cast.spell.script as i32, 0.0);
+        state.show_fight(&there, Some(me), &seen);
+        // Players also read that they got nothing: 772 times in the captures.
+        let text = format!(
+            "{name} casts {} and restores {} of your {vital_name}.",
+            cast.spell.name,
+            count(points)
+        );
+        state.tell_target(cast.target, text);
+        Landing::Helped(target_name, points, vital_name)
+    }
+
+    /// How long the target of a helpful spell has been played, in seconds, if the spell can
+    /// still work.
+    pub(crate) fn age_of_helped(&self, now: f64, cast: &Cast) -> Option<u32> {
+        let state = self.world()?;
+        // A death has to be stored first, as that ends all spells.
+        let earned = state.earned.get(&cast.target);
+        if earned.is_some_and(Earned::has_died) {
+            return None;
+        }
+        let caster = state.sessions.get(&self.character)?;
+        let target = self.find_patient(&state, cast.target)?;
+        let status = target.avatar.killer_status;
+        caster.avatar.killer_status.may_help(status).ok()?;
+        target.details.age(now)
+    }
+
+    /// A helpful spell on another player is stored now, with these stats. It works, and
+    /// everyone else near sees it.
+    pub(crate) fn strengthen(
+        &self,
+        now: f64,
+        cast: &Cast,
+        stats: &CharacterStats,
+        enchantment: Enchantment,
+        text: String,
+    ) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        state.set_stats(now, cast.target, stats);
+        let Some(there) = state.place_of(cast.target) else {
+            return;
+        };
+        let seen = effect(cast.target, cast.spell.script as i32, 0.0);
+        state.show_fight(&there, Some(self.character), &seen);
+        if let Some(target) = state.sessions.get_mut(&cast.target) {
+            target.tell_own(Fight::Enchanted(enchantment));
+        }
+        state.tell_target(cast.target, text);
     }
 }
 

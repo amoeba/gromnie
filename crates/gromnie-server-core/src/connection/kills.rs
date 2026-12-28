@@ -50,6 +50,8 @@ impl Connection {
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
         };
+        // From then on, someone else can put a spell on the character.
+        self.show_stats(&stats);
         drop(locks);
         self.pass_up(id, earned.own_experience()).await;
         let mut outputs = self.settle_gain(&stats, before, gained);
@@ -119,15 +121,14 @@ impl Connection {
         }
     }
 
-    /// The character just got this much experience, and these stats are stored. `before` was
-    /// its `granted_level` until then. Returns what the client is told.
+    /// The character just got this much experience, and these stats are stored and shown.
+    /// `before` was its `granted_level` until then. Returns what the client is told.
     pub(super) fn settle_gain(
         &mut self,
         stats: &CharacterStats,
         before: u32,
         gained: u64,
     ) -> Vec<Vec<u8>> {
-        self.show_stats(stats);
         for talk in &mut self.flow.talks {
             talk.last = stats.clone();
         }

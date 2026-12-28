@@ -352,6 +352,7 @@ impl Connection {
         };
         self.world.forget_waiting(id, waited.into());
         let gained = new.total_experience - old.total_experience;
+        self.show_stats(&new);
         let mut outputs = self.settle_gain(&new, old.granted_level(), gained);
         let text = format!(
             "Your Vassals have produced experience points for you. Taking your skills as a leader into account, you gain {} xp.",

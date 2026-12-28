@@ -108,6 +108,10 @@ pub(crate) enum SpellEffect {
     EnchantOther = 6,
     /// Turns one of the caster's vitals into another.
     MoveOwn = 7,
+    /// Gives a player health, stamina or mana.
+    RestoreOther = 8,
+    /// Changes the same for a player as `EnchantSelf` does for the caster.
+    StrengthenOther = 9,
 }
 
 /// `AttribDownRed`, `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
@@ -149,11 +153,24 @@ const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
 const MAX_LASTS: u32 = 86_400;
 
+impl SpellEffect {
+    /// Whether it's for the caster alone.
+    pub(crate) fn is_for_self(self) -> bool {
+        matches!(self, Self::RestoreSelf | Self::EnchantSelf | Self::MoveOwn)
+    }
+
+    /// Whether it does any player good.
+    pub(crate) fn helps_others(self) -> bool {
+        matches!(self, Self::RestoreOther | Self::StrengthenOther)
+    }
+}
+
 impl SpellRecord {
     /// What casting it does, and how that looks. `None` if nobody can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         use SpellEffect::{
-            Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreSelf,
+            Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreOther, RestoreSelf,
+            StrengthenOther,
         };
         let effects = [
             RestoreSelf,
@@ -163,11 +180,13 @@ impl SpellRecord {
             EnchantSelf,
             EnchantOther,
             MoveOwn,
+            RestoreOther,
+            StrengthenOther,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
             Bolt => self.bolt().is_some(),
-            EnchantSelf => {
+            EnchantSelf | StrengthenOther => {
                 let change = self.change();
                 let is_known = change.is_of_skill()
                     || change.is_of_attribute()
@@ -176,7 +195,7 @@ impl SpellRecord {
                 is_known && self.lasts > 0
             }
             EnchantOther => self.change().works_on_monsters() && self.lasts > 0,
-            RestoreSelf => find_vital(self.vital).is_some(),
+            RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
             Harm | DrainHealth => true,
         };
@@ -450,12 +469,18 @@ pub fn temporary() -> [SpellRecord; 41] {
 /// The bolts of level II have the times of level I. TODO: Players make another gesture first,
 /// for which there's nothing here, as none can learn them.
 ///
+/// Those of the spells for other players are from fewer than ten casts of Heal Other I, 4 of Armor
+/// Other I, and 46 of any level with the gesture of Invulnerability Other I.
+///
 /// For a spell that only items have, it's what the spell changes. In the captures, the armor of
 /// items with Impenetrability II was 50 better while it worked, and clients were told that each
 /// attribute was 15 better.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
-    use SpellEffect::{Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreSelf};
+    use SpellEffect::{
+        Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreOther, RestoreSelf,
+        StrengthenOther,
+    };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
         effect: effect as u32,
@@ -583,6 +608,25 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: -10.0,
             ..weakening(words, category, script, spell)
         };
+    // What spells for another player have in common. Everything else is as in the same
+    // spell for the caster.
+    let on_other = |effect: SpellEffect, gesture: Command, times: [f32; 2], spell| SpellRecord {
+        effect: effect as u32,
+        mana: 10,
+        range: 5.0,
+        range_per_skill: 1.0,
+        gesture: gesture as u32,
+        lands: times[0],
+        recovers: times[1],
+        ..spell
+    };
+    let like = |id| SpellRecord {
+        id: spell.id,
+        ..castable(SpellRecord {
+            id,
+            ..spell.clone()
+        })
+    };
     match spell.id {
         1328 => of_items(AttributeId::Strength, SpellCategory::StrengthRaising, spell),
         1350 => of_items(
@@ -602,6 +646,18 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         ),
         1422 => of_items(AttributeId::Focus, SpellCategory::FocusRaising, spell),
         1446 => of_items(AttributeId::Self_, SpellCategory::SelfRaising, spell),
+        5 => SpellRecord {
+            loss: 0.0, // Also in the client's table
+            ..on_other(RestoreOther, Command::MagicHeal, [0.59, 1.11], like(6))
+        },
+        17 => SpellRecord {
+            loss: 0.01,
+            ..on_other(StrengthenOther, Command::MagicBonus, [0.56, 1.37], like(18))
+        },
+        23 => SpellRecord {
+            loss: 0.01,
+            ..on_other(StrengthenOther, Command::MagicClap, [0.94, 0.56], like(24))
+        },
         6 => SpellRecord {
             mana: 15,
             script: HEALTH_UP,
@@ -875,7 +931,10 @@ const COLUMNS: [(&str, Column); 28] = [
         ),
     ),
     ("place", Column::Number(0, u32::MAX)),
-    ("effect", Column::Number(0, SpellEffect::MoveOwn as u32)),
+    (
+        "effect",
+        Column::Number(0, SpellEffect::StrengthenOther as u32),
+    ),
     ("mana", ANY),
     ("loss", Column::Real(0, 1)),
     ("power", ANY),
