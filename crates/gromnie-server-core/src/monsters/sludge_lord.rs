@@ -45,7 +45,8 @@ pub(super) fn monster(golem: MonsterRecord) -> MonsterRecord {
         melee_defense: 23,
         missile_defense: 34,
         magic_defense: 55,
-        melee_attack: 48,
+        // 5, and a third of 100 strength and 40 coordination
+        melee_attack: 52,
         war_magic: 70,
         strength: 100,
         quickness: 30,
