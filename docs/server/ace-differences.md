@@ -60,7 +60,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 
 | What | Retail, from captures | ACE | Where in ACE | PR |
 | --- | --- | --- | --- | --- |
-| Rounding when a spell gives more experience | Cuts off the fraction: 4% more than 125,000 is 129,999. That fits 7,939 kills in 138 captures, and rounding fits 37 | Rounds to the nearest: 130,000 | `WorldObjects/Player_Xp.cs`, `EarnXP` | #PRNUM |
+| Rounding when a spell gives more experience | Cuts off the fraction: 4% more than 125,000 is 129,999. That fits 7,939 kills in 138 captures, and rounding fits 37 | Rounds to the nearest: 130,000 | `WorldObjects/Player_Xp.cs`, `EarnXP` | #504 |
 | Share of the experience with nine fellows | 31.1%: 465 gains fit that, and none fits 30%. The client's table has it too | 30% | `Entity/Fellowship.cs` | #416 |
 | Experience that a vassal generates for its patron | 50% + 22.5% x Loyalty / 291. Loyalty first grows by days since the oath / 730 x hours played since then / 720, each at most 1, and is rounded. That fits 632 gains of 45 vassals within 2 points. In others, the shown Loyalty can be out of date, or vassals of their own add something | Always counts both times as the longest, which fits none of these gains. Doesn't round Loyalty | `Managers/AllegianceManager.cs`, `DoPassXP` | #462 |
 | Experience that a patron generates out of what its vassals gave it | 5.5% x Loyalty / 291, with the same Loyalty: 1,821 of 1,845 gains, but only of 4 patrons | 16% + 8% x Loyalty / 291, with the longest times | `Managers/AllegianceManager.cs`, `DoPassXP` | #462 |
