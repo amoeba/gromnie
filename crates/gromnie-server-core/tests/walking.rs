@@ -283,7 +283,7 @@ async fn who_never_arrives_gets_an_answer_and_stops() {
         (put(apples, test.ari, 0), vec![failed]),
     ] {
         ari.send(message).await;
-        assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 15);
+        assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 2);
         let received = ari.wake().await;
         assert!(stops(&received, test.ari));
         assert_eq!(without_motions(received), answer);
@@ -778,7 +778,7 @@ async fn a_player_follows_someone_who_walks_away() {
     ari.pushed();
     let received = ari.wake().await;
     assert_eq!(without_motions(received), []);
-    assert!(ari.conn.wakes_in().unwrap().as_secs() > 10);
+    assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 2);
     walk_to(&test, &mut ari, 1, 6.5).await;
     assert_eq!(test.has().await, []);
 
@@ -921,7 +921,8 @@ async fn asking_too_often_for_a_trade_does_not_start_a_walk() {
         let received = ari.send(open(bo)).await;
         assert!(opcodes(&received).contains(&MOTION));
     }
-    ari.wake().await;
+    test.server.wait(15);
+    ari.woken().await;
     let received = ari.send(open(bo)).await;
     // The 15 seconds were enough for another one, which is this.
     assert!(opcodes(&received).contains(&MOTION));

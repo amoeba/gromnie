@@ -67,7 +67,7 @@ impl Connection {
         let inventory = inventory.ok_or(WeenieError::None)??;
         let presence = self.presence.as_ref();
         let progress = presence.and_then(|it| it.progress_to(Goal::Use(on)));
-        if !progress.is_some_and(|it| it.is_in_reach) {
+        if !progress.is_some_and(|it| it.is_enough) {
             return Err(WeenieError::YouHaveMovedTooFar);
         }
         let exchange = inventory.use_once(key);
