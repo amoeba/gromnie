@@ -69,6 +69,8 @@ const REGENERATION: u32 = 165;
 const FESTER: u32 = 171;
 const MAGIC_YIELD: u32 = 280;
 const WEAKNESS: u32 = 3;
+/// Spells that last for a minute, and do someone else no good.
+const WEAKENING: [u32; 5] = [IMPERIL, FIRE_VULNERABILITY, FESTER, MAGIC_YIELD, WEAKNESS];
 const BLOOD_DRINKER: u32 = 35;
 const FOCUS: u32 = 1421;
 const WILLPOWER: u32 = 1445;
@@ -294,11 +296,46 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyFloat::HealthRate as u32,
             1.1,
         ),
+        IMPERIL => (
+            SpellCategory::ArmorLowering,
+            EnchantmentTypeFlags::BODY_ARMOR_VALUE,
+            0,
+            -20.0,
+        ),
+        FIRE_VULNERABILITY => (
+            SpellCategory::FireVulnerability,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::ResistFire as u32,
+            1.1,
+        ),
+        FESTER => (
+            SpellCategory::HealthDecelerating,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::HealthRate as u32,
+            0.91,
+        ),
+        MAGIC_YIELD => (
+            SpellCategory::MagicDefenseLowering,
+            EnchantmentTypeFlags::SKILL,
+            SkillId::MagicDefense as u32,
+            -10.0,
+        ),
+        WEAKNESS => (
+            SpellCategory::StrengthLowering,
+            EnchantmentTypeFlags::ATTRIBUTE,
+            AttributeId::Strength as u32,
+            -10.0,
+        ),
         other => panic!("{other}"),
     };
+    let is_good = !WEAKENING.contains(&spell);
     assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
-    assert_eq!(enchantment.power_level, 1);
+    let power = match spell {
+        IMPERIL | FIRE_VULNERABILITY | FESTER => 25,
+        _ => 1,
+    };
+    assert_eq!(enchantment.power_level, power);
     assert_eq!(enchantment.has_equipment_set, 1);
     assert_eq!(enchantment.equipment_set, Some(EquipmentSet::None));
     let degrades = (enchantment.degrade_modifier, enchantment.degrade_limit);
@@ -313,7 +350,12 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
         }
         _ => EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::ADDITIVE,
     };
-    let kind = kind | how | EnchantmentTypeFlags::BENEFICIAL;
+    let good = if is_good {
+        EnchantmentTypeFlags::BENEFICIAL
+    } else {
+        EnchantmentTypeFlags::empty()
+    };
+    let kind = kind | how | good;
     assert_eq!(change.type_, kind);
     assert_eq!((change.key, change.value), (key, value));
     Enchanted(spell, enchantment.duration, -enchantment.start_time)
@@ -1490,7 +1532,7 @@ async fn killers_can_resist_spells() {
     for attribute in [4, 5] {
         stats.attributes[attribute].innate = 100_000;
     }
-    for spell in [HARM_OTHER, SHOCK_WAVE] {
+    for spell in [HARM_OTHER, SHOCK_WAVE, IMPERIL] {
         let (mut mage, mut bo, id) = Mage::facing_bo(stats.clone(), true).await;
         mage.cast(spell, id).await;
         let mut told = answers(&mage.ari.wake().await);
@@ -1504,7 +1546,8 @@ async fn killers_can_resist_spells() {
         let text = "You resist the spell cast by Ari";
         assert!(seen.contains(&Says(MAGIC, text.into())), "{seen:?}");
         assert!(seen.contains(&Sound(id, Sound::ResistSpell)), "{seen:?}");
-        assert!(!seen.iter().any(|it| matches!(it, Vital(..))), "{seen:?}");
+        let is_hurt = |it: &Answer| matches!(it, Vital(..) | Enchanted(..));
+        assert!(!seen.iter().any(is_hurt), "{seen:?}");
     }
 }
 
@@ -1541,54 +1584,158 @@ async fn spells_do_nothing_to_those_who_just_died() {
     bo.send(pk_lite()).await;
     bo.wake().await;
     mage.ari.pushed();
-    let begins = mage.cast(HARM_OTHER, id).await;
-    assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
-    bo.pushed();
-    let told = answers(&mage.ari.wake().await);
-    assert!(told.contains(&Effect(id, 0x33, 1.0)), "{told:?}");
-    assert!(!told.iter().any(|it| matches!(it, Says(..))), "{told:?}");
-    let seen = answers(&bo.pushed());
-    let error = Error(WeenieError::LifestoneMagicProtectsYou);
-    assert!(seen.contains(&error), "{seen:?}");
-    assert!(!seen.iter().any(|it| matches!(it, Vital(..))), "{seen:?}");
+    for spell in [HARM_OTHER, IMPERIL] {
+        let begins = mage.cast(spell, id).await;
+        assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+        bo.pushed();
+        let told = answers(&mage.ari.wake().await);
+        assert!(told.contains(&Effect(id, 0x33, 1.0)), "{told:?}");
+        assert!(!told.iter().any(|it| matches!(it, Says(..))), "{told:?}");
+        let seen = answers(&bo.pushed());
+        let error = Error(WeenieError::LifestoneMagicProtectsYou);
+        assert!(seen.contains(&error), "{seen:?}");
+        assert!(
+            !seen
+                .iter()
+                .any(|it| matches!(it, Vital(..) | Enchanted(..))),
+            "{seen:?}"
+        );
+        mage.ari.wake().await;
+    }
 }
 
 /// As in ACE, that's only refused once the spell would work, and costs mana.
 #[tokio::test]
 async fn nobody_can_harm_other_players() {
-    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
-    let begins = mage.cast(HARM_OTHER, id).await;
-    assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
-    bo.pushed();
-    let told = mage.ari.wake().await;
-    let own = WeenieErrorWithString::YouFailToAffectYouAreNotPK;
-    assert_eq!(refusals(&told), [(own, "Bo".into())]);
-    let told = answers(&told);
-    assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 40));
-    let seen = bo.pushed();
-    let theirs = WeenieErrorWithString::FailsToAffectYouTheyAreNotPK;
-    assert_eq!(refusals(&seen), [(theirs, "Ari".into())]);
-    let seen = answers(&seen);
-    assert!(!seen.iter().any(|it| matches!(it, Vital(..) | Effect(..))));
-    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+    for (spell, recovers) in [(HARM_OTHER, 0.86), (IMPERIL, 0.61)] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+        let begins = mage.cast(spell, id).await;
+        assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+        bo.pushed();
+        let told = mage.ari.wake().await;
+        let own = WeenieErrorWithString::YouFailToAffectYouAreNotPK;
+        assert_eq!(refusals(&told), [(own, "Bo".into())]);
+        let told = answers(&told);
+        assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 40));
+        let seen = bo.pushed();
+        let theirs = WeenieErrorWithString::FailsToAffectYouTheyAreNotPK;
+        assert_eq!(refusals(&seen), [(theirs, "Ari".into())]);
+        let seen = answers(&seen);
+        assert!(
+            !seen
+                .iter()
+                .any(|it| matches!(it, Vital(..) | Effect(..) | Enchanted(..)))
+        );
+        assert_eq!(mage.wait(recovers).await, [Done(WeenieError::None)]);
+    }
 }
 
-/// They don't work on players yet.
+/// What the target gets, in this order, is what retail sent for spells like these of higher
+/// levels: the order in about 1,150 cases, and the texts in more than 40,000.
 #[tokio::test]
-async fn players_are_no_targets_for_spells_that_weaken() {
-    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
-    for (spell, name) in [
-        (IMPERIL, "Imperil Other I"),
-        (FIRE_VULNERABILITY, "Fire Vulnerability Other I"),
-        (FESTER, "Fester Other I"),
-        (MAGIC_YIELD, "Magic Yield Other I"),
-        (WEAKNESS, "Weakness Other I"),
+async fn spells_weaken_another_killer() {
+    for (spell, name, script, [lands, recovers]) in [
+        (IMPERIL, "Imperil Other I", 0x38, [0.94, 0.61]),
+        (
+            FIRE_VULNERABILITY,
+            "Fire Vulnerability Other I",
+            0x2C,
+            [0.94, 0.61],
+        ),
+        (FESTER, "Fester Other I", 0x26, [0.49, 1.25]),
+        (MAGIC_YIELD, "Magic Yield Other I", 0x17, [0.56, 0.69]),
+        (WEAKNESS, "Weakness Other I", 0x07, [0.56, 0.69]),
     ] {
-        let text = format!("{name} cannot be cast on Bo.");
-        let refused = [Status(text), Done(WeenieError::None)];
-        assert_eq!(mage.cast(spell, id).await, refused);
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+        let me = mage.me;
+        for (mana, suffix) in [(40, String::new()), (30, format!(", refreshing {name}"))] {
+            let begins = mage.cast(spell, id).await;
+            assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+            bo.pushed();
+            let expected = [
+                Vital(CurVitalId::CurrentMana, mana),
+                Says(MAGIC, format!("You cast {name} on Bo{suffix}")),
+                Stands(me, StanceMode::Magic),
+                Effect(id, script, 0.0),
+            ];
+            assert_eq!(mage.wait(lands).await, expected);
+            let expected = [
+                Effect(id, script, 0.0),
+                Enchanted(spell, 60.0, 0.0),
+                Says(MAGIC, format!("Ari cast {name} on you{suffix}")),
+            ];
+            let seen = answers(&bo.pushed());
+            assert_eq!(seen[..3], expected, "{seen:?}");
+            assert_eq!(mage.wait(recovers).await, [Done(WeenieError::None)]);
+        }
+        // It's stored for Bo, and not for Ari.
+        let store = &mage.test.store.inner;
+        let stats = store.get_stats(id).await.unwrap().unwrap();
+        assert_ne!(stats.enchantments, Default::default());
+        let own = store.get_stats(me).await.unwrap().unwrap();
+        assert_eq!(own.enchantments, Default::default());
+
+        // Bo's client hears when it's over.
+        let mut told = Vec::new();
+        for _ in 0..7 {
+            mage.test.server.wait(10);
+            told.extend(answers(&bo.send(loaded()).await));
+            if bo.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+                told.extend(answers(&bo.woken().await));
+            }
+        }
+        let ends = [Expired(spell), Sound(id, Sound::SpellExpire)];
+        assert!(told.windows(2).any(|it| *it == ends), "{told:?}");
     }
-    assert_eq!(answers(&bo.pushed()), []);
+}
+
+/// As in ACE (`CreatePlayerSpell` in `Player_Magic.cs`), a spell that weakens someone counts
+/// as a hit, unless they resist it.
+#[tokio::test]
+async fn nobody_gets_away_after_a_spell_that_weakens() {
+    for resists in [false, true] {
+        let mut stats = healthy(400);
+        if resists {
+            // Magic Defense comes from focus and self.
+            for attribute in [4, 5] {
+                stats.attributes[attribute].innate = 100_000;
+            }
+        }
+        let (mut mage, mut bo, id) = Mage::facing_bo(stats, true).await;
+        mage.cast(WEAKNESS, id).await;
+        mage.wait(0.56).await;
+        mage.ari.wake().await;
+        for player in [&mut mage.ari, &mut bo] {
+            player.pushed();
+            let recall = action(GameAction::CharacterTeleToLifestone, &[]);
+            let told = answers(&player.send(recall).await);
+            let refused = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+            assert_eq!(told.contains(&refused), !resists, "{told:?}");
+        }
+    }
+}
+
+/// After the first spell, logging off takes a while. TODO: Harm Other I works meanwhile, and
+/// these should too.
+#[tokio::test]
+async fn nobody_is_weakened_while_they_log_off() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    mage.cast(WEAKNESS, id).await;
+    mage.wait(0.56).await;
+    mage.ari.wake().await;
+    bo.start_log_off().await;
+    bo.pushed();
+    mage.ari.pushed();
+    mage.cast(IMPERIL, id).await;
+    let told = mage.wait(0.94).await;
+    assert!(
+        told.contains(&Error(WeenieError::TargetNotAcquired)),
+        "{told:?}"
+    );
+    let is_told = |it: &Answer| matches!(it, Enchanted(..) | Says(..) | Effect(..));
+    assert!(!told.iter().any(is_told), "{told:?}");
+    let seen = answers(&bo.pushed());
+    assert!(!seen.iter().any(is_told), "{seen:?}");
 }
 
 /// The order is that of 7,664 casts with the same gesture in retail captures. The texts are

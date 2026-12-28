@@ -136,7 +136,7 @@ impl Presence {
 mod tests {
     use std::sync::Arc;
 
-    use asheron_rs::enums::DamageType;
+    use asheron_rs::enums::{DamageLocation, DamageType};
 
     use super::*;
     use crate::appearance::CharacterSetup;
@@ -144,6 +144,7 @@ mod tests {
     use crate::spells::temporary as spells;
     use crate::store::{MemoryStore, Played};
     use crate::world::World;
+    use crate::world::casting::Cast;
 
     fn player() -> (Arc<World>, Presence) {
         let world = Arc::new(World::new());
@@ -234,6 +235,76 @@ mod tests {
         let highest = state.sessions[&1].details.traits.max_vitals;
         assert!(highest[1] < stats.max_vital(1));
         assert_eq!(state.fellowships.max_vitals_of(1), Some(highest));
+    }
+
+    #[test]
+    fn spells_weaken_what_a_player_can_do() {
+        let (world, player) = player();
+        let mut stats = CharacterStats::new();
+        for attribute in &mut stats.attributes {
+            attribute.innate = 100;
+        }
+        player.set_stats(0.0, &stats);
+        let abilities = |world: &World| {
+            let state = world.lock();
+            let session = &state.sessions[&1];
+            let chest = DamageLocation::Chest;
+            let from = *session.body.position();
+            let (armor, _) = session.protection(&chest, DamageType::FIRE, &from);
+            let target = state.target(0.0, 1, DamageType::FIRE).unwrap();
+            let stats = &session.details.stats;
+            let healing = stats.enchantments.healing();
+            let magic_defense = target.magic_defense;
+            (
+                armor,
+                target.resistance,
+                healing,
+                magic_defense,
+                stats.attribute(0),
+            )
+        };
+        let (armor, fire, healing, magic_defense, strength) = abilities(&world);
+        assert_eq!((armor, healing, strength), (0.0, 1.0, 100));
+        for spell in spells() {
+            if [25, 21, 171, 280, 3].contains(&spell.id) {
+                stats.enchantments.add(Enchantment::cast(&spell, 2, 0));
+            }
+        }
+        player.set_stats(0.0, &stats);
+        let weaker = (-20.0, fire * 1.1, 0.91, magic_defense - 10, 90);
+        assert_eq!(abilities(&world), weaker);
+    }
+
+    /// The store can take its time with the spell, and someone else kills the target or
+    /// the caster meanwhile.
+    #[test]
+    fn a_spell_that_weakens_does_not_keep_the_dead_waiting() {
+        for dead in [None, Some(1), Some(2)] {
+            let (world, player) = player();
+            let stats = CharacterStats::new();
+            let fellow = Fellow::new(2, "Bo", &stats);
+            let setup = CharacterSetup::default();
+            let played = Played::default();
+            let _bo = world.enter(0.0, fellow, setup, String::new(), stats.clone(), played);
+            if let Some(dead) = dead {
+                world.lock().earned.entry(dead).or_default().die(true, None);
+            }
+            let spell = spells().into_iter().find(|it| it.id == 3).unwrap();
+            let (effect, pose) = spell.effect().unwrap();
+            let enchantment = Enchantment::cast(&spell, 1, 0);
+            let cast = Cast {
+                spell,
+                effect,
+                pose,
+                target: 2,
+                skill: 100,
+                fizzles: false,
+            };
+            player.enchant_other(1.0, &cast, &stats, enchantment, String::new());
+            let state = world.lock();
+            let waits = [1, 2].map(|id| state.sessions[&id].cannot_escape(2.0));
+            assert_eq!(waits, [dead != Some(1), dead != Some(2)]);
+        }
     }
 
     /// The skulker has 58 with a strength of 70 and a coordination of 90 in ACE World: 5, and

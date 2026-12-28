@@ -64,7 +64,7 @@ impl Connection {
         Some((self.build_enchantment(&enchantment), standing))
     }
 
-    /// Put a helpful spell on another player's character, store that, and show it to everyone
+    /// Put a spell on another player's character, store that, and show it to everyone
     /// but the caster. Returns how it gets along with others. `None` if that fails.
     pub(super) async fn enchant_other(&mut self, cast: &Cast) -> Option<Standing> {
         let target = cast.target;
@@ -74,14 +74,14 @@ impl Connection {
         let age = self
             .presence
             .as_ref()?
-            .age_of_helped((self.now_fn)(), cast)?;
+            .age_of_target((self.now_fn)(), cast)?;
         let enchantment = Enchantment::cast(&cast.spell, id, age);
         let change = |stats: &mut CharacterStats| stats.enchantments.add(enchantment.clone());
         let (stats, (enchantment, standing)) = self.update_stats(target, change).await?;
         let suffix = self.describe_standing(&cast.spell, standing).await;
         let text = format!("{name} cast {} on you{suffix}", cast.spell.name);
         let presence = self.presence.as_ref()?;
-        presence.strengthen((self.now_fn)(), cast, &stats, enchantment, text);
+        presence.enchant_other((self.now_fn)(), cast, &stats, enchantment, text);
         Some(standing)
     }
 

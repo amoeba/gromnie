@@ -234,7 +234,7 @@ impl Connection {
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
-        if let Landing::Strengthened(_) = &landing {
+        if let Landing::EnchantedOther(_) = &landing {
             match self.enchant_other(cast).await {
                 Some(standing) => suffix = self.describe_standing(&cast.spell, standing).await,
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
@@ -281,7 +281,7 @@ impl Connection {
                 "With {spell} you restore {} of {vital} to {name}.",
                 count(*points)
             )),
-            Landing::Weakened(name, _) | Landing::Strengthened(name) => {
+            Landing::Weakened(name, _) | Landing::EnchantedOther(name) => {
                 Some(format!("You cast {spell} on {name}{suffix}"))
             }
             Landing::Harmed(name, points, _) => Some(format!(
