@@ -28,18 +28,18 @@ impl State {
             return Vec::new();
         }
         self.refresh_all_merits(now, self.allegiances.involved(earner));
-        let passed = self.allegiances.pass_up(now, earner, experience);
-        for (step, received) in &passed {
+        let mut passed = self.allegiances.pass_up(now, earner, experience);
+        for (step, received) in &mut passed {
             let session = self.sessions.get_mut(&step.patron);
-            // TODO: patrons who aren't in the world get it when they come back.
-            if let Some(session) = session.filter(|it| it.leaves_at.is_none())
-                && *received > 0
-            {
+            let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
+                step.waits = *received;
+                self.allegiances.wait(step.patron, *received);
+                continue;
+            };
+            if *received > 0 {
                 session.tell_about_players();
-                self.earned
-                    .entry(step.patron)
-                    .or_default()
-                    .receive(*received);
+                let earned = self.earned.entry(step.patron).or_default();
+                earned.receive(*received);
             }
         }
         passed.into_iter().map(|(step, _)| step).collect()
@@ -48,7 +48,8 @@ impl State {
 
 impl World {
     /// This character earned experience, and that's stored. Give its patron some of that.
-    /// If the store fails, only the total that the vassal passed up lacks it.
+    /// If the store fails, that's lost for patrons who aren't in the world, and for the
+    /// total that the vassal passed up.
     pub(crate) async fn pass_up(
         &self,
         store: &dyn Store,
@@ -65,5 +66,10 @@ impl World {
             return Ok(());
         }
         store.pass_up(&passed).await
+    }
+
+    /// The character has the experience that waited for it.
+    pub(crate) fn forget_waiting(&self, character: u32) {
+        self.lock().allegiances.forget_waiting(character);
     }
 }

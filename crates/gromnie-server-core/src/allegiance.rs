@@ -265,6 +265,20 @@ impl Allegiances {
         }
     }
 
+    /// This member has more experience waiting for it.
+    pub(crate) fn wait(&mut self, id: u32, experience: u64) {
+        if let Some(member) = self.members.get_mut(&id) {
+            let more = u32::try_from(experience).unwrap_or(u32::MAX);
+            member.record.waiting = member.record.waiting.saturating_add(more);
+        }
+    }
+
+    pub(crate) fn forget_waiting(&mut self, id: u32) {
+        if let Some(member) = self.members.get_mut(&id) {
+            member.record.waiting = 0;
+        }
+    }
+
     /// Everyone whose merits count when this member earns something.
     pub(crate) fn involved(&self, id: u32) -> Vec<u32> {
         let line: Vec<u32> = self.line(id).collect();
@@ -324,6 +338,7 @@ impl Allegiances {
             vassal,
             patron,
             generated,
+            waits: 0,
         };
         Some((step, received))
     }
@@ -1076,6 +1091,7 @@ mod tests {
             gender: 1,
             oath: patron.map(|patron| oath(id, patron)),
             merits: Merits::default(),
+            waiting: 0,
         }
     }
 

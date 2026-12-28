@@ -308,6 +308,20 @@ impl Store for TestStore {
         self.inner.swear(vassal, oath)
     }
 
+    fn waiting_experience(&self, id: u32) -> StoreFuture<'_, u32> {
+        self.inner.waiting_experience(id)
+    }
+
+    fn collect_experience<'a>(
+        &'a self,
+        id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.collect_experience(id, old, new, experience)
+    }
+
     fn pass_up<'a>(&'a self, passed: &'a [PassedUp]) -> StoreFuture<'a, ()> {
         self.inner.pass_up(passed)
     }
