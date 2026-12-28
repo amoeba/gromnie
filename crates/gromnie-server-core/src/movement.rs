@@ -32,7 +32,7 @@ const REACH: f64 = 5.0;
 /// doesn't know how wide everything is. In the retail captures from Darktide, about 90% of
 /// the players who had been walked somewhere stood no further away than this and the
 /// distance that they were sent to.
-const TOUCHING: f64 = 1.5;
+pub(crate) const TOUCHING: f64 = 1.5;
 /// How far someone who becomes a Player Killer Lite can be from where they started, in
 /// meters. It's GDLE's limit for recalls (`SetupRecall` in `UseManager.cpp`). In the
 /// retail captures, 3.68 m was near enough and 5.67 m wasn't.
@@ -284,7 +284,7 @@ impl Position {
         }
     }
 
-    fn is_within(&self, range: f64, other: &Self) -> bool {
+    pub(crate) fn is_within(&self, range: f64, other: &Self) -> bool {
         self.is_connected_to(other, 2) && self.distance(other) <= range
     }
 

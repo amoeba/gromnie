@@ -12,6 +12,7 @@ use asheron_rs::enums::{
     WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
+use common::allegiance::events;
 use common::contracts::*;
 use common::examining::event;
 use common::items::*;
@@ -456,6 +457,39 @@ async fn players_walk_up_to_the_chest_with_their_key() {
     let received = ari.send(stand_at(1, [x, y + 4.2, z])).await;
     assert!(is_text(&received));
     assert_eq!(test.classes().await, [0; 0]);
+}
+
+/// Clients close a container when there's more between it and the player than its use
+/// radius, which is 1 m. A human and the chest reach 0.679 m and 0.45 m from their centers.
+#[tokio::test]
+async fn the_chest_only_opens_where_the_client_keeps_it_open() {
+    let test = with_chest(2.3).await;
+    let key = test.give(KEY, 1).await;
+    let mut ari = test.play().await;
+    let [x, y, z] = SPAWN;
+    let walks = |received: &[Received]| opcodes(received).contains(&MOTION);
+    // With the key first, and then to open it
+    let received = ari.send(use_key(key, CHEST)).await;
+    assert!(walks(&received));
+    assert_eq!(test.classes().await, [KEY]);
+    ari.send(stand_at(1, [x, y + 0.2, z])).await;
+    assert_eq!(test.classes().await, [0; 0]);
+    ari.send(stand_at(2, [x, y, z])).await;
+    let received = ari.send(use_chest()).await;
+    assert!(walks(&received));
+    let contents = GameEvent::ItemOnViewContents as u32;
+    assert!(events(&received, contents).is_empty());
+    let received = ari.send(stand_at(3, [x, y + 0.2, z])).await;
+    assert_eq!(events(&received, contents).len(), 1);
+}
+
+#[tokio::test]
+async fn nobody_walks_to_a_chest_that_is_near() {
+    let test = with_chest(2.1).await;
+    let key = test.give(KEY, 1).await;
+    let mut ari = test.play().await;
+    assert_eq!(tell(&mut ari, use_key(key, CHEST)).await, unlocked(key));
+    open(&mut ari).await;
 }
 
 #[tokio::test]

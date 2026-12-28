@@ -94,6 +94,10 @@ pub(crate) enum Kind {
     Hook(Hook),
 }
 
+/// How far a chest reaches from its center, in meters: the radius of its setup in
+/// `client_portal.dat`. Both kinds here have the same (0x0200007C and 0x02000A97).
+pub(crate) const CHEST_WIDTH: f64 = 0.45;
+
 impl Kind {
     /// How close players have to be to use it, in meters. It's what retail said.
     /// `None` for what can't be used.

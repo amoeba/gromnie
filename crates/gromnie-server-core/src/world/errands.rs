@@ -5,7 +5,7 @@
 
 use super::fights::Fight;
 use super::{Presence, State};
-use crate::movement::Position;
+use crate::movement::{Position, TOUCHING};
 use crate::portals;
 
 /// How close players have to be to NPCs to use them, in meters. It's what retail
@@ -64,31 +64,37 @@ struct Way {
     progress: Progress,
 }
 
+/// How far apart the centers of a player and of something else can be if there's this much
+/// space in between, and nobody knows how wide it is.
+fn beside(radius: f32) -> f64 {
+    f64::from(radius) + TOUCHING
+}
+
 impl Presence {
     /// `None` if the client can't know of such a thing, or it's gone.
     fn way_to(&self, state: &State, goal: Goal) -> Option<Way> {
         let here = *state.sessions.get(&self.character)?.body.position();
-        let (target, at, manner, radius) = match goal {
+        let (target, at, manner, reach) = match goal {
             Goal::Use(id) => {
-                let (at, manner, radius) = self.way_to_use(state, &here, id)?;
-                (id, at, manner, radius)
+                let (at, manner, reach) = self.way_to_use(state, &here, id)?;
+                (id, at, manner, reach)
             }
             Goal::PickUp(id) => {
                 let at = self.lying_in_sight(state, id)?.position;
-                (id, at, Manner::PickUp, ITEM_RADIUS)
+                (id, at, Manner::PickUp, beside(ITEM_RADIUS))
             }
             Goal::Give(id) => {
                 let npc = self.npc_in_sight(&here, id).map(|npc| npc.position);
                 let at = npc.or_else(|| self.place_of(state, &here, id))?;
-                (id, at, Manner::Give, ITEM_RADIUS)
+                (id, at, Manner::Give, beside(ITEM_RADIUS))
             }
             Goal::Trade(id) => {
                 let at = self.place_of(state, &here, id)?;
-                (id, at, Manner::Trade, ITEM_RADIUS)
+                (id, at, Manner::Trade, beside(ITEM_RADIUS))
             }
             Goal::Heal(id) => {
                 let at = self.place_of(state, &here, id)?;
-                (id, at, Manner::Heal, HEALING_RADIUS)
+                (id, at, Manner::Heal, beside(HEALING_RADIUS))
             }
         };
         Some(Way {
@@ -97,7 +103,7 @@ impl Presence {
             manner,
             progress: Progress {
                 here,
-                is_near: here.is_beside(&at, radius),
+                is_near: here.is_within(reach, &at),
                 is_in_reach: here.can_reach(&at),
             },
         })
@@ -109,26 +115,28 @@ impl Presence {
         Some(*partner.body.position())
     }
 
-    /// `None` if there's nothing with this ID that can be used.
+    /// Where it is, and how far from its center players can be to use it right away. `None`
+    /// if there's nothing with this ID that can be used.
     fn way_to_use(
         &self,
         state: &State,
         here: &Position,
         id: u32,
-    ) -> Option<(Position, Manner, f32)> {
+    ) -> Option<(Position, Manner, f64)> {
         if let Some(way) = self.way_to_container(state, here, id) {
             return Some(way);
         }
         if let Some(portal) = self.portal_in_sight(here, id) {
-            return Some((portal.position, Manner::Enter, portals::USE_RADIUS));
+            let reach = beside(portals::USE_RADIUS);
+            return Some((portal.position, Manner::Enter, reach));
         }
         if let Some(fixture) = self.fixture_in_sight(here, id) {
             let radius = fixture.kind.use_radius()?;
             let from_center = fixture.kind.use_radius_from_center()?;
-            return Some((fixture.position, Manner::Use(radius), from_center));
+            return Some((fixture.position, Manner::Use(radius), beside(from_center)));
         }
         let npc = self.npc_in_sight(here, id)?;
-        Some((npc.position, Manner::Use(NPC_RADIUS), NPC_RADIUS))
+        Some((npc.position, Manner::Use(NPC_RADIUS), beside(NPC_RADIUS)))
     }
 
     /// `None` if the goal is gone.

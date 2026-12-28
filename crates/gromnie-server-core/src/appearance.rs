@@ -67,6 +67,11 @@ pub(crate) struct Appearance {
 }
 
 impl Appearance {
+    /// How far the character reaches from its center, in meters.
+    pub(crate) fn width(&self) -> f64 {
+        body_for(self.setup.heritage_group, self.setup.gender).width()
+    }
+
     /// What's different from the setup.
     pub(crate) fn description(&self) -> ObjDesc {
         let look = self.look.as_ref();
@@ -114,6 +119,13 @@ impl HeritageBody {
         };
         let scale = f64::from(self.scale_percent) / 100.0;
         (centers.map(|center| center * scale), radius * scale)
+    }
+
+    /// How far the character reaches from its center, in meters, for how near the client
+    /// says that it is to something. In all of those setups, it's this much more than the
+    /// radius of the spheres.
+    pub(crate) fn width(&self) -> f64 {
+        self.spheres().1 * std::f64::consts::SQRT_2
     }
 }
 
@@ -211,6 +223,10 @@ mod tests {
             let is = |value: f64, expected: f64| (value - expected).abs() < 1e-9;
             assert!(is(center, top), "{heritage}, {gender}: {center}");
             assert!(is(radius, wide), "{heritage}, {gender}: {radius}");
+        }
+        // The radius of the setups of a human and of an Olthoi, with its scale
+        for (heritage, width) in [(1, 0.679), (12, 0.919 * 0.9)] {
+            assert!((body_for(heritage, 1).width() - width).abs() < 0.001);
         }
     }
 

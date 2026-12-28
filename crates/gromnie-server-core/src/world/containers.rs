@@ -20,20 +20,36 @@ use super::{Presence, State};
 use crate::chests::Capacity;
 use crate::hooks::{self, Hook};
 use crate::items::Item;
-use crate::movement::Position;
+use crate::movement::{Position, TOUCHING};
 
 /// A container in the world, whatever it is.
 pub(super) struct Container {
     pub(super) name: String,
     pub(super) position: Position,
-    /// How near someone has to be to use it, in meters.
+    /// How near someone has to be to use it, in meters: that's the space between them.
     pub(super) radius: f32,
+    /// How far it reaches from its center, in meters, if that's known.
+    pub(super) width: Option<f64>,
 }
 
 impl Container {
-    /// Whether someone here is near enough to use it and what's in it.
-    fn is_near(&self, here: &Position) -> bool {
-        here.can_reach(&self.position) || here.is_beside(&self.position, self.radius)
+    /// How far the center of a player who reaches `width` meters from there can be from the
+    /// container's. The client closes the container if it's any further, which it checks
+    /// about once a second (`gmExternalContainerUI` of the client from September 2013, in
+    /// Mag-nus/acclient-AI-RE).
+    ///
+    /// In the retail captures, players never opened one from further away without a walk.
+    /// They were even told to walk when their center was further than the use radius from
+    /// the container's, which was over right away. TODO: do that too: they turn to it then.
+    fn reach(&self, width: f64) -> f64 {
+        let widths = self.width.map_or(TOUCHING, |own| own + width);
+        f64::from(self.radius) + widths
+    }
+
+    /// Whether someone here is near enough to use it and what's in it. That's also so for
+    /// those who can't get any nearer: see `errands`.
+    fn is_near(&self, here: &Position, width: f64) -> bool {
+        here.can_reach(&self.position) || here.is_within(self.reach(width), &self.position)
     }
 }
 
@@ -231,10 +247,11 @@ impl Presence {
         state: &State,
         here: &Position,
         id: u32,
-    ) -> Option<(Position, Manner, f32)> {
+    ) -> Option<(Position, Manner, f64)> {
         let container = self.container_in_sight(state, here, id)?;
-        let radius = container.radius;
-        Some((container.position, Manner::Use(radius), radius))
+        let session = state.sessions.get(&self.character)?;
+        let reach = container.reach(session.avatar.appearance.width());
+        Some((container.position, Manner::Use(container.radius), reach))
     }
 
     /// Open a container, or close it if the player looks into it already. Then tell the
@@ -245,6 +262,7 @@ impl Presence {
         let session = state.sessions.get(&self.character);
         let session = session.filter(|session| session.token == self.token)?;
         let here = *session.body.position();
+        let width = session.avatar.appearance.width();
         let container = self.container_in_sight(&state, &here, id);
         let Some(container) = container else {
             self.contents = contents;
@@ -256,7 +274,7 @@ impl Presence {
             state.close(now, id);
             return Some(Opening::Closed);
         }
-        let refusal = if !container.is_near(&here) {
+        let refusal = if !container.is_near(&here, width) {
             Some(Opening::TooFar)
         } else if let Some(denied) = state.denies(self.character, id) {
             Some(denied)
@@ -333,8 +351,9 @@ impl Presence {
             // It was closed since then, so the item can be anywhere.
             return None;
         }
-        let here = state.sessions.get(&self.character)?.body.position();
-        let is_near = state.container(id)?.is_near(here);
+        let session = state.sessions.get(&self.character)?;
+        let width = session.avatar.appearance.width();
+        let is_near = state.container(id)?.is_near(session.body.position(), width);
         let reached = Reached {
             container: id,
             room: state.room(id),
