@@ -8,7 +8,7 @@ use asheron_rs::enums::PacketHeaderFlags;
 
 use super::Connection;
 use super::state::Phase;
-use crate::protocol::{ClientPacket, ParsedLoginRequest, parse_connect_response};
+use crate::protocol::{ClientPacket, ParsedLoginRequest, parse_connect_response, read_c2s_packet};
 
 /// How long a client that says goodbye with a plain checksum, as retail clients
 /// did when they quit, has to prove that it wasn't. Those that are still there
@@ -105,6 +105,12 @@ impl Connection {
         }
         if flags == PacketHeaderFlags::LOGIN_REQUEST {
             return self.log_in_again(datagram, packet);
+        }
+        // Retail clients sent about 4 in 10 requests like this, without anything else.
+        if flags == PacketHeaderFlags::REQUEST_RETRANSMIT {
+            let missing = read_c2s_packet(datagram).and_then(|it| it.retransmit_sequences);
+            let resent = missing.map(|missing| self.resend(&missing.list, false));
+            return Admission::Answered(resent.unwrap_or_default());
         }
         if flags.contains(PacketHeaderFlags::DISCONNECT) && self.flow.leaves_at.is_none() {
             self.log("DISCONNECT received, but it isn't encrypted");

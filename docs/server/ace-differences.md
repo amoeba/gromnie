@@ -90,6 +90,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Reaching the limit of hooks in use, and getting below it | The empty hooks are hidden (15 of 15 times), and shown again (21 of 21) | Only the texts about the limit | `WorldObjects/Player_Inventory.cs`, `DoHandleActionPutItemInContainer` | #506 |
 | `@house hooks on` and `off` | No text: 83 of 83 times | "Your hooks are set to visible." or "invisible" | `WorldObjects/Player_House.cs`, `HandleActionSetHooksVisible` | #506 |
 | Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |
+| Time in the header of a packet that's sent again | When it was sent again: 885 of 889 | When it was first sent | `Network/NetworkSession.cs`, `Retransmit` | #511 |
 | Adding a contract (`SendClientContractTracker`) | Both flags are 1, for deleting and for showing: 167 times | Both are 0 | `WorldObjects/Managers/ContractManager.cs` | #314 |
 | The stage of a contract that counts something, at 0 | 4, as if it was counted on from there: 5 for 1, 6 for 2 and so on | 2 (`InProgress`), and then 5 for 1 | `Network/Structure/ContractTracker.cs` | #501 |
 | Reason when a gift is refused | The error's number, in the refusal of the item too | `None` in the refusal of the item | `WorldObjects/Player_Inventory.cs` | #297 |

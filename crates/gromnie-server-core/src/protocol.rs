@@ -42,6 +42,8 @@ use crate::towns::StartingTown;
 
 pub const PACKET_HEADER_SIZE: usize = PacketHeader::BASE_SIZE;
 const FRAGMENT_HEADER_SIZE: usize = 16;
+/// What the header's checksum is worked out with, instead of the checksum itself.
+const CHECKSUM_PLACEHOLDER: u32 = 0xBADD_70DD;
 /// Retail clients never sent more than 484 bytes in a packet. ACE takes 1,024.
 pub const MAX_C2S_PACKET_SIZE: usize = 1024;
 // Kept for the unchanged local binary API; all core parsing uses the typed
@@ -525,7 +527,7 @@ pub fn build_s2c_fragment_packet_from_fragments(
     let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + body.len());
     buf.extend_from_slice(&meta.sequence.to_le_bytes());
     buf.extend_from_slice(&flags.bits().to_le_bytes());
-    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes());
+    buf.extend_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
     buf.extend_from_slice(&meta.server_id.to_le_bytes());
     buf.extend_from_slice(&meta.time.to_le_bytes());
     buf.extend_from_slice(&(body.len() as u16).to_le_bytes());
@@ -550,6 +552,25 @@ pub fn build_s2c_fragment_packet_from_fragments(
     buf
 }
 
+/// A packet that was sent before, to send it again at `time`. Only the header
+/// changes, with the flag that says so. The payload's checksum stays encrypted with
+/// the same key.
+///
+/// In the retail captures, these had the time when they were sent again. ACE leaves
+/// the old one.
+pub(crate) fn resend_s2c_packet(datagram: &[u8], time: u16) -> Option<Vec<u8>> {
+    let mut header = PacketHeader::read(&mut Cursor::new(datagram)).ok()?;
+    let sealed = header.checksum;
+    header.checksum = CHECKSUM_PLACEHOLDER;
+    let payload = sealed.wrapping_sub(checksum(&encode_message(&header)));
+    header.flags |= PacketHeaderFlags::RETRANSMISSION;
+    header.time = time;
+    header.checksum = payload.wrapping_add(checksum(&encode_message(&header)));
+    let mut again = encode_message(&header);
+    again.extend_from_slice(datagram.get(PACKET_HEADER_SIZE..)?);
+    Some(again)
+}
+
 /// Build a plain (unencrypted) C2S packet: 20-byte header + payload.
 /// Used by the headless test client; framing stays in core.
 pub fn build_c2s_packet(
@@ -564,7 +585,7 @@ pub fn build_c2s_packet(
     let mut buf = Vec::with_capacity(PACKET_HEADER_SIZE + payload.len());
     buf.extend_from_slice(&sequence.to_le_bytes());
     buf.extend_from_slice(&flags.bits().to_le_bytes());
-    buf.extend_from_slice(&0xbadd70dd_u32.to_le_bytes()); // checksum placeholder
+    buf.extend_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
     buf.extend_from_slice(&recipient_id.to_le_bytes());
     buf.extend_from_slice(&time.to_le_bytes());
     buf.extend_from_slice(&size.to_le_bytes());
@@ -596,7 +617,7 @@ pub fn build_c2s_fragment_packet(
     let packet = C2SPacket {
         sequence,
         flags: PacketHeaderFlags::BLOB_FRAGMENTS,
-        checksum: 0xbadd70dd,
+        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: client_id,
         time_since_last_packet: 0,
         size: fragment_size as u16,
@@ -652,7 +673,7 @@ pub fn build_connect_request_packet(params: ConnectRequestParams) -> Vec<u8> {
     let packet = S2CPacket {
         sequence: params.sequence,
         flags: PacketHeaderFlags::CONNECT_REQUEST,
-        checksum: 0xbadd70dd,
+        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: params.server_id,
         time_since_last_packet: params.time,
         size: 32,
@@ -695,7 +716,7 @@ pub fn build_s2c_ack_packet(
     let packet = S2CPacket {
         sequence,
         flags: PacketHeaderFlags::ACK_SEQUENCE,
-        checksum: 0xbadd70dd,
+        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: server_id,
         time_since_last_packet: time,
         size: 4,
@@ -732,7 +753,7 @@ pub fn build_s2c_time_sync_packet(
     let packet = S2CPacket {
         sequence,
         flags: PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
-        checksum: 0xbadd70dd,
+        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: server_id,
         time_since_last_packet: server_time as u64 as u16,
         size: 8,
@@ -773,7 +794,7 @@ pub fn build_s2c_echo_response_packet(
     let packet = S2CPacket {
         sequence,
         flags: PacketHeaderFlags::ECHO_RESPONSE | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
-        checksum: 0xbadd70dd,
+        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: server_id,
         time_since_last_packet: time,
         size: 8,
@@ -899,14 +920,10 @@ fn parse_connect_response_inner(datagram: &[u8]) -> Option<u64> {
     packet.connect_response
 }
 
-/// The client's time in a packet with an echo request, which can come with
-/// anything else that a packet holds.
-pub fn parse_echo_request(datagram: &[u8]) -> Option<f32> {
-    safe_parse(|| {
-        C2SPacket::read(&mut Cursor::new(datagram))
-            .ok()
-            .and_then(|packet| packet.echo_time)
-    })
+/// Everything in a packet from a client, but only the first of its fragments. All of
+/// that can come together.
+pub(crate) fn read_c2s_packet(datagram: &[u8]) -> Option<C2SPacket> {
+    safe_parse(|| C2SPacket::read(&mut Cursor::new(datagram)).ok())
 }
 
 /// Whether all that a packet holds is how many bytes the client received, and
@@ -986,7 +1003,7 @@ impl ClientPacket {
         }
         let mut plain_header = [0; PACKET_HEADER_SIZE];
         plain_header.copy_from_slice(&datagram[..PACKET_HEADER_SIZE]);
-        plain_header[8..12].copy_from_slice(&0xBADD_70DD_u32.to_le_bytes());
+        plain_header[8..12].copy_from_slice(&CHECKSUM_PLACEHOLDER.to_le_bytes());
 
         let has_fragments = header.flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS);
         let (fragments, payload) = if has_fragments {

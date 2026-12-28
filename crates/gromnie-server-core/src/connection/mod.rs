@@ -90,6 +90,7 @@ use asheron_rs::enums::CharacterErrorType;
 use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::enums::PropertyInt64;
 use asheron_rs::network::packet::PacketHeader;
+use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::readers::ACDataType;
 
 use crate::appearance::Appearance;
@@ -378,6 +379,11 @@ impl Connection {
             datagram.len()
         ));
 
+        let contents = protocol::read_c2s_packet(datagram);
+        if let Some(contents) = &contents {
+            outputs.extend(self.hear_of_deliveries(contents));
+        }
+
         if self.flow.phase == Phase::Refused {
             self.log("the client knows that it can't log in");
             self.end();
@@ -396,7 +402,7 @@ impl Connection {
         }
 
         self.count_time();
-        outputs.extend(self.handle_packet(datagram, packet).await);
+        outputs.extend(self.handle_packet(datagram, packet, contents).await);
         // This comes last, so that logging off doesn't wait for the store.
         if self.count_time() {
             let (id, _) = self.actor_identity();
@@ -405,18 +411,38 @@ impl Connection {
         outputs
     }
 
+    /// See which of our packets the client has, and send those again that it misses.
+    /// That can come together with anything else.
+    fn hear_of_deliveries(&mut self, contents: &C2SPacket) -> Vec<Vec<u8>> {
+        if let Some(sequence) = contents.ack_sequence {
+            self.flow.sent.acknowledge(sequence);
+        }
+        match &contents.retransmit_sequences {
+            Some(missing) => self.resend(&missing.list, true),
+            None => Vec::new(),
+        }
+    }
+
     /// Handle a packet from the client that doesn't end the session.
-    async fn handle_packet(&mut self, datagram: &[u8], packet: ClientPacket) -> Vec<Vec<u8>> {
+    async fn handle_packet(
+        &mut self,
+        datagram: &[u8],
+        packet: ClientPacket,
+        contents: Option<C2SPacket>,
+    ) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         // The client can ask for an echo in any packet of an open session.
-        if let Some(client_time) = protocol::parse_echo_request(datagram) {
+        if let Some(client_time) = contents.and_then(|contents| contents.echo_time) {
             outputs.push(self.build_echo_response(client_time));
         }
 
         let Some(mut fragments) = packet.fragments else {
             // Pings without a message: the client sends these in every phase.
-            let pings = PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ECHO_REQUEST;
-            if packet.header.flags.intersects(pings) {
+            // Nor is there more to do about lost packets.
+            let done = PacketHeaderFlags::TIME_SYNC
+                | PacketHeaderFlags::ECHO_REQUEST
+                | PacketHeaderFlags::REQUEST_RETRANSMIT;
+            if packet.header.flags.intersects(done) {
                 return outputs;
             }
             if packet

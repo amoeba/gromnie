@@ -348,8 +348,9 @@ async fn plain_pings_are_fine_but_do_not_count() {
     let ack = forge(&packet(0x4000, &[0; 4]));
     let request = forge(&packet(0x1000, &[1, 0, 0, 0, 9, 0, 0, 0]));
     let command = forge(&packet(0x0040_0000, &[0; 8]));
-    for datagram in [ack, request, command] {
-        assert!(!player.deliver(&datagram).await);
+    // Only the one that asks for a packet again gets an answer.
+    for (datagram, answered) in [(ack, false), (request, true), (command, false)] {
+        assert_eq!(player.deliver(&datagram).await, answered);
         assert!(!player.conn.trusts_sender());
     }
     assert!(!player.log().contains("DROPPED"));
