@@ -8,10 +8,11 @@
 
 use std::time::Duration;
 
-use asheron_rs::enums::{CurVitalId, PropertyInt, Sound, WeenieError};
+use asheron_rs::enums::{PropertyInt, Sound, WeenieError};
 
 use super::Connection;
 use super::waking::time_left;
+use crate::experience::find_vital;
 use crate::items::{Definition, is_item_id};
 
 // How long each part takes, in seconds: medians of at least 570 in the captures.
@@ -69,11 +70,7 @@ struct Food {
 impl Food {
     /// `None` if nobody can eat it, or if it isn't known what it does.
     fn of(definition: &Definition) -> Option<Self> {
-        let (vital, vital_name) = match CurVitalId::try_from(definition.vital?).ok()? {
-            CurVitalId::CurrentHealth => (0, "health"),
-            CurVitalId::CurrentStamina => (1, "stamina"),
-            CurVitalId::CurrentMana => (2, "mana"),
-        };
+        let (vital, vital_name) = find_vital(definition.vital?)?;
         let sound = definition.use_sound;
         Some(Self {
             vital,
