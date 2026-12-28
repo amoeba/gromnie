@@ -34,6 +34,7 @@ pub(super) const SCALE: u32 = 0x80;
 pub(super) const SOUND_TABLE: u32 = 0x800;
 pub(super) const EFFECT_TABLE: u32 = 0x1000;
 pub(super) const POSITION: u32 = 0x8000;
+pub(super) const TRANSLUCENCY: u32 = 0x4_0000;
 
 // Which fields a PublicWeenieDesc has. asheron-rs has no names for them either.
 // These are from ACProtocol's protocol.xml, and ACE's WeenieHeaderFlag has the same.

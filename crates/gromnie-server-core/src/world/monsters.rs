@@ -27,6 +27,8 @@ pub(super) struct Living {
     /// players.
     pub(super) placed: Arc<Monster>,
     pub(super) health: u32,
+    pub(super) stamina: u32,
+    pub(super) mana: u32,
     pub(super) fate: Fate,
     pub(super) harm: Harm,
     /// What it does, if it's in a fight.
@@ -223,6 +225,8 @@ impl World {
             let living = Living {
                 placed: monster.clone(),
                 health: monster.max_health,
+                stamina: monster.max_stamina,
+                mana: monster.max_mana,
                 fate: Fate::Alive,
                 harm: Harm::default(),
                 stage: None,

@@ -201,7 +201,7 @@ async fn the_operator_can_change_what_monsters_cast_hold_and_look_like() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "UPDATE monster_definitions SET war_magic = 70, temporary = 0 WHERE class = {1};
+            "UPDATE monster_definitions SET war_magic = 70, stamina = 130, mana = 20, translucency = 0.25, temporary = 0 WHERE class = {1};
              UPDATE monster_spells SET chance = 0.5, temporary = 0 WHERE class = {1} AND spell = 58;
              INSERT INTO monster_spells (class, spell, chance, lands, lasts) VALUES ({0}, 27, 1.0, 0.25, 0.5);
              UPDATE monster_textures SET new = 7, temporary = 0 WHERE class = {1} AND part = 0 AND old = 0x18BA;
@@ -217,6 +217,7 @@ async fn the_operator_can_change_what_monsters_cast_hold_and_look_like() {
         lasts: 0.5,
     });
     third.war_magic = 70;
+    (third.stamina, third.mana, third.translucency) = (130, 20, 0.25);
     third.spells[0].chance = 0.5;
     third.textures[0].new = 7;
     first.holds = [12741, 31717].map(|item| HoldRecord { item }).to_vec();
@@ -330,6 +331,9 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_definitions SET name = ''",
         "UPDATE monster_definitions SET health = 0",
         "UPDATE monster_definitions SET level = -1",
+        "UPDATE monster_definitions SET stamina = -1",
+        "UPDATE monster_definitions SET mana = -1",
+        "UPDATE monster_definitions SET translucency = 1.1",
         "UPDATE monster_definitions SET scale = 9e999",
         "UPDATE monster_definitions SET palette = 4294967296",
         "UPDATE monster_attacks SET command = 65536",

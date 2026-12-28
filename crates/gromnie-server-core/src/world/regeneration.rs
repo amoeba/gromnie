@@ -2,6 +2,8 @@
 
 use super::State;
 use super::fights::Fight;
+use super::healing::{MANA, STAMINA};
+use crate::monsters::Monster;
 use crate::regeneration::{MONSTERS, Regeneration, rates};
 
 impl State {
@@ -48,13 +50,25 @@ impl State {
             let max = living.monster.max_health;
             let beats = living.regeneration.beats(now);
             let before = living.health;
-            let rate = MONSTERS * f64::from(living.affected_by(now).healing());
+            let [rate, stamina, mana] = MONSTERS;
+            let rate = rate * f64::from(living.affected_by(now).healing());
             living.health = living.regeneration.gain(0, rate, beats, [before, max]);
             if living.health > before {
                 living.harm.heal(living.health - before, max - before);
             }
-            if living.health >= max {
-                // It starts to count when something hurts it.
+            let Monster {
+                max_stamina,
+                max_mana,
+                ..
+            } = *living.monster;
+            let from = [living.stamina, max_stamina];
+            living.stamina = living.regeneration.gain(STAMINA, stamina, beats, from);
+            let from = [living.mana, max_mana];
+            living.mana = living.regeneration.gain(MANA, mana, beats, from);
+            let is_full =
+                living.health >= max && living.stamina >= max_stamina && living.mana >= max_mana;
+            if is_full {
+                // It starts to count when it loses something.
                 living.regeneration = Regeneration::default();
             }
         }

@@ -10,7 +10,7 @@ use asheron_rs::messages::s2c::ItemCreateObject;
 use asheron_rs::types::{ObjDesc, ObjectId, Subpalette, TextureMapChange};
 
 use super::Connection;
-use super::npcs::{Creature, describe_creature};
+use super::npcs::{Creature, TRANSLUCENCY, describe_creature};
 use crate::looks::tables::{plain_description, without_type};
 use crate::monsters::Monster;
 use crate::movement::Sequences;
@@ -50,7 +50,7 @@ pub(super) fn looks(monster: &Monster) -> ObjDesc {
 /// Unlike retail, this leaves out how it moves. In a fight, the client sees that with its
 /// next swing.
 fn describe(monster: &Monster, sequences: &Sequences) -> ItemCreateObject {
-    describe_creature(Creature {
+    let mut object = describe_creature(Creature {
         id: monster.id,
         class: monster.class,
         name: &monster.name,
@@ -72,7 +72,13 @@ fn describe(monster: &Monster, sequences: &Sequences) -> ItemCreateObject {
         // Some kinds were always on the radar, not only while they moved.
         radar: RadarBehavior::ShowMovement,
         radar_color: None,
-    })
+    });
+    if monster.translucency > 0.0 {
+        let body = &mut object.physics_description;
+        body.flags |= TRANSLUCENCY;
+        body.translucency = Some(monster.translucency);
+    }
+    object
 }
 
 impl Connection {

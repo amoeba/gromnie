@@ -48,6 +48,8 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         kind: 89, // Mukkir
         level: 30,
         health: 88,
+        stamina: 265,
+        mana: 90,
         melee_defense: 150,
         missile_defense: 140,
         magic_defense: 150,
@@ -110,6 +112,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         scale: 0.75,
         base_palette: 0x0400_1EE3,
         palette: 0x0400_1EE3,
+        translucency: 0.0,
         textures: Vec::new(),
         cell: 0xACB5_0027,
         x: 98.7595,
