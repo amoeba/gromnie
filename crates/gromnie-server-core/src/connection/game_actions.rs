@@ -20,7 +20,7 @@ use crate::experience::CharacterStats;
 use crate::items::definitions::starting_weapon;
 use crate::items::starting_items;
 use crate::name::format_character_name;
-use crate::options::{ACCEPT_ALL_INVITATIONS, ClientOptions, SHOW_HELM};
+use crate::options::{ACCEPT_ALL_INVITATIONS, ClientOptions, SHARE_LOOT, SHOW_HELM};
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
@@ -409,6 +409,10 @@ impl Connection {
                     self.accept_all_invitations(on);
                     Vec::new()
                 }
+                SHARE_LOOT => {
+                    self.offer_loot(on);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             };
         }
@@ -462,6 +466,7 @@ impl Connection {
         let kept = ClientOptions::new(first, options);
         self.save(|stats| stats.client_options = kept).await;
         self.accept_all_invitations(kept.accepts_all_invitations());
+        self.offer_loot(kept.shares_loot());
         let mut outputs = self.show_helm(kept.shows_helm());
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);

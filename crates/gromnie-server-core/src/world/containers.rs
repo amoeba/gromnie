@@ -162,12 +162,14 @@ impl State {
     }
 
     /// Whether this character may open a container that nobody else looks into, or what
-    /// they're told if not. This uses up the permission of a corpse's owner, if they need
-    /// that.
+    /// they're told if not. Fellows can loot each other's kills if both share loot. This uses
+    /// up the permission of a corpse's owner, if they need that.
     fn may_open(&mut self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
         let may_loot = self.corpses.may_loot(now, character, id);
         may_loot.or_else(|refused| {
-            let is_let = self.use_permit(now, character, id);
+            let killer = self.corpses.killer(id);
+            let shares = killer.is_some_and(|it| self.fellowships.share_loot(it, character));
+            let is_let = shares || self.use_permit(now, character, id);
             if is_let { Ok(()) } else { Err(refused) }
         })?;
         self.chests.may_open(now, character, id)?;

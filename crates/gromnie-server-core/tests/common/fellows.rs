@@ -7,6 +7,14 @@ use super::allegiance::{events, words};
 use super::items::read;
 use super::*;
 
+/// Whether the player shares loot, from the next fellowship on.
+pub async fn share_loot(player: &mut Player, on: bool) {
+    // ShareFellowshipLoot in ACE's CharacterOption, which is off at first
+    let option = GameAction::CharacterPlayerOptionChangedEvent as u32;
+    let data = words(&[0x11, on.into()]);
+    player.send(game_action(option, &data)).await;
+}
+
 /// Both are in a fellowship from here on, which `leader` founded.
 pub async fn found_fellowship(leader: &mut Player, other: &mut Player, id: u32, shares: bool) {
     // A name with 2 letters, and whether they share experience
