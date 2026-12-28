@@ -128,14 +128,11 @@ async fn new_mages_start_with_what_their_spells_need() {
 
 #[tokio::test]
 async fn new_healers_start_with_a_kit_or_two() {
+    const HEALING: u32 = SkillId::Healing as u32;
     let kits = |skills| extra(HeritageGroup::Sho, skills);
-    let healing = SkillId::Healing as u32;
     assert_eq!(kits(&[(HEALING, TRAINED)]).await, [(KIT, 1)]);
     assert_eq!(kits(&[(HEALING, SPECIALIZED)]).await, [(KIT, 1); 2]);
-    assert_eq!(healing, HEALING);
 }
-
-const HEALING: u32 = SkillId::Healing as u32;
 
 /// The captures had nine heritages with such a weapon. None was Umbraen (`Shadowbound`) or
 /// Penumbraen, so theirs is only from ACE.

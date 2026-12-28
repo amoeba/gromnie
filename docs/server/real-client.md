@@ -23,8 +23,8 @@ Without `--fresh`, `start` keeps earlier characters. Use `enter-world` to play
 the selected one. `cargo xtask client --help` lists every command.
 
 Characters have plain faces and no hair until you import what players can look
-like. `--fresh` deletes that, so do it after `start` and before entering the
-world:
+like, and those that you create before that never get the clothes that they chose.
+`--fresh` deletes that import, so do it after `start` and before `create-character`:
 
 ```bash
 DATA_DIR=target/client-harness/data cargo run -p gromnie-server -- \
