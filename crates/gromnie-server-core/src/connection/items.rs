@@ -542,7 +542,7 @@ impl Connection {
     ) -> ItemCreateObject {
         let position = self.presence.as_ref().and_then(Presence::footing);
         let place = match item.worn_in() {
-            Some(slots) => Place::On(character_id, slots, position, hand(slots), 0),
+            Some(slots) => Place::On(character_id, slots, position, item.hand(), 0),
             None => Place::In(container_id(item.container, character_id)),
         };
         describe(item, place, contents)
@@ -783,7 +783,9 @@ impl Connection {
                 if from_ground {
                     outputs.extend(self.build_item_taken(id));
                 }
-                outputs.extend(self.build_worn(id, wear.slot));
+                let hand = after.iter().find(|item| item.id == id);
+                let hand = hand.and_then(Item::hand);
+                outputs.extend(self.build_worn(id, wear.slot, hand));
                 Ok(outputs)
             }
             Request::Merge(merge) => {
@@ -1048,8 +1050,13 @@ impl Connection {
         (outputs, old)
     }
 
-    /// The player wears or holds an item now.
-    fn build_worn(&mut self, id: u32, slots: EquipMask) -> Vec<Vec<u8>> {
+    /// The player wears an item now, or holds it in this hand.
+    fn build_worn(
+        &mut self,
+        id: u32,
+        slots: EquipMask,
+        hand: Option<(ParentLocation, Placement)>,
+    ) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let worn = protocol::encode_message(&ItemWearItem {
             object_id: ObjectId(id),
@@ -1060,7 +1067,7 @@ impl Connection {
         outputs.extend(self.build_item_container(id, 0));
         outputs.extend(self.build_wielder(id, character_id));
         outputs.extend(self.build_item_slots(id, slots));
-        if let Some(hand) = hand(slots) {
+        if let Some(hand) = hand {
             outputs.extend(self.build_in_hand(id, hand));
         }
         outputs

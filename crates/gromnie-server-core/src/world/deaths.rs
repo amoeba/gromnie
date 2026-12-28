@@ -228,9 +228,7 @@ impl State {
 
     /// The monster dies, and everyone who hurt it gets experience for their share. As
     /// in ACE, the shares of those who left are lost.
-    /// They share it with their fellows.
-    ///
-    /// TODO: Patrons get some too.
+    /// They share it with their fellows. Patrons get some of it once it's stored.
     fn kill(&mut self, now: f64, id: u32) {
         // It falls where clients have it.
         self.cling(id, now);

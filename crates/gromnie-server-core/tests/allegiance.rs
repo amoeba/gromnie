@@ -50,6 +50,7 @@ async fn a_player_swears_with_the_patrons_consent() {
         online: true,
         passes_up: parent != 0,
         passed_up: 0,
+        waits: 0,
         sworn_for: 0,
         played: 0,
     };

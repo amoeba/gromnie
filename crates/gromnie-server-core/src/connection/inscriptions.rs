@@ -399,6 +399,8 @@ mod tests {
             "Salvaged Steel",
             "Salvaged Pine",
             "Training Shortbow",
+            "Light Training Crossbow",
+            "Training Atlatl",
             "Yumi",
             "Training Wand",
             "Foci of Enchantment",

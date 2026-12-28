@@ -127,7 +127,7 @@ async fn experience_waits_until_its_patron_collects_it() {
         let old = CharacterStats::new();
         store.save_stats(b, &old).await.unwrap();
         let mut new = old.clone();
-        new.receive_experience(111);
+        new.gain_experience(111);
         let stats = async || store.get_stats(b).await.unwrap().unwrap();
         // Neither if there's another amount by now, nor with other stats.
         let collected = store.collect_experience(b, &old, &new, 100).await;

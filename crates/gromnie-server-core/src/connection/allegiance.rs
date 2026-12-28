@@ -340,15 +340,16 @@ impl Connection {
     pub(super) async fn collect_waiting(&mut self) -> Vec<Vec<u8>> {
         let (id, _) = self.actor_identity();
         let collected = match self.store_waiting(id).await {
-            Ok(Some(collected)) => collected,
-            Ok(None) => return Vec::new(),
+            Ok(collected) => collected,
             Err(err) => {
                 self.log(&format!("STORE_ERROR collect_experience({id}): {err}"));
                 return Vec::new();
             }
         };
         self.world.forget_waiting(id);
-        let Collected { waited, old, new } = collected;
+        let Some(Collected { waited, old, new }) = collected else {
+            return Vec::new();
+        };
         let gained = new.total_experience - old.total_experience;
         let mut outputs = self.settle_gain(&new, old.granted_level(), gained);
         let text = format!(

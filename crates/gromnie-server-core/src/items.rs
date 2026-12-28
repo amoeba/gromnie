@@ -30,6 +30,7 @@ pub(crate) use definitions::Weapon;
 pub use moves::Move;
 pub use own::Own;
 
+use crate::bows::Launcher;
 pub use crate::movement::Position;
 use crate::salvage;
 
@@ -72,7 +73,8 @@ pub(crate) const ELSEWHERE: u32 = 3;
 
 /// Where a character holds what's in these slots, and how. `None` if it's worn,
 /// so that it only changes the character's looks, or if it's ammunition: see `NOCKED`.
-/// This is what retail servers sent.
+/// This is what retail servers sent. See `Item::hand` for the one weapon that's held
+/// differently.
 ///
 /// TODO: thrown weapons, which aren't in the left hand like bows.
 pub(crate) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
@@ -298,6 +300,17 @@ impl Item {
     /// The slots that it's worn or held in, if it is.
     pub(crate) fn worn_in(&self) -> Option<EquipMask> {
         (self.container == WORN).then(|| EquipMask::from_bits_retain(self.place))
+    }
+
+    /// Where a character holds it, and how. `None` if it isn't in a hand, as for `hand`.
+    pub(crate) fn hand(&self) -> Option<(ParentLocation, Placement)> {
+        match Launcher::of(&self.stack.definition) {
+            // This and its darts are both in the right hand in the captures.
+            Some(Launcher::Atlatl) if self.worn_in() == Some(EquipMask::MISSILE_WEAPON) => {
+                Some(NOCKED)
+            }
+            _ => hand(self.worn_in()?),
+        }
     }
 
     /// Whether the character who plans a move with it has it. Otherwise, it's on the

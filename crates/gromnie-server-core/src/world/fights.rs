@@ -484,7 +484,8 @@ impl Session {
             return Stance::Magic;
         }
         if self.bow().is_some() {
-            return self.arrows().map_or(Stance::Peace, |_| Stance::Bow);
+            let launcher = self.arrows().and_then(|_| self.launcher());
+            return launcher.map_or(Stance::Peace, Stance::Missiles);
         }
         let mut hands = self.held.iter().filter_map(Item::worn_in);
         let has_free_fist = hands.all(|slots| slots == EquipMask::SHIELD || hand(slots).is_none());
@@ -604,7 +605,7 @@ impl Session {
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
         self.left_magic |= stance != Stance::Magic;
-        if stance != Stance::Bow {
+        if stance.launcher().is_none() {
             self.put_arrow_away();
         }
     }
@@ -871,7 +872,7 @@ impl State {
             let Some(stage) = session.attack.as_ref().map(|attack| attack.stage) else {
                 return;
             };
-            let is_archer = session.body.state().motion.stance == Stance::Bow;
+            let is_archer = session.body.state().motion.stance.launcher().is_some();
             let goes_on = match stage {
                 Stage::Waiting(at) if is_due(at, now) && is_archer => {
                     self.begin_shot(id, since(at, now), now)

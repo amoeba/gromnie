@@ -48,8 +48,9 @@ impl State {
 
 impl World {
     /// This character earned experience, and that's stored. Give its patron some of that.
-    /// If the store fails, that's lost for patrons who aren't in the world, and for the
-    /// total that the vassal passed up.
+    /// If the store can't take that, it's lost for patrons who aren't in the world, and for
+    /// the total that the vassal passed up. If it has to say first who swore to whom and
+    /// can't, no patron gets anything.
     pub(crate) async fn pass_up(
         &self,
         store: &dyn Store,

@@ -51,7 +51,7 @@ Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
 `QualitiesPrivateUpdateAttribute2ndLevel`, and those of Carrying items and
 `QualitiesPrivateUpdateInt` for the components. Bolts also use `ItemCreateObject`,
 `ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
-Bows also use the messages of Wearing and holding items, those of Fighting monsters in melee
+Bows, crossbows and atlatls also use the messages of Wearing and holding items, those of Fighting monsters in melee
 apart from `CombatTargetedMeleeAttack`, `MovementSetObjectMovement`, `InventoryPickupEvent`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and `EffectsPlayScriptType`, and those of
 Carrying items for the arrows that are left. Arrows also use `ItemCreateObject` and
