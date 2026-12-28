@@ -91,7 +91,9 @@ chance first uses the same messages as the one to accept gifts, and
 Carrying items. Tinkering also uses all messages of Basic crafting, and
 `QualitiesUpdateString` and `ItemUpdateObject` from Signs, doors and houses. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Spells on items also use
-these two, `CommunicationWeenieError`, `CommunicationTextboxString`, `EffectsSoundEvent` and the
+these two, `CommunicationWeenieError`, `CommunicationTextboxString`, `EffectsSoundEvent`,
+`MagicUpdateEnchantment` when the spell of a worn item begins,
+`QualitiesPrivateUpdateAttribute2ndLevel` when a vital drops because such a spell ends, and the
 messages of Wearing and holding items. Items that give a
 contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
 uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
@@ -138,6 +140,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
 | Spells on items | Action | `ItemQueryItemMana`, `InventoryUseWithTargetEvent` |
+| Spells on items | Event | `MagicDispelEnchantment` (when the spell of a worn item ends) |
 | Spells on items | Event | `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance`, `CommunicationTransientString` |
@@ -261,7 +264,7 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments` |
+| Spellcasting | Event | `MagicDispelEnchantment` (for spells that dispel others), `MagicDispelMultipleEnchantments` |
 | Housing | Action | `AllegianceDoAllegianceHouseAction`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
 ## Out

@@ -749,6 +749,14 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
+                        let working = self.working_items(&items, age).await;
+                        // Those of an older session, which can still be in the world.
+                        stats.enchantments.set_worn(Vec::new());
+                        for (_, spells) in &working {
+                            for spell in &spells.on_wearer {
+                                stats.enchantments.wear(spell.clone());
+                            }
+                        }
                         if let Some(vitals) = progress.vitals {
                             stats.set_vitals(vitals);
                         }
@@ -790,7 +798,6 @@ impl Connection {
                         self.load_fixtures().await;
                         self.world.add_resident(&account, parsed_enter.character_id);
                         self.settle_rents().await;
-                        let working = self.working_items(&items, age).await;
                         self.flow.last_house_purchase = self.last_house_purchase(&account).await;
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.

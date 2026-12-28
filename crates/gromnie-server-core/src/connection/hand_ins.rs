@@ -384,7 +384,10 @@ impl Connection {
         });
         let gifts = gifts.collect::<Vec<_>>();
         let id = taken.as_ref().map(|(id, _)| *id);
-        let max_burden = burden_limit(&old_stats);
+        // The store compares the old stats with its own.
+        let mut current = old_stats.clone();
+        self.add_worn_spells(character_id, &mut current);
+        let max_burden = burden_limit(&current);
         let Gifts { mut exchange, fit } = match what_fits(&inventory, id, &gifts, max_burden) {
             Ok(gifts) => gifts,
             Err(NoDeal::NotEmpty) => return Err(WeenieError::TradeNonEmptyContainer.into()),

@@ -152,8 +152,9 @@ In `item_definitions`, `spells` has the numbers of an item's spells, with spaces
 them: `1482 1328`. `spellcraft` and `difficulty` are how strong they are and how much Arcane
 Lore they need, `max_mana` is how much mana a new item has, or how much a mana charge gives (a `kind` with 0x80000), and `mana_rate` how much of it
 they use each second. When a player puts the item on, those spells work that make its armor
-better: such a spell has to be in `spells`, with 28 (`ArmorLevel`) as its `stat_key`. Players
-only see the others so far.
+better or change an attribute of the player: such a spell has to be in `spells`, with 28
+(`ArmorLevel`) as its `stat_key`, or the number of the attribute. Players only see the others so
+far.
 
 Bags of salvage also have `items`, which is how many items went into them. Their
 `workmanship` is then that of all these items together, and the column `uses` has the

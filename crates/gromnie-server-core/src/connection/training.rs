@@ -42,13 +42,16 @@ impl Connection {
             };
             let before = old.clone().unwrap_or_else(CharacterStats::new);
             let mut stats = before.clone();
+            self.add_worn_spells(character_id, &mut stats);
             let outcome = change(&mut stats);
+            let known = stats.clone();
+            stats.enchantments.set_worn(Vec::new());
             if stats == before {
-                return Some((stats, outcome));
+                return Some((known, outcome));
             }
             let replaced = self.store.replace_stats(character_id, old.as_ref(), &stats);
             match replaced.await {
-                Ok(true) => return Some((stats, outcome)),
+                Ok(true) => return Some((known, outcome)),
                 Ok(false) => {}
                 Err(err) => {
                     self.log(&format!("STORE_ERROR replace_stats({character_id}): {err}"));
