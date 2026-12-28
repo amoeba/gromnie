@@ -1,7 +1,7 @@
 //! Examining: what the client is told about whom it asked about, and the
 //! options for it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
 
 use asheron_rs::enums::{
@@ -19,6 +19,7 @@ use super::inscriptions;
 use crate::chests::Chest;
 use crate::examine::{Disclosure, Place, Sheet};
 use crate::fixtures::{Fixture, Kind};
+use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
 use crate::monsters::Monster;
 use crate::npcs::Npc;
@@ -454,7 +455,10 @@ impl Connection {
             Some(Examined::Player(sheet)) => describe(target, *sheet),
             Some(Examined::Npc(npc)) => describe_npc(&npc),
             Some(Examined::Monster(monster, health)) => describe_monster(&monster, health),
-            Some(Examined::Corpse(corpse)) => corpses::describe_examined(&corpse),
+            Some(Examined::Corpse(corpse)) => {
+                let contents = self.weigh_corpse(corpse.id).await;
+                corpses::describe_examined(&corpse, contents)
+            }
             Some(Examined::Portal(portal)) => describe_portal(&portal),
             Some(Examined::Fixture(fixture, door, tenancy, hung)) => match &hung.item {
                 Some(item) => {
@@ -479,7 +483,33 @@ impl Connection {
         if !is_chest || tenancy.home.is_none() {
             return 0;
         }
-        let contents = self.load_items(fixture.id).await;
+        self.weigh_stored(fixture.id).await
+    }
+
+    /// The same for a corpse.
+    async fn weigh_corpse(&self, id: u32) -> u32 {
+        let Some(items) = self.world.left_unstored(id) else {
+            return self.weigh_stored(id).await;
+        };
+        let classes: BTreeSet<u32> = items.iter().map(|item| item.class).collect();
+        let classes = Vec::from_iter(classes);
+        let definitions = match self.store.item_definitions(&classes).await {
+            Ok(definitions) => by_class(definitions),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR item_definitions({id}): {err}"));
+                return 0;
+            }
+        };
+        let burdens = items.iter().filter_map(|item| {
+            let definition = definitions.get(&item.class)?;
+            Some(definition.burden.saturating_mul(item.amount.into()))
+        });
+        burdens.fold(0, u32::saturating_add)
+    }
+
+    /// How much everything weighs that the store has in this container. 0 if it fails.
+    async fn weigh_stored(&self, container: u32) -> u32 {
+        let contents = self.load_items(container).await;
         let contents = contents.as_ref().map_or(&[][..], Inventory::items);
         let burdens = contents.iter().map(|item| item.stack.burden());
         burdens.fold(0, u32::saturating_add)

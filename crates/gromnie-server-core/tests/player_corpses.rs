@@ -18,8 +18,8 @@ use common::items::{
 };
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::NewItem;
 use gromnie_server_core::items::own::Values;
+use gromnie_server_core::items::{ItemRecord, NewItem};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -282,10 +282,18 @@ async fn what_someone_wears_or_holds_can_be_lost_too() {
         assert_ne!(is_lost, left.iter().any(|it| it.id == item));
         assert_eq!(is_lost, told.contains(&Told::Contains(item, id, 0)));
     }
-    let count = |items: &[gromnie_server_core::items::ItemRecord]| -> u32 {
-        items.iter().map(|item| item.amount).sum()
-    };
+    let count = |items: &[ItemRecord]| -> u32 { items.iter().map(|item| item.amount).sum() };
     assert_eq!(count(&left) + count(&lost), 7);
+    let classes: Vec<u32> = lost.iter().map(|it| it.class).collect();
+    let definitions = test.store.item_definitions(&classes).await.unwrap();
+    let burden = |it: &ItemRecord| {
+        let found = definitions.iter().find(|kind| kind.class == it.class);
+        found.unwrap().burden * it.amount
+    };
+    let weighs = 6000 + lost.iter().map(burden).sum::<u32>() as i32;
+    let examined = examine(&mut ari, id).await;
+    assert_eq!(examined.ints[&(PropertyInt::EncumbranceVal as u32)], weighs);
+    assert!(weighs > 6000);
     // Of a stack, it's only one.
     let apples = left.iter().find(|it| it.id == apples).unwrap();
     assert!(apples.amount >= 4);

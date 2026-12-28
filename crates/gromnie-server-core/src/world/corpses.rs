@@ -332,6 +332,11 @@ impl World {
         lying.new.clone()
     }
 
+    /// What's in a corpse, if that isn't stored yet. This doesn't change that.
+    pub(crate) fn left_unstored(&self, corpse: u32) -> Option<Vec<NewItem>> {
+        self.lock().corpses.all.get(&corpse)?.new.clone()
+    }
+
     pub(crate) fn has_stored(&self, container: u32) {
         let mut state = self.lock();
         state.chests.has_stored(container);

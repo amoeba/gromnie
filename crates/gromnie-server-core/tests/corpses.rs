@@ -15,8 +15,8 @@ use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::{Seen, appraise, examine};
 use common::fellows::{found_fellowship, share_loot};
 use common::items::{
-    DAGGER, HAND, PYREAL, SACK, SPAWN, Test, Told, action, merge, put, read, split, stand_at, told,
-    wear,
+    APPLE, DAGGER, HAND, PYREAL, SACK, SPAWN, Test, Told, action, merge, put, read, split,
+    stand_at, told, wear,
 };
 use common::*;
 use gromnie_server_core::monsters::{DropRecord, MonsterRecord, temporary};
@@ -454,17 +454,53 @@ async fn nobody_can_put_something_into_a_corpse() {
     assert_eq!(news(&ari.send(put(own, corpse, 0)).await), [refusal]);
 }
 
+/// What someone sees who examines a corpse of a monster that Ari killed.
+fn weighing(burden: i32) -> Seen {
+    let burden = (PropertyInt::EncumbranceVal, burden);
+    let killed = [(PropertyString::LongDesc, "Killed by Ari.")];
+    Seen::new(&[(PropertyInt::Value, 0), burden], &killed)
+}
+
 #[tokio::test]
 async fn players_can_examine_a_corpse_and_what_is_in_it() {
     let (_test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
-    let ints = [(PropertyInt::Value, 0), (PropertyInt::EncumbranceVal, 6000)];
-    let killed = [(PropertyString::LongDesc, "Killed by Ari.")];
-    assert_eq!(examine(&mut ari, corpse).await, Seen::new(&ints, &killed));
+    assert_eq!(examine(&mut ari, corpse).await, weighing(6000));
     let coins = open(&mut ari, corpse).await[0];
     let seen = examine(&mut ari, coins).await;
     assert_eq!(seen.ints[&(PropertyInt::Value as u32)], 5);
     ari.send(use_object(corpse)).await;
     assert!(!examine(&mut ari, coins).await.success);
+}
+
+/// In the captures from Solclaim, a corpse weighed 6000 more than what was in it, also when
+/// players had taken some of that.
+#[tokio::test]
+async fn a_corpse_weighs_more_with_what_is_in_it() {
+    let (test, mut ari, corpse) = after_a_kill(&[(DAGGER, 1), (APPLE, 3)]).await;
+    let [dagger, apple] = burdens(&test, [DAGGER, APPLE]).await;
+    let all = weighing(6000 + dagger + 3 * apple);
+    assert_eq!(examine(&mut ari, corpse).await, all, "nobody opened it yet");
+    let stored = test.store.list_items(corpse).await.unwrap();
+    assert_eq!(stored, [], "looking at it stores nothing");
+    let items = open(&mut ari, corpse).await;
+    assert_eq!(examine(&mut ari, corpse).await, all);
+    ari.send(put(items[0], test.ari, 0)).await;
+    let rest = weighing(6000 + 3 * apple);
+    assert_eq!(examine(&mut ari, corpse).await, rest);
+
+    // Only what's known without the store.
+    test.store.failing.store(true, Ordering::Relaxed);
+    assert_eq!(examine(&mut ari, corpse).await, weighing(6000));
+}
+
+async fn burdens<const N: usize>(test: &Test, classes: [u32; N]) -> [i32; N] {
+    let definitions = test.store.item_definitions(&classes).await.unwrap();
+    classes.map(|class| {
+        let found = definitions.iter().find(|it| it.class == class);
+        let burden = found.unwrap().burden;
+        assert_ne!(burden, 0);
+        burden as i32
+    })
 }
 
 #[tokio::test]

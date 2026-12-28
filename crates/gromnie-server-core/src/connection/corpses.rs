@@ -9,7 +9,7 @@ use asheron_rs::messages::s2c::ItemCreateObject;
 use asheron_rs::types::PublicWeenieDesc;
 
 use super::Connection;
-use super::examine::properties;
+use super::examine::{int, properties};
 use super::fixtures::encode_pose;
 use super::items::BURDEN;
 use super::monsters::looks;
@@ -29,7 +29,7 @@ const SOUNDS: u32 = 0x2000_00C2;
 const EFFECTS: u32 = 0x3400_006E;
 const ITEMS: u8 = 120;
 const PACKS: u8 = 10;
-/// Without what's in it. TODO: Retail added that.
+/// Without what's in it.
 const WEIGHT: u16 = 6000;
 
 fn describe(corpse: &Corpse) -> ItemCreateObject {
@@ -91,17 +91,20 @@ fn describe(corpse: &Corpse) -> ItemCreateObject {
         items_capacity: Some(ITEMS),
         container_capacity: Some(PACKS),
         radar_enum: None,
+        // TODO: Retail added what's in it here too.
         burden: Some(WEIGHT),
         ..object.weenie_description
     };
     object
 }
 
-/// What retail said when someone examined one.
-pub(super) fn describe_examined(corpse: &Corpse) -> ItemSetAppraiseInfo {
+/// What retail said when someone examined one. In the captures from Solclaim, what was still
+/// in it counted: `contents` is how much that weighs.
+pub(super) fn describe_examined(corpse: &Corpse, contents: u32) -> ItemSetAppraiseInfo {
+    let burden = u32::from(WEIGHT).saturating_add(contents);
     let ints = vec![
         (PropertyInt::Value, 0),
-        (PropertyInt::EncumbranceVal, WEIGHT.into()),
+        (PropertyInt::EncumbranceVal, int(burden)),
     ];
     let killer = corpse.killer.iter();
     let killer = killer.map(|name| (PropertyString::LongDesc, format!("Killed by {name}.")));
