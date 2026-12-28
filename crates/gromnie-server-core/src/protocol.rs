@@ -30,7 +30,7 @@ use asheron_rs::readers::{
     ACDataType, read_bool, read_i32, read_string, read_string32l, read_u32, read_u64,
 };
 use asheron_rs::types::{
-    BlobFragments, ConnectRequestHeader, EchoResponseHeader, ObjectId, WString,
+    BlobFragments, ConnectRequestHeader, EchoResponseHeader, ObjectId, PackableList, WString,
 };
 use asheron_rs::writers::{ACWritable, write_string};
 
@@ -671,18 +671,50 @@ pub struct ConnectRequestParams {
     pub iteration: u16,
 }
 
+/// What packets start from, to fill in only what they have.
+fn empty_s2c_packet() -> S2CPacket {
+    S2CPacket {
+        sequence: 0,
+        flags: PacketHeaderFlags::empty(),
+        checksum: CHECKSUM_PLACEHOLDER,
+        recipient_id: 0,
+        time_since_last_packet: 0,
+        size: 0,
+        iteration: 0,
+        server_switch: None,
+        retransmit_sequences: None,
+        reject_sequences: None,
+        ack_sequence: None,
+        logon_server_addr: None,
+        referral: None,
+        connect_request: None,
+        net_error: None,
+        net_error_disconnect: None,
+        time: None,
+        echo_response: None,
+        flow: None,
+        fragments: None,
+    }
+}
+
+/// Encode a packet without fragments, with its checksum. A `key` of 0 leaves it plain.
+fn seal_s2c_packet(packet: &S2CPacket, key: u32) -> Vec<u8> {
+    let mut buf = encode_message(packet);
+    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
+    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
+    let total = header_checksum.wrapping_add(body_checksum ^ key);
+    buf[8..12].copy_from_slice(&total.to_le_bytes());
+    buf
+}
+
 pub fn build_connect_request_packet(params: ConnectRequestParams) -> Vec<u8> {
     let packet = S2CPacket {
         sequence: params.sequence,
         flags: PacketHeaderFlags::CONNECT_REQUEST,
-        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: params.server_id,
         time_since_last_packet: params.time,
         size: 32,
         iteration: params.iteration,
-        ack_sequence: None,
-        logon_server_addr: None,
-        referral: None,
         connect_request: Some(ConnectRequestHeader {
             server_time: params.server_time,
             cookie: params.cookie,
@@ -691,16 +723,9 @@ pub fn build_connect_request_packet(params: ConnectRequestParams) -> Vec<u8> {
             incoming_seed: params.incoming_seed,
             unknown: params.unknown,
         }),
-        net_error: None,
-        net_error_disconnect: None,
-        echo_response: None,
-        fragments: None,
+        ..empty_s2c_packet()
     };
-    let mut buf = encode_message(&packet);
-    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
-    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
-    buf[8..12].copy_from_slice(&header_checksum.wrapping_add(body_checksum).to_le_bytes());
-    buf
+    seal_s2c_packet(&packet, 0)
 }
 
 /// Build an ACK packet: an S2C header carrying the ACK_SEQUENCE flag and a
@@ -718,29 +743,40 @@ pub fn build_s2c_ack_packet(
     let packet = S2CPacket {
         sequence,
         flags: PacketHeaderFlags::ACK_SEQUENCE,
-        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: server_id,
         time_since_last_packet: time,
         size: 4,
         iteration: table,
         ack_sequence: Some(ack_sequence),
-        logon_server_addr: None,
-        referral: None,
-        connect_request: None,
-        net_error: None,
-        net_error_disconnect: None,
-        echo_response: None,
-        fragments: None,
+        ..empty_s2c_packet()
     };
-    let mut buf = encode_message(&packet);
-    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
-    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
-    let total = match encrypted_key {
-        Some(key) => header_checksum.wrapping_add(body_checksum ^ key),
-        None => header_checksum.wrapping_add(body_checksum),
+    seal_s2c_packet(&packet, encrypted_key.unwrap_or(0))
+}
+
+/// Tell the client that it won't get these packets anymore, so that it stops asking.
+/// Retail servers sent those that held nothing else with a plain checksum, and
+/// mostly with the last sequence number again.
+pub(crate) fn build_s2c_rejection(
+    sequence: u32,
+    table: u16,
+    server_id: u16,
+    time: u16,
+    gone: Vec<u32>,
+) -> Vec<u8> {
+    let packet = S2CPacket {
+        sequence,
+        flags: PacketHeaderFlags::REJECT_RETRANSMIT,
+        recipient_id: server_id,
+        time_since_last_packet: time,
+        size: 4 + 4 * gone.len() as u16,
+        iteration: table,
+        reject_sequences: Some(PackableList {
+            count: gone.len() as u32,
+            list: gone,
+        }),
+        ..empty_s2c_packet()
     };
-    buf[8..12].copy_from_slice(&total.to_le_bytes());
-    buf
+    seal_s2c_packet(&packet, 0)
 }
 
 /// Build ACE's initial post-connect TimeSync packet. ACE sends this at
@@ -755,30 +791,14 @@ pub fn build_s2c_time_sync_packet(
     let packet = S2CPacket {
         sequence,
         flags: PacketHeaderFlags::TIME_SYNC | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
-        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: server_id,
         time_since_last_packet: server_time as u64 as u16,
         size: 8,
         iteration: table,
-        ack_sequence: None,
-        logon_server_addr: None,
-        referral: None,
-        connect_request: None,
-        net_error: None,
-        net_error_disconnect: None,
-        echo_response: None,
-        fragments: None,
+        time: Some(server_time),
+        ..empty_s2c_packet()
     };
-    let mut buf = encode_message(&packet);
-    buf.extend_from_slice(&server_time.to_le_bytes());
-    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
-    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
-    buf[8..12].copy_from_slice(
-        &header_checksum
-            .wrapping_add(body_checksum ^ encrypted_key)
-            .to_le_bytes(),
-    );
-    buf
+    seal_s2c_packet(&packet, encrypted_key)
 }
 
 /// Build the answer to a client's echo request, which the client measures its
@@ -796,32 +816,17 @@ pub fn build_s2c_echo_response_packet(
     let packet = S2CPacket {
         sequence,
         flags: PacketHeaderFlags::ECHO_RESPONSE | PacketHeaderFlags::ENCRYPTED_CHECKSUM,
-        checksum: CHECKSUM_PLACEHOLDER,
         recipient_id: server_id,
         time_since_last_packet: time,
         size: 8,
         iteration: table,
-        ack_sequence: None,
-        logon_server_addr: None,
-        referral: None,
-        connect_request: None,
-        net_error: None,
-        net_error_disconnect: None,
         echo_response: Some(EchoResponseHeader {
             local_time: client_time,
             holding_time,
         }),
-        fragments: None,
+        ..empty_s2c_packet()
     };
-    let mut buf = encode_message(&packet);
-    let header_checksum = checksum(&buf[..PACKET_HEADER_SIZE]);
-    let body_checksum = checksum(&buf[PACKET_HEADER_SIZE..]);
-    buf[8..12].copy_from_slice(
-        &header_checksum
-            .wrapping_add(body_checksum ^ encrypted_key)
-            .to_le_bytes(),
-    );
-    buf
+    seal_s2c_packet(&packet, encrypted_key)
 }
 
 /// Encode a message payload using asheron-rs writers.

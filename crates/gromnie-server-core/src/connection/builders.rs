@@ -2,7 +2,7 @@
 
 use super::Connection;
 use super::character_deletion::seconds_left;
-use crate::packet_keys::PacketKeys;
+use crate::packet_keys::{FIRST_SEQUENCE, PacketKeys};
 use crate::protocol;
 use crate::protocol::{
     OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE, OPCODE_CHARACTER_CHARACTER_ERROR,
@@ -24,6 +24,9 @@ use asheron_rs::types::{CharacterIdentity, ObjectId, PackableList};
 // Eastern time (2017-01-31 17:00 UTC).
 const PORTAL_TIME_EPOCH_UNIX: f64 = 1_485_882_000.0;
 
+/// What our packets have as the number of the server.
+const SERVER_ID: u16 = 0xB;
+
 fn portal_time(unix_time: f64) -> f64 {
     unix_time - PORTAL_TIME_EPOCH_UNIX
 }
@@ -44,14 +47,26 @@ impl Connection {
         let Some(resent) = self.flow.sent.resend(now, time, sequences, proven) else {
             return Vec::new();
         };
-        // TODO: tell the client which ones it won't get, as retail did
-        // (REJECT_RETRANSMIT). asheron-rs can't write that yet.
+        let mut datagrams = resent.datagrams;
+        // Nobody can miss a packet that was never sent.
+        let sent = FIRST_SEQUENCE..self.flow.server_sequence;
+        let mut gone = resent.missing;
+        gone.retain(|sequence| sent.contains(sequence));
         self.log(&format!(
             "RESENT {} packets, {} are gone",
-            resent.datagrams.len(),
-            resent.missing.len()
+            datagrams.len(),
+            gone.len()
         ));
-        resent.datagrams
+        if !gone.is_empty() {
+            datagrams.push(protocol::build_s2c_rejection(
+                self.flow.server_sequence - 1,
+                self.flow.table,
+                SERVER_ID,
+                time,
+                gone,
+            ));
+        }
+        datagrams
     }
 
     pub(crate) fn build_time_sync(&mut self, server_time: f64) -> Vec<u8> {
@@ -64,7 +79,7 @@ impl Connection {
         let pkt = protocol::build_s2c_time_sync_packet(
             self.flow.server_sequence,
             self.flow.table,
-            0xB,
+            SERVER_ID,
             portal_time(server_time),
             key,
         );
@@ -82,7 +97,7 @@ impl Connection {
         let pkt = protocol::build_s2c_echo_response_packet(
             self.flow.server_sequence,
             self.flow.table,
-            0xB,
+            SERVER_ID,
             portal_time((self.now_fn)()) as u64 as u16,
             client_time,
             0.0, // we answer right away
@@ -114,7 +129,7 @@ impl Connection {
             let meta = protocol::S2CPacketMeta {
                 sequence: self.flow.server_sequence,
                 table: self.flow.table,
-                server_id: 0xB,
+                server_id: SERVER_ID,
                 time,
                 encrypted_key: key,
             };
@@ -177,7 +192,7 @@ impl Connection {
                 outgoing_seed,
                 incoming_seed,
                 unknown: 0,
-                server_id: 0xB,
+                server_id: SERVER_ID,
                 time: portal_time(server_time) as u64 as u16,
                 iteration: 0x01,
             },
@@ -198,7 +213,7 @@ impl Connection {
         protocol::build_s2c_ack_packet(
             self.flow.server_sequence.saturating_sub(1),
             self.flow.table,
-            0xB,
+            SERVER_ID,
             portal_time((self.now_fn)()) as u64 as u16,
             ack_sequence,
             None,
