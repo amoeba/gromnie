@@ -67,7 +67,9 @@ use crate::protocol::{
     OPCODE_COMMUNICATION_HEAR_SPEECH, OPCODE_COMMUNICATION_TURBINE_CHAT,
     OPCODE_QUALITIES_PRIVATE_UPDATE_BOOL, hex_preview, name_of_game_action_opcode,
 };
-use crate::protocol::{GAME_ACTION_BUY, GAME_ACTION_QUERY_HEALTH, GAME_ACTION_SELL};
+use crate::protocol::{
+    GAME_ACTION_BUY, GAME_ACTION_QUERY_HEALTH, GAME_ACTION_QUERY_ITEM_MANA, GAME_ACTION_SELL,
+};
 use crate::protocol::{
     GAME_ACTION_CANCEL_ATTACK, GAME_ACTION_CHANGE_COMBAT_MODE, GAME_ACTION_ENTER_PK_LITE,
     GAME_ACTION_MELEE_ATTACK, GAME_ACTION_MISSILE_ATTACK, GAME_ACTION_SUICIDE,
@@ -991,6 +993,9 @@ impl Connection {
                 }
                 GAME_ACTION_APPRAISE => {
                     outputs.extend(self.handle_examine(&action.action_data).await);
+                }
+                GAME_ACTION_QUERY_ITEM_MANA => {
+                    outputs.extend(self.handle_query_item_mana(&action.action_data).await);
                 }
                 GAME_ACTION_QUERY_HEALTH => {
                     outputs.extend(self.handle_query_health(&action.action_data));

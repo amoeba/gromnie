@@ -349,6 +349,17 @@ wall is in the way of a fight, a spell or a use is part of Physics, which is out
 Hearing others goes by distance, as before. For a server on Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-see-in-dungeons).
 
+### Spells on items
+
+The Pathwarden armor, robe and trinket have the spells that they had in retail. So far, players
+only see them: examining such an item shows its spells, its spellcraft, how much Arcane Lore
+someone needs for it, how much mana it has left and how fast its spells use that. Each item
+has its own mana. When a player selects one, the client asks how much of its mana is left,
+and shows that. All numbers are from retail captures of January 2017. The robe also protects a
+little, as in retail.
+
+The spells don't do anything yet, and don't use up any mana.
+
 ## In, but not built yet
 
 The maintainer approved these on 2026-12-26, and on 2026-12-27 quests that count kills,
@@ -364,7 +375,7 @@ parts need the maintainer first.
 | PvP | Player Killers and Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |
 | Advanced crafting | Tinkering with other materials than steel and pine, and imbues, with the chance shown first. **Later:** all of that which needs materials from random loot, so Weapon and Magic Item Tinkering and imbues (see the [roadmap](roadmap.md#loot)). Skill checks, failures and the dialog work already, see Basic crafting above, and so do Salvaging and Tinkering with steel and pine. A single item can also have its own value, armor level, damage, melee defense, material and workmanship already. Players see these when they examine it, and they count in fights, for vendors and when someone dies. Drudge Skulkers leave two of them, see Corpses of monsters. Their War Axe also gives 2% melee defense, as a captured one did: whoever fights with it has a Melee Defense that's 2% higher. That it multiplies the skill, and only in a fighting stance, is from ACE. In the captures, players mostly evaded more often with a weapon that gives more, but they don't show by how much. Items that come in stacks can't have any. There are no recipes for Alchemy or Fletching: ACE World has none for which players could get both ingredients here | Augmentations, foolproof bags, dyes, tailoring, lockpicking |
 | Quests that count kills | An NPC or a contract asks for a number of monsters of one kind, the player reads how far they got, and gets the reward for the last one | How often such a quest can be done, if the captures don't show it |
-| Spells on items | An item protects or strengthens whoever wears or holds it, for as long as its mana lasts, such as the Pathwarden armor. Examining it shows its spells and mana. These are the spells that the item had in retail, also if players can't cast them here. **Later:** items with random spells, which are part of magic loot (see the [roadmap](roadmap.md#loot)) | How players fill up the mana again, such as with the Great Mana Charge from the Pathwarden chest. |
+| Spells on items | An item protects or strengthens whoever wears or holds it, for as long as its mana lasts, such as the Pathwarden armor. These are the spells that the item had in retail, also if players can't cast them here. The Great Mana Charge from the Pathwarden chest fills up the mana again, as in retail: the maintainer's decision of 2026-12-27. Examining these items works already, see [below](#spells-on-items). **Later:** items with random spells, which are part of magic loot (see the [roadmap](roadmap.md#loot)) | Mana stones, which drain other items: the maintainer left them out for now on 2026-12-27 |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
 | Housing | What the [hooks](#houses) in the cottages of Evensong Settlement still lack. Everything else about these works already | Villas, mansions, apartments, access for allegiances |
 

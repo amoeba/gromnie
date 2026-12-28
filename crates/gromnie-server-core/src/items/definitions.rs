@@ -114,6 +114,17 @@ pub struct Definition {
     pub healing_factor: Option<f32>,
     /// The number of the spell that using it teaches: see `spells`.
     pub spell: Option<u16>,
+    /// The numbers of the spells that it casts on whoever wears it or on itself, with
+    /// spaces between them, in the order in which players see them.
+    pub spells: Option<String>,
+    /// How strong those are, which is only shown.
+    pub spellcraft: Option<u32>,
+    /// How much Arcane Lore someone needs for them.
+    pub difficulty: Option<u32>,
+    /// How much mana a new one has for them. What's left is in `Own`.
+    pub max_mana: Option<u32>,
+    /// How much of it they use each second.
+    pub mana_rate: Option<f32>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
     /// The same, but only for some. The first says how to use it.
@@ -174,7 +185,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 62] = [
+const COLUMNS: [(&str, Column); 67] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -214,6 +225,11 @@ const COLUMNS: [(&str, Column); 62] = [
     ("healing_bonus", Column::OptionalNumber),
     ("healing_factor", Column::OptionalLength),
     ("spell", Column::OptionalShort),
+    ("spells", Column::OptionalNumbers),
+    ("spellcraft", Column::OptionalNumber),
+    ("difficulty", Column::OptionalNumber),
+    ("max_mana", Column::OptionalNumber),
+    ("mana_rate", Column::OptionalLength),
     ("description", Column::OptionalText),
     ("use_text", Column::OptionalText),
     ("short_description", Column::OptionalText),
@@ -244,6 +260,8 @@ enum Column {
     Class,
     Text,
     OptionalText,
+    /// Several, with spaces between them
+    OptionalNumbers,
     Number,
     OptionalNumber,
     OptionalLength,
@@ -270,6 +288,9 @@ impl Column {
             Self::Class => format!("{name} INTEGER PRIMARY KEY CHECK ({any})"),
             Self::Text => format!("{name} TEXT NOT NULL CHECK ({text})"),
             Self::OptionalText => format!("{name} TEXT CHECK ({name} IS NULL OR {text})"),
+            Self::OptionalNumbers => format!(
+                "{name} TEXT CHECK ({name} IS NULL OR {text} AND {name} NOT GLOB '*[^0-9 ]*')"
+            ),
             Self::Number => format!("{name} INTEGER NOT NULL CHECK ({any})"),
             Self::OptionalNumber => format!("{name} INTEGER CHECK ({name} IS NULL OR {any})"),
             Self::OptionalLength => real(1000),
@@ -310,6 +331,12 @@ impl Definition {
     /// what casters focus with. Then it doesn't fit in others.
     pub(crate) fn takes_pack_slot(&self) -> bool {
         self.items_capacity.is_some() || self.behavior & REQUIRES_PACK_SLOT != 0
+    }
+
+    /// The numbers of its spells, see `spells`.
+    pub(crate) fn spells(&self) -> Vec<u16> {
+        let numbers = self.spells.iter().flat_map(|it| it.split_whitespace());
+        numbers.filter_map(|it| it.parse().ok()).collect()
     }
 
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
@@ -417,6 +444,11 @@ impl Definition {
             number(self.healing_bonus),
             length(self.healing_factor),
             number(self.spell.map(Into::into)),
+            self.spells.as_deref().map_or("NULL".into(), quote),
+            number(self.spellcraft),
+            number(self.difficulty),
+            number(self.max_mana),
+            length(self.mana_rate),
             self.description.as_deref().map_or("NULL".into(), quote),
             self.use_text.as_deref().map_or("NULL".into(), quote),
             self.short_description
@@ -505,6 +537,11 @@ pub(crate) fn temporary() -> [Definition; 62] {
         healing_bonus: None,
         healing_factor: None,
         spell: None,
+        spells: None,
+        spellcraft: None,
+        difficulty: None,
+        max_mana: None,
+        mana_rate: None,
         description: None,
         use_text: None,
         short_description: None,
@@ -626,10 +663,24 @@ pub(crate) fn temporary() -> [Definition; 62] {
         quest: Some(quest.into()),
         ..kept(description, definition)
     };
-    // The colors go with what retail sent about these: in the client's data, they pick the
+    let casting = |spells: &str, definition| Definition {
+        spells: Some(spells.into()),
+        spellcraft: Some(100),
+        difficulty: Some(0),
+        max_mana: Some(1000),
+        mana_rate: Some(0.033_333_3),
+        ..definition
+    };
+    // They all cast Impenetrability II (1482) on themselves.
+    // Their colors go with what retail sent about these: in the client's data, they pick the
     // palettes that the ones in the captures had.
-    // TODO: the spells that it casts on whoever wears it.
-    let pathwarden_armor = |class, part: &str, slots, coverage: CoverageMask, burden, icons| {
+    let pathwarden_armor = |class,
+                            part: &str,
+                            spells,
+                            slots,
+                            coverage: CoverageMask,
+                            burden,
+                            icons| {
         let (icon, setup_id, clothing_id) = icons;
         let name = format!("Pathwarden {part}");
         let armor = Definition {
@@ -644,7 +695,7 @@ pub(crate) fn temporary() -> [Definition; 62] {
         };
         kept(
             "This piece of armor has been provided to newcomers to Dereth by the Pathwardens.  Once you have found superior armor, you can turn this piece back in to the Pathwardens in Holtburg, Yaraq, Shoushi and Sanamar for additional useful items.",
-            clothing(clothing_id, 20, 0.66, armor),
+            casting(spells, clothing(clothing_id, 20, 0.66, armor)),
         )
     };
     // Retail's also shared a cooldown of 2 seconds.
@@ -1478,9 +1529,11 @@ pub(crate) fn temporary() -> [Definition; 62] {
                 ),
             )
         },
+        // Strength Self II
         pathwarden_armor(
             33597,
             "Plate Hauberk",
+            "1482 1328",
             EquipMask::CHEST | EquipMask::ABDOMEN | EquipMask::UPPER_ARMS | EquipMask::LOWER_ARMS,
             CoverageMask::CHEST
                 | CoverageMask::ABDOMEN
@@ -1489,33 +1542,41 @@ pub(crate) fn temporary() -> [Definition; 62] {
             2500,
             (0x12F6, 0x0200_00D4, 0x1000_00A5),
         ),
+        // Endurance Self II
         pathwarden_armor(
             33601,
             "Plate Leggings",
+            "1350 1482",
             EquipMask::UPPER_LEGS | EquipMask::LOWER_LEGS,
             CoverageMask::UPPER_LEGS | CoverageMask::LOWER_LEGS,
             2000,
             (0x0FDC, 0x0200_01A8, 0x1000_0016),
         ),
+        // Quickness Self II
         pathwarden_armor(
             33605,
             "Sollerets",
+            "1482 1398",
             EquipMask::FEET,
             CoverageMask::FEET,
             540,
             (0x0FAD, 0x0200_00DE, 0x1000_028B),
         ),
+        // Coordination Self II
         pathwarden_armor(
             33606,
             "Gauntlets",
+            "1482 1374",
             EquipMask::HANDS,
             CoverageMask::HANDS,
             900,
             (0x0FCD, 0x0200_00D8, 0x1000_0011),
         ),
+        // Focus Self II and Willpower Self II
         pathwarden_armor(
             33607,
             "Helm",
+            "1482 1422 1446",
             EquipMask::HEAD,
             CoverageMask::HEAD,
             600,
@@ -1552,7 +1613,7 @@ pub(crate) fn temporary() -> [Definition; 62] {
                 0x0200_04B9,
             )
         },
-        // TODO: These two also cast spells on whoever wears them.
+        // Endurance, Impenetrability, Focus, Willpower and Strength Self II
         Definition {
             attuned: Some(AttunedStatus::Attuned as u8),
             bonded: Some(BondedStatus::Bonded as u8),
@@ -1569,28 +1630,41 @@ pub(crate) fn temporary() -> [Definition; 62] {
                     | CoverageMask::FEET)
                     .bits(),
             ),
-            ..clothing(
-                0x1000_018E,
-                4,
-                0.5,
-                wearable(
-                    40439,
-                    "Pathwarden Robe",
-                    ItemType::CLOTHING,
-                    EquipMask::HEAD
-                        | EquipMask::CHEST
-                        | EquipMask::ABDOMEN
-                        | EquipMask::UPPER_ARMS
-                        | EquipMask::LOWER_ARMS
-                        | EquipMask::UPPER_LEGS
-                        | EquipMask::LOWER_LEGS
-                        | EquipMask::FEET,
-                    0x1B92,
-                    0x0200_01A6,
+            ..casting(
+                "1350 1482 1422 1446 1328",
+                protecting(
+                    50,
+                    [1.0, 1.0, 1.0, 0.4, 0.4, 0.6, 0.4],
+                    clothing(
+                        0x1000_018E,
+                        4,
+                        0.5,
+                        wearable(
+                            40439,
+                            "Pathwarden Robe",
+                            ItemType::CLOTHING,
+                            EquipMask::HEAD
+                                | EquipMask::CHEST
+                                | EquipMask::ABDOMEN
+                                | EquipMask::UPPER_ARMS
+                                | EquipMask::LOWER_ARMS
+                                | EquipMask::UPPER_LEGS
+                                | EquipMask::LOWER_LEGS
+                                | EquipMask::FEET,
+                            0x1B92,
+                            0x0200_01A6,
+                        ),
+                    ),
                 ),
             )
         },
         Definition {
+            // Augmented Understanding II
+            spells: Some("5154".into()),
+            spellcraft: Some(50),
+            difficulty: Some(15),
+            max_mana: Some(6000),
+            mana_rate: Some(0.049),
             scale: Some(0.67),
             value: 50,
             burden: 60,

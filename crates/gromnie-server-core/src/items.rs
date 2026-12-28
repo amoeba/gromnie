@@ -255,6 +255,14 @@ impl Stack {
         average.or_else(|| self.workmanship().map(|it| it as f32))
     }
 
+    /// How much mana it has left for its spells, and how much a new one has. `None` if
+    /// it doesn't have any.
+    pub(crate) fn mana(&self) -> Option<(u32, u32)> {
+        let max = self.definition.max_mana?;
+        let left = self.own.as_ref().and_then(|own| own.values().mana);
+        Some((left.unwrap_or(max).min(max), max))
+    }
+
     /// How many items were salvaged for it, if it's a bag of salvage.
     pub(crate) fn salvaged_items(&self) -> Option<u32> {
         self.own.as_ref()?.values().items

@@ -23,6 +23,8 @@ pub struct Values {
     pub workmanship: Option<u32>,
     /// How many items were salvaged for it. Only bags of salvage have this.
     pub items: Option<u32>,
+    /// How much mana is left for its spells. Without this, it still has all of it.
+    pub mana: Option<u32>,
     /// How often it was tinkered.
     pub tinkers: Option<u32>,
     /// The name of the player who did it last.
@@ -33,7 +35,7 @@ const TINKERER: &str = "tinkerer";
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 8] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 9] {
         [
             ("value", &mut self.value),
             ("armor", &mut self.armor),
@@ -42,6 +44,7 @@ impl Values {
             ("material", &mut self.material),
             ("workmanship", &mut self.workmanship),
             ("items", &mut self.items),
+            ("mana", &mut self.mana),
             ("tinkers", &mut self.tinkers),
         ]
     }
@@ -140,12 +143,16 @@ mod tests {
     fn values_are_read_as_they_were_written() {
         let values = Values {
             armor: Some(150),
+            mana: Some(0),
             tinkers: Some(1),
             tinkerer: Some("Ari Al'Dun".into()),
             ..Values::default()
         };
         let own = Own::new(values.clone()).unwrap();
-        assert_eq!(&**own.text(), "armor=150;tinkers=1;tinkerer=Ari Al'Dun");
+        assert_eq!(
+            &**own.text(),
+            "armor=150;mana=0;tinkers=1;tinkerer=Ari Al'Dun"
+        );
         assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
     }
 
