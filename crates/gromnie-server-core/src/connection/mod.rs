@@ -49,6 +49,7 @@ mod kills;
 mod lifestones;
 mod log_off;
 mod looks;
+mod mana_charges;
 mod meals;
 mod moderation;
 mod monsters;

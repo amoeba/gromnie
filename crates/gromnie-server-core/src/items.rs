@@ -16,7 +16,7 @@ pub mod deals;
 pub mod definitions;
 pub mod inscriptions;
 pub(crate) mod losses;
-mod mana;
+pub(crate) mod mana;
 pub mod moves;
 pub mod own;
 pub mod placements;
@@ -25,7 +25,7 @@ pub mod store;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{EquipMask, HeritageGroup, ParentLocation, Placement};
+use asheron_rs::enums::{EquipMask, HeritageGroup, ItemType, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
 pub(crate) use mana::Mana;
@@ -258,9 +258,18 @@ impl Stack {
         average.or_else(|| self.workmanship().map(|it| it as f32))
     }
 
+    /// How much mana it gives to other items. `None` if it isn't a mana charge.
+    pub(crate) fn charge(&self) -> Option<u32> {
+        let is_stone = self.definition.kind & ItemType::MANA_STONE.bits() != 0;
+        self.definition.max_mana.filter(|_| is_stone)
+    }
+
     /// How much mana it has left for its spells, and how much a new one has. `None` if
     /// it doesn't have any.
     pub(crate) fn mana(&self) -> Option<(u32, u32)> {
+        if self.charge().is_some() {
+            return None;
+        }
         let max = self.definition.max_mana?;
         let left = self.own.as_ref().and_then(|own| own.values().mana);
         Some((left.unwrap_or(max).min(max), max))
@@ -285,6 +294,15 @@ impl Stack {
             ..own.unwrap_or_default()
         })?;
         Self::with_own(&self.definition, self.amount.into(), self.uses, Some(own))
+    }
+
+    /// The same item with this much more mana. If it had none left, its spells only work again
+    /// once someone puts it on. `None` if it can't have any.
+    pub(crate) fn filled(&self, more: u32) -> Option<Self> {
+        let (left, max) = self.mana()?;
+        let since = self.own.as_ref().and_then(|own| own.values().since);
+        let since = since.filter(|_| left > 0);
+        self.with_mana(left.saturating_add(more).min(max), since)
     }
 
     /// The same item with the mana that it still has when its owner has been played for `age`

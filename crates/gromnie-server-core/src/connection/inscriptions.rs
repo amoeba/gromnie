@@ -63,6 +63,8 @@ pub(super) struct ItemSheet {
     pub(super) spell: Option<u16>,
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
+    /// How much mana it gives to other items.
+    pub(super) charge: Option<u32>,
     /// What those do to the item itself, if they work now.
     pub(super) working: Option<ItemSpells>,
     /// How it protects whoever wears it.
@@ -192,6 +194,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::ItemMaxMana, int(magic.max_mana)));
         ints.push((PropertyInt::ItemDifficulty, int(magic.difficulty)));
     }
+    if let Some(charge) = sheet.charge {
+        ints.push((PropertyInt::ItemCurMana, int(charge)));
+    }
     let weapon = sheet.weapon.as_ref();
     let profile = weapon.and_then(WeaponSheet::profile);
     if let Some(kind) = weapon.and_then(|weapon| weapon.kind) {
@@ -249,6 +254,11 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     if let Some(magic) = &sheet.magic {
         floats.push((PropertyFloat::ManaRate, -f64::from(magic.rate)));
+    }
+    if sheet.charge.is_some() {
+        // It gives all of its mana, and it's always gone after that.
+        floats.push((PropertyFloat::ItemEfficiency, 1.0));
+        floats.push((PropertyFloat::ManaStoneDestroyChance, 1.0));
     }
     let mut info = with_floats(properties(target, ints, strings), floats);
     if let Some(sellable) = sheet.sellable {
@@ -410,6 +420,7 @@ impl Connection {
             short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
             magic: Magic::of(stack),
+            charge: stack.charge(),
             working,
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {

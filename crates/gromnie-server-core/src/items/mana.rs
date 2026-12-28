@@ -99,6 +99,21 @@ impl Mana {
     }
 }
 
+/// How much of a charge's mana each of these items gets, which have the first number of points
+/// and can have the second.
+///
+/// In retail captures of January 2017, one item was full before the next one got any: in all of
+/// 43 uses that weren't enough for everything, only one of the items wasn't full after it. ACE
+/// gives each the same.
+pub(crate) fn share(mut charge: u32, items: &[(u32, u32)]) -> Vec<u32> {
+    let give = |&(left, max): &(u32, u32)| {
+        let given = charge.min(max.saturating_sub(left));
+        charge -= given;
+        given
+    };
+    items.iter().map(give).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +159,14 @@ mod tests {
             }
             assert_eq!(counted.runs_out_at(), mana.runs_out_at());
         }
+    }
+
+    #[test]
+    fn one_item_after_another_gets_its_share() {
+        let items = [(301, 1000), (1000, 1000), (201, 1000), (5, 6)];
+        assert_eq!(share(1000, &items), [699, 0, 301, 0]);
+        assert_eq!(share(5000, &items), [699, 0, 799, 1]);
+        assert_eq!(share(0, &items), [0; 4]);
     }
 
     #[test]

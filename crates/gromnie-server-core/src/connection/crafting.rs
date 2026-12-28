@@ -219,6 +219,9 @@ impl Connection {
         if let Some(outputs) = self.start_unlocking(source, target).await {
             return outputs;
         }
+        if let Some(outputs) = self.use_charge(source, target).await {
+            return outputs;
+        }
         // Clients wait, but in the captures, retail said this to someone who was busy
         // with something else, and forgot about the second item. ACE says it here too.
         if self.is_busy() {

@@ -91,6 +91,10 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Putting on an item with too little Arcane Lore for its spells | The error 0x4C7 (`YourArcaneLoreIsTooLowToUseMagic`), just before the message that the item is worn: 1,411 times | Another error, with the name of the skill in it, after that message | `WorldObjects/WorldObject_Use.cs`, `CheckUseRequirements` | #476 |
 | The same without mana left | The error 0x4C8 (`ItemDoesntHaveEnoughMana`), just before that message: 230 times | Says nothing | `WorldObjects/Player_Inventory.cs`, `TryEquipObjectWithNetworking` | #476 |
 | How fast a worn item uses mana | A point every so many seconds, always a multiple of 5, and what's left of the rate is lost. With a rate of 0.049 per second, the Pathwarden Trinket used one every 25 seconds: 150 of 150 times between two examinations, leaving out those with a break. The armor's 30 seconds, where nothing is left, fit 712 of 713 | Keeps the rest for the next time, so it's one every 20.4 seconds on average | `WorldObjects/Player_Tick.cs`, `ManaConsumersTick` | #480 |
+| Sharing a mana charge among what someone wears | One item is full before the next one gets any: in 43 of 43 uses that weren't enough for all, only one item wasn't full after it | Gives each the same share | `WorldObjects/ManaStone.cs`, `HandleActionUseOnTarget` | #486 |
+| The text about how much mana it gave | Always the whole charge: 25 of 25 times when the items needed less | Only what the items took | The same | #486 |
+| Using it when nothing needs mana | "No wielded items require mana.": 2 times | "You have no items equipped that need mana." | The same | #486 |
+| Using it on something without mana | "You can't use a Mana Stone on that!": 16 times | Says nothing | The same | #486 |
 | Plural of a name that has none in the data | Always adds an "s", also to "The Story of the Lost Sisters" | Adds "es" after some endings, and nothing after "th" | `ACE.Common`, `StringExtensions.Pluralize` | #273 |
 
 ## ACE World

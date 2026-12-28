@@ -7,13 +7,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use asheron_rs::enums::{
-    ChatFragmentType, EquipMask, GameAction, GameEvent, PropertyInt, S2CMessage,
-};
-use asheron_rs::gameevents::ItemQueryItemManaResponse;
+use asheron_rs::enums::{ChatFragmentType, EquipMask, GameAction, PropertyInt, S2CMessage};
 use asheron_rs::messages::s2c::{CommunicationTextboxString, EffectsSoundEvent};
-use common::allegiance::events;
-use common::examining::{examine, mana_of};
+use common::examining::{examine, mana_of, query, share};
 use common::items::*;
 use common::trading::{accept, offer, open};
 use common::*;
@@ -32,10 +28,6 @@ fn helm(mana: u32) -> NewItem {
 fn take_off(test: &Test, item: u32) -> Vec<u8> {
     let into_pack = [item, test.ari, 0];
     action(GameAction::InventoryPutItemInContainer, &into_pack)
-}
-
-fn query(item: u32) -> Vec<u8> {
-    action(GameAction::ItemQueryItemMana, &[item])
 }
 
 #[tokio::test]
@@ -135,14 +127,6 @@ async fn players_hear_when_mana_is_low_and_gone() {
     let mut ari = test.play().await;
     assert_eq!(armor(&mut ari).await, 120);
     assert_eq!(ari.conn.wakes_in(), None);
-}
-
-/// The items that the client was told about, and which part of their mana they have.
-fn share(received: &[Received]) -> Vec<(u32, f32)> {
-    let answers = events(received, GameEvent::ItemQueryItemManaResponse as u32);
-    let answers = answers.iter().map(|it| read(it));
-    let answers = answers.map(|it: ItemQueryItemManaResponse| (it.object_id.0, it.mana));
-    answers.collect()
 }
 
 /// Clients ask about what the player selected, and show the answer as a bar.

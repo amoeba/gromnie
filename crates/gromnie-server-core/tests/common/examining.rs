@@ -6,11 +6,12 @@ use asheron_rs::enums::{
     GameAction, GameEvent, PropertyFloat, PropertyInt, PropertyString, WeaponType,
 };
 use asheron_rs::gameactions::ItemAppraise;
-use asheron_rs::gameevents::ItemSetAppraiseInfo;
+use asheron_rs::gameevents::{ItemQueryItemManaResponse, ItemSetAppraiseInfo};
 use asheron_rs::types::ObjectId;
 use gromnie_server_core::protocol::encode_message;
 
-use super::items::read;
+use super::allegiance::events;
+use super::items::{action, read};
 use super::*;
 
 // Which parts a response has, from the masks in asheron-rs's protocol.xml.
@@ -107,4 +108,17 @@ pub const BURDEN: PropertyInt = PropertyInt::EncumbranceVal;
 pub async fn mana_of(player: &mut Player, item: u32) -> i32 {
     let seen = examine(player, item).await;
     seen.ints[&(PropertyInt::ItemCurMana as u32)]
+}
+
+/// Ask how much mana an item has left, as clients do about what the player selected.
+pub fn query(item: u32) -> Vec<u8> {
+    action(GameAction::ItemQueryItemMana, &[item])
+}
+
+/// The items that the client was told about, and which part of their mana they have.
+pub fn share(received: &[Received]) -> Vec<(u32, f32)> {
+    let answers = events(received, GameEvent::ItemQueryItemManaResponse as u32);
+    let answers = answers.iter().map(|it| read(it));
+    let answers = answers.map(|it: ItemQueryItemManaResponse| (it.object_id.0, it.mana));
+    answers.collect()
 }

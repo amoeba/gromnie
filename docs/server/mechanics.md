@@ -162,8 +162,7 @@ others.
 What's still missing:
 
 - Thorolf taking back the armor, for salvage or the key to another chest.
-- The other [spells on the armor, the robe and the trinket](#spells-on-items), and what the Great Mana Charge is
-  for.
+- The other [spells on the armor, the robe and the trinket](#spells-on-items).
 - The Pathwardens of the other towns, with their chests.
 - Which other items new characters had in retail.
 - A new token for characters from before there were any.
@@ -406,7 +405,16 @@ mana left, the character wears the item anyway, but the client says why its magi
 So far, only the spell that works on the item itself does something: Impenetrability II, which
 all of the armor and the robe have, adds 50 to the item's armor level in fights. While it works,
 examining the item shows the higher level in green, and lists the spell as active. The other
-spells don't do anything yet. Nothing fills up mana again so far.
+spells don't do anything yet.
+
+The Great Mana Charge from the [chest in Holtburg](#chests) fills up mana again, up to 1,000
+points. Players use it on themselves for everything that they wear, or on a single item. One item
+after another gets as much as it can hold, so the last one can get less. The client says which
+items got some, and how much they still need. The charge is gone then, even if some of it was
+left. If nothing needs mana, players keep it. The spells of an item that had run out of mana only
+work again when the player puts it on again. Items that are part of a trade get none.
+
+Not known: in which order retail filled the items, and what it did with a charge for an item that's full.
 
 ## In, but not built yet
 
@@ -423,7 +431,7 @@ parts need the maintainer first.
 | PvP | Player Killers and Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |
 | Advanced crafting | Tinkering with other materials than steel and pine, and imbues, with the chance shown first. **Later:** all of that which needs materials from random loot, so Weapon and Magic Item Tinkering and imbues (see the [roadmap](roadmap.md#loot)). Skill checks, failures and the dialog work already, see Basic crafting above, and so do Salvaging and Tinkering with steel and pine. A single item can also have its own value, armor level, damage, melee defense, material and workmanship already. Players see these when they examine it, and they count in fights, for vendors and when someone dies. Drudge Skulkers leave two of them, see Corpses of monsters. Their War Axe also gives 2% melee defense, as a captured one did: whoever fights with it has a Melee Defense that's 2% higher. That it multiplies the skill, and only in a fighting stance, is from ACE. In the captures, players mostly evaded more often with a weapon that gives more, but they don't show by how much. Items that come in stacks can't have any. There are no recipes for Alchemy or Fletching: ACE World has none for which players could get both ingredients here | Augmentations, foolproof bags, dyes, tailoring, lockpicking |
 | Quests that count kills | A contract that asks for a number of monsters of one kind, and shows how far the player got. NPCs can do that already, see [Mukkirs for the Royal Guard](#mukkirs-for-the-royal-guard) | |
-| Spells on items | An item protects or strengthens whoever wears or holds it, for as long as its mana lasts, such as the Pathwarden armor. These are the spells that the item had in retail, also if players can't cast them here. The Great Mana Charge from the Pathwarden chest fills up the mana again, as in retail: the maintainer's decision of 2026-12-27. Examining these items, using up their mana and Impenetrability work already, see [above](#spells-on-items). **Later:** items with random spells, which are part of magic loot (see the [roadmap](roadmap.md#loot)) | Mana stones, which drain other items: the maintainer left them out for now on 2026-12-27 |
+| Spells on items | An item protects or strengthens whoever wears or holds it, for as long as its mana lasts, such as the Pathwarden armor. These are the spells that the item had in retail, also if players can't cast them here. The Great Mana Charge from the Pathwarden chest fills up the mana again, as in retail: the maintainer's decision of 2026-12-27. Examining these items, using up their mana, filling it up again and Impenetrability work already, see [above](#spells-on-items). **Later:** items with random spells, which are part of magic loot (see the [roadmap](roadmap.md#loot)) | Mana stones, which drain other items: the maintainer left them out for now on 2026-12-27 |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
 | Housing | What the [hooks](#houses) in the cottages of Evensong Settlement still lack. Everything else about these works already | Villas, mansions, apartments, access for allegiances |
 
