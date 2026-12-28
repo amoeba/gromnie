@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gromnie_server_core::monsters::{
     AttackRecord, DropRecord, HoldRecord, IdleRecord, KillQuestRecord, KnownSpellRecord,
-    MonsterRecord, TileRecord, all, temporary,
+    MonsterRecord, PartRecord, TileRecord, all, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
@@ -114,10 +114,46 @@ async fn the_operator_can_change_how_monsters_attack() {
         ..first.attacks[0].clone()
     };
     first.attacks.insert(3, copy);
-    // A monster without any attacks is fine.
+    // A monster without any attacks or parts is fine.
     second.class = 5;
     second.attacks.clear();
+    second.parts.clear();
     second.idles.clear();
+    assert_eq!(
+        monsters(&dir.open()).await,
+        with_the_rest([first, second, third, chicken, child, road])
+    );
+}
+
+#[tokio::test]
+async fn the_operator_can_change_what_protects_monsters() {
+    let dir = TempDir::new("parts");
+    let [mut first, mut second, third, chicken, child, road] = temporary();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_definitions SET fire_armor = 1.5, temporary = 0 WHERE class = {0};
+             UPDATE monster_parts SET armor = 90, high = 0.5, temporary = 0 WHERE class = {0} AND part = 0;
+             INSERT INTO monster_parts (class, part, armor, high, medium, low, high_behind, medium_behind, low_behind)
+                 VALUES ({1}, 21, 3, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6);",
+            first.class, second.class
+        ))
+        .unwrap();
+    drop(world);
+    first.fire_armor = 1.5;
+    first.parts[0].armor = 90;
+    first.parts[0].high = 0.5;
+    second.parts.push(PartRecord {
+        part: 21,
+        armor: 3,
+        high: 0.1,
+        medium: 0.2,
+        low: 0.3,
+        high_behind: 0.4,
+        medium_behind: 0.5,
+        low_behind: 0.6,
+    });
     assert_eq!(
         monsters(&dir.open()).await,
         with_the_rest([first, second, third, chicken, child, road])
@@ -302,6 +338,10 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_attacks SET lasts = 6.0",
         "UPDATE monster_attacks SET damage = -1.0",
         "UPDATE monster_attacks SET variance = 1.1",
+        "UPDATE monster_parts SET armor = -1",
+        "UPDATE monster_parts SET high = 1.1",
+        "UPDATE monster_parts SET low_behind = -0.1",
+        "UPDATE monster_definitions SET fire_armor = -1.0",
         "UPDATE monster_spells SET spell = 65536",
         "UPDATE monster_spells SET chance = 1.1",
         "UPDATE monster_spells SET lasts = 6.0",

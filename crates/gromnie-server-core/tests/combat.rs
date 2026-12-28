@@ -638,8 +638,9 @@ async fn players_fight_with_the_weapon_that_they_hold() {
             let hit: CombatHandleAttackerNotificationEvent = read(hit);
             assert_eq!(hit.type_, DamageType::SLASHING);
             // 6.5 to 13, or 26 for a critical hit. The power bar makes it 1.4 times as
-            // much, and the drudge's armor of 5 and its resistance of 0.86 take some.
-            let expected = if hit.critical { 30..=30 } else { 8..=15 };
+            // much, and the drudge's armor of 5 or 7, times 0.9, and its resistance of
+            // 0.86 take some.
+            let expected = if hit.critical { 29..=30 } else { 8..=15 };
             assert!(expected.contains(&hit.damage), "{}", hit.damage);
         }
         // Each takes the animation, and the time that the power bar takes to fill.
@@ -906,10 +907,10 @@ fn modes(received: &[Received]) -> Vec<i32> {
 async fn a_dagger_strikes_twice_with_each_swing() {
     use Command::{DoubleSlashMed, DoubleThrustMed};
     for (with_shield, power, command, kind, most, critical) in [
-        (false, 0.2, DoubleSlashMed, DamageType::SLASHING, 3, 5),
-        (false, 0.9, DoubleSlashMed, DamageType::SLASHING, 5, 9),
-        (true, 0.2, DoubleThrustMed, DamageType::PIERCING, 2, 4),
-        (true, 0.9, DoubleThrustMed, DamageType::PIERCING, 4, 8),
+        (false, 0.2, DoubleSlashMed, DamageType::SLASHING, 3, 5..=5),
+        (false, 0.9, DoubleSlashMed, DamageType::SLASHING, 5, 9..=10),
+        (true, 0.2, DoubleThrustMed, DamageType::PIERCING, 2, 4..=4),
+        (true, 0.9, DoubleThrustMed, DamageType::PIERCING, 4, 8..=8),
     ] {
         let monster = dummy();
         let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
@@ -953,11 +954,11 @@ async fn a_dagger_strikes_twice_with_each_swing() {
         assert!(both_hit);
         for hit in &hits {
             // 1 to 4, or 8 for a critical hit, times the power bar and what the drudge's armor
-            // of 5 and its resistance of 0.75 or 0.86 leave
+            // of 5 or 7, times 0.9 for slashing, and its resistance of 0.75 or 0.86 leave
             let hit: CombatHandleAttackerNotificationEvent = read(hit);
             assert_eq!(hit.type_, kind);
             let expected = if hit.critical {
-                critical..=critical
+                critical.clone()
             } else {
                 1..=most
             };
@@ -1199,7 +1200,7 @@ async fn a_weapon_for_two_hands_cleaves() {
         assert_eq!(hit.type_, DamageType::SLASHING);
         assert!(targets.contains(&&*hit.defender_name), "{hit:?}");
         // 3.2 to 8, or 16 for a critical hit. The power bar changes hardly anything, and the
-        // drudge's armor of 5 and its resistance of 0.86 take some.
+        // drudge's armor of 5 or 7, times 0.9, and its resistance of 0.86 take some.
         let expected = if hit.critical { 13..=13 } else { 3..=7 };
         assert!(expected.contains(&hit.damage), "{}", hit.damage);
     }

@@ -2073,7 +2073,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
     )
 }
 
@@ -2115,18 +2115,22 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     )
 }
 
+/// The SQL for a JSON object with these fields, each like `'name', name`. It leaves out some of
+/// those that are NULL, so whatever reads it has to treat a missing one the same.
+pub(crate) fn json_object(fields: &[String]) -> String {
+    // A function can have 127 arguments at most on D1.
+    let mut parts = fields
+        .chunks(60)
+        .map(|fields| format!("json_object({})", fields.join(", ")));
+    let first = parts.next().unwrap_or_default();
+    parts.fold(first, |all, part| format!("json_patch({all}, {part})"))
+}
+
 /// Selects `definition`: a `Definition` as JSON.
 fn select(prefix: Option<&str>) -> String {
     let definitions = table(prefix, "item_definitions");
-    // A function can have 127 arguments at most on D1.
-    let mut parts = COLUMNS.chunks(60).map(|columns| {
-        let fields = columns.iter().map(|(name, _)| format!("'{name}', {name}"));
-        let fields: Vec<_> = fields.collect();
-        format!("json_object({})", fields.join(", "))
-    });
-    let first = parts.next().unwrap_or_default();
-    // This leaves out what's NULL, which is the same for a `Definition`.
-    let all = parts.fold(first, |all, part| format!("json_patch({all}, {part})"));
+    let fields = COLUMNS.map(|(name, _)| format!("'{name}', {name}"));
+    let all = json_object(&fields);
     format!("SELECT {all} AS definition FROM {definitions}")
 }
 

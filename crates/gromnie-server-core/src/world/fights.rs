@@ -878,8 +878,9 @@ impl State {
         player.or_else(|| self.monsters.place(id))
     }
 
-    /// Someone as this kind of damage finds them. The armor of players depends on where a
-    /// hit lands, so it isn't here: see `Session::protection`.
+    /// Someone as this kind of damage finds them. Their armor depends on where a hit lands, so
+    /// it's only what spells add to a monster's here: see `Session::protection` and
+    /// `Monster::armor`.
     pub(super) fn target(&self, now: f64, id: u32, kind: DamageType) -> Option<Target> {
         if let Some(player) = self.sessions.get(&id) {
             return Some(Target {
@@ -905,7 +906,7 @@ impl State {
             melee_defense: monster.melee_defense,
             missile_defense: monster.missile_defense,
             magic_defense: spells.skill(MAGIC_DEFENSE, monster.magic_defense),
-            armor: protection.armor + spells.armor(),
+            armor: spells.armor(),
             resistance: spells.resistance(kind, 1.0) * protection.resistance,
             max_health: monster.max_health,
         })
@@ -1264,10 +1265,14 @@ impl State {
             return;
         }
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
-        let location = hit_location(&height, roll());
+        let spot = roll();
+        let location = hit_location(&height, spot);
+        let [_, is_in_front] = hit.place.side_of(&here);
+        let body = self.monsters.living(target);
+        let body = body.map_or(0.0, |it| it.armor(kind, &height, is_in_front, spot));
         let player = self.sessions.get(&target);
         let [armor, shield, resistance] = player
-            .map_or([hit.armor, 1.0, hit.resistance], |player| {
+            .map_or([body + hit.armor, 1.0, hit.resistance], |player| {
                 player.protection(&location, kind, &here)
             });
         let is_monsters = !self.sessions.contains_key(&id);
@@ -1511,6 +1516,7 @@ impl Presence {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use super::*;
@@ -1520,7 +1526,7 @@ mod tests {
     use crate::fellowship::Fellow;
     use crate::items::Own;
     use crate::items::own::Values;
-    use crate::monsters::{MonsterRecord, temporary};
+    use crate::monsters::{MonsterRecord, PartRecord, temporary};
     use crate::movement::Jump;
     use crate::store::MemoryStore;
     use crate::world::tests::held_dagger;
@@ -2128,6 +2134,76 @@ mod tests {
             seen.extend(swings_at(&mut player, now));
         }
         assert_eq!(seen, [near]);
+    }
+
+    /// Only the head has any armor here, and nobody hits it from behind.
+    #[tokio::test]
+    async fn it_matters_which_part_of_a_monster_is_hit() {
+        for (height, north, expected) in [
+            (AttackHeight::High, 1.0, 501),
+            (AttackHeight::High, -1.0, 1000),
+            (AttackHeight::Low, 1.0, 1000),
+        ] {
+            let changed = ready(|monster| {
+                monster.health = 1_000_000;
+                (monster.slash_armor, monster.slash_resistance) = (0.5, 1.0);
+                let head = PartRecord {
+                    part: 0,
+                    armor: 133,
+                    high: 1.0,
+                    medium: 0.0,
+                    low: 0.0,
+                    high_behind: 0.0,
+                    medium_behind: 0.0,
+                    low_behind: 0.0,
+                };
+                let rest = PartRecord {
+                    part: 1,
+                    armor: 0,
+                    high: 0.0,
+                    low: 1.0,
+                    high_behind: 1.0,
+                    ..head
+                };
+                monster.parts = vec![head, rest];
+            });
+            let (world, mut player, id) = changed.await;
+            let mut state = world.lock();
+            let monster = state.monsters.living(id).unwrap().position;
+            let from = monster.ahead(north, 0.0);
+            for _ in 0..50 {
+                let attempt = Attempt {
+                    by: 1,
+                    target: id,
+                    height: height.clone(),
+                    skill: 1_000_000,
+                    is_missile: false,
+                    weapon: Damage {
+                        most: 1000.0,
+                        variance: 0.0,
+                    },
+                    kind: DamageType::SLASHING,
+                    power: 0.5,
+                    attribute: 1.0,
+                    from,
+                };
+                state.try_to_hit(0.0, attempt);
+            }
+            drop(state);
+            let mut damage = BTreeSet::new();
+            for fight in fights(&mut player, 0.0) {
+                if let Fight::Hit {
+                    damage: points,
+                    is_critical: false,
+                    ..
+                } = fight
+                {
+                    damage.insert(points);
+                }
+            }
+            // 66.5 leaves a bit more than half, and hits round up.
+            assert_eq!(Vec::from_iter(damage), [expected], "{height:?} {north}");
+        }
     }
 
     #[tokio::test]

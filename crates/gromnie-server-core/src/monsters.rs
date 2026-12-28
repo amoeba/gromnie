@@ -2,8 +2,8 @@
 //!
 //! They're in the world database, as two tables like those of NPCs:
 //! `monster_definitions` and `monster_placements`. How they attack is in a third one,
-//! `monster_attacks`, which spells they cast in `monster_spells`, what their corpses hold in
-//! `monster_drops`, what they hold in `monster_holds`, which textures they have instead of
+//! `monster_attacks`, what protects each part of their bodies in `monster_parts`, which
+//! spells they cast in `monster_spells`, what their corpses hold in `monster_drops`, what they hold in `monster_holds`, which textures they have instead of
 //! their setup's in `monster_textures`, what they do while they're calm in
 //! `monster_idles`, and which quests count how many of them someone killed in
 //! `monster_quests`. Where those in dungeons can go is in `monster_floors`. The server
@@ -13,6 +13,7 @@
 //! TODO: How they look is one setup in one color: many of retail's also had other body
 //! parts. What they can hold is only a bow with arrows.
 
+mod bodies;
 mod cave_of_alabree;
 mod floors;
 mod mukkirs;
@@ -28,7 +29,7 @@ use crate::bows::{TRAINING_ARROW, YUMI};
 use crate::combat::{Damage, Swing};
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
-use crate::items::definitions::{CHAINMAIL_GIRTH, WAR_AXE};
+use crate::items::definitions::{CHAINMAIL_GIRTH, WAR_AXE, json_object};
 use crate::items::own::{Own, Values};
 use crate::movement::{Position, run_rate};
 use crate::npcs::{
@@ -62,6 +63,8 @@ const MAX_HOME_RADIUS: f32 = 192.0;
 const MAX_ANIMATION_SPEED: f32 = 20.0;
 /// How many ways to attack a monster can have.
 const MAX_ATTACKS: usize = 32;
+/// How many parts of the body it can have.
+const MAX_PARTS: usize = 32;
 /// How many spells it can know.
 const MAX_SPELLS: usize = 32;
 /// How many kinds of items its corpse can hold.
@@ -114,24 +117,25 @@ pub struct MonsterRecord {
     pub missile_defense: u32,
     /// How good it is at resisting spells
     pub magic_defense: u32,
-    /// What protects it from bludgeoning, which bare hands do.
-    ///
-    /// TODO: In ACE and probably in retail, each part of the body has its own.
-    pub bludgeon_armor: u32,
+    /// What the armor of each of its `parts` is multiplied by against bludgeoning, which bare
+    /// hands do.
+    pub bludgeon_armor: f32,
     /// What bludgeoning damage is multiplied by.
     pub bludgeon_resistance: f32,
     /// The same for slashing.
-    pub slash_armor: u32,
+    pub slash_armor: f32,
     pub slash_resistance: f32,
     /// The same for piercing, which arrows do.
-    pub pierce_armor: u32,
+    pub pierce_armor: f32,
     pub pierce_resistance: f32,
     /// The same for the elements. Spells ignore the armor.
-    ///
-    /// TODO: Against weapons and arrows, it's the one for bludgeoning.
+    pub fire_armor: f32,
     pub fire_resistance: f32,
+    pub cold_armor: f32,
     pub cold_resistance: f32,
+    pub acid_armor: f32,
     pub acid_resistance: f32,
+    pub electric_armor: f32,
     pub electric_resistance: f32,
     /// How good it is at hitting with what it fights with, attributes included: its bow if
     /// it holds one, and otherwise its body.
@@ -169,6 +173,8 @@ pub struct MonsterRecord {
     /// The ways in which it attacks, in the order of their commands. Without any, it
     /// doesn't.
     pub attacks: Vec<AttackRecord>,
+    /// The parts of its body, in the order of their numbers.
+    pub parts: Vec<PartRecord>,
     /// What it casts sometimes instead of attacking like that, in the order of their
     /// numbers. A monster without any attacks doesn't cast either.
     pub spells: Vec<KnownSpellRecord>,
@@ -298,6 +304,48 @@ pub struct KnownSpellRecord {
     /// When the bolt leaves, and when the monster can go on, in seconds.
     pub lands: f32,
     pub lasts: f32,
+}
+
+/// A part of a monster's body, as it's stored: a row of `monster_parts`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct PartRecord {
+    /// The number that ACE World has for it (`CombatBodyPart` in ACE).
+    pub part: u32,
+    pub armor: u32,
+    /// How likely a hit lands there, compared to the other parts, for each height of attacks
+    /// from the front.
+    pub high: f32,
+    pub medium: f32,
+    pub low: f32,
+    /// The same from behind
+    pub high_behind: f32,
+    pub medium_behind: f32,
+    pub low_behind: f32,
+}
+
+impl PartRecord {
+    fn chances(&self) -> [f32; 6] {
+        [
+            self.high,
+            self.medium,
+            self.low,
+            self.high_behind,
+            self.medium_behind,
+            self.low_behind,
+        ]
+    }
+
+    fn chance(&self, height: &AttackHeight, is_in_front: bool) -> f64 {
+        let chance = match (height, is_in_front) {
+            (AttackHeight::High, true) => self.high,
+            (AttackHeight::Medium, true) => self.medium,
+            (AttackHeight::Low, true) => self.low,
+            (AttackHeight::High, false) => self.high_behind,
+            (AttackHeight::Medium, false) => self.medium_behind,
+            (AttackHeight::Low, false) => self.low_behind,
+        };
+        chance.into()
+    }
 }
 
 /// A texture of a monster that its setup doesn't have, as it's stored: a row of
@@ -491,6 +539,7 @@ impl KnownSpellRecord {
 /// What a monster has against one kind of damage.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Protection {
+    /// What the armor of each part of the body is multiplied by.
     pub(crate) armor: f32,
     /// What the damage is multiplied by.
     pub(crate) resistance: f32,
@@ -529,11 +578,11 @@ pub(crate) struct Monster {
     bludgeon: Protection,
     slash: Protection,
     pierce: Protection,
-    /// Only the resistances
-    fire: f32,
-    cold: f32,
-    acid: f32,
-    electric: f32,
+    fire: Protection,
+    cold: Protection,
+    acid: Protection,
+    electric: Protection,
+    parts: Vec<PartRecord>,
     pub(crate) melee_attack: u32,
     pub(crate) war_magic: u32,
     pub(crate) strength: u32,
@@ -589,12 +638,26 @@ impl MonsterRecord {
             self.acid_resistance,
             self.electric_resistance,
         ];
+        let armors = [
+            self.bludgeon_armor,
+            self.slash_armor,
+            self.pierce_armor,
+            self.fire_armor,
+            self.cold_armor,
+            self.acid_armor,
+            self.electric_armor,
+        ];
+        let is_chance = |chance: &f32| (0.0..=1.0).contains(chance);
+        let mut chances = self.parts.iter().flat_map(PartRecord::chances);
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
             && self.class <= MAX_CLASS
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
             && is_readable(&self.name)
             && (1..=MAX_HEALTH).contains(&self.health)
             && resistances.iter().all(|it| (0.0..=MAX_RESISTANCE).contains(it))
+            && armors.iter().all(|it| (0.0..=MAX_RESISTANCE).contains(it))
+            && self.parts.len() <= MAX_PARTS
+            && chances.all(|it| is_chance(&it))
             && (0.0..=MAX_FALL).contains(&self.falls_for)
             && self.respawn > 0
             && (0.0..=MAX_ANIMATION_SPEED).contains(&self.walk_speed)
@@ -655,6 +718,7 @@ impl MonsterRecord {
             stops_at: self.stops_at,
             home_radius: self.home_radius,
         };
+        let protection = |armor, resistance| Protection { armor, resistance };
         fits.then(|| Monster {
             id: self.id,
             class: self.class,
@@ -665,22 +729,14 @@ impl MonsterRecord {
             melee_defense: self.melee_defense,
             missile_defense: self.missile_defense,
             magic_defense: self.magic_defense,
-            bludgeon: Protection {
-                armor: self.bludgeon_armor as f32,
-                resistance: self.bludgeon_resistance,
-            },
-            slash: Protection {
-                armor: self.slash_armor as f32,
-                resistance: self.slash_resistance,
-            },
-            pierce: Protection {
-                armor: self.pierce_armor as f32,
-                resistance: self.pierce_resistance,
-            },
-            fire: self.fire_resistance,
-            cold: self.cold_resistance,
-            acid: self.acid_resistance,
-            electric: self.electric_resistance,
+            bludgeon: protection(self.bludgeon_armor, self.bludgeon_resistance),
+            slash: protection(self.slash_armor, self.slash_resistance),
+            pierce: protection(self.pierce_armor, self.pierce_resistance),
+            fire: protection(self.fire_armor, self.fire_resistance),
+            cold: protection(self.cold_armor, self.cold_resistance),
+            acid: protection(self.acid_armor, self.acid_resistance),
+            electric: protection(self.electric_armor, self.electric_resistance),
+            parts: self.parts,
             melee_attack: self.melee_attack,
             war_magic: self.war_magic,
             strength: self.strength,
@@ -717,8 +773,7 @@ impl MonsterRecord {
 /// north-northwest of where new characters arrive in Holtburg, about 290 m away. The ground
 /// there is flat for 24 m around each, according to client_cell_1.dat, and nothing is in the
 /// way, according to the client. Closer to the town, there's no such place. What they're
-/// like is from retail captures. How well they fight is from ACE World 0.9.296, with the
-/// armor of an average part of the body.
+/// like is from retail captures. How well they fight is from ACE World 0.9.296.
 ///
 /// The ways to attack, their heights and how long they take are from the client's
 /// combat and motion tables, and fit the captures. There, skulkers hit players low
@@ -850,16 +905,21 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_defense: 72,
         missile_defense: 55,
         magic_defense: 9,
-        bludgeon_armor: 6,
+        bludgeon_armor: 1.1,
         bludgeon_resistance: 0.66,
-        slash_armor: 5,
+        slash_armor: 0.9,
         slash_resistance: 0.86,
-        pierce_armor: 5,
+        pierce_armor: 1.0,
         pierce_resistance: 0.75,
+        fire_armor: 0.6,
         fire_resistance: 1.42,
+        cold_armor: 0.6,
         cold_resistance: 1.42,
+        acid_armor: 1.0,
         acid_resistance: 0.75,
+        electric_armor: 0.36,
         electric_resistance: 1.42,
+        parts: bodies::upright([3, 7, 7, 5, 7, 5, 5, 5, 5]),
         melee_attack: 58,
         war_magic: 0,
         strength: 70,
@@ -933,16 +993,21 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_defense: 33,
         missile_defense: 45,
         magic_defense: 22,
-        bludgeon_armor: 4,
+        bludgeon_armor: 0.5,
         bludgeon_resistance: 1.6,
-        slash_armor: 8,
+        slash_armor: 1.0,
         slash_resistance: 0.6,
-        pierce_armor: 4,
+        pierce_armor: 0.5,
         pierce_resistance: 1.6,
+        fire_armor: 0.4,
         fire_resistance: 2.1,
+        cold_armor: 1.0,
         cold_resistance: 0.6,
+        acid_armor: 0.8,
         acid_resistance: 0.85,
+        electric_armor: 0.8,
         electric_resistance: 0.85,
+        parts: bodies::rat(),
         melee_attack: 27,
         strength: 15,
         coordination: 20,
@@ -994,16 +1059,21 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_defense: 13,
         missile_defense: 28,
         magic_defense: 49,
-        bludgeon_armor: 40,
+        bludgeon_armor: 0.79,
         bludgeon_resistance: 0.83,
-        slash_armor: 40,
+        slash_armor: 0.79,
         slash_resistance: 0.83,
-        pierce_armor: 40,
+        pierce_armor: 0.79,
         pierce_resistance: 0.83,
+        fire_armor: 0.7,
         fire_resistance: 1.0,
+        cold_armor: 0.8,
         cold_resistance: 1.0,
+        acid_armor: 0.17,
         acid_resistance: 0.33,
+        electric_armor: 0.79,
         electric_resistance: 0.83,
+        parts: bodies::upright([50; 9]),
         melee_attack: 38,
         war_magic: 60,
         strength: 80,
@@ -1075,16 +1145,21 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_defense: 25,
         missile_defense: 23,
         magic_defense: 5,
-        bludgeon_armor: 3,
+        bludgeon_armor: 0.26,
         bludgeon_resistance: 0.8,
-        slash_armor: 4,
+        slash_armor: 0.34,
         slash_resistance: 0.86,
-        pierce_armor: 2,
+        pierce_armor: 0.18,
         pierce_resistance: 0.8,
+        fire_armor: 0.6,
         fire_resistance: 1.0,
+        cold_armor: 0.34,
         cold_resistance: 0.86,
+        acid_armor: 0.18,
         acid_resistance: 0.8,
+        electric_armor: 0.6,
         electric_resistance: 1.0,
+        parts: bodies::chicken(),
         melee_attack: 43,
         war_magic: 0,
         strength: 5,
@@ -1142,16 +1217,21 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_defense: 104,
         missile_defense: 114,
         magic_defense: 57,
-        bludgeon_armor: 59,
+        bludgeon_armor: 0.74,
         bludgeon_resistance: 0.67,
-        slash_armor: 80,
+        slash_armor: 1.0,
         slash_resistance: 1.0,
-        pierce_armor: 49,
+        pierce_armor: 0.61,
         pierce_resistance: 0.5,
+        fire_armor: 1.0,
         fire_resistance: 1.0,
+        cold_armor: 0.3,
         cold_resistance: 0.1,
+        acid_armor: 0.38,
         acid_resistance: 0.2,
+        electric_armor: 0.61,
         electric_resistance: 0.5,
+        parts: bodies::upright([80; 9]),
         melee_attack: 120,
         strength: 80, // Coordination
         coordination: 80,
@@ -1263,19 +1343,34 @@ fn wandering(gesture: impl Fn(Command, f32) -> IdleRecord) -> Vec<IdleRecord> {
 impl Monster {
     /// What it has against this kind of damage.
     pub(crate) fn protection(&self, kind: DamageType) -> Protection {
-        let element = |resistance| Protection {
-            resistance,
-            ..self.bludgeon
-        };
         match kind {
             DamageType::SLASHING => self.slash,
             DamageType::PIERCING => self.pierce,
-            DamageType::FIRE => element(self.fire),
-            DamageType::COLD => element(self.cold),
-            DamageType::ACID => element(self.acid),
-            DamageType::ELECTRIC => element(self.electric),
+            DamageType::FIRE => self.fire,
+            DamageType::COLD => self.cold,
+            DamageType::ACID => self.acid,
+            DamageType::ELECTRIC => self.electric,
             _ => self.bludgeon,
         }
+    }
+
+    /// The armor of the part that a hit from there lands on. `roll` is from 0 to 1, without 1.
+    /// In ACE, a hit misses if there's no such part, but all monsters here have one.
+    pub(crate) fn armor(
+        &self,
+        kind: DamageType,
+        height: &AttackHeight,
+        is_in_front: bool,
+        roll: f64,
+    ) -> f32 {
+        let chance = |part: &PartRecord| part.chance(height, is_in_front);
+        let mut left = roll * self.parts.iter().map(chance).sum::<f64>();
+        let mut parts = self.parts.iter().filter(|part| chance(part) > 0.0);
+        let hit = parts.find(|part| {
+            left -= chance(part);
+            left < 0.0
+        });
+        hit.map_or(0.0, |part| part.armor as f32) * self.protection(kind).armor
     }
 
     /// What's in its corpse, by chance. `roll` gives numbers from 0 to 1, without 1.
@@ -1299,8 +1394,11 @@ impl Monster {
     }
 }
 
+/// What damage or armor is multiplied by.
+const FACTOR: Column = Column::Real(0, MAX_RESISTANCE as i32);
+
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 43] = [
+const DEFINITIONS: [(&str, Column); 47] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -1309,22 +1407,20 @@ const DEFINITIONS: [(&str, Column); 43] = [
     ("melee_defense", ANY),
     ("missile_defense", ANY),
     ("magic_defense", ANY),
-    ("bludgeon_armor", ANY),
-    (
-        "bludgeon_resistance",
-        Column::Real(0, MAX_RESISTANCE as i32),
-    ),
-    ("slash_armor", ANY),
-    ("slash_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
-    ("pierce_armor", ANY),
-    ("pierce_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
-    ("fire_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
-    ("cold_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
-    ("acid_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
-    (
-        "electric_resistance",
-        Column::Real(0, MAX_RESISTANCE as i32),
-    ),
+    ("bludgeon_armor", FACTOR),
+    ("bludgeon_resistance", FACTOR),
+    ("slash_armor", FACTOR),
+    ("slash_resistance", FACTOR),
+    ("pierce_armor", FACTOR),
+    ("pierce_resistance", FACTOR),
+    ("fire_armor", FACTOR),
+    ("fire_resistance", FACTOR),
+    ("cold_armor", FACTOR),
+    ("cold_resistance", FACTOR),
+    ("acid_armor", FACTOR),
+    ("acid_resistance", FACTOR),
+    ("electric_armor", FACTOR),
+    ("electric_resistance", FACTOR),
     ("melee_attack", ANY),
     ("war_magic", ANY),
     ("strength", ANY),
@@ -1385,6 +1481,19 @@ const ATTACK_COLUMNS: [(&str, Column); 9] = [
     ("damage", Column::Real(0, MAX_DAMAGE as i32)),
     ("variance", Column::Real(0, 1)),
     ("kind", ANY),
+];
+
+/// The columns of `monster_parts`, apart from `temporary`.
+const PART_COLUMNS: [(&str, Column); 9] = [
+    ("class", CLASS),
+    ("part", ANY),
+    ("armor", ANY),
+    ("high", Column::Real(0, 1)),
+    ("medium", Column::Real(0, 1)),
+    ("low", Column::Real(0, 1)),
+    ("high_behind", Column::Real(0, 1)),
+    ("medium_behind", Column::Real(0, 1)),
+    ("low_behind", Column::Real(0, 1)),
 ];
 
 /// The columns of `monster_spells`, apart from `temporary`.
@@ -1473,14 +1582,24 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.awareness,
             monster.stops_at,
         ];
-        let elements = [
+        let protection = [
+            monster.bludgeon_armor,
+            monster.bludgeon_resistance,
+            monster.slash_armor,
+            monster.slash_resistance,
+            monster.pierce_armor,
+            monster.pierce_resistance,
+            monster.fire_armor,
             monster.fire_resistance,
+            monster.cold_armor,
             monster.cold_resistance,
+            monster.acid_armor,
             monster.acid_resistance,
+            monster.electric_armor,
             monster.electric_resistance,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -1488,13 +1607,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.melee_defense,
             monster.missile_defense,
             monster.magic_defense,
-            monster.bludgeon_armor,
-            monster.bludgeon_resistance,
-            monster.slash_armor,
-            monster.slash_resistance,
-            monster.pierce_armor,
-            monster.pierce_resistance,
-            elements.map(|number| format!("{number:?}")).join(", "),
+            protection.map(|number| format!("{number:?}")).join(", "),
             monster.melee_attack,
             monster.war_magic,
             monster.strength,
@@ -1543,6 +1656,19 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             format!("{}, {}, {numbers}", monster.class, known.spell)
         })
     });
+    let parts = monsters.iter().flat_map(|monster| {
+        monster.parts.iter().map(|part| {
+            let chances = part.chances().map(|chance| format!("{chance:?}"));
+            let PartRecord { part, armor, .. } = part;
+            format!("{}, {part}, {armor}, {}", monster.class, chances.join(", "))
+        })
+    });
+    let parts = table(
+        &table_name(prefix, "monster_parts"),
+        &PART_COLUMNS,
+        2,
+        &parts.collect::<Vec<_>>(),
+    );
     let textures = monsters.iter().flat_map(|monster| {
         let row = |texture: &TextureRecord| {
             let TextureRecord { part, old, new } = texture;
@@ -1639,7 +1765,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         &placements.collect::<Vec<_>>(),
     );
     format!(
-        "{definitions} {placements} {attacks} {spells} {textures} {drops} {idles} {holds} {floors} {quests}"
+        "{definitions} {placements} {attacks} {parts} {spells} {textures} {drops} {idles} {holds} {floors} {quests}"
     )
 }
 
@@ -1650,6 +1776,7 @@ pub fn list(prefix: Option<&str>) -> String {
         definitions,
         placements,
         attacks,
+        parts,
         spells,
         textures,
         drops,
@@ -1662,6 +1789,7 @@ pub fn list(prefix: Option<&str>) -> String {
         "monster_definitions",
         "monster_placements",
         "monster_attacks",
+        "monster_parts",
         "monster_spells",
         "monster_textures",
         "monster_drops",
@@ -1675,11 +1803,9 @@ pub fn list(prefix: Option<&str>) -> String {
     let of_placement = placement_columns();
     let of_placement = of_placement.iter().map(|(name, _)| ("p", *name));
     let of_definition = DEFINITIONS[1..].iter().map(|(name, _)| ("d", *name));
-    let fields: Vec<String> = of_placement
+    let fields = of_placement
         .chain(of_definition)
-        .map(|(table, name)| format!("'{name}', {table}.{name}"))
-        .collect();
-    let fields = fields.join(", ");
+        .map(|(table, name)| format!("'{name}', {table}.{name}"));
     // The rows of another table with the same key, as a JSON array.
     let rows = |table: &str, columns: &[(&str, Column)], key: &str, order: &str| {
         let fields = columns[1..].iter();
@@ -1694,6 +1820,7 @@ pub fn list(prefix: Option<&str>) -> String {
     };
     let tiles = rows(&floors, &FLOOR_COLUMNS, "floor = p.floor", "cell");
     let attacks = list(&attacks, &ATTACK_COLUMNS, "command, height");
+    let parts = list(&parts, &PART_COLUMNS, "part");
     let spells = list(&spells, &SPELL_COLUMNS, "spell");
     let textures = list(&textures, &TEXTURE_COLUMNS, "part, old");
     let drops = list(&drops, &DROP_COLUMNS, "item");
@@ -1702,8 +1829,21 @@ pub fn list(prefix: Option<&str>) -> String {
     let quests = format!(
         "json((SELECT json_group_array(json_object('quest', t.quest, 'silent', t.silent, 'max_solves', t.max_solves)) FROM (SELECT m.quest, m.silent, COALESCE(q.max_solves, 0) AS max_solves FROM {quests} m LEFT JOIN {known_quests} q ON q.name = m.quest WHERE m.class = d.class ORDER BY m.quest) t))"
     );
+    let lists = [
+        ("attacks", attacks),
+        ("parts", parts),
+        ("spells", spells),
+        ("textures", textures),
+        ("drops", drops),
+        ("idles", idles),
+        ("holds", holds),
+        ("tiles", tiles),
+        ("quests", quests),
+    ];
+    let lists = lists.map(|(name, rows)| format!("'{name}', {rows}"));
+    let monster = json_object(&fields.chain(lists).collect::<Vec<_>>());
     format!(
-        "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'idles', {idles}, 'holds', {holds}, 'tiles', {tiles}, 'quests', {quests}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT {monster} AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -1761,6 +1901,77 @@ mod tests {
             .iter()
             .filter(|it| it.kind == DamageType::COLD);
         assert_eq!(breaths.count(), 3);
+    }
+
+    /// The numbers are those of ACE World.
+    #[test]
+    fn each_part_of_a_monster_has_its_own_armor() {
+        use AttackHeight::{High, Low, Medium};
+        let monster = |name: &str| {
+            let mut all = all().into_iter();
+            let record = all.find(|it| it.name == name).unwrap();
+            record.monster().unwrap()
+        };
+        let armor = |name: &str, kind, height, is_in_front, roll| {
+            let armor = monster(name).armor(kind, &height, is_in_front, roll);
+            (armor * 100.0).round() / 100.0
+        };
+        let hunter = |height, roll| {
+            let armor = armor("Hunter Shreth", DamageType::BLUDGEONING, height, true, roll);
+            assert!(armor > 0.0);
+            armor / 0.8
+        };
+        // Head, chest and upper arms, then all from the chest to the upper legs, then the legs
+        // and feet
+        assert_eq!(
+            [0.32, 0.34, 0.99].map(|roll| hunter(High, roll)),
+            [65.0, 75.0, 60.0]
+        );
+        assert_eq!(
+            [0.0, 0.2, 0.5, 0.999].map(|roll| hunter(Medium, roll)),
+            [75.0, 70.0, 60.0, 45.0]
+        );
+        assert_eq!([0.0, 0.5, 0.999].map(|roll| hunter(Low, roll)), [45.0; 3]);
+
+        let kinds = [
+            (DamageType::SLASHING, 13.5),
+            (DamageType::PIERCING, 22.95),
+            (DamageType::BLUDGEONING, 36.0),
+            (DamageType::COLD, 27.0),
+            (DamageType::FIRE, 23.4),
+            (DamageType::ACID, 2.7),
+            (DamageType::ELECTRIC, 12.15),
+        ];
+        for (kind, expected) in kinds {
+            assert_eq!(
+                armor("Hunter Shreth", kind, Low, true, 0.5),
+                expected,
+                "{kind:?}"
+            );
+        }
+        // Nobody hits the head of a chicken from behind.
+        for (is_in_front, expected) in [(true, 6.8), (false, 3.4)] {
+            let armor = armor("Chicken", DamageType::SLASHING, High, is_in_front, 0.0);
+            assert_eq!(armor, expected);
+        }
+    }
+
+    #[test]
+    fn hits_can_land_on_every_monster() {
+        for record in all() {
+            let sum = |behind: usize, height: usize| -> f32 {
+                let chances = record.parts.iter().map(|part| part.chances());
+                chances.map(|chances| chances[behind * 3 + height]).sum()
+            };
+            for (behind, height) in [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)] {
+                let sum = sum(behind, height);
+                assert!(
+                    (sum - 1.0).abs() < 0.01,
+                    "{} {behind} {height}: {sum}",
+                    record.name
+                );
+            }
+        }
     }
 
     /// Someone who copies a monster has to look these up for the new one: its coordination, and
