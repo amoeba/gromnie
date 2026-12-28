@@ -167,12 +167,16 @@ pub(crate) const ITEM_AND_WAR: [u32; 4] = [
     1588,  // Aura of Blood Drinker Self
     1641,  // Scroll of Shock Wave
 ];
-pub(crate) const LIFE: [u32; 5] = [
+pub(crate) const LIFE: [u32; 9] = [
     15270, // Foci of Verdancy
     1554,  // Scroll of Harm Other
     1556,  // Scroll of Heal Self
     1778,  // Scroll of Imperil Other
+    1785,  // Scroll of Revitalize Self
     1859,  // Scroll of Drain Health Other I
+    1862,  // Scroll of Health to Mana Self
+    1872,  // Scroll of Stamina to Health Self
+    1874,  // Scroll of Stamina to Mana Self
 ];
 pub(crate) const CREATURE: [u32; 4] = [
     15268, // Foci of Enchantment

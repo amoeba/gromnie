@@ -500,7 +500,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 69] {
+pub(crate) fn temporary() -> [Definition; 73] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -717,6 +717,17 @@ pub(crate) fn temporary() -> [Definition; 69] {
         description: Some(description.into()),
         ..food(class, name, None, 0x6FD9, 0x0200_00D5)
     };
+    let scroll = |class, name: &str, icon, spell, spell_name: &str, does: &str| Definition {
+        kind: ItemType::WRITABLE.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
+        value: 1,
+        burden: 30,
+        max_stack: 1,
+        scale: Some(1.5),
+        spell: Some(spell),
+        description: Some(format!("Inscribed spell: {spell_name}\n{does}")),
+        ..food(class, name, None, icon, 0x0200_018A)
+    };
     // For casting spells, see `components`. TODO: retail's also had palettes and textures,
     // which matter when they lie on the ground.
     let component = |class, name: &str, icon, setup_id| Definition {
@@ -746,19 +757,6 @@ pub(crate) fn temporary() -> [Definition; 69] {
         sellable: Some(0),
         description: Some(description.into()),
         ..food(class, name, None, icon, 0x0200_0151)
-    };
-    // The class, name, icon and spell are from what the scriveners near Holtburg sold in the
-    // captures: see `vendors`. So are the texts, unless there's a note.
-    let scroll = |class, name: &str, icon, spell, text: &str| Definition {
-        kind: ItemType::WRITABLE.bits(),
-        behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
-        value: 1,
-        burden: 30,
-        max_stack: 1,
-        scale: Some(1.5),
-        spell: Some(spell),
-        description: Some(format!("Inscribed spell: {text}")),
-        ..food(class, name, None, icon, 0x0200_018A)
     };
     [
         restoring(
@@ -1475,19 +1473,23 @@ pub(crate) fn temporary() -> [Definition; 69] {
         ),
         // For a new spell, add its scroll here, and its class to what a scrivener sells, in
         // `vendors`.
+        // The class, name, icon and spell are from what the scriveners near Holtburg sold in the
+        // captures. So are the texts, unless there's a note.
         scroll(
             1554,
             "Scroll of Harm Other",
             0x3546,
             7,
-            "Harm Other I\nDrains 4-6 points of the target's Health.",
+            "Harm Other I",
+            "Drains 4-6 points of the target's Health.",
         ),
         scroll(
             1556,
             "Scroll of Heal Self",
             0x3543,
             6,
-            "Heal Self I\nRestores 10-25 points of the caster's Health.",
+            "Heal Self I",
+            "Restores 10-25 points of the caster's Health.",
         ),
         // Nobody examined this one, but those of levels II to VI had the same text.
         scroll(
@@ -1495,21 +1497,24 @@ pub(crate) fn temporary() -> [Definition; 69] {
             "Scroll of Imperil Other",
             0x3540,
             25,
-            "Imperil Other I\nDecreases the target's natural armor by 20 points.",
+            "Imperil Other I",
+            "Decreases the target's natural armor by 20 points.",
         ),
         scroll(
             1859,
             "Scroll of Drain Health Other I",
             0x3546,
             1237,
-            "Drain Health Other I\nDrains 25% of the target's Health and gives 200% of it to the caster.",
+            "Drain Health Other I",
+            "Drains 25% of the target's Health and gives 200% of it to the caster.",
         ),
         scroll(
             1776,
             "Scroll of Focus Self",
             0x336A,
             1421,
-            "Focus Self I\nIncreases the caster's Focus by 10 points.",
+            "Focus Self I",
+            "Increases the caster's Focus by 10 points.",
         ),
         // Nobody examined this one either. The text is that of levels II to VI, with the points
         // of Willpower Other I. Retail wrote "Self" there.
@@ -1518,7 +1523,8 @@ pub(crate) fn temporary() -> [Definition; 69] {
             "Scroll of Willpower Self",
             0x3377,
             1445,
-            "Willpower Self I\nIncreases the caster's Self by 10 points.",
+            "Willpower Self I",
+            "Increases the caster's Self by 10 points.",
         ),
         // Nor this one. The text is that of Invulnerability Other I, with "caster".
         scroll(
@@ -1526,21 +1532,56 @@ pub(crate) fn temporary() -> [Definition; 69] {
             "Scroll of Invulnerability Self",
             0x3373,
             18,
-            "Invulnerability Self I\nIncreases the caster's Melee Defense skill by 10 points.",
+            "Invulnerability Self I",
+            "Increases the caster's Melee Defense skill by 10 points.",
         ),
         scroll(
             1588,
             "Aura of Blood Drinker Self",
             0x342F,
             35,
-            "Aura of Blood Drinker Self I\nIncreases a weapon's damage value by 2 points.",
+            "Aura of Blood Drinker Self I",
+            "Increases a weapon's damage value by 2 points.",
+        ),
+        scroll(
+            1785,
+            "Scroll of Revitalize Self",
+            0x3542,
+            1177,
+            "Revitalize Self I",
+            "Restores 15-35 points of the caster's Stamina.",
+        ),
+        scroll(
+            1862,
+            "Scroll of Health to Mana Self",
+            0x354F,
+            1278,
+            "Health to Mana Self I",
+            "Drains one-half of the caster's Health and gives 90% of that to his/her Mana (maximum of 50).",
+        ),
+        scroll(
+            1872,
+            "Scroll of Stamina to Health Self",
+            0x3552,
+            1664,
+            "Stamina to Health Self I",
+            "Drains one-half of the caster's Stamina and gives 90% of that to his/her Health (maximum of 50).",
+        ),
+        scroll(
+            1874,
+            "Scroll of Stamina to Mana Self",
+            0x3550,
+            1676,
+            "Stamina to Mana Self I",
+            "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana (maximum of 50).",
         ),
         scroll(
             1641,
             "Scroll of Shock Wave",
             0x3590,
             64,
-            "Shock Wave I\nShoots a shock wave at the target. The wave does 16-31 points of bludgeoning damage to the first thing it hits.",
+            "Shock Wave I",
+            "Shoots a shock wave at the target. The wave does 16-31 points of bludgeoning damage to the first thing it hits.",
         ),
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.
