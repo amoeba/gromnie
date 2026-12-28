@@ -2741,7 +2741,7 @@ async fn worker_d1_keeps_experience_for_patrons() {
 
     let file = shard_file(&persist).expect("a shard database");
     // What the patron has and what waits for it, and what the vassal has passed up.
-    type Row = (u64, Option<u64>, u64);
+    type Row = (u32, Option<u32>, u32);
     let state = || -> Option<Row> {
         let shard = rusqlite::Connection::open(&file).ok()?;
         let sql = "SELECT json_extract(s.stats, '$.total_experience'), (SELECT experience FROM waiting_experience WHERE character_id = ?1), (SELECT passed_up FROM allegiance_service WHERE vassal_id = ?2) FROM character_stats s WHERE s.character_id = ?1";
