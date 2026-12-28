@@ -918,6 +918,9 @@ impl Connection {
 
     /// Make sure that the world knows what's on the ground.
     pub(super) async fn load_ground(&self) {
+        if self.world.is_changing_ground() {
+            return;
+        }
         // It's logged if that fails, and the next one to need it tries again.
         let _ = self.ground(&self.world, (self.now_fn)()).await;
     }
