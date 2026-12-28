@@ -29,6 +29,31 @@ fn portal_time(unix_time: f64) -> f64 {
 }
 
 impl Connection {
+    /// Keep a packet that used up the next sequence number, in case it gets lost.
+    fn keep(&mut self, packet: &[u8]) {
+        let now = (self.now_fn)();
+        self.flow.sent.add(now, self.flow.server_sequence, packet);
+        self.flow.server_sequence += 1;
+    }
+
+    /// Send the packets again that the client asks for. `proven` says that the
+    /// request is surely from the client.
+    pub(crate) fn resend(&mut self, sequences: &[u32], proven: bool) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let time = portal_time(now) as u64 as u16;
+        let Some(resent) = self.flow.sent.resend(now, time, sequences, proven) else {
+            return Vec::new();
+        };
+        // TODO: tell the client which ones it won't get, as retail did
+        // (REJECT_RETRANSMIT). asheron-rs can't write that yet.
+        self.log(&format!(
+            "RESENT {} packets, {} are gone",
+            resent.datagrams.len(),
+            resent.missing.len()
+        ));
+        resent.datagrams
+    }
+
     pub(crate) fn build_time_sync(&mut self, server_time: f64) -> Vec<u8> {
         let key = self
             .flow
@@ -43,7 +68,7 @@ impl Connection {
             portal_time(server_time),
             key,
         );
-        self.flow.server_sequence += 1;
+        self.keep(&pkt);
         pkt
     }
 
@@ -63,7 +88,7 @@ impl Connection {
             0.0, // we answer right away
             key,
         );
-        self.flow.server_sequence += 1;
+        self.keep(&pkt);
         pkt
     }
 
@@ -93,10 +118,9 @@ impl Connection {
                 time,
                 encrypted_key: key,
             };
-            packets.push(protocol::build_s2c_fragment_packet_from_fragments(
-                meta, &fragments,
-            ));
-            self.flow.server_sequence += 1;
+            let packet = protocol::build_s2c_fragment_packet_from_fragments(meta, &fragments);
+            self.keep(&packet);
+            packets.push(packet);
         }
         packets
     }

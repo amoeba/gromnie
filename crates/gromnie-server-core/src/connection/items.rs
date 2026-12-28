@@ -414,7 +414,7 @@ impl Request {
     }
 
     /// The other stack, or what something goes into.
-    fn target(&self) -> Option<u32> {
+    pub(super) fn target(&self) -> Option<u32> {
         match self {
             Self::Drop(_) | Self::SplitToGround(_) | Self::Wear(_) => None,
             Self::Put(put) => Some(put.container_id.0),
@@ -428,7 +428,7 @@ impl Request {
         std::iter::once(self.item()).chain(self.target())
     }
 
-    fn drops(&self) -> bool {
+    pub(super) fn drops(&self) -> bool {
         matches!(self, Self::Drop(_) | Self::SplitToGround(_))
     }
 }
@@ -601,7 +601,7 @@ impl Connection {
             return Vec::new();
         }
         let id = request.item();
-        let is_busy = self.is_falling() || self.is_dying();
+        let is_busy = self.is_falling() || self.is_dying() || self.is_reaching();
         if is_busy || !self.flow.item_moves.allow((self.now_fn)(), "") {
             return self.build_item_refusal(id, WeenieError::YoureTooBusy);
         }
@@ -618,8 +618,17 @@ impl Connection {
         self.do_item_move(request).await
     }
 
-    /// The same, once the character is near enough.
+    /// The same, once the character is near enough. It has to reach for hooks first.
     pub(super) async fn do_item_move(&mut self, request: Request) -> Vec<Vec<u8>> {
+        match self.hook_for(&request).await {
+            Ok(Some(hook)) => self.reach_for(hook, request).await,
+            Ok(None) => self.finish_item_move(request).await,
+            Err(reason) => self.build_item_refusal(request.item(), reason),
+        }
+    }
+
+    /// Do it now. This checks everything, also if something was checked before.
+    pub(super) async fn finish_item_move(&mut self, request: Request) -> Vec<Vec<u8>> {
         let id = request.item();
         let (character_id, _) = self.actor_identity();
         if request.changes().any(|id| self.is_traded(id)) {

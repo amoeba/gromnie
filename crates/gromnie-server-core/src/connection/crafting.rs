@@ -140,6 +140,7 @@ impl Connection {
         self.crafting.is_some()
             || self.meal.is_some()
             || self.healing.is_some()
+            || self.reaching.is_some()
             || self.has_lasting_task()
     }
 
@@ -151,7 +152,7 @@ impl Connection {
         }
     }
 
-    /// The same as `is_busy`, but not for crafting, eating, healing and `/die`. This also
+    /// The same as `is_busy`, but not for crafting, eating, healing, hooks and `/die`. This also
     /// keeps the character from recalling and from getting ready to fight, as in ACE.
     pub(super) fn is_occupied(&self) -> bool {
         self.has_lasting_task() || self.is_falling()
@@ -170,6 +171,7 @@ impl Connection {
     /// up yet. Returns what the client is told, which waits for that.
     pub(super) fn end_actions(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.forget_errand();
+        outputs.extend(self.stop_reaching());
         self.recalling = None;
         self.turning = None;
         let uses = [

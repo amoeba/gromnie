@@ -290,6 +290,15 @@ impl Presence {
         Some(body)
     }
 
+    /// The same for reaching for a hook.
+    pub(crate) fn end_reach(&self, now: f64) -> Option<Snapshot> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let body = session.body.end_reach()?;
+        state.announce(self.character, now);
+        Some(body)
+    }
+
     /// The client has loaded the place where its character is. Returns what to
     /// tell it, unless that's no news.
     pub(crate) fn finish_loading(&self, now: f64) -> Option<Visibility> {

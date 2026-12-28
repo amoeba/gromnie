@@ -301,15 +301,21 @@ pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
     }
 }
 
+/// `contents` is how much what's in it weighs. In the retail captures of January 2017, chests
+/// in cottages had 6,000 units and that.
 pub(super) fn describe_examined(
     fixture: &Fixture,
     door: Door,
     tenancy: &Tenancy,
+    contents: u32,
 ) -> ItemSetAppraiseInfo {
     let worth = || {
         vec![
             (PropertyInt::Value, int(fixture.value)),
-            (PropertyInt::EncumbranceVal, int(fixture.burden)),
+            (
+                PropertyInt::EncumbranceVal,
+                int(fixture.burden.saturating_add(contents)),
+            ),
         ]
     };
     let about = |text: &str| vec![(PropertyString::LongDesc, text.to_string())];
@@ -355,7 +361,6 @@ pub(super) fn describe_examined(
                 ..answer
             }
         }
-        // TODO: retail also counted what's in it as its burden.
         Kind::Chest(Chest::Storage { .. }) => {
             let bools = [
                 (PropertyBool::Open, door.is_open),

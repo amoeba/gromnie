@@ -16,7 +16,7 @@ A mechanic that isn't listed is **undecided**.
 
 | Mechanic | Works today | Still to do |
 | --- | --- | --- |
-| Sessions | Log in, connect, acknowledge, answer pings, disconnect | Resending lost packets (#179) |
+| Sessions | Log in, connect, acknowledge, answer pings, disconnect, send lost packets again when the client asks for them | Telling the client which packets it won't get anymore, and asking for those that it sent and that got lost (#179) |
 | Character select | List, create and enter with characters; logging off to character select | |
 | World entry | New characters start in the town chosen at creation: Holtburg, Shoushi, Yaraq or Sanamar, and Olthoi in their lair. These are the places where retail's Training Academy let players out. After that, characters enter the world where they left it, even if they lost the connection. If that was in the air, it's where they were last on the ground, as the server doesn't work out where they would land. The server stores the place when they leave, and every 5 minutes, like ACE and GDLE. If a stored place makes no sense, they enter in their town. The server keeps all of a player's options, also those that only matter to the client. New characters have the same ones as in the captures, where they were always the same, so they share experience in fellowships that they create. One differs: they listen to Roleplay | The Training Academy, where retail's new characters started: they skip it here. Places that retail didn't let characters come back to, such as some dungeons: none of them can be reached yet |
 | Seeing players | Players appear and disappear for others who are near, with the face, hair, eyes, skin and clothes that they chose, if the operator [imported those](#looks). These clothes aren't items, so nobody can take them off, but clothes that are go in their place. In dungeons, players see each other if their [rooms](#dungeons) are in view | A new body for those already near when the barber changes it |
@@ -322,7 +322,8 @@ Players can own the 8 cottages of Evensong Settlement:
   take them out, and split and merge stacks across it. The same goes for what's in the
   pack there, and a pack can go in and out with its contents. What's in the chest stays
   there, also after a restart, until the house has a new owner. Attuned items can't go in,
-  nor can a pack with one.
+  nor can a pack with one. Examining the chest says whose it is, and how much it weighs
+  with everything in it.
 - **Who can use the chest:** the characters of the owner's account, and the guests who the
   owner lets. The owner can give and take that right by name, or for all guests at
   once. Someone who isn't a guest yet becomes one that way, as in ACE. An open house
@@ -333,9 +334,10 @@ Players can own the 8 cottages of Evensong Settlement:
   sees, and to take it off again. Guests can't, whatever else they may use. Daggers,
   Bucklers and Cloth Caps go on walls, and potions of healing, stamina and mana also on
   floors and in the yard, a whole stack on each. Caps have their real colors and texture
-  there, if the operator [imported looks](#looks). Examining a hook says whose it is and
-  what's on it. What's on them stays there, also after a restart, until someone else owns
-  the house.
+  there, if the operator [imported looks](#looks). A character reaches for a hook first,
+  as high as it is, and the item moves after 0.7 to 0.8 seconds. Until then, the player
+  can't move other items. Examining a hook says whose it is and what's on it. What's on
+  them stays there, also after a restart, until someone else owns the house.
 - **Hiding hooks:** `@house hooks off` hides the empty hooks of the owner's house from
   everyone, and `@house hooks on` shows them again. While they're hidden, the owner can't
   use the others either. No more than 25 hooks of a cottage can be in use. Once they are,
@@ -371,14 +373,13 @@ What's still missing about the hooks:
   attuned, so it can't hang there either.
 - The colors and textures of items that aren't clothes: they hang there in the plain colors
   of their model.
-- The time that a character takes to reach for a hook.
 - Hooks on roofs, which these cottages don't have.
 
 What's still missing about the chest:
 
-- Whoever examines it doesn't see how much its contents weigh.
 - The client isn't told when a player loses the right to use it while they look into it.
-  It still shows the contents until they close it, but they can't move anything.
+  It still shows the contents until they close it, but they can't move anything. How retail
+  told it isn't known: it's not in the captures, and ACE doesn't do it either.
 
 ### Looks
 

@@ -12,6 +12,7 @@ use crate::experience::VITALS_COUNT;
 use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::packet_keys::PacketKeys;
+use crate::sent_packets::SentPackets;
 use crate::throttle::Throttle;
 use crate::vitae::Toll;
 use asheron_rs::network::crypto::Isaac;
@@ -152,6 +153,8 @@ pub(crate) struct FlowState {
     pub(crate) isaac: Option<Isaac>,
     /// What the client's packets are verified with, once it got the seed.
     pub(crate) client_keys: Option<PacketKeys>,
+    /// The packets that the client may still ask for.
+    pub(crate) sent: SentPackets,
     pub(crate) credentials: Option<Credentials>,
     /// What to tell the client once it's connected, instead of letting it in.
     pub(crate) mistake: Option<Mistake>,
@@ -256,6 +259,7 @@ impl FlowState {
             outgoing_seed: 0,
             isaac: None,
             client_keys: None,
+            sent: SentPackets::new(),
             credentials: None,
             mistake: None,
             last_heard: 0.0,

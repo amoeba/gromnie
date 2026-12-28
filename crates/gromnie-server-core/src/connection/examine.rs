@@ -16,12 +16,16 @@ use super::corpses;
 use super::fixtures::describe_examined;
 use super::hooks;
 use super::inscriptions;
+use crate::chests::Chest;
 use crate::examine::{Disclosure, Place, Sheet};
+use crate::fixtures::{Fixture, Kind};
+use crate::items::moves::Inventory;
 use crate::monsters::Monster;
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::protocol::{self, parse_character_option};
 use crate::world::Examined;
+use crate::world::homes::Tenancy;
 
 // Which parts a response has. asheron-rs has no names for these; they're the
 // masks for Item_SetAppraiseInfo in its protocol.xml, and ACE's
@@ -457,12 +461,28 @@ impl Connection {
                     let sheet = self.examine_stack(item.id, &item.stack).await;
                     hooks::describe_examined(&fixture, &tenancy, &item.stack, sheet)
                 }
-                None => describe_examined(&fixture, door, &tenancy),
+                None => {
+                    let contents = self.weigh_contents(&fixture, &tenancy).await;
+                    describe_examined(&fixture, door, &tenancy, contents)
+                }
             },
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);
         self.build_ordered_game_event(id, GameEvent::ItemSetAppraiseInfo as u32, &payload)
+    }
+
+    /// How much what's in it weighs, if it's the chest of a house. What's left in one that
+    /// nobody owns is lost.
+    async fn weigh_contents(&self, fixture: &Fixture, tenancy: &Tenancy) -> u32 {
+        let is_chest = matches!(fixture.kind, Kind::Chest(Chest::Storage { .. }));
+        if !is_chest || tenancy.home.is_none() {
+            return 0;
+        }
+        let contents = self.load_items(fixture.id).await;
+        let contents = contents.as_ref().map_or(&[][..], Inventory::items);
+        let burdens = contents.iter().map(|item| item.stack.burden());
+        burdens.fold(0, u32::saturating_add)
     }
 
     /// Tell the player that someone called `name` didn't see through them.

@@ -15,6 +15,7 @@ impl Connection {
         let craft = self.crafting.as_ref().and_then(|it| it.time_left(now));
         let meal = self.meal.as_ref().map(|it| it.time_left(now));
         let healing = self.healing.as_ref().map(|it| it.time_left(now));
+        let reaching = self.reaching.as_ref().map(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
@@ -36,6 +37,7 @@ impl Connection {
         let loss = self.may_have_lost_house.then_some(Duration::ZERO);
         let actions = craft.into_iter().chain(loss).chain(meal).chain(healing);
         let actions = actions
+            .chain(reaching)
             .chain(turning)
             .chain(reading)
             .chain(attuning)
@@ -127,6 +129,13 @@ impl Connection {
             // Another connection may play the character now.
             if self.is_in_world() {
                 outputs.extend(self.finish_healing(healing, now).await);
+            }
+            return outputs;
+        }
+        if let Some(reaching) = self.reaching.take_if(|it| it.time_left(now).is_zero()) {
+            // Another connection may play the character now.
+            if self.is_in_world() {
+                outputs.extend(self.finish_reaching(reaching, now).await);
             }
             return outputs;
         }
