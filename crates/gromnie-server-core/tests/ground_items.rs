@@ -629,6 +629,27 @@ async fn taking_some_of_a_stack_gives_it_no_more_time() {
     assert_eq!(test.on_ground().await, []);
 }
 
+/// What's left can be cheap, but isn't gone at once.
+#[tokio::test]
+async fn taking_most_of_a_stack_gives_the_rest_no_less_time() {
+    let mut test = Test::new().await;
+    let coins = test.give(PYREAL, 500).await;
+    let mut alice = test.play().await;
+    tell(&mut alice, drop_item(coins)).await;
+    test.server.wait(300);
+    tell(&mut alice, split(coins, test.ari, 0, 400)).await;
+    // The store knows that, too.
+    test.restart();
+    drop(alice);
+    test.server.wait(LASTS - 301);
+    let _alice = test.play().await;
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, [(coins, 100)]);
+    test.server.wait(1);
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, []);
+}
+
 /// In retail captures, an item or stack that was worth up to 250 pyreals disappeared after
 /// half a minute and a second for each of them.
 #[tokio::test]

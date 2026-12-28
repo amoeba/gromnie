@@ -44,8 +44,8 @@ const CHEAP: u32 = 250;
 /// TODO: Of those without a value, 13 of 39 stayed as long as valuable ones in the captures,
 /// of 11 kinds. The rest was gone after 20 to 63 seconds, mostly two kinds. Nothing shows
 /// why, so all of them stay here.
-fn lasts(item: &Item) -> f64 {
-    match item.stack.value() {
+pub(crate) fn lasts(stack: &Stack) -> f64 {
+    match stack.value() {
         value @ 1..=CHEAP => CHEAP_LASTS + f64::from(value),
         _ => LASTS,
     }
@@ -85,7 +85,7 @@ impl Lying {
 fn is_old(item: &Item, spot: &Spot, now: f64) -> bool {
     // It can be from a server whose clock is a bit ahead, so it only counts as old
     // before its time if the clock went back a lot.
-    !(-LASTS..lasts(item)).contains(&(now - spot.since))
+    !(-LASTS..lasts(&item.stack)).contains(&(now - spot.since))
 }
 
 /// A place where the world has an item, or will have one.

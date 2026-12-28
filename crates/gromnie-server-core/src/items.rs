@@ -488,8 +488,9 @@ pub struct GroundRow {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
     pub position: Position,
-    /// When it was dropped, in seconds since 1970. This stays the same if someone
-    /// takes a part of it.
+    /// When it was dropped, in seconds since 1970. If someone changes how many there are,
+    /// it still disappears when it would have. So this is another time if as many as there
+    /// are now would stay for longer or less long.
     pub since: f64,
 }
 

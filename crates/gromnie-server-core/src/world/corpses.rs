@@ -417,27 +417,33 @@ impl World {
             return Ok(());
         }
         let stored = store.corpses().await?;
-        let mut contents = Vec::new();
-        for record in &stored {
-            contents.push(store.list_items(record.id).await?);
-        }
-        let mut classes: Vec<u32> = contents.iter().flatten().map(|it| it.class).collect();
+        let ids: Vec<u32> = stored.iter().map(|record| record.id).collect();
+        let items = match ids.is_empty() {
+            true => Vec::new(),
+            false => store.list_items_of(&ids).await?,
+        };
+        let mut classes: Vec<u32> = items.iter().map(|(_, item)| item.class).collect();
         classes.sort_unstable();
         classes.dedup();
         let definitions = match classes.is_empty() {
             true => HashMap::new(),
             false => by_class(store.item_definitions(&classes).await?),
         };
+        let mut contents: HashMap<u32, u32> = HashMap::new();
+        for (corpse, record) in items {
+            if let Some(item) = record.item(&definitions) {
+                let burden = contents.entry(corpse).or_default();
+                *burden = burden.saturating_add(item.stack.burden());
+            }
+        }
         let mut state = self.lock();
         state.corpses.are_loaded = true;
         state.corpses.last_player_corpse = stored.iter().map(|record| record.id).max();
-        for (record, items) in stored.into_iter().zip(contents) {
+        for record in stored {
             match Position::from_text(&record.place) {
                 Some(position) => {
                     let setup = CharacterSetup::from_raw(record.heritage_group, record.gender);
-                    let items = items.iter().filter_map(|it| it.item(&definitions));
-                    let burdens = items.map(|item| item.stack.burden());
-                    let contents = burdens.fold(0, u32::saturating_add);
+                    let contents = contents.get(&record.id).copied().unwrap_or_default();
                     state.add_player_corpse(&record, position, setup.into(), contents);
                 }
                 // Nobody can get there.

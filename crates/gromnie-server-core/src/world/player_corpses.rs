@@ -105,7 +105,11 @@ impl World {
             return Ok(());
         };
         let moved = store.move_items(id, &corpse.lost.planned).await;
-        let contents = moved.as_ref().map_or(0, |_| corpse.contents);
+        // Nothing is in it if the character has something else by now.
+        let contents = match &moved {
+            Ok(Some(_)) => corpse.contents,
+            _ => 0,
+        };
         self.lay_out(&corpse.record, &corpse.death, contents);
         moved.map(drop)
     }
