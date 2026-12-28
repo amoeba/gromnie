@@ -80,7 +80,7 @@ impl State {
         if session.leaves_at.is_some() {
             return None;
         }
-        session.attack = None;
+        session.leave_fight();
         session.put_arrow_away();
         let is_delayed = session.fought_within(now, CALM_AFTER);
         let state = if is_delayed {

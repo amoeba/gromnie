@@ -230,6 +230,7 @@ impl Connection {
             }
             self.presence = None;
             self.log("Another connection plays this character now");
+            outputs.extend(self.end_lost_attack());
             let text = "Your character has entered the world from somewhere else.";
             outputs.extend(self.build_textbox_string(text));
         }

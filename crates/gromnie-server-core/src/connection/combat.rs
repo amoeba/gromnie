@@ -160,6 +160,15 @@ impl Connection {
         }
     }
 
+    /// Another connection plays the character now, so nobody tells this client anymore that
+    /// its attack is over. It needs that, see `Session::leave_fight`.
+    pub(super) fn end_lost_attack(&mut self) -> Vec<Vec<u8>> {
+        if !self.is_attacking {
+            return Vec::new();
+        }
+        self.build_fight(Fight::Done(Some(WeenieError::ActionCancelled)))
+    }
+
     /// Tell the client what happened in a fight.
     pub(super) fn build_fight(&mut self, fight: Fight) -> Vec<Vec<u8>> {
         match fight {
@@ -221,10 +230,13 @@ impl Connection {
                 outputs
             }
             Fight::OnItsWay { monster, state } => self.build_position(monster, &state),
-            Fight::Began => self.build_event(
-                GameEvent::CombatHandleCommenceAttackEvent,
-                &CombatHandleCommenceAttackEvent {},
-            ),
+            Fight::Began => {
+                self.is_attacking = true;
+                self.build_event(
+                    GameEvent::CombatHandleCommenceAttackEvent,
+                    &CombatHandleCommenceAttackEvent {},
+                )
+            }
             Fight::Hit {
                 name,
                 kind,
@@ -360,6 +372,7 @@ impl Connection {
                 &CombatHandleEvasionDefenderNotificationEvent { attacker_name },
             ),
             Fight::Done(reason) => {
+                self.is_attacking = false;
                 let number = reason.map_or(0, |reason| reason as u32);
                 self.build_event(
                     GameEvent::CombatHandleAttackDoneEvent,

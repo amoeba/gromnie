@@ -93,6 +93,8 @@ impl Connection {
         if let Some(presence) = self.presence.take() {
             presence.log_off(now);
         }
+        // The client is gone. The next one here doesn't know about an attack.
+        self.is_attacking = false;
         let logging_off = self.logging_off.take();
         self.forget_character();
         self.save_played(id, played).await;
@@ -248,12 +250,13 @@ impl Connection {
     pub(super) fn finish_log_off(&mut self, roster: Roster) -> Vec<Vec<u8>> {
         self.presence = None;
         self.forget_character();
+        let mut outputs = self.end_lost_attack();
         let payload = encode_message(&LoginLogOffCharacter {});
-        let mut outputs = self.build_s2c_message_in_group(
+        outputs.extend(self.build_s2c_message_in_group(
             OPCODE_LOGIN_LOG_OFF_CHARACTER,
             &payload,
             GameMessageGroup::UIQueue,
-        );
+        ));
         match roster.payloads {
             Ok(payloads) => {
                 self.flow.roster = roster.listed;
