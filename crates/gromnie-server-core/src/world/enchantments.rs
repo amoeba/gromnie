@@ -126,6 +126,7 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::enchantments::Enchantment;
     use crate::monsters::temporary as monsters;
     use crate::spells::temporary as spells;
     use crate::store::{MemoryStore, Played};
@@ -183,7 +184,7 @@ mod tests {
         let spell = spells().into_iter().find(|it| it.id == 18).unwrap();
         let mut stats = CharacterStats::new();
         let melee_defense = stats.melee_defense();
-        stats.enchantments.add(&spell, 1, 0);
+        stats.enchantments.add(Enchantment::cast(&spell, 1, 0));
         player.set_stats(0.0, &stats);
         let known = |world: &World| world.lock().sessions[&1].details.traits.melee_defense;
         assert_eq!(known(&world), melee_defense + 10);

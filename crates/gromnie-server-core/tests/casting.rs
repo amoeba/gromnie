@@ -8,10 +8,10 @@ use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    AttackHeight, ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
-    EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent, ItemType, MovementOption,
-    PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory, StanceMode,
-    WeaponHighlightMask, WeenieError, WeenieErrorWithString,
+    AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command, CurVitalId,
+    EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent,
+    ItemType, MovementOption, PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory,
+    StanceMode, WeaponHighlightMask, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -60,6 +60,8 @@ const SHOCK_WAVE: u32 = 64;
 const INVULNERABILITY: u32 = 18;
 const IMPERIL: u32 = 25;
 const BLOOD_DRINKER: u32 = 35;
+const FOCUS: u32 = 1421;
+const WILLPOWER: u32 = 1445;
 /// Flame Bolt I, which nobody can cast yet.
 const FLAME_BOLT: u32 = 27;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -236,6 +238,18 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyInt::WeaponAuraDamage as u32,
             2.0,
         ),
+        FOCUS => (
+            SpellCategory::FocusRaising,
+            EnchantmentTypeFlags::ATTRIBUTE,
+            AttributeId::Focus as u32,
+            10.0,
+        ),
+        WILLPOWER => (
+            SpellCategory::SelfRaising,
+            EnchantmentTypeFlags::ATTRIBUTE,
+            AttributeId::Self_ as u32,
+            10.0,
+        ),
         other => panic!("{other}"),
     };
     assert_eq!(enchantment.id.layer, 1);
@@ -299,6 +313,8 @@ fn wizard() -> CharacterStats {
         INVULNERABILITY,
         IMPERIL,
         BLOOD_DRINKER,
+        FOCUS,
+        WILLPOWER,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -1633,6 +1649,87 @@ async fn invulnerability_self_lasts_for_half_an_hour() {
 
     let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
     assert_eq!(stats.enchantments, Default::default());
+}
+
+#[tokio::test]
+async fn spells_raise_attributes_and_what_depends_on_them() {
+    // Focus and Self are the last two.
+    for (spell, attribute, name, words, script) in [
+        (FOCUS, 4, "Focus Self I", "Malar Caril", 0x10),
+        (WILLPOWER, 5, "Willpower Self I", "Malar Casith", 0x0E),
+    ] {
+        let mut mage = Mage::ready(wizard(), &[]).await;
+        let me = mage.me;
+        let begins = [Words(me, words.into()), Gesture(me, Command::MagicSelfHead)];
+        assert_eq!(mage.cast(spell, me).await, begins);
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 35),
+            Enchanted(spell, 1800.0, 0.0),
+            Says(MAGIC, format!("You cast {name} on yourself")),
+            Effect(me, script, 0.0),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.wait(0.45).await, expected);
+
+        let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+        let before = wizard();
+        // The client adds the spell itself.
+        assert_eq!(stats.attributes, before.attributes);
+        let more_mana = if attribute == 5 { 10 } else { 0 };
+        assert_eq!(stats.max_vital(2), before.max_vital(2) + more_mana);
+        // Magic takes a quarter of both.
+        let life = skills::info(SkillId::LifeMagic as u32).unwrap();
+        let [now, then] = [&stats, &before].map(|it| it.skill_level(life).unwrap());
+        assert!((2..=3).contains(&(now - then)), "{then} {now}");
+    }
+}
+
+/// What the client shows in its chat.
+fn texts(received: &[Received]) -> Vec<String> {
+    let is_text = |opcode| opcode == S2CMessage::CommunicationTextboxString as u32;
+    let texts = received.iter().filter(|(opcode, _)| is_text(*opcode));
+    let texts = texts.map(|(_, payload)| read::<CommunicationTextboxString>(payload).text);
+    texts.collect()
+}
+
+#[tokio::test]
+async fn casters_read_which_spell_of_a_category_works() {
+    // Willpower Self I is a better Focus Self I now.
+    let better = |spell: &mut SpellRecord| {
+        spell.loss = 0.0;
+        spell.mana = 5;
+        if u32::from(spell.id) == WILLPOWER {
+            spell.category = SpellCategory::FocusRaising as u16;
+            spell.stat_key = AttributeId::Focus as u32;
+            spell.power = 2;
+            spell.points = 20.0;
+        }
+    };
+    let store = MemoryStore::new().with_spells(spells(better));
+    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let me = mage.me;
+    let focus = "You cast Focus Self I on yourself";
+    let willpower = "You cast Willpower Self I on yourself";
+    let surpassed = format!("{focus}, but it is surpassed by Willpower Self I");
+    for (spell, text) in [
+        (FOCUS, focus.to_string()),
+        (FOCUS, format!("{focus}, refreshing Focus Self I")),
+        (WILLPOWER, format!("{willpower}, surpassing Focus Self I")),
+        (FOCUS, surpassed),
+        (
+            WILLPOWER,
+            format!("{willpower}, refreshing Willpower Self I"),
+        ),
+    ] {
+        mage.cast(spell, me).await;
+        assert_eq!(texts(&mage.ari.wake().await), [text]);
+        mage.ari.wake().await;
+    }
+    let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+    let life = skills::info(SkillId::LifeMagic as u32).unwrap();
+    let [now, then] = [&stats, &wizard()].map(|it| it.skill_level(life).unwrap());
+    assert_eq!(now - then, 5, "a quarter of 20");
 }
 
 /// Brogord's Axe

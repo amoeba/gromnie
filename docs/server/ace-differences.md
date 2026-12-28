@@ -107,6 +107,8 @@ The captures are thin here, or something else could explain the difference.
 
 | What | Why we think so | ACE | PR |
 | --- | --- | --- | --- |
+| The same spell from another caster | Often "surpassing" itself: 5,689 texts such as "X cast Minor Focus on you, surpassing Minor Focus". The player's own spells always "refresh" themselves, 125,274 times. Why others' did either isn't known for sure | Always says "refreshing" | #PRNUM |
+| Casting a spell again that's still there | Mostly got a layer of its own (9,331 times, against 1,796 on the old one), and the old one ran out by itself. We do as ACE does | Begins again on the old layer | #PRNUM |
 | Fellows whose levels grow apart | In one capture, a leader and a fellow still shared when they were 11 levels apart | Decides again at each new level | #416 |
 | How Leadership grows with vassals | By 30% x vassals / 4 (at most 1) + 70% x the average days / 730 x the average hours / 720 of their oaths. That fits 10 patrons, but 30% and 70% are our fit, not published numbers | By vassals / 4 x both times, which always count as the longest | #462 |
 | Where new characters start in Sanamar | Only seen twice, both at another place than ACE World's two | About 2 m and 100 m away from there | #284 |

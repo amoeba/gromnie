@@ -15,9 +15,11 @@ impl State {
                 continue;
             }
             let motion = session.body.state().motion;
+            // As in ACE, spells on attributes don't matter for this.
+            let attributes = session.details.stats.base_attributes();
             let traits = &mut session.details.traits;
             let before = traits.vitals;
-            let rates = rates(&traits.attributes, &motion);
+            let rates = rates(&attributes, &motion);
             for (index, rate) in rates.into_iter().enumerate() {
                 let from = [before[index], traits.max_vitals[index]];
                 traits.vitals[index] = session.regeneration.gain(index, rate, beats, from);

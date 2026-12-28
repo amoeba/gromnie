@@ -4,12 +4,16 @@
 //! `CreatureSkill.Current` and `CreatureVital.GetMaxValue`: vitae takes its part of the
 //! character's own points, and spells come on top of what's left.
 //!
-//! TODO: Several spells of the same category at once, of which only the strongest one
-//! works. No two of the spells so far share one.
+//! Several spells of the same category can be there at once, but only one of them works:
+//! the strongest, and of those the newest (ACE's `GetEnchantmentsTopLayer` in
+//! `PropertiesEnchantmentRegistryExtensions.cs`). When it ends, the next one works again.
+
+use std::collections::BTreeMap;
 
 use asheron_rs::enums::{EnchantmentTypeFlags, PropertyInt};
 use serde::{Deserialize, Serialize};
 
+use crate::experience::ATTRIBUTES_COUNT;
 use crate::spells::SpellRecord;
 
 /// What an enchantment changes, as in `StatMod`.
@@ -17,7 +21,8 @@ use crate::spells::SpellRecord;
 pub struct Change {
     /// The bits of `EnchantmentTypeFlags`.
     pub kind: u32,
-    /// For a skill, its number. For a number of an item, that of `PropertyInt`.
+    /// For a skill, its number. For an attribute, 1 more than its place in
+    /// `CharacterStats::attributes`. For a number of an item, that of `PropertyInt`.
     pub key: u32,
     pub points: i32,
 }
@@ -29,6 +34,14 @@ impl Change {
             .union(EnchantmentTypeFlags::SINGLE_STAT)
             .union(EnchantmentTypeFlags::ADDITIVE);
         self.kind().contains(SKILL)
+    }
+
+    /// The same for an attribute.
+    pub(crate) fn is_of_attribute(&self) -> bool {
+        const ATTRIBUTE: EnchantmentTypeFlags = EnchantmentTypeFlags::ATTRIBUTE
+            .union(EnchantmentTypeFlags::SINGLE_STAT)
+            .union(EnchantmentTypeFlags::ADDITIVE);
+        self.kind().contains(ATTRIBUTE) && (1..=ATTRIBUTES_COUNT as u32).contains(&self.key)
     }
 
     /// The same for the armor of the whole body.
@@ -51,19 +64,57 @@ impl Change {
     }
 }
 
-/// A spell that lasts for some time.
+/// A spell that lasts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Enchantment {
     pub(crate) spell: u16,
+    /// Clients tell several of the same spell apart by this. It's from 1 up, and each
+    /// spell counts for itself.
+    #[serde(default = "first_layer")]
+    pub(crate) layer: u16,
     pub(crate) category: u16,
     pub(crate) power: u32,
+    /// Whoever or whatever it comes from: any object.
     pub(crate) caster: u32,
     /// How long it lasts, in seconds.
     pub(crate) duration: u32,
     /// How long the character will have been played when it runs out, in seconds. As in
-    /// ACE, it only runs out while the character is in the world.
-    pub(crate) until: u32,
+    /// ACE, it only runs out while the character is in the world. `None` if it has no end.
+    pub(crate) until: Option<u32>,
     pub(crate) change: Change,
+}
+
+fn first_layer() -> u16 {
+    1
+}
+
+impl Enchantment {
+    /// A spell that someone cast on a character that has been played for `age` seconds.
+    pub(crate) fn cast(spell: &SpellRecord, caster: u32, age: u32) -> Self {
+        Self {
+            spell: spell.id,
+            layer: first_layer(),
+            category: spell.category,
+            power: spell.power,
+            caster,
+            duration: spell.lasts,
+            until: Some(age.saturating_add(spell.lasts)),
+            change: spell.change(),
+        }
+    }
+}
+
+/// How a new spell gets along with the others of its category, as players read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// There's no other.
+    Alone,
+    /// The same one from the same caster begins again.
+    Refreshes,
+    /// It works now instead of this spell.
+    Surpasses(u16),
+    /// This spell is stronger, and goes on.
+    SurpassedBy(u16),
 }
 
 /// Everything that changes a character for some time.
@@ -90,48 +141,57 @@ impl Enchantments {
         &self.spells
     }
 
-    /// Begin a spell, for a character that has been played for `age` seconds. Returns
-    /// it, and whether the character had it already. Then it begins again.
-    pub(crate) fn add(
-        &mut self,
-        spell: &SpellRecord,
-        caster: u32,
-        age: u32,
-    ) -> (Enchantment, bool) {
-        let enchantment = Enchantment {
-            spell: spell.id,
-            category: spell.category,
-            power: spell.power,
-            caster,
-            duration: spell.lasts,
-            until: age.saturating_add(spell.lasts),
-            change: spell.change(),
+    /// Begin a spell. Returns it with its layer, and how it gets along with the others.
+    ///
+    /// The same spell from the same caster begins again on its layer, as in ACE. Retail
+    /// mostly added a layer then too, and let the older one run out. Players can't tell,
+    /// and here, someone who casts the same spell again and again can't fill the store.
+    pub(crate) fn add(&mut self, mut new: Enchantment) -> (Enchantment, Standing) {
+        let is_same = |it: &Enchantment| it.spell == new.spell && it.caster == new.caster;
+        let old = self.spells.iter().position(is_same);
+        let old = old.map(|index| self.spells.remove(index));
+        let same = self.spells.iter().filter(|it| it.spell == new.spell);
+        let top = same.map(|it| it.layer).max().unwrap_or(0);
+        new.layer = old.as_ref().map_or(top.saturating_add(1), |old| old.layer);
+        let strongest = self.working(|it| it.category == new.category).next();
+        let standing = match strongest {
+            Some(other) if other.power > new.power => Standing::SurpassedBy(other.spell),
+            _ if old.is_some() => Standing::Refreshes,
+            Some(other) => Standing::Surpasses(other.spell),
+            None => Standing::Alone,
         };
-        let had = self.spells.len();
-        self.spells.retain(|it| it.spell != spell.id);
-        let is_refreshed = self.spells.len() < had;
-        self.spells.push(enchantment.clone());
-        (enchantment, is_refreshed)
+        self.spells.push(new.clone());
+        (new, standing)
     }
 
     /// Take away the spells that ran out by the time that the character has been played
-    /// for `age` seconds. Returns their numbers.
-    pub(crate) fn expire(&mut self, age: u32) -> Vec<u16> {
-        let expired = self.spells.extract_if(.., |it| it.until <= age);
-        expired.map(|it| it.spell).collect()
+    /// for `age` seconds. Returns them.
+    pub(crate) fn expire(&mut self, age: u32) -> Vec<Enchantment> {
+        let has_ended = |it: &mut Enchantment| it.until.is_some_and(|until| until <= age);
+        self.spells.extract_if(.., has_ended).collect()
     }
 
     /// When the next spell runs out, as in `Enchantment::until`.
     pub(crate) fn next_end(&self) -> Option<u32> {
-        self.spells.iter().map(|it| it.until).min()
+        self.spells.iter().filter_map(|it| it.until).min()
     }
 
-    /// The character dies, which ends all spells but leaves the vitae. Returns whether
-    /// there were any.
+    /// The character dies, which ends all spells that would have ended some time, but
+    /// leaves the vitae. Returns whether there were any.
     pub(crate) fn purge(&mut self) -> bool {
-        let had_any = !self.spells.is_empty();
-        self.spells.clear();
-        had_any
+        let ended = self.spells.extract_if(.., |it| it.until.is_some());
+        ended.count() > 0
+    }
+
+    /// How high an attribute is, by its place in `CharacterStats::attributes`, that has
+    /// this many points without enchantments. As in ACE (`CreatureAttribute.GetCurrent`),
+    /// spells don't lower it below 10, or 1 if it was lower before. Vitae doesn't change
+    /// attributes.
+    pub(crate) fn attribute(&self, index: usize, points: u32) -> u32 {
+        let is_it = |it: &Change| it.is_of_attribute() && it.key as usize == index + 1;
+        let least = if points >= 10 { 10 } else { points.min(1) };
+        let level = i64::from(points) + self.sum(is_it);
+        u32::try_from(level.max(least.into())).unwrap_or(u32::MAX)
     }
 
     /// How good someone is at a skill who has this many points without enchantments.
@@ -146,11 +206,23 @@ impl Enchantments {
         self.sum(Change::is_of_weapon) as f32
     }
 
-    /// The points of all changes like this.
+    /// The points of all changes like this that work.
     fn sum(&self, is_one: impl Fn(&Change) -> bool) -> i64 {
-        let changes = self.spells.iter().map(|it| it.change);
-        let changes = changes.filter(|it| is_one(it));
-        changes.map(|it| i64::from(it.points)).sum()
+        let working = self.working(|it| is_one(&it.change));
+        working.map(|it| i64::from(it.change.points)).sum()
+    }
+
+    /// The one that works in each category, of the spells like this.
+    fn working(&self, is_one: impl Fn(&Enchantment) -> bool) -> impl Iterator<Item = &Enchantment> {
+        let mut working = BTreeMap::new();
+        // The newest come last.
+        for it in self.spells.iter().filter(|it| is_one(it)) {
+            let best = working.entry(it.category).or_insert(it);
+            if it.power >= best.power {
+                *best = it;
+            }
+        }
+        working.into_values()
     }
 
     /// The highest that a vital can be which has this many points without enchantments.
@@ -177,13 +249,91 @@ mod tests {
         temporary().into_iter().find(|it| it.id == 18).unwrap()
     }
 
+    fn cast(spell: &SpellRecord, caster: u32, age: u32) -> Enchantment {
+        Enchantment::cast(spell, caster, age)
+    }
+
+    /// Focus Self with this number and power, which adds as many points as that.
+    fn focus(id: u16, power: u32) -> SpellRecord {
+        let spell = temporary().into_iter().find(|it| it.id == 1421).unwrap();
+        SpellRecord {
+            id,
+            power,
+            points: power as f32,
+            ..spell
+        }
+    }
+
+    #[test]
+    fn only_the_strongest_spell_of_a_category_works() {
+        const FOCUS: usize = 4;
+        let mut enchantments = Enchantments::default();
+        enchantments.add(cast(&focus(10, 10), 1, 0));
+        let (weaker, standing) = enchantments.add(cast(&focus(5, 5), 1, 100));
+        assert_eq!((weaker.layer, standing), (1, Standing::SurpassedBy(10)));
+        assert_eq!(enchantments.attribute(FOCUS, 100), 110);
+        let (_, standing) = enchantments.add(cast(&focus(20, 20), 1, 200));
+        assert_eq!(standing, Standing::Surpasses(10));
+        assert_eq!(enchantments.attribute(FOCUS, 100), 120);
+        let (_, standing) = enchantments.add(cast(&focus(10, 10), 1, 300));
+        assert_eq!(standing, Standing::SurpassedBy(20));
+        assert_eq!(enchantments.attribute(FOCUS, 100), 120);
+        // Others still add up.
+        enchantments.add(cast(&invulnerability(), 1, 300));
+        assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110);
+
+        // The next one works when it ends.
+        assert_eq!(enchantments.expire(1900).len(), 1);
+        assert_eq!(enchantments.expire(2000).len(), 1);
+        assert_eq!(enchantments.attribute(FOCUS, 100), 110);
+    }
+
+    #[test]
+    fn the_same_spell_of_another_caster_has_its_own_layer() {
+        let mut enchantments = Enchantments::default();
+        let mut add = |caster| enchantments.add(cast(&focus(10, 10), caster, 0));
+        assert_eq!((add(1).0.layer, add(2).0.layer), (1, 2));
+        let (third, standing) = add(3);
+        assert_eq!((third.layer, standing), (3, Standing::Surpasses(10)));
+        let (again, standing) = add(1);
+        assert_eq!((again.layer, standing), (1, Standing::Refreshes));
+        assert_eq!(enchantments.spells().len(), 3);
+        assert_eq!(enchantments.attribute(4, 100), 110);
+    }
+
+    #[test]
+    fn attributes_do_not_go_below_ten() {
+        let mut spell = focus(10, 10);
+        spell.points = -50.0;
+        let mut enchantments = Enchantments::default();
+        enchantments.add(cast(&spell, 1, 0));
+        let focus = [0, 5, 10, 55, 100].map(|points| enchantments.attribute(4, points));
+        assert_eq!(focus, [0, 1, 10, 10, 50]);
+        assert_eq!(enchantments.attribute(5, 100), 100);
+    }
+
+    #[test]
+    fn some_spells_have_no_end() {
+        let mut enchantments = Enchantments::default();
+        enchantments.add(Enchantment {
+            until: None,
+            ..cast(&focus(10, 10), 0x8000_0001, 0)
+        });
+        assert_eq!(enchantments.next_end(), None);
+        assert!(enchantments.expire(u32::MAX).is_empty());
+        assert!(!enchantments.purge());
+        assert_eq!(enchantments.attribute(4, 100), 110);
+    }
+
     #[test]
     fn a_spell_raises_only_its_skill() {
         let mut enchantments = Enchantments::default();
-        assert!(!enchantments.add(&invulnerability(), 1, 0).1);
+        let (first, standing) = enchantments.add(cast(&invulnerability(), 1, 0));
+        assert_eq!((first.layer, standing), (1, Standing::Alone));
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110);
         assert_eq!(enchantments.skill(MELEE_DEFENSE + 1, 100), 100);
-        assert!(enchantments.add(&invulnerability(), 1, 50).1);
+        let (again, standing) = enchantments.add(cast(&invulnerability(), 1, 50));
+        assert_eq!((again.layer, standing), (1, Standing::Refreshes));
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110, "only once");
         assert_eq!(enchantments.next_end(), Some(1850));
     }
@@ -192,9 +342,9 @@ mod tests {
     fn an_aura_only_changes_weapons() {
         let aura = temporary().into_iter().find(|it| it.id == 35).unwrap();
         let mut enchantments = Enchantments::default();
-        enchantments.add(&invulnerability(), 1, 0);
+        enchantments.add(cast(&invulnerability(), 1, 0));
         assert_eq!(enchantments.weapon_damage(), 0.0);
-        enchantments.add(&aura, 1, 0);
+        enchantments.add(cast(&aura, 1, 0));
         assert_eq!(enchantments.weapon_damage(), 2.0);
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110);
         // There's no such skill, but a store could have anything.
@@ -206,16 +356,17 @@ mod tests {
         let mut spell = invulnerability();
         spell.points = -20.0;
         let mut enchantments = Enchantments::default();
-        enchantments.add(&spell, 1, 0);
+        enchantments.add(cast(&spell, 1, 0));
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 15), 0);
     }
 
     #[test]
     fn spells_run_out() {
         let mut enchantments = Enchantments::default();
-        enchantments.add(&invulnerability(), 1, 10);
+        enchantments.add(cast(&invulnerability(), 1, 10));
         assert!(enchantments.expire(1809).is_empty());
-        assert_eq!(enchantments.expire(1810), [18]);
+        let ended = enchantments.expire(1810);
+        assert_eq!(ended.iter().map(|it| it.spell).collect::<Vec<_>>(), [18]);
         assert_eq!(enchantments, Enchantments::default());
         assert_eq!(enchantments.next_end(), None);
     }
@@ -225,7 +376,7 @@ mod tests {
     fn vitae_takes_a_part_of_skills_and_vitals() {
         let mut enchantments = Enchantments::default();
         assert_eq!(enchantments.max_vital(0), 0);
-        enchantments.add(&invulnerability(), 1, 0);
+        enchantments.add(cast(&invulnerability(), 1, 0));
         enchantments.set_vitae(5);
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 105);
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 10), 20, "9.5 is 10");
@@ -241,7 +392,7 @@ mod tests {
         let mut enchantments = Enchantments::default();
         enchantments.set_vitae(5);
         assert!(!enchantments.purge());
-        enchantments.add(&invulnerability(), 1, 0);
+        enchantments.add(cast(&invulnerability(), 1, 0));
         assert!(enchantments.purge());
         assert_eq!((enchantments.spells(), enchantments.vitae()), (&[][..], 5));
     }
