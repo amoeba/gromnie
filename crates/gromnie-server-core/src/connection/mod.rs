@@ -878,6 +878,7 @@ impl Connection {
                         }
                         self.flow.login_complete = false;
                         self.flow.awaits_motd = true;
+                        outputs.extend(self.collect_waiting().await);
                         if knows_oaths {
                             outputs.extend(self.build_first_standing());
                         }

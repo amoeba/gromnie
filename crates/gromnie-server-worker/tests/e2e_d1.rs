@@ -14,8 +14,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use asheron_rs::enums::{
-    C2SMessage, ContractId, ContractStage, GameAction, GameEvent, PacketHeaderFlags, S2CMessage,
-    SkillId,
+    C2SMessage, ConfirmationType, ContractId, ContractStage, GameAction, GameEvent,
+    PacketHeaderFlags, S2CMessage, SkillId,
 };
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
@@ -2682,6 +2682,92 @@ async fn worker_d1_hands_in_items_once() {
     let stamps = "BartenderFound11111 PathwardenComplete1 PathwardenFound11111";
     assert_eq!(left, Ok((0, 1, stamps.to_string())));
     drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// What a vassal earns while its patron isn't in the world has to wait in D1 until the
+/// patron is back, which gets it once.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_keeps_experience_for_patrons() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-patrons",
+        std::process::id()
+    ));
+    let start = || {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("patrons", udp, http, &persist, "patrons");
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start();
+    let (_, _, patron) = enter(port, "patron", "Ari").await;
+    let (_, _, vassal) = enter(port, "vassal", "Bo").await;
+    drop(worker);
+    // Buckminster gives experience to everyone who talks to him. Put him next to new characters.
+    let [greeter, _, _, buckminster, _] = npcs::temporary();
+    let world_file = file_with(&persist, "npc_placements").expect("a world database");
+    let world = rusqlite::Connection::open(world_file).unwrap();
+    let sql = "UPDATE npc_placements SET cell = ?1, x = 84.0, y = 9.1, temporary = 0 WHERE id = ?2";
+    assert_eq!(world.execute(sql, (greeter.cell, buckminster.id)), Ok(1));
+    drop(world);
+
+    let (worker, port) = start();
+    let act = |client: &SkillClient, action: GameAction, data: &[u32]| {
+        client.send(0xF7B1, &words(&[&[0, action as u32], data].concat()));
+    };
+    let ari = SkillClient::connect_as(port, "patron");
+    ari.enter_as("patron", patron);
+    let bo = SkillClient::connect_as(port, "vassal");
+    bo.enter_as("vassal", vassal);
+    act(&bo, GameAction::AllegianceSwearAllegiance, &[patron]);
+    const OATH: u32 = ConfirmationType::SwearAllegiance as u32;
+    let request = words(&[GameEvent::CharacterConfirmationRequest as u32, OATH]);
+    let received = ari.wait_for(&request);
+    let at = received.windows(8).position(|it| it == request).unwrap() + 8;
+    let context = u32::from_le_bytes(received[at..at + 4].try_into().unwrap());
+    act(
+        &ari,
+        GameAction::CharacterConfirmationResponse,
+        &[OATH, context, 1],
+    );
+    bo.wait_for(b"has accepted");
+    // The answer is the same message.
+    let log_off = C2SMessage::LoginLogOffCharacter as u32;
+    ari.send(log_off, &[]);
+    ari.wait_for(&log_off.to_le_bytes());
+    act(&bo, GameAction::InventoryUseEvent, &[buckminster.id]);
+    bo.wait_for(b"You've earned 9,300 experience.");
+
+    let file = shard_file(&persist).expect("a shard database");
+    // What the patron has and what waits for it, and what the vassal has passed up.
+    type Row = (u32, Option<u32>, u32);
+    let state = || -> Option<Row> {
+        let shard = rusqlite::Connection::open(&file).ok()?;
+        let sql = "SELECT json_extract(s.stats, '$.total_experience'), (SELECT experience FROM waiting_experience WHERE character_id = ?1), (SELECT passed_up FROM allegiance_service WHERE vassal_id = ?2) FROM character_stats s WHERE s.character_id = ?1";
+        let row = shard.query_row(sql, (patron, vassal), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        });
+        row.ok()
+    };
+    let become_state = async |expected: Row| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while state() != Some(expected) {
+            assert!(Instant::now() < deadline, "{:?}", state());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    become_state((1000, Some(2343), 4686)).await;
+    drop((ari, bo, worker));
+
+    let (worker, port) = start();
+    let ari = SkillClient::connect_as(port, "patron");
+    let text = b"Your Vassals have produced experience points for you. Taking your skills as a leader into account, you gain 2,343 xp.";
+    ari.enter_with("patron", patron, text);
+    become_state((3343, None, 4686)).await;
+    drop((ari, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }
 
