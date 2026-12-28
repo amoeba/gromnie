@@ -665,6 +665,21 @@ mod tests {
         assert!(!world.lock().is_shielded(1));
     }
 
+    /// Hosts may not call `expire` while nobody is connected.
+    #[test]
+    fn the_time_away_does_not_count_if_nobody_saw_them_leave() {
+        let world = Arc::new(World::new());
+        let player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        world.expire(1.1);
+        player.log_off(16.1).unwrap();
+        let _player = enter_at(&world, 5000.0);
+        world.expire(5039.9);
+        assert!(world.lock().is_shielded(1));
+        world.expire(5040.1);
+        assert!(!world.lock().is_shielded(1));
+    }
+
     #[test]
     fn the_protection_goes_on_for_a_new_client() {
         let world = Arc::new(World::new());

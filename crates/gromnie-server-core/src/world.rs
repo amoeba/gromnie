@@ -1082,7 +1082,9 @@ impl State {
     fn leave(&mut self, now: f64, character: u32) {
         self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
-            self.keep_protection(now, character, session.life);
+            // Someone who logged off can have been due to go long before this.
+            let left_at = session.leaves_at.map_or(now, |at| at.min(now));
+            self.keep_protection(left_at, character, session.life);
             let (place, vitals) = (session.taken_place, session.taken_vitals);
             let mut progress = session.take_played();
             if session.leaves_at.is_some() {
