@@ -333,9 +333,10 @@ Players can own the 8 cottages of Evensong Settlement:
   sees, and to take it off again. Guests can't, whatever else they may use. Daggers,
   Bucklers and Cloth Caps go on walls, and potions of healing, stamina and mana also on
   floors and in the yard, a whole stack on each. Caps have their real colors and texture
-  there, if the operator [imported looks](#looks). Examining a hook says whose it is and
-  what's on it. What's on them stays there, also after a restart, until someone else owns
-  the house.
+  there, if the operator [imported looks](#looks). A character reaches for a hook first,
+  as high as it is, and the item moves after 0.7 to 0.8 seconds. Until then, the player
+  can't move other items. Examining a hook says whose it is and what's on it. What's on
+  them stays there, also after a restart, until someone else owns the house.
 - **Hiding hooks:** `@house hooks off` hides the empty hooks of the owner's house from
   everyone, and `@house hooks on` shows them again. While they're hidden, the owner can't
   use the others either. No more than 25 hooks of a cottage can be in use. Once they are,
@@ -371,7 +372,6 @@ What's still missing about the hooks:
   attuned, so it can't hang there either.
 - The colors and textures of items that aren't clothes: they hang there in the plain colors
   of their model.
-- The time that a character takes to reach for a hook.
 - Hooks on roofs, which these cottages don't have.
 
 What's still missing about the chest:

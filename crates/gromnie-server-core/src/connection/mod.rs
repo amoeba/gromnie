@@ -58,6 +58,7 @@ mod npcs;
 mod permits;
 mod player_corpses;
 mod portals;
+mod reaching;
 mod recalls;
 mod salvage;
 mod scrolls;
@@ -149,6 +150,8 @@ pub struct Connection {
     last_question: u32,
     /// While the character eats or drinks.
     meal: Option<meals::Meal>,
+    /// While the character reaches for a hook.
+    reaching: Option<reaching::Reaching>,
     /// While the character uses a healing kit.
     healing: Option<healing::Healing>,
     watched_mana: Option<item_spells::WatchedMana>,
@@ -193,6 +196,7 @@ impl Connection {
             errand: None,
             last_question: 0,
             meal: None,
+            reaching: None,
             healing: None,
             watched_mana: None,
             recalling: None,

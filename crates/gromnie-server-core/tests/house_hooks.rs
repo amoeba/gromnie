@@ -7,12 +7,14 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    GameAction, GameEvent, HookType, ObjectDescriptionFlag, PhysicsState, PropertyBool,
-    PropertyInt, PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
+    CombatMode, Command, GameAction, GameEvent, HookType, ObjectDescriptionFlag, PhysicsState,
+    PropertyBool, PropertyInt, PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::messages::s2c::{ItemCreateObject, ItemUpdateObject, QualitiesUpdateBool};
-use asheron_rs::types::ObjDesc;
+use asheron_rs::messages::s2c::{
+    ItemCreateObject, ItemUpdateObject, MovementSetObjectMovement, QualitiesUpdateBool,
+};
+use asheron_rs::types::{MovementData, ObjDesc};
 use common::allegiance::{events, texts, word, words};
 use common::houses::*;
 use common::items::read;
@@ -20,6 +22,7 @@ use common::*;
 use gromnie_server_core::fixtures::temporary;
 use gromnie_server_core::looks::clothing::{Clothing, Dye};
 use gromnie_server_core::looks::tables::{Changes, Tables};
+use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::store::Store;
 
 const PUT: u32 = GameAction::InventoryPutItemInContainer as u32;
@@ -77,9 +80,37 @@ async fn open(visitor: &mut Visitor, settlement: &Settlement, hook: u32) -> Opti
     Some((0..count).map(|i| word(list, 8 + 8 * i)).collect())
 }
 
+/// Move something to a hook or from it, and wait until the character has reached for that.
 async fn put(visitor: &mut Visitor, settlement: &Settlement, item: u32, to: u32) -> Vec<Received> {
     settlement.server.wait(1);
-    visitor.act(PUT, &[item, to, 0]).await
+    let received = visitor.act(PUT, &[item, to, 0]).await;
+    reach(visitor, received).await
+}
+
+async fn reach(visitor: &mut Visitor, mut received: Vec<Received>) -> Vec<Received> {
+    for _ in 0..5 {
+        let is_done =
+            |it: &Vec<Received>| !events(it, CONTAINS).is_empty() || !events(it, FAILED).is_empty();
+        if is_done(&received) {
+            break;
+        }
+        received.extend(visitor.player.wake().await);
+    }
+    received
+}
+
+/// What a character's hands do, with nothing for standing.
+fn motions(received: &[Received], id: u32) -> Vec<Option<Command>> {
+    let motions = all(received, S2CMessage::MovementSetObjectMovement as u32);
+    let motions = motions.iter().filter(|it| word(it, 0) == id);
+    let commands = motions.map(|it| {
+        let event: MovementSetObjectMovement = read(it);
+        let MovementData::Type0(data) = event.movement_data else {
+            panic!("not a motion: {event:?}");
+        };
+        data.state.forward_command
+    });
+    commands.collect()
 }
 
 /// Use an empty hook, and put this on it.
@@ -296,6 +327,134 @@ async fn nothing_moves_if_the_store_cannot_tell_how_it_looks() {
     assert_eq!(colors(&hook.object_desc), (None, vec![], 0, 0));
 }
 
+/// The times are medians of 536 times in the captures.
+#[tokio::test]
+async fn characters_reach_for_hooks_first() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let give = [(DAGGER, 1), (HEALING, 1)];
+    let items = settlement.give("Ari", &give).await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    settle(&mut bo, &settlement).await;
+    go_in(&mut ari, &settlement).await;
+    let own = ari.id;
+    for (item, hook, motion, time) in [
+        (items[0], WALL, Command::Pickup20, 0.7),
+        (items[1], FLOOR, Command::Pickup, 0.77),
+    ] {
+        for to in [hook, own] {
+            if to == hook {
+                assert_eq!(open(&mut ari, &settlement, hook).await, Some(vec![]));
+            }
+            settle(&mut ari, &settlement).await;
+            settle(&mut bo, &settlement).await;
+            let received = ari.act(PUT, &[item, to, 0]).await;
+            assert_eq!(motions(&received, own), [Some(motion.clone())]);
+            assert_eq!(events(&received, CONTAINS), [[0; 0]; 0]);
+            assert_eq!(motions(&bo.pushed(), own), [Some(motion.clone())]);
+            let left = ari.player.conn.wakes_in().unwrap().as_secs_f64();
+            assert!((left - time).abs() < 0.002, "{left}");
+
+            // Nothing else moves until then.
+            let received = ari.act(PUT, &[items[1], own, 0]).await;
+            let busy = [WeenieError::YoureTooBusy as u32];
+            assert_eq!(failures(&received), busy);
+
+            let received = reach(&mut ari, Vec::new()).await;
+            assert_eq!(motions(&received, own), [None]);
+            assert_eq!(events(&received, CONTAINS), [words(&[item, to, 0, 0])]);
+            assert_eq!(motions(&bo.pushed(), own), [None]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn characters_go_on_reaching_when_they_get_ready_to_fight() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
+    go_in(&mut ari, &settlement).await;
+    open(&mut ari, &settlement, WALL).await;
+    settlement.server.wait(1);
+    ari.act(PUT, &[dagger, WALL, 0]).await;
+    let mode = GameAction::CombatChangeCombatMode as u32;
+    let received = ari.act(mode, &[CombatMode::MELEE.bits()]).await;
+    assert_eq!(motions(&received, ari.id), [Some(Command::Pickup20)]);
+    let received = reach(&mut ari, Vec::new()).await;
+    assert_eq!(motions(&received, ari.id), [None]);
+    assert_eq!(stored(&settlement, WALL).await, [(DAGGER, 1)]);
+}
+
+#[tokio::test]
+async fn the_dead_do_not_finish_reaching() {
+    // Whether the client hears about the death before the time is up
+    for hears in [true, false] {
+        let [x, y, z] = INSIDE.1;
+        let monster = MonsterRecord {
+            cell: INSIDE.0,
+            x: x + 1.0,
+            y,
+            z,
+            ..killer()
+        };
+        let settlement = Settlement::with(|store| {
+            store
+                .with_fixtures(temporary())
+                .with_monsters(vec![monster])
+        });
+        let mut ari = settlement.owner("Ari").await;
+        let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
+        ari.act(LOADED, &[]).await;
+        ari.walk(&settlement, INSIDE.0, INSIDE.1).await;
+        assert_eq!(open(&mut ari, &settlement, WALL).await, Some(vec![]));
+        let mut received = ari.act(PUT, &[dagger, WALL, 0]).await;
+        assert_eq!(motions(&received, ari.id), [Some(Command::Pickup20)]);
+        for _ in 0..10 {
+            settlement.server.wait(1);
+            settlement.server.world.expire(settlement.server.now());
+            if hears {
+                received.extend(ari.pushed());
+            }
+        }
+        for _ in 0..5 {
+            received.extend(ari.player.woken().await);
+        }
+        let died = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+        assert_eq!(events(&received, died).len(), 1);
+        let cancelled = [WeenieError::ActionCancelled as u32];
+        assert_eq!(failures(&received), cancelled, "{hears}");
+        // They leave it in their corpse.
+        let contains = events(&received, CONTAINS);
+        assert!(contains.iter().all(|it| word(it, 4) != WALL), "{hears}");
+        assert_eq!(stored(&settlement, WALL).await, []);
+    }
+}
+
+#[tokio::test]
+async fn nothing_moves_if_the_character_leaves_first() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
+    go_in(&mut ari, &settlement).await;
+    open(&mut ari, &settlement, WALL).await;
+    settlement.server.wait(1);
+    ari.act(PUT, &[dagger, WALL, 0]).await;
+    // Too far away from the hook
+    ari.walk(&settlement, INSIDE.0, [80.0, 140.0, 116.005])
+        .await;
+    let received = reach(&mut ari, Vec::new()).await;
+    let too_far = [WeenieError::YouHaveMovedTooFar as u32];
+    assert_eq!(failures(&received), too_far);
+    assert_eq!(stored(&settlement, WALL).await, []);
+
+    go_in(&mut ari, &settlement).await;
+    settlement.server.wait(1);
+    ari.act(PUT, &[dagger, WALL, 0]).await;
+    ari.player.log_off().await;
+    assert_eq!(stored(&settlement, WALL).await, []);
+    assert_eq!(stored(&settlement, ari.id).await, [(DAGGER, 1)]);
+}
+
 #[tokio::test]
 async fn what_hangs_there_is_still_there_after_a_restart() {
     let settlement = Settlement::with_hooks();
@@ -306,7 +465,8 @@ async fn what_hangs_there_is_still_there_after_a_restart() {
     // A part of a stack
     open(&mut ari, &settlement, FLOOR).await;
     settlement.server.wait(1);
-    ari.act(SPLIT, &[items[1], FLOOR, 0, 2]).await;
+    let received = ari.act(SPLIT, &[items[1], FLOOR, 0, 2]).await;
+    reach(&mut ari, received).await;
     assert_eq!(stored(&settlement, FLOOR).await, [(HEALING, 2)]);
 
     let settlement = settlement.restarted();
@@ -386,8 +546,12 @@ async fn only_what_fits_goes_on_a_hook() {
         (3, WALL, attuned),
         (5, WALL, attuned),
     ] {
-        let received = hang(&mut ari, &settlement, items[item], hook).await;
+        assert_eq!(open(&mut ari, &settlement, hook).await, Some(vec![]));
+        settlement.server.wait(1);
+        // The character doesn't even try.
+        let received = ari.act(PUT, &[items[item], hook, 0]).await;
         assert_eq!(failures(&received), why, "{item} on {hook:X}");
+        assert_eq!(motions(&received, ari.id), []);
         assert_eq!(update(&received, hook), None);
         open(&mut ari, &settlement, hook).await; // Close it
     }
@@ -480,7 +644,7 @@ async fn an_owner_hides_and_shows_the_empty_hooks() {
     let received = show_hooks(&mut bo, &settlement, false).await;
     let others = [WeenieError::YouMustOwnHouseToUseCommand as u32];
     assert_eq!(errors(&received), others);
-    assert_eq!(settle(&mut bo, &settlement).await, []);
+    assert_eq!(turned(&settle(&mut bo, &settlement).await, true), []);
 
     let told = show_hooks(&mut ari, &settlement, false).await;
     for received in [told, settle(&mut bo, &settlement).await] {

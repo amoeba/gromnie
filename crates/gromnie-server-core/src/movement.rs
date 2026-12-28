@@ -1366,6 +1366,11 @@ impl Body {
         self.own_actions
     }
 
+    /// Whether the character reaches for a hook.
+    pub(crate) fn reaches(&self) -> bool {
+        matches!(self.state.motion.forward, Some(Forward::Pose(pose)) if pose.is_reaching())
+    }
+
     /// Whether the server has the character walk up to something, as far as it knows.
     pub(crate) fn walks_on(&self) -> bool {
         self.walks_on
@@ -1529,11 +1534,22 @@ impl Body {
     }
 
     /// Stop aiming or reloading. Gestures and jumps end other poses early, but the character
-    /// would go on with this. Returns the same as `end_pose`.
+    /// would go on with this. Reaching for a hook isn't over then. Returns the same as
+    /// `end_pose`.
     pub(crate) fn end_reload(&mut self) -> Option<Snapshot> {
+        let ends = self.reloads() || (self.poses && !self.reaches());
+        ends.then(|| self.take_pose(None))
+    }
+
+    /// Stop reaching for a hook. A shot can have ended that already, and goes on. Returns the
+    /// same as `end_pose`.
+    pub(crate) fn end_reach(&mut self) -> Option<Snapshot> {
+        (!self.reloads()).then(|| self.end_pose())?
+    }
+
+    fn reloads(&self) -> bool {
         let forward = self.state.motion.forward;
-        let reloads = matches!(forward, Some(Forward::Aim(_) | Forward::Reload(_)));
-        (reloads || self.poses).then(|| self.take_pose(None))
+        matches!(forward, Some(Forward::Aim(_) | Forward::Reload(_)))
     }
 
     fn take_pose(&mut self, forward: Option<Forward>) -> Snapshot {

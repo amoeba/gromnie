@@ -110,6 +110,7 @@ impl Connection {
         self.crafting = None;
         self.meal = None;
         self.healing = None;
+        self.reaching = None;
         self.reading = None;
         self.casting = None;
         self.attuning = None;
@@ -135,6 +136,7 @@ impl Connection {
         self.crafting = None;
         self.meal = None;
         self.healing = None;
+        self.reaching = None;
         self.reading = None;
         self.casting = None;
         self.attuning = None;
