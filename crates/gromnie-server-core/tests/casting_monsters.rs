@@ -81,7 +81,7 @@ fn seen(received: &[Received], monster: &MonsterRecord) -> Vec<Seen> {
                         assert_eq!(motion.autonomous, 0);
                         let state = motion.state;
                         match (state.forward_command, state.commands.is_empty()) {
-                            (Some(command), true) if command == Command::Reload => return None,
+                            (Some(Command::Reload), true) => return None,
                             (Some(command), true) => {
                                 Does(command, state.forward_speed.unwrap(), motion.stance)
                             }
