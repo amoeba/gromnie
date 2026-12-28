@@ -11,7 +11,7 @@ use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, ItemCreateObject, ItemDeleteObject,
     MovementSetObjectMovement,
 };
-use asheron_rs::types::{MovementData, Origin};
+use asheron_rs::types::{MovementData, Origin, SpellId};
 use common::items::{SPAWN, SPAWN_CELL, read, stand_at};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -55,7 +55,8 @@ enum Seen {
     Runs,
     /// Something flies from here, this fast.
     Flies(u32, [f32; 3], [f32; 3]),
-    Effect(u32, i32),
+    /// The last is how strong it is.
+    Effect(u32, i32, f32),
     Gone(u32),
     Reads(ChatFragmentType, String),
 }
@@ -95,6 +96,8 @@ fn seen(received: &[Received], monster: &MonsterRecord) -> Vec<Seen> {
                     location: it.frame.origin,
                 })?;
                 assert_eq!(object.weenie_description.name, "Shockwave");
+                // That of level I, also for Shock Wave II
+                assert_eq!(object.weenie_description.spell_id, Some(SpellId(64)));
                 let start = [location.x, location.y, location.z];
                 Some(Flies(
                     object.object_id.0,
@@ -105,7 +108,7 @@ fn seen(received: &[Received], monster: &MonsterRecord) -> Vec<Seen> {
             DELETE_OBJECT => Some(Gone(read::<ItemDeleteObject>(payload).object_id.0)),
             0xF755 => {
                 let effect: EffectsPlayScriptType = read(payload);
-                Some(Effect(effect.object_id.0, effect.script_type))
+                Some(Effect(effect.object_id.0, effect.script_type, effect.speed))
             }
             0xF7E0 => {
                 let text: CommunicationTextboxString = read(payload);
@@ -190,7 +193,12 @@ async fn a_golem_throws_a_shock_wave_at_a_player_whom_it_notices() {
     assert_eq!(begins, [Stands(StanceMode::HandCombat), cast]);
 
     let flies = fight.until(|it| matches!(it, Stands(_)));
-    let [Flies(wave, start, speed), Effect(on, LAUNCH), Stands(_)] = flies[..] else {
+    let [
+        Flies(wave, start, speed),
+        Effect(on, LAUNCH, 0.0),
+        Stands(_),
+    ] = flies[..]
+    else {
         panic!("{flies:?}");
     };
     assert_eq!(on, wave);
@@ -203,9 +211,9 @@ async fn a_golem_throws_a_shock_wave_at_a_player_whom_it_notices() {
     // It can begin the next one already.
     let mut hits = fight.until(is_text);
     hits.retain(|it| !is_cast(it));
-    assert_eq!(hits[0], Effect(wave, EXPLODE));
+    assert_eq!(hits[0], Effect(wave, EXPLODE, 0.0));
     assert!(
-        matches!(hits[1], Effect(on, _) if on == fight.me),
+        matches!(hits[1], Effect(on, ..) if on == fight.me),
         "{hits:?}"
     );
     let Some(Reads(ChatFragmentType::Magic, text)) = hits.iter().find(|it| is_text(it)) else {
@@ -270,15 +278,18 @@ async fn a_sludge_lord_casts_a_shock_wave_of_level_two() {
     let lord = casting("Mud Golem Sludge Lord", 65, 10.0);
     let mut fight = Fight::with(lord.clone()).await;
     let flies = fight.until(|it| matches!(it, Flies(..)));
-    let start = flies.iter().find_map(|it| match it {
-        Flies(_, start, _) => Some(start),
+    let start = flies.iter().find_map(|it| match *it {
+        Flies(wave, start, _) => Some((wave, start)),
         _ => None,
     });
-    let start = start.unwrap();
+    let (wave, start) = start.unwrap();
+    // Those of level I are at 0.
+    assert!(flies.contains(&Effect(wave, LAUNCH, 0.2)), "{flies:?}");
     // It's twice as big as its setup.
     assert!((start[2] - SPAWN[2] - 2.78).abs() < 0.001, "{start:?}");
     assert!((lord.y - start[1] - 2.4).abs() < 0.001, "{start:?}");
     let hits = fight.until(is_text);
+    assert!(hits.contains(&Effect(wave, EXPLODE, 0.2)), "{hits:?}");
     let Some(Reads(ChatFragmentType::Magic, text)) = hits.iter().find(|it| is_text(it)) else {
         panic!("{hits:?}");
     };

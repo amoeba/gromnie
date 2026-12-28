@@ -176,6 +176,17 @@ impl SpellRecord {
         bolts::Bolt::find(self.bolt)
     }
 
+    /// How strong the effects of its bolt are when that starts and hits something, from 0 to
+    /// 1, which depends on the level: `GetProjectileScriptIntensity` in ACE's
+    /// `SpellProjectile.cs`. The bolts in the captures have just these values.
+    ///
+    /// TODO: This is 0.4 for level III, 0.6 for IV, 0.8 for V and 1 above that. None of those is
+    /// here yet.
+    pub(crate) fn intensity(&self) -> f32 {
+        // The bolts of level I have a power of 1.
+        if self.power < 50 { 0.0 } else { 0.2 }
+    }
+
     /// What it changes while it lasts.
     pub(crate) fn change(&self) -> Change {
         Change {
