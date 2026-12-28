@@ -69,7 +69,7 @@ so T is right only where they agree with it.
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 66 picked, 41 failed (C) | None. A chest's difficulty is stored and shown | Undecided |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
-| Items with values of their own | Everything that's random about it | Value, armor level, damage, material, workmanship (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, mana |
+| Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, material, workmanship (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, mana |
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item | All of it |
 | Spells on items | On most of the examined ones (C), using up their mana | None | Undecided |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |

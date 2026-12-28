@@ -227,6 +227,13 @@ impl Stack {
         self.own.as_ref()?.values().workmanship
     }
 
+    /// What it multiplies the Melee Defense of whoever fights with it by.
+    pub(crate) fn melee_defense(&self) -> f64 {
+        let own = self.own.as_ref();
+        let percent = own.and_then(|own| own.values().melee_defense);
+        (100.0 + f64::from(percent.unwrap_or_default())) / 100.0
+    }
+
     /// What players see, which is the average in a bag of salvage.
     pub(crate) fn average_workmanship(&self) -> Option<f32> {
         let average = salvage::average(self.own.as_ref()?.values());

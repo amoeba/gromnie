@@ -75,6 +75,8 @@ pub(super) struct WeaponSheet {
     missile_speed: f32,
     /// What spells on whoever holds it add to its damage.
     bonus: f32,
+    /// `Stack::melee_defense`
+    melee_defense: f64,
 }
 
 impl WeaponSheet {
@@ -191,9 +193,8 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     let kit = sheet.kit.iter();
     let mut floats = Vec::from_iter(kit.map(|kit| (PropertyFloat::HealkitMod, kit.factor.into())));
-    if profile.is_some() {
-        // TODO: Weapons that make it easier or harder to evade attacks.
-        floats.push((PropertyFloat::WeaponDefense, 1.0));
+    if let Some(weapon) = weapon.filter(|_| profile.is_some()) {
+        floats.push((PropertyFloat::WeaponDefense, weapon.melee_defense));
     }
     let mut info = with_floats(properties(target, ints, strings), floats);
     if let Some(spell) = sheet.spell {
@@ -299,6 +300,7 @@ impl Connection {
                 factor: stack.definition.damage_factor.unwrap_or(1.0),
                 missile_speed: stack.definition.missile_speed.unwrap_or(0.0),
                 bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
+                melee_defense: stack.melee_defense(),
             }),
             workmanship,
             salvaged_items,

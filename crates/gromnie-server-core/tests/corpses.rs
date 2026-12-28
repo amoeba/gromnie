@@ -8,8 +8,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, GameAction, GameEvent, MaterialType, PropertyInt, PropertyString,
-    S2CMessage, WeenieError,
+    AttackHeight, CombatMode, GameAction, GameEvent, MaterialType, PropertyFloat, PropertyInt,
+    PropertyString, S2CMessage, WeenieError,
 };
 use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::{Seen, appraise, examine};
@@ -534,6 +534,8 @@ async fn skulkers_leave_items_with_workmanship() {
     let info = appraise(&mut ari, *axe).await;
     let weapon = info.weapon_profile.unwrap();
     assert_eq!((weapon.damage, weapon.variance as f32), (16, 0.93));
+    let floats = info.float_properties.unwrap().table;
+    assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.02);
     let ints = info.int_properties.unwrap().table;
     assert_eq!(ints[&PropertyInt::ItemWorkmanship], 5);
 }
