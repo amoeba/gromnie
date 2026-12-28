@@ -6,8 +6,8 @@ a **possible** bug: the captures only show some characters and places in January
 and ACE may differ on purpose. Some of its options change the behavior too.
 
 This list is for us, so that nobody copies ACE where the captures say otherwise.
-Nothing in it was reported to ACE. It isn't complete: comments in the code of the
-`gromnie-server*` crates name some smaller differences.
+Nothing in it was reported to ACE. It isn't complete, so check the
+comments in the code of a mechanic too before you copy ACE.
 
 - **Captures** are from retail servers in January 2017.
 - **ACE** is commit `5929bee4`, and paths are in `Source/ACE.Server`. **ACE World** is 0.9.296.
@@ -41,6 +41,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | How fast bare hands swing | As if the weapon's time were 0 | 40. A comment there marks it as a guess | `WorldObjects/WorldObject_Weapon.cs`, `defaultSpeed` | #308 |
 | Working off vitae when a gain gives back several percent | Each percent has the same price: 55 gains match exactly, 11 more are off by 1 | A new price for each | `WorldObjects/Player_Xp.cs`, `UpdateXpVitae` | #375 |
 | Pyreals lost at death | Half, rounded up, in 69 deaths | Half, rounded down | `WorldObjects/Player_Death.cs`, `GetNumCoinsDropped` | #367 |
+| Items lost to a monster at levels 11 to 20 | Always one: 37 of 37 deaths | None or one, at random | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #367 |
+| Items that a Player Killer loses to another one | Low levels don't protect them: up to 2 items below level 10, 1 to 3 below 20, and 4 to 6 from 40 to 49 (Darktide) | None up to level 10, one at most up to 20, and level / 20 + 0 to 2 above. Its own comments quote the other rule | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #405 |
+| How much a healing kit heals | GDLE's amounts fit the heals in 90 captures | Other amounts, which don't fit. A comment there says that they still have to be found | `WorldObjects/Healer.cs`, `GetHealAmount` | #346 |
 | Time between dying and being back | 1.1 seconds in the middle, from 0.3 to 1.9 (84 deaths) | The whole animation and another second | `WorldObjects/Player_Death.cs` | #348 |
 
 ## Players and fellowships
@@ -62,6 +65,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | --- | --- | --- | --- | --- |
 | Using a portal soon after another | Refused for up to 9.76 seconds, and it worked again after 10.17 or more. One unexplained exception, after 1.75 | Refused for 3.5 seconds | `WorldObjects/Portal.cs`, `minTimeSinceLastPortal` | #287 |
 | How long dropped items stay | 10 minutes if they're worth 400 or more. Cheaper ones go sooner: about 1 minute for a value of 10 (3,839 items) | 5 minutes by default | `WorldObjects/WorldObject_Decay.cs` | #262 |
+| How long doors stay open | 5 minutes: 212 of 226 | 30 seconds by default | `WorldObjects/Door.cs` | #310 |
 | Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |
 | Adding a contract (`SendClientContractTracker`) | Both flags are 1, for deleting and for showing: 167 times | Both are 0 | `WorldObjects/Managers/ContractManager.cs` | #314 |
 | Reason when a gift is refused | The error's number, in the refusal of the item too | `None` in the refusal of the item | `WorldObjects/Player_Inventory.cs` | #297 |
