@@ -91,6 +91,33 @@ async fn only_one_thing_fits_in_a_slot() {
     assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
 }
 
+/// Everyone near sees it in the right hand, as in the captures.
+#[tokio::test]
+async fn a_weapon_for_two_hands_leaves_none_for_anything_else() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let spadone = test.give(SPADONE, 1).await;
+    let mut ari = test.play().await;
+    let refused = |item| Told::Refused(item, WeenieError::ConflictingInventoryLocation);
+    for (class, slots) in [
+        (DAGGER, HAND),
+        (BUCKLER, SHIELD),
+        (12741, EquipMask::MISSILE_WEAPON), // Training Shortbow
+        (12748, EquipMask::WAND),           // Training Wand
+    ] {
+        let other = test.give(class, 1).await;
+        let told = tell(&mut ari, wear(spadone, BOTH_HANDS)).await;
+        let right = Some(ParentLocation::RightHand);
+        assert_eq!(told, worn(spadone, me, BOTH_HANDS, right));
+        assert_eq!(tell(&mut ari, wear(other, slots)).await, [refused(other)]);
+        tell(&mut ari, put(spadone, me, 0)).await;
+        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 5);
+        let told = tell(&mut ari, wear(spadone, BOTH_HANDS)).await;
+        assert_eq!(told, [refused(spadone)]);
+        tell(&mut ari, put(other, me, 0)).await;
+    }
+}
+
 /// Both take the abdomen's slot, but only one covers it. Many players in retail
 /// captures wore such pairs, and none wore two that cover the same.
 #[tokio::test]

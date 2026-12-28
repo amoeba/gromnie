@@ -642,6 +642,15 @@ async fn new_archers_start_with_the_weapon_of_their_heritage() {
     assert_eq!(starting_gear(1, &[]).await, []);
 }
 
+/// As in ACE's `starterGear.json`: a Training Spadone, whatever the heritage.
+#[tokio::test]
+async fn those_who_fight_with_two_hands_start_with_a_weapon_for_that() {
+    for heritage in [HeritageGroup::Aluvian, HeritageGroup::Undead] {
+        let gear = starting_gear(heritage as u32, &[SkillId::TwoHandedCombat]).await;
+        assert_eq!(gear, [(41512, 1)]);
+    }
+}
+
 #[tokio::test]
 async fn character_creation_setup_reaches_world_entry() {
     let mut t = TestConn::new();

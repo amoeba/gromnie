@@ -85,6 +85,12 @@ impl Monsters {
         Some(&living.monster)
     }
 
+    /// How far each living monster reaches from its center.
+    pub(super) fn radii(&self) -> impl Iterator<Item = (u32, f64)> {
+        let living = self.0.iter().filter(|(_, it)| it.is_alive());
+        living.map(|(id, it)| (*id, it.monster.legs.radius))
+    }
+
     /// What a spell adds to a monster's armor now.
     pub(super) fn more_armor(&self, id: u32, now: f64) -> f32 {
         self.0.get(&id).map_or(0.0, |it| it.more_armor(now))

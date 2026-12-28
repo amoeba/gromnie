@@ -548,8 +548,6 @@ impl Inventory {
 
     /// Wear an item, or hold it in a hand. What's there has to go first, which
     /// the client asks for by itself.
-    ///
-    /// TODO: two-handed weapons, which leave no hand for a shield.
     pub fn wear(&self, id: u32, slots: EquipMask) -> Result<(Move, Item), Refusal> {
         let mut item = self.get(id)?.clone();
         if !fits(&item.stack, slots) {

@@ -256,11 +256,19 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         max_velocity: 20.0,
         ..bow.clone()
     };
+    let spadone = WeaponProfile {
+        speed: 50,
+        skill: SkillId::TwoHandedCombat,
+        damage: 8,
+        variance: 0.6_f32.into(),
+        ..axe.clone()
+    };
     // The axe has a description too. The other parts are numbers and the weapon.
     // 160 is `DoubleSlash` and `DoubleThrust`.
     for (class, flags, kind, attacks, weapon) in [
         (5027, 0x2D, 3, Some(4), axe),
         (DAGGER, 0x25, 6, Some(160), dagger),
+        (SPADONE, 0x2D, 11, Some(4), spadone),
         (12741, 0x25, 8, None, bow),
         (12749, 0x25, 9, None, crossbow),
         (12746, 0x25, 10, None, atlatl),
@@ -273,6 +281,8 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         let ints = info.int_properties.unwrap().table;
         assert_eq!(ints[&PropertyInt::WeaponType], kind);
         assert_eq!(ints.get(&PropertyInt::AttackType).copied(), attacks);
+        let cleaves = (class == SPADONE).then_some(2);
+        assert_eq!(ints.get(&PropertyInt::Cleaving).copied(), cleaves);
         let floats = info.float_properties.unwrap().table;
         assert_eq!(floats.len(), 1);
         assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.0);

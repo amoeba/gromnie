@@ -71,13 +71,17 @@ pub(crate) const WORN: u32 = 2;
 /// owner, and is in its main pack.
 pub(crate) const ELSEWHERE: u32 = 3;
 
+/// The slot of weapons for two hands, in the captures and in ACE (`EquipMask.TwoHanded`).
+/// asheron-rs has no name for it.
+pub(crate) const BOTH_HANDS: EquipMask = EquipMask::from_bits_retain(0x0200_0000);
+
 /// Where a character holds what's in these slots, and how. `None` if it's worn,
 /// so that it only changes the character's looks, or if it's ammunition: see `NOCKED`.
 /// This is what retail servers sent. See `Item::hand` for the missile weapons that are held
 /// differently.
 pub(crate) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
     match slots {
-        EquipMask::MELEE_WEAPON | EquipMask::WAND => {
+        EquipMask::MELEE_WEAPON | BOTH_HANDS | EquipMask::WAND => {
             Some((ParentLocation::RightHand, Placement::RightHandCombat))
         }
         EquipMask::MISSILE_WEAPON => Some((ParentLocation::LeftHand, Placement::LeftHand)),
@@ -95,8 +99,9 @@ fn needs_same_hand(slots: EquipMask, others: EquipMask) -> bool {
     let (Some(one), Some(other)) = (hand(slots), hand(others)) else {
         return false;
     };
-    // It takes both hands to shoot.
-    one == other || [slots, others].contains(&EquipMask::MISSILE_WEAPON)
+    // It also takes both hands to shoot.
+    let needs_both = |slots| [EquipMask::MISSILE_WEAPON, BOTH_HANDS].contains(&slots);
+    one == other || needs_both(slots) || needs_both(others)
 }
 
 /// An item to create, by its class.
