@@ -115,6 +115,7 @@ impl Connection {
         let went = matches!(passage, Some(Ok(_)));
         let passage = passage.map(|passage| self.build_passage(passage));
         let mut outputs = passage.unwrap_or_default();
+        self.load_rooms().await;
         if went {
             // Retail only said this to those who didn't walk in.
             outputs.extend(self.build_weenie_error(WeenieError::ITeleported));
@@ -126,7 +127,6 @@ impl Connection {
             outputs.extend(self.build_weenie_error(WeenieError::ActionCancelled));
         }
         outputs.extend(self.build_use_done(WeenieError::None));
-        self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
         outputs
     }
