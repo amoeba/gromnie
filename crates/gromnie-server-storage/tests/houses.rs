@@ -11,6 +11,7 @@ use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
 
 const APPLE: u32 = 258;
+const SACK: u32 = 166;
 const NOON: u32 = 1_798_286_400;
 const HOUSE: u32 = 127;
 
@@ -109,6 +110,40 @@ async fn only_a_new_owner_empties_the_chest() {
         assert!(buy(store, bo, HOUSE, NOON).await);
         assert_eq!(store.list_items(CHEST).await.unwrap(), []);
         assert_eq!((apples(store, ari).await, apples(store, bo).await), (3, 3));
+    }
+}
+
+/// A pack in the chest keeps what's in it, whoever has it.
+#[tokio::test]
+async fn a_pack_comes_out_of_the_chest_with_its_contents() {
+    for store in stores() {
+        let store = &*store;
+        let known = by_class(store.item_definitions(&[APPLE, SACK]).await.unwrap());
+        let ari = add(store, "Ari").await;
+        assert!(buy(store, ari, HOUSE, NOON).await);
+        let fill = Move::fill(Vec::new(), &[NewItem::new(SACK, 1), NewItem::new(APPLE, 7)]);
+        let filled = store.move_items(CHEST, &fill).await.unwrap().unwrap();
+        let [sack, apple] = filled.new_ids[..] else {
+            panic!("{filled:?}");
+        };
+        let inventory = async |owner| {
+            let items = store.list_items(owner).await.unwrap();
+            let (inventory, wrong) = Inventory::new(items, &known);
+            assert_eq!(wrong, []);
+            inventory
+        };
+        let packed = inventory(CHEST).await.put(apple, sack, 0).unwrap().0;
+        assert!(store.move_items(CHEST, &packed).await.unwrap().is_some());
+
+        let mut reaches = inventory(ari).await;
+        reaches.reach_into(CHEST, &inventory(CHEST).await, None);
+        let taken = reaches.put(sack, 0, 0).unwrap().0;
+        assert!(store.move_items(ari, &taken).await.unwrap().is_some());
+        assert_eq!(store.move_items(ari, &taken).await.unwrap(), None);
+        assert_eq!(store.list_items(CHEST).await.unwrap(), []);
+        let own = store.list_items(ari).await.unwrap();
+        let own = own.iter().find(|item| item.id == apple).unwrap();
+        assert_eq!((own.container, own.amount), (sack, 7));
     }
 }
 

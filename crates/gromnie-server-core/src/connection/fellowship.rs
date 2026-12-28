@@ -2,14 +2,15 @@
 
 use asheron_rs::enums::{Channel, CharacterOptions1, FellowUpdateType, Sound, WeenieError};
 use asheron_rs::gameevents::{
-    CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit, FellowshipUpdateFellow,
+    CommunicationChannelBroadcast, FellowshipDismiss, FellowshipFullUpdate, FellowshipQuit,
+    FellowshipUpdateFellow,
 };
-use asheron_rs::types::{self, ObjectId};
+use asheron_rs::types::{self, ObjectId, PackableHashTable};
 
 use super::Connection;
 use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
-    encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
+    encode_weenie_error, encode_weenie_error_with_string, write_string16l, write_u32s,
 };
 use crate::experience::CharacterStats;
 use crate::fellowship::{Action, Error, Event, Fellow, NotInvited, Sharing, Snapshot};
@@ -74,62 +75,64 @@ fn error_code(error: Error) -> Result<u32, &'static str> {
     })
 }
 
-/// The payload of Fellowship_FullUpdate. asheron-rs would write the members in
-/// random order.
+/// The payload of Fellowship_FullUpdate.
 fn encode_full_update(fellowship: &Snapshot) -> Vec<u8> {
-    let mut out = Vec::new();
-    // Hash tables go out bucket by bucket, like ACE's.
-    const BUCKETS: u32 = 16;
-    let mut members: Vec<&Fellow> = fellowship.members.iter().collect();
-    members.sort_by_key(|member| (member.id % BUCKETS, member.id));
-    push_u16(&mut out, members.len() as u16);
-    push_u16(&mut out, BUCKETS as u16);
-    for member in members {
-        write_u32s(&mut out, &[member.id, 0, 0, member.level]); // Cached XP and luminance
-        write_u32s(&mut out, &member.max_vitals);
-        write_u32s(&mut out, &member.vitals);
-        write_u32s(&mut out, &[0]); // Shares loot
-        write_string16l(&mut out, &member.name);
-    }
-    write_string16l(&mut out, &fellowship.name);
-    write_u32s(
-        &mut out,
-        &[
-            fellowship.leader,
-            (fellowship.sharing != Sharing::Nothing).into(),
+    // How many buckets the hash tables have: ACE's
+    const MEMBER_BUCKETS: u16 = 16;
+    const OTHER_BUCKETS: u16 = 32;
+    let members = fellowship.members.iter();
+    encode_message(&FellowshipFullUpdate {
+        fellowship: types::Fellowship {
+            members: PackableHashTable {
+                count: fellowship.members.len() as u16,
+                max_size: MEMBER_BUCKETS,
+                table: members.map(|it| (ObjectId(it.id), to_client(it))).collect(),
+            },
+            name: fellowship.name.clone(),
+            leader_id: ObjectId(fellowship.leader),
+            share_xp: fellowship.sharing != Sharing::Nothing,
             // In the captures, it's off if they share nothing.
-            (fellowship.sharing == Sharing::Evenly).into(),
-            fellowship.open.into(),
-            0, // Locked
-        ],
-    );
-    for _ in 0..2 {
-        push_u16(&mut out, 0); // Recently departed, then locks
-        push_u16(&mut out, 32);
+            even_xp_split: fellowship.sharing == Sharing::Evenly,
+            open: fellowship.open,
+            locked: false,
+            recently_departed: PackableHashTable {
+                count: 0,
+                max_size: OTHER_BUCKETS,
+                table: Default::default(),
+            },
+            locks: PackableHashTable {
+                count: 0,
+                max_size: OTHER_BUCKETS,
+                table: Default::default(),
+            },
+        },
+    })
+}
+
+fn to_client(fellow: &Fellow) -> types::Fellow {
+    let [max_health, max_stamina, max_mana] = fellow.max_vitals;
+    let [current_health, current_stamina, current_mana] = fellow.vitals;
+    types::Fellow {
+        xp_cached: 0,
+        lum_cached: 0,
+        level: fellow.level,
+        max_health,
+        max_stamina,
+        max_mana,
+        current_health,
+        current_stamina,
+        current_mana,
+        share_loot: false,
+        name: fellow.name.clone(),
     }
-    out
 }
 
 /// The payload of Fellowship_UpdateFellow. Clients take all of it, whatever its
 /// type is: that only says what to draw again.
 fn encode_fellow(fellow: &Fellow, update_type: FellowUpdateType) -> Vec<u8> {
-    let [max_health, max_stamina, max_mana] = fellow.max_vitals;
-    let [current_health, current_stamina, current_mana] = fellow.vitals;
     encode_message(&FellowshipUpdateFellow {
         object_id: ObjectId(fellow.id),
-        fellow: types::Fellow {
-            xp_cached: 0,
-            lum_cached: 0,
-            level: fellow.level,
-            max_health,
-            max_stamina,
-            max_mana,
-            current_health,
-            current_stamina,
-            current_mana,
-            share_loot: false,
-            name: fellow.name.clone(),
-        },
+        fellow: to_client(fellow),
         update_type,
     })
 }
@@ -457,6 +460,6 @@ mod tests {
         let ids: Vec<u32> = (0..5)
             .map(|i| u32::from_le_bytes(payload[4 + i * 52..][..4].try_into().unwrap()))
             .collect();
-        assert_eq!(ids, [16, 1, 17, 33, 2]);
+        assert_eq!(ids, [16, 33, 17, 1, 2]);
     }
 }

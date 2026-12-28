@@ -102,8 +102,7 @@ impl Presence {
             }
         };
         let is_near = here.is_within(reach, &at);
-        let is_enough =
-            is_near || here.can_reach(&at) && !self.closes_from_afar(state, &here, goal);
+        let is_enough = is_near || self.can_do_from(state, &here, goal, &at);
         Some(Way {
             target,
             at,
@@ -117,13 +116,19 @@ impl Presence {
         })
     }
 
-    /// Whether it's a container, which the client closes again if the player isn't as near as
-    /// the client was told to go.
-    fn closes_from_afar(&self, state: &State, here: &Position, goal: Goal) -> bool {
-        let Goal::Use(id) = goal else {
-            return false;
+    /// Whether someone here can do it if they don't get any nearer.
+    fn can_do_from(&self, state: &State, here: &Position, goal: Goal, at: &Position) -> bool {
+        let session = state.sessions.get(&self.character);
+        let container = match goal {
+            Goal::Use(id) => self.container_in_sight(state, here, id),
+            _ => None,
         };
-        self.container_in_sight(state, here, id).is_some()
+        match container.zip(session) {
+            Some((container, session)) => {
+                container.may_stay_open(here, session.avatar.appearance.width())
+            }
+            None => here.can_reach(at),
+        }
     }
 
     /// Where a player is whom this one could deal with.

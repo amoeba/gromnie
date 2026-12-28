@@ -788,6 +788,7 @@ impl Connection {
                         self.world.add_resident(&account, parsed_enter.character_id);
                         self.settle_rents().await;
                         let working = self.working_items(items.items(), &stats).await;
+                        self.flow.last_house_purchase = self.last_house_purchase(&account).await;
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.
                         if !hold.is_current() {
