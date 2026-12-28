@@ -249,7 +249,7 @@ async fn vitals_are_not_higher_than_they_can_be_afterwards() {
         let levels = levels.map(|(_, payload)| read(payload));
         let is_mana =
             |it: &QualitiesPrivateUpdateAttribute2ndLevel| it.key == CurVitalId::CurrentMana;
-        levels.filter(is_mana).map(|it| it.value).last()
+        levels.filter(is_mana).map(|it| it.value).next_back()
     };
     let received = ari.send(wear(helm, EquipMask::HEAD)).await;
     assert_eq!(mana(&received), None, "it has to come back first");
