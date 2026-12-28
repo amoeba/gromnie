@@ -312,14 +312,16 @@ impl State {
     }
 
     /// A monster died that this quest counts, and these players hurt it. It counts once for
-    /// each of them who has the quest and is still here, and for their fellows who have it too
-    /// and are near. That's what ACE does (`OnDeath_HandleKillTask` in `Creature_Death.cs`).
+    /// each of them who has the quest, unless a kill begins it, and is still here, and for their
+    /// fellows who have it too and are near. That's what ACE does (`OnDeath_HandleKillTask` in
+    /// `Creature_Death.cs`).
     /// In most of the captures, players only read about it who hurt the monster or were in a
     /// fellowship.
     fn credit(&mut self, slayers: &[u32], quest: &Arc<KillQuest>) {
         let place = |state: &Self, id: u32| {
             let session = state.sessions.get(&id)?;
-            let counts = session.leaves_at.is_none() && session.quests.contains(&quest.name);
+            let has = quest.is_silent || session.quests.contains(&quest.name);
+            let counts = session.leaves_at.is_none() && has;
             counts.then(|| *session.body.position())
         };
         let mut credited = BTreeSet::new();
@@ -440,6 +442,17 @@ impl Presence {
             .and_then(|it| it.sessions.get_mut(&self.character));
         if let Some(session) = session {
             session.quests = quests;
+        }
+    }
+
+    /// The character has a stamp for this quest, which a kill may have begun.
+    pub(crate) fn add_quest(&self, quest: String) {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|it| it.sessions.get_mut(&self.character));
+        if let Some(session) = session {
+            session.quests.insert(quest);
         }
     }
 

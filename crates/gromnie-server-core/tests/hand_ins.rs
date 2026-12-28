@@ -599,7 +599,8 @@ async fn two_sessions_get_one_reward() {
 async fn someone_who_was_replaced_gives_nothing() {
     let (test, mut first, apples) = ready(wanting(APPLE, 200)).await;
     let request = first.send(give(flinrala().id, apples, 1));
-    let waiting = test.store.start_after(2, request);
+    // Once it reads the stats, the second session would wait for it.
+    let waiting = test.store.start_after(1, request);
     let _second = test.play().await;
     waiting.await;
     test.is_as_before(apples).await;

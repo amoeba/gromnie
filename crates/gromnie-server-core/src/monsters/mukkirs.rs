@@ -64,6 +64,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         melee_attack: 200,
         war_magic: 60,
         strength: 145,
+        coordination: 105,
         quickness: 105,
         run: 105,
         walk_speed: 1.0,
@@ -92,6 +93,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         holds: Vec::new(),
         quests: vec![KillQuestRecord {
             quest: MUKKIR_COUNTER.into(),
+            silent: 0,
             max_solves: temporary_limit(MUKKIR_COUNTER).unwrap_or_default(),
         }],
         icon: 0x629E,

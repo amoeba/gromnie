@@ -143,7 +143,10 @@ async fn kills_are_counted() {
     for store in stores() {
         let store = store.as_ref();
         let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
-        assert_eq!(store.count_kill(ari, QUEST, 3, NOON).await.unwrap(), None);
+        assert_eq!(
+            store.count_kill(ari, QUEST, 3, false, NOON).await.unwrap(),
+            None
+        );
         assert_eq!(store.stamp(ari, QUEST).await.unwrap(), None);
         let axe = place(store).await;
         let begun = StampChange::set(QUEST, None, 0, NOON);
@@ -152,7 +155,7 @@ async fn kills_are_counted() {
         assert_eq!(store.stamp(ari, QUEST).await.unwrap(), begun.after);
         for (seconds, kills) in [(1.0, 1), (2.0, 2), (3.0, 3), (4.0, 3)] {
             let now = NOON + seconds;
-            let counted = store.count_kill(ari, QUEST, 3, now).await.unwrap();
+            let counted = store.count_kill(ari, QUEST, 3, false, now).await.unwrap();
             assert_eq!(counted, Some(kills));
             let stamp = Stamp {
                 times: kills,
@@ -161,8 +164,18 @@ async fn kills_are_counted() {
             assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(stamp));
         }
         for (id, quest) in [(ari, "Another"), (bo, QUEST)] {
-            assert_eq!(store.count_kill(id, quest, 3, NOON).await.unwrap(), None);
+            assert_eq!(
+                store.count_kill(id, quest, 3, false, NOON).await.unwrap(),
+                None
+            );
         }
+        // Another quest begins with the first kill.
+        for kills in [1, 2, 3, 3] {
+            let counted = store.count_kill(bo, QUEST, 3, true, NOON).await.unwrap();
+            assert_eq!(counted, Some(kills));
+        }
+        let quests = store.tracked(bo).await.unwrap().quests;
+        assert_eq!(quests, [(QUEST.to_string(), 3)]);
     }
 }
 

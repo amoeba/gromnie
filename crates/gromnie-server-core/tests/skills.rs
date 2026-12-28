@@ -517,9 +517,10 @@ impl Store for TestStore {
         id: u32,
         quest: &'a str,
         goal: u32,
+        begins: bool,
         now: f64,
     ) -> StoreFuture<'a, Option<u32>> {
-        self.inner.count_kill(id, quest, goal, now)
+        self.inner.count_kill(id, quest, goal, begins, now)
     }
 
     fn hand_in<'a>(&'a self, id: u32, hand_in: &'a HandIn) -> StoreFuture<'a, Option<Moved>> {

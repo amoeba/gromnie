@@ -1475,7 +1475,8 @@ mod tests {
     }
 
     /// Apart from the size of the stack and the cooldown, which are left out, this is what
-    /// retail sent in the captures.
+    /// retail sent in the captures. The last one is as in ACE World, where only its
+    /// model differs from the others.
     #[test]
     fn contract_items_are_as_in_retail() {
         let contracts = temporary().into_iter().filter(|it| it.contract.is_some());
@@ -1489,7 +1490,12 @@ mod tests {
             };
             let sent = describe(&item, Place::In(7), 0);
             let physics = sent.physics_description;
-            assert_eq!(physics.setup_id, Some(DataId(0x0200_00D5)));
+            let setup = if contract == 279 {
+                0x0200_0C79
+            } else {
+                0x0200_00D5
+            };
+            assert_eq!(physics.setup_id, Some(DataId(setup)));
             assert_eq!(physics.sound_id, Some(DataId(0x2000_0014)));
             assert_eq!(physics.physics_script_id, Some(DataId(0x3400_002B)));
             let weenie = sent.weenie_description;
@@ -1504,7 +1510,9 @@ mod tests {
             (class, contract)
         });
         let numbers: Vec<_> = numbers.collect();
-        assert_eq!(numbers, [(44900, 191), (44902, 192), (44907, 199)]);
+        let retail = [(44900, 191), (44902, 192), (44907, 199)];
+        assert_eq!(numbers[..3], retail);
+        assert_eq!(numbers[3..], [(51222, 279)]);
     }
 
     /// This is what retail sent about Handy Healing Kits in the captures.

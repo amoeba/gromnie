@@ -8,7 +8,7 @@
 //! Two things give someone a stamp so far: taking an item that the world has for a
 //! quest (see `items::placements`), and NPCs (see `npc_emotes`). For a quest that counts
 //! kills, an NPC gives a stamp with 0 times, and each kill adds one (see `world::deaths`).
-//! The limit of such a quest is how many it asks for.
+//! The limit of such a quest is how many it asks for. Some begin with the first kill instead.
 //!
 //! TODO: undecided: other things that gave stamps or needed them, such as doors and
 //! portals.
@@ -129,7 +129,11 @@ pub(crate) fn duration(seconds: u32) -> String {
 /// The Royal Guard's two quests are ACE's, with their wait and limit: the first is the
 /// counter, and the second says when it can be done again. Players were told to wait as
 /// long for other quests in the captures.
-const TEMPORARY: [(&str, u32, u32); 8] = [
+///
+/// Those of Aun Akuarea have ACE's names. The first counts five Mud Golem Sludge Lords, as
+/// in the captures, where ACE has a limit of 11. The second is for having that task, and the
+/// third counts all of them, for a contract too, whose list in the client says 10.
+const TEMPORARY: [(&str, u32, u32); 11] = [
     (AXE_QUEST, 20 * 60 * 60, 0),
     (LETTER_QUEST, 20 * 60 * 60, 0),
     (LIFESTONE_QUEST, 0, 1),
@@ -138,6 +142,9 @@ const TEMPORARY: [(&str, u32, u32); 8] = [
     (TOKEN_QUEST, 0, 1),
     (MUKKIR_COUNTER, 0, 15),
     (MUKKIR_QUEST, 20 * 60 * 60, 0),
+    (SLUDGE_LORD_COUNTER, 0, 5),
+    (SLUDGE_LORD_QUEST, 0, 1),
+    (SLUDGE_LORD_TOTAL, 0, 10),
 ];
 pub(crate) const AXE_QUEST: &str = "AxeBrogordQuest";
 pub(crate) const LETTER_QUEST: &str = "HoltburgNoteBrogord1204";
@@ -149,6 +156,11 @@ pub(crate) const TOKEN_QUEST: &str = "PathwardenComplete";
 /// How many Small Fledgling Mukkirs someone killed.
 pub(crate) const MUKKIR_COUNTER: &str = "KillTaskSmallFledglingMukkir0806";
 pub(crate) const MUKKIR_QUEST: &str = "KillTaskSmallFledglingMukkirCompleted0806";
+/// How many Mud Golem Sludge Lords someone killed for Aun Akuarea.
+pub(crate) const SLUDGE_LORD_COUNTER: &str = "GolemMudSludgeLordSlayerQuest";
+pub(crate) const SLUDGE_LORD_QUEST: &str = "OnGolemMudSludgeLordSlayerQuest";
+/// How many they killed at all.
+pub(crate) const SLUDGE_LORD_TOTAL: &str = "TotalGolemMudSludgeLordDead";
 
 fn temporary(quest: &str) -> Option<&(&str, u32, u32)> {
     TEMPORARY.iter().find(|(name, ..)| *name == quest)
@@ -219,13 +231,14 @@ pub(crate) fn record(
     )
 }
 
-/// One more kill for a quest, if the character has a stamp for it. Returns a row with how
-/// many there are now. Parameters: the character's ID, the quest, how many it asks for,
-/// which is also the most that it counts, and the time.
+/// One more kill for a quest, if the character has a stamp for it, or if a kill begins it.
+/// Returns a row with how many there are now. Parameters: the character's ID, the quest, how
+/// many it asks for, which is also the most that it counts, the time, and 1 if a kill begins
+/// the quest, or 0.
 pub fn count_kill(prefix: Option<&str>) -> String {
     let stamps = stamps(prefix);
     format!(
-        "UPDATE {stamps} SET times = MIN(times + 1, ?3), stamped_at = ?4 WHERE character_id = ?1 AND quest = ?2 RETURNING times"
+        "INSERT INTO {stamps} AS s (character_id, quest, times, stamped_at) SELECT ?1, ?2, MIN(1, ?3), ?4 WHERE ?5 = 1 OR EXISTS (SELECT 1 FROM {stamps} WHERE character_id = ?1 AND quest = ?2) ON CONFLICT (character_id, quest) DO UPDATE SET times = MIN(s.times + 1, ?3), stamped_at = ?4 RETURNING times"
     )
 }
 

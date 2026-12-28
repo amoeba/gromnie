@@ -45,6 +45,7 @@ attacks uses the same messages as the one to accept gifts. The spellbook and spe
 Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,
 `CommunicationTextboxString`, `EffectsPlayScriptType`, and the messages of Carrying items.
 Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
+`CommunicationWeenieErrorWithString`,
 `CommunicationTransientString`, `CommunicationTextboxString`, `CommunicationHearSpeech`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
 `CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and

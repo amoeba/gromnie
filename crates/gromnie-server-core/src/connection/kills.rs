@@ -50,6 +50,8 @@ impl Connection {
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
         };
+        // From then on, someone else can put a spell on the character.
+        self.show_stats(&stats);
         drop(locks);
         self.pass_up(id, earned.own_experience()).await;
         let mut outputs = self.settle_gain(&stats, before, gained);
@@ -60,37 +62,54 @@ impl Connection {
         // Retail told players about these after the experience, too.
         let slain = earned.take_slain();
         if !slain.is_empty() {
-            let (texts, is_done) = self.count_kills(id, slain).await;
+            let (counts, is_done) = self.count_kills(id, slain).await;
             if !is_done {
                 self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             }
-            for text in texts {
-                outputs.extend(self.build_textbox_string(&text));
+            for (quest, kills) in counts {
+                // What an NPC still has to say about it is older.
+                for talk in &mut self.flow.talks {
+                    talk.forget_quest(&quest.name);
+                }
+                if let Some(presence) = &self.presence {
+                    presence.add_quest(quest.name.clone());
+                }
+                outputs.extend(self.build_stamped(quest.name.clone(), kills));
+                if let Some(text) = quest.describe(kills) {
+                    outputs.extend(self.build_textbox_string(&text));
+                }
             }
         }
         outputs
     }
 
-    /// Store that the character `id` killed monsters for these quests. Returns what they read
-    /// about it, and whether that's all: if the store fails, the rest is for later.
-    async fn count_kills(&self, id: u32, slain: Vec<Arc<KillQuest>>) -> (Vec<String>, bool) {
-        let mut texts = Vec::new();
+    /// Store that the character `id` killed monsters for these quests. Returns how many it
+    /// killed so far for each, and whether that's all: if the store fails, the rest is for
+    /// later.
+    async fn count_kills(
+        &self,
+        id: u32,
+        slain: Vec<Arc<KillQuest>>,
+    ) -> (Vec<(Arc<KillQuest>, u32)>, bool) {
+        let mut counts = Vec::new();
         for (index, quest) in slain.iter().enumerate() {
             let now = (self.now_fn)();
-            let counted = self.store.count_kill(id, &quest.name, quest.goal, now);
+            let counted = self
+                .store
+                .count_kill(id, &quest.name, quest.goal, quest.is_silent, now);
             match counted.await {
-                Ok(Some(kills)) => texts.push(quest.describe(kills)),
+                Ok(Some(kills)) => counts.push((quest.clone(), kills)),
                 // They handed the quest in meanwhile.
                 Ok(None) => {}
                 Err(err) => {
                     self.log(&format!("STORE_ERROR count_kill({id}): {err}"));
                     let rest = Earned::uncounted(slain[index..].iter().cloned());
                     self.world.return_earned(id, rest);
-                    return (texts, false);
+                    return (counts, false);
                 }
             }
         }
-        (texts, true)
+        (counts, true)
     }
 
     /// A character earned experience, and that's stored. Its patron gets some of that.
@@ -102,15 +121,14 @@ impl Connection {
         }
     }
 
-    /// The character just got this much experience, and these stats are stored. `before` was
-    /// its `granted_level` until then. Returns what the client is told.
+    /// The character just got this much experience, and these stats are stored and shown.
+    /// `before` was its `granted_level` until then. Returns what the client is told.
     pub(super) fn settle_gain(
         &mut self,
         stats: &CharacterStats,
         before: u32,
         gained: u64,
     ) -> Vec<Vec<u8>> {
-        self.show_stats(stats);
         for talk in &mut self.flow.talks {
             talk.last = stats.clone();
         }

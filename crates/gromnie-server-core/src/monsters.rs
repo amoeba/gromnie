@@ -141,6 +141,9 @@ pub struct MonsterRecord {
     /// The attribute that makes its hits stronger. For a monster with a bow, that's
     /// coordination.
     pub strength: u32,
+    /// Together with strength, it's a part of how good it is at hitting with its body: see
+    /// `Living::attack`.
+    pub coordination: u32,
     pub quickness: u32,
     /// How good it is at running, attributes included.
     pub run: u32,
@@ -229,6 +232,9 @@ pub struct MonsterRecord {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct KillQuestRecord {
     pub quest: String,
+    /// 1 if a kill begins the quest for whoever hasn't got it yet, and players read nothing
+    /// about any of them, or 0.
+    pub silent: u32,
     /// How many it asks for, or 0 if there's no such quest or it has no limit.
     pub max_solves: u32,
 }
@@ -239,19 +245,24 @@ pub(crate) struct KillQuest {
     pub(crate) name: String,
     /// How many it asks for. It doesn't count any more than that.
     pub(crate) goal: u32,
+    /// Whether it begins with the first kill, and players read nothing about it.
+    pub(crate) is_silent: bool,
     /// What the player reads about several of these monsters.
     plural: String,
 }
 
 impl KillQuest {
     /// What a player reads who killed this many so far, as in the captures.
-    pub(crate) fn describe(&self, kills: u32) -> String {
+    pub(crate) fn describe(&self, kills: u32) -> Option<String> {
+        if self.is_silent {
+            return None;
+        }
         let Self { goal, plural, .. } = self;
         let rest = match kills >= *goal {
             true => "Your task is complete!".into(),
             false => format!("You must kill {goal} to complete your task."),
         };
-        format!("You have killed {kills} {plural}! {rest}")
+        Some(format!("You have killed {kills} {plural}! {rest}"))
     }
 }
 
@@ -526,6 +537,7 @@ pub(crate) struct Monster {
     pub(crate) melee_attack: u32,
     pub(crate) war_magic: u32,
     pub(crate) strength: u32,
+    pub(crate) coordination: u32,
     pub(crate) quickness: u32,
     pub(crate) legs: Legs,
     pub(crate) experience: u32,
@@ -626,6 +638,7 @@ impl MonsterRecord {
             Arc::new(KillQuest {
                 name: it.quest,
                 goal: it.max_solves,
+                is_silent: it.silent == 1,
                 plural: plural.clone(),
             })
         });
@@ -671,6 +684,7 @@ impl MonsterRecord {
             melee_attack: self.melee_attack,
             war_magic: self.war_magic,
             strength: self.strength,
+            coordination: self.coordination,
             quickness: self.quickness,
             legs,
             experience: self.experience,
@@ -849,6 +863,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_attack: 58,
         war_magic: 0,
         strength: 70,
+        coordination: 90,
         quickness: 110,
         run: 150,
         walk_speed: 0.879,
@@ -930,6 +945,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         electric_resistance: 0.85,
         melee_attack: 27,
         strength: 15,
+        coordination: 20,
         quickness: 20,
         run: 40,
         walk_speed: 1.25,
@@ -991,6 +1007,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_attack: 38,
         war_magic: 60,
         strength: 80,
+        coordination: 20,
         quickness: 20,
         run: 30,
         walk_speed: 1.48,
@@ -1071,6 +1088,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_attack: 43,
         war_magic: 0,
         strength: 5,
+        coordination: 5,
         quickness: 10,
         run: 30,
         walk_speed: 1.235,
@@ -1136,6 +1154,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         electric_resistance: 0.5,
         melee_attack: 120,
         strength: 80, // Coordination
+        coordination: 80,
         quickness: 100,
         run: 100,
         walk_speed: 1.1538,
@@ -1281,7 +1300,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 42] = [
+const DEFINITIONS: [(&str, Column); 43] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -1309,6 +1328,7 @@ const DEFINITIONS: [(&str, Column); 42] = [
     ("melee_attack", ANY),
     ("war_magic", ANY),
     ("strength", ANY),
+    ("coordination", ANY),
     ("quickness", ANY),
     ("run", ANY),
     ("walk_speed", Column::Real(0, MAX_ANIMATION_SPEED as i32)),
@@ -1407,7 +1427,11 @@ const IDLE_COLUMNS: [(&str, Column); 8] = [
 /// The columns of `monster_holds`, apart from `temporary`.
 const HOLD_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("item", CLASS)];
 /// The columns of `monster_quests`, apart from `temporary`.
-const QUEST_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("quest", Column::Name)];
+const QUEST_COLUMNS: [(&str, Column); 3] = [
+    ("class", CLASS),
+    ("quest", Column::Name),
+    ("silent", Column::Number(0, 1)),
+];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
@@ -1456,7 +1480,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.electric_resistance,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -1474,6 +1498,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.melee_attack,
             monster.war_magic,
             monster.strength,
+            monster.coordination,
             monster.quickness,
             monster.run,
             moves.map(|number| format!("{number:?}")).join(", "),
@@ -1585,7 +1610,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let quests = monsters.iter().flat_map(|monster| {
         let row = |it: &KillQuestRecord| {
             let quest = it.quest.replace('\'', "''");
-            format!("{}, '{quest}'", monster.class)
+            format!("{}, '{quest}', {}", monster.class, it.silent)
         };
         monster.quests.iter().map(row)
     });
@@ -1675,7 +1700,7 @@ pub fn list(prefix: Option<&str>) -> String {
     let idles = list(&idles, &IDLE_COLUMNS, "number");
     let holds = list(&holds, &HOLD_COLUMNS, "item");
     let quests = format!(
-        "json((SELECT json_group_array(json_object('quest', t.quest, 'max_solves', t.max_solves)) FROM (SELECT m.quest, COALESCE(q.max_solves, 0) AS max_solves FROM {quests} m LEFT JOIN {known_quests} q ON q.name = m.quest WHERE m.class = d.class ORDER BY m.quest) t))"
+        "json((SELECT json_group_array(json_object('quest', t.quest, 'silent', t.silent, 'max_solves', t.max_solves)) FROM (SELECT m.quest, m.silent, COALESCE(q.max_solves, 0) AS max_solves FROM {quests} m LEFT JOIN {known_quests} q ON q.name = m.quest WHERE m.class = d.class ORDER BY m.quest) t))"
     );
     format!(
         "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'idles', {idles}, 'holds', {holds}, 'tiles', {tiles}, 'quests', {quests}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
@@ -1684,6 +1709,8 @@ pub fn list(prefix: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -1705,7 +1732,7 @@ mod tests {
                 "You have killed 15 Small Fledgling Mukkirs! Your task is complete!",
             ),
         ] {
-            assert_eq!(quest.describe(kills), expected);
+            assert_eq!(quest.describe(kills).as_deref(), Some(expected));
         }
     }
 
@@ -1734,6 +1761,37 @@ mod tests {
             .iter()
             .filter(|it| it.kind == DamageType::COLD);
         assert_eq!(breaths.count(), 3);
+    }
+
+    /// Someone who copies a monster has to look these up for the new one: its coordination, and
+    /// its own points in the skill that it hits with, both from ACE World 0.9.296. A third of its
+    /// strength and coordination adds to that skill, or half of its coordination with a bow.
+    #[test]
+    fn every_monster_has_its_own_coordination() {
+        let known = BTreeMap::from([
+            (7, (90, 5)),
+            (200, (20, 5)),
+            (4110, (70, 20)),
+            (4111, (90, 35)),
+            (4131, (20, 15)),
+            (6535, (80, 80)), // With its bow
+            (24937, (5, 40)),
+            (25578, (5, 25)),
+            (27255, (40, 5)),
+            (33804, (105, 117)),
+        ]);
+        for monster in all() {
+            let name = &monster.name;
+            let Some((coordination, trained)) = known.get(&monster.class) else {
+                panic!("{name} isn't in the list");
+            };
+            let share = match monster.holds[..] {
+                [] => (monster.strength + coordination + 1) / 3,
+                _ => coordination / 2,
+            };
+            let found = (monster.coordination, monster.melee_attack);
+            assert_eq!(found, (*coordination, trained + share), "{name}");
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ use asheron_rs::enums::{DamageType, EnchantmentTypeFlags, PropertyFloat, Propert
 use serde::{Deserialize, Serialize};
 
 use crate::experience::ATTRIBUTES_COUNT;
+use crate::skills::{MAGIC_DEFENSE, STRENGTH};
 use crate::spells::SpellRecord;
 
 /// What an enchantment changes, as in `StatMod`.
@@ -91,6 +92,13 @@ impl Change {
         self.is_of_armor()
             || self.is_of_healing()
             || KINDS.iter().any(|kind| self.is_of_resistance(*kind))
+    }
+
+    /// Whether it changes something that monsters have too.
+    pub(crate) fn works_on_monsters(&self) -> bool {
+        self.is_of_toughness()
+            || self.is_of_skill() && self.key == MAGIC_DEFENSE
+            || self.is_of_attribute() && self.key as usize == STRENGTH + 1
     }
 
     /// Nothing can be multiplied by less than 0.

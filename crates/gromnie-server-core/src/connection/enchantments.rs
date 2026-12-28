@@ -19,6 +19,7 @@ use super::waking::time_left;
 use crate::enchantments::{Change, Enchantment, Enchantments, Standing};
 use crate::experience::CharacterStats;
 use crate::spells::SpellRecord;
+use crate::world::casting::Cast;
 
 /// What retail sent as the limit for spells that don't degrade.
 const NO_LIMIT: f32 = -666.0;
@@ -60,11 +61,40 @@ impl Connection {
         if let Some(presence) = &self.presence {
             presence.set_stats((self.now_fn)(), &stats);
         }
+        Some((self.build_enchantment(&enchantment), standing))
+    }
+
+    /// Put a helpful spell on another player's character, store that, and show it to everyone
+    /// but the caster. Returns how it gets along with others. `None` if that fails.
+    pub(super) async fn enchant_other(&mut self, cast: &Cast) -> Option<Standing> {
+        let target = cast.target;
+        let _locks = self.lock_items(Some(target)).await?;
+        let (id, name) = self.actor_identity();
+        // A lot can have happened while this waited for the lock.
+        let age = self
+            .presence
+            .as_ref()?
+            .age_of_helped((self.now_fn)(), cast)?;
+        let enchantment = Enchantment::cast(&cast.spell, id, age);
+        let change = |stats: &mut CharacterStats| stats.enchantments.add(enchantment.clone());
+        let (stats, (enchantment, standing)) = self.update_stats(target, change).await?;
+        let suffix = self.describe_standing(&cast.spell, standing).await;
+        let text = format!("{name} cast {} on you{suffix}", cast.spell.name);
+        let presence = self.presence.as_ref()?;
+        presence.strengthen((self.now_fn)(), cast, &stats, enchantment, text);
+        Some(standing)
+    }
+
+    /// Tell the client about a spell that begins on its character.
+    pub(super) fn build_enchantment(&mut self, enchantment: &Enchantment) -> Vec<Vec<u8>> {
+        let age = self
+            .presence
+            .as_ref()
+            .and_then(|it| it.age((self.now_fn)()));
         let content = MagicUpdateEnchantment {
-            enchantment: to_client(&enchantment, age),
+            enchantment: to_client(enchantment, age.unwrap_or_default()),
         };
-        let outputs = self.build_event(GameEvent::MagicUpdateEnchantment, &content);
-        Some((outputs, standing))
+        self.build_event(GameEvent::MagicUpdateEnchantment, &content)
     }
 
     /// End the spells that ran out. If the store fails, that's for later.
