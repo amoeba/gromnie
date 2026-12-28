@@ -2,7 +2,7 @@
 //!
 //! They're in the world database, as two tables: `npc_definitions` says what an
 //! NPC is like, and `npc_placements` where there is one. The server reads them
-//! once, so changes need a restart.
+//! once, so changes need a restart. `npc_looks` has more about how they look.
 //!
 //! TODO: They only stand still, say a few lines, give rewards and take items that they
 //! want (see `npc_emotes`), and show what they sell (see `vendors`). What an NPC does
@@ -14,6 +14,7 @@ use crate::appearance::CharacterSetup;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
 use crate::npc_emotes::{self, EmoteRecord, Reaction, Wanted};
+use crate::npc_looks::{self, LooksRecord};
 use crate::protocol;
 use crate::vendors::{self, Shop, ShopRecord};
 
@@ -60,6 +61,8 @@ pub struct NpcRecord {
     /// Which way it faces, as the W and Z of a quaternion. The others are 0.
     pub qw: f32,
     pub qz: f32,
+    /// What's different from the body of its heritage and gender.
+    pub looks: LooksRecord,
     /// If it's a vendor.
     pub shop: Option<ShopRecord>,
     /// What it does when someone uses it or gives it something. Vendors can't have
@@ -80,6 +83,7 @@ pub(crate) struct Npc {
     pub(crate) health: u32,
     pub(crate) greeting: String,
     pub(crate) position: Position,
+    pub(crate) looks: LooksRecord,
     pub(crate) shop: Option<Shop>,
     pub(crate) wants: Vec<Wanted>,
     /// What it does when it's used, instead of saying its greeting.
@@ -97,6 +101,7 @@ impl NpcRecord {
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
             && self.template.len() <= MAX_NAME_LENGTH
             && self.greeting.chars().count() <= MAX_MESSAGE_LENGTH
+            && self.looks.fits()
             && [&self.name, &self.template, &self.greeting]
                 .into_iter()
                 .all(|text| is_readable(text));
@@ -110,6 +115,7 @@ impl NpcRecord {
             health: self.health,
             greeting: self.greeting,
             position,
+            looks: self.looks,
             shop: None,
             wants: Vec::new(),
             used: None,
@@ -129,7 +135,10 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// the inn. Retail's also wore clothes. The three after her turned to every player there, so
 /// where they look before that is from ACE's data. The Royal Guard stands east of the town. His
 /// level and health are ACE's.
-pub fn temporary() -> [NpcRecord; 6] {
+///
+/// The last three are in a building south of Holtburg. All about them is from the captures,
+/// where each appeared 1,400 times.
+pub fn temporary() -> [NpcRecord; 9] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -147,6 +156,7 @@ pub fn temporary() -> [NpcRecord; 6] {
         z: 94.005,
         qw: 0.305167,
         qz: 0.952299,
+        looks: LooksRecord::default(),
         shop: Some(vendors::temporary()),
         emotes: vec![],
     };
@@ -167,6 +177,7 @@ pub fn temporary() -> [NpcRecord; 6] {
         z: 94.005,
         qw: 0.196955,
         qz: -0.980413,
+        looks: LooksRecord::default(),
         shop: None,
         emotes: npc_emotes::flinrala(),
     };
@@ -186,6 +197,7 @@ pub fn temporary() -> [NpcRecord; 6] {
         z: 94.005,
         qw: 0.861654,
         qz: -0.507496,
+        looks: LooksRecord::default(),
         shop: None,
         emotes: npc_emotes::alcott(),
     };
@@ -231,7 +243,65 @@ pub fn temporary() -> [NpcRecord; 6] {
         emotes: npc_emotes::royal_guard(),
         ..alcott.clone()
     };
-    [greeter, flinrala, alcott, buckminster, thorolf, royal_guard]
+    let item_and_war = NpcRecord {
+        id: 0x7A9B_3008,
+        class: 20215,
+        name: "Apprentice Scrivener of Item and War Magic".into(),
+        template: "Master Archmage".into(),
+        heritage: 2, // Gharu'ndim
+        gender: 1,
+        level: 14,
+        health: 150,
+        greeting: "Isn't it wonderful what Asheron and the Arcanum were able to accomplish for us?"
+            .into(),
+        cell: 0xA9B3_0101,
+        x: 183.749,
+        y: 79.9449,
+        z: 116.005,
+        qw: 0.930324,
+        qz: 0.36674,
+        looks: npc_looks::item_and_war(),
+        shop: Some(vendors::scrivener(&vendors::ITEM_AND_WAR)),
+        emotes: vec![],
+    };
+    let life = NpcRecord {
+        id: 0x7A9B_3009,
+        class: 20217,
+        name: "Apprentice Scrivener of Life Magic".into(),
+        cell: 0xA9B3_0102,
+        x: 184.705,
+        y: 85.6623,
+        qw: 0.640611,
+        qz: 0.767865,
+        looks: npc_looks::life(),
+        shop: Some(vendors::scrivener(&vendors::LIFE)),
+        ..item_and_war.clone()
+    };
+    let creature = NpcRecord {
+        id: 0x7A9B_300A,
+        class: 20205,
+        name: "Apprentice Scrivener of Creature Magic".into(),
+        gender: 2,
+        cell: 0xA9B3_0103,
+        x: 178.117,
+        y: 85.9785,
+        qw: 0.34272,
+        qz: -0.939438,
+        looks: npc_looks::creature(),
+        shop: Some(vendors::scrivener(&vendors::CREATURE)),
+        ..item_and_war.clone()
+    };
+    [
+        greeter,
+        flinrala,
+        alcott,
+        buckminster,
+        thorolf,
+        royal_guard,
+        item_and_war,
+        life,
+        creature,
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -365,7 +435,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     ];
     let vendors = vendors::schema(prefix, &npcs);
     let emotes = npc_emotes::schema(prefix, &npcs);
-    format!("{definitions} {placements} {vendors} {emotes}")
+    let looks = npc_looks::schema(prefix, &npcs);
+    format!("{definitions} {placements} {vendors} {emotes} {looks}")
 }
 
 /// Selects `npc`: an `NpcRecord` as JSON. Leaves out placements of a class that
@@ -382,14 +453,16 @@ pub fn list(prefix: Option<&str>) -> String {
     let fields = fields.join(", ");
     let shop = vendors::select(prefix, "p.class");
     let emotes = npc_emotes::select(prefix, "p.class");
+    let looks = npc_looks::select(prefix, "p.class");
     format!(
-        "SELECT json_object({fields}, 'shop', {shop}, 'emotes', {emotes}) AS npc FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'looks', {looks}, 'shop', {shop}, 'emotes', {emotes}) AS npc FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::npc_looks::PartRecord;
 
     #[test]
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
@@ -414,7 +487,7 @@ mod tests {
     fn clients_are_not_told_about_npcs_that_would_confuse_them() {
         let [good, ..] = temporary();
         assert!(good.clone().npc().is_some());
-        let changes: [fn(&mut NpcRecord); 13] = [
+        let changes: [fn(&mut NpcRecord); 14] = [
             |npc| npc.id = 0x5000_0001, // A player's
             |npc| npc.id = 0x7F00_0000, // For what vendors sell
             |npc| npc.id = 0x8000_0000, // An item's
@@ -428,6 +501,10 @@ mod tests {
             |npc| npc.greeting = "日本".into(),
             |npc| npc.x = 193.0, // Outside of the landblock
             |npc| npc.qw = f32::NAN,
+            |npc| {
+                let part = PartRecord { part: 0, model: 1 };
+                npc.looks.parts = vec![part; 256];
+            },
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut npc = good.clone();

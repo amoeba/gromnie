@@ -108,6 +108,7 @@ pub mod monsters;
 mod movement;
 mod name;
 pub mod npc_emotes;
+pub mod npc_looks;
 pub mod npcs;
 pub mod options;
 pub mod ownership;
