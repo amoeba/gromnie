@@ -504,7 +504,7 @@ struct Session {
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
     /// Whether its connection has something going on that takes the character a while.
-    is_occupied: bool,
+    has_task: bool,
     /// What's left of `/die`, if the player used that.
     dying: Option<suicides::Dying>,
     /// When the character is gone, if it's logging off. Its connection may be
@@ -849,7 +849,7 @@ impl World {
                 attacks_once: stats.attacks_once,
                 accepts_permits: stats.accepts_permits,
                 permits: permits::Permits::default(),
-                is_occupied: false,
+                has_task: false,
                 dying: None,
                 watched: None,
                 held: Vec::new(),
@@ -894,7 +894,7 @@ impl World {
             seen_gestures: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
             seen_fixtures: BTreeMap::new(),
-            is_occupied: false,
+            has_task: false,
             pace: Default::default(),
             attempts: examine::Attempts::default(),
         }
@@ -1077,8 +1077,8 @@ pub(crate) struct Presence {
     /// Proves that this is still the connection that plays the character.
     token: u64,
     mailbox: mpsc::Receiver<News>,
-    /// See `set_occupied`.
-    is_occupied: bool,
+    /// See `set_has_task`.
+    has_task: bool,
     /// The characters that the client was told about.
     seen: BTreeMap<u32, Seen>,
     /// The items on the ground that it was told about.
@@ -1199,16 +1199,16 @@ impl Presence {
     }
 
     /// The connection says whether the character does something that takes it a while.
-    pub(crate) fn set_occupied(&mut self, on: bool) {
+    pub(crate) fn set_has_task(&mut self, on: bool) {
         // This is asked after every datagram, and hardly ever changes.
-        if self.is_occupied == on {
+        if self.has_task == on {
             return;
         }
-        self.is_occupied = on;
+        self.has_task = on;
         if let Some(mut state) = self.world()
             && let Some(session) = state.sessions.get_mut(&self.character)
         {
-            session.is_occupied = on;
+            session.has_task = on;
         }
     }
 

@@ -77,7 +77,7 @@ impl Session {
     /// Whether it does something that keeps others from inviting it to a fellowship. It's
     /// what makes a player busy in ACE, where logging off does too.
     pub(super) fn is_busy(&self) -> bool {
-        self.is_occupied || self.dying.is_some() || self.is_falling() || self.leaves_at.is_some()
+        self.has_task || self.dying.is_some() || self.is_falling() || self.leaves_at.is_some()
     }
 }
 

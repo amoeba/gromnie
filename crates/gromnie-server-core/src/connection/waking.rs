@@ -57,7 +57,7 @@ impl Connection {
     pub async fn wake(&mut self) -> Vec<Vec<u8>> {
         // The same as in `handle_datagram`
         let outputs = Box::pin(self.do_next()).await;
-        self.tell_whether_occupied();
+        self.tell_of_task();
         outputs
     }
 

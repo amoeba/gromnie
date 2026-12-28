@@ -143,14 +143,14 @@ impl Connection {
     }
 
     /// Let the world know whether the character is doing something, for others who invite it.
-    pub(super) fn tell_whether_occupied(&mut self) {
+    pub(super) fn tell_of_task(&mut self) {
         let has_task = self.has_task();
         if let Some(presence) = &mut self.presence {
-            presence.set_occupied(has_task);
+            presence.set_has_task(has_task);
         }
     }
 
-    /// The same, but not for crafting, eating and healing. This also keeps the character
+    /// The same as `is_busy`, but not for crafting, eating, healing and `/die`. This also keeps the character
     /// from recalling and from getting ready to fight, as in ACE.
     pub(super) fn is_occupied(&self) -> bool {
         self.has_lasting_task() || self.is_falling()
