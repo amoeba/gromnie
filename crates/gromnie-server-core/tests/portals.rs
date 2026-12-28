@@ -33,6 +33,7 @@ const JUMP: u32 = GameAction::MovementJump as u32;
 /// This one takes no time.
 const RECALL: u32 = GameAction::CharacterTeleToMarketplace as u32;
 const LOADED: u32 = GameAction::CharacterLoginCompleteNotification as u32;
+const EVENT: u32 = 0xF7B0;
 const TELEPORT: u32 = 0xF751;
 const POSITION: u32 = 0xF748;
 
@@ -529,10 +530,48 @@ async fn a_portal_refuses_those_who_were_walked_there_once() {
     ari.act(USE, &words(&[portal(0.0).id])).await;
     let mut received = ari.go(1, [10.5, 0.0, 0.0]).await;
     received.extend(ari.go(1, [11.9, 0.0, 0.0]).await);
-    let refusal = [WeenieError::YouAreNotPowerfulEnoughToUsePortal];
+    let refusal = [
+        WeenieError::YouAreNotPowerfulEnoughToUsePortal,
+        WeenieError::ActionCancelled,
+    ];
     assert_eq!(errors(&received), refusal);
     assert_eq!(events(&received, USED).len(), 1);
     assert_eq!(teleports(&received), 0);
+}
+
+/// The client never gets as near to a portal as it's told to go. So it circles around one
+/// that refuses the character, until the server stops it.
+#[tokio::test]
+async fn a_portal_that_refuses_someone_stops_their_walk_to_it() {
+    let strict = PortalRecord {
+        min_level: 6,
+        ..portal(12.0)
+    };
+    let server = server(&[strict]);
+    let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
+    let refusal = [
+        WeenieError::YouAreNotPowerfulEnoughToUsePortal,
+        WeenieError::ActionCancelled,
+    ];
+    // The second time, they're already touching it when they set out.
+    for (from, to) in [(0.0, 10.5), (10.4, 11.9)] {
+        ari.go(1, [from, 0.0, 0.0]).await;
+        let received = ari.act(USE, &words(&[portal(0.0).id])).await;
+        assert_eq!(opcodes(&received), [MOTION], "from {from}");
+        let received = ari.go(1, [to, 0.0, 0.0]).await;
+        assert_eq!(errors(&received), refusal, "from {from}");
+        assert!(is_done(&received));
+        // In retail, the reason came first, and then the character stopped.
+        let mut received = received;
+        received.retain(|(opcode, _)| [EVENT, MOTION].contains(opcode));
+        assert_eq!(opcodes(&received), [EVENT, MOTION, EVENT, EVENT]);
+        let motion: MovementSetObjectMovement = read(&received[1].1);
+        let MovementData::Type0(motion) = motion.movement_data else {
+            panic!("{motion:?}");
+        };
+        assert_eq!(motion.state.forward_command, None);
+        assert_eq!(ari.player.conn.wakes_in(), None);
+    }
 }
 
 #[tokio::test]

@@ -1308,6 +1308,23 @@ fn a_database_from_before_corpses_had_looters_is_refused() {
     assert!(error.to_string().contains("older version"), "{error}");
 }
 
+/// Nobody could start a quest that counts kills with it.
+#[test]
+fn a_database_from_before_stamps_could_be_at_zero_is_refused() {
+    let dir = TempDir::new("no-zero");
+    drop(dir.open());
+    for change in [
+        "DROP TABLE character_stamps",
+        "CREATE TABLE character_stamps (character_id INTEGER NOT NULL, quest TEXT NOT NULL, times INTEGER NOT NULL CHECK (typeof(times) = 'integer' AND times BETWEEN 1 AND 4294967295), stamped_at REAL NOT NULL CHECK (typeof(stamped_at) = 'real'), PRIMARY KEY (character_id, quest))",
+    ] {
+        dir.execute(change).unwrap();
+    }
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("older version"), "{error}");
+}
+
 /// Nobody could enter the world with it.
 #[test]
 fn a_database_from_before_vitals_or_lifestones_were_kept_is_refused() {
@@ -1330,6 +1347,7 @@ fn a_database_from_before_vitals_or_lifestones_were_kept_is_refused() {
 fn a_world_database_without_scripts_is_refused() {
     let columns = [
         ("npc_emotes", "gift"),
+        ("npc_emotes", "percent"),
         ("quest_definitions", "max_solves"),
         ("monster_definitions", "height"),
         ("monster_definitions", "pierce_armor"),

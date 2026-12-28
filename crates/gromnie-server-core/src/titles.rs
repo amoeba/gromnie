@@ -53,6 +53,11 @@ impl Titles {
         }
     }
 
+    /// Returns whether the title is new. It isn't shown.
+    pub(crate) fn earn(&mut self, title: u32) -> bool {
+        self.earned.insert(title)
+    }
+
     pub(crate) fn show(&mut self, title: u32) -> Result<(), NotEarned> {
         if !self.earned.contains(&title) {
             return Err(NotEarned);
@@ -109,6 +114,15 @@ mod tests {
         ] {
             assert_eq!(Titles::starting(heritage, template).shown(), title);
         }
+    }
+
+    #[test]
+    fn a_new_title_is_not_shown_at_once() {
+        let mut titles = Titles::starting(1, 0);
+        assert!(titles.earn(425) && !titles.earn(425));
+        assert_eq!(titles.earned(), &[1, 425].into());
+        assert_eq!(titles.shown(), 1);
+        assert_eq!(titles.show(425), Ok(()));
     }
 
     #[test]

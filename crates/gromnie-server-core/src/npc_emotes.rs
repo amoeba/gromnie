@@ -10,7 +10,12 @@
 //! did a quest (`InqQuest`). If they did, and can't do it again, the NPC goes on with
 //! its set `QuestSuccess` for that quest, or else with `QuestFailure`. What it asks can
 //! have an `@` and more text after the name of the quest, to go on with other sets than
-//! if it asked elsewhere.
+//! if it asked elsewhere. It can also ask how often the player did it (`InqQuestSolves`),
+//! which is how many monsters they killed if the quest counts those.
+//!
+//! In what the NPC says in such a set, `%tqt` stands for how long the player has to wait
+//! until they can do the quest again, `%tqc` for how often they did it, and `%tqm` for its
+//! limit. These are Turbine's, and ACE has them too (`EmoteManager.Replace`).
 //!
 //! TODO: In retail, NPCs also turned to the player before they said something, and
 //! moved while they did. Other emotes asked other things, or spoke to everyone near.
@@ -24,13 +29,14 @@ use asheron_rs::enums::{ContractId, EmoteCategory, EmoteType};
 use serde::Deserialize;
 
 use crate::contracts::{Contract, Contracts};
+use crate::experience::experience_to_next_level;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
 use crate::items::{Definition, PATHWARDEN_KEY, PATHWARDEN_TOKEN, Stack};
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
 use crate::stamps::{
-    BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST, Quest, TOKEN_QUEST, temporary_limit,
-    temporary_wait,
+    BARTENDER_QUEST, LIFESTONE_QUEST, MUKKIR_COUNTER, MUKKIR_QUEST, PATHWARDEN_QUEST, Quest, Stamp,
+    TOKEN_QUEST, duration as wait_text, temporary_limit, temporary_wait, time_left,
 };
 
 /// The longest pause before one, in seconds. This and the next two are only there so
@@ -40,8 +46,12 @@ const MAX_DELAY: i32 = 60;
 const MAX_STEPS: usize = 20;
 /// The most quests that it asks about, one after the other.
 const MAX_TESTS: usize = 5;
-/// The most quests that it stamps in a row, which is all that the store can change at once.
+/// The most quests that it stamps or erases in a row, which is all that the store can
+/// change at once.
 const MAX_STAMPS: usize = 2;
+
+/// The most that `EmoteRecord::percent` can be.
+const MAX_PERCENT: i32 = 1000;
 
 /// The longest time that an NPC can take, in seconds.
 pub(crate) const MAX_DURATION: f64 = MAX_DELAY as f64 * MAX_STEPS as f64;
@@ -66,9 +76,17 @@ pub struct EmoteRecord {
     pub text: String,
     /// The class of the item that it gives, or 0.
     pub gift: u32,
-    /// How much experience it gives, how many of the item, or the number of the
-    /// contract, or 0. ACE has that number here too.
+    /// How much experience it gives, how many of the item, how often the player did the
+    /// quest now, or the number of the contract or title, or 0. ACE has the first and the
+    /// last ones here too.
     pub amount: u32,
+    /// At least and at most this much: how often the player did the quest, if it asks that,
+    /// or the experience that it gives for their level. For experience, 0 is no limit.
+    pub min: u32,
+    pub max: u32,
+    /// How much experience it gives, compared to what's between the player's level and the
+    /// next one. 1 is all of that.
+    pub percent: f64,
     /// The wait of the quest in `text`. `None` if there's no such quest.
     pub min_delta: Option<u32>,
     /// How often someone can ever do that quest, or 0 if there's no limit.
@@ -85,11 +103,65 @@ pub(crate) enum Action {
     PopUp(String),
     /// Nobody else in the fellowship gets any of it.
     Experience(u32),
+    /// The same, but how much depends on the player's level. `for_level` turns it into
+    /// `Experience`.
+    LevelExperience {
+        percent: f64,
+        min: u32,
+        max: u32,
+    },
+    /// The number of a title, which the player has from now on.
+    Title(u32),
     Give(Stack),
     /// The player gets it, unless they have it already.
     Contract(Arc<Contract>),
     /// The player did this quest.
     Stamp(Quest),
+    /// They did it this many times now, whatever was before. With 0, a quest that counts
+    /// kills begins.
+    SetTimes(Quest, u32),
+    /// It's as if they had never done it.
+    Erase(Quest),
+}
+
+impl Action {
+    /// The quest whose stamp it changes.
+    pub(crate) fn stamps(&self) -> Option<&Quest> {
+        match self {
+            Self::Stamp(quest) | Self::SetTimes(quest, _) | Self::Erase(quest) => Some(quest),
+            _ => None,
+        }
+    }
+
+    /// What it is for a player of this level, as in ACE (`GrantLevelProportionalXp`).
+    pub(crate) fn for_level(self, level: u32) -> Self {
+        let Self::LevelExperience { percent, min, max } = self else {
+            return self;
+        };
+        let amount = (experience_to_next_level(level) as f64 * percent).round() as u32;
+        let most = if max > 0 { max } else { u32::MAX };
+        Self::Experience(amount.min(most).max(min))
+    }
+
+    /// Put what's known about this quest into what the NPC says.
+    fn about(self, quest: &Quest, stamp: Option<Stamp>, now: f64) -> Self {
+        let fill = |text: String| {
+            if !text.contains("%tq") {
+                return text;
+            }
+            let left = stamp.and_then(|it| time_left(it.stamped_at, quest.wait, now));
+            let times = stamp.map_or(0, |it| it.times);
+            text.replace("%tqt", &wait_text(left.unwrap_or(0)))
+                .replace("%tqc", &times.to_string())
+                .replace("%tqm", &quest.max_solves.to_string())
+        };
+        match self {
+            Self::Tell(text) => Self::Tell(fill(text)),
+            Self::Text(text) => Self::Text(fill(text)),
+            Self::PopUp(text) => Self::PopUp(fill(text)),
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,14 +179,46 @@ pub(crate) struct Reaction {
     pub(crate) test: Option<Box<Test>>,
 }
 
+/// What an NPC asks about a quest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Question {
+    /// Whether the player did it, and can't do it again now.
+    IsDone,
+    /// Whether they did it at least and at most this many times.
+    Times(u32, u32),
+}
+
 /// It depends on a quest how an NPC goes on.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Test {
     pub(crate) quest: Quest,
-    /// If the player did it, and can't do it again now.
+    question: Question,
+    /// If the answer is yes.
     pub(crate) done: Reaction,
-    /// If they can do it.
+    /// If it's no.
     pub(crate) open: Reaction,
+}
+
+impl Test {
+    /// How the NPC goes on for someone with this stamp.
+    pub(crate) fn answer(&self, stamp: Option<Stamp>, now: f64) -> &Reaction {
+        let is_done = match self.question {
+            Question::IsDone => !self.quest.is_open(stamp, now),
+            Question::Times(min, max) => {
+                (min..=max).contains(&stamp.map_or(0, |stamp| stamp.times))
+            }
+        };
+        if is_done { &self.done } else { &self.open }
+    }
+
+    /// The steps of that, with what the NPC says about the quest.
+    pub(crate) fn steps(&self, stamp: Option<Stamp>, now: f64) -> impl Iterator<Item = Step> {
+        let steps = self.answer(stamp, now).steps.iter().cloned();
+        steps.map(move |step| Step {
+            action: step.action.about(&self.quest, stamp, now),
+            ..step
+        })
+    }
 }
 
 /// An item that an NPC takes, and what it does then.
@@ -167,6 +271,15 @@ impl EmoteRecord {
         })
     }
 
+    /// What it asks, if it does.
+    fn question(&self) -> Option<Question> {
+        match EmoteType::try_from(self.action).ok()? {
+            EmoteType::InqQuestEmoteType => Some(Question::IsDone),
+            EmoteType::InqQuestSolvesEmoteType => Some(Question::Times(self.min, self.max)),
+            _ => None,
+        }
+    }
+
     /// `None` if the server can't do it, or clients couldn't be told about it.
     fn step(
         &self,
@@ -195,6 +308,18 @@ impl EmoteRecord {
                 Action::Contract(contracts.get(&self.amount)?.clone())
             }
             EmoteType::StampQuestEmoteType => Action::Stamp(self.quest()?),
+            EmoteType::SetQuestCompletionsEmoteType => Action::SetTimes(self.quest()?, self.amount),
+            EmoteType::EraseQuestEmoteType => Action::Erase(self.quest()?),
+            EmoteType::AddCharacterTitleEmoteType if self.amount > 0 => Action::Title(self.amount),
+            EmoteType::AwardLevelProportionalXPEmoteType
+                if (0.0..=f64::from(MAX_PERCENT)).contains(&self.percent) =>
+            {
+                Action::LevelExperience {
+                    percent: self.percent,
+                    min: self.min,
+                    max: self.max,
+                }
+            }
             _ => return None,
         };
         Some(Step { delay, action })
@@ -207,7 +332,7 @@ struct Room {
     steps: usize,
     tests: usize,
     contracts: usize,
-    /// The quests that it stamped already.
+    /// The quests that it stamped or erased already.
     stamped: Vec<String>,
 }
 
@@ -229,8 +354,7 @@ impl Sets<'_> {
         };
         self.found.insert(key);
         set.sort_by_key(|emote| emote.step);
-        let asks = EmoteType::InqQuestEmoteType as u32;
-        let test = set.pop_if(|last| last.action == asks);
+        let test = set.pop_if(|last| last.question().is_some());
         let steps = set
             .iter()
             .map(|emote| emote.step(self.definitions, self.contracts));
@@ -242,7 +366,7 @@ impl Sets<'_> {
         let contracts = count(|action| matches!(action, Action::Contract(_)));
         room.steps = room.steps.checked_sub(steps.len())?;
         for step in &steps {
-            if let Action::Stamp(quest) = &step.action {
+            if let Some(quest) = step.action.stamps() {
                 if room.stamped.len() >= MAX_STAMPS || room.stamped.contains(&quest.name) {
                     return None;
                 }
@@ -256,12 +380,18 @@ impl Sets<'_> {
         };
         room.tests = room.tests.checked_sub(1)?;
         let quest = test.quest().filter(|_| test.delay == 0.0)?;
+        let question = test.question()?;
         let mut follow = |category: EmoteCategory| {
             self.reaction((category as u32, 0, test.text.clone()), room.clone())
         };
         let done = follow(EmoteCategory::QuestSuccessEmoteCategory)?;
         let open = follow(EmoteCategory::QuestFailureEmoteCategory)?;
-        let test = Test { quest, done, open };
+        let test = Test {
+            quest,
+            question,
+            done,
+            open,
+        };
         Some(Reaction {
             steps,
             test: Some(Box::new(test)),
@@ -382,6 +512,42 @@ fn ask(quest: &str) -> EmoteRecord {
 
 fn stamp(quest: &str) -> EmoteRecord {
     about_quest(EmoteType::StampQuestEmoteType, quest)
+}
+
+/// Ask whether the player did the quest this many times.
+fn ask_times(quest: &str, min: u32, max: u32) -> EmoteRecord {
+    EmoteRecord {
+        min,
+        max,
+        ..about_quest(EmoteType::InqQuestSolvesEmoteType, quest)
+    }
+}
+
+/// From now on, the player's kills count for this quest.
+fn start_counting(quest: &str) -> EmoteRecord {
+    about_quest(EmoteType::SetQuestCompletionsEmoteType, quest)
+}
+
+fn erase(quest: &str) -> EmoteRecord {
+    about_quest(EmoteType::EraseQuestEmoteType, quest)
+}
+
+fn give_title(title: u32) -> EmoteRecord {
+    EmoteRecord {
+        action: EmoteType::AddCharacterTitleEmoteType as u32,
+        amount: title,
+        ..Default::default()
+    }
+}
+
+/// Experience for the player's level, but at most `max`.
+fn level_reward(percent: f64, max: u32) -> EmoteRecord {
+    EmoteRecord {
+        action: EmoteType::AwardLevelProportionalXPEmoteType as u32,
+        percent,
+        max,
+        ..Default::default()
+    }
 }
 
 fn gift(class: u32, amount: u32) -> EmoteRecord {
@@ -690,8 +856,68 @@ pub(crate) fn thorolf() -> Vec<EmoteRecord> {
     ])
 }
 
+/// What the Royal Guard asks. The rest of the names is ACE's.
+const MUKKIRS_DONE: &str = "KillTaskSmallFledglingMukkirCompleted0806@4";
+const MUKKIRS_BEGUN: &str = "KillTaskSmallFledglingMukkir0806@KillTaskInProgress";
+const MUKKIRS_KILLED: &str = "KillTaskSmallFledglingMukkir0806@KillTaskCompleted";
+/// Small Mukkir Squasher. The number is from ACE World, and is `SmallMukkirSquasher` in ACE's
+/// `CharacterTitle`. asheron-rs has no names for titles.
+const MUKKIR_SQUASHER: u32 = 425;
+
+/// Those of the Royal Guard near Holtburg, who wants 15 Small Fledgling Mukkirs dead. His
+/// request is from the captures: eight players heard it, four of them there. Nobody in the
+/// captures used him later, so everything else is from ACE World 0.9.296.
+///
+/// The parts of that are in the captures for other quests: another NPC gave a reward for ten
+/// monsters that depended on the level, with a title that the player didn't show yet, and a
+/// third one had enough "for now".
+pub(crate) fn royal_guard() -> Vec<EmoteRecord> {
+    let request = tell(
+        "I have been sent by Queen Elysa to seek the aid of those willing to give it.  There is a small nest of those vile Mukkir just northeast of here.  If you will go thin out their number, say, kill 15 of the Small Mukkir Fledglings, I will reward you for your efforts.",
+    );
+    let progress = [
+        server_text("You've killed %tqc out of %tqm Small Fledgling Mukkir."),
+        tell(
+            "Return to me after you have killed %tqm Small Mukkir Fledglings and I will reward you.",
+        ),
+    ];
+    let reward = [
+        tell(
+            "Excellent! The Queen will be most pleased. With their numbers thinned, we should be able to keep the local infestation of Mukkir in check for a time. Here, you've earned this reward.",
+        ),
+        level_reward(1.33, 150_000),
+        give_title(MUKKIR_SQUASHER),
+        server_text("The Royal Guard grants you the \"Small Mukkir Squasher\" Title."),
+        stamp(MUKKIR_QUEST),
+        erase(MUKKIR_COUNTER),
+    ];
+    let enough = [
+        tell("You have killed enough Small Mukkir Fledglings for now."),
+        server_text("You may complete this quest again in %tqt."),
+    ];
+    let at_once = |emotes: &[EmoteRecord]| {
+        let emotes = emotes.iter().cloned();
+        emotes.map(|emote| (0.0, emote)).collect()
+    };
+    all_of([
+        set(USED, at_once(&[ask(MUKKIRS_DONE)])),
+        set(done(MUKKIRS_DONE), at_once(&enough)),
+        set(
+            open(MUKKIRS_DONE),
+            at_once(&[ask_times(MUKKIRS_BEGUN, 1, 9999)]),
+        ),
+        set(done(MUKKIRS_BEGUN), at_once(&[ask(MUKKIRS_KILLED)])),
+        set(
+            open(MUKKIRS_BEGUN),
+            at_once(&[request, start_counting(MUKKIR_COUNTER)]),
+        ),
+        set(done(MUKKIRS_KILLED), at_once(&reward)),
+        set(open(MUKKIRS_KILLED), at_once(&progress)),
+    ])
+}
+
 /// The columns of `npc_emotes`, apart from `temporary`. The first five are its key.
-const EMOTES: [(&str, Column); 10] = [
+const EMOTES: [(&str, Column); 13] = [
     ("npc", CLASS),
     ("category", ANY),
     ("item", ANY),
@@ -702,6 +928,9 @@ const EMOTES: [(&str, Column); 10] = [
     ("text", Column::Text),
     ("gift", ANY),
     ("amount", ANY),
+    ("min", ANY),
+    ("max", ANY),
+    ("percent", Column::Real(0, MAX_PERCENT)),
 ];
 
 /// The table, with the emotes of these NPCs as temporary rows.
@@ -718,10 +947,13 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
             delay,
             gift,
             amount,
+            min,
+            max,
+            percent,
             ..
         } = emote;
         let [quest, text] = [&emote.quest, &emote.text].map(|text| text.replace('\'', "''"));
-        format!("{npc}, {category}, {item}, '{quest}', {step}, {action}, {delay:?}, '{text}', {gift}, {amount}")
+        format!("{npc}, {category}, {item}, '{quest}', {step}, {action}, {delay:?}, '{text}', {gift}, {amount}, {min}, {max}, {percent:?}")
     });
     let rows: Vec<String> = rows.collect();
     table(&table_name(prefix, "npc_emotes"), &EMOTES, 5, &rows)
@@ -736,14 +968,18 @@ pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
         .map(|(name, _)| format!("'{name}', e.{name}"));
     let fields = fields.collect::<Vec<_>>().join(", ");
     let about_quests = [
-        EmoteType::InqQuestEmoteType as u32,
-        EmoteType::StampQuestEmoteType as u32,
+        EmoteType::InqQuestEmoteType,
+        EmoteType::InqQuestSolvesEmoteType,
+        EmoteType::StampQuestEmoteType,
+        EmoteType::SetQuestCompletionsEmoteType,
+        EmoteType::EraseQuestEmoteType,
     ];
-    let [asks, stamps] = about_quests;
+    let about_quests = about_quests.map(|action| (action as u32).to_string());
+    let about_quests = about_quests.join(", ");
     // As `quest_name`
     let quest = "substr(e.text, 1, instr(e.text || '@', '@') - 1)";
     format!(
-        "json((SELECT json_group_array(json(emote)) FROM (SELECT json_object({fields}, 'min_delta', q.min_delta, 'max_solves', q.max_solves) AS emote FROM {emotes} e LEFT JOIN {quests} q ON e.action IN ({asks}, {stamps}) AND q.name = {quest} WHERE e.npc = {class} ORDER BY e.category, e.item, e.quest, e.step)))"
+        "json((SELECT json_group_array(json(emote)) FROM (SELECT json_object({fields}, 'min_delta', q.min_delta, 'max_solves', q.max_solves) AS emote FROM {emotes} e LEFT JOIN {quests} q ON e.action IN ({about_quests}) AND q.name = {quest} WHERE e.npc = {class} ORDER BY e.category, e.item, e.quest, e.step)))"
     )
 }
 
@@ -796,6 +1032,7 @@ mod tests {
             (alcott(), &[][..]),
             (buckminster(), &[]),
             (thorolf(), &[PATHWARDEN_TOKEN]),
+            (royal_guard(), &[]),
         ] {
             let all = all(emotes);
             let items: Vec<_> = all.wants.iter().map(|wanted| wanted.item).collect();
@@ -840,11 +1077,27 @@ mod tests {
         emotes.find(|emote| emote.action == action).unwrap()
     }
 
+    /// The second emote, at the place of the first.
+    fn like(place: &EmoteRecord, emote: EmoteRecord) -> EmoteRecord {
+        EmoteRecord {
+            category: place.category,
+            quest: place.quest.clone(),
+            step: place.step,
+            ..emote
+        }
+    }
+
+    fn replace_after_stamp(emotes: &mut [EmoteRecord], emote: EmoteRecord) {
+        let stamp = EmoteType::StampQuestEmoteType as u32;
+        let next = emotes.iter().position(|it| it.action == stamp).unwrap() + 1;
+        emotes[next] = like(&emotes[next], emote);
+    }
+
     /// Someone could get a reward again and again, or only a part of it.
     #[test]
     fn one_emote_that_does_not_work_leaves_out_all_that_lead_to_it() {
         // The first emote is what he asks.
-        let changes: [fn(&mut Vec<EmoteRecord>); 13] = [
+        let changes: [fn(&mut Vec<EmoteRecord>); 18] = [
             |emotes| emotes[0].max_solves = None, // No such quest
             |emotes| emotes[0].delay = 1.0,
             |emotes| emotes[0].item = 258,
@@ -863,6 +1116,13 @@ mod tests {
             |emotes| first(emotes, EmoteType::GiveEmoteType).amount = 0,
             |emotes| first(emotes, EmoteType::GiveEmoteType).amount = 25_001, // More than a stack
             |emotes| first(emotes, EmoteType::PopUpEmoteType).text = String::new(),
+            // There's no title 0.
+            |emotes| emotes[1] = like(&emotes[1], give_title(0)),
+            |emotes| emotes[1] = like(&emotes[1], level_reward(-1.0, 0)),
+            |emotes| emotes[1] = like(&emotes[1], level_reward(f64::NAN, 0)),
+            // Stamping and erasing the same quest
+            |emotes| replace_after_stamp(emotes, erase(BARTENDER_QUEST)),
+            |emotes| replace_after_stamp(emotes, start_counting(BARTENDER_QUEST)),
             // It would never end.
             |emotes| {
                 let asks = emotes[0].clone();
@@ -880,6 +1140,82 @@ mod tests {
             let all = used(change);
             assert_eq!(all.used, None, "change {i}");
             assert!(!all.unusable.is_empty(), "change {i}");
+        }
+    }
+
+    #[test]
+    fn what_an_npc_says_about_a_quest_depends_on_the_stamp() {
+        let quest = Quest {
+            name: MUKKIR_QUEST.into(),
+            wait: 3600,
+            max_solves: 15,
+        };
+        let action = |text: &str| Action::Text(text.into());
+        let stamp = Stamp {
+            times: 3,
+            stamped_at: 1000.0,
+        };
+        for (stamp, expected) in [(Some(stamp), "59m 0s, 3 of 15"), (None, "0s, 0 of 15")] {
+            let said = action("%tqt, %tqc of %tqm").about(&quest, stamp, 1060.0);
+            assert_eq!(said, action(expected));
+        }
+    }
+
+    /// Someone without a stamp did it 0 times.
+    #[test]
+    fn an_npc_can_ask_how_often_a_player_did_a_quest() {
+        let reaction = |text: &str| Reaction {
+            steps: vec![Step {
+                delay: 0.0,
+                action: Action::Text(text.into()),
+            }],
+            test: None,
+        };
+        let [done, open] = ["done", "open"].map(reaction);
+        let test = |min, max| Test {
+            quest: about_quest(EmoteType::InqQuestSolvesEmoteType, MUKKIR_COUNTER)
+                .quest()
+                .unwrap(),
+            question: Question::Times(min, max),
+            done: done.clone(),
+            open: open.clone(),
+        };
+        let stamp = |times| Stamp {
+            times,
+            stamped_at: 0.0,
+        };
+        for (min, max, times, is_done) in [
+            (1, 9999, None, false),
+            (1, 9999, Some(0), false),
+            (1, 9999, Some(1), true),
+            (2, 3, Some(1), false),
+            (2, 3, Some(3), true),
+            (2, 3, Some(4), false),
+            (0, 0, None, true),
+        ] {
+            let expected = if is_done { &done } else { &open };
+            let test = test(min, max);
+            let answer = test.answer(times.map(stamp), 1.0);
+            assert_eq!(answer, expected, "{min} {max} {times:?}");
+        }
+    }
+
+    /// The first is what a player of level 16 got in the captures, for 1.33 of a level and at
+    /// most 120,000. The others follow from ACE's formula.
+    #[test]
+    fn experience_for_a_level_has_limits() {
+        for (level, min, max, expected) in [
+            (16, 0, 120_000, 120_000),
+            (12, 0, 120_000, 69_413),
+            (1, 0, 0, 1330),
+            (1, 2000, 0, 2000),
+            (275, 0, 150_000, 150_000),
+            (275, 0, 0, u32::MAX),
+        ] {
+            let percent = 1.33;
+            let reward = Action::LevelExperience { percent, min, max };
+            let expected = Action::Experience(expected);
+            assert_eq!(reward.for_level(level), expected, "{level} {min} {max}");
         }
     }
 

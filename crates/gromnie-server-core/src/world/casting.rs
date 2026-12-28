@@ -15,6 +15,7 @@ use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
 use crate::deaths::describe_kill;
 use crate::emotes::Pose;
+use crate::experience::find_vital;
 use crate::movement::{Snapshot, Stance};
 use crate::spells::{SpellEffect, SpellRecord};
 use crate::store::{Store, StoreError};
@@ -111,7 +112,10 @@ pub(crate) enum Landing {
     Refused,
     /// The lifestone protects the target, as everyone near sees.
     Shielded,
-    Healed(u32),
+    /// The caster got this much of this vital.
+    Restored(u32, &'static str),
+    /// The first of the caster's vitals lost this much, and the second got this much.
+    Moved([(u32, &'static str); 2]),
     Harmed(String, u32, Option<Kill>),
     /// It's on its way now.
     Launched(Flying),
@@ -154,7 +158,7 @@ impl Presence {
         let is_own = cast.target == self.character;
         let is_for_self = matches!(
             cast.effect,
-            SpellEffect::HealSelf | SpellEffect::EnchantSelf
+            SpellEffect::RestoreSelf | SpellEffect::EnchantSelf | SpellEffect::MoveOwn
         );
         if is_for_self && is_own {
             return Ok(0.0);
@@ -315,11 +319,29 @@ impl Presence {
             return Landing::Failed(WeenieError::ActionCancelled);
         };
         let traits = &session.details.traits;
-        let missing = traits.max_vitals[HEALTH].saturating_sub(traits.vitals[HEALTH]);
-        if cast.effect == SpellEffect::HealSelf {
-            let healed = state.restore(now, self.character, HEALTH, cast.spell.points(roll()));
-            return Landing::Healed(healed.unwrap_or_default());
+        let missing = |vital: usize| traits.max_vitals[vital].saturating_sub(traits.vitals[vital]);
+        if cast.effect == SpellEffect::RestoreSelf
+            && let Some((vital, name)) = find_vital(cast.spell.vital)
+        {
+            let restored = state.restore(now, self.character, vital, cast.spell.points(roll()));
+            return Landing::Restored(restored.unwrap_or_default(), name);
         }
+        if cast.effect == SpellEffect::MoveOwn
+            && let Some([(from, from_name), (to, to_name)]) = cast.spell.moves()
+        {
+            let points = traits.vitals[from];
+            let [lost, gained] = cast.spell.moved(points, missing(to));
+            // Nobody kills themselves. In ACE, half of the last point is rounded down.
+            let [lost, gained] = if from == HEALTH && lost >= points {
+                [0, 0]
+            } else {
+                [lost, gained]
+            };
+            state.spend(now, self.character, from, lost);
+            state.restore(now, self.character, to, gained);
+            return Landing::Moved([(lost, from_name), (gained, to_name)]);
+        }
+        let missing = missing(HEALTH);
         if cast.effect == SpellEffect::EnchantSelf {
             return Landing::Enchanted;
         }
@@ -378,7 +400,7 @@ impl Presence {
             });
             return Landing::Harmed(name, taken, kill);
         }
-        let [points, gained] = cast.spell.drained(health, missing);
+        let [points, gained] = cast.spell.moved(health, missing);
         let (_, kill) = state.strike_with_magic(now, cast.target, points, &blow, |taken| {
             let taken = count(taken);
             format!("You lose {taken} of health due to {caster} casting {spell} on you")

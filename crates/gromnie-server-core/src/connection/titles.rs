@@ -29,6 +29,23 @@ impl Connection {
         self.build_ordered_game_event(id, EVENT_SOCIAL_CHARACTER_TITLE_TABLE, &payload)
     }
 
+    fn build_title(&mut self, title: u32, is_shown: bool) -> Vec<Vec<u8>> {
+        let (id, _) = self.actor_identity();
+        let payload = protocol::encode_message(&SocialAddOrSetCharacterTitle {
+            new_title: title,
+            set_as_display_title: is_shown,
+        });
+        self.build_ordered_game_event(id, EVENT_SOCIAL_ADD_OR_SET_CHARACTER_TITLE, &payload)
+    }
+
+    /// Tell the client that the character got this title, which is stored already,
+    /// as retail did.
+    pub(super) fn build_new_title(&mut self, title: u32) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_title(title, false);
+        outputs.extend(self.build_status("You have been granted a new title."));
+        outputs
+    }
+
     /// Whether this connection still plays its character.
     pub(super) fn has_character(&self) -> bool {
         self.presence.as_ref().is_some_and(Presence::is_current)
@@ -57,13 +74,7 @@ impl Connection {
             shown = shown.as_ref().map(|(_, result)| result)
         ));
         match shown {
-            Some((_, Ok(()))) => {
-                let payload = protocol::encode_message(&SocialAddOrSetCharacterTitle {
-                    new_title: title,
-                    set_as_display_title: true,
-                });
-                self.build_ordered_game_event(id, EVENT_SOCIAL_ADD_OR_SET_CHARACTER_TITLE, &payload)
-            }
+            Some((_, Ok(()))) => self.build_title(title, true),
             Some((_, Err(_))) => self.build_textbox_string("You haven't earned that title."),
             None if self.has_character() => {
                 self.build_textbox_string("Couldn't change your title. Try again later.")

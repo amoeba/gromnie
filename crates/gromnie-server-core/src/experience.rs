@@ -28,7 +28,7 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use asheron_rs::enums::HeritageGroup;
+use asheron_rs::enums::{CurVitalId, HeritageGroup};
 use serde::{Deserialize, Serialize};
 
 use crate::allegiance;
@@ -46,6 +46,15 @@ use crate::vitae::Deaths;
 
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
+
+/// Where the vital with this number of `CurVitalId` is in `Traits::vitals`, and its name.
+pub(crate) fn find_vital(number: u32) -> Option<(usize, &'static str)> {
+    Some(match CurVitalId::try_from(number).ok()? {
+        CurVitalId::CurrentHealth => (0, "health"),
+        CurVitalId::CurrentStamina => (1, "stamina"),
+        CurVitalId::CurrentMana => (2, "mana"),
+    })
+}
 pub const MAX_LEVEL: u32 = LEVEL_EXPERIENCE.len() as u32;
 
 /// What `CharacterStats::new` starts from: every attribute at 10, every vital at 50. Those who
@@ -488,18 +497,35 @@ impl CharacterStats {
 
     /// The most that the vital at `index` can be now.
     pub fn max_vital(&self, index: usize) -> u32 {
-        self.enchantments.max_vital(self.base_max_vital(index))
+        let points = self.vital_points(index, |attribute| self.attribute(attribute));
+        self.enchantments.max_vital(points)
     }
 
     /// The same without enchantments, which the client adds itself. Attributes add to
     /// it.
     pub(crate) fn base_max_vital(&self, index: usize) -> u32 {
+        self.vital_points(index, |attribute| self.attributes[attribute].base())
+    }
+
+    /// How high the attribute at `index` (0..6) is now.
+    pub(crate) fn attribute(&self, index: usize) -> u32 {
+        self.enchantments
+            .attribute(index, self.attributes[index].base())
+    }
+
+    /// All attributes without enchantments.
+    pub(crate) fn base_attributes(&self) -> [u32; ATTRIBUTES_COUNT] {
+        self.attributes.each_ref().map(|attribute| attribute.base())
+    }
+
+    /// The most that a vital can be with these attributes, without other enchantments.
+    fn vital_points(&self, index: usize, attribute: impl Fn(usize) -> u32) -> u32 {
         const ENDURANCE: usize = 1;
         const SELF: usize = 5;
         let from_attributes = match index {
-            0 => self.attributes[ENDURANCE].base().div_ceil(2),
-            1 => self.attributes[ENDURANCE].base(),
-            _ => self.attributes[SELF].base(),
+            0 => attribute(ENDURANCE).div_ceil(2),
+            1 => attribute(ENDURANCE),
+            _ => attribute(SELF),
         };
         let vital = &self.vitals[index];
         let points = vital.innate.saturating_add(vital.ranks);

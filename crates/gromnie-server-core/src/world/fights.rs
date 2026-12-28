@@ -616,8 +616,9 @@ impl Session {
         (armor, armor_factor(shield) * self.natural_resistance())
     }
 
+    /// As in ACE, spells on attributes don't matter for this.
     fn natural_resistance(&self) -> f32 {
-        let attributes = &self.details.traits.attributes;
+        let attributes = self.details.stats.base_attributes();
         natural_resistance(attributes[STRENGTH], attributes[ENDURANCE])
     }
 

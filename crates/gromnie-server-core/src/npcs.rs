@@ -126,9 +126,10 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// and stands a few steps from where new characters arrive in Holtburg, facing
 /// that. The ground there is flat, 94 m high. The others are retail's: what they are
 /// like and where they stand is from retail captures. Flinrala and Buckminster are in
-/// the inn. Retail's also wore clothes. The last three turned to every player there, so
-/// where they look before that is from ACE's data.
-pub fn temporary() -> [NpcRecord; 5] {
+/// the inn. Retail's also wore clothes. The three after her turned to every player there, so
+/// where they look before that is from ACE's data. The Royal Guard stands east of the town. His
+/// level and health are ACE's.
+pub fn temporary() -> [NpcRecord; 6] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -214,7 +215,23 @@ pub fn temporary() -> [NpcRecord; 5] {
         emotes: npc_emotes::thorolf(),
         ..alcott.clone()
     };
-    [greeter, flinrala, alcott, buckminster, thorolf]
+    let royal_guard = NpcRecord {
+        id: 0x7EDE_E005,
+        class: 33805,
+        name: "Royal Guard".into(),
+        template: "Guard".into(),
+        level: 15,
+        health: 20,
+        cell: 0xAAB3_000C,
+        x: 25.9395,
+        y: 93.6577,
+        z: 116.005,
+        qw: 0.924758,
+        qz: 0.380555,
+        emotes: npc_emotes::royal_guard(),
+        ..alcott.clone()
+    };
+    [greeter, flinrala, alcott, buckminster, thorolf, royal_guard]
 }
 
 #[derive(Clone, Copy)]

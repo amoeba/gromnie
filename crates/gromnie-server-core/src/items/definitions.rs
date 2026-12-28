@@ -496,7 +496,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 62] {
+pub(crate) fn temporary() -> [Definition; 66] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -711,6 +711,17 @@ pub(crate) fn temporary() -> [Definition; 62] {
         contract: Some(contract as u32),
         description: Some(description.into()),
         ..food(class, name, None, 0x6FD9, 0x0200_00D5)
+    };
+    let scroll = |class, name: &str, icon, spell, spell_name: &str, does: &str| Definition {
+        kind: ItemType::WRITABLE.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
+        value: 1,
+        burden: 30,
+        max_stack: 1,
+        scale: Some(1.5),
+        spell: Some(spell),
+        description: Some(format!("Inscribed spell: {spell_name}\n{does}")),
+        ..food(class, name, None, icon, 0x0200_018A)
     };
     // For casting spells, see `components`. TODO: retail's also had palettes and textures,
     // which matter when they lie on the ground.
@@ -1454,37 +1465,56 @@ pub(crate) fn temporary() -> [Definition; 62] {
             ContractId::Contract199FacilityHub,
             "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
         ),
-        // These two are from ACE's world data (v0.9.296), as they aren't in the captures.
-        // Those of higher levels are, and only differ in class, name, value, spell and text.
-        Definition {
-            kind: ItemType::WRITABLE.bits(),
-            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
-                .bits(),
-            value: 1,
-            burden: 30,
-            max_stack: 1,
-            scale: Some(1.5),
-            spell: Some(7), // Harm Other I
-            description: Some(
-                "Inscribed spell: Harm Other I\nDrains 4-6 points of the target's Health.".into(),
-            ),
-            ..food(1554, "Scroll of Harm Other", None, 0x3546, 0x0200_018A)
-        },
-        Definition {
-            kind: ItemType::WRITABLE.bits(),
-            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
-                .bits(),
-            value: 1,
-            burden: 30,
-            max_stack: 1,
-            scale: Some(1.5),
-            spell: Some(35), // Aura of Blood Drinker Self I
-            description: Some(
-                "Inscribed spell: Aura of Blood Drinker Self I\nIncreases a weapon's damage value by 2 points."
-                    .into(),
-            ),
-            ..food(1588, "Aura of Blood Drinker Self", None, 0x342F, 0x0200_018A)
-        },
+        // These are as an Apprentice Scrivener sold them in the captures. The texts are from
+        // the client's spells, like those of other scrolls.
+        scroll(
+            1554,
+            "Scroll of Harm Other",
+            0x3546,
+            7,
+            "Harm Other I",
+            "Drains 4-6 points of the target's Health.",
+        ),
+        scroll(
+            1588,
+            "Aura of Blood Drinker Self",
+            0x342F,
+            35,
+            "Aura of Blood Drinker Self I",
+            "Increases a weapon's damage value by 2 points.",
+        ),
+        scroll(
+            1785,
+            "Scroll of Revitalize Self",
+            0x3542,
+            1177,
+            "Revitalize Self I",
+            "Restores 15-35 points of the caster's Stamina.",
+        ),
+        scroll(
+            1862,
+            "Scroll of Health to Mana Self",
+            0x354F,
+            1278,
+            "Health to Mana Self I",
+            "Drains one-half of the caster's Health and gives 90% of that to his/her Mana (maximum of 50).",
+        ),
+        scroll(
+            1872,
+            "Scroll of Stamina to Health Self",
+            0x3552,
+            1664,
+            "Stamina to Health Self I",
+            "Drains one-half of the caster's Stamina and gives 90% of that to his/her Health (maximum of 50).",
+        ),
+        scroll(
+            1874,
+            "Scroll of Stamina to Mana Self",
+            0x3550,
+            1676,
+            "Stamina to Mana Self I",
+            "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana (maximum of 50).",
+        ),
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.
         Definition {
@@ -1699,7 +1729,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
     )
 }
 
