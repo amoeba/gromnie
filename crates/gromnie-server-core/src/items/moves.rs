@@ -602,6 +602,13 @@ impl Inventory {
         Ok((self.plan(changed), item))
     }
 
+    /// Have the next move leave an item different, such as with less mana.
+    pub(crate) fn replace(&mut self, id: u32, stack: Stack) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.stack = stack;
+        }
+    }
+
     /// Put an item on the ground.
     ///
     /// TODO: undecided: a pack has to be empty. In retail, it could have

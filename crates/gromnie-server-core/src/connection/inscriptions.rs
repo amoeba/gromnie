@@ -3,16 +3,17 @@
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    GameEvent, MaterialType, ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString,
-    SkillId, WeaponHighlightMask,
+    ArmorHighlightMask, GameEvent, MaterialType, ObjectDescriptionFlag, PropertyFloat, PropertyInt,
+    PropertyString, SkillId, WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{ItemQueryItemManaResponse, ItemSetAppraiseInfo};
-use asheron_rs::types::{ArmorProfile, ObjectId, PackableList, WeaponProfile};
+use asheron_rs::types::{ArmorProfile, LayeredSpellId, ObjectId, PackableList, WeaponProfile};
 
 use super::Connection;
 use super::examine::{
-    ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties, with_floats,
+    ARMOR_HIGHLIGHT, ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties,
+    with_floats,
 };
 use super::items::parse;
 use super::spells::layered;
@@ -21,8 +22,11 @@ use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::{Definition, Own, Stack, Weapon, is_item_id};
 use crate::protocol;
-use crate::world::Presence;
+use crate::world::{ItemSpells, Presence};
 
+/// The layer of a spell that works on the item now: the highest bit of the whole number, as in
+/// the captures.
+const WORKS: u16 = 0x8000;
 /// What retail said about using every scroll.
 const READ: &str = "Use this item to attempt to learn its spell.";
 
@@ -56,6 +60,8 @@ pub(super) struct ItemSheet {
     pub(super) spell: Option<u16>,
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
+    /// What those do to the item itself, if they work now.
+    pub(super) working: ItemSpells,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
@@ -173,7 +179,8 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::BoostValue, int(kit.bonus)));
     }
     if let Some(armor) = &sheet.armor {
-        ints.push((PropertyInt::ArmorLevel, int(armor.level)));
+        let level = armor.level.saturating_add(sheet.working.armor);
+        ints.push((PropertyInt::ArmorLevel, int(level)));
     }
     if let Some(magic) = &sheet.magic {
         ints.push((PropertyInt::ItemSpellcraft, int(magic.spellcraft)));
@@ -243,10 +250,20 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let magic = sheet.magic.map(|magic| magic.spells);
     let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
     if let Some(spells) = spells.filter(|spells| !spells.is_empty()) {
+        // Those that work on the item now come again.
+        let working = sheet
+            .working
+            .spells
+            .into_iter()
+            .map(|spell| LayeredSpellId {
+                layer: WORKS,
+                ..layered(spell)
+            });
+        let list: Vec<_> = spells.into_iter().map(layered).chain(working).collect();
         info.flags |= SPELL_BOOK;
         info.spell_book = Some(PackableList {
-            count: spells.len() as u32,
-            list: spells.into_iter().map(layered).collect(),
+            count: list.len() as u32,
+            list,
         });
     }
     if let Some(armor) = sheet.armor {
@@ -262,6 +279,12 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
             prot_nether: 1.0, // For all armor in the captures
             prot_lightning: lightning,
         });
+        if sheet.working.armor > 0 {
+            let better = ArmorHighlightMask::ARMOR_LEVEL;
+            info.flags |= ARMOR_HIGHLIGHT;
+            info.armor_highlight = Some(better);
+            info.armor_color = Some(better);
+        }
     }
     if profile.is_some() {
         info.flags |= WEAPON_PROFILE;
@@ -348,6 +371,7 @@ impl Connection {
         // of salvage only had a short one.
         let workmanship = stack.workmanship();
         let salvaged_items = stack.salvaged_items();
+        let working = self.presence.as_ref().and_then(|it| it.item_spells(id));
         let has_name = workmanship.is_some() && salvaged_items.is_none();
         let name = has_name.then_some(&stack.definition.name);
         let description = stack.definition.description.as_ref().or(name).cloned();
@@ -365,6 +389,7 @@ impl Connection {
             short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
             magic: Magic::of(stack),
+            working: working.unwrap_or_default(),
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
                 weapon,

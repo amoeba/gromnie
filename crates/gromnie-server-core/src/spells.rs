@@ -39,7 +39,7 @@ pub struct SpellRecord {
     /// for spells that no new character knows.
     pub place: u32,
     /// `SpellEffect`: 0 is for spells that nobody can cast yet. Then the rest means
-    /// nothing.
+    /// nothing, apart from what it changes if an item has the spell.
     pub effect: u32,
     pub mana: u32,
     /// How likely a component is used up, at most: see `burns`.
@@ -114,6 +114,8 @@ const LONGEST: i32 = 10;
 const FARTHEST: i32 = 75;
 /// Aura of Blood Drinker Self I, which no new character knows.
 const BLOOD_DRINKER: u16 = 35;
+/// Impenetrability II, which makes an item's armor better while someone wears it.
+const IMPENETRABILITY: u16 = 1482;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -288,11 +290,12 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. The last one isn't among them, and has to
-/// be learned from its scroll.
+/// Item Enchantment and Void Magic had some too. The last two aren't among them:
+/// Aura of Blood Drinker Self I has to be learned from its scroll, and nobody can cast
+/// Impenetrability II, which only items have.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 20] {
+pub fn temporary() -> [SpellRecord; 21] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -320,6 +323,7 @@ pub fn temporary() -> [SpellRecord; 20] {
         (1445, "Willpower Self I", Creature, Specialized),
         (653, "Mana Conversion Mastery Self I", Creature, Specialized),
         (BLOOD_DRINKER, "Aura of Blood Drinker Self I", Item, Trained),
+        (IMPENETRABILITY, "Impenetrability II", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -328,7 +332,10 @@ pub fn temporary() -> [SpellRecord; 20] {
             name: name.into(),
             skill: skill as u32,
             training: training as u32,
-            place: if id == BLOOD_DRINKER { 0 } else { place },
+            place: match id {
+                BLOOD_DRINKER | IMPENETRABILITY => 0,
+                _ => place,
+            },
             ..SpellRecord::default()
         })
     })
@@ -345,6 +352,9 @@ pub fn temporary() -> [SpellRecord; 20] {
 /// Imperil Other I from about 200 spells with the same gesture. Aura of Blood Drinker Self I
 /// has the gesture and the times of Invulnerability Self I, which the one cast of it in the
 /// captures fits: 0.44 and 1.06.
+///
+/// For a spell that only items have, it's what the spell changes. In the captures, the armor of
+/// items with Impenetrability II was 50 better while it worked.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, HealSelf, Imperil};
     match spell.id {
@@ -438,6 +448,17 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 .bits(),
             stat_key: PropertyInt::WeaponAuraDamage as u32,
             points: 2.0,
+            ..spell
+        },
+        IMPENETRABILITY => SpellRecord {
+            power: 50,
+            category: SpellCategory::ArmorValueRaising as u16,
+            stat: (EnchantmentTypeFlags::INT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE)
+                .bits(),
+            stat_key: PropertyInt::ArmorLevel as u32,
+            points: 50.0,
             ..spell
         },
         64 => SpellRecord {

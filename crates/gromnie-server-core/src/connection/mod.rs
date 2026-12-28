@@ -42,6 +42,7 @@ mod healing;
 mod hooks;
 mod houses;
 mod inscriptions;
+mod item_spells;
 mod items;
 mod killers;
 mod kills;
@@ -786,6 +787,7 @@ impl Connection {
                         self.load_fixtures().await;
                         self.world.add_resident(&account, parsed_enter.character_id);
                         self.settle_rents().await;
+                        let working = self.working_items(items.items(), &stats).await;
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.
                         if !hold.is_current() {
@@ -838,6 +840,9 @@ impl Connection {
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
                         presence.hold(items.items());
+                        for (id, spells) in working {
+                            presence.begin_item_spells(id, spells);
+                        }
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));

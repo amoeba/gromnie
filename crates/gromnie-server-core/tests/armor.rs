@@ -5,12 +5,14 @@
 mod common;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, DamageLocation, DamageType, EquipMask, GameAction, GameEvent,
-    PropertyInt,
+    ArmorHighlightMask, AttackHeight, CombatMode, DamageLocation, DamageType, EquipMask,
+    GameAction, GameEvent, PropertyInt, WeenieError,
 };
-use asheron_rs::gameevents::{CombatHandleDefenderNotificationEvent, ItemSetAppraiseInfo};
+use asheron_rs::gameevents::{
+    CombatHandleDefenderNotificationEvent, CommunicationWeenieError, ItemSetAppraiseInfo,
+};
 use common::allegiance::events;
-use common::examining::event;
+use common::examining::{appraise, event, examine};
 use common::items::{BUCKLER, HAND, SHIELD, SPAWN, Test, Told, action, read, special, told, wear};
 use common::trading::{accept, offer, open};
 use common::*;
@@ -23,6 +25,11 @@ use gromnie_server_core::store::MemoryStore;
 /// Pathwarden Plate Leggings and Sollerets
 const LEGGINGS: u32 = 33601;
 const SOLLERETS: u32 = 33605;
+/// Pathwarden Helm and Trinket
+const HELM: u32 = 33607;
+const TRINKET: u32 = 41513;
+/// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
+const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
 /// Brogord's Axe
 const AXE: u32 = 5027;
 
@@ -129,13 +136,13 @@ async fn armor_protects_what_it_covers() {
     let feet = |hit: &&(DamageLocation, u32)| hit.0 == DamageLocation::Foot;
     assert!(hits.iter().any(|hit| feet(&hit)));
     for hit in &hits {
-        // 120, times 1.3 against slashing
-        let expected = if feet(&hit) { 40 } else { 12 };
+        // 120 and 50 from Impenetrability II, times 1.3 against slashing
+        let expected = if feet(&hit) { 40 } else { 9 };
         assert_eq!(hit.1, expected, "{hit:?}");
     }
 
     let both = [(LEGGINGS, legs), (SOLLERETS, EquipMask::FEET)];
-    assert_eq!(Fight::new(1.0, WEAK, &both).await.damage(), 12);
+    assert_eq!(Fight::new(1.0, WEAK, &both).await.damage(), 9);
     assert_eq!(Fight::new(1.0, WEAK, &[]).await.damage(), 40);
 }
 
@@ -148,7 +155,7 @@ async fn armor_protects_as_well_as_its_own_level_says() {
         };
         special(SOLLERETS, values)
     };
-    for (armor, expected) in [(0, 40), (120, 12), (240, 7)] {
+    for (armor, expected) in [(0, 20), (120, 9), (240, 6)] {
         let worn = vec![(sollerets(armor), EquipMask::FEET)];
         let hits = Fight::with(1.0, WEAK, worn).await.hits();
         let feet = hits.iter().filter(|hit| hit.0 == DamageLocation::Foot);
@@ -160,6 +167,132 @@ async fn armor_protects_as_well_as_its_own_level_says() {
     }
 }
 
+/// Impenetrability II only adds its 50 while the item has mana. Putting it on uses one.
+#[tokio::test]
+async fn impenetrability_needs_mana() {
+    for (mana, expected, left) in [(0, 12, 0), (1, 12, 0), (2, 9, 1)] {
+        let values = Values {
+            mana: Some(mana),
+            ..Values::default()
+        };
+        let worn = vec![(special(SOLLERETS, values), EquipMask::FEET)];
+        let mut fight = Fight::with(1.0, WEAK, worn).await;
+        let hits = fight.hits();
+        let feet = hits.iter().filter(|hit| hit.0 == DamageLocation::Foot);
+        let feet: Vec<u32> = feet.map(|hit| hit.1).collect();
+        assert!(
+            !feet.is_empty() && feet.iter().all(|damage| *damage == expected),
+            "{mana}: {feet:?}"
+        );
+        let (sollerets, ..) = fight.test.has().await[0];
+        assert_eq!(mana_of(&mut fight.ari, sollerets).await, left);
+    }
+}
+
+async fn mana_of(player: &mut Player, item: u32) -> i32 {
+    let seen = examine(player, item).await;
+    seen.ints[&(PropertyInt::ItemCurMana as u32)]
+}
+
+/// All of this is what retail sent about the helm.
+#[tokio::test]
+async fn examining_armor_shows_what_its_spell_does_to_it() {
+    let test = Test::new().await;
+    let helm = test.give(HELM, 1).await;
+    let mut ari = test.play().await;
+    let spells = [1482, 1422, 1446].map(|spell| (spell, 0));
+    let in_pack = (120, spells.to_vec(), None, 0);
+    assert_eq!(protection(&mut ari, helm).await, in_pack);
+
+    ari.send(wear(helm, EquipMask::HEAD)).await;
+    // The highest bit of a spell that works on the item itself is set.
+    let works = [spells.to_vec(), vec![(1482, 0x8000)]].concat();
+    let level = Some(ArmorHighlightMask::ARMOR_LEVEL);
+    let worn = (170, works, level, 0x200);
+    assert_eq!(protection(&mut ari, helm).await, worn);
+    assert_eq!(mana_of(&mut ari, helm).await, 999);
+
+    // It still works for a character that comes back, and that costs nothing.
+    drop(ari);
+    let mut ari = test.play().await;
+    assert_eq!(protection(&mut ari, helm).await, worn);
+    assert_eq!(mana_of(&mut ari, helm).await, 999);
+
+    let into_pack = [helm, test.ari, 0];
+    let put = action(GameAction::InventoryPutItemInContainer, &into_pack);
+    ari.send(put).await;
+    assert_eq!(protection(&mut ari, helm).await, in_pack);
+}
+
+/// The level of its armor, its spells with their layers, which numbers are better because of
+/// spells, and the flag for these.
+async fn protection(
+    player: &mut Player,
+    item: u32,
+) -> (i32, Vec<(u16, u16)>, Option<ArmorHighlightMask>, u32) {
+    let info = appraise(player, item).await;
+    assert_eq!(info.armor_highlight, info.armor_color);
+    let spells = info.spell_book.unwrap().list.into_iter();
+    (
+        info.int_properties.unwrap().table[&PropertyInt::ArmorLevel],
+        spells.map(|spell| (spell.id.0, spell.layer)).collect(),
+        info.armor_highlight,
+        info.flags & 0x200,
+    )
+}
+
+/// Retail put these items on too, and said why their spells don't work.
+#[tokio::test]
+async fn spells_of_items_need_arcane_lore_and_mana() {
+    let empty = Values {
+        mana: Some(0),
+        ..Values::default()
+    };
+    let too_low = WeenieError::YourArcaneLoreIsTooLowToUseMagic;
+    let no_mana = WeenieError::ItemDoesntHaveEnoughMana;
+    // The skill is a third of the focus and 5 from training, and the trinket needs 15.
+    for (item, slots, focus, error, left) in [
+        (
+            NewItem::new(TRINKET, 1),
+            TRINKET_SLOT,
+            28,
+            Some(too_low),
+            6000,
+        ),
+        (NewItem::new(TRINKET, 1), TRINKET_SLOT, 29, None, 5999),
+        (
+            special(TRINKET, empty.clone()),
+            TRINKET_SLOT,
+            29,
+            Some(no_mana.clone()),
+            0,
+        ),
+        (special(HELM, empty), EquipMask::HEAD, 10, Some(no_mana), 0),
+        (NewItem::new(HELM, 1), EquipMask::HEAD, 10, None, 999),
+    ] {
+        let test = Test::new().await;
+        let mut stats = CharacterStats::new();
+        stats.attributes[4].innate = focus;
+        let store = &test.server.store;
+        store.save_stats(test.ari, &stats).await.unwrap();
+        let item = test.fill(&[item]).await[0];
+        let mut ari = test.play().await;
+        let received = ari.send(wear(item, slots)).await;
+        let kinds = [
+            GameEvent::CommunicationWeenieError as u32,
+            GameEvent::ItemWearItem as u32,
+        ];
+        let [errors, worn] = kinds.map(|kind| events(&received, kind));
+        assert_eq!(worn.len(), 1);
+        let errors: Vec<_> = errors
+            .iter()
+            .map(|it| read::<CommunicationWeenieError>(it).type_)
+            .collect();
+        assert_eq!(errors, Vec::from_iter(error));
+        assert_eq!(mana_of(&mut ari, item).await, left);
+    }
+}
+
 #[tokio::test]
 async fn armor_only_protects_while_it_is_worn() {
     let mut fight = Fight::new(1.0, WEAK, &[(SOLLERETS, EquipMask::FEET)]).await;
@@ -167,7 +300,7 @@ async fn armor_only_protects_while_it_is_worn() {
         let feet = hits.into_iter().filter(|hit| hit.0 == DamageLocation::Foot);
         feet.map(|hit| hit.1).collect()
     };
-    assert!(on_feet(fight.hits()).iter().all(|damage| *damage == 12));
+    assert!(on_feet(fight.hits()).iter().all(|damage| *damage == 9));
     let (sollerets, ..) = fight.test.has().await[0];
     let into_pack = [sollerets, fight.test.ari, 0];
     let put = action(GameAction::InventoryPutItemInContainer, &into_pack);
@@ -259,11 +392,7 @@ async fn armor_that_is_traded_away_protects_no_longer() {
     let hits = fight.hits();
     assert!(hits.iter().any(|hit| hit.0 == DamageLocation::Foot));
     for hit in hits {
-        let expected = if hit.0 == DamageLocation::Foot {
-            12
-        } else {
-            40
-        };
+        let expected = if hit.0 == DamageLocation::Foot { 9 } else { 40 };
         assert_eq!(hit.1, expected, "{hit:?}");
     }
 }
