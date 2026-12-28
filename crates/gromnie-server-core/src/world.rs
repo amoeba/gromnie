@@ -503,6 +503,8 @@ struct Session {
     shows_chance: bool,
     /// The same for `allegiance::Event::Changed`.
     has_allegiance_news: bool,
+    /// Whether its connection has something going on that takes the character a while.
+    has_task: bool,
     /// What's left of `/die`, if the player used that.
     dying: Option<suicides::Dying>,
     /// When the character is gone, if it's logging off. Its connection may be
@@ -847,6 +849,7 @@ impl World {
                 attacks_once: stats.attacks_once,
                 accepts_permits: stats.accepts_permits,
                 permits: permits::Permits::default(),
+                has_task: false,
                 dying: None,
                 watched: None,
                 held: Vec::new(),
@@ -871,6 +874,8 @@ impl World {
         }
         state.enter_allegiance(character, &fellow.name, fellow.level);
         state.fellowships.enter(fellow, stats.accepts_invitations);
+        let joins = stats.client_options.accepts_all_invitations();
+        state.fellowships.accept_at_once(character, joins);
         state.tell_near([place; 2], Some(character));
         state.watch.note(character);
         drop(state);
@@ -889,6 +894,7 @@ impl World {
             seen_gestures: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
             seen_fixtures: BTreeMap::new(),
+            has_task: false,
             pace: Default::default(),
             attempts: examine::Attempts::default(),
         }
@@ -1071,6 +1077,8 @@ pub(crate) struct Presence {
     /// Proves that this is still the connection that plays the character.
     token: u64,
     mailbox: mpsc::Receiver<News>,
+    /// See `set_has_task`.
+    has_task: bool,
     /// The characters that the client was told about.
     seen: BTreeMap<u32, Seen>,
     /// The items on the ground that it was told about.
@@ -1162,6 +1170,11 @@ impl Presence {
     /// Do something as this character.
     pub(crate) fn act(&self, now: f64, action: Action) {
         if let Some(mut state) = self.world() {
+            if let Action::Recruit { target } = action {
+                let session = state.sessions.get(&target);
+                let is_busy = session.is_some_and(Session::is_busy);
+                state.fellowships.set_busy(target, is_busy);
+            }
             let mut outbox = state.fellowships.act(now, self.character, action);
             // Any chat in there is from this character.
             if let Some(speaker) = state.sessions.get(&self.character) {
@@ -1174,6 +1187,28 @@ impl Presence {
                 outbox.retain(|(id, event)| !matches!(event, Event::Chat { .. }) || !blocks(id));
             }
             state.deliver(outbox);
+        }
+    }
+
+    /// Set whether the player joins a fellowship without being asked when someone invites
+    /// them.
+    pub(crate) fn accept_at_once(&self, on: bool) {
+        if let Some(mut state) = self.world() {
+            state.fellowships.accept_at_once(self.character, on);
+        }
+    }
+
+    /// The connection says whether the character does something that takes it a while.
+    pub(crate) fn set_has_task(&mut self, on: bool) {
+        // This is asked after every datagram, and hardly ever changes.
+        if self.has_task == on {
+            return;
+        }
+        self.has_task = on;
+        if let Some(mut state) = self.world()
+            && let Some(session) = state.sessions.get_mut(&self.character)
+        {
+            session.has_task = on;
         }
     }
 

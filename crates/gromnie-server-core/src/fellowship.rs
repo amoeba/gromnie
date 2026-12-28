@@ -15,12 +15,9 @@ const MAX_NAME_LENGTH: usize = 32;
 const MAX_MEMBERS: usize = 9;
 /// The longest chat message, in characters. Every fellow gets a copy.
 pub(crate) const MAX_MESSAGE_LENGTH: usize = 1000;
-/// How many invitations one player can have pending.
-const MAX_INVITATIONS: usize = 3;
-/// How long an invitation is valid, in seconds.
-const INVITATION_LIFETIME: f64 = 30.0;
-/// How long a player who declines is safe from the same inviter, in seconds.
-const DECLINE_COOLDOWN: f64 = 30.0;
+/// How long an invitation is valid, in seconds. It's what retail's captures have: 14.9 to
+/// 15.1 seconds, five times. ACE has 30.
+const INVITATION_LIFETIME: f64 = 15.0;
 /// The least time between two updates about the vitals of the same player, in
 /// seconds. Retail's were about this far apart.
 const VITALS_INTERVAL: f64 = 5.0;
@@ -139,6 +136,12 @@ pub(crate) enum Event {
     },
     /// The player with this name can't be invited.
     NotInvited(NotInvited, String),
+    /// The player with this name didn't want to join.
+    Declined(String),
+    /// The player with this name didn't answer in time.
+    Unanswered(String),
+    /// This player didn't answer the one with this name in time.
+    TooLate(String),
     Error(Error),
 }
 
@@ -151,6 +154,8 @@ pub(crate) enum NotInvited {
     OwnFellow,
     /// They're in another one.
     OthersFellow,
+    /// They're doing something, or have another invitation to answer.
+    Busy,
 }
 
 /// A fellowship as its members see it.
@@ -174,10 +179,8 @@ pub(crate) enum Error {
     TargetIsSelf,
     TargetUnavailable,
     TargetNotFellow,
-    /// The target has an invitation already, or doesn't want this one.
-    TargetBusy,
-    TooManyInvitations,
-    Declined,
+    /// Someone whom the player invited hasn't answered yet.
+    AlreadyInviting,
     TimedOut,
     MessageTooLong,
 }
@@ -211,6 +214,10 @@ pub(crate) struct Fellowships {
     online: HashMap<u32, Fellow>,
     /// Those who are online and can be invited.
     accepting: HashSet<u32>,
+    /// Those who join without being asked, if they can be invited.
+    joining: HashSet<u32>,
+    /// Those who can't be invited until they've done what they're doing.
+    busy: HashSet<u32>,
     fellowships: HashMap<u64, Fellowship>,
     /// The fellowship that each member is in.
     membership: HashMap<u32, u64>,
@@ -218,8 +225,6 @@ pub(crate) struct Fellowships {
     /// By invitee, so that a player has one at a time.
     invitations: HashMap<u32, Invitation>,
     next_context: u32,
-    /// When an inviter can ask an invitee again.
-    cooldowns: HashMap<(u32, u32), f64>,
     /// Whose clients show the fellowship panel. It stays open when they leave a
     /// fellowship, and they don't say so again in the next one.
     watching: HashSet<u32>,
@@ -239,20 +244,22 @@ impl Fellowships {
         }
     }
 
-    /// Drop the invitations and cooldowns that are out of date at `now`, and
-    /// tell fellows about vitals that they couldn't be told about before.
+    /// Drop the invitations that are out of date at `now`, and tell fellows about vitals that they couldn't be told about before.
     pub(crate) fn expire(&mut self, now: f64) -> Outbox {
-        self.cooldowns.retain(|_, until| now < *until);
         let mut outbox = Vec::new();
-        self.invitations.retain(|invitee, invitation| {
-            if now < invitation.expires {
-                return true;
-            }
-            let context = invitation.context;
-            outbox.push((*invitee, Event::InviteDone { context }));
-            outbox.push((invitation.inviter, Event::Error(Error::TimedOut)));
-            false
-        });
+        let expired = self.invitations.extract_if(|_, it| now >= it.expires);
+        let expired: Vec<_> = expired.collect();
+        for (
+            invitee,
+            Invitation {
+                context, inviter, ..
+            },
+        ) in expired
+        {
+            outbox.push((invitee, Event::TooLate(self.name_of(inviter))));
+            outbox.push((invitee, Event::InviteDone { context }));
+            outbox.push((inviter, Event::Unanswered(self.name_of(invitee))));
+        }
         outbox.extend(self.tell_vitals(now));
         outbox
     }
@@ -270,6 +277,24 @@ impl Fellowships {
             self.accepting.insert(character);
         } else {
             self.accepting.remove(&character);
+        }
+    }
+
+    /// Set whether a character who is in the world joins without being asked.
+    pub(crate) fn accept_at_once(&mut self, character: u32, on: bool) {
+        if on {
+            self.joining.insert(character);
+        } else {
+            self.joining.remove(&character);
+        }
+    }
+
+    /// Set whether a character who is in the world is doing something.
+    pub(crate) fn set_busy(&mut self, character: u32, on: bool) {
+        if on {
+            self.busy.insert(character);
+        } else {
+            self.busy.remove(&character);
         }
     }
 
@@ -353,7 +378,7 @@ impl Fellowships {
                 }
                 Ok(self.request_update(actor, wanted))
             }
-            Action::Answer { context, accept } => self.answer(now, actor, context, accept),
+            Action::Answer { context, accept } => self.answer(actor, context, accept),
             Action::Say(message) => self.say(actor, &message),
         };
         outbox.extend(result.unwrap_or_else(|error| vec![(actor, Event::Error(error))]));
@@ -380,6 +405,8 @@ impl Fellowships {
         let outbox = self.quit(character).unwrap_or_default();
         self.online.remove(&character);
         self.accepting.remove(&character);
+        self.joining.remove(&character);
+        self.busy.remove(&character);
         self.watching.remove(&character);
         self.changed_vitals.remove(&character);
         outbox
@@ -430,28 +457,15 @@ impl Fellowships {
         if !self.online.contains_key(&target) {
             return Err(Error::TargetUnavailable);
         }
-        // ACE also looks at what they want first.
-        let obstacle = if self.accepting.contains(&target) {
-            self.membership.get(&target).map(|theirs| {
-                if *theirs == id {
-                    NotInvited::OwnFellow
-                } else {
-                    NotInvited::OthersFellow
-                }
-            })
-        } else {
-            Some(NotInvited::Unwilling)
-        };
-        if let Some(obstacle) = obstacle {
+        if self.invitations.values().any(|it| it.inviter == actor) {
+            return Err(Error::AlreadyInviting);
+        }
+        if let Some(obstacle) = self.obstacle_to(id, target) {
             let event = Event::NotInvited(obstacle, self.name_of(target));
             return Ok(vec![(actor, event)]);
         }
-        if self.invitations.contains_key(&target) || self.cooldowns.contains_key(&(actor, target)) {
-            return Err(Error::TargetBusy);
-        }
-        let pending = self.invitations.values().filter(|i| i.inviter == actor);
-        if pending.count() >= MAX_INVITATIONS {
-            return Err(Error::TooManyInvitations);
+        if self.joining.contains(&target) {
+            return self.join(id, target);
         }
         let context = self.next_context;
         self.next_context = context.wrapping_add(1);
@@ -466,6 +480,22 @@ impl Fellowships {
         );
         let inviter = self.name_of(actor);
         Ok(vec![(target, Event::Invite { context, inviter })])
+    }
+
+    /// Why someone who's online can't be invited to a fellowship now. The order is ACE's.
+    fn obstacle_to(&self, id: u64, target: u32) -> Option<NotInvited> {
+        if !self.accepting.contains(&target) {
+            return Some(NotInvited::Unwilling);
+        }
+        if let Some(theirs) = self.membership.get(&target) {
+            return Some(if *theirs == id {
+                NotInvited::OwnFellow
+            } else {
+                NotInvited::OthersFellow
+            });
+        }
+        let is_busy = self.busy.contains(&target) || self.invitations.contains_key(&target);
+        is_busy.then_some(NotInvited::Busy)
     }
 
     /// Whether `inviter` can currently add someone to a fellowship.
@@ -483,13 +513,7 @@ impl Fellowships {
         Ok(())
     }
 
-    fn answer(
-        &mut self,
-        now: f64,
-        actor: u32,
-        context: u32,
-        accept: bool,
-    ) -> Result<Outbox, Error> {
+    fn answer(&mut self, actor: u32, context: u32, accept: bool) -> Result<Outbox, Error> {
         let Entry::Occupied(entry) = self.invitations.entry(actor) else {
             return Err(Error::TimedOut);
         };
@@ -499,9 +523,7 @@ impl Fellowships {
         let invitation = entry.remove();
         let (id, inviter) = (invitation.fellowship, invitation.inviter);
         if !accept {
-            let until = now + DECLINE_COOLDOWN;
-            self.cooldowns.insert((inviter, actor), until);
-            return Ok(vec![(inviter, Event::Error(Error::Declined))]);
+            return Ok(vec![(inviter, Event::Declined(self.name_of(actor)))]);
         }
         // A lot can have changed since the invitation.
         if self.membership.contains_key(&actor) {
@@ -514,15 +536,20 @@ impl Fellowships {
                 // business.
                 _ => Error::TimedOut,
             })?;
+        self.join(id, actor)
+    }
+
+    /// Add someone who can join a fellowship.
+    fn join(&mut self, id: u64, character: u32) -> Result<Outbox, Error> {
         let fellowship = self.fellowships.get_mut(&id).ok_or(Error::TimedOut)?;
         let others = fellowship.members.clone();
-        fellowship.members.push(actor);
-        self.membership.insert(actor, id);
+        fellowship.members.push(character);
+        self.membership.insert(character, id);
         self.decide_sharing(id);
-        let mut outbox = self.request_update(actor, true);
+        let mut outbox = self.request_update(character, true);
         // In a capture, the others weren't told either that this changed how they share. Their
         // clients found out with the next full update.
-        if let Some(fellow) = self.online.get(&actor).cloned().map(Arc::new) {
+        if let Some(fellow) = self.online.get(&character).cloned().map(Arc::new) {
             let tell = |member: &u32| (*member, Event::Joined(fellow.clone()));
             outbox.extend(others.iter().map(tell));
         }
@@ -679,17 +706,13 @@ impl Fellowships {
         outbox
     }
 
-    /// Take back the invitations that `cancelled` picks. Their inviters still
-    /// have to wait until those would have expired before they can ask again,
-    /// or they could annoy someone by doing this over and over.
+    /// Take back the invitations that `cancelled` picks.
     fn cancel_invitations(&mut self, cancelled: impl Fn(&Invitation) -> bool) -> Outbox {
         let mut outbox = Vec::new();
         self.invitations.retain(|invitee, invitation| {
             if !cancelled(invitation) {
                 return true;
             }
-            let pair = (invitation.inviter, *invitee);
-            self.cooldowns.insert(pair, invitation.expires);
             let context = invitation.context;
             outbox.push((*invitee, Event::InviteDone { context }));
             false
@@ -1121,6 +1144,12 @@ mod tests {
         assert!(f.watching.is_empty() && f.changed_vitals.is_empty());
     }
 
+    /// What `inviter` gets if `target` is busy.
+    fn busy(inviter: u32, target: u32) -> Outbox {
+        let name = fellow(target).name;
+        vec![(inviter, Event::NotInvited(NotInvited::Busy, name))]
+    }
+
     fn error(character: u32, error: Error) -> Outbox {
         vec![(character, Event::Error(error))]
     }
@@ -1248,76 +1277,66 @@ mod tests {
 
     #[test]
     fn a_player_has_one_pending_invitation() {
-        let mut f = led_by_1(1..=3, &[]);
+        let mut f = led_by_1(1..=4, &[]);
         f.act(NOW, 3, create("Rivals"));
-        invite(&mut f, NOW, 1, 2);
-        for inviter in [1, 3] {
-            assert_eq!(
-                f.act(NOW, inviter, recruit(2)),
-                error(inviter, Error::TargetBusy)
-            );
+        let context = invite(&mut f, NOW, 1, 2);
+        assert_eq!(f.act(NOW, 3, recruit(2)), busy(3, 2));
+        // The inviter has to wait for the answer too.
+        for target in [2, 4] {
+            let waits = error(1, Error::AlreadyInviting);
+            assert_eq!(f.act(NOW, 1, recruit(target)), waits);
         }
+        let declined = [(1, Event::Declined(fellow(2).name))];
+        assert_eq!(f.act(NOW, 2, answer(context, false)), declined);
+        invite(&mut f, NOW, 1, 2);
     }
 
     #[test]
-    fn an_inviter_has_three_pending_invitations() {
-        let mut f = led_by_1(1..=5, &[]);
-        let context = invite(&mut f, NOW, 1, 2);
+    fn some_join_without_being_asked() {
+        let mut f = led_by_1(1..=3, &[]);
+        f.accept_at_once(2, true);
+        f.set_busy(2, true);
+        assert_eq!(f.act(NOW, 1, recruit(2)), busy(1, 2));
+        f.set_busy(2, false);
+        let outbox = f.act(NOW, 1, recruit(2));
+        expect(outbox[..1].to_vec(), &[(2, "update: 1 leads [1, 2]")]);
+        assert_eq!(outbox[1..], [(1, Event::Joined(Arc::new(fellow(2))))]);
+
+        f.leave(2);
+        assert!(f.joining.is_empty());
+        f.accept_at_once(3, true);
+        f.accept_at_once(3, false);
         invite(&mut f, NOW, 1, 3);
-        invite(&mut f, NOW, 1, 4);
-        assert_eq!(
-            f.act(NOW, 1, recruit(5)),
-            error(1, Error::TooManyInvitations)
-        );
-        f.act(NOW, 2, answer(context, false));
-        invite(&mut f, NOW, 1, 5);
     }
 
     #[test]
-    fn declining_keeps_that_inviter_away_for_a_while() {
-        let mut f = led_by_1(1..=3, &[]);
-        f.act(NOW, 3, create("Rivals"));
+    fn invitations_expire() {
+        let mut f = led_by_1(1..=2, &[]);
         let context = invite(&mut f, NOW, 1, 2);
-        assert_eq!(
-            f.act(NOW, 2, answer(context, false)),
-            error(1, Error::Declined)
-        );
-        assert_eq!(
-            f.act(NOW + 29.0, 1, recruit(2)),
-            error(1, Error::TargetBusy)
-        );
-        let context = invite(&mut f, NOW + 29.0, 3, 2);
-        f.act(NOW + 29.0, 2, answer(context, false));
-        invite(&mut f, NOW + 30.0, 1, 2);
-    }
-
-    #[test]
-    fn invitations_and_cooldowns_expire() {
-        let mut f = led_by_1(1..=3, &[]);
-        let context = invite(&mut f, NOW, 1, 2);
-        let declined = invite(&mut f, NOW, 1, 3);
-        f.act(NOW, 3, answer(declined, false));
-        assert_eq!(f.expire(NOW + 29.0), []);
-        let expired = [
-            (2, Event::InviteDone { context }),
-            (1, Event::Error(Error::TimedOut)),
-        ];
-        assert_eq!(f.expire(NOW + 30.0), expired);
+        assert_eq!(f.expire(NOW + 14.9), []);
+        let expired = |context| {
+            [
+                (2, Event::TooLate(fellow(1).name)),
+                (2, Event::InviteDone { context }),
+                (1, Event::Unanswered(fellow(2).name)),
+            ]
+        };
+        assert_eq!(f.expire(NOW + 15.0), expired(context));
         assert!(f.invitations.is_empty());
-        assert!(f.cooldowns.is_empty());
 
         // Acting expires them too, before anything else happens.
-        let context = invite(&mut f, NOW + 30.0, 1, 2);
-        let outbox = f.act(NOW + 60.0, 2, answer(context, true));
-        assert_eq!(outbox[0], (2, Event::InviteDone { context }));
-        assert_eq!(outbox[2..], error(2, Error::TimedOut));
+        let context = invite(&mut f, NOW + 15.0, 1, 2);
+        let outbox = f.act(NOW + 30.0, 2, answer(context, true));
+        assert_eq!(outbox[..3], expired(context));
+        assert_eq!(outbox[3..], error(2, Error::TimedOut));
     }
 
     #[test]
     fn a_fellowship_has_nine_members() {
         let mut f = led_by_1(1..=12, &[2, 3, 4, 5, 6, 7, 8]);
+        f.act(NOW, 1, Action::SetOpen(true));
         let first = invite(&mut f, NOW, 1, 9);
-        let second = invite(&mut f, NOW, 1, 10);
+        let second = invite(&mut f, NOW, 2, 10);
         assert_eq!(f.act(NOW, 9, answer(first, true)).len(), 9);
         assert_eq!(f.act(NOW, 10, answer(second, true)), error(10, Error::Full));
         assert_eq!(f.act(NOW, 1, recruit(11)), error(1, Error::Full));
@@ -1516,22 +1535,19 @@ mod tests {
         }
     }
 
-    /// Otherwise, a player could keep someone busy with invitations by
-    /// leaving and starting over.
     #[test]
-    fn taking_an_invitation_back_does_not_allow_another() {
+    fn whoever_quits_takes_their_invitation_back() {
         let mut f = led_by_1(1..=2, &[]);
         let context = invite(&mut f, NOW, 1, 2);
         expect(
-            f.act(NOW + 1.0, 1, QUIT),
+            f.act(NOW, 1, QUIT),
             &[
                 (2, &format!("InviteDone {{ context: {context} }}")),
                 (1, "Quit(1)"),
             ],
         );
-        f.act(NOW + 2.0, 1, create("Again"));
-        assert_eq!(f.act(NOW + 3.0, 1, recruit(2)), error(1, Error::TargetBusy));
-        invite(&mut f, NOW + 30.0, 1, 2);
+        f.act(NOW, 1, create("Again"));
+        invite(&mut f, NOW, 1, 2);
     }
 
     #[test]
