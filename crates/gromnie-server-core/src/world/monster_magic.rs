@@ -183,7 +183,9 @@ impl State {
             self.show_fight(&hit.place, None, &Fight::Sound { by: target, sound });
             return;
         }
+        // What someone who logs off has is stored already.
         let session = self.sessions.get(&target);
+        let session = session.filter(|it| it.leaves_at.is_none());
         let points = session.map_or(0, |it| it.details.traits.vitals[STAMINA]);
         let Some(living) = self.monsters.get_mut(id) else {
             return;
@@ -526,6 +528,24 @@ mod tests {
             let text = format!("You {lost} due to Mud Golem casting Drain Stamina Other I on you");
             assert_eq!(told, Some(text));
         }
+    }
+
+    /// What they have is stored already.
+    #[tokio::test]
+    async fn a_golem_drains_nothing_from_someone_who_logs_off() {
+        let mut spells = crate::spells::temporary().into_iter();
+        let drain = spells.find(|it| it.id == 1249).unwrap();
+        let world = world(5.0, |_| {}).await;
+        let _player = play(&world);
+        let mut state = world.lock();
+        state.monsters.get_mut(golem_id()).unwrap().stamina -= 100;
+        let session = state.sessions.get_mut(&1).unwrap();
+        session.leaves_at = Some(10.0);
+        session.details.traits.vitals[STAMINA] = 200;
+        state.drain(0.1, golem_id(), 1, &drain);
+        assert_eq!(state.sessions[&1].details.traits.vitals[STAMINA], 200);
+        drop(state);
+        assert_eq!(has(&world, |it| it.stamina), 21);
     }
 
     #[tokio::test]
