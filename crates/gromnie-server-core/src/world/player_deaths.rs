@@ -65,6 +65,8 @@ pub(crate) struct Death {
     /// If a player killed a Player Killer: who did them the most damage, and may loot
     /// their corpse.
     pub(crate) looter: Option<u32>,
+    /// How many seconds they had been played.
+    pub(crate) age: Option<u32>,
 }
 
 /// Someone died, as their own client is told.
@@ -197,6 +199,7 @@ impl State {
             position: session.body.footing(),
             killer: killer.unwrap_or_else(|| blow.name.into()),
             looter,
+            age: session.details.age(now),
         };
         let state = session.body.fall();
         // In ACE, nobody is said to have defeated someone who used `/die`.

@@ -292,11 +292,9 @@ async fn examining_a_weapon_shows_how_it_hurts() {
     }
 }
 
-/// Pathwarden Helm, Gauntlets, Robe and Trinket
-const HELM: u32 = 33607;
+/// Pathwarden Gauntlets and Robe
 const GAUNTLETS: u32 = 33606;
 const ROBE: u32 = 40439;
-const TRINKET: u32 = 41513;
 
 /// All numbers and the order of the spells are what retail sent about these.
 #[tokio::test]

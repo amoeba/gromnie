@@ -182,6 +182,7 @@ impl Inventory {
             let definition = &item.stack.definition;
             let value = item.stack.unit_value();
             let is_wanted = definition.class != PYREAL
+                && definition.sellable != Some(0)
                 && definition.kind & terms.kinds != 0
                 && (terms.min_value..=terms.max_value).contains(&value);
             if !is_wanted {
@@ -302,6 +303,20 @@ impl Inventory {
             return Err(NoDeal::NotEmpty);
         }
         self.exchange(vec![bag, target], &[])
+    }
+
+    /// Use up a mana charge for more mana in these items, which are as they are after it.
+    pub(crate) fn charge(&self, charge: u32, filled: Vec<Item>) -> Result<Exchange, NoDeal> {
+        let mut charge = self
+            .carried(charge)
+            .map_err(|_| NoDeal::BadRequest)?
+            .clone();
+        let left = charge.stack.amount.checked_sub(1);
+        charge.stack.amount = left.ok_or(NoDeal::BadRequest)?;
+        if filled.iter().any(|item| item.id == charge.id) {
+            return Err(NoDeal::BadRequest);
+        }
+        self.exchange([vec![charge], filled].concat(), &[])
     }
 
     /// Salvage all of these, by their IDs, for one bag.

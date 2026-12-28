@@ -40,7 +40,7 @@ pub struct SpellRecord {
     /// for spells that no new character knows.
     pub place: u32,
     /// `SpellEffect`: 0 is for spells that nobody can cast yet. Then the rest means
-    /// nothing.
+    /// nothing, apart from what it changes if an item has the spell.
     pub effect: u32,
     pub mana: u32,
     /// How likely a component is used up, at most: see `burns`.
@@ -129,6 +129,8 @@ const LONGEST: i32 = 10;
 /// `MaxRadarRange_Outdoors`.
 const FARTHEST: i32 = 75;
 const BLOOD_DRINKER: u16 = 35;
+/// Impenetrability II, which makes an item's armor better while someone wears it.
+const IMPENETRABILITY: u16 = 1482;
 /// How many of the spells in `temporary` a new character can know. They come first.
 const STARTING: u32 = 19;
 /// How much a spell can do at most.
@@ -332,11 +334,12 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. The last seven aren't among them, and have
-/// to be learned from their scrolls.
+/// Item Enchantment and Void Magic had some too. The last eight aren't among them: seven have
+/// to be learned from their scrolls, and nobody can cast Impenetrability II, which only
+/// items have.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 26] {
+pub fn temporary() -> [SpellRecord; 27] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -370,6 +373,7 @@ pub fn temporary() -> [SpellRecord; 26] {
         (1676, "Stamina to Mana Self I", Life, Trained),
         (1796, "Flame Streak I", War, Trained),
         (2739, "Flame Arc I", War, Trained),
+        (IMPENETRABILITY, "Impenetrability II", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -398,6 +402,9 @@ pub fn temporary() -> [SpellRecord; 26] {
 /// has the gesture and the times of Invulnerability Self I, which the one cast of it in the
 /// captures fits: 0.44 and 1.06. Revitalize Self I and the three that turn one vital into
 /// another have those of Heal Self I, which fits 668 casts: 0.37 or 0.38, then 1.15 to 1.24.
+///
+/// For a spell that only items have, it's what the spell changes. In the captures, the armor of
+/// items with Impenetrability II was 50 better while it worked.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, Imperil, MoveOwn, RestoreSelf};
@@ -585,6 +592,17 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 .bits(),
             stat_key: PropertyInt::WeaponAuraDamage as u32,
             points: 2.0,
+            ..spell
+        },
+        IMPENETRABILITY => SpellRecord {
+            power: 50,
+            category: SpellCategory::ArmorValueRaising as u16,
+            stat: (EnchantmentTypeFlags::INT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE)
+                .bits(),
+            stat_key: PropertyInt::ArmorLevel as u32,
+            points: 50.0,
             ..spell
         },
         27 => throwing(1499, "Zojak Quaguz", spell),

@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Aura of Blood Drinker Self (1588), Scroll of Revitalize Self (1785), Scroll of Health to Mana Self (1862), Scroll of Stamina to Health Self (1872), Scroll of Stamina to Mana Self (1874), Scroll of Flame Streak (8920) and Scroll of Flame Arc I (21302), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Scroll of Heal Self (1556), Scroll of Imperil Other (1778), Scroll of Drain Health Other I (1859), Scroll of Focus Self (1776), Scroll of Willpower Self (1837), Scroll of Invulnerability Self (1585), Aura of Blood Drinker Self (1588), Scroll of Revitalize Self (1785), Scroll of Health to Mana Self (1862), Scroll of Stamina to Health Self (1872), Scroll of Stamina to Mana Self (1874), Scroll of Acid Stream (1638), Scroll of Flame Bolt (1569), Scroll of Flame Streak (8920), Scroll of Flame Arc I (21302), Scroll of Force Bolt (1639), Scroll of Frost Bolt (1573), Scroll of Lightning Bolt (1640), Scroll of Shock Wave (1641) and Scroll of Whirling Blade (1642), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -141,13 +141,18 @@ One item can also differ from others of its class: put that in its `own_values`,
 `value=697;armor=87;material=57;workmanship=4`. It can have any of those and `damage`, all
 whole numbers. `material` is retail's number for it, such as 57 for brass. `mana` is how much
 mana it has left, if its definition has a `max_mana`: without it, the item has all of it.
+`since` is how many seconds the character had been played when it had that much. Only items that
+someone wears have that, while their spells use mana, so to change the mana of such an item, have
+the character take it off first.
 The rest is as in its definition. Items that come in stacks can't have any, and players don't
 see an item whose `own_values` make no sense, but keep it.
 
 In `item_definitions`, `spells` has the numbers of an item's spells, with spaces between
 them: `1482 1328`. `spellcraft` and `difficulty` are how strong they are and how much Arcane
-Lore they need, `max_mana` is how much mana a new item has, and `mana_rate` how much of it
-they use each second. Players only see all that so far.
+Lore they need, `max_mana` is how much mana a new item has, or how much a mana charge gives (a `kind` with 0x80000), and `mana_rate` how much of it
+they use each second. When a player puts the item on, those spells work that make its armor
+better: such a spell has to be in `spells`, with 28 (`ArmorLevel`) as its `stat_key`. Players
+only see the others so far.
 
 Bags of salvage also have `items`, which is how many items went into them. Their
 `workmanship` is then that of all these items together, and the column `uses` has the
@@ -185,6 +190,11 @@ and `npc_placements` where they stand. The server reads both once, when the firs
 player enters, so changes need a restart. Those that are there are temporary: a
 restart puts them back, unless you set `temporary` to 0 on the rows you change.
 `crates/gromnie-server-core/src/npcs.rs` says what the columns mean.
+
+`npc_palettes`, `npc_textures` and `npc_parts` have an NPC's colors, textures and parts
+of the body, by its class. An NPC without any rows there looks like the bare body of its
+heritage and gender. `crates/gromnie-server-core/src/npc_looks.rs` says what the columns
+mean.
 
 An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 `vendor_goods`, by the class of the item. `buy_rate` is how much of an item's value
@@ -346,7 +356,7 @@ Player Killer Lite if the caster is one too. 5 changes one of the caster's skill
 damage of any weapon that they hold, but not of bare hands, and 6 a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
 say what changes, and `category` which spells are of the same sort: they're the numbers that
 clients get, as in ACE. For a skill, `stat_key` is its number, for an attribute 1 to 6 (Strength, Endurance, Quickness, Coordination, Focus and Self), and for the damage of weapons it's
-360 (`WeaponAuraDamage`). Of several spells of a `category`, only the one with the most `power` works. `vital` and `from_vital` are 2 for health, 4 for stamina and 6 for mana. With an `effect` of 0, nobody can cast the spell. The other columns
+360 (`WeaponAuraDamage`). Of several spells of a `category`, only the one with the most `power` works. `vital` and `from_vital` are 2 for health, 4 for stamina and 6 for mana. With an `effect` of 0, nobody can cast the spell, but items can have it: then `stat`, `stat_key` and `points` say what it does. The other columns
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,

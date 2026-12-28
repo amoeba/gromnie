@@ -221,12 +221,12 @@ impl Trades {
         open.find(|trade| trade.has(player)).unwrap().stamp
     }
 
-    /// What someone offers this player.
-    fn offered_to(&self, player: u32) -> impl Iterator<Item = &Item> {
+    /// What someone offers this player, and who does.
+    fn offered_to(&self, player: u32) -> impl Iterator<Item = (u32, &Item)> {
         let trades = self.open.iter().filter(move |trade| trade.has(player));
         let sides = trades.flat_map(|trade| &trade.sides);
         let others = sides.filter(move |side| side.player != player);
-        others.flat_map(|side| &side.items)
+        others.flat_map(|side| side.items.iter().map(|item| (side.player, item)))
     }
 
     /// The trade of a player, if it can change now.
@@ -244,14 +244,18 @@ impl World {
 }
 
 impl State {
-    /// An item that someone offers this player, if their client was told.
-    pub(super) fn shown_item(&self, player: u32, id: u32) -> Option<Stack> {
+    /// An item that someone offers this player, if their client was told. If its owner still
+    /// wears it, its spells can have used mana since.
+    pub(super) fn shown_item(&self, player: u32, id: u32, now: f64) -> Option<Stack> {
         let mut waiting = self.sessions.get(&player)?.deliveries.iter();
         if waiting.any(|news| news.new_item() == Some(id)) {
             return None;
         }
         let mut offered = self.trades.offered_to(player);
-        Some(offered.find(|item| item.id == id)?.stack.clone())
+        let (owner, item) = offered.find(|(_, item)| item.id == id)?;
+        let age = self.sessions.get(&owner).and_then(|it| it.details.age(now));
+        let counted = age.and_then(|age| item.stack.counted(age));
+        Some(counted.unwrap_or_else(|| item.stack.clone()))
     }
 
     fn tell_trader(&mut self, player: u32, event: Event) {

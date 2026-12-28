@@ -29,6 +29,7 @@ use asheron_rs::types::{
 use super::Connection;
 use super::errands::Task;
 use super::hooks::{check_hook, hook_type};
+use super::item_spells::PutOn;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
@@ -40,6 +41,7 @@ use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
 use crate::stamps::{StampChange, duration, time_left};
+use crate::world::ItemSpells;
 use crate::world::character_locks::CharacterLocks;
 use crate::world::errands::Goal;
 use crate::world::gifts::Deliveries;
@@ -495,7 +497,11 @@ impl Connection {
                 return None;
             }
         };
-        let (inventory, wrong) = Inventory::new(records, &definitions);
+        let (mut inventory, wrong) = Inventory::new(records, &definitions);
+        // Nobody else uses mana, and nothing is taken off then.
+        if let Some(age) = self.world.age_of(character_id, (self.now_fn)()) {
+            inventory.count_mana(age);
+        }
         for record in wrong {
             self.log(&format!("UNKNOWN_ITEM of {character_id}: {record:?}"));
         }
@@ -775,6 +781,10 @@ impl Connection {
             }
             Request::Wear(wear) => {
                 let id = wear.object_id.0;
+                let put_on = self.put_on(character_id, &inventory, id).await?;
+                if let Some((put_on, _)) = &put_on {
+                    inventory.replace(id, put_on.stack.clone());
+                }
                 let (planned, _) = inventory.wear(id, wear.slot).map_err(reason)?;
                 let after = inventory.after(&planned, &[]);
                 let prepared = self.prepare_clothes(&after).await;
@@ -783,6 +793,17 @@ impl Connection {
                 let (mut outputs, _) = changed.await?;
                 if from_ground {
                     outputs.extend(self.build_item_taken(id));
+                }
+                if let Some((PutOn { works, .. }, spells)) = put_on {
+                    match works {
+                        Ok(()) => {
+                            if let Some(spells) = spells {
+                                self.begin_item_spells(id, spells);
+                            }
+                        }
+                        // The character wears it anyway.
+                        Err(error) => outputs.extend(self.build_error(error)),
+                    }
                 }
                 let hand = after.iter().find(|item| item.id == id);
                 let hand = hand.and_then(Item::hand);
@@ -823,6 +844,35 @@ impl Connection {
                 Ok(outputs)
             }
         }
+    }
+
+    /// What becomes of an item with spells when the character puts it on. `None` if it has none,
+    /// or if it's on already.
+    async fn put_on(
+        &self,
+        character_id: u32,
+        inventory: &Inventory,
+        id: u32,
+    ) -> Result<Option<(PutOn, Option<ItemSpells>)>, WeenieError> {
+        let mut items = inventory.items().iter();
+        let item = items.find(|item| item.id == id && item.worn_in().is_none());
+        let Some(item) = item.filter(|item| item.stack.mana().is_some()) else {
+            return Ok(None);
+        };
+        let stats = self.load_stats(character_id).await?;
+        let age = self
+            .presence
+            .as_ref()
+            .and_then(|it| it.age((self.now_fn)()));
+        let age = age.ok_or(WeenieError::ActionCancelled)?;
+        let Some(put_on) = PutOn::new(&item.stack, &stats, age) else {
+            return Ok(None);
+        };
+        let spells = self.item_spells(&put_on.stack).await.map_err(|err| {
+            self.log(&format!("STORE_ERROR spells: {err}"));
+            WeenieError::ActionCancelled
+        })?;
+        Ok(Some((put_on, spells)))
     }
 
     /// The stamp for doing `quest` now, or how many seconds that isn't possible yet.

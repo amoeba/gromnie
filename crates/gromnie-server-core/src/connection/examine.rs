@@ -34,7 +34,8 @@ pub(super) const SPELL_BOOK: u32 = 0x0010;
 pub(super) const WEAPON_PROFILE: u32 = 0x0020;
 pub(super) const ARMOR_PROFILE: u32 = 0x0080;
 const CREATURE_PROFILE: u32 = 0x0100;
-/// Which numbers of a weapon spells change.
+/// Which numbers of armor spells change, and of a weapon.
+pub(super) const ARMOR_HIGHLIGHT: u32 = 0x0200;
 pub(super) const WEAPON_HIGHLIGHT: u32 = 0x0800;
 /// The creature's profile has more than its health: the mask for that in
 /// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.
@@ -164,6 +165,19 @@ pub(super) fn with_floats(
     ItemSetAppraiseInfo {
         flags: answer.flags | FLOAT_PROPERTIES,
         float_properties: Some(table(FLOAT_BUCKETS, floats)),
+        ..answer
+    }
+}
+
+/// The same with this bool too, if there are none yet.
+pub(super) fn with_bool(
+    answer: ItemSetAppraiseInfo,
+    key: PropertyBool,
+    value: bool,
+) -> ItemSetAppraiseInfo {
+    ItemSetAppraiseInfo {
+        flags: answer.flags | BOOL_PROPERTIES,
+        bool_properties: Some(table(BOOL_BUCKETS, [(key, value)])),
         ..answer
     }
 }

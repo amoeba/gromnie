@@ -3,17 +3,19 @@
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    GameEvent, MaterialType, ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString,
-    SkillId, WeaponHighlightMask,
+    ArmorHighlightMask, GameEvent, MaterialType, ObjectDescriptionFlag, PropertyBool,
+    PropertyFloat, PropertyInt, PropertyString, SkillId, WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{ItemQueryItemManaResponse, ItemSetAppraiseInfo};
-use asheron_rs::types::{ArmorProfile, ObjectId, PackableList, WeaponProfile};
+use asheron_rs::types::{ArmorProfile, LayeredSpellId, ObjectId, PackableList, WeaponProfile};
 
 use super::Connection;
 use super::examine::{
-    ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties, with_floats,
+    ARMOR_HIGHLIGHT, ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties,
+    with_bool, with_floats,
 };
+use super::item_spells::WatchedMana;
 use super::items::parse;
 use super::spells::layered;
 use crate::armor::Armor;
@@ -21,8 +23,11 @@ use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::{Definition, Own, Stack, Weapon, is_item_id};
 use crate::protocol;
-use crate::world::Presence;
+use crate::world::{ItemSpells, Presence};
 
+/// The layer of a spell that works on the item now: the highest bit of the whole number, as in
+/// the captures.
+const WORKS: u16 = 0x8000;
 /// What retail said about using every scroll.
 const READ: &str = "Use this item to attempt to learn its spell.";
 
@@ -48,6 +53,8 @@ pub(super) struct ItemSheet {
     /// `BondedStatus` and `AttunedStatus`
     pub(super) bonded: Option<u8>,
     pub(super) attuned: Option<u8>,
+    /// 0 if no vendor buys it.
+    pub(super) sellable: Option<u8>,
     pub(super) description: Option<String>,
     /// How to use it.
     pub(super) use_text: Option<String>,
@@ -56,6 +63,10 @@ pub(super) struct ItemSheet {
     pub(super) spell: Option<u16>,
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
+    /// How much mana it gives to other items.
+    pub(super) charge: Option<u32>,
+    /// What those do to the item itself, if they work now.
+    pub(super) working: Option<ItemSpells>,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
@@ -173,13 +184,18 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::BoostValue, int(kit.bonus)));
     }
     if let Some(armor) = &sheet.armor {
-        ints.push((PropertyInt::ArmorLevel, int(armor.level)));
+        let more = sheet.working.as_ref().map_or(0, |working| working.armor);
+        let level = armor.level.saturating_add(more);
+        ints.push((PropertyInt::ArmorLevel, int(level)));
     }
     if let Some(magic) = &sheet.magic {
         ints.push((PropertyInt::ItemSpellcraft, int(magic.spellcraft)));
         ints.push((PropertyInt::ItemCurMana, int(magic.mana)));
         ints.push((PropertyInt::ItemMaxMana, int(magic.max_mana)));
         ints.push((PropertyInt::ItemDifficulty, int(magic.difficulty)));
+    }
+    if let Some(charge) = sheet.charge {
+        ints.push((PropertyInt::ItemCurMana, int(charge)));
     }
     let weapon = sheet.weapon.as_ref();
     let profile = weapon.and_then(WeaponSheet::profile);
@@ -239,14 +255,29 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(magic) = &sheet.magic {
         floats.push((PropertyFloat::ManaRate, -f64::from(magic.rate)));
     }
+    if sheet.charge.is_some() {
+        // It gives all of its mana, and it's always gone after that.
+        floats.push((PropertyFloat::ItemEfficiency, 1.0));
+        floats.push((PropertyFloat::ManaStoneDestroyChance, 1.0));
+    }
     let mut info = with_floats(properties(target, ints, strings), floats);
+    if let Some(sellable) = sheet.sellable {
+        info = with_bool(info, PropertyBool::IsSellable, sellable != 0);
+    }
     let magic = sheet.magic.map(|magic| magic.spells);
     let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
     if let Some(spells) = spells.filter(|spells| !spells.is_empty()) {
+        // Those that work on the item now come again.
+        let working = sheet.working.iter().flat_map(|it| &it.spells);
+        let working = working.map(|spell| LayeredSpellId {
+            layer: WORKS,
+            ..layered(*spell)
+        });
+        let list: Vec<_> = spells.into_iter().map(layered).chain(working).collect();
         info.flags |= SPELL_BOOK;
         info.spell_book = Some(PackableList {
-            count: spells.len() as u32,
-            list: spells.into_iter().map(layered).collect(),
+            count: list.len() as u32,
+            list,
         });
     }
     if let Some(armor) = sheet.armor {
@@ -262,6 +293,12 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
             prot_nether: 1.0, // For all armor in the captures
             prot_lightning: lightning,
         });
+        if sheet.working.is_some_and(|working| working.armor > 0) {
+            let better = ArmorHighlightMask::ARMOR_LEVEL;
+            info.flags |= ARMOR_HIGHLIGHT;
+            info.armor_highlight = Some(better);
+            info.armor_color = Some(better);
+        }
     }
     if profile.is_some() {
         info.flags |= WEAPON_PROFILE;
@@ -286,7 +323,10 @@ impl Connection {
     /// in it. `None` if they neither see nor carry it, so nobody can find out that
     /// it exists. Everything that shows items to players has to be in here.
     async fn find_item(&self, id: u32) -> Option<(Stack, u32)> {
-        let in_sight = self.presence.as_ref().and_then(|p| p.item_in_sight(id));
+        let in_sight = self
+            .presence
+            .as_ref()
+            .and_then(|p| p.item_in_sight(id, (self.now_fn)()));
         if let Some(stack) = in_sight {
             // Only empty packs can lie on the ground or be for sale.
             let burden = stack.burden();
@@ -306,21 +346,34 @@ impl Connection {
     /// Tell the client how much mana an item has left. Retail said that it couldn't about
     /// items without mana, and about what isn't there.
     ///
-    /// TODO: Retail said it again every 5 seconds, until the client asked about nothing or
-    /// about something else.
+    /// Retail said it again every 5 seconds, until the client asked about nothing or about
+    /// something else. This only does so while the item's spells use mana, as nothing changes
+    /// for others.
     pub(super) async fn handle_query_item_mana(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
         let Some(id) = protocol::parse_query_item_mana(data) else {
             self.log(&format!("UNPARSEABLE_QUERY_MANA size={}", data.len()));
             return Vec::new();
         };
+        self.watched_mana = None;
         let now = (self.now_fn)();
         let may_ask = |it: &Presence| it.may_examine(now) == Some(true);
         // The client asks about 0 when nothing is selected.
         if id == 0 || !self.presence.as_ref().is_some_and(may_ask) {
             return Vec::new();
         }
+        let watched = self.watched_mana.insert(WatchedMana::new(id));
+        let presence = self.presence.as_ref();
+        if let Some(mana) = presence.and_then(|it| it.mana_left(now, id)) {
+            watched.repeat(now);
+            return self.build_item_mana(id, Some(mana));
+        }
         let found = self.find_item(id).await;
         let mana = found.and_then(|(stack, _)| stack.mana());
+        self.build_item_mana(id, mana)
+    }
+
+    /// How much mana an item has left, and how much a new one has. `None` if it has none.
+    pub(super) fn build_item_mana(&mut self, id: u32, mana: Option<(u32, u32)>) -> Vec<Vec<u8>> {
         let answer = ItemQueryItemManaResponse {
             object_id: ObjectId(id),
             mana: mana.map_or(0.0, |(left, max)| left as f32 / max.max(1) as f32),
@@ -348,6 +401,7 @@ impl Connection {
         // of salvage only had a short one.
         let workmanship = stack.workmanship();
         let salvaged_items = stack.salvaged_items();
+        let working = self.presence.as_ref().and_then(|it| it.item_spells(id));
         let has_name = workmanship.is_some() && salvaged_items.is_none();
         let name = has_name.then_some(&stack.definition.name);
         let description = stack.definition.description.as_ref().or(name).cloned();
@@ -360,11 +414,14 @@ impl Connection {
             inscription,
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,
+            sellable: stack.definition.sellable,
             description,
             use_text: stack.definition.use_text.clone(),
             short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
             magic: Magic::of(stack),
+            charge: stack.charge(),
+            working,
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
                 weapon,
@@ -485,13 +542,26 @@ mod tests {
             "Contract for Holtburg Redoubt",
             "Contract for Facilty Hub",
             "Scroll of Harm Other",
+            "Scroll of Heal Self",
+            "Scroll of Imperil Other",
+            "Scroll of Drain Health Other I",
+            "Scroll of Focus Self",
+            "Scroll of Willpower Self",
+            "Scroll of Invulnerability Self",
             "Aura of Blood Drinker Self",
             "Scroll of Revitalize Self",
             "Scroll of Health to Mana Self",
             "Scroll of Stamina to Health Self",
             "Scroll of Stamina to Mana Self",
+            "Scroll of Acid Stream",
+            "Scroll of Flame Bolt",
             "Scroll of Flame Streak",
             "Scroll of Flame Arc I",
+            "Scroll of Force Bolt",
+            "Scroll of Frost Bolt",
+            "Scroll of Lightning Bolt",
+            "Scroll of Shock Wave",
+            "Scroll of Whirling Blade",
             "Pathwarden Supply Key",
             "Pathwarden Plate Hauberk",
             "Pathwarden Plate Leggings",

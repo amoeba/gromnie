@@ -1,0 +1,396 @@
+//! What NPCs look like: what's different from their setup, such as a face and clothes.
+//!
+//! It's in the world database, by the class of the NPC: `npc_palettes` has the colors,
+//! `npc_textures` the textures, and `npc_parts` the parts of the body. NPCs without any
+//! rows are bare. The IDs are without the first byte, which says what they're for.
+
+use asheron_rs::types::{AnimPartChange, ObjDesc, Subpalette, TextureMapChange};
+use serde::Deserialize;
+
+use crate::looks::tables::{plain_description, without_type};
+use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
+
+/// The palette that the others change. The scriveners in the captures have it.
+/// TODO: NPCs who aren't human may have others.
+const BASE_PALETTE: u32 = 0x007E;
+/// How many of each there can be. Clients are told the number in one byte.
+const MAX_CHANGES: usize = 255;
+
+/// Colors that replace others, as they're stored: a row of `npc_palettes`. Both numbers
+/// count in steps of 8 colors.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PaletteRecord {
+    /// The first color that's replaced.
+    pub start: u8,
+    pub colors: u8,
+    pub palette: u32,
+}
+
+/// A texture that replaces another, as it's stored: a row of `npc_textures`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TextureRecord {
+    /// The part of the body that it's on.
+    pub part: u8,
+    pub old: u32,
+    pub new: u32,
+}
+
+/// A part of the body that's replaced, as it's stored: a row of `npc_parts`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PartRecord {
+    pub part: u8,
+    pub model: u32,
+}
+
+/// All of that for one class, each in the order of the first columns.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LooksRecord {
+    pub palettes: Vec<PaletteRecord>,
+    pub textures: Vec<TextureRecord>,
+    pub parts: Vec<PartRecord>,
+}
+
+impl LooksRecord {
+    /// Whether clients can be told about it.
+    pub(crate) fn fits(&self) -> bool {
+        let counts = [self.palettes.len(), self.textures.len(), self.parts.len()];
+        counts.iter().all(|count| *count <= MAX_CHANGES)
+    }
+
+    pub(crate) fn description(&self) -> ObjDesc {
+        let palettes = self.palettes.iter().map(|record| Subpalette {
+            palette: without_type(record.palette),
+            offset: record.start,
+            num_colors: record.colors,
+        });
+        let textures = self.textures.iter().map(|record| TextureMapChange {
+            part_index: record.part,
+            old_tex_id: without_type(record.old),
+            new_tex_id: without_type(record.new),
+        });
+        let parts = self.parts.iter().map(|record| AnimPartChange {
+            part_index: record.part,
+            part_id: without_type(record.model),
+        });
+        ObjDesc {
+            // See `fits`.
+            palette_count: palettes.len() as u8,
+            texture_count: textures.len() as u8,
+            model_count: parts.len() as u8,
+            palette: (!self.palettes.is_empty()).then(|| without_type(BASE_PALETTE)),
+            subpalettes: palettes.collect(),
+            tm_changes: textures.collect(),
+            ap_changes: parts.collect(),
+            ..plain_description()
+        }
+    }
+}
+
+fn looks(
+    palettes: &[(u8, u8, u32)],
+    textures: &[(u8, u32, u32)],
+    parts: &[(u8, u32)],
+) -> LooksRecord {
+    let palettes = palettes
+        .iter()
+        .map(|&(start, colors, palette)| PaletteRecord {
+            start,
+            colors,
+            palette,
+        });
+    let textures = textures
+        .iter()
+        .map(|&(part, old, new)| TextureRecord { part, old, new });
+    let parts = parts
+        .iter()
+        .map(|&(part, model)| PartRecord { part, model });
+    LooksRecord {
+        palettes: palettes.collect(),
+        textures: textures.collect(),
+        parts: parts.collect(),
+    }
+}
+
+// TODO: These are temporary, like the NPCs that have them. They're the same all 1,400
+// times that each of them appeared in the retail captures from January 2017.
+
+/// The Apprentice Scrivener of Item and War Magic.
+pub(crate) fn item_and_war() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B2),
+            (24, 8, 0x2015),
+            (32, 8, 0x02BF),
+            (40, 24, 0x05C1),
+            (64, 8, 0x05EC),
+            (72, 8, 0x068C),
+            (92, 4, 0x044C),
+            (160, 8, 0x05BD),
+            (216, 24, 0x05BE),
+        ],
+        &[
+            (0, 0x0BB0, 0x0F5C),
+            (0, 0x0CBE, 0x0F5B),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CB),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CB),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D4, 0x0F5A),
+            (9, 0x03D5, 0x0F59),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1154),
+            (16, 0x025C, 0x11CD),
+            (16, 0x02F5, 0x1163),
+        ],
+        &[
+            (0, 0x120B),
+            (1, 0x004F),
+            (2, 0x122A),
+            (3, 0x1211),
+            (4, 0x120E),
+            (5, 0x0053),
+            (6, 0x1228),
+            (7, 0x1210),
+            (8, 0x120F),
+            (9, 0x0054),
+            (10, 0x0055),
+            (11, 0x0056),
+            (12, 0x0058),
+            (13, 0x0057),
+            (14, 0x0059),
+            (15, 0x005B),
+            (16, 0x47F8),
+        ],
+    )
+}
+
+/// The one of Life Magic.
+pub(crate) fn life() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B0),
+            (24, 8, 0x200D),
+            (32, 8, 0x04AF),
+            (40, 24, 0x05D4),
+            (64, 8, 0x05DC),
+            (72, 8, 0x068C),
+            (92, 4, 0x044C),
+            (160, 8, 0x05E7),
+            (216, 24, 0x05D8),
+        ],
+        &[
+            (0, 0x0BB0, 0x0F5C),
+            (0, 0x0CBE, 0x0F5B),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CB),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CB),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D4, 0x0F5A),
+            (9, 0x03D5, 0x0F59),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1154),
+            (16, 0x025C, 0x1190),
+            (16, 0x02F5, 0x117B),
+        ],
+        &[
+            (0, 0x120B),
+            (1, 0x004F),
+            (2, 0x122A),
+            (3, 0x1211),
+            (4, 0x120E),
+            (5, 0x0053),
+            (6, 0x1228),
+            (7, 0x1210),
+            (8, 0x120F),
+            (9, 0x0054),
+            (10, 0x0055),
+            (11, 0x0056),
+            (12, 0x0058),
+            (13, 0x0057),
+            (14, 0x0059),
+            (15, 0x005B),
+            (16, 0x4802),
+        ],
+    )
+}
+
+/// The one of Creature Magic.
+pub(crate) fn creature() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B4),
+            (24, 8, 0x1FC5),
+            (32, 8, 0x02BF),
+            (40, 24, 0x05D4),
+            (64, 8, 0x05E4),
+            (72, 8, 0x068C),
+            (92, 4, 0x044C),
+            (160, 8, 0x05E7),
+            (216, 24, 0x05F4),
+        ],
+        &[
+            (0, 0x0BB0, 0x0F5C),
+            (0, 0x0CBE, 0x0F5B),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CB),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CB),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D6, 0x0F5A),
+            (9, 0x03DE, 0x0F59),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1064),
+            (16, 0x025C, 0x1096),
+            (16, 0x02F5, 0x1076),
+        ],
+        &[
+            (0, 0x1233),
+            (1, 0x04BE),
+            (2, 0x1254),
+            (3, 0x1211),
+            (4, 0x187D),
+            (5, 0x04C6),
+            (6, 0x1255),
+            (7, 0x1210),
+            (8, 0x187F),
+            (9, 0x04B9),
+            (10, 0x04BF),
+            (11, 0x04BD),
+            (12, 0x04B7),
+            (13, 0x04C2),
+            (14, 0x04B8),
+            (15, 0x04C3),
+            (16, 0x4807),
+        ],
+    )
+}
+
+const BYTE: Column = Column::Number(0, 0xFF);
+const ID: Column = Column::Number(0, 0xFF_FFFF);
+
+/// The tables with their columns, apart from `temporary`, and how many of these are the key.
+const PALETTES: (&str, &[(&str, Column)], usize) = (
+    "npc_palettes",
+    &[
+        ("class", CLASS),
+        ("start", BYTE),
+        ("colors", BYTE),
+        ("palette", ID),
+    ],
+    2,
+);
+const TEXTURES: (&str, &[(&str, Column)], usize) = (
+    "npc_textures",
+    &[("class", CLASS), ("part", BYTE), ("old", ID), ("new", ID)],
+    3,
+);
+const PARTS: (&str, &[(&str, Column)], usize) = (
+    "npc_parts",
+    &[("class", CLASS), ("part", BYTE), ("model", ID)],
+    2,
+);
+
+/// The tables, with the looks of these NPCs as temporary rows.
+pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
+    let all = |rows: fn(&NpcRecord) -> Vec<String>| npcs.iter().flat_map(rows).collect::<Vec<_>>();
+    let palettes = all(|npc| {
+        let row = |it: &PaletteRecord| {
+            let PaletteRecord {
+                start,
+                colors,
+                palette,
+            } = it;
+            format!("{}, {start}, {colors}, {palette}", npc.class)
+        };
+        npc.looks.palettes.iter().map(row).collect()
+    });
+    let textures = all(|npc| {
+        let row = |it: &TextureRecord| {
+            let TextureRecord { part, old, new } = it;
+            format!("{}, {part}, {old}, {new}", npc.class)
+        };
+        npc.looks.textures.iter().map(row).collect()
+    });
+    let parts = all(|npc| {
+        let row = |it: &PartRecord| format!("{}, {}, {}", npc.class, it.part, it.model);
+        npc.looks.parts.iter().map(row).collect()
+    });
+    let tables = [(PALETTES, palettes), (TEXTURES, textures), (PARTS, parts)];
+    let tables = tables.map(|((name, columns, keys), rows)| {
+        table(&table_name(prefix, name), columns, keys, &rows)
+    });
+    tables.join(" ")
+}
+
+/// An expression: the `LooksRecord` of the class that `class` is, as JSON.
+pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
+    let [palettes, textures, parts] = [PALETTES, TEXTURES, PARTS].map(|(name, columns, keys)| {
+        let fields = columns[1..].iter();
+        let fields = fields.map(|(name, _)| format!("'{name}', {name}"));
+        let fields = fields.collect::<Vec<_>>().join(", ");
+        let order: Vec<&str> = columns[1..keys].iter().map(|(name, _)| *name).collect();
+        let order = order.join(", ");
+        let table = table_name(prefix, name);
+        format!(
+            "json((SELECT json_group_array(json_object({fields})) FROM (SELECT * FROM {table} WHERE class = {class} ORDER BY {order})))"
+        )
+    });
+    format!("json_object('palettes', {palettes}, 'textures', {textures}, 'parts', {parts})")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use asheron_rs::readers::ACDataType;
+
+    use super::*;
+
+    /// What retail sent, in its order.
+    #[test]
+    fn scriveners_look_as_in_retail() {
+        let captured = [
+            (
+                item_and_war(),
+                "110910117E00B202001815201808BF022008C10528184C045C04EC0540088C064808BE05D818BD05A008109800FD11104C02541110F5026311105C02CD1105D803A10001D803A10009D503590F09D4035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B00100080F847055300014F00095400000B12022A12062812031112071012040E12080F1200",
+            ),
+            (
+                life(),
+                "110910117E00B00200180D201808AF042008D40528184C045C04DC0540088C064808D805D818E705A008109800FD11104C02541110F5027B11105C02901105D803A10001D803A10009D503590F09D4035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B001000800248055300014F00095400000B12022A12062812031112071012040E12080F1200",
+            ),
+            (
+                creature(),
+                "110910117E00B4020018C51F1808BF022008D40528184C045C04E40540088C064808F405D818E705A008109800FD11104C02641010F5027610105C02961005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC304100080074805C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+        ];
+        for (looks, captured) in captured {
+            let bytes = captured.as_bytes().chunks(2);
+            let bytes = bytes.map(|hex| u8::from_str_radix(str::from_utf8(hex).unwrap(), 16));
+            let bytes = bytes.collect::<Result<Vec<_>, _>>().unwrap();
+            let mut expected = ObjDesc::read(&mut Cursor::new(&bytes)).unwrap();
+            // The order doesn't matter: each changes something else.
+            expected.subpalettes.sort_by_key(|it| it.offset);
+            expected
+                .tm_changes
+                .sort_by_key(|it| (it.part_index, it.old_tex_id.0));
+            expected.ap_changes.sort_by_key(|it| it.part_index);
+            assert_eq!(looks.description(), expected);
+        }
+    }
+
+    #[test]
+    fn without_rows_an_npc_looks_like_its_setup() {
+        assert_eq!(LooksRecord::default().description(), plain_description());
+    }
+}

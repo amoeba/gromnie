@@ -42,12 +42,14 @@ mod healing;
 mod hooks;
 mod houses;
 mod inscriptions;
+mod item_spells;
 mod items;
 mod killers;
 mod kills;
 mod lifestones;
 mod log_off;
 mod looks;
+mod mana_charges;
 mod meals;
 mod moderation;
 mod monsters;
@@ -148,6 +150,7 @@ pub struct Connection {
     meal: Option<meals::Meal>,
     /// While the character uses a healing kit.
     healing: Option<healing::Healing>,
+    watched_mana: Option<item_spells::WatchedMana>,
     /// While the character recalls to its lifestone or house.
     recalling: Option<recalls::Recalling>,
     /// While the character becomes a Player Killer Lite.
@@ -190,6 +193,7 @@ impl Connection {
             last_question: 0,
             meal: None,
             healing: None,
+            watched_mana: None,
             recalling: None,
             turning: None,
             earning_waits_until: 0.0,
@@ -786,6 +790,7 @@ impl Connection {
                         self.load_fixtures().await;
                         self.world.add_resident(&account, parsed_enter.character_id);
                         self.settle_rents().await;
+                        let working = self.working_items(&items, age).await;
                         self.flow.last_house_purchase = self.last_house_purchase(&account).await;
                         // From here on, this doesn't wait for anything until the
                         // character is in the world.
@@ -839,6 +844,9 @@ impl Connection {
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
                         presence.hold(items.items());
+                        for (id, spells) in working {
+                            presence.begin_item_spells(id, spells);
+                        }
                         presence.set_quests(self.flow.tracker.quests().clone());
                         self.presence = Some(presence);
                         self.count_time();

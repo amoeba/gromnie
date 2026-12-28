@@ -90,7 +90,9 @@ chance first uses the same messages as the one to accept gifts, and
 `LoginPlayerDescription`. Salvaging also uses `CommunicationWeenieError` and the messages of
 Carrying items. Tinkering also uses all messages of Basic crafting, and
 `QualitiesUpdateString` and `ItemUpdateObject` from Signs, doors and houses. Items also use `ItemAppraise`
-and `ItemSetAppraiseInfo`, which are listed under Examining players. Items that give a
+and `ItemSetAppraiseInfo`, which are listed under Examining players. Spells on items also use
+these two, `CommunicationWeenieError`, `CommunicationTextboxString`, `EffectsSoundEvent` and the
+messages of Wearing and holding items. Items that give a
 contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
 uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and
@@ -135,7 +137,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
-| Spells on items | Action | `ItemQueryItemMana` |
+| Spells on items | Action | `ItemQueryItemMana`, `InventoryUseWithTargetEvent` |
 | Spells on items | Event | `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance`, `CommunicationTransientString` |
