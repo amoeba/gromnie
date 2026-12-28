@@ -327,6 +327,12 @@ impl Presence {
         Some(Opening::Opened { instead_of })
     }
 
+    /// Whether this is the container that the player looks into, from wherever they are now.
+    pub(crate) fn looks_into(&self, id: u32) -> bool {
+        let state = self.world();
+        state.is_some_and(|state| state.opened.is_by(id, (self.character, self.token)))
+    }
+
     /// The player doesn't look into this container anymore, if they did.
     pub(crate) fn close(&mut self, now: f64, id: u32) {
         let viewer = (self.character, self.token);

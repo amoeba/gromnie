@@ -379,6 +379,32 @@ async fn whoever_leaves_the_world_closes_the_chest() {
 }
 
 /// ACE says these. None of them is in the captures.
+/// In the captures, clients closed a container with another use once its player was too far
+/// away, and retail closed it at once. Nobody walks back to it. If the client doesn't say so,
+/// it stays open for as long as the player sees it.
+#[tokio::test]
+async fn whoever_walked_away_can_still_close_the_chest() {
+    let test = with_chest(0.5).await;
+    let key = test.give(KEY, 1).await;
+    let mut ari = test.play().await;
+    let (mut bo, _) = test.bo().await;
+    tell(&mut ari, use_key(key, CHEST)).await;
+    let items = open(&mut ari).await;
+    let [x, y, z] = SPAWN;
+    test.server.wait(3);
+    ari.send(stand_at(1, [x, y + 8.5, z])).await;
+    let told = tell(&mut ari, put(items[0], test.ari, 0)).await;
+    let refused = Told::Refused(items[0], WeenieError::YouHaveMovedTooFar);
+    assert_eq!(told, [refused]);
+    test.server.wait(100);
+    test.server.world.expire(test.server.now());
+    assert_eq!(tell(&mut bo, use_chest()).await, in_use());
+    ari.pushed();
+    assert_eq!(tell(&mut ari, use_chest()).await, CLOSED);
+    bo.pushed();
+    assert_eq!(tell(&mut bo, use_chest()).await, locked());
+}
+
 #[tokio::test]
 async fn keys_are_only_for_the_right_lock() {
     let test = with_chest(0.5).await;
