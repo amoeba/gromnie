@@ -460,7 +460,7 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
                 15270, 1550, 1554, 1556, 1778, 1785, 1577, 1578, 1857, 1658, 1859, 1862, 1872, 1874,
             ],
         ),
-        (0x7A9B_300A, vec![15268, 1776, 1837, 1585]),
+        (0x7A9B_300A, vec![15268, 1776, 1559, 1837, 1585, 3725]),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {

@@ -191,11 +191,13 @@ pub(crate) const LIFE: [u32; 14] = [
     1872,  // Scroll of Stamina to Health Self
     1874,  // Scroll of Stamina to Mana Self
 ];
-pub(crate) const CREATURE: [u32; 4] = [
+pub(crate) const CREATURE: [u32; 6] = [
     15268, // Foci of Enchantment
     1776,  // Scroll of Focus Self
+    1559,  // Scroll of Weakness Other
     1837,  // Scroll of Willpower Self
     1585,  // Scroll of Invulnerability Self
+    3725,  // Scroll of Magic Yield Other
 ];
 
 /// The shop of one of them, who sells `goods`. All three had these terms, all 29 times that

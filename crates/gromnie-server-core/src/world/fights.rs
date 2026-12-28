@@ -35,7 +35,9 @@ use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
-use crate::skills::{ENDURANCE, MELEE_DEFENSE, MISSILE_DEFENSE, QUICKNESS, STRENGTH, TWO_HANDED};
+use crate::skills::{
+    ENDURANCE, MAGIC_DEFENSE, MELEE_DEFENSE, MISSILE_DEFENSE, QUICKNESS, STRENGTH, TWO_HANDED,
+};
 use crate::vitae::Toll;
 
 /// How much of others' fights can wait for a player. They miss the rest.
@@ -890,7 +892,7 @@ impl State {
             height: monster.height * monster.scale,
             melee_defense: monster.melee_defense,
             missile_defense: monster.missile_defense,
-            magic_defense: monster.magic_defense,
+            magic_defense: spells.skill(MAGIC_DEFENSE, monster.magic_defense),
             armor: protection.armor + spells.armor(),
             resistance: spells.resistance(kind, 1.0) * protection.resistance,
             max_health: monster.max_health,

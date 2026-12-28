@@ -9,6 +9,7 @@ use crate::enchantments::{Enchantment, Enchantments, Standing};
 use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::Fellow;
+use crate::skills::STRENGTH;
 use crate::spells::SpellRecord;
 
 /// When something is for a monster's enchantments: in seconds, like the age of a character.
@@ -28,6 +29,26 @@ impl Living {
         // It never ends too early.
         let new = Enchantment::cast(spell, caster, clock(now.ceil()));
         self.enchantments.add(new).1
+    }
+
+    /// The strength behind its hits now. Its bow doesn't need any: see `Shot::by_monster`.
+    pub(super) fn strength(&self, now: f64) -> u32 {
+        let own = self.monster.strength;
+        self.affected_by(now).attribute(STRENGTH, own)
+    }
+
+    /// How good it is at hitting with its body now. As for players, a third of its strength and
+    /// coordination is a part of that (`GetFormula` in ACE's `AttributeFormula.cs`).
+    pub(super) fn attack(&self, now: f64) -> u32 {
+        let monster = &self.monster;
+        let share = |strength: u32| {
+            let sum = strength.saturating_add(monster.coordination);
+            sum.saturating_add(1) / 3 // To the nearest
+        };
+        let raised = monster
+            .melee_attack
+            .saturating_add(share(self.strength(now)));
+        raised.saturating_sub(share(monster.strength))
     }
 }
 
@@ -206,6 +227,37 @@ mod tests {
         let highest = state.sessions[&1].details.traits.max_vitals;
         assert!(highest[1] < stats.max_vital(1));
         assert_eq!(state.fellowships.max_vitals_of(1), Some(highest));
+    }
+
+    /// The skulker has 58 with a strength of 70 and a coordination of 90 in ACE World: 5, and
+    /// a third of the sum. Its Magic Defense is 9.
+    #[tokio::test]
+    async fn spells_weaken_what_a_monster_can_do() {
+        let store = MemoryStore::new().with_monsters(monsters().to_vec());
+        let (world, _player) = player();
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        let [weakness, magic_yield] = [3, 280].map(|id| {
+            let mut spells = spells().into_iter();
+            spells.find(|it| it.id == id).unwrap()
+        });
+        let id = monsters()[0].id;
+        let mut state = world.lock();
+        let abilities = |state: &State, now| {
+            let living = state.monsters.get(id).unwrap();
+            let target = state.target(now, id, DamageType::FIRE).unwrap();
+            (
+                living.strength(now),
+                living.attack(now),
+                target.magic_defense,
+            )
+        };
+        assert_eq!(abilities(&state, 0.0), (70, 58, 9));
+        let living = state.monsters.get_mut(id).unwrap();
+        assert_eq!(living.enchant(0.0, &weakness, 1), Standing::Alone);
+        assert_eq!(living.enchant(0.0, &magic_yield, 1), Standing::Alone);
+        assert_eq!(abilities(&state, 1.0), (60, 55, 0));
+        assert_eq!(abilities(&state, 61.0), (70, 58, 9));
     }
 
     #[tokio::test]
