@@ -1642,6 +1642,12 @@ mod tests {
         player.hold(std::slice::from_ref(&dagger));
         player.change_stance(0.0, CombatMode::MELEE);
         assert_eq!(defense(), (230, 225), "229.5 is rounded");
+        // Also one for casting spells, as in ACE.
+        dagger.place = EquipMask::WAND.bits();
+        Arc::make_mut(&mut dagger.stack.definition).kind = ItemType::CASTER.bits();
+        player.hold(std::slice::from_ref(&dagger));
+        player.change_stance(0.0, CombatMode::MAGIC);
+        assert_eq!(defense(), (230, 225));
         change(225, 0);
         assert_eq!(defense(), (0, 0));
         change(u32::MAX, 10);

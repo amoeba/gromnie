@@ -41,6 +41,8 @@ use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const WAND: u32 = 12748;
+/// Hieromancer's Orb
+const ORB: u32 = 9064;
 const LEAD_SCARAB: u32 = 691;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
@@ -1319,6 +1321,33 @@ async fn mana_conversion_makes_spells_cheaper() {
     let skill = stats.skills.get(SkillId::ManaConversion as u32).unwrap();
     // Half of 50 more than the spell's power of 1.
     assert_eq!(skill.experience_spent, 25);
+}
+
+/// The orb makes that skill 5% better, which decides here. Without it, it's 500 below what
+/// the spell takes, and with it, 500 above.
+#[tokio::test]
+async fn an_orb_makes_its_holder_better_at_mana_conversion() {
+    let store = MemoryStore::new().with_spells(spells(|spell| {
+        spell.loss = 0.0;
+        spell.power = 40_960;
+    }));
+    let mut stats = thrifty();
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 60_000;
+    }
+    let mut mage = Mage::with(stats, store, &COMPONENTS).await;
+    let orb = mage.test.give(ORB, 1).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let (_, practiced) = spend(&mut mage).await.unwrap();
+    assert!(!practiced);
+    // It has to be in the hand.
+    mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+    mage.ari.send(put(mage.wand, mage.me, 0)).await;
+    let told = tell(&mut mage.ari, wear(orb, EquipMask::WAND)).await;
+    assert_eq!(told[0], Told::Wears(orb, EquipMask::WAND.bits()));
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let (_, practiced) = spend(&mut mage).await.unwrap();
+    assert!(practiced);
 }
 
 /// What counts is what the spell costs this time, not what it costs without the skill.

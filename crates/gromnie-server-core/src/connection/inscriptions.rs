@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ArmorHighlightMask, GameEvent, MaterialType, ObjectDescriptionFlag, PropertyBool,
+    ArmorHighlightMask, GameEvent, ItemType, MaterialType, ObjectDescriptionFlag, PropertyBool,
     PropertyFloat, PropertyInt, PropertyString, SkillId, WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
@@ -70,6 +70,7 @@ pub(super) struct ItemSheet {
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
+    pub(super) wand: Option<WandSheet>,
     pub(super) workmanship: Option<u32>,
     /// How many items were salvaged for it, if it's a bag of salvage.
     pub(super) salvaged_items: Option<u32>,
@@ -83,7 +84,7 @@ pub(super) struct ItemSheet {
 pub(super) struct Magic {
     spells: Vec<u16>,
     spellcraft: u32,
-    difficulty: u32,
+    difficulty: Option<u32>,
     mana: u32,
     max_mana: u32,
     /// How much of it they use each second.
@@ -97,10 +98,28 @@ impl Magic {
         Some(Self {
             spells: definition.spells(),
             spellcraft: definition.spellcraft.unwrap_or(0),
-            difficulty: definition.difficulty.unwrap_or(0),
+            difficulty: definition.difficulty,
             mana,
             max_mana,
             rate: definition.mana_rate.unwrap_or(0.0),
+        })
+    }
+}
+
+/// What a wand, orb or staff adds to the skills of whoever holds it.
+pub(super) struct WandSheet {
+    /// `Stack::melee_defense`
+    melee_defense: f64,
+    /// `Definition::mana_conversion`
+    mana_conversion: f32,
+}
+
+impl WandSheet {
+    fn of(stack: &Stack) -> Option<Self> {
+        let definition = &stack.definition;
+        (definition.kind == ItemType::CASTER.bits()).then(|| Self {
+            melee_defense: stack.melee_defense(),
+            mana_conversion: definition.mana_conversion.unwrap_or(0.0),
         })
     }
 }
@@ -192,7 +211,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::ItemSpellcraft, int(magic.spellcraft)));
         ints.push((PropertyInt::ItemCurMana, int(magic.mana)));
         ints.push((PropertyInt::ItemMaxMana, int(magic.max_mana)));
-        ints.push((PropertyInt::ItemDifficulty, int(magic.difficulty)));
+        // Retail sent none for items that need no Arcane Lore at all, but also 0 for some.
+        let difficulty = magic.difficulty.map(int);
+        ints.extend(difficulty.map(|it| (PropertyInt::ItemDifficulty, it)));
     }
     if let Some(charge) = sheet.charge {
         ints.push((PropertyInt::ItemCurMana, int(charge)));
@@ -251,6 +272,12 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let mut floats = Vec::from_iter(kit.map(|kit| (PropertyFloat::HealkitMod, kit.factor.into())));
     if let Some(weapon) = weapon.filter(|_| profile.is_some()) {
         floats.push((PropertyFloat::WeaponDefense, weapon.melee_defense));
+    }
+    // Retail also sent what adds nothing.
+    if let Some(wand) = &sheet.wand {
+        let bonus = f64::from(wand.mana_conversion);
+        floats.push((PropertyFloat::WeaponDefense, wand.melee_defense));
+        floats.push((PropertyFloat::ManaConversionMod, bonus));
     }
     if let Some(magic) = &sheet.magic {
         floats.push((PropertyFloat::ManaRate, -f64::from(magic.rate)));
@@ -431,6 +458,7 @@ impl Connection {
                 bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
                 melee_defense: stack.melee_defense(),
             }),
+            wand: WandSheet::of(stack),
             workmanship,
             salvaged_items,
             material: stack.own.as_ref().and_then(Own::material),
