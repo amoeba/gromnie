@@ -33,7 +33,9 @@ use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
-use crate::items::{ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Own, Spot, WORN, definitions, hand};
+use crate::items::{
+    ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Own, Spot, WORN, carried, definitions, hand,
+};
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
@@ -459,12 +461,6 @@ pub(super) fn reason(refusal: Refusal) -> WeenieError {
     }
 }
 
-/// What the player has, without what's on the ground or in something else.
-fn carried(items: &[Item]) -> Vec<Item> {
-    let carried = items.iter().filter(|item| item.is_carried());
-    carried.cloned().collect()
-}
-
 fn lying(items: &[Item]) -> Vec<Item> {
     let lying = items.iter().filter(|item| item.container == ON_GROUND);
     lying.cloned().collect()
@@ -755,15 +751,15 @@ impl Connection {
                 let is_in = put.container_id.0;
                 let kind = item.map_or(ContainerProperties::None, container_type);
                 if (from_ground || from_container) && kind == ContainerProperties::Container {
-                    // Only empty ones can be there.
-                    outputs.extend(self.build_contents(id, &[]));
+                    let contents: Vec<Item> = inventory.contents(id).cloned().collect();
+                    outputs.extend(self.build_contents(id, &contents));
                 }
                 // Retail had another order for each.
                 if from_ground {
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));
-                } else if to == ELSEWHERE {
+                } else if inventory.is_elsewhere(to) {
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_container(id, is_in));
                 } else {

@@ -320,10 +320,27 @@ impl Item {
     }
 
     /// Whether the character who plans a move with it has it. Otherwise, it's on the
-    /// ground, or in something that isn't theirs.
+    /// ground, or in something that isn't theirs. This doesn't know about packs there: see
+    /// `carried`.
     pub(crate) fn is_carried(&self) -> bool {
         ![ON_GROUND, ELSEWHERE].contains(&self.container)
     }
+}
+
+/// Those that the character has, out of `items`: not what's on the ground, or in something
+/// that isn't theirs, or in a pack in that.
+pub(crate) fn carried(items: &[Item]) -> Vec<Item> {
+    let carried = items
+        .iter()
+        .filter(|item| item.is_carried() && !is_elsewhere(items, item.container));
+    carried.cloned().collect()
+}
+
+/// Whether what's in this container is `ELSEWHERE`, as the container is that or a pack that's
+/// there.
+fn is_elsewhere(items: &[Item], container: u32) -> bool {
+    let is_there = |item: &Item| item.id == container && item.container == ELSEWHERE;
+    container == ELSEWHERE || items.iter().any(is_there)
 }
 
 /// An item as it's stored. There may be no definition of it.
