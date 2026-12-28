@@ -1019,7 +1019,6 @@ impl Connection {
         if coins != old.coins() {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
-        outputs.extend(self.end_worn_spells());
         Ok((outputs, moved))
     }
 
@@ -1101,6 +1100,7 @@ impl Connection {
         if let Some(presence) = &self.presence {
             presence.hold(&kept);
         }
+        outputs.extend(self.end_worn_spells());
         self.flow.wardrobe.clothes = worn_clothes(&kept);
         outputs.extend(self.show_clothes(&clothes));
         (outputs, old)
