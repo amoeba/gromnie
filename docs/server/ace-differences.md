@@ -88,6 +88,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | When the account can buy a house again | Known to all of its characters: in 97 logins, one was told of a later purchase than its own, right after it had entered | Kept for each character. Another one of the account neither waits nor hears about it | `WorldObjects/Player_House.cs`, `HandleActionBuyHouse` | #472 |
 | Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |
 | Adding a contract (`SendClientContractTracker`) | Both flags are 1, for deleting and for showing: 167 times | Both are 0 | `WorldObjects/Managers/ContractManager.cs` | #314 |
+| The stage of a contract that counts something, at 0 | 4, as if it was counted on from there: 5 for 1, 6 for 2 and so on | 2 (`InProgress`), and then 5 for 1 | `Network/Structure/ContractTracker.cs` | #501 |
 | Reason when a gift is refused | The error's number, in the refusal of the item too | `None` in the refusal of the item | `WorldObjects/Player_Inventory.cs` | #297 |
 | Putting on an item with too little Arcane Lore for its spells | The error 0x4C7 (`YourArcaneLoreIsTooLowToUseMagic`), just before the message that the item is worn: 1,411 times | Another error, with the name of the skill in it, after that message | `WorldObjects/WorldObject_Use.cs`, `CheckUseRequirements` | #476 |
 | The same without mana left | The error 0x4C8 (`ItemDoesntHaveEnoughMana`), just before that message: 230 times | Says nothing | `WorldObjects/Player_Inventory.cs`, `TryEquipObjectWithNetworking` | #476 |
@@ -111,6 +112,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
 | What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #469 |
 | Bolts of the Mud Golem Sludge Lord | Shock Wave II twice and Acid Stream II once, and none of level I | Shock Wave II, Shock Wave I and Acid Stream I, but no Acid Stream II | #494 |
+| What players read after killing a Mud Golem Sludge Lord for Aun Akuarea | "You must kill 5 to complete your task." | The limit of the quest is 11 | #501 |
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
 | Whether vendors buy potions | Appraisals of the Stamina Potion said nothing about it, 23 of 23, but those of the four starter foci said that they can't be sold | Neither the three potions nor the foci can be sold | #479 |
 | What the scrolls of level I say | Texts of their own, with the numbers of the spell | "When learned, this spell…", with other numbers for some | #479 |

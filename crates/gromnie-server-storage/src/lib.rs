@@ -1148,11 +1148,12 @@ impl Store for SqliteStore {
         character_id: u32,
         quest: &'a str,
         goal: u32,
+        begins: bool,
         now: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let conn = self.lock()?;
-            let params = (character_id, quest, goal, now);
+            let params = (character_id, quest, goal, now, begins);
             conn.query_row(&stamps::count_kill(SHARD), params, |row| row.get(0))
                 .optional()
                 .map_err(err)
@@ -1170,6 +1171,7 @@ impl Store for SqliteStore {
                 Ok(TrackedRow {
                     contract: row.get(0)?,
                     quest: row.get(1)?,
+                    times: row.get(2)?,
                 })
             });
             rows.map_err(err)?.collect::<Result<_, _>>().map_err(err)

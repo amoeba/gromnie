@@ -541,6 +541,8 @@ mod tests {
             "Contract for Drudge Hideout",
             "Contract for Holtburg Redoubt",
             "Contract for Facilty Hub",
+            "Contract for Golem Hunters: Mud Golem Sludge Lord",
+            "Mudslinger Title Token",
             "Scroll of Harm Other",
             "Scroll of Heal Self",
             "Scroll of Imperil Other",
