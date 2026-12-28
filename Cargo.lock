@@ -1678,7 +1678,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "asheron-rs",
- "getrandom 0.3.4",
+ "getrandom 0.4.2",
  "serde",
  "serde_json",
  "tokio",
