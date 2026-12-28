@@ -62,7 +62,7 @@ so T is right only where they agree with it.
 | Random treasure | See above | None, only two captured items that every Drudge Skulker leaves (#410) | All of it |
 | Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | 1 to 46 from a Drudge Skulker, every time. Retail's had some in 14 of 107 corpses (C): 12 of 66 in the count for `monsters.rs`, 2 of 41 in this one, on other servers | Too many coins |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
-| Sharing in a fellowship | Fellows may open each other's kills if the fellowship shares loot. They read about it when someone joins (208 times, C) | Nothing: a TODO in `may_loot` | All of it |
+| Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
 | Open chests | 2 to 4 random items (90 looks, C). They refill after 10 minutes (A) | None. Those in houses only keep what players put in | All of it |
@@ -76,7 +76,6 @@ so T is right only where they agree with it.
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`) | Other materials |
 
 The messages for opening, looking and taking are all there, and so are those about items' mana.
-asheron-rs also has the option for sharing loot.
 
 ### Phases
 
@@ -87,7 +86,7 @@ mostly because random loot is for later, or because they touch something else th
 | # | Phase | Size | Needs | Decision |
 | --- | --- | --- | --- | --- |
 | 1 | Drops with a chance | Small, 1 PR | #410 | Yes, coins only |
-| 2 | Sharing loot in a fellowship | Small, 1 PR | | |
+| 2 | Sharing loot in a fellowship: done (#517) | Small, 1 PR | | |
 | 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
 | 5 | Open chests that refill | Medium, 1 to 2 PRs | 3, better with 4 | Yes |
@@ -109,13 +108,7 @@ mostly because random loot is for later, or because they touch something else th
 
 #### 2. Sharing loot in a fellowship
 
-- **Players notice:** fellows can open each other's kills right away, if whoever founded the
-  fellowship had that option on. They read who gave them permission.
-- **Evidence:** the text (C), the rule and the option (A). Missing: a capture in which a fellow
-  opens a corpse early.
-- **Data:** nothing new in the world database.
-- **Leaves out:** corpses with rare items, which retail didn't share (A).
-- **To decide:** nothing. It's listed as still to do.
+Done in #517. Corpses with rare items, which retail didn't share (A), are left out until there are any.
 
 #### 3. Mundane treasure
 

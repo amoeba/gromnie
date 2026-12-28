@@ -22,7 +22,7 @@ Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `QualitiesPrivateUpdateInt`, `ItemCreateObject`, `ItemDeleteObject`,
 `CommunicationTextboxString` and `CommunicationWeenieErrorWithString`, which are
 listed under World entry, Seeing players and System messages. The options to accept
-gifts, to ignore or accept all invitations to fellowships, and to ignore trade requests, use `CharacterPlayerOptionChangedEvent` and
+gifts, to ignore or accept all invitations to fellowships, to share loot in them, and to ignore trade requests, use `CharacterPlayerOptionChangedEvent` and
 `CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do the option to show
 the helmet, which also uses `ItemObjDescEvent`, and options that only matter to the client, which
 are only stored: see `options.rs`. Player trade
