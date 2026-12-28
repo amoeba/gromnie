@@ -1366,6 +1366,11 @@ impl Body {
         self.own_actions
     }
 
+    /// Whether the character reaches for a hook.
+    pub(crate) fn reaches(&self) -> bool {
+        matches!(self.state.motion.forward, Some(Forward::Pose(pose)) if pose.is_reaching())
+    }
+
     /// Whether the server has the character walk up to something, as far as it knows.
     pub(crate) fn walks_on(&self) -> bool {
         self.walks_on

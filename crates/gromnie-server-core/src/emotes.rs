@@ -179,7 +179,12 @@ impl Pose {
 
     /// Whether the server has the character do this, for some time.
     pub(crate) fn is_servers(self) -> bool {
-        self == Self::READING || self.is_casting() || REACHING.contains(self.0)
+        self == Self::READING || self.is_casting() || self.is_reaching()
+    }
+
+    /// Whether someone reaches for something like this.
+    pub(crate) fn is_reaching(self) -> bool {
+        REACHING.contains(self.0)
     }
 
     /// Whether someone rests like this.

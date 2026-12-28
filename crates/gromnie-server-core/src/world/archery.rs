@@ -174,9 +174,10 @@ impl Session {
             let quickness = self.details.traits.attributes[QUICKNESS];
             let (speed, seconds) = launcher.load(quickness, time);
             self.nocking = Nocking::Reloading(since(at, now) + seconds);
-            // The motion would end a walk to something, or hide a gesture. Then the arrow
-            // is just there after the same time.
-            if !self.body.walks_on() && self.body.actions() == actions {
+            // The motion would end a walk to something or reaching for a hook, or hide a
+            // gesture. Then the arrow is just there after the same time.
+            let is_free = !self.body.walks_on() && !self.body.reaches();
+            if is_free && self.body.actions() == actions {
                 let state = self.body.reload(speed);
                 self.tell_own(Fight::Stance {
                     state,
@@ -203,7 +204,9 @@ impl Session {
             && let Some(arrows) = self.arrows().map(|arrows| arrows.id)
         {
             self.nocking = Nocking::Nocked(arrows);
-            if let Some(state) = self.body.end_reload() {
+            if !self.body.reaches()
+                && let Some(state) = self.body.end_reload()
+            {
                 self.tell_own(Fight::Stance {
                     state,
                     is_forced: false,
@@ -251,6 +254,7 @@ pub(super) mod tests {
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
+    use crate::emotes::Pose;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::items::definitions::temporary;
@@ -360,6 +364,27 @@ pub(super) mod tests {
             assert!(seen.contains(&Sighting::Fight(Fight::Nocked(ARROWS))));
             let moves = |it: &Sighting| matches!(it, Sighting::Fight(Fight::Stance { .. }));
             assert!(!seen.iter().any(moves), "{seen:?}");
+        }
+    }
+
+    /// Before the bow is up, and while the arrow is put on it
+    #[test]
+    fn an_archer_goes_on_reaching_for_a_hook() {
+        for since in [0.2, RELOADING] {
+            let world = Arc::new(World::new());
+            let mut archer = archer(&world);
+            world.expire(since);
+            let reaches = Pose::reaching(2.0);
+            let mut state = world.lock();
+            state.sessions.get_mut(&1).unwrap().body.pose(reaches);
+            drop(state);
+            for now in [RELOADING, READY] {
+                world.expire(now);
+                assert_eq!(forward(&world), Some(Forward::Pose(reaches)), "{since}");
+            }
+            assert!(nocks(&mut archer, READY));
+            archer.end_pose(READY).unwrap();
+            assert_eq!(forward(&world), None);
         }
     }
 

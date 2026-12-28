@@ -82,12 +82,15 @@ impl Connection {
         };
         // The client stops walking for the motion.
         let mut outputs = self.forget_errand();
-        outputs.extend(self.drain_mailbox());
-        outputs.extend(self.build_own_motion(&state, &state.motion));
+        // Before the mailbox is read, as news of their death in it ends this.
         self.reaching = Some(Reaching {
             request,
             ends_at: now + if is_up { UP_TIME } else { DOWN_TIME },
         });
+        outputs.extend(self.drain_mailbox());
+        if self.is_reaching() {
+            outputs.extend(self.build_own_motion(&state, &state.motion));
+        }
         outputs
     }
 
