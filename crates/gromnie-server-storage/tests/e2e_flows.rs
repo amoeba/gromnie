@@ -102,8 +102,9 @@ fn chargen_payload(account: &str, name: &str, town: u32) -> Vec<u8> {
     for _ in 0..6 {
         payload.extend_from_slice(&0u64.to_le_bytes());
     }
-    for _ in 0..9 {
-        payload.extend_from_slice(&0u32.to_le_bytes());
+    // Template, attributes, slot and class
+    for value in [0u32, 10, 10, 10, 10, 10, 10, 0, 0] {
+        payload.extend_from_slice(&value.to_le_bytes());
     }
     payload.extend_from_slice(&55u32.to_le_bytes());
     payload.extend_from_slice(&[0; 55 * 4]); // No skills
@@ -465,7 +466,7 @@ fn creation(account: &str, who: [u32; 2], styles: [u32; 14], hues: [f64; 6]) -> 
         bytes(&who),
         bytes(&styles),
         hues.iter().flat_map(|hue| hue.to_le_bytes()).collect(),
-        vec![0; 9 * 4], // Template, attributes, slot and class
+        bytes(&[0, 10, 10, 10, 10, 10, 10, 0, 0]), // Template, attributes, slot and class
         bytes(&[55]),
         vec![0; 55 * 4], // Skills
         string_bytes("Newling"),

@@ -303,7 +303,7 @@ C2S `Character_SendCharGenResult` (0xF656). The server answers with S2C
 | --- | --- | --- |
 | 3 | NameInUse | Any account has a character with that name, whatever its case |
 | 4 | NameBanned | The name breaks the rules below |
-| 5 | Corrupt | The skills are impossible: too expensive, unknown or retired, or not 55 of them. Or the starting town isn't one of the client's five start areas |
+| 5 | Corrupt | The skills are impossible: too expensive, unknown or retired, or not 55 of them. Or an attribute isn't from 10 to 100, or they're more than 330 in all; those of Olthoi aren't checked. Or the starting town isn't one of the client's five start areas |
 | 6 | Corrupt_0x0006 (ACE's DatabaseDown) | The character couldn't be stored |
 | 7 | AdminPrivilegeDenied | Never |
 

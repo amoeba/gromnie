@@ -237,7 +237,12 @@ fn parse_char_gen_result_reads_the_layout_of_protocol_xml() {
             .map(f64::to_le_bytes)
             .concat(),
     );
-    payload.extend([0; 9 * 4]);
+    // Template, attributes, slot and class
+    payload.extend(
+        [4, 11, 12, 13, 14, 15, 16, 0, 1u32]
+            .map(u32::to_le_bytes)
+            .concat(),
+    );
     let classes: Vec<u32> = (0..55).map(|id| id % 4).collect();
     payload.extend(55u32.to_le_bytes());
     payload.extend(classes.iter().flat_map(|class| class.to_le_bytes()));
@@ -247,6 +252,9 @@ fn parse_char_gen_result_reads_the_layout_of_protocol_xml() {
     let parsed = protocol::ParsedCharGenResult::parse(&payload).unwrap();
     assert_eq!(parsed.name, "Shade");
     assert_eq!((parsed.heritage_group, parsed.gender), (5, 2));
+    assert_eq!(parsed.template, 4);
+    // Coordination comes before quickness in the message.
+    assert_eq!(parsed.attributes, [11, 12, 14, 13, 15, 16]);
     assert_eq!(parsed.skills, classes, "0 is for numbers without a skill");
     let shoes = parsed.looks.unwrap().shoes;
     assert_eq!((shoes.style, shoes.palette_template), (13, 14));
