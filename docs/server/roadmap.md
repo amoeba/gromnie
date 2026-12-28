@@ -9,8 +9,8 @@ Plans for mechanics that take several steps. So far, that's only loot.
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
 2026-12-27). Phases 3 to 5, 7 and 8 below are random loot, so
-don't start any of them until the maintainer says so. Phases 1 and 6 aren't random loot,
-and are in scope since 2026-12-28. The recommendations in them are for when that time comes.
+don't start any of them until the maintainer says so. The recommendations in them are for
+when that time comes. Phases 1 and 6 aren't random loot, and are in scope since 2026-12-28.
 
 Written on 2026-12-27.
 
@@ -192,7 +192,7 @@ Done in #517. Corpses with rare items, which retail didn't share (A), are left o
 - **Evidence:** T up to tier 6, and between 100 and 1,100 captured items for each of tiers 2 to 6 (C).
 - **Data:** rows for one more tier. What someone needs to wield an item, which is new for all
   items.
-- **PRs:** wield requirements; tier 3, where about one examined item in four has them (C).
+- **PRs:** wield requirements, if they aren't there yet (they're in scope on their own since 2026-12-28); tier 3, where about one examined item in four has them (C).
 - **Leaves out:** the tiers in between, unless they're only rows.
 - **To decide:** which monster? That belongs to Monsters. *Recommended: wait until there's one of
   level 40 or more.*
