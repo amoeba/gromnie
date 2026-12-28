@@ -2745,24 +2745,39 @@ pub fn by_class(definitions: Vec<Definition>) -> HashMap<u32, Arc<Definition>> {
         .collect()
 }
 
+/// How many definitions one statement adds. They take about 550 bytes each, and D1 takes
+/// 100,000 bytes.
+const ITEMS_AT_ONCE: usize = 50;
+
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
 ///
 /// This also adds the temporary definitions, and corrects those that are there
 /// already. It leaves alone any with `temporary` = 0, which is what new rows
 /// have, so real data can replace them. Running it again writes nothing.
+///
+/// Stores have to run it as one transaction: the definitions are in several statements, as
+/// one for all of them would be too long for D1.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
+    schema_with(prefix, &temporary())
+}
+
+fn schema_with(prefix: Option<&str>, items: &[Definition]) -> String {
     let definitions = table(prefix, "item_definitions");
     let columns = columns();
     let names = column_names("");
-    let rows = temporary().map(|definition| format!("({}, 1)", definition.values()));
-    let rows = rows.join(", ");
     let changes = COLUMNS.map(|(name, _)| format!("{name} = excluded.{name}"));
     let changes = changes.join(", ");
     let new = column_names("excluded.");
-    format!(
-        "CREATE TABLE IF NOT EXISTS {definitions} ({columns}); INSERT INTO {definitions} ({names}, temporary) VALUES {rows} ON CONFLICT (class) DO UPDATE SET {changes} WHERE temporary = 1 AND ({names}) IS NOT ({new});"
-    )
+    let inserts = items.chunks(ITEMS_AT_ONCE).map(|items| {
+        let rows = items.iter().map(|item| format!("({}, 1)", item.values()));
+        let rows = rows.collect::<Vec<_>>().join(", ");
+        format!(
+            " INSERT INTO {definitions} ({names}, temporary) VALUES {rows} ON CONFLICT (class) DO UPDATE SET {changes} WHERE temporary = 1 AND ({names}) IS NOT ({new});"
+        )
+    });
+    let inserts: String = inserts.collect();
+    format!("CREATE TABLE IF NOT EXISTS {definitions} ({columns});{inserts}")
 }
 
 /// The SQL for a JSON object with these fields, each like `'name', name`. It leaves out some of
@@ -2853,6 +2868,21 @@ mod tests {
             let mut other = spadone.clone();
             change(&mut other);
             assert_eq!(other.weapon(), None);
+        }
+    }
+
+    #[test]
+    fn no_statement_gets_longer_with_more_items() {
+        let items = temporary();
+        let longest = |items: &[Definition]| {
+            let schema = schema_with(None, items);
+            schema.split_inclusive("; ").map(str::len).max().unwrap()
+        };
+        let many = [items.clone(), items.clone(), items.clone()].concat();
+        // Half of what D1 takes: see `schema` in gromnie-server-worker.
+        for items in [&items[..], &many] {
+            let length = longest(items);
+            assert!(length < 50_000, "{length} bytes for {} items", items.len());
         }
     }
 
