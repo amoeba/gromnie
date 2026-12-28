@@ -8,11 +8,13 @@
 //! The numbers fit updates of allegiances in retail captures. See
 //! `docs/server/ace-differences.md`.
 
+use asheron_rs::enums::SkillId;
+
 use crate::experience::CharacterStats;
 use crate::skills;
 
-const LEADERSHIP: u32 = 35;
-const LOYALTY: u32 = 36;
+const LEADERSHIP: u32 = SkillId::Leadership as u32;
+const LOYALTY: u32 = SkillId::Loyalty as u32;
 
 /// The most of either skill that counts, from ACE (`AllegianceManager.SkillCap`).
 const SKILL_CAP: u32 = 291;
