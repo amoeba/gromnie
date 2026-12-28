@@ -827,6 +827,24 @@ async fn casters_can_change_their_mind_while_they_turn() {
     assert_eq!(mage.ari.conn.wakes_in(), None);
 }
 
+/// Also if they take the wand again before the turn is over.
+#[tokio::test]
+async fn casters_who_put_the_wand_away_while_they_turn_do_not_cast() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let (wand, me) = (mage.wand, mage.me);
+    mage.cast(HARM_OTHER, monster.id).await;
+    mage.send(put(wand, me, 0)).await;
+    mage.send(wear(wand, EquipMask::WAND)).await;
+    mage.ari.pushed();
+    let unprepared = [
+        Error(WeenieError::YouAreUnpreparedToCastASpell),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(answers(&mage.ari.wake().await), unprepared);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
 #[tokio::test]
 async fn nothing_is_paid_if_the_target_is_too_far_away_after_the_turn() {
     let monster = MonsterRecord {
