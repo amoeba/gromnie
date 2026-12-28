@@ -99,6 +99,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
+| What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #469 |
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
 | Whether vendors buy potions | Appraisals of the Stamina Potion said nothing about it, 23 of 23, but those of the four starter foci said that they can't be sold | Neither the three potions nor the foci can be sold | #479 |
 | What the scrolls of level I say | Texts of their own, with the numbers of the spell | "When learned, this spell…", with other numbers for some | #479 |
@@ -109,6 +110,8 @@ The captures are thin here, or something else could explain the difference.
 
 | What | Why we think so | ACE | PR |
 | --- | --- | --- | --- |
+| The same spell from another caster | Often "surpassing" itself: 5,689 texts such as "X cast Minor Focus on you, surpassing Minor Focus". The player's own spells always "refresh" themselves, 125,274 times. Why others' did either isn't known for sure | Always says "refreshing" | #482 |
+| Casting a spell again that's still there | Mostly got a layer of its own (9,331 times, against 1,796 on the old one), and the old one ran out by itself. We do as ACE does | Begins again on the old layer | #482 |
 | Fellows whose levels grow apart | In one capture, a leader and a fellow still shared when they were 11 levels apart | Decides again at each new level | #416 |
 | How Leadership grows with vassals | By 30% x vassals / 4 (at most 1) + 70% x the average days / 730 x the average hours / 720 of their oaths. That fits 10 patrons, but 30% and 70% are our fit, not published numbers | By vassals / 4 x both times, which always count as the longest | #462 |
 | Where new characters start in Sanamar | Only seen twice, both at another place than ACE World's two | About 2 m and 100 m away from there | #284 |

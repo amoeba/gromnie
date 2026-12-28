@@ -488,18 +488,35 @@ impl CharacterStats {
 
     /// The most that the vital at `index` can be now.
     pub fn max_vital(&self, index: usize) -> u32 {
-        self.enchantments.max_vital(self.base_max_vital(index))
+        let points = self.vital_points(index, |attribute| self.attribute(attribute));
+        self.enchantments.max_vital(points)
     }
 
     /// The same without enchantments, which the client adds itself. Attributes add to
     /// it.
     pub(crate) fn base_max_vital(&self, index: usize) -> u32 {
+        self.vital_points(index, |attribute| self.attributes[attribute].base())
+    }
+
+    /// How high the attribute at `index` (0..6) is now.
+    pub(crate) fn attribute(&self, index: usize) -> u32 {
+        self.enchantments
+            .attribute(index, self.attributes[index].base())
+    }
+
+    /// All attributes without enchantments.
+    pub(crate) fn base_attributes(&self) -> [u32; ATTRIBUTES_COUNT] {
+        self.attributes.each_ref().map(|attribute| attribute.base())
+    }
+
+    /// The most that a vital can be with these attributes, without other enchantments.
+    fn vital_points(&self, index: usize, attribute: impl Fn(usize) -> u32) -> u32 {
         const ENDURANCE: usize = 1;
         const SELF: usize = 5;
         let from_attributes = match index {
-            0 => self.attributes[ENDURANCE].base().div_ceil(2),
-            1 => self.attributes[ENDURANCE].base(),
-            _ => self.attributes[SELF].base(),
+            0 => attribute(ENDURANCE).div_ceil(2),
+            1 => attribute(ENDURANCE),
+            _ => attribute(SELF),
         };
         let vital = &self.vitals[index];
         let points = vital.innate.saturating_add(vital.ranks);

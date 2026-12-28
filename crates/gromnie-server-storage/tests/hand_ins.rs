@@ -200,7 +200,7 @@ async fn gifts_and_stamps_come_with_the_reward() {
         let has = vec![(APPLE, 1), (APPLE, 2), (PYREAL, 500), (AXE, 1)];
         let rewarded = (has, 200);
         assert_eq!(state(store, ari).await, rewarded);
-        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(once.after));
+        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), once.after);
         for id in [ari, bo] {
             assert_eq!(store.hand_in(id, &first).await.unwrap(), None);
         }
@@ -210,27 +210,27 @@ async fn gifts_and_stamps_come_with_the_reward() {
         // Nothing happens if there's another stamp than expected.
         let earlier = Stamp {
             stamped_at: NOON - 1.0,
-            ..once.after
+            ..once.given().unwrap()
         };
         let more = Stamp {
             times: 2,
-            ..once.after
+            ..once.given().unwrap()
         };
         for before in [None, Some(earlier), Some(more)] {
             let stamp = StampChange::new(QUEST, before, NOON + 9.0);
             let wrong = plan_reward(store, ari, None, &gifts, Some(stamp)).await;
             assert_eq!(store.hand_in(ari, &wrong).await.unwrap(), None);
             assert_eq!(state(store, ari).await, rewarded);
-            assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(once.after));
+            assert_eq!(store.stamp(ari, QUEST).await.unwrap(), once.after);
         }
 
         // A stamp and experience alone are fine too.
-        let twice = StampChange::new(QUEST, Some(once.after), NOON + 9.0);
+        let twice = StampChange::new(QUEST, once.after, NOON + 9.0);
         let second = plan_reward(store, ari, None, &[], Some(twice.clone())).await;
         let moved = store.hand_in(ari, &second).await.unwrap().unwrap();
         assert!(moved.new_ids.is_empty());
         assert_eq!(state(store, ari).await, (rewarded.0, 400));
-        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(twice.after));
+        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), twice.after);
 
         // An item for another
         let swap = plan_reward(store, bo, Some(AXE), &[(PYREAL, 5)], None).await;
@@ -255,20 +255,62 @@ async fn a_second_stamp_comes_with_the_reward() {
         both.second_stamp = Some(second.clone());
         assert!(store.hand_in(ari, &both).await.unwrap().is_some());
         let has = async |quest| store.stamp(ari, quest).await.unwrap();
-        assert_eq!(has(QUEST).await, Some(first.after));
-        assert_eq!(has(OTHER_QUEST).await, Some(second.after));
+        assert_eq!(has(QUEST).await, first.after);
+        assert_eq!(has(OTHER_QUEST).await, second.after);
 
         // Either can be another one than expected.
         for (one, other) in [
-            (stamp(QUEST, None, NOON), Some(second.after)),
-            (stamp(QUEST, Some(first.after), NOON + 2.0), None),
+            (stamp(QUEST, None, NOON), second.after),
+            (stamp(QUEST, first.after, NOON + 2.0), None),
         ] {
             let mut wrong = plan_reward(store, ari, None, &[(PYREAL, 5)], Some(one)).await;
             wrong.second_stamp = Some(stamp(OTHER_QUEST, other, NOON + 2.0));
             assert_eq!(store.hand_in(ari, &wrong).await.unwrap(), None);
-            assert_eq!(has(QUEST).await, Some(first.after));
-            assert_eq!(has(OTHER_QUEST).await, Some(second.after));
+            assert_eq!(has(QUEST).await, first.after);
+            assert_eq!(has(OTHER_QUEST).await, second.after);
             assert_eq!(state(store, ari).await.1, 200);
+        }
+    }
+}
+
+/// A quest that counts kills ends like that: one stamp is new, and the counter is gone.
+#[tokio::test]
+async fn a_reward_can_erase_a_stamp() {
+    for store in stores() {
+        let store = store.as_ref();
+        let (ari, bo) = (add(store, "Ari", 2).await, add(store, "Bo", 1).await);
+        let done = StampChange::new(OTHER_QUEST, None, NOON + 1.0);
+        // The new stamp can come first or last.
+        for (id, erases_first) in [(ari, false), (bo, true)] {
+            let has = async || {
+                let [first, second] = [QUEST, OTHER_QUEST].map(|it| store.stamp(id, it));
+                [first.await.unwrap(), second.await.unwrap()]
+            };
+            let begun = StampChange::set(QUEST, None, 0, NOON);
+            let begin = plan_reward(store, id, None, &[], Some(begun.clone())).await;
+            assert!(store.hand_in(id, &begin).await.unwrap().is_some());
+            let counted = store.count_kill(id, QUEST, 9, NOON).await;
+            assert_eq!(counted.unwrap(), Some(1));
+            let [counter, _] = has().await;
+            // Nothing happens if there was another kill than expected.
+            for (before, expected) in [
+                (begun.after, None),
+                (None, None),
+                (counter, Some([None, done.after])),
+            ] {
+                let mut stamps = [done.clone(), StampChange::erase(QUEST, before)];
+                if erases_first {
+                    stamps.reverse();
+                }
+                let [first, second] = stamps;
+                let mut hand_in = plan_reward(store, id, None, &[], Some(first)).await;
+                hand_in.second_stamp = Some(second);
+                let handed_in = store.hand_in(id, &hand_in).await.unwrap();
+                assert_eq!(handed_in.is_some(), expected.is_some());
+                assert_eq!(has().await, expected.unwrap_or([counter, None]));
+            }
+            assert_eq!(store.count_kill(id, QUEST, 9, NOON).await.unwrap(), None);
+            assert_eq!(store.tracked(id).await.unwrap().quests, [OTHER_QUEST]);
         }
     }
 }
@@ -346,7 +388,7 @@ async fn the_statements_notice_every_change_themselves() {
         let old = serde_json::to_string(&hand_in.old_stats).unwrap();
         let new = serde_json::to_string(&hand_in.stats).unwrap();
         let marked = hand_ins::marked(&new);
-        let [mark, record, give, change, clean_up, unmark] = hand_ins::hand_in(None);
+        let [mark, record, erase, give, change, clean_up, unmark] = hand_ins::hand_in(None);
         let [owners, had, changed] = hand_ins::item_parameters(ari, hand_in);
         let before = before.unwrap_or(&had);
         let [stamp, second] = hand_in.stamps();
@@ -361,9 +403,12 @@ async fn the_statements_notice_every_change_themselves() {
         ];
         let is_marked = shard.query_row(&mark, params, |_| Ok(())).optional();
         let is_marked = usize::from(is_marked.unwrap().is_some());
-        let (times, time) = numbers(stamp.map(|stamp| stamp.after));
+        let (times, time) = numbers(stamp.and_then(|stamp| stamp.after));
         let params = params![ari, marked, quest, times, time];
         let stamps = shard.execute(&record, params).unwrap();
+        let [erased, _] = hand_in.erased();
+        let params = params![ari, marked, erased, none];
+        assert_eq!(shard.execute(&erase, params).unwrap(), 0);
         let params = params![ari, marked, hand_in.contract];
         let contracts = shard.execute(&give, params).unwrap();
         let mut change = shard.prepare(&change).unwrap();
@@ -375,7 +420,7 @@ async fn the_statements_notice_every_change_themselves() {
     };
     let untouched = state(&store, ari).await;
     assert_eq!(run(&axe, Some("[]")), [0; 5]);
-    let late = StampChange::new(QUEST, Some(once.after), NOON);
+    let late = StampChange::new(QUEST, once.after, NOON);
     let late = plan_reward(&store, ari, Some(AXE), &[], Some(late)).await;
     assert_eq!(run(&late, None), [0; 5]);
     assert_eq!(state(&store, ari).await, untouched);
@@ -391,7 +436,7 @@ async fn the_statements_notice_every_change_themselves() {
     // One with the right items and stats, but without the stamp that came since
     let again = plan_reward(&store, ari, Some(APPLE), &[], Some(once.clone())).await;
     assert_eq!(run(&again, None), [0; 5]);
-    assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(once.after));
+    assert_eq!(store.stamp(ari, QUEST).await.unwrap(), once.after);
     let without = plan(&store, ari, APPLE).await;
     assert_eq!(run(&without, None), [1, 0, 0, 1, 1]);
     // Nothing of the mark is left.
@@ -423,8 +468,8 @@ async fn the_operator_decides_what_npcs_want() {
         .execute_batch(
             "UPDATE npc_emotes SET text = 'It''s mine.', temporary = 0 WHERE item = 5027 AND step = 1;
              UPDATE npc_emotes SET text = 'This one is not.' WHERE item = 5027 AND step = 2;
-             INSERT INTO npc_emotes (npc, category, item, quest, step, action, delay, text, gift, amount)
-                 VALUES (1000001, 6, 166, '', 2, 62, 0.5, '', 0, 5), (1000001, 6, 166, '', 1, 10, 0.0, 'Yes', 0, 0);",
+             INSERT INTO npc_emotes (npc, category, item, quest, step, action, delay, text, gift, amount, min, max, percent)
+                 VALUES (1000001, 6, 166, '', 2, 62, 0.5, '', 0, 5, 0, 0, 0.0), (1000001, 6, 166, '', 1, 10, 0.0, 'Yes', 0, 0, 0, 0, 0.0);",
         )
         .unwrap();
     let [greeter, flinrala, ..] = temporary();
@@ -479,6 +524,8 @@ fn the_database_refuses_emotes_that_cannot_be() {
     let world = dir.database("world.db");
     for change in [
         "delay = -1.0",
+        "percent = -0.1",
+        "min = -1",
         "delay = 60.5",
         "delay = 'soon'",
         "amount = -1",

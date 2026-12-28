@@ -174,8 +174,10 @@ pub(crate) const LIFE: [u32; 5] = [
     1778,  // Scroll of Imperil Other
     1859,  // Scroll of Drain Health Other I
 ];
-pub(crate) const CREATURE: [u32; 2] = [
+pub(crate) const CREATURE: [u32; 4] = [
     15268, // Foci of Enchantment
+    1776,  // Scroll of Focus Self
+    1837,  // Scroll of Willpower Self
     1585,  // Scroll of Invulnerability Self
 ];
 

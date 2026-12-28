@@ -839,6 +839,7 @@ impl Connection {
                         presence.serve_as(self.flow.role);
                         presence.set_created_at(self.flow.created_at);
                         presence.hold(items.items());
+                        presence.set_quests(self.flow.tracker.quests().clone());
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));

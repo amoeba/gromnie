@@ -195,6 +195,8 @@ pub struct FlakyStore {
     pub failing_books: AtomicBool,
     /// Only for handing items to NPCs.
     pub failing_hand_ins: AtomicBool,
+    /// Only for counting kills.
+    pub failing_counts: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
     /// The same for buying and abandoning houses, and for removing characters.
@@ -702,6 +704,18 @@ impl Store for FlakyStore {
     }
     fn stamp<'a>(&'a self, id: u32, quest: &'a str) -> StoreFuture<'a, Option<Stamp>> {
         self.unless_failing(self.inner.stamp(id, quest))
+    }
+    fn count_kill<'a>(
+        &'a self,
+        id: u32,
+        quest: &'a str,
+        goal: u32,
+        now: f64,
+    ) -> StoreFuture<'a, Option<u32>> {
+        if self.failing_counts.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.count_kill(id, quest, goal, now))
     }
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         if self.failing_monsters.load(Ordering::Relaxed) {

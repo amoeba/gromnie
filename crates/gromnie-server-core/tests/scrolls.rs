@@ -408,7 +408,7 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
     let wares = [
         (0x7A9B_3008, vec![15269, 15271, 1588, 1641]),
         (0x7A9B_3009, vec![15270, 1554, 1556, 1778, 1859]),
-        (0x7A9B_300A, vec![15268, 1585]),
+        (0x7A9B_300A, vec![15268, 1776, 1837, 1585]),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {

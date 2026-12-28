@@ -43,6 +43,7 @@ use common::{trading, vendors};
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::{CharacterStats, level_for};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::skills;
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -728,6 +729,44 @@ async fn taking_a_shield_ends_the_walk_to_a_monster() {
     // Nothing to stop
     let mut received = ari.send(put(shield, test.ari, 0)).await;
     received.extend(ari.pushed());
+    assert!(motions(&received, test.ari).is_empty());
+}
+
+/// That stops those who walk to the portal, but they walk to something else.
+#[tokio::test]
+async fn a_portal_that_refuses_someone_does_not_end_the_walk_to_a_monster() {
+    let monster = MonsterRecord {
+        y: SPAWN[1] + 9.0,
+        ..dummy()
+    };
+    let [cave, ..] = portals::temporary();
+    let strict = PortalRecord {
+        cell: SPAWN_CELL,
+        x: SPAWN[0],
+        y: SPAWN[1],
+        z: SPAWN[2],
+        min_level: 6,
+        ..cave
+    };
+    let store = MemoryStore::new()
+        .with_monsters(vec![monster.clone()])
+        .with_portals(vec![strict.clone()]);
+    let test = Test::with_store(store).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let received = ari
+        .send(attack(monster.id, AttackHeight::Medium, 0.0))
+        .await;
+    let walk = motions(&received, test.ari).pop();
+    assert!(matches!(walk, Some(MovementData::Type6(_))), "{walk:?}");
+    let using = GameAction::InventoryUseEvent as u32;
+    let received = ari.send(game_action(using, &words(&[strict.id]))).await;
+    let errors = events(&received, ERROR).into_iter();
+    let errors: Vec<_> = errors
+        .map(|error| read::<CommunicationWeenieError>(&error).type_)
+        .collect();
+    assert_eq!(errors, [WeenieError::YouAreNotPowerfulEnoughToUsePortal]);
     assert!(motions(&received, test.ari).is_empty());
 }
 

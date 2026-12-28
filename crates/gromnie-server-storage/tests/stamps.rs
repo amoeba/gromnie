@@ -101,7 +101,7 @@ async fn an_item_and_its_stamp_come_together() {
         let once = StampChange::new(QUEST, None, NOON);
         let taken = take(store, ari, first, once.clone()).await;
         assert!(store.move_items(ari, &taken).await.unwrap().is_some());
-        let expected = (1, 1, Some(once.after));
+        let expected = (1, 1, once.after);
         assert_eq!(state(store, ari).await, expected);
         assert_eq!(store.stamp(ari, "Another").await.unwrap(), None);
 
@@ -113,9 +113,9 @@ async fn an_item_and_its_stamp_come_together() {
         assert_eq!(state(store, bo).await, (0, 1, None));
 
         // Nothing happens if there's another stamp than expected.
-        let mut wrong_time = once.after;
+        let mut wrong_time = once.given().unwrap();
         wrong_time.stamped_at += 0.25;
-        let mut wrong_count = once.after;
+        let mut wrong_count = once.given().unwrap();
         wrong_count.times = 2;
         for before in [None, Some(wrong_time), Some(wrong_count)] {
             let stamp = StampChange::new(QUEST, before, NOON + 9.0);
@@ -123,11 +123,46 @@ async fn an_item_and_its_stamp_come_together() {
             assert_eq!(store.move_items(ari, &wrong).await.unwrap(), None);
             assert_eq!(state(store, ari).await, expected);
         }
-        let twice = StampChange::new(QUEST, Some(once.after), NOON + 9.0);
+        let twice = StampChange::new(QUEST, once.after, NOON + 9.0);
         let taken = take(store, ari, second, twice.clone()).await;
         assert!(store.move_items(ari, &taken).await.unwrap().is_some());
-        assert_eq!(state(store, ari).await, (2, 0, Some(twice.after)));
-        assert_eq!(twice.after.times, 2);
+        assert_eq!(state(store, ari).await, (2, 0, twice.after));
+        assert_eq!(twice.given().unwrap().times, 2);
+
+        // Taking an item can't erase a stamp.
+        let third = place(store).await;
+        let erases = take(store, ari, third, StampChange::erase(QUEST, twice.after)).await;
+        assert!(store.move_items(ari, &erases).await.is_err());
+        assert_eq!(state(store, ari).await, (2, 1, twice.after));
+    }
+}
+
+/// Only for those who have the quest, and never more than it asks for.
+#[tokio::test]
+async fn kills_are_counted() {
+    for store in stores() {
+        let store = store.as_ref();
+        let (ari, bo) = (add(store, "Ari").await, add(store, "Bo").await);
+        assert_eq!(store.count_kill(ari, QUEST, 3, NOON).await.unwrap(), None);
+        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), None);
+        let axe = place(store).await;
+        let begun = StampChange::set(QUEST, None, 0, NOON);
+        let taken = take(store, ari, axe, begun.clone()).await;
+        assert!(store.move_items(ari, &taken).await.unwrap().is_some());
+        assert_eq!(store.stamp(ari, QUEST).await.unwrap(), begun.after);
+        for (seconds, kills) in [(1.0, 1), (2.0, 2), (3.0, 3), (4.0, 3)] {
+            let now = NOON + seconds;
+            let counted = store.count_kill(ari, QUEST, 3, now).await.unwrap();
+            assert_eq!(counted, Some(kills));
+            let stamp = Stamp {
+                times: kills,
+                stamped_at: now,
+            };
+            assert_eq!(store.stamp(ari, QUEST).await.unwrap(), Some(stamp));
+        }
+        for (id, quest) in [(ari, "Another"), (bo, QUEST)] {
+            assert_eq!(store.count_kill(id, quest, 3, NOON).await.unwrap(), None);
+        }
     }
 }
 
@@ -162,7 +197,7 @@ async fn stamps_survive_a_restart() {
     assert!(store.move_items(ari, &taken).await.unwrap().is_some());
     assert_eq!(other.move_items(ari, &taken).await.unwrap(), None);
     drop((store, other));
-    assert_eq!(state(&dir.open(), ari).await, (1, 0, Some(stamp.after)));
+    assert_eq!(state(&dir.open(), ari).await, (1, 0, stamp.after));
 }
 
 async fn placements(store: &dyn Store) -> Vec<PlacementRecord> {
@@ -236,7 +271,7 @@ fn the_databases_refuse_rows_that_cannot_be() {
         assert!(world.execute(&update, []).is_err(), "{change}");
     }
     let shard = dir.database("shard.db");
-    for row in ["1, '', 0, 1.0", "1, 'a', 1, 'now'", "1, NULL, 1, 1.0"] {
+    for row in ["1, '', -1, 1.0", "1, 'a', 1, 'now'", "1, NULL, 1, 1.0"] {
         let insert = format!("INSERT INTO character_stamps VALUES ({row})");
         assert!(shard.execute(&insert, []).is_err(), "{row}");
     }

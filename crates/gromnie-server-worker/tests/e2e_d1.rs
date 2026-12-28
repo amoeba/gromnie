@@ -14,8 +14,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use asheron_rs::enums::{
-    C2SMessage, ConfirmationType, ContractId, ContractStage, GameAction, GameEvent,
-    PacketHeaderFlags, S2CMessage, SkillId,
+    AttackHeight, C2SMessage, CombatMode, ConfirmationType, ContractId, ContractStage, GameAction,
+    GameEvent, PacketHeaderFlags, S2CMessage, SkillId,
 };
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
@@ -2695,6 +2695,86 @@ async fn worker_d1_hands_in_items_once() {
     let stamps = "BartenderFound11111 PathwardenComplete1 PathwardenFound11111";
     assert_eq!(left, Ok((0, 1, stamps.to_string())));
     drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
+/// D1 has to accept the schema for quests that count kills. It begins one, counts, and ends
+/// it with one stamp more and the counter gone.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_counts_kills() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-kills",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("kills", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    drop(enter(port, "ari", "Ari").await);
+    drop(worker);
+    let [_, _, _, _, _, guard, ..] = npcs::temporary();
+    let mukkir = monsters::all().pop().unwrap();
+    let world = file_with(&persist, "monster_placements").expect("a world database");
+    let world = rusqlite::Connection::open(world).unwrap();
+    let place = "cell = 0xA9B40019, x = 84.0, z = 94.005, temporary = 0";
+    world
+        .execute_batch(&format!(
+            "UPDATE npc_placements SET {place}, y = 9.1 WHERE id = {0};
+             UPDATE monster_placements SET {place}, y = 8.1 WHERE id = {1};
+             UPDATE monster_definitions SET health = 1, melee_defense = 0, temporary = 0 WHERE class = {2};
+             UPDATE monster_attacks SET damage = 0, temporary = 0 WHERE class = {2};",
+            guard.id, mukkir.id, mukkir.class
+        ))
+        .unwrap();
+    drop(world);
+    let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
+    let stamps = || -> Option<String> {
+        let sql = "SELECT group_concat(quest || ' ' || times, ', ') FROM character_stamps";
+        shard.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+
+    let (worker, port) = start("counts");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let act = |action: GameAction, content: &[u32]| {
+        client.send(0xF7B1, &words(&[&[0, action as u32], content].concat()));
+    };
+    act(GameAction::CharacterLoginCompleteNotification, &[]);
+    act(GameAction::InventoryUseEvent, &[guard.id]);
+    client.wait_for(b"kill 15 of the Small Mukkir Fledglings");
+    let counter = &mukkir.quests[0].quest;
+    assert_eq!(stamps(), Some(format!("{counter} 0")));
+    act(
+        GameAction::CombatChangeCombatMode,
+        &[CombatMode::MELEE.bits()],
+    );
+    let attack = [mukkir.id, AttackHeight::Medium as u32, 0.0f32.to_bits()];
+    act(GameAction::CombatTargetedMeleeAttack, &attack);
+    client.wait_for(b"You have killed 1 Small Fledgling Mukkirs!");
+    assert_eq!(stamps(), Some(format!("{counter} 1")));
+    drop((client, worker));
+
+    let sql = "UPDATE character_stamps SET times = 15";
+    assert_eq!(shard.execute(sql, []), Ok(1));
+    let (worker, port) = start("rewards");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", FIRST_ID);
+    let use_event = GameAction::InventoryUseEvent as u32;
+    client.send(0xF7B1, &words(&[0, use_event, guard.id]));
+    client.wait_for(b"The Royal Guard grants you the");
+    let done = "KillTaskSmallFledglingMukkirCompleted0806 1";
+    assert_eq!(stamps(), Some(done.into()));
+    // At first, all 20 hours would be left.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    client.send(0xF7B1, &words(&[0, use_event, guard.id]));
+    client.wait_for(b"You may complete this quest again in 19h 59m");
+    drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);
 }
 

@@ -71,7 +71,7 @@ use crate::recipes::{self, RecipeRecord};
 use crate::rooms::{AllRooms, Rooms};
 use crate::skills::Skills;
 use crate::spells::{self, SpellRecord};
-use crate::stamps::{self, Stamp};
+use crate::stamps::{self, Stamp, StampChange};
 
 /// How many characters an account can have, as in retail. Deleted ones count
 /// until they're removed.
@@ -513,6 +513,17 @@ pub trait Store: Send + Sync + 'static {
         character_id: u32,
         quest: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>>;
+
+    /// Count one more kill for a quest that asks for `goal` of them. Returns how many there
+    /// are now, which is never more than that. If the character doesn't have a stamp for
+    /// the quest, it doesn't count, and this returns `None`.
+    fn count_kill<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+        goal: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>>;
 
     /// The contracts that a character has and the quests that they did, both in order. A
     /// hand-in can add to them.
@@ -1464,7 +1475,11 @@ impl Store for MemoryStore {
         character_id: u32,
         planned: &'a Move,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Moved>, StoreError>> + Send + 'a>> {
-        Box::pin(async move { lock(&self.items)?.change(character_id, planned) })
+        Box::pin(async move {
+            // Like the others
+            planned.stamp().map(StampChange::given).transpose()?;
+            lock(&self.items)?.change(character_id, planned)
+        })
     }
 
     fn make_deal<'a>(
@@ -1495,6 +1510,16 @@ impl Store for MemoryStore {
         quest: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Stamp>, StoreError>> + Send + 'a>> {
         Box::pin(async move { Ok(lock(&self.items)?.stamp(character_id, quest)) })
+    }
+
+    fn count_kill<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+        goal: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.items)?.count_kill(character_id, quest, goal, now)) })
     }
 
     fn tracked(

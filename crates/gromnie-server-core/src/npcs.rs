@@ -133,11 +133,12 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// that. The ground there is flat, 94 m high. The others are retail's: what they are
 /// like and where they stand is from retail captures. Flinrala and Buckminster are in
 /// the inn. Retail's also wore clothes. The three after her turned to every player there, so
-/// where they look before that is from ACE's data.
+/// where they look before that is from ACE's data. The Royal Guard stands east of the town. His
+/// level and health are ACE's.
 ///
 /// The last three are in a building south of Holtburg. All about them is from the captures,
 /// where each appeared 1,400 times.
-pub fn temporary() -> [NpcRecord; 8] {
+pub fn temporary() -> [NpcRecord; 9] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -226,6 +227,22 @@ pub fn temporary() -> [NpcRecord; 8] {
         emotes: npc_emotes::thorolf(),
         ..alcott.clone()
     };
+    let royal_guard = NpcRecord {
+        id: 0x7EDE_E005,
+        class: 33805,
+        name: "Royal Guard".into(),
+        template: "Guard".into(),
+        level: 15,
+        health: 20,
+        cell: 0xAAB3_000C,
+        x: 25.9395,
+        y: 93.6577,
+        z: 116.005,
+        qw: 0.924758,
+        qz: 0.380555,
+        emotes: npc_emotes::royal_guard(),
+        ..alcott.clone()
+    };
     let item_and_war = NpcRecord {
         id: 0x7A9B_3008,
         class: 20215,
@@ -280,6 +297,7 @@ pub fn temporary() -> [NpcRecord; 8] {
         alcott,
         buckminster,
         thorolf,
+        royal_guard,
         item_and_war,
         life,
         creature,

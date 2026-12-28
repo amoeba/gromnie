@@ -495,6 +495,8 @@ mod tests {
             "Scroll of Heal Self",
             "Scroll of Imperil Other",
             "Scroll of Drain Health Other I",
+            "Scroll of Focus Self",
+            "Scroll of Willpower Self",
             "Scroll of Invulnerability Self",
             "Aura of Blood Drinker Self",
             "Scroll of Shock Wave",

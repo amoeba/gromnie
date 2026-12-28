@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use asheron_rs::enums::{
-    Command, EnchantmentTypeFlags, PropertyInt, SkillAdvancementClass, SkillId,
+    AttributeId, Command, EnchantmentTypeFlags, PropertyInt, SkillAdvancementClass, SkillId,
     SpellBookFilterOptions, SpellCategory,
 };
 use serde::{Deserialize, Serialize};
@@ -75,7 +75,7 @@ pub struct SpellRecord {
     /// For how many seconds.
     pub lasts: u32,
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
-    /// number, and for the damage of a weapon, that of `PropertyInt::WeaponAuraDamage`.
+    /// number, for an attribute that of `AttributeId`, and for the damage of a weapon, that of `PropertyInt::WeaponAuraDamage`.
     pub stat: u32,
     pub stat_key: u32,
     /// How much it adds, or takes if it's below 0.
@@ -93,14 +93,17 @@ pub(crate) enum SpellEffect {
     DrainHealth = 3,
     /// Throws a bolt that hurts someone else.
     Bolt = 4,
-    /// Changes one of the caster's skills, or the damage of their weapons, for some time.
+    /// Changes one of the caster's skills or attributes, or the damage of their weapons, for
+    /// some time.
     EnchantSelf = 5,
     /// Changes the armor of someone else for some time.
     Imperil = 6,
 }
 
-/// `SkillUpYellow`, `HealthUpRed`, `HealthDownRed`, `ShieldDownGrey` and `EnchantUpRed` in
-/// ACE's `PlayScript`. asheron-rs has no names for these.
+/// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `HealthUpRed`, `HealthDownRed`,
+/// `ShieldDownGrey` and `EnchantUpRed` in ACE's `PlayScript`. asheron-rs has no names for these.
+const ATTRIBUTE_UP_BLUE: u32 = 0x0E;
+const ATTRIBUTE_UP_PURPLE: u32 = 0x10;
 const SKILL_UP_YELLOW: u32 = 0x16;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
@@ -129,7 +132,9 @@ impl SpellRecord {
             Bolt => self.bolt().is_some(),
             EnchantSelf => {
                 let change = self.change();
-                (change.is_of_skill() || change.is_of_weapon()) && self.lasts > 0
+                let is_known =
+                    change.is_of_skill() || change.is_of_attribute() || change.is_of_weapon();
+                is_known && self.lasts > 0
             }
             Imperil => self.change().is_of_armor() && self.lasts > 0,
             HealSelf | Harm | DrainHealth => true,
@@ -341,12 +346,35 @@ pub fn temporary() -> [SpellRecord; 20] {
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
 /// else followed at once. Those of Shock Wave I are from 76 bolts of level I, those of
-/// Invulnerability Self I from 30 other spells of level I on the caster, and those of
+/// Invulnerability Self I, Focus Self I and Willpower Self I from 30 other spells of level I
+/// on the caster, and those of
 /// Imperil Other I from about 200 spells with the same gesture. Aura of Blood Drinker Self I
 /// has the gesture and the times of Invulnerability Self I, which the one cast of it in the
 /// captures fits: 0.44 and 1.06.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, HealSelf, Imperil};
+    let on_attribute =
+        |attribute: AttributeId, category: SpellCategory, words: &str, script, spell| SpellRecord {
+            effect: EnchantSelf as u32,
+            mana: 15,
+            loss: 0.01,
+            power: 1,
+            words: words.into(),
+            gesture: Command::MagicSelfHead as u32,
+            lands: 0.45,
+            recovers: 1.08,
+            script,
+            category: category as u16,
+            lasts: 1800,
+            stat: (EnchantmentTypeFlags::ATTRIBUTE
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            stat_key: attribute as u32,
+            points: 10.0,
+            ..spell
+        };
     match spell.id {
         6 => SpellRecord {
             effect: HealSelf as u32,
@@ -419,6 +447,20 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: -20.0,
             ..spell
         },
+        1421 => on_attribute(
+            AttributeId::Focus,
+            SpellCategory::FocusRaising,
+            "Malar Caril",
+            ATTRIBUTE_UP_PURPLE,
+            spell,
+        ),
+        1445 => on_attribute(
+            AttributeId::Self_,
+            SpellCategory::SelfRaising,
+            "Malar Casith",
+            ATTRIBUTE_UP_BLUE,
+            spell,
+        ),
         BLOOD_DRINKER => SpellRecord {
             effect: EnchantSelf as u32,
             mana: 10,

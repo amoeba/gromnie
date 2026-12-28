@@ -534,32 +534,32 @@ impl CharacterStats {
 
     /// How good the character is at a skill that it has trained.
     pub fn skill_level(&self, skill: &SkillInfo) -> Option<u32> {
-        let level = self.base_skill_level(skill)?;
-        Some(self.enchantments.skill(skill.id, level))
+        self.skills.get(skill.id)?;
+        Some(self.untrained_level(skill))
     }
 
     /// The same without enchantments, which the client adds itself.
     pub(crate) fn base_skill_level(&self, skill: &SkillInfo) -> Option<u32> {
-        let stat = self.skills.get(skill.id)?;
-        let points = stat.innate_points() + u32::from(stat.ranks());
-        Some(self.attributes_share(skill).saturating_add(points))
+        self.skills.get(skill.id)?;
+        Some(self.skill_points(skill, |index| self.attributes[index].base()))
     }
 
     /// The same for a skill that also works without training. Then only the attributes
     /// count, and enchantments.
     pub(crate) fn untrained_level(&self, skill: &SkillInfo) -> u32 {
-        let level = self.base_skill_level(skill);
-        let level = level.unwrap_or_else(|| self.attributes_share(skill));
+        let level = self.skill_points(skill, |index| self.attribute(index));
         self.enchantments.skill(skill.id, level)
     }
 
-    /// What the character's attributes add to a skill.
-    fn attributes_share(&self, skill: &SkillInfo) -> u32 {
-        let attribute = |index: &usize| self.attributes[*index].base();
-        let sum = skill.attributes.iter().map(attribute);
+    /// What these attributes and the training add up to for a skill.
+    fn skill_points(&self, skill: &SkillInfo, attribute: impl Fn(usize) -> u32) -> u32 {
+        let sum = skill.attributes.iter().map(|index| attribute(*index));
         let sum = sum.fold(0, u32::saturating_add);
         // Rounded to the nearest, and halves up
-        sum.saturating_add(skill.divisor / 2) / skill.divisor
+        let share = sum.saturating_add(skill.divisor / 2) / skill.divisor;
+        let stat = self.skills.get(skill.id);
+        let points = stat.map_or(0, |it| it.innate_points() + u32::from(it.ranks()));
+        share.saturating_add(points)
     }
 
     /// How good the character is with each kind of `ONE_HANDED`. Without training, only

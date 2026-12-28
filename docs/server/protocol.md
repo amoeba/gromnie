@@ -166,7 +166,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Movement | Action | `MovementMoveToState`, `MovementAutonomousPosition`, `MovementJump` |
 | Movement | S2C | `MovementPositionEvent`, `MovementSetObjectMovement`, `MovementVectorUpdate` |
 | Titles | Action | `SocialSetDisplayCharacterTitle` |
-| Titles | Event | `SocialCharacterTitleTable`, `SocialAddOrSetCharacterTitle` |
+| Titles | Event | `SocialCharacterTitleTable`, `SocialAddOrSetCharacterTitle`, `CommunicationTransientString` |
 | Character info | Action | `CharacterQueryAge`, `CharacterQueryBirth` |
 | Character info | Event | `CharacterQueryAgeResponse` |
 | Examining players | Action | `ItemAppraise` |

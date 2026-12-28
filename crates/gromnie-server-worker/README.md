@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Scroll of Heal Self (1556), Scroll of Imperil Other (1778), Scroll of Drain Health Other I (1859), Scroll of Invulnerability Self (1585), Aura of Blood Drinker Self (1588) and Scroll of Shock Wave (1641), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Scroll of Heal Self (1556), Scroll of Imperil Other (1778), Scroll of Drain Health Other I (1859), Scroll of Focus Self (1776), Scroll of Willpower Self (1837), Scroll of Invulnerability Self (1585), Aura of Blood Drinker Self (1588) and Scroll of Shock Wave (1641), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -216,9 +216,20 @@ And these actions:
   has to be the last step. After the name of the quest, there can be an `@` and more
   text: then it goes on with the rows that have all of that as their `quest`.
 - 22: stamp the player for the quest in `text`. There can be two different ones at
-  most in one talk, also after a question.
+  most in one talk, also after a question. 70 and 31 count as well.
+- 30: ask whether the player did the quest in `text` at least `min` and at most `max` times,
+  and go on like 21, with 12 if they did.
+- 70: from now on, the player did the quest in `text` this `amount` of times. With 0, a
+  quest that counts kills begins.
+- 31: erase the stamp for the quest in `text`.
+- 49: give experience for the player's level: `percent` of what there is between it and the
+  next one, where 1 is all of that, at least `min` and at most `max`. 0 is no limit.
+- 34: give the player the title with the number `amount`.
 - 119: give the player the contract with the number `amount`, if it's in
   `contract_definitions`.
+
+After a question about a quest, `%tqt` in `text` stands for how long the player has to wait
+until they can do it again, `%tqc` for how often they did it, and `%tqm` for its limit.
 
 If a step can't work, the server leaves out everything that leads to it and logs that
 (`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do any of
@@ -250,6 +261,9 @@ crossbow or atlatl), and arrows for it. It shoots with those instead of its atta
 corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its coordination,
 and `home_radius` is how far away a player can get before it gives them up, as it never
 leaves its place.
+`monster_quests` has the quests that count how many of a class someone killed. It counts for
+players who have a stamp for the `quest`, up to its `max_solves` in `quest_definitions`. A
+monster whose quest isn't there, or has no limit, doesn't appear.
 `missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
 two thirds of it.
@@ -331,12 +345,11 @@ bar. Changes to these apply to the next character that's created.
 `effect` says what casting the spell does: 1 heals the caster, 2 takes health from the
 target, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
 in `crates/gromnie-server-core/src/bolts.rs`. The target of 2, 3 and 4 is a monster, or a
-Player Killer Lite if the caster is one too. 5 changes one of the caster's skills or the
+Player Killer Lite if the caster is one too. 5 changes one of the caster's skills or attributes, or the
 damage of any weapon that they hold, but not of bare hands, and 6 a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
 say what changes, and `category` which spells are of the same sort: they're the numbers that
-clients get, as in ACE. For a skill, `stat_key` is its number, and for the damage of weapons it's
-360 (`WeaponAuraDamage`). The server doesn't use `category` itself yet, so different spells
-that change the same skill, or the damage of weapons, add up. With an `effect` of 0, nobody can cast the spell. The other columns
+clients get, as in ACE. For a skill, `stat_key` is its number, for an attribute 1 to 6 (Strength, Endurance, Quickness, Coordination, Focus and Self), and for the damage of weapons it's
+360 (`WeaponAuraDamage`). Of several spells of a `category`, only the one with the most `power` works. With an `effect` of 0, nobody can cast the spell. The other columns
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,
