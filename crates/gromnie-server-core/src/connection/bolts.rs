@@ -3,6 +3,7 @@
 //!
 //! All of this is what retail servers sent for them in January 2017.
 
+use std::f32::consts::PI;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
@@ -15,6 +16,7 @@ use super::Connection;
 use super::items::{ANIMATION_FRAME, Place, SPELL, describe as describe_item};
 use super::npcs::{Creature, EFFECT_TABLE, POSITION, SETUP, SOUND_TABLE, describe_creature};
 use crate::bolts::{Bolt, Path};
+use crate::bows::is_thrown;
 use crate::items::{Definition, Item, ON_GROUND, Stack};
 use crate::looks::tables::plain_description;
 use crate::movement::INSTANCE_SEQUENCE;
@@ -24,6 +26,7 @@ use crate::world::flights::{Flying, Missile};
 // Which other fields a PhysicsDesc has. asheron-rs has no names for them. These are from
 // ACE's PhysicsDescriptionFlag.cs.
 const VELOCITY: u32 = 0x4;
+const OMEGA: u32 = 0x10;
 const FRICTION: u32 = 0x100;
 const ELASTICITY: u32 = 0x200;
 const DEFAULT_SCRIPT: u32 = 0x2000;
@@ -36,6 +39,12 @@ const EXPLODE: i32 = 5;
 const PROJECTILE_COLLISION: u32 = 0x5A;
 /// How strong these are for a spell of level I.
 const INTENSITY: f32 = 0.0;
+
+/// How fast something thrown turns over in the air, in radians per second: twice around. So
+/// did all 237 Throwing Daggers that flew in the captures.
+///
+/// TODO: Other things turned only once a second.
+const SPIN: f32 = 4.0 * PI;
 
 /// What a bolt is from start to end.
 const STATE: PhysicsState = PhysicsState::MISSLE
@@ -127,6 +136,15 @@ fn describe_arrow(flying: &Flying, arrow: &Arc<Definition>) -> ItemCreateObject 
         | PhysicsState::PATH_CLIPPED
         | PhysicsState::GRAVITY
         | PhysicsState::INELASTIC;
+    if is_thrown(arrow) {
+        body.flags |= OMEGA;
+        body.state.remove(PhysicsState::ALIGN_PATH);
+        body.omega = Some(Vector3 {
+            x: SPIN,
+            y: 0.0,
+            z: 0.0,
+        });
+    }
     set_in_motion(body, path);
     object
 }

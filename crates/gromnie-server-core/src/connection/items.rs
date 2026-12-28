@@ -1106,6 +1106,20 @@ impl Connection {
         }
     }
 
+    /// The player just threw one of this stack, and takes the next one.
+    pub(super) fn build_hand_emptied(&mut self, stack: u32) -> Vec<Vec<u8>> {
+        self.flow.out_of_hand = Some(stack);
+        self.build_item_taken(stack)
+    }
+
+    /// The player has the next one, unless the stack is elsewhere by now.
+    pub(super) fn build_hand_filled(&mut self, stack: u32) -> Vec<Vec<u8>> {
+        match self.flow.out_of_hand.take_if(|id| *id == stack) {
+            Some(_) => self.build_in_hand(stack, NOCKED),
+            None => Vec::new(),
+        }
+    }
+
     /// The player doesn't wear or hold an item anymore. Where it's now comes after
     /// this.
     pub(super) fn build_taken_off(&mut self, id: u32, slots: EquipMask) -> Vec<Vec<u8>> {
@@ -1115,6 +1129,7 @@ impl Connection {
             outputs.extend(self.build_item_taken(id));
         }
         outputs.extend(self.build_unnocked(id));
+        self.flow.out_of_hand.take_if(|stack| *stack == id);
         outputs
     }
 

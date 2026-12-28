@@ -1,9 +1,7 @@
-//! Bows, crossbows and atlatls: what new characters get, and how long it takes to have an
-//! arrow ready.
-//!
-//! TODO: Thrown weapons.
+//! Bows, crossbows, atlatls and thrown weapons: what new characters get, and how long it
+//! takes to have an arrow ready.
 
-use asheron_rs::enums::{AmmoType, Command, HeritageGroup, SkillId, Sound};
+use asheron_rs::enums::{AmmoType, Command, EquipMask, HeritageGroup, SkillId, Sound};
 
 use crate::bolts::Ballistics;
 use crate::combat::{coordination_factor, strength_factor, swing_speed};
@@ -20,6 +18,9 @@ pub(crate) const TRAINING_ATLATL: u32 = 12746;
 /// Its name is just "Atlatl Dart".
 pub(crate) const TRAINING_DART: u32 = 31715;
 
+/// Nobody starts with it.
+pub(crate) const THROWING_DAGGER: u32 = 315;
+
 /// What some monsters shoot with. Players can't have one: see its definition.
 pub(crate) const YUMI: u32 = 23735;
 
@@ -30,11 +31,17 @@ pub(crate) enum Launcher {
     Bow,
     Crossbow,
     Atlatl,
+    /// Something that's thrown itself, a stack of which is in the hand.
+    Thrown,
 }
 
 impl Launcher {
-    /// By the ammunition that it takes. `None` if it takes none.
+    /// By the ammunition that it takes. A missile weapon that takes none is thrown.
     pub(crate) fn of(definition: &Definition) -> Option<Self> {
+        if definition.ammunition_type.is_none() {
+            let is_thrown = definition.slots == Some(EquipMask::MISSILE_WEAPON.bits());
+            return is_thrown.then_some(Self::Thrown);
+        }
         let kinds = [
             (AmmoType::ARROW, Self::Bow),
             (AmmoType::BOLT, Self::Crossbow),
@@ -50,7 +57,7 @@ impl Launcher {
         match self {
             Self::Bow => 0.507,
             Self::Crossbow => 0.47,
-            Self::Atlatl => 0.698,
+            Self::Atlatl | Self::Thrown => 0.698,
         }
     }
 
@@ -61,17 +68,18 @@ impl Launcher {
         let seconds = match self {
             Self::Bow => 0.333,
             Self::Crossbow => 0.274,
-            Self::Atlatl => 0.733,
+            Self::Atlatl | Self::Thrown => 0.733,
         };
         at_speed(quickness, weapon_time, seconds)
     }
 
-    /// The same for the next arrow after a shot. Only for atlatls, there's a shorter link
-    /// from aiming to `Reload`, which fits the captures: 0.36 s at double speed.
+    /// The same for the next arrow after a shot. Only for what's thrown, also with an atlatl,
+    /// there's a shorter link from aiming to `Reload`, which fits the captures: 0.36 s at
+    /// double speed.
     pub(crate) fn reload(self, quickness: u32, weapon_time: u32) -> (f32, f64) {
         match self {
             Self::Bow | Self::Crossbow => self.load(quickness, weapon_time),
-            Self::Atlatl => at_speed(quickness, weapon_time, 0.667),
+            Self::Atlatl | Self::Thrown => at_speed(quickness, weapon_time, 0.667),
         }
     }
 
@@ -82,6 +90,7 @@ impl Launcher {
             Self::Bow => 0.739,
             Self::Crossbow => 1.262,
             Self::Atlatl => 0.733,
+            Self::Thrown => 0.978,
         }
     }
 
@@ -89,29 +98,34 @@ impl Launcher {
     pub(crate) fn aiming_time(self, aim: Aim) -> f64 {
         match self {
             Self::Bow | Self::Crossbow => aim.seconds(),
-            Self::Atlatl => 0.4,
+            Self::Atlatl | Self::Thrown => 0.4,
         }
     }
 
     /// What everyone near hears when it's shot. In the captures, there was none for all 155
-    /// shots with atlatls. ACE sends `ThrownWeaponRelease1`.
+    /// shots with atlatls and 309 throws. ACE sends `ThrownWeaponRelease1`.
     pub(crate) fn sound(self) -> Option<Sound> {
         match self {
             Self::Bow => Some(Sound::BowRelease),
             Self::Crossbow => Some(Sound::CrossbowRelease),
-            Self::Atlatl => None,
+            Self::Atlatl | Self::Thrown => None,
         }
     }
 
-    /// What someone's attributes multiply the damage by. Darts are thrown with strength:
+    /// What someone's attributes multiply the damage by. Things are thrown with strength:
     /// this is from ACE (`GetAttributeMod` in `Creature_Combat.cs`), and not checked in the
     /// captures.
     pub(crate) fn damage_factor(self, strength: u32, coordination: u32) -> f32 {
         match self {
             Self::Bow | Self::Crossbow => coordination_factor(coordination),
-            Self::Atlatl => strength_factor(strength),
+            Self::Atlatl | Self::Thrown => strength_factor(strength),
         }
     }
+}
+
+/// Whether it's thrown itself.
+pub(crate) fn is_thrown(definition: &Definition) -> bool {
+    Launcher::of(definition) == Some(Launcher::Thrown)
 }
 
 /// How fast someone does what takes so many seconds, and how many it takes them.
@@ -255,13 +269,14 @@ mod tests {
     }
 
     /// The medians of the captures at double speed: 0.19 s with a crossbow, and 0.36 s with
-    /// an atlatl. They're a bit longer than the motions, as with bows.
+    /// an atlatl, and 0.37 s with thrown weapons. They're a bit longer than the motions, as with bows.
     #[test]
     fn each_kind_takes_its_own_time_to_reload() {
         for (launcher, seconds) in [
             (Launcher::Bow, 0.167),
             (Launcher::Crossbow, 0.137),
             (Launcher::Atlatl, 0.333),
+            (Launcher::Thrown, 0.333),
         ] {
             let (speed, time) = launcher.reload(1000, 0);
             assert_eq!(speed, 2.0);
@@ -277,6 +292,7 @@ mod tests {
             (Launcher::Bow, [0.067, 0.6]),
             (Launcher::Crossbow, [0.067, 0.6]),
             (Launcher::Atlatl, [0.4, 0.4]),
+            (Launcher::Thrown, [0.4, 0.4]),
         ] {
             for (aim, time) in [level, steep].into_iter().zip(times) {
                 let taken = launcher.aiming_time(aim);
