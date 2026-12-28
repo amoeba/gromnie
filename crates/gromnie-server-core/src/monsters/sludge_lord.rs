@@ -20,9 +20,6 @@
 
 use super::{KnownSpellRecord, MonsterRecord};
 
-/// How big it is, compared to its setup, which is also the Mud Golem's.
-const SCALE: f32 = 2.0;
-
 /// The Sludge Lord, from what it has in common with the Mud Golem.
 pub(super) fn monster(golem: MonsterRecord) -> MonsterRecord {
     // Acid Stream II and Shock Wave II. The golem has two spells as well.
@@ -42,10 +39,9 @@ pub(super) fn monster(golem: MonsterRecord) -> MonsterRecord {
         strength: 100,
         quickness: 30,
         run: 40,
-        radius: golem.radius / golem.scale * SCALE,
         experience: 3500,
         spells: spells.collect(),
-        scale: SCALE,
+        scale: 2.0,
         cell: 0xA7BF_0027,
         x: 111.304,
         y: 157.733,

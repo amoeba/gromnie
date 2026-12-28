@@ -268,13 +268,16 @@ async fn a_golem_that_does_not_cast_runs_and_swings() {
 #[tokio::test]
 async fn a_sludge_lord_casts_a_shock_wave_of_level_two() {
     let lord = casting("Mud Golem Sludge Lord", 65, 10.0);
-    let mut fight = Fight::with(lord).await;
+    let mut fight = Fight::with(lord.clone()).await;
     let flies = fight.until(|it| matches!(it, Flies(..)));
-    let Some(Flies(_, start, _)) = flies.last() else {
-        panic!("{flies:?}");
-    };
+    let start = flies.iter().find_map(|it| match it {
+        Flies(_, start, _) => Some(start),
+        _ => None,
+    });
+    let start = start.unwrap();
     // It's twice as big as its setup.
     assert!((start[2] - SPAWN[2] - 2.78).abs() < 0.001, "{start:?}");
+    assert!((lord.y - start[1] - 2.4).abs() < 0.001, "{start:?}");
     let hits = fight.until(is_text);
     let Some(Reads(ChatFragmentType::Magic, text)) = hits.iter().find(|it| is_text(it)) else {
         panic!("{hits:?}");
