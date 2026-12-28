@@ -340,8 +340,8 @@ impl Definition {
         })
     }
 
-    /// What it does when it's shot, and the kind of damage. `None` for anything else than
-    /// ammunition.
+    /// What it does when it's shot, and the kind of damage. `None` for anything but
+    /// ammunition and things to throw.
     pub(crate) fn missile_damage(&self) -> Option<(Damage, DamageType)> {
         let damage = Damage {
             most: self.damage? as f32,

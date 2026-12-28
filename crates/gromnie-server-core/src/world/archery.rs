@@ -1,4 +1,5 @@
-//! Archers in their stance: they raise the bow, and put an arrow on it.
+//! Archers in their stance: they raise the bow, and put an arrow on it, or take the next one
+//! to throw.
 //!
 //! Nothing here runs by itself: `State::go_on_nocking` does what's due.
 

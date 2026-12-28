@@ -32,7 +32,8 @@ fn for_fights(items: &[Item]) -> impl Iterator<Item = &Item> {
     items.filter(move |item| item.worn_in().is_some_and(is_for_fights))
 }
 
-/// What others see in someone's hands: each item, its slots, and which hand it's in.
+/// What others see in someone's hands: each item, its slots, and which hand it's in. While
+/// someone takes the next one to throw, the stack isn't there.
 fn in_hands(
     session: &Session,
 ) -> impl Iterator<Item = (&Item, EquipMask, (ParentLocation, Placement))> {

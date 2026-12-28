@@ -234,7 +234,8 @@ impl Inventory {
         self.exchange(vec![item], &[])
     }
 
-    /// Shoot one of the arrows with this ID, which the character wears.
+    /// Shoot one of the arrows with this ID, which the character wears, or throw one of what
+    /// it holds.
     pub(crate) fn shoot(&self, id: u32) -> Result<Exchange, NoDeal> {
         let worn = self.items.iter().find(|item| item.id == id);
         let worn = worn.filter(|item| match item.worn_in() {
