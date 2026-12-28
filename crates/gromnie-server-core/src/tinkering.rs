@@ -1,9 +1,11 @@
 //! Tinkering: using a full bag of salvage on an item makes that better, or destroys it.
 //!
 //! The chance is ACE's (`GetTinkerChance` in `RecipeManager.cs`), which has it from a
-//! calculator that players made. No official formula is known. It explains the chances of
-//! one item's 7th to 10th tinkering in the retail captures to within about 2 points. What
-//! the materials do and what they need is from ACE and the ACE-World database, v0.9.296.
+//! calculator that players made, but without its factor for each material. In the retail
+//! captures, clients were told the difficulty of each success, and that's 10 for all
+//! materials: 127 of 127 fit within 1 point, where ACE has 12 for steel and 11 for pine.
+//! What the materials do and what they need is from ACE and the ACE-World database,
+//! v0.9.296.
 //!
 //! TODO: the other materials, and imbues.
 
@@ -34,8 +36,6 @@ enum Effect {
 pub(crate) struct Tinkering {
     pub(crate) skill: &'static SkillInfo,
     effect: Effect,
-    /// How hard the material is to use.
-    hardness: u32,
     /// The average of the bag, and that of the item.
     bag: f64,
     item: u32,
@@ -62,10 +62,10 @@ pub(crate) fn find(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>
 }
 
 fn plan(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>> {
-    let (skill, hardness, effect) = match bag.own.as_ref()?.material()? {
-        MaterialType::Steel if takes_steel(item) => (SkillId::ArmorTinkering, 12, Effect::Armor),
+    let (skill, effect) = match bag.own.as_ref()?.material()? {
+        MaterialType::Steel if takes_steel(item) => (SkillId::ArmorTinkering, Effect::Armor),
         MaterialType::Pine if item.definition.value > 0 => {
-            (SkillId::ItemTinkering, 11, Effect::LowerValue)
+            (SkillId::ItemTinkering, Effect::LowerValue)
         }
         _ => return None,
     };
@@ -83,7 +83,6 @@ fn plan(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>> {
     Some(Ok(Tinkering {
         skill: skills::info(skill as u32)?,
         effect,
-        hardness,
         bag: bag.average_workmanship()?.into(),
         item: workmanship,
         tinkers,
@@ -115,8 +114,8 @@ impl Tinkering {
         };
         let first = 5.0 + 2.0 * f64::from(self.item) - self.bag * help / 5.0;
         let attempt = ATTEMPTS.get(self.tinkers as usize).unwrap_or(&45);
-        // Negative ones become 0.
-        (f64::from(self.hardness) * first * f64::from(*attempt) / 10.0).floor() as u32
+        // Times 10, and by tenths. Negative ones become 0.
+        (first * f64::from(*attempt)).floor() as u32
     }
 
     /// The item after this player tinkered it. `None` if that's impossible.
@@ -183,22 +182,31 @@ mod tests {
         Tinkering {
             skill: skills::info(SkillId::ArmorTinkering as u32).unwrap(),
             effect: Effect::Armor,
-            hardness: 12,
             bag,
             item,
             tinkers,
         }
     }
 
-    /// Worked out by hand from ACE's formula
+    /// Difficulties of captured successes. The client is told them with the experience for
+    /// the skill.
     #[test]
-    fn it_gets_harder_with_each_attempt() {
-        // 60 + 24 * 7 - 12 * 7.5 * 2 / 5 = 192
-        assert_eq!(tinkering(7.5, 7, 0).difficulty(), 192);
-        assert_eq!(tinkering(7.5, 7, 1).difficulty(), 211);
-        assert_eq!(tinkering(7.5, 7, 9).difficulty(), 864);
-        // A worse bag helps half as much: 228 - 12 * 5 / 5
-        assert_eq!(tinkering(5.0, 7, 0).difficulty(), 216);
-        assert_eq!(tinkering(7.5, 7, 0).chance(192), 0.5);
+    fn it_is_as_hard_as_in_the_captures() {
+        for (bag, item, tinkers, difficulty) in [
+            (5.0, 7, 0, 180),
+            (5.0, 9, 1, 242),
+            (5.0, 8, 2, 260),
+            (7.36, 7, 3, 256),
+            (7.3, 7, 4, 321),
+            (7.6, 7, 5, 399),
+            (5.0, 8, 6, 600),
+            (5.0, 9, 7, 770),
+            (9.0, 6, 8, 536), // With brass
+            (5.0, 7, 9, 810),
+        ] {
+            let tinkering = tinkering(bag, item, tinkers);
+            assert_eq!(tinkering.difficulty(), difficulty, "{tinkering:?}");
+            assert_eq!(tinkering.chance(difficulty), 0.5);
+        }
     }
 }
