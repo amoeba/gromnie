@@ -153,7 +153,7 @@ fn encode_movement(id: u32, movement_data: MovementData) -> Vec<u8> {
     })
 }
 
-/// Someone swings, and turns to the target. That's all they do then.
+/// Someone swings, and turns to the target. Clients may also have them stay with it.
 fn describe_swing(strike: &Strike) -> MovementDataType0 {
     const TURNS: u32 = 0x40; // The flag for `turn_speed`
     let state = &strike.state;
@@ -164,10 +164,12 @@ fn describe_swing(strike: &Strike) -> MovementDataType0 {
     };
     let movement = state.sequences.movement;
     let mut data = describe_motion(&state.motion, vec![command], movement, state);
-    data.option_flags = MovementOption::StickToObject;
+    if strike.clings {
+        data.option_flags = MovementOption::StickToObject;
+        data.sticky_object = Some(ObjectId(strike.target));
+    }
     data.state.flags |= TURNS;
     data.state.turn_speed = Some(SWING_TURN_SPEED);
-    data.sticky_object = Some(ObjectId(strike.target));
     data
 }
 
@@ -476,14 +478,6 @@ impl Connection {
     /// Show the client someone who swings.
     pub(super) fn build_swing(&mut self, strike: &Strike) -> Vec<Vec<u8>> {
         let data = describe_swing(strike);
-        self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
-    }
-
-    /// The same for a monster. It turns to its target, but stays where it is.
-    pub(super) fn build_monster_swing(&mut self, strike: &Strike) -> Vec<Vec<u8>> {
-        let mut data = describe_swing(strike);
-        data.option_flags = MovementOption::None;
-        data.sticky_object = None;
         self.build_fighter(strike.by, &strike.state, MovementData::Type0(data))
     }
 

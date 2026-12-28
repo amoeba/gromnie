@@ -745,8 +745,7 @@ impl Connection {
                         if let Some(vitals) = progress.vitals {
                             stats.set_vitals(vitals);
                         }
-                        let looks = stats.looks.clone();
-                        let Ok(look) = self.load_look(looks, items.items()).await else {
+                        let Ok(look) = self.load_look(&stats, items.items()).await else {
                             outputs.extend(
                                 self.build_character_error(CharacterErrorType::EnterGameGeneric),
                             );

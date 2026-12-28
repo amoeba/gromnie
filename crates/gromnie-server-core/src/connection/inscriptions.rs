@@ -395,6 +395,7 @@ mod tests {
             "War Axe",
             "Ust",
             "Salvaged Steel",
+            "Salvaged Pine",
             "Training Shortbow",
             "Yumi",
             "Training Wand",

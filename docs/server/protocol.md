@@ -23,7 +23,8 @@ Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `CommunicationTextboxString` and `CommunicationWeenieErrorWithString`, which are
 listed under World entry, Seeing players and System messages. The options to accept
 gifts, and to ignore invitations to fellowships and trade requests, use `CharacterPlayerOptionChangedEvent` and
-`CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do options that only matter to the client, which
+`CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do the option to show
+the helmet, which also uses `ItemObjDescEvent`, and options that only matter to the client, which
 are only stored: see `options.rs`. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
@@ -224,9 +225,6 @@ those for what the player wanted: `ItemUseDone`, after `CommunicationWeenieError
 didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error.
 
 ## In scope, not supported yet
-
-What's missing of Monsters that move isn't in this table: as far as is known, that only
-needs messages from the other tables. Whoever builds that adds what else it needs.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |

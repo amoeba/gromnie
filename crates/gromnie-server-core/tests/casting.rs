@@ -140,6 +140,7 @@ fn answer((opcode, payload): &Received) -> Answer {
                 assert_eq!((how.bitmember, how.animation_speed), (0x41_EE0F, 1.0));
                 Turns(id, data.target_id.0)
             }
+            MovementData::Type7(_) => Other(*opcode), // A monster goes home.
             other => panic!("{other:?}"),
         };
     }
