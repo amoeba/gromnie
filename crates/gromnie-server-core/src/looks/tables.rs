@@ -263,7 +263,7 @@ impl Description {
     }
 
     /// `None` if there are more changes than fit in a message.
-    fn with_palette(self, base_palette: u32) -> Option<ObjDesc> {
+    pub(super) fn with_palette(self, base_palette: u32) -> Option<ObjDesc> {
         let palettes = self.palettes.into_iter();
         let subpalettes = palettes.map(|(id, (offset, num_colors))| Subpalette {
             palette: without_type(id),

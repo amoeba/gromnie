@@ -9,7 +9,9 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::{ItemSetState, ItemUpdateObject, QualitiesUpdateBool};
-use asheron_rs::types::{DataId, HookAppraisalProfile, ObjectId, PhysicsDesc, PublicWeenieDesc};
+use asheron_rs::types::{
+    DataId, HookAppraisalProfile, ObjDesc, ObjectId, PhysicsDesc, PublicWeenieDesc,
+};
 
 use super::Connection;
 use super::fixtures::describe;
@@ -52,15 +54,20 @@ fn state_changes(hung: &Hung) -> u16 {
 }
 
 /// Fill in what only hooks have. They look like what hangs there, and are called like it.
-///
-/// TODO: retail also showed the item's colors and textures.
+/// So do its colors and textures, except that only clothes have them so far.
 pub(super) fn describe_hook(
     fixture: &Fixture,
     hook: Hook,
     hung: &Hung,
+    looks: &mut ObjDesc,
     body: &mut PhysicsDesc,
     desc: &mut PublicWeenieDesc,
 ) {
+    let clothing = hung.clothing.as_deref().zip(hung.stack());
+    let described = clothing.and_then(|(clothing, stack)| clothing.describe(&stack.definition));
+    if let Some(described) = described {
+        *looks = described;
+    }
     body.state = state(hung);
     body.object_position_sequence = hung.changes;
     body.object_state_sequence = state_changes(hung);
@@ -223,6 +230,15 @@ impl Connection {
         self.drain_mailbox()
     }
 
+    /// Something is about to hang on a hook. If the store fails, it can't.
+    pub(super) async fn prepare_to_hang(&self, item: &Item) -> Result<(), WeenieError> {
+        let prepared = self.world.prepare_to_hang(&*self.store, item).await;
+        prepared.map_err(|err| {
+            self.log(&format!("STORE_ERROR clothing: {err}"));
+            WeenieError::ActionCancelled
+        })
+    }
+
     /// How many more items the house can have on its hooks, if the player looks at one.
     pub(super) fn hooks_left(&self) -> Option<usize> {
         self.presence.as_ref()?.hooks_left()
@@ -258,6 +274,8 @@ mod tests {
     use super::*;
     use crate::fixtures::temporary;
     use crate::items::definitions;
+    use crate::looks::clothing::{Clothing, Dye};
+    use crate::looks::tables::Changes;
 
     /// Hooks of Evensong Settlement in the retail captures, without the opcode: on a wall,
     /// on the floor, on the ceiling and in the yard. Nothing was on them.
@@ -275,6 +293,9 @@ mod tests {
     /// from the same. The owner's ID isn't the real one either.
     const HIDDEN: &str = "B9902B7B1100000081900000340000000601B9B2ACDCF242F628D842B85E0443F30435BF0000000000000000F30435BF2B0000348E0A00020000003F00000000010000000000000000000000A18000003A002032090057616C6C20486F6F6B00D625C0200002000095000000010A0000003000000000002041050001000050FFFFFFFF0200000000";
     const TURNED: &str = "04AB30DE781800000001000000";
+
+    /// A Cloth Cap, too.
+    const CAP: &str = "40B1047A110101017E00B905FA0600A30CC90E00810400000190020010000000670000000F004BA0029A3A42026B26439A19E5424CA8D0BE0000000000000000D2C669BF2B000034D300000200000000010000000000000000000000DE7900003A0020320900436C6F74682043617000D625C0200002000015000000010A0000003000000000002041110001000050FFFFFFFF0200000000";
 
     fn read(hex: &str) -> ItemCreateObject {
         let bytes: Vec<u8> = (0..hex.len())
@@ -323,25 +344,67 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_hook_looks_like_what_hangs_there() {
-        let mut retail = read(BUCKLER);
-        let mut fixture = hook(0x7B2B_3000);
-        let mut buckler = definitions::temporary().into_iter();
-        let mut buckler = buckler.find(|it| it.class == 44).unwrap();
-        // This one was made of something lighter.
-        buckler.burden = 221;
+    fn definition(class: u32) -> Definition {
+        let mut definitions = definitions::temporary().into_iter();
+        definitions.find(|it| it.class == class).unwrap()
+    }
+
+    fn hung(definition: Definition) -> Hung {
         let item = Item {
             id: 0x8000_0001,
-            stack: Stack::new(buckler, 1).unwrap(),
+            stack: Stack::new(definition, 1).unwrap(),
             container: 0,
             place: 0,
         };
-        let hung = Hung {
+        Hung {
             item: Some(Arc::new(item)),
             changes: 1,
             ..Hung::default()
+        }
+    }
+
+    /// The numbers are those of the client's data file.
+    #[test]
+    fn clothes_have_their_own_colors_and_textures() {
+        let retail = read(CAP);
+        let mut cap = definition(118);
+        // This one was lighter than ours, and had another color.
+        cap.burden = 12;
+        (cap.palette_template, cap.shade) = (Some(16), Some(0.6));
+        let dye = Dye {
+            palettes: vec![0x0400_05BB, 0x0400_05BA, 0x0400_05B9, 0x0400_05B5],
+            ranges: vec![(250, 6)],
         };
+        let changes = Changes {
+            textures: vec![(0, 0x0500_0CA3, 0x0500_0EC9)],
+            parts: vec![(0, 0x0100_0481)],
+        };
+        let clothing = Clothing {
+            fits: [(0x0200_00D3, changes)].into(),
+            colors: [(16, vec![dye])].into(),
+        };
+        let hung = Hung {
+            clothing: Some(Arc::new(clothing)),
+            ..hung(cap)
+        };
+        let mut fixture = hook(0x7B2B_3000);
+        fixture.id = retail.object_id.0;
+        let mut ours = describe(&fixture, Door::default(), &Tenancy::default(), &hung);
+        ours.physics_description.position = retail.physics_description.position.clone();
+        let desc = &mut ours.weenie_description;
+        desc.header |= super::super::fixtures::OWNER;
+        desc.owner_id = Some(ObjectId(0x5000_0001));
+        compare(ours, retail);
+    }
+
+    #[test]
+    fn a_hook_looks_like_what_hangs_there() {
+        let mut retail = read(BUCKLER);
+        let mut buckler = definition(44);
+        // This one was made of something lighter.
+        buckler.burden = 221;
+        let hung = hung(buckler);
+        let mut fixture = hook(0x7B2B_3000);
         fixture.id = retail.object_id.0;
         let mut ours = describe(&fixture, Door::default(), &Tenancy::default(), &hung);
         ours.physics_description.position = retail.physics_description.position.clone();
