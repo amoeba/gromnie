@@ -36,8 +36,6 @@ const TAPER: u32 = 20631;
 const SPADONE: u32 = 41512;
 const ROUND_SHIELD: u32 = 93;
 const BATTLE_AXE: u32 = 12740;
-const MACE: u32 = 12744;
-const HAND_AXE: u32 = 45534;
 
 async fn items(choice: Choice) -> Vec<ItemRecord> {
     let (server, store) = server();
@@ -159,25 +157,38 @@ async fn new_archers_start_with_the_weapon_of_their_heritage() {
     }
 }
 
-/// The weapons that the server lets nobody fight with yet aren't given to anyone.
+/// In the captures, someone started with 9 of these: see `starting`. The others are as in ACE.
 #[tokio::test]
 async fn new_fighters_start_with_the_weapon_of_their_heritage() {
-    const HEAVY: u32 = SkillId::HeavyWeapons as u32;
-    const LIGHT: u32 = SkillId::LightWeapons as u32;
-    const DUAL_WIELD: u32 = SkillId::DualWield as u32;
-    let heavy: &[_] = &[(HEAVY, TRAINED)];
-    let light: &[_] = &[(LIGHT, TRAINED)];
-    for heritage in [HeritageGroup::Lugian, HeritageGroup::Undead] {
-        assert_eq!(extra(heritage.clone(), heavy).await, [(BATTLE_AXE, 1)]);
-        assert_eq!(extra(heritage, light).await, [(HAND_AXE, 1)]);
+    const HEAVY: &[(u32, u32)] = &[(SkillId::HeavyWeapons as u32, TRAINED)];
+    const LIGHT: &[(u32, u32)] = &[(SkillId::LightWeapons as u32, TRAINED)];
+    const FINESSE: &[(u32, u32)] = &[(SkillId::FinesseWeapons as u32, TRAINED)];
+    // Dirk, Dagger and Knife, and so on
+    for (heritage, weapons) in [
+        (HeritageGroup::Aluvian, [12739, 45538, 45537]),
+        (HeritageGroup::Gharundim, [12743, 45550, 45549]),
+        (HeritageGroup::Sho, [12742, 45558, 45557]),
+        (HeritageGroup::Viamontian, [12747, 45554, 45553]),
+        (HeritageGroup::Shadowbound, [12742, 45558, 45557]),
+        (HeritageGroup::Penumbraen, [12742, 45558, 45557]),
+        (HeritageGroup::Gearknight, [12744, 45542, 45541]),
+        (HeritageGroup::Tumerok, [12745, 45546, 45545]),
+        (HeritageGroup::Lugian, [BATTLE_AXE, 45534, 45533]),
+        (HeritageGroup::Undead, [BATTLE_AXE, 45534, 45533]),
+        (HeritageGroup::Empyrean, [12747, 45554, 45553]),
+    ] {
+        for (skills, weapon) in [HEAVY, LIGHT, FINESSE].into_iter().zip(weapons) {
+            let extra = extra(heritage.clone(), skills).await;
+            assert_eq!(extra, [(weapon, 1)], "{heritage:?}");
+        }
     }
-    let mace = extra(HeritageGroup::Gearknight, heavy).await;
-    assert_eq!(mace, [(MACE, 1)]);
-    assert_eq!(extra(HeritageGroup::Aluvian, heavy).await, []);
     // One for each hand
     let both = extra(
         HeritageGroup::Lugian,
-        &[(HEAVY, TRAINED), (DUAL_WIELD, TRAINED)],
+        &[
+            (SkillId::HeavyWeapons as u32, TRAINED),
+            (SkillId::DualWield as u32, TRAINED),
+        ],
     );
     assert_eq!(both.await, [(BATTLE_AXE, 1); 2]);
 }

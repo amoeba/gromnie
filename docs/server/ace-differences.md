@@ -38,10 +38,14 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Endurance makes swings cheaper | 0.969 times at 100, 0.722 times at 200 (60,000 swings) | 0.896 and 0.688 times | `WorldObjects/Player_Combat.cs`, `GetStaminaMod` | #382 |
 | Stamina for a shot | The same whatever the accuracy, in about 1,600 shots | Less accuracy costs less | `WorldObjects/Player_Missile.cs` | #396 |
 | Backhands with a weapon for two hands | With less than half of the power bar: 13,180 of 13,210 swings with 40% to 50%, and only 55 of 31,200 with 50% to 60% | With less than 33% | `WorldObjects/Player_Melee.cs`, `GetSwingAnimation` | #465 |
+| Thrusts with one weapon that can also slash once | With less than a quarter of the power bar: 3,649 of 3,649 swings with 0.15 to 0.24, and none of 1,494 with 0.265 to 0.333 | With less than 33% | `WorldObjects/WorldObject_Weapon.cs`, `ThrustThreshold` | #535 |
+| Backhands with such a weapon | With up to three quarters of the power bar: 3,349 of 3,354 swings with 0.34 to 0.69, and none of 263 with 0.759 to 0.811 | With less than 66% | `WorldObjects/Player_Melee.cs`, `GetSwingAnimation` | #535 |
+| Backhands with one weapon that only slashes | With less than half of the power bar: 934 of 934 swings with 0.33 to 0.489, and none of 5,863 with 0.5 to 0.568 | With less than 33% | `WorldObjects/Player_Melee.cs`, `GetSwingAnimation` | #535 |
+| Weak punches with a weapon for the fists | With less than half of the power bar: 381 of 381 with 0.33 to 0.481, and none of 1,988 with 0.5 to 0.558 | With less than 33% | `WorldObjects/Player_Melee.cs`, `GetSwingAnimation` | #535 |
 | Which hand is next with a weapon in each, after another click | The other one: 3,268 of 3,347 times | The right one | `WorldObjects/Player_Melee.cs`, `HandleActionTargetedMeleeAttack` | #470 |
 | How fast swings are with a weapon in each hand | As fast as with one: 1.34 for a Trident, 1.48 for a Flaming Knife and 0.88 for a Morning Star, with and without a second weapon | 1.2 times as fast | `WorldObjects/Player_Melee.cs`, `DoSwingMotion` | #470 |
 | Whose speed counts with two different weapons | That of the one in the right hand, for both: 1,847 of 1,850 pairs of swings | Each hand has that of its own | `WorldObjects/WorldObject_Weapon.cs`, `GetWeaponSpeed` | #470 |
-| Thrusts with a weapon in each hand, if the weapons can also slash | With a third of the power bar: 982 of 983 swings of the right hand with 0.333. All with half of it or more were slashes, and the only one in between, with 0.41, a thrust | With less than 33% | `WorldObjects/WorldObject_Weapon.cs`, `ThrustThreshold` | #470 |
+| Thrusts with a weapon in each hand, if the weapons can also slash | With a third of the power bar: 982 of 983 swings of the right hand with 0.333. All 44 with 0.425 were slashes, and the only one in between, with 0.41, a thrust | With less than 33% | `WorldObjects/WorldObject_Weapon.cs`, `ThrustThreshold` | #470, #535 |
 | Where Blood Shreths and Hunter Shreths hit players | Always at medium height, in 324 of 324 hits, though they made high, medium and low attacks about equally often | At the height of the attack | `Entity/DamageEvent.cs`, `GetBodyPart` | #460 |
 | Damage with a fraction, when a player hits | Rounded up: 8,121 hits by one player all did 2 or 3. When monsters hit players, ACE's rounding fits | Rounded to the nearest number | `WorldObjects/Player_Combat.cs` | #308 |
 | Sound of a hit on armor | That of leather, chain or metal, as the `ArmorType` of what's worn there says in ACE World. That fits about 200,000 hits on players, and hardly any don't | Always `HitFlesh1`. A comment there has the start of it | `WorldObjects/Player_Combat.cs`, `GetHitSound` | #516 |
@@ -134,6 +138,11 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Healing kits of new characters who specialized Healing | 2 Handy Healing Kits, and 1 for those who only trained it | Always 1 (`starterGear.json`) | #530 |
 | Scarabs and tapers of new characters | 5 and 25, however many schools of magic they know | As many again for each school | #530 |
 | Food of new characters | An apple for Sho, a Viamont Toast for Viamontian, two loaves of bread for Gearknights, none for Lugian and Undead, and bread for the others | Bread for everyone | #530 |
+| Burden of the Training Stick | 100: 14 of 14 | 400 | #535 |
+| Icon and look of the Training Dirk | Icon 0x06002901 and clothing table 0x10000415 | Those of the Training Dagger, 0x060015D4 and 0x10000147 | #535 |
+| Size of the Training Ken, Dabus and Budiaq | That of their model: 112 of 116, 5 of 5, and the only Budiaq | 1.1, 1.2 and 1.2 times as large | #535 |
+| Description of the Training Handwraps | "Basic handwraps forged in…" | "A basic handwraps forged in…" | #535 |
+| How to use the Training Knife, Bastone and Handwraps | A full stop at the end | None | #535 |
 | Look of the Training Spadone | A palette of its own (0x04001D6C): 38 of 38 | Only a base palette | #520 |
 | Look of the Pathwarden Token | Other textures and another part than its model has: 309 of 309 | Plain | #520 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |

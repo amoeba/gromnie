@@ -27,9 +27,9 @@ use crate::armor::{Armor, hit_sound};
 use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
 use crate::combat::{
-    CRITICAL_CHANCE, Damage, Hand, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME, armor_factor,
-    blood, cry, free_defense_chance, hit_chance, hit_location, natural_resistance, points,
-    points_by_player, stamina_cost, strength_factor, swing, swing_damage, swing_speed,
+    CRITICAL_CHANCE, Damage, Hand, PUNCHES, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME,
+    armor_factor, blood, cry, free_defense_chance, hit_chance, hit_location, natural_resistance,
+    points, points_by_player, stamina_cost, strength_factor, swing, swing_damage, swing_speed,
     whole_damage,
 };
 use crate::deaths::describe_kill;
@@ -38,7 +38,8 @@ use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
 use crate::skills::{
-    ENDURANCE, MAGIC_DEFENSE, MELEE_DEFENSE, MISSILE_DEFENSE, QUICKNESS, STRENGTH, TWO_HANDED,
+    COORDINATION, ENDURANCE, FINESSE_WEAPONS, MAGIC_DEFENSE, MELEE_DEFENSE, MISSILE_DEFENSE,
+    QUICKNESS, STRENGTH, TWO_HANDED,
 };
 use crate::vitae::Toll;
 
@@ -526,6 +527,8 @@ impl Session {
         let has_free_fist = hands.all(|slots| slots == EquipMask::SHIELD || hand(slots).is_none());
         match (self.weapon(Hand::Right), has_shield) {
             (Some(weapon), _) if weapon.skill == TWO_HANDED => Stance::TwoHanded,
+            // Also with a shield, as in the captures.
+            (Some(weapon), _) if weapon.attacks == PUNCHES => Stance::BareHands,
             (Some(_), false) => Stance::OneHanded,
             (Some(_), true) => Stance::OneHandedAndShield,
             // Also with only a shield: in the captures, that's the same stance.
@@ -1145,12 +1148,17 @@ impl State {
         let traits = &session.details.traits;
         let hand = session.swinging_hand();
         let weapon = session.weapon(hand);
-        let skill = weapon.as_ref().map(|weapon| weapon.skill);
+        let skill_used = weapon.as_ref().map(|weapon| weapon.skill);
         let skill = match hand {
-            Hand::Right => traits.melee_attack(skill),
-            Hand::Left => traits.left_attack(skill),
+            Hand::Right => traits.melee_attack(skill_used),
+            Hand::Left => traits.left_attack(skill_used),
         };
-        let strength = traits.attributes[STRENGTH];
+        // As in ACE (`GetAttributeMod` in `Creature_Combat.cs`).
+        let attribute = match skill_used {
+            Some(FINESSE_WEAPONS) => COORDINATION,
+            _ => STRENGTH,
+        };
+        let attribute = traits.attributes[attribute];
         // Spells add to weapons only, and before the variance (ACE's `BaseDamageMod.cs`).
         // TODO: Weapons that no spell can change (`ResistMagic`). There are none yet.
         let bonus = traits.weapon_damage;
@@ -1173,7 +1181,7 @@ impl State {
             weapon: whole,
             kind,
             power: hit_power,
-            attribute: strength_factor(strength),
+            attribute: strength_factor(attribute),
             from: here,
         };
         let others = self.others_in_front(id, target, more);
