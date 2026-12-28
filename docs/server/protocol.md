@@ -20,8 +20,8 @@ asheron-rs's `C2SMessage`, `GameAction`, `S2CMessage` and `GameEvent` enums
 The server handles or sends these today, as far as the mechanic needs them.
 Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `QualitiesPrivateUpdateInt`, `ItemCreateObject`, `ItemDeleteObject`,
-`CommunicationTextboxString` and `CommunicationWeenieErrorWithString`, which are
-listed under World entry, Seeing players and System messages. The options to accept
+`CommunicationTextboxString`, `CommunicationWeenieErrorWithString` and `EffectsSoundEvent`, which are
+listed under World entry, Seeing players, System messages and Teleport and training effects. The options to accept
 gifts, to ignore or accept all invitations to fellowships, to share loot in them, and to ignore trade requests, use `CharacterPlayerOptionChangedEvent` and
 `CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do the option to show
 the helmet, which also uses `ItemObjDescEvent`, and options that only matter to the client, which

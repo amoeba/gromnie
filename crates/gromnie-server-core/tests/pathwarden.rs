@@ -73,6 +73,7 @@ fn key_given(thorolf: &NpcRecord, owner: u32, key: u32, more: Vec<Told>) -> Vec<
         says(thorolf, WELCOME),
         Told::Burden(10),
         text("Pathwarden Thorolf gives you Pathwarden Supply Key."),
+        Told::Hears(owner, Sound::ReceiveItem),
         Told::New(key, owner, 1),
     ];
     told.extend(more);

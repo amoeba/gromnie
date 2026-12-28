@@ -21,7 +21,7 @@ mod sludge_lord;
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ use crate::bows::{TRAINING_ARROW, YUMI};
 use crate::combat::{Damage, Swing};
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
-use crate::items::definitions::{CHAINMAIL_GIRTH, WAR_AXE, json_object};
+use crate::items::definitions::{CHAINMAIL_GIRTH, Definition, WAR_AXE, json_object};
 use crate::items::own::{Own, Values};
 use crate::movement::{Position, run_rate};
 use crate::npcs::{
@@ -458,6 +458,8 @@ pub(crate) struct Drop {
     least: u16,
     most: u16,
     own: Option<Own>,
+    /// What one of them weighs. 0 until `Monster::weigh_drops`.
+    burden: u32,
 }
 
 impl DropRecord {
@@ -476,6 +478,7 @@ impl DropRecord {
             least,
             most,
             own,
+            burden: 0,
         })
     }
 }
@@ -1420,9 +1423,23 @@ impl Monster {
         hit.map_or(0.0, |part| part.armor as f32) * self.protection(kind).armor
     }
 
-    /// What's in its corpse, by chance. `roll` gives numbers from 0 to 1, without 1.
-    pub(crate) fn leaves(&self, mut roll: impl FnMut() -> f64) -> Vec<NewItem> {
-        self.drops.iter().map(|drop| drop.item(roll())).collect()
+    /// Find out what the items weigh that can be in its corpse. Unknown ones weigh nothing,
+    /// and nobody will see them.
+    pub(crate) fn weigh_drops(&mut self, definitions: &HashMap<u32, Arc<Definition>>) {
+        for drop in &mut self.drops {
+            let definition = definitions.get(&drop.item);
+            drop.burden = definition.map_or(0, |it| it.burden);
+        }
+    }
+
+    /// What's in its corpse, by chance, and what all of that weighs. `roll` gives numbers
+    /// from 0 to 1, without 1.
+    pub(crate) fn leaves(&self, mut roll: impl FnMut() -> f64) -> (Vec<NewItem>, u32) {
+        let items: Vec<NewItem> = self.drops.iter().map(|drop| drop.item(roll())).collect();
+        let burdens = self.drops.iter().zip(&items);
+        let burdens = burdens.map(|(drop, item)| drop.burden.saturating_mul(item.amount.into()));
+        let burden = burdens.fold(0, u32::saturating_add);
+        (items, burden)
     }
 
     /// Whether it ever does anything while it's calm.
@@ -2240,14 +2257,14 @@ mod tests {
     fn a_corpse_has_each_amount_equally_often() {
         let [drudge, rat, _, _, child, _] = temporary().map(|record| record.monster().unwrap());
         let coins = |roll: f64| {
-            let left = drudge.leaves(|| roll);
+            let (left, _) = drudge.leaves(|| roll);
             assert_eq!(left[0].class, PYREAL);
             left[0].amount
         };
         assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [1, 24, 46]);
-        assert_eq!(rat.leaves(|| 0.5), []);
+        assert_eq!(rat.leaves(|| 0.5), (vec![], 0));
         // It has a bow, but that isn't for players.
         assert_eq!(child.holds, [YUMI, TRAINING_ARROW]);
-        assert_eq!(child.leaves(|| 0.5), []);
+        assert_eq!(child.leaves(|| 0.5), (vec![], 0));
     }
 }

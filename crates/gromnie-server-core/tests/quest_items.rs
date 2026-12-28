@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{GameEvent, PropertyInt, PropertyString, WeaponType, WeenieError};
+use asheron_rs::enums::{GameEvent, PropertyInt, PropertyString, Sound, WeaponType, WeenieError};
 use asheron_rs::gameevents::WritingBookPageDataResponse;
 use common::examining::*;
 use common::items::*;
@@ -87,6 +87,7 @@ async fn appears(test: &Test, player: &mut Player, seconds: u64) -> u32 {
 fn taken(item: u32, by: u32) -> Vec<Told> {
     vec![
         Told::Burden(940),
+        Told::Hears(by, Sound::PickUpItem),
         Told::Contains(item, by, 0),
         Told::Taken(item),
         Told::ContainerIs(item, by),

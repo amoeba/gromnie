@@ -5,7 +5,7 @@
 //! `containers`. Those of players are stored: see `player_corpses`. If
 //! something was left in one, `World::clear_corpses` removes that.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use tokio::sync::MutexGuard;
@@ -17,7 +17,8 @@ use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::appearance::{Appearance, CharacterSetup};
 use crate::corpses::CorpseRecord;
-use crate::items::{Move, NewItem};
+use crate::items::definitions::by_class;
+use crate::items::{Item, Move, NewItem};
 use crate::monsters::Monster;
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
@@ -56,6 +57,8 @@ pub(crate) struct Corpse {
     pub(crate) position: Position,
     /// The name of whoever killed them, if they were still there.
     pub(crate) killer: Option<String>,
+    /// How much everything weighs that's in it.
+    pub(crate) contents: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +218,15 @@ impl Corpses {
         }
     }
 
+    /// These are in it now. As in retail, clients that see it already aren't told.
+    pub(super) fn has(&mut self, id: u32, items: &[Item]) {
+        if let Some(lying) = self.all.get_mut(&id) {
+            let burdens = items.iter().map(|item| item.stack.burden());
+            let contents = burdens.fold(0, u32::saturating_add);
+            Arc::make_mut(&mut lying.corpse).contents = contents;
+        }
+    }
+
     /// What changed in what `viewer` sees, who saw `seen` before.
     pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
         let mut sightings = Vec::new();
@@ -241,13 +253,14 @@ impl State {
         let Some(id) = self.corpses.next_id() else {
             return;
         };
-        let new = monster.leaves(roll);
+        let (new, contents) = monster.leaves(roll);
         let session = killer.and_then(|killer| self.sessions.get(&killer));
         let corpse = Corpse {
             id,
             killer: session.map(|session| session.avatar.name.clone()),
             position: monster.position,
             of: Body::Monster(monster),
+            contents,
         };
         let lasts = if new.is_empty() { EMPTY_LASTS } else { LASTS };
         let lying = Lying {
@@ -267,12 +280,20 @@ impl State {
     }
 
     /// The corpse of a player is there, with its items in the store.
-    fn add_player_corpse(&mut self, record: &CorpseRecord, position: Position, looks: Appearance) {
+    /// `contents` is how much those weigh.
+    fn add_player_corpse(
+        &mut self,
+        record: &CorpseRecord,
+        position: Position,
+        looks: Appearance,
+        contents: u32,
+    ) {
         let corpse = Corpse {
             id: record.id,
             of: Body::Player(record.name.clone(), looks),
             position,
             killer: Some(record.killer.clone()),
+            contents,
         };
         let lying = Lying {
             corpse: Arc::new(corpse),
@@ -330,11 +351,6 @@ impl World {
         let lying = state.corpses.all.get_mut(&container)?;
         lying.is_in_store = true;
         lying.new.clone()
-    }
-
-    /// What's in a corpse, if that isn't stored yet. This doesn't change that.
-    pub(crate) fn left_unstored(&self, corpse: u32) -> Option<Vec<NewItem>> {
-        self.lock().corpses.all.get(&corpse)?.new.clone()
     }
 
     pub(crate) fn has_stored(&self, container: u32) {
@@ -401,6 +417,25 @@ impl World {
             return Ok(());
         }
         let stored = store.corpses().await?;
+        let ids: Vec<u32> = stored.iter().map(|record| record.id).collect();
+        let items = match ids.is_empty() {
+            true => Vec::new(),
+            false => store.list_items_of(&ids).await?,
+        };
+        let mut classes: Vec<u32> = items.iter().map(|(_, item)| item.class).collect();
+        classes.sort_unstable();
+        classes.dedup();
+        let definitions = match classes.is_empty() {
+            true => HashMap::new(),
+            false => by_class(store.item_definitions(&classes).await?),
+        };
+        let mut contents: HashMap<u32, u32> = HashMap::new();
+        for (corpse, record) in items {
+            if let Some(item) = record.item(&definitions) {
+                let burden = contents.entry(corpse).or_default();
+                *burden = burden.saturating_add(item.stack.burden());
+            }
+        }
         let mut state = self.lock();
         state.corpses.are_loaded = true;
         state.corpses.last_player_corpse = stored.iter().map(|record| record.id).max();
@@ -408,7 +443,8 @@ impl World {
             match Position::from_text(&record.place) {
                 Some(position) => {
                     let setup = CharacterSetup::from_raw(record.heritage_group, record.gender);
-                    state.add_player_corpse(&record, position, setup.into());
+                    let contents = contents.get(&record.id).copied().unwrap_or_default();
+                    state.add_player_corpse(&record, position, setup.into(), contents);
                 }
                 // Nobody can get there.
                 None => drop(state.corpses.leftovers.insert(record.id)),
@@ -437,10 +473,12 @@ impl World {
         Ok(next)
     }
 
-    /// The new corpse of a player is stored, so everyone can see it now.
-    pub(crate) fn lay_out(&self, record: &CorpseRecord, death: &Death) {
+    /// The new corpse of a player is stored, so everyone can see it now. `contents` is how
+    /// much everything weighs that's in it.
+    pub(crate) fn lay_out(&self, record: &CorpseRecord, death: &Death, contents: u32) {
         let looks = death.appearance.clone();
-        self.lock().add_player_corpse(record, death.position, looks);
+        self.lock()
+            .add_player_corpse(record, death.position, looks, contents);
     }
 
     fn has_leftovers(&self) -> bool {
@@ -491,7 +529,7 @@ mod tests {
         };
         let looks = Appearance::default();
         let mut state = world.lock();
-        state.add_player_corpse(&record, Position::HOLTBURG, looks);
+        state.add_player_corpse(&record, Position::HOLTBURG, looks, 0);
         for now in [9_999.0, 6_401.0, 13_599.0] {
             state.go_on_with_corpses(now);
             assert!(state.corpses.get(id).is_some(), "{now}");

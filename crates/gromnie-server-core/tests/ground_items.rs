@@ -7,18 +7,19 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{GameAction, WeenieError};
+use asheron_rs::enums::{GameAction, S2CMessage, Sound, WeenieError};
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::GroundRow;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::npcs::temporary;
 use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_core::world::World;
 
 const USE: u32 = GameAction::InventoryUseEvent as u32;
 
-/// How long items stay on the ground, in seconds.
+/// How long valuable items stay on the ground, in seconds.
 const LASTS: u64 = 600;
 
 /// The client closes the connection (a packet flag).
@@ -98,13 +99,19 @@ async fn others_see_a_dropped_item_and_can_take_it() {
         tell(&mut bob, put(apples, bo, 0)).await,
         [
             Told::Burden(250),
+            Told::Hears(bo, Sound::PickUpItem),
             Told::Contains(apples, bo, 0),
             Told::Taken(apples),
             Told::ContainerIs(apples, bo),
         ]
     );
     assert_eq!(hears(&mut bob), []);
-    assert_eq!(hears(&mut alice), [Told::Vanishes(apples)]);
+    let received = alice.pushed();
+    let sounds = received.iter();
+    let sounds = sounds.filter(|it| it.0 == S2CMessage::EffectsSoundEvent as u32);
+    let sounds: Vec<_> = sounds.cloned().collect();
+    assert_eq!(told(&sounds), [Told::Hears(bo, Sound::PickUpItem)]);
+    assert_eq!(told(&items_only(received)), [Told::Vanishes(apples)]);
     assert_eq!(test.on_ground().await, []);
     let has = test.store.inner.list_items(bo).await.unwrap();
     assert_eq!((has[0].id, has[0].amount), (apples, 5));
@@ -122,7 +129,7 @@ async fn others_see_a_dropped_item_and_can_take_it() {
     // It goes round again, and the client believes it.
     assert_eq!(tell(&mut bob, drop_item(apples)).await.len(), 4);
     assert_eq!(hears(&mut alice), [Told::Appears(apples, 5, SPAWN)]);
-    assert_eq!(tell(&mut alice, put(apples, test.ari, 0)).await.len(), 4);
+    assert_eq!(tell(&mut alice, put(apples, test.ari, 0)).await.len(), 5);
     assert_eq!(hears(&mut bob), [Told::Vanishes(apples)]);
 }
 
@@ -168,7 +175,7 @@ async fn items_lie_near_npcs() {
     // Using what lies there does nothing.
     bob.send(game_action(USE, &apples.to_le_bytes())).await;
     assert_eq!(test.on_ground().await, [(apples, 5)]);
-    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
+    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 5);
     assert_eq!(hears(&mut alice), [Told::Vanishes(apples)]);
 }
 
@@ -256,7 +263,7 @@ async fn only_one_of_two_players_gets_an_item() {
         .start_after(2, alice.send(put(apples, test.ari, 0)));
     let second = bob.send(put(apples, bo, 0));
     let (first, second) = tokio::join!(first, second);
-    assert_eq!(told(&first).len(), 4);
+    assert_eq!(told(&first).len(), 5);
     let gone = WeenieError::IllegalInventoryTransaction;
     assert_eq!(told(&second), [Told::Refused(apples, gone)]);
     assert_eq!(test.has().await, [(apples, 5, 0)]);
@@ -294,7 +301,7 @@ async fn items_have_to_be_near() {
     test.server.wait(5);
     bob.send(stand_at(2, [x + 2.0, y, z])).await;
     bob.pushed();
-    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
+    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 5);
     let place = [x + 2.0, y, z];
     let told = tell(&mut bob, drop_item(apples)).await;
     assert_eq!(told[3], Told::Lies(apples, place));
@@ -422,6 +429,7 @@ async fn an_empty_pack_can_be_dropped() {
         [
             Told::Burden(15),
             Told::Holds(sack, vec![]),
+            Told::Hears(test.ari, Sound::PickUpItem),
             Told::ContainsPack(sack, test.ari, 0),
             Told::Taken(sack),
             Told::ContainerIs(sack, test.ari),
@@ -460,7 +468,7 @@ async fn an_area_only_holds_so_much() {
     let (bo, mut bob) = test.with_bo().await;
     let bob_sees = test.on_ground().await;
     assert_eq!(bob_sees.len(), 100);
-    assert_eq!(tell(&mut bob, put(bob_sees[0].0, bo, 0)).await.len(), 4);
+    assert_eq!(tell(&mut bob, put(bob_sees[0].0, bo, 0)).await.len(), 5);
     test.server.wait(5);
     assert_eq!(tell(&mut alice, drop_item(apples)).await.len(), 4);
 }
@@ -515,7 +523,7 @@ async fn nothing_is_lost_if_the_store_fails() {
         assert_eq!(test.on_ground().await, [(apples, 5)]);
     }
     assert_eq!(hears(&mut alice), []);
-    assert_eq!(tell(&mut alice, pick_up).await.len(), 4);
+    assert_eq!(tell(&mut alice, pick_up).await.len(), 5);
 }
 
 /// The store did what it was asked to, but the answer got lost.
@@ -565,7 +573,7 @@ async fn nobody_can_take_what_they_have_not_seen() {
     )];
     assert_eq!(tell(&mut bob, put(apples, bo, 0)).await, unknown);
     assert_eq!(hears(&mut bob).len(), 1);
-    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
+    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 5);
 }
 
 /// A restart doesn't give them more time. Otherwise, a world that only runs for a
@@ -573,9 +581,9 @@ async fn nobody_can_take_what_they_have_not_seen() {
 #[tokio::test]
 async fn items_are_still_there_after_a_restart() {
     let mut test = Test::new().await;
-    let first = test.give(APPLE, 5).await;
-    let second = test.give(BREAD, 5).await;
-    let third = test.give(PYREAL, 5).await;
+    let first = test.give(PYREAL, 500).await;
+    let second = test.give(CAP, 1).await;
+    let third = test.give(PYREAL, 600).await;
     let mut alice = test.play().await;
     tell(&mut alice, drop_item(first)).await;
     test.server.wait(100);
@@ -588,15 +596,15 @@ async fn items_are_still_there_after_a_restart() {
     // The time of the first is up, so nobody sees it again.
     let mut alice = test.server.log_in("alice").await;
     let received = items_only(alice.enter(test.ari).await);
-    let appears = [(second, 5, SPAWN), (third, 5, SPAWN)];
+    let appears = [(second, 1, SPAWN), (third, 600, SPAWN)];
     let appears = appears.map(|(id, amount, spot)| Told::Appears(id, amount, spot));
     assert_eq!(told(&received), appears);
-    assert_eq!(test.on_ground().await, [(second, 5), (third, 5)]);
-    assert_eq!(tell(&mut alice, put(second, test.ari, 0)).await.len(), 4);
+    assert_eq!(test.on_ground().await, [(second, 1), (third, 600)]);
+    assert_eq!(tell(&mut alice, put(second, test.ari, 0)).await.len(), 5);
 
     test.server.wait(99);
     test.clean_up().await;
-    assert_eq!(test.on_ground().await, [(third, 5)]);
+    assert_eq!(test.on_ground().await, [(third, 600)]);
     test.server.wait(1);
     test.clean_up().await;
     assert_eq!(test.on_ground().await, []);
@@ -607,25 +615,92 @@ async fn items_are_still_there_after_a_restart() {
 #[tokio::test]
 async fn taking_some_of_a_stack_gives_it_no_more_time() {
     let test = Test::new().await;
-    let apples = test.give(APPLE, 9).await;
-    let more = test.give(APPLE, 1).await;
+    let coins = test.give(PYREAL, 1005).await;
+    let more = test.give(PYREAL, 1).await;
     let mut alice = test.play().await;
-    tell(&mut alice, drop_item(apples)).await;
+    tell(&mut alice, drop_item(coins)).await;
     test.server.wait(LASTS - 1);
-    tell(&mut alice, split(apples, test.ari, 0, 2)).await;
-    tell(&mut alice, merge(apples, more, 3)).await;
+    tell(&mut alice, split(coins, test.ari, 0, 2)).await;
+    tell(&mut alice, merge(coins, more, 3)).await;
     test.clean_up().await;
-    assert_eq!(test.on_ground().await, [(apples, 4)]);
+    assert_eq!(test.on_ground().await, [(coins, 1000)]);
     test.server.wait(1);
     test.clean_up().await;
     assert_eq!(test.on_ground().await, []);
 }
 
+/// What's left can be cheap, but isn't gone at once.
+#[tokio::test]
+async fn taking_most_of_a_stack_gives_the_rest_no_less_time() {
+    let mut test = Test::new().await;
+    let coins = test.give(PYREAL, 500).await;
+    let mut alice = test.play().await;
+    tell(&mut alice, drop_item(coins)).await;
+    test.server.wait(300);
+    tell(&mut alice, split(coins, test.ari, 0, 400)).await;
+    // The store knows that, too.
+    test.restart();
+    drop(alice);
+    test.server.wait(LASTS - 301);
+    let _alice = test.play().await;
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, [(coins, 100)]);
+    test.server.wait(1);
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, []);
+}
+
+/// In retail captures, an item or stack that was worth up to 250 pyreals disappeared after
+/// half a minute and a second for each of them.
+#[tokio::test]
+async fn cheap_items_disappear_sooner() {
+    let test = Test::new().await;
+    // Worth 1, 7, 35, 250 and 260
+    let cheap = [
+        (PYREAL, 1),
+        (APPLE, 1),
+        (APPLE, 5),
+        (PYREAL, 250),
+        (PYREAL, 260),
+    ];
+    let mut alice = test.play().await;
+    for (class, amount) in cheap {
+        let id = test.give(class, amount).await;
+        tell(&mut alice, drop_item(id)).await;
+    }
+    let mut waited = 0;
+    for (left, lasts) in [(4, 31), (3, 37), (2, 65), (1, 280), (0, 600)] {
+        test.server.wait(lasts - 1 - waited);
+        test.clean_up().await;
+        assert_eq!(test.on_ground().await.len(), left + 1, "{lasts}");
+        test.server.wait(1);
+        test.clean_up().await;
+        assert_eq!(test.on_ground().await.len(), left, "{lasts}");
+        waited = lasts;
+    }
+}
+
+/// Most of those in the captures were from quests.
+#[tokio::test]
+async fn items_without_a_value_stay_as_long_as_valuable_ones() {
+    let test = Test::new().await;
+    let values = Values {
+        value: Some(0),
+        ..Values::default()
+    };
+    let dagger = test.fill(&[special(DAGGER, values)]).await[0];
+    let mut alice = test.play().await;
+    tell(&mut alice, drop_item(dagger)).await;
+    test.server.wait(LASTS - 1);
+    test.clean_up().await;
+    assert_eq!(test.on_ground().await, [(dagger, 1)]);
+}
+
 #[tokio::test]
 async fn items_disappear_after_a_while() {
     let test = Test::new().await;
-    let first = test.give(APPLE, 5).await;
-    let second = test.give(BREAD, 5).await;
+    let first = test.give(PYREAL, 500).await;
+    let second = test.give(CAP, 1).await;
     let mut alice = test.play().await;
     tell(&mut alice, drop_item(first)).await;
     test.server.wait(100);
@@ -645,7 +720,7 @@ async fn items_disappear_after_a_while() {
     test.server.wait(10);
     test.clean_up().await;
     assert_eq!(hears(&mut alice), [Told::Vanishes(first)]);
-    assert_eq!(test.on_ground().await, [(second, 5)]);
+    assert_eq!(test.on_ground().await, [(second, 1)]);
     let told = tell(&mut alice, put(first, test.ari, 0)).await;
     assert_eq!(
         refusal(&told),
@@ -657,7 +732,7 @@ async fn items_disappear_after_a_while() {
     tell(&mut alice, drop_item(second)).await;
     test.server.wait(LASTS - 1);
     test.clean_up().await;
-    assert_eq!(test.on_ground().await, [(second, 5)]);
+    assert_eq!(test.on_ground().await, [(second, 1)]);
 }
 
 /// The character stands there for another 5 seconds, but can't do anything
@@ -703,7 +778,7 @@ async fn nothing_moves_while_someone_logs_off() {
         alice = test.play().await;
     }
     // What was dropped before that is anyone's.
-    assert_eq!(tell(&mut bob, put(dropped, bo, 0)).await.len(), 4);
+    assert_eq!(tell(&mut bob, put(dropped, bo, 0)).await.len(), 5);
     assert_eq!(hears(&mut alice), [Told::Vanishes(dropped)]);
     let told = tell(&mut alice, put(apples, sack, 0)).await;
     assert_eq!(told[1], Told::Contains(apples, sack, 0));

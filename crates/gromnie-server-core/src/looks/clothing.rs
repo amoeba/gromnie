@@ -47,7 +47,8 @@ pub(crate) struct Worn {
     /// What it covers. This is also its layer: what has the higher number is over
     /// what has the lower one. It's `ClothingPriority` in ACE, which sorts by it
     /// (`Creature.CalculateObjDesc`).
-    /// TODO: ACE sorts armor in another way.
+    /// ACE sorts armor in another way, but the armor that we have looks the same with both.
+    /// Boots go over leggings: that's how the captures show Leather Boots.
     pub(crate) coverage: CoverageMask,
     pub(crate) clothing_id: u32,
     pub(crate) palette_template: u32,

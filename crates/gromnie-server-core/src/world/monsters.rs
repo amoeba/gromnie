@@ -1,6 +1,6 @@
 //! What monsters are to players: which ones they see, and how healthy those are.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::chases::Whereabouts;
@@ -15,6 +15,7 @@ use super::monster_magic::{KnownSpell, Plan};
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
 use crate::enchantments::Enchantments;
+use crate::items::definitions::by_class;
 use crate::monsters::Monster;
 use crate::movement::Position;
 use crate::regeneration::Regeneration;
@@ -204,13 +205,23 @@ impl World {
         }
         let mut problems = Vec::new();
         let mut monsters = BTreeMap::new();
-        for record in store.monsters().await? {
+        let records = store.monsters().await?;
+        let drops = records.iter().flat_map(|record| &record.drops);
+        let mut dropped: Vec<u32> = drops.map(|drop| drop.item).collect();
+        dropped.sort_unstable();
+        dropped.dedup();
+        let dropped = match dropped.is_empty() {
+            true => HashMap::new(),
+            false => by_class(store.item_definitions(&dropped).await?),
+        };
+        for record in records {
             let id = record.id;
             let monster = record.monster().filter(|_| self.npcs.get(id).is_none());
-            let Some(monster) = monster else {
+            let Some(mut monster) = monster else {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;
             };
+            monster.weigh_drops(&dropped);
             let Some(spells) = self.spells.known_by(store, &monster).await? else {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;

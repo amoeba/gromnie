@@ -7,7 +7,7 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    CharacterOptions1, EndTradeReason, GameAction, GameEvent, ParentLocation, WeenieError,
+    CharacterOptions1, EndTradeReason, GameAction, GameEvent, ParentLocation, Sound, WeenieError,
     WeenieErrorWithString,
 };
 use gromnie_server_core::experience::CharacterStats;
@@ -363,6 +363,7 @@ async fn taken_and_offered() -> (Test, Player, Player, u32) {
 async fn an_item_leaves_the_ground_before_it_is_offered() {
     let (test, _alice, mut bob, apples) = taken_and_offered().await;
     let shown = [
+        Told::Hears(test.ari, Sound::PickUpItem),
         Told::Vanishes(apples),
         Told::New(apples, test.ari, 5),
         Told::Shows(apples),
@@ -382,7 +383,7 @@ async fn an_item_leaves_the_ground_before_it_is_offered_during_a_move() {
         Told::Shows(apples),
     ];
     assert_eq!(told[..3], shown);
-    assert_eq!(hears(&mut bob), []);
+    assert_eq!(hears(&mut bob), [Told::Hears(test.ari, Sound::PickUpItem)]);
 }
 
 /// Otherwise the client would think that Ari still has it.
@@ -392,6 +393,7 @@ async fn an_item_is_on_the_ground_after_it_was_offered() {
     tell(&mut alice, reset()).await;
     tell(&mut alice, drop_item(apples)).await;
     let told = [
+        Told::Hears(test.ari, Sound::PickUpItem),
         Told::Vanishes(apples),
         Told::New(apples, test.ari, 5),
         Told::Shows(apples),
@@ -1236,7 +1238,7 @@ async fn a_pack_cannot_be_offered_once_a_gift_is_in_it() {
     assert!(waited);
     assert_eq!(told.last(), Some(&Told::Text("You give Ari Apple.".into())));
     assert!(offered.ends_with(&cannot_offer(sack)), "{offered:?}");
-    assert_eq!(hears(&mut bob), []);
+    assert_eq!(hears(&mut bob), [Told::Hears(test.ari, Sound::ReceiveItem)]);
     // The trade goes on without it, and other gifts don't change it.
     let coin = test.has().await[1].0;
     assert_eq!(tell(&mut alice, offer(coin)).await, [Told::Offers(coin)]);

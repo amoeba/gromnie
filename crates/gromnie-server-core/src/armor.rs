@@ -85,7 +85,8 @@ pub(crate) fn hit_sound<'a>(
     worn: impl Iterator<Item = &'a Armor>,
     location: &DamageLocation,
 ) -> Sound {
-    // Nothing that exists here can be worn over other armor. TODO: which one counts then
+    // Nothing that exists here can be worn over other armor: a test makes sure of that.
+    // TODO: which one counts then
     let mut there = worn.filter(|armor| armor.covers(location));
     match there.next().map(|armor| &armor.made_of) {
         Some(ArmorType::Leather | ArmorType::StuddedLeather) => Sound::HitLeather1,
@@ -113,6 +114,38 @@ fn part(location: &DamageLocation) -> CoverageMask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::definitions::temporary;
+
+    /// If this fails for a new item, find out what retail did about layers: which armor a hit
+    /// sounds like, and which one is seen. ACE adds up what they protect from.
+    #[test]
+    fn no_armor_can_be_worn_over_other_armor() {
+        let items = temporary();
+        let armor = items.iter().filter_map(|it| Some((it, Armor::of(it)?)));
+        let armor: Vec<_> = armor.filter(|(_, armor)| !armor.is_shield).collect();
+        assert!(armor.len() > 5);
+        let locations = || {
+            [
+                DamageLocation::Head,
+                DamageLocation::Chest,
+                DamageLocation::Abdomen,
+                DamageLocation::UpperArm,
+                DamageLocation::LowerArm,
+                DamageLocation::Hand,
+                DamageLocation::UpperLeg,
+                DamageLocation::LowerLeg,
+                DamageLocation::Foot,
+            ]
+        };
+        for (one, first) in &armor {
+            for (other, second) in &armor {
+                let fits = !first.covers.intersects(second.covers);
+                let is_double = |it: &DamageLocation| first.covers(it) && second.covers(it);
+                let is_layered = fits && locations().iter().any(is_double);
+                assert!(!is_layered, "{} and {}", one.name, other.name);
+            }
+        }
+    }
 
     #[test]
     fn hits_sound_like_what_the_armor_is_made_of() {

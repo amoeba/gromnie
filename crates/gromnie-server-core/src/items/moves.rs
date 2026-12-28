@@ -21,6 +21,7 @@ use super::{
 use crate::bows::is_thrown;
 use crate::chests::Capacity;
 use crate::stamps::StampChange;
+use crate::world::ground::lasts;
 
 /// Rings and bracelets, which go on one of two sides.
 const PAIRS: [EquipMask; 2] = [
@@ -482,6 +483,29 @@ impl Inventory {
         Ok(())
     }
 
+    /// Where on the ground something is, with a time that has what's left of a stack
+    /// disappear when all of it would have.
+    fn spot_after(&self, changed: &[ChangedItem]) -> Option<Spot> {
+        let mut spot = self.spot?;
+        let mut lying = self.items.iter().filter(|it| it.container == ON_GROUND);
+        let left = lying.find_map(|old| {
+            let is_left = |new: &&ChangedItem| {
+                new.id == Some(old.id) && new.container == ON_GROUND && new.amount > 0
+            };
+            let new = changed.iter().find(is_left)?;
+            let amount = u16::try_from(new.amount).ok()?;
+            Some((&old.stack, amount))
+        });
+        if let Some((old, amount)) = left {
+            let new = Stack {
+                amount,
+                ..old.clone()
+            };
+            spot.since += lasts(old) - lasts(&new);
+        }
+        Some(spot)
+    }
+
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
         // Only what the character wears uses up mana.
         let taken_off = |item: ChangedItem| match item.container {
@@ -514,7 +538,7 @@ impl Inventory {
         };
         Move {
             before: self.records.clone(),
-            spot: self.spot,
+            spot: self.spot_after(&changed),
             to: self.from.clone(),
             changed: changed.into_iter().map(taken_off).map(stored).collect(),
             stamp: self.stamp.clone(),

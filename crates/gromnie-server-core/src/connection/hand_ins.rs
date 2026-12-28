@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    ChatFragmentType, GameEvent, PropertyInt, PropertyInt64, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, GameEvent, PropertyInt, PropertyInt64, Sound, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
 use asheron_rs::gameevents::CommunicationPopUpString;
@@ -611,7 +612,7 @@ impl Connection {
         }
     }
 
-    /// As retail did, apart from the sound.
+    /// As retail did.
     fn build_npc_gift(&mut self, npc: &Npc, label: &str, item: Option<Item>) -> Vec<Vec<u8>> {
         let mut outputs = Vec::new();
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
@@ -623,6 +624,7 @@ impl Connection {
         }
         let text = format!("{} gives you {label}.", npc.name);
         outputs.extend(self.build_textbox_string(&text));
+        outputs.extend(self.sound(Sound::ReceiveItem));
         if let Some(item) = item {
             outputs.extend(self.build_given_item(&item));
         }

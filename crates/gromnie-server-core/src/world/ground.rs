@@ -26,12 +26,30 @@ use crate::store::{Store, StoreError};
 /// How long an item stays on the ground, in seconds.
 ///
 /// Turbine's development notes mention that items disappear, but not when. In
-/// retail captures, those that were worth 400 or more disappeared after 600 to
+/// retail captures, those that were worth more than `CHEAP` disappeared after 600 to
 /// 645 seconds. ACE and GDLE only leave them for 300.
-///
-/// TODO: In the captures, items that were worth less disappeared earlier: after
-/// about 60 seconds for a value of 10, and 150 for one of 100.
 const LASTS: f64 = 600.0;
+
+/// Cheaper ones stay for this long, and a second for each pyreal that all of a stack is
+/// worth. In 443 of 469 cases in the captures, they disappeared then or up to 45 seconds
+/// later.
+const CHEAP_LASTS: f64 = 30.0;
+
+/// Up to which value that is. In the captures, this was the highest one that surely
+/// disappeared sooner, and one of 260 was still there after 458 seconds.
+const CHEAP: u32 = 250;
+
+/// How long this item stays.
+///
+/// TODO: Of those without a value, 13 of 39 stayed as long as valuable ones in the captures,
+/// of 11 kinds. The rest was gone after 20 to 63 seconds, mostly two kinds. Nothing shows
+/// why, so all of them stay here.
+pub(crate) fn lasts(stack: &Stack) -> f64 {
+    match stack.value() {
+        value @ 1..=CHEAP => CHEAP_LASTS + f64::from(value),
+        _ => LASTS,
+    }
+}
 
 /// How many items there can be in sight of a place for another one to fit there.
 ///
@@ -60,14 +78,14 @@ struct Lying {
 
 impl Lying {
     fn is_old(&self, now: f64) -> bool {
-        self.placement.is_none() && is_old(&self.spot, now)
+        self.placement.is_none() && is_old(&self.item, &self.spot, now)
     }
 }
 
-fn is_old(spot: &Spot, now: f64) -> bool {
+fn is_old(item: &Item, spot: &Spot, now: f64) -> bool {
     // It can be from a server whose clock is a bit ahead, so it only counts as old
     // before its time if the clock went back a lot.
-    !(-LASTS..LASTS).contains(&(now - spot.since))
+    !(-LASTS..lasts(&item.stack)).contains(&(now - spot.since))
 }
 
 /// A place where the world has an item, or will have one.
@@ -420,7 +438,7 @@ impl World {
             });
             if let Some((_, found)) = place {
                 *found = Some(item.id);
-            } else if is_old(&spot, now) {
+            } else if is_old(&item, &spot, now) {
                 old.push(item.id);
                 continue;
             }
@@ -732,7 +750,9 @@ mod tests {
     #[test]
     fn items_get_old_even_if_the_clock_goes_back_a_lot() {
         let mut ground = Ground::default();
-        ground.put(item(1), at(Position::HOLTBURG, 1000.0));
+        let mut valuable = item(1);
+        valuable.stack.amount = 100;
+        ground.put(valuable, at(Position::HOLTBURG, 1000.0));
         for (now, is_due) in [
             (1000.0, false),
             (1599.0, false),
