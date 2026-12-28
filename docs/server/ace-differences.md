@@ -86,8 +86,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |
 | Adding a contract (`SendClientContractTracker`) | Both flags are 1, for deleting and for showing: 167 times | Both are 0 | `WorldObjects/Managers/ContractManager.cs` | #314 |
 | Reason when a gift is refused | The error's number, in the refusal of the item too | `None` in the refusal of the item | `WorldObjects/Player_Inventory.cs` | #297 |
-| Putting on an item with too little Arcane Lore for its spells | The error 0x4C7 (`YourArcaneLoreIsTooLowToUseMagic`), just before the message that the item is worn: 1,411 times | Another error, with the name of the skill in it, after that message | `WorldObjects/WorldObject_Use.cs`, `CheckUseRequirements` | #PR |
-| The same without mana left | The error 0x4C8 (`ItemDoesntHaveEnoughMana`), just before that message: 230 times | Says nothing | `WorldObjects/Player_Inventory.cs`, `TryEquipObjectWithNetworking` | #PR |
+| Putting on an item with too little Arcane Lore for its spells | The error 0x4C7 (`YourArcaneLoreIsTooLowToUseMagic`), just before the message that the item is worn: 1,411 times | Another error, with the name of the skill in it, after that message | `WorldObjects/WorldObject_Use.cs`, `CheckUseRequirements` | #476 |
+| The same without mana left | The error 0x4C8 (`ItemDoesntHaveEnoughMana`), just before that message: 230 times | Says nothing | `WorldObjects/Player_Inventory.cs`, `TryEquipObjectWithNetworking` | #476 |
 | Plural of a name that has none in the data | Always adds an "s", also to "The Story of the Lost Sisters" | Adds "es" after some endings, and nothing after "th" | `ACE.Common`, `StringExtensions.Pluralize` | #273 |
 
 ## ACE World
