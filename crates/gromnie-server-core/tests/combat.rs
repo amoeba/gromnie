@@ -10,17 +10,15 @@ use std::sync::atomic::Ordering;
 use std::task::{Context, Waker};
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, Command, ConfirmationType, CurVitalId, DamageType, GameAction,
-    GameEvent, MovementOption, PropertyDataId, PropertyInt, PropertyInt64, Sound, StanceMode,
-    WeenieError,
+    AttackHeight, CombatMode, Command, CurVitalId, DamageType, GameAction, GameEvent,
+    MovementOption, PropertyDataId, PropertyInt, PropertyInt64, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
-    CharacterConfirmationRequest, CombatHandleAttackDoneEvent,
-    CombatHandleAttackerNotificationEvent, CombatHandleDefenderNotificationEvent,
-    CombatHandleEvasionAttackerNotificationEvent, CombatHandleEvasionDefenderNotificationEvent,
-    CombatHandleVictimNotificationEventOther, CombatHandleVictimNotificationEventSelf,
-    CombatQueryHealthResponse, CommunicationTransientString, CommunicationWeenieError,
-    FellowshipFullUpdate, ItemUseDone, LoginPlayerDescription,
+    CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
+    CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
+    CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
+    CombatHandleVictimNotificationEventSelf, CombatQueryHealthResponse,
+    CommunicationTransientString, CommunicationWeenieError, ItemUseDone, LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
@@ -32,6 +30,7 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::{MovementData, MovementDataType0};
 use common::allegiance::{SET_OPTION, TEXT, events, words};
 use common::contracts::HIDEOUT_ITEM;
+use common::fellows::found_fellowship;
 use common::items::{
     APPLE, BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, give, put, read, stand_at,
     wanting, wear,
@@ -1172,35 +1171,6 @@ async fn a_monster_dies_and_comes_back() {
     assert_eq!(health(&mut ari, monster.id).await, 1.0);
     let received = kill(&server, &mut ari, monster.id).await;
     assert_eq!(experience(&received), [total as i64 + 1000]);
-}
-
-/// Both are in a fellowship from here on, which `leader` founded.
-async fn found_fellowship(leader: &mut Player, other: &mut Player, id: u32, shares: bool) {
-    // A name with 2 letters, and whether they share experience
-    let mut data = vec![2, 0, b'O', b'k'];
-    data.extend(words(&[shares.into()]));
-    let create = GameAction::FellowshipCreate as u32;
-    leader.send(game_action(create, &data)).await;
-    // IgnoreFellowshipRequests in ACE's CharacterOption, which is on at first
-    let option = GameAction::CharacterPlayerOptionChangedEvent as u32;
-    other.send(game_action(option, &words(&[0x02, 0]))).await;
-    let recruit = GameAction::FellowshipRecruit as u32;
-    leader.send(game_action(recruit, &words(&[id]))).await;
-    let asked = events(
-        &other.pushed(),
-        GameEvent::CharacterConfirmationRequest as u32,
-    );
-    let context = read::<CharacterConfirmationRequest>(&asked[0]).context_id;
-    let kind = ConfirmationType::Fellowship as u32;
-    let answer = GameAction::CharacterConfirmationResponse as u32;
-    let received = other
-        .send(game_action(answer, &words(&[kind, context, 1])))
-        .await;
-    let update = events(&received, GameEvent::FellowshipFullUpdate as u32);
-    let fellowship = read::<FellowshipFullUpdate>(&update[0]).fellowship;
-    assert_eq!(fellowship.members.table.len(), 2);
-    assert_eq!(fellowship.share_xp, shares);
-    assert_eq!(fellowship.even_xp_split, shares);
 }
 
 /// In the captures, whoever killed a monster in a fellowship of two got 75% of what they got

@@ -78,7 +78,7 @@ pub(crate) struct Outcome {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Risk {
     pub(crate) skill: &'static SkillInfo,
-    difficulty: u32,
+    pub(crate) difficulty: u32,
     pub(crate) failed: Outcome,
 }
 

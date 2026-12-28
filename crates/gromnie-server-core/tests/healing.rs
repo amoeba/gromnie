@@ -91,7 +91,7 @@ fn seen(received: &[Received]) -> Vec<Seen> {
             other => other,
         })
     };
-    received.iter().map(one).collect()
+    without_practice(received).iter().map(one).collect()
 }
 
 fn text(text: &str) -> Seen {
@@ -341,7 +341,7 @@ async fn some_heals_are_expert_ones() {
     for (kit, _) in &kits {
         for _ in 0..20 {
             ari.send(use_on(*kit, test.ari)).await;
-            let received = ari.wake().await;
+            let received = without_practice(&ari.wake().await);
             let text = received
                 .iter()
                 .find(|(opcode, _)| *opcode == S2CMessage::CommunicationTextboxString as u32);

@@ -48,7 +48,23 @@ impl Connection {
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
         };
-        self.show_stats(&stats);
+        let mut outputs = self.settle_gain(&stats, before, gained);
+        if is_purged {
+            let content = MagicPurgeEnchantments {};
+            outputs.extend(self.build_event(GameEvent::MagicPurgeEnchantments, &content));
+        }
+        outputs
+    }
+
+    /// The character just got this much experience, and these stats are stored. `before` was
+    /// its `granted_level` until then. Returns what the client is told.
+    pub(super) fn settle_gain(
+        &mut self,
+        stats: &CharacterStats,
+        before: u32,
+        gained: u64,
+    ) -> Vec<Vec<u8>> {
+        self.show_stats(stats);
         for talk in &mut self.flow.talks {
             talk.last = stats.clone();
         }
@@ -59,12 +75,7 @@ impl Connection {
         let granted = granted.fold(before, u32::max);
         let told = stats.without_experience(untold, granted);
         let old_level = told.without_experience(gained, granted).level;
-        let mut outputs = self.build_gain(gained, old_level, &told);
-        if is_purged {
-            let content = MagicPurgeEnchantments {};
-            outputs.extend(self.build_event(GameEvent::MagicPurgeEnchantments, &content));
-        }
-        outputs
+        self.build_gain(gained, old_level, &told)
     }
 
     /// Store what the character `id` earned before it left, without telling anyone. If

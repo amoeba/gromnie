@@ -21,8 +21,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 
 | What | Retail, from captures | ACE | Where in ACE | PR |
 | --- | --- | --- | --- | --- |
-| Experience for using a skill, harder than the last use that counted | The whole amount at once: 731 of 731 heals, 74 of 74 crafts, 73 of 73 tinkers | Less if it's under 15 minutes since then. That fits 34 of the 731 heals | `Entity/Proficiency.cs` | To come |
-| The same for any other use | Nothing for 2 minutes, then a share that grows evenly until 15 minutes: 431 of 439 heals, 61 of 65 crafts | Nothing until 15 minutes have passed, then all of it | `Entity/Proficiency.cs` | To come |
+| Experience for using a skill, harder than the last use that counted | The whole amount at once: 731 of 731 heals, 74 of 74 crafts, 73 of 73 tinkers | Less if it's under 15 minutes since then. That fits 34 of the 731 heals | `Entity/Proficiency.cs` | #453 |
+| The same for any other use | Nothing for 2 minutes, then a share that grows evenly until 15 minutes: 437 of 439 heals, 65 of 65 crafts, 152 of 152 locks | Nothing until 15 minutes have passed, then all of it. That fits 55, 14 and 31 of them | `Entity/Proficiency.cs` | #453 |
 | Difficulty of tinkering | The same factor of 10 for every material: 127 of 127 uses fit within 1 point | 10, 11, 12, 20 or 25, depending on the material, so the chances are lower | `Managers/RecipeManager.cs`, `GetMaterialMod` | #450 |
 | Value of a bag of salvage | Item's value x skill / 967.5, which fits 672 single items. 967.5 is our fit, not a published number | Divides by 387, so bags are worth 2.5 times as much. The wiki page that it cites is about the time before 2013 | `WorldObjects/Player_Crafting.cs` | #424 |
 | Value of several items salvaged together | Added up before rounding: 131 of 131 | Each one is rounded | `WorldObjects/Player_Crafting.cs` | #424 |
