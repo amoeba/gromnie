@@ -132,6 +132,7 @@ impl Connection {
         let (id, name) = self.actor_identity();
         self.log(&format!("LOG_OFF {name} ({id})"));
         self.waiting = None;
+        self.keep_hands();
         // Nothing has been used up yet.
         self.crafting = None;
         self.meal = None;

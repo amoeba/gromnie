@@ -426,6 +426,9 @@ async fn a_fight_that_ended_before_the_walk_does_not_end_it() {
     let mode = GameAction::CombatChangeCombatMode;
     ari.send(action(mode, &[CombatMode::MELEE.bits()])).await;
     ari.send(wear(dagger, HAND)).await;
+    ari.wake().await;
+    let drops = GameAction::InventoryDropItem;
+    ari.send(action(drops, &[dagger])).await;
     let received = ari.send(use_it(npc.id)).await;
     assert!(matches!(
         motions(&received, test.ari)[..],
@@ -453,6 +456,7 @@ async fn another_fighting_stance_ends_the_walk() {
     assert!(opcodes(&received).contains(&MOTION));
     let done = told_events(&received, GameEvent::ItemUseDone);
     assert_eq!(done, 1);
+    ari.wake().await; // They have it in their hand now.
     assert_eq!(ari.conn.wakes_in(), None);
 
     // In peace, it doesn't matter.
