@@ -817,6 +817,7 @@ impl World {
                     gender: setup.gender,
                     oath: None,
                     merits: Merits::default(),
+                    waiting: 0,
                 },
                 allegiance_options: stats.allegiance,
                 account,

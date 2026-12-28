@@ -94,6 +94,60 @@ async fn passed_up(store: &dyn Store, vassal: u32) -> (u32, bool) {
     (oath.passed_up, oath.passes_up)
 }
 
+#[tokio::test]
+async fn experience_waits_until_its_patron_collects_it() {
+    for store in stores() {
+        let [a, b, c] = add(&*store, 3).await[..] else {
+            unreachable!()
+        };
+        let step = |vassal, patron, waits| PassedUp {
+            vassal,
+            patron,
+            generated: 2 * waits,
+            waits,
+        };
+        let waiting = async |id| {
+            let waits = store.waiting_experience(id).await.unwrap();
+            let members = store.allegiance_members().await.unwrap();
+            let member = members.iter().find(|it| it.id == id).unwrap();
+            assert_eq!(member.waiting, waits);
+            waits
+        };
+        assert!(swear(&*store, a, b).await);
+        assert!(swear(&*store, b, c).await);
+        assert_eq!(waiting(b).await, 0);
+        store
+            .pass_up(&[step(a, b, 100), step(b, c, 0)])
+            .await
+            .unwrap();
+        store.pass_up(&[step(a, b, 11)]).await.unwrap();
+        assert_eq!([waiting(b).await, waiting(c).await], [111, 0]);
+        assert_eq!(passed_up(&*store, a).await, (222, true));
+
+        let old = CharacterStats::new();
+        store.save_stats(b, &old).await.unwrap();
+        let mut new = old.clone();
+        new.gain_experience(111);
+        let stats = async || store.get_stats(b).await.unwrap().unwrap();
+        // Neither if there's another amount by now, nor with other stats.
+        let collected = store.collect_experience(b, &old, &new, 100).await;
+        assert!(!collected.unwrap());
+        let collected = store.collect_experience(b, &new, &new, 111).await;
+        assert!(!collected.unwrap());
+        assert_eq!((stats().await, waiting(b).await), (old.clone(), 111));
+        let collect = async || store.collect_experience(b, &old, &new, 111).await;
+        assert!(collect().await.unwrap());
+        assert_eq!((stats().await, waiting(b).await), (new.clone(), 0));
+        assert!(!collect().await.unwrap());
+
+        // As much as clients can show
+        let much = u64::from(u32::MAX) + 5;
+        store.pass_up(&[step(a, b, much)]).await.unwrap();
+        store.pass_up(&[step(a, b, 5)]).await.unwrap();
+        assert_eq!(waiting(b).await, u32::MAX);
+    }
+}
+
 /// In the captures, it started again for another patron, and went on for the same one.
 #[tokio::test]
 async fn what_vassals_pass_up_adds_up() {
@@ -105,6 +159,7 @@ async fn what_vassals_pass_up_adds_up() {
             vassal,
             patron,
             generated,
+            waits: 0,
         };
         assert!(swear(&*store, a, b).await);
         assert!(swear(&*store, b, c).await);

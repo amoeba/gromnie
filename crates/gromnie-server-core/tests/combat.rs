@@ -28,7 +28,9 @@ use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
-use common::allegiance::{Profile, SET_OPTION, TEXT, events, sworn, update, words};
+use common::allegiance::{
+    Profile, SET_OPTION, TEXT, UPDATE, events, string, sworn, update, word, words,
+};
 use common::contracts::HIDEOUT_ITEM;
 use common::fellows::found_fellowship;
 use common::items::{
@@ -1390,6 +1392,115 @@ async fn patrons_get_some_of_what_their_vassals_earn() {
     let mut bo = server.log_in("bo").await;
     let received = bo.enter(bo_id).await;
     assert_eq!(passed_up(update(&received)), expected);
+}
+
+/// Ari swore to Bo, who swore to Cy. Ari kills something while Bo isn't
+/// in the world. Returns the players, the IDs and what waits.
+async fn patron_away(server: &Server, monster: u32) -> ([Player; 3], [u32; 3], u32) {
+    let (mut ari, id) = enter(server, "ari").await;
+    let (mut bo, bo_id) = enter(server, "bo").await;
+    let (mut cy, cy_id) = enter(server, "cy").await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    sworn(&mut bo, &mut cy, cy_id).await;
+    bo.log_off().await;
+    kill(server, &mut ari, monster).await;
+    cy.pushed();
+    // What Bo passes up doesn't wait for them.
+    assert_eq!(experience(&cy.woken().await), [1119]);
+    ([ari, bo, cy], [id, bo_id, cy_id], 251_933)
+}
+
+fn waits(profile: Profile) -> Vec<u32> {
+    profile.listed.into_iter().map(|it| it.waits).collect()
+}
+
+fn worth_a_million() -> MonsterRecord {
+    MonsterRecord {
+        health: 5,
+        experience: 1_000_000,
+        ..dummy()
+    }
+}
+
+/// The order is from the captures, where all of it came before the client had loaded.
+#[tokio::test]
+async fn patrons_get_what_they_missed_when_they_come_back() {
+    let monster = worth_a_million();
+    let store = Arc::new(MemoryStore::new().with_monsters(vec![monster.clone()]));
+    let server = Server::with_store(store.clone());
+    let ([ari, bo, mut cy], [_, bo_id, cy_id], waited) = patron_away(&server, monster.id).await;
+    let stats = async || store.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats().await.total_experience, 1000);
+    assert_eq!(waits(cy.profile().await), [0, waited]);
+
+    // It also waits while the world starts again.
+    drop((ari, bo, cy));
+    let server = Server::with_store(store.clone());
+    let mut cy = server.enter("cy", cy_id).await;
+    assert_eq!(waits(cy.profile().await), [0, waited]);
+    let mut bo = server.log_in("bo").await;
+    let received = bo.enter(bo_id).await;
+    let total = 1000 + u64::from(waited);
+    assert_eq!(experience(&received), [1000, total as i64]);
+    let text = "Your Vassals have produced experience points for you. Taking your skills as a leader into account, you gain 251,933 xp.";
+    let told = |(opcode, payload): &Received| {
+        *opcode == TEXT && string(payload) == text && word(payload, payload.len() - 4) == 0
+    };
+    let told = received.iter().position(told).expect("no text about it");
+    let (before, after) = received.split_at(told);
+    assert_eq!(experience(before).len(), 2);
+    let level = level_for(total);
+    assert!(
+        texts(before)
+            .iter()
+            .any(|it| it.contains(&format!("level {level}")))
+    );
+    assert!(events(before, UPDATE).is_empty());
+    let profile = update(after);
+    assert_eq!(profile.listed[1].level, level);
+    assert_eq!(waits(profile), [0; 3]);
+
+    // Only once.
+    let now = stats().await;
+    assert_eq!((now.total_experience, now.level), (total, level));
+    assert_eq!(waits(cy.profile().await), [0; 2]);
+    bo.log_off().await;
+    let received = bo.enter(bo_id).await;
+    assert_eq!(experience(&received), [total as i64]);
+    assert!(!texts(&received).iter().any(|it| it == text));
+}
+
+#[tokio::test]
+async fn experience_from_vassals_waits_on_if_it_could_not_be_stored() {
+    let monster = worth_a_million();
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    let ([_ari, mut bo, mut cy], [_, bo_id, _], waited) = patron_away(&server, monster.id).await;
+    store.failing_saves.store(true, Ordering::Relaxed);
+    let received = bo.enter(bo_id).await;
+    assert_eq!(experience(&received), [1000]);
+    assert!(!texts(&received).iter().any(|it| it.contains("Vassals")));
+    assert_eq!(waits(cy.profile().await), [0, waited]);
+    store.failing_saves.store(false, Ordering::Relaxed);
+    bo.log_off().await;
+    let received = bo.enter(bo_id).await;
+    assert_eq!(experience(&received), [1000, 1000 + i64::from(waited)]);
+}
+
+/// The panel only shows what the patron will get.
+#[tokio::test]
+async fn experience_that_could_not_be_stored_does_not_wait() {
+    let monster = worth_a_million();
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    store.failing_pass_up.store(true, Ordering::Relaxed);
+    let ([_ari, _bo, mut cy], [_, bo_id, _], _) = patron_away(&server, monster.id).await;
+    assert_eq!(store.waiting_experience(bo_id).await.unwrap(), 0);
+    assert_eq!(waits(cy.profile().await), [0; 2]);
 }
 
 /// In the captures, nobody who swore to someone of a lower level passed up anything. That

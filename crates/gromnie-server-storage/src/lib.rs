@@ -656,6 +656,7 @@ fn member(row: &rusqlite::Row) -> rusqlite::Result<MemberRecord> {
         played_at: row.get(9)?,
         passes_up: row.get(10)?,
         passed_up: row.get(11)?,
+        waiting: row.get(12)?,
     };
     Ok(row.into_record(|stats| serde_json::from_str(stats).ok()))
 }
@@ -1334,9 +1335,59 @@ impl Store for SqliteStore {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let passed = serde_json::to_string(passed).map_err(err)?;
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            for sql in shard_sql::pass_up(SHARD) {
+                transaction.execute(&sql, [&passed]).map_err(err)?;
+            }
+            transaction.commit().map_err(err)
+        })
+    }
+
+    fn waiting_experience(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(async move {
             let conn = self.lock()?;
-            let stored = conn.execute(&shard_sql::pass_up(SHARD), [passed]);
-            stored.map(|_| ()).map_err(err)
+            let sql = shard_sql::waiting_experience(SHARD);
+            let waiting = conn.query_row(&sql, [character_id], |row| row.get(0));
+            Ok(waiting.optional().map_err(err)?.unwrap_or(0))
+        })
+    }
+
+    fn collect_experience<'a>(
+        &'a self,
+        character_id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let new = serde_json::to_string(new).map_err(err)?;
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            let sql = "SELECT stats FROM shard.character_stats WHERE character_id = ?1";
+            let stored = transaction.query_row(sql, [character_id], |row| row.get(0));
+            let stored: Option<String> = stored.optional().map_err(err)?;
+            let Some(stored) = stored else {
+                return Ok(false);
+            };
+            // As in `replace_stats`
+            let parsed: CharacterStats = serde_json::from_str(&stored).map_err(err)?;
+            if parsed != *old {
+                return Ok(false);
+            }
+            let [collect, clean_up] = shard_sql::collect_experience(SHARD);
+            let params = (character_id, &new, experience, stored);
+            let collected = transaction.query_row(&collect, params, |_| Ok(()));
+            if collected.optional().map_err(err)?.is_none() {
+                return Ok(false);
+            }
+            let params = (character_id, &new, experience);
+            transaction.execute(&clean_up, params).map_err(err)?;
+            transaction.commit().map_err(err)?;
+            Ok(true)
         })
     }
 

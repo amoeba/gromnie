@@ -1404,11 +1404,58 @@ impl Store for D1Store {
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let passed = serde_json::to_string(passed).map_err(err)?;
-            let statement = {
-                let statement = self.shard.prepare(shard_sql::pass_up(None));
-                statement.bind(&[passed.into()]).map_err(err)?
+            let statements = shard_sql::pass_up(None).map(|sql| {
+                let statement = self.shard.prepare(sql);
+                statement.bind(&[passed.as_str().into()]).map_err(err)
+            });
+            let statements = statements.into_iter().collect::<Result<_, _>>()?;
+            self.run_batch(statements).await.map(|_| ())
+        })
+    }
+
+    fn waiting_experience(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(SendFuture::new(async move {
+            let statement = self.shard.prepare(shard_sql::waiting_experience(None));
+            let id = JsValue::from_f64(character_id.into());
+            let statement = statement.bind(&[id]).map_err(err)?;
+            let waiting: Option<u32> = statement.first(Some("experience")).await.map_err(err)?;
+            Ok(waiting.unwrap_or(0))
+        }))
+    }
+
+    fn collect_experience<'a>(
+        &'a self,
+        character_id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(stored) = self.stored_stats(character_id).await? else {
+                return Ok(false);
             };
-            self.run_batch(vec![statement]).await.map(|_| ())
+            // As in `replace_stats`
+            let parsed: CharacterStats = serde_json::from_str(&stored.stats).map_err(err)?;
+            if parsed != *old {
+                return Ok(false);
+            }
+            let new = serde_json::to_string(new).map_err(err)?;
+            let statements = {
+                let params = [
+                    JsValue::from_f64(character_id.into()),
+                    new.into(),
+                    JsValue::from_f64(experience.into()),
+                    stored.stats.into(),
+                ];
+                let [collect, clean_up] = shard_sql::collect_experience(None);
+                let collect = self.shard.prepare(collect).bind(&params);
+                let clean_up = self.shard.prepare(clean_up).bind(&params[..3]);
+                vec![collect.map_err(err)?, clean_up.map_err(err)?]
+            };
+            Ok(!self.change_all(statements).await?.is_empty())
         })
     }
 
