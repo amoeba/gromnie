@@ -1744,9 +1744,16 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
 /// Selects `definition`: a `Definition` as JSON.
 fn select(prefix: Option<&str>) -> String {
     let definitions = table(prefix, "item_definitions");
-    let fields = COLUMNS.map(|(name, _)| format!("'{name}', {name}"));
-    let fields = fields.join(", ");
-    format!("SELECT json_object({fields}) AS definition FROM {definitions}")
+    // A function can have 127 arguments at most on D1.
+    let mut parts = COLUMNS.chunks(60).map(|columns| {
+        let fields = columns.iter().map(|(name, _)| format!("'{name}', {name}"));
+        let fields: Vec<_> = fields.collect();
+        format!("json_object({})", fields.join(", "))
+    });
+    let first = parts.next().unwrap_or_default();
+    // This leaves out what's NULL, which is the same for a `Definition`.
+    let all = parts.fold(first, |all, part| format!("json_patch({all}, {part})"));
+    format!("SELECT {all} AS definition FROM {definitions}")
 }
 
 /// Parameter: classes, as a JSON array.
