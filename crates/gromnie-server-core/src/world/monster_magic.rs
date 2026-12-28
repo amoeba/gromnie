@@ -339,6 +339,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_golem_that_comes_back_to_life_has_not_run() {
+        let world = world(10.0, |golem| golem.spells.clear()).await;
+        let mut player = play(&world);
+        pass(&world, &mut player, 0.0, 5.0);
+        let mut state = world.lock();
+        assert!(state.monsters.get(golem_id()).unwrap().has_run);
+        state.hurt_monster(5.0, 1, golem_id(), 1000);
+        let golem = state.monsters.get_mut(golem_id()).unwrap();
+        golem.revive();
+        assert!(golem.is_alive() && !golem.has_run);
+    }
+
+    #[tokio::test]
     async fn a_golem_does_not_cast_at_someone_who_died_while_it_turned() {
         let world = world(10.0, |golem| {
             golem.spells[0].chance = 1.0;
