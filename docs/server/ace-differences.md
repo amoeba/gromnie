@@ -77,6 +77,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What | Retail, from captures | ACE World | PR |
 | --- | --- | --- | --- |
 | Damage modifier of the Training Shortbow | 0.8, in 63 examinations on 5 servers | 1.0 | #396 |
+| Damage modifier of the Light Training Crossbow and the Training Atlatl | 0.8, in 10 and 13 examinations on 5 servers | 1.0 | #PRNUM |
+| Burden of the Light Training Crossbow and the Training Atlatl | 300 and 100, in the same examinations | 850 and 400 | #PRNUM |
+| Icon of that crossbow | 0x060015B6 | 0x060015AD | #PRNUM |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |

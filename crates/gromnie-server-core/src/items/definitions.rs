@@ -1107,9 +1107,9 @@ pub(crate) fn temporary() -> [Definition; 60] {
                 0x0200_0124,
             )
         },
-        // The captures show what this one and the atlatl weigh, how fast they are and that they
-        // change the damage as the bow does. ACE World has other numbers for the weights and the
-        // damage. What a quarrel or a dart does is from there.
+        // The captures show what this one and the atlatl weigh, how fast they are, that they
+        // change the damage as the bow does, and what a quarrel and a dart do. ACE World has
+        // other numbers for the weights and that change of the damage.
         Definition {
             value: 25,
             burden: 300,
