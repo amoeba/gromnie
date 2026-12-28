@@ -1429,6 +1429,14 @@ impl Presence {
         }
     }
 
+    /// Tell the fellowship that the character reached this level.
+    pub(crate) fn tell_level(&self, level: u32) {
+        if let Some(mut state) = self.world() {
+            let outbox = state.fellowships.tell_level(self.character, level);
+            state.deliver(outbox);
+        }
+    }
+
     /// How long until the client can be told about more of what came into sight, if
     /// something of that waits.
     pub(crate) fn sees_more_in(&self, now: f64) -> Option<Duration> {

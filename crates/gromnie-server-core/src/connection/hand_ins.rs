@@ -679,6 +679,9 @@ impl Connection {
             stats.available_experience as i64,
         ));
         if stats.level > old_level {
+            if let Some(presence) = &self.presence {
+                presence.tell_level(stats.level);
+            }
             let (character_id, _) = self.actor_identity();
             let heritage = self.flow.character_setup.heritage_group;
             let credits = stats.available_skill_credits(heritage);
