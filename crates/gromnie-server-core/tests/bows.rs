@@ -22,6 +22,7 @@ const CROSSBOW: u32 = 12749;
 const QUARREL: u32 = 31716;
 const ATLATL: u32 = 12746;
 const DART: u32 = 31715;
+const THROWING_DAGGER: u32 = 315;
 const BOW_SLOT: EquipMask = EquipMask::MISSILE_WEAPON;
 const ARROW_SLOT: EquipMask = EquipMask::AMMUNITION;
 
@@ -204,6 +205,29 @@ async fn everyone_sees_how_a_crossbow_and_an_atlatl_are_held() {
             assert_eq!(shown.last(), Some(&nocked(ammunition)));
         }
     }
+}
+
+/// Those who held something to throw in the captures had the whole stack in the right hand,
+/// some of them with a shield.
+#[tokio::test]
+async fn daggers_to_throw_leave_a_hand_for_a_shield() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let daggers = test.give(THROWING_DAGGER, 20).await;
+    let shield = test.give(BUCKLER, 1).await;
+    let dagger = test.give(DAGGER, 1).await;
+    let mut ari = test.play().await;
+    let received = ari.send(wear(daggers, BOW_SLOT)).await;
+    assert_eq!(shown(&received, me), [nocked(daggers)]);
+    let received = ari.send(wear(shield, SHIELD)).await;
+    let held = Shown::Holds(shield, ParentLocation::Shield, Placement::Shield);
+    assert_eq!(shown(&received, me), [held]);
+    let refused = Told::Refused(dagger, WeenieError::ConflictingInventoryLocation);
+    assert_eq!(tell(&mut ari, wear(dagger, HAND)).await, [refused]);
+    // In the other order too
+    tell(&mut ari, put(daggers, me, 0)).await;
+    let received = ari.send(wear(daggers, BOW_SLOT)).await;
+    assert_eq!(shown(&received, me), [nocked(daggers)]);
 }
 
 /// The client looks for arrows that go with the bow.

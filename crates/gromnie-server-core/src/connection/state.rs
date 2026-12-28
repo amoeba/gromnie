@@ -221,6 +221,8 @@ pub(crate) struct FlowState {
     pub(crate) load: Load,
     /// The arrows that the client shows in the character's hand.
     pub(crate) nocked: Option<u32>,
+    /// The stack to throw that the player wears, but that isn't in their hand right now.
+    pub(crate) out_of_hand: Option<u32>,
     /// What the character wears and looks like.
     pub(crate) wardrobe: Wardrobe,
     /// Update sequence numbers of what all items weigh and are worth, by
@@ -286,6 +288,7 @@ impl FlowState {
             item_sequences: HashMap::new(),
             load: Load::default(),
             nocked: None,
+            out_of_hand: None,
             wardrobe: Wardrobe::default(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
@@ -316,6 +319,7 @@ impl FlowState {
         self.item_sequences.clear();
         self.load = Load::default();
         self.nocked = None;
+        self.out_of_hand = None;
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
         self.talks.clear();

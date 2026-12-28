@@ -14,6 +14,7 @@ use asheron_rs::enums::EquipMask;
 
 use super::moves::{ChangedItem, Inventory};
 use super::{Definition, Item, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Move, Stack};
+use crate::bows::is_thrown;
 use crate::experience::VITALS_COUNT;
 use crate::recipes::Outcome;
 
@@ -236,7 +237,11 @@ impl Inventory {
     /// Shoot one of the arrows with this ID, which the character wears.
     pub(crate) fn shoot(&self, id: u32) -> Result<Exchange, NoDeal> {
         let worn = self.items.iter().find(|item| item.id == id);
-        let worn = worn.filter(|item| item.worn_in() == Some(EquipMask::AMMUNITION));
+        let worn = worn.filter(|item| match item.worn_in() {
+            Some(EquipMask::AMMUNITION) => true,
+            Some(EquipMask::MISSILE_WEAPON) => is_thrown(&item.stack.definition),
+            _ => false,
+        });
         let mut item = worn.ok_or(NoDeal::BadRequest)?.clone();
         let left = item.stack.amount.checked_sub(1);
         item.stack.amount = left.ok_or(NoDeal::BadRequest)?;

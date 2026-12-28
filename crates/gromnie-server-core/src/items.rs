@@ -73,10 +73,8 @@ pub(crate) const ELSEWHERE: u32 = 3;
 
 /// Where a character holds what's in these slots, and how. `None` if it's worn,
 /// so that it only changes the character's looks, or if it's ammunition: see `NOCKED`.
-/// This is what retail servers sent. See `Item::hand` for the one weapon that's held
+/// This is what retail servers sent. See `Item::hand` for the missile weapons that are held
 /// differently.
-///
-/// TODO: thrown weapons, which aren't in the left hand like bows.
 pub(crate) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
     match slots {
         EquipMask::MELEE_WEAPON | EquipMask::WAND => {
@@ -305,8 +303,11 @@ impl Item {
     /// Where a character holds it, and how. `None` if it isn't in a hand, as for `hand`.
     pub(crate) fn hand(&self) -> Option<(ParentLocation, Placement)> {
         match Launcher::of(&self.stack.definition) {
-            // This and its darts are both in the right hand in the captures.
-            Some(Launcher::Atlatl) if self.worn_in() == Some(EquipMask::MISSILE_WEAPON) => {
+            // An atlatl and its darts are both in the right hand in the captures, and so are
+            // things to throw.
+            Some(Launcher::Atlatl | Launcher::Thrown)
+                if self.worn_in() == Some(EquipMask::MISSILE_WEAPON) =>
+            {
                 Some(NOCKED)
             }
             _ => hand(self.worn_in()?),

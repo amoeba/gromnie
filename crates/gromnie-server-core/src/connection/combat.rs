@@ -180,6 +180,8 @@ impl Connection {
             }
             Fight::Nocked(arrows) => self.build_nocked(arrows),
             Fight::Unnocked(arrows) => self.build_unnocked(arrows),
+            Fight::HandEmptied(stack) => self.build_hand_emptied(stack),
+            Fight::HandFilled(stack) => self.build_hand_filled(stack),
             Fight::OutOfArrows => self.build_status("You are out of ammunition!"),
             Fight::Approach {
                 by,

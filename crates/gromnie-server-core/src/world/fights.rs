@@ -24,6 +24,7 @@ use super::view::Shown;
 use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
 use crate::bolts::HUMAN;
+use crate::bows::Launcher;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, free_defense_chance, hit_chance,
     hit_location, natural_resistance, points, points_by_player, stamina_cost, strength_factor,
@@ -91,6 +92,9 @@ pub(crate) enum Fight {
     /// anymore.
     Nocked(u32),
     Unnocked(u32),
+    /// They threw one of this stack, and don't have the next one in the hand yet.
+    HandEmptied(u32),
+    HandFilled(u32),
     /// The player's character has no arrows for its bow.
     OutOfArrows,
     /// Someone has to get closer to their target. That doesn't have to be for a
@@ -484,8 +488,11 @@ impl Session {
             return Stance::Magic;
         }
         if self.bow().is_some() {
-            let launcher = self.arrows().and_then(|_| self.launcher());
-            return launcher.map_or(Stance::Peace, Stance::Missiles);
+            return match self.arrows().and_then(|_| self.launcher()) {
+                Some(Launcher::Thrown) if has_shield => Stance::ThrownAndShield,
+                Some(launcher) => Stance::Missiles(launcher),
+                None => Stance::Peace,
+            };
         }
         let mut hands = self.held.iter().filter_map(Item::worn_in);
         let has_free_fist = hands.all(|slots| slots == EquipMask::SHIELD || hand(slots).is_none());
@@ -693,7 +700,7 @@ impl Session {
     /// seconds later.
     pub(super) fn fight_with_what_is_held(&mut self) {
         let (old, new) = (self.body.state().motion.stance, self.stance_with_held());
-        if old.fights() && new != old {
+        if old.fights() && new != old && !self.threw_last() {
             self.change_stance(new, true);
         }
     }
