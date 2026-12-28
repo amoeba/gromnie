@@ -1,8 +1,9 @@
 //! The parts of monsters' bodies, with their armor and how likely a hit lands on each.
 //!
 //! All of it is from ACE World 0.9.296 (`weenie_properties_body_part`), and how it's used is
-//! ACE's (`Entity/BodyPartTable.cs`). The retail captures of January 2017 can't tell whether
-//! that was so: hardly anyone there attacked the same monster at more than one height.
+//! ACE's (`Entity/BodyPartTable.cs`). So are the names of the parts (`CombatBodyPart`). The
+//! retail captures of January 2017 can't tell whether that was so: hardly anyone there attacked
+//! the same monster at more than one height.
 
 use super::PartRecord;
 
@@ -40,7 +41,7 @@ pub(super) fn upright(armor: [u32; 9]) -> Vec<PartRecord> {
         .collect()
 }
 
-/// Head, torso and hind feet
+/// Head, torso and tail
 pub(super) fn rat() -> Vec<PartRecord> {
     vec![
         part(0, 8, [0.33, 0.4, 0.0]),
@@ -49,7 +50,7 @@ pub(super) fn rat() -> Vec<PartRecord> {
     ]
 }
 
-/// Head, front legs, lower front legs, front feet, hind legs, torso and hind feet
+/// Head, front legs, front feet, rear legs, rear feet, torso and tail
 pub(super) fn chicken() -> Vec<PartRecord> {
     let behind =
         |number, armor, front, [high_behind, medium_behind, low_behind]: [f32; 3]| PartRecord {
@@ -70,7 +71,7 @@ pub(super) fn chicken() -> Vec<PartRecord> {
     ]
 }
 
-/// Head, hands, torso, tail and wings. Hits never land on its breath.
+/// Head, hands, torso, arms and legs. Hits never land on its breath.
 pub(super) fn mukkir() -> Vec<PartRecord> {
     vec![
         part(0, 100, [0.5, 0.0, 0.0]),

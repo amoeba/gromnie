@@ -4,8 +4,7 @@
 //! the same numbers, apart from the height, which is that of the captures here. Their looks,
 //! levels, health and attributes are from the captures, and are the same in ACE World. So is
 //! the experience that they gave. How well they fight and how much damage they do is from ACE
-//! World, with ACE's formulas and the armor of an average part of the body. From how far away
-//! they notice someone is from there too.
+//! World, with ACE's formulas. From how far away they notice someone is from there too.
 //!
 //! The ways to attack and how long those take are from the client's combat and motion
 //! tables, and each came about as often in the captures. All 324 hits in those were

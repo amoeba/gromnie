@@ -279,7 +279,13 @@ monster whose quest isn't there, or has no limit, doesn't appear.
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
 two thirds of it, but arcs to five sixths. `fire_resistance`, `cold_resistance`, `acid_resistance`,
 `electric_resistance` and those for slashing, piercing and bludgeoning are what damage of that
-kind is multiplied by: 0 for none, and more than 1 for a weakness. Bolts ignore the armor.
+kind is multiplied by: 0 for none, and more than 1 for a weakness.
+`monster_parts` has what protects each part of the body: `part` is its number in ACE's
+`CombatBodyPart`, and `armor` its armor, which `fire_armor`, `slash_armor` and the others in
+`monster_definitions` multiply against that kind of damage. `high`, `medium` and `low` are how
+likely an attack at that height lands on the part, compared to the others, from 0 to 1.
+`high_behind`, `medium_behind` and `low_behind` are the same for attacks from behind. A
+monster without any parts has no armor. Bolts ignore the armor.
 
 `awareness` is from how far away a monster notices players, and `home_radius` how far it
 goes from where it was placed. The server doesn't know where walls, trees and hills are, so

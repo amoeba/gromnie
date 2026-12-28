@@ -7,9 +7,9 @@
 //!
 //! What they look like, how fast they run, and how close they get is from the captures. The
 //! rest of how well they fight is from ACE World, with ACE's formulas for what their
-//! attributes add and the armor of an average part of the body. The ways to attack and how
-//! long they take are from the client's combat and motion tables. The breath was 37% of their
-//! attacks up close in the captures. With the client's tables, it's 39%.
+//! attributes add. The ways to attack and how long they take are from the client's combat and
+//! motion tables. The breath was 37% of their attacks up close in the captures. With the
+//! client's tables, it's 39%.
 //!
 //! That they come back after a minute is for testing, as with the other monsters.
 //!

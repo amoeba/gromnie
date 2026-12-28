@@ -114,9 +114,10 @@ async fn the_operator_can_change_how_monsters_attack() {
         ..first.attacks[0].clone()
     };
     first.attacks.insert(3, copy);
-    // A monster without any attacks is fine.
+    // A monster without any attacks or parts is fine.
     second.class = 5;
     second.attacks.clear();
+    second.parts.clear();
     second.idles.clear();
     assert_eq!(
         monsters(&dir.open()).await,
