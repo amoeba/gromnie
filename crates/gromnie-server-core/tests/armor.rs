@@ -12,7 +12,7 @@ use asheron_rs::gameevents::{
     CombatHandleDefenderNotificationEvent, CommunicationWeenieError, ItemSetAppraiseInfo,
 };
 use common::allegiance::events;
-use common::examining::{appraise, event, examine, mana_of};
+use common::examining::{appraise, event, mana_of};
 use common::items::{
     BUCKLER, HAND, HELM, SHIELD, SPAWN, TRINKET, TRINKET_SLOT, Test, Told, action, read, special,
     told, wear,
