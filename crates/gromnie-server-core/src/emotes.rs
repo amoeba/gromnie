@@ -132,6 +132,8 @@ const CASTING: [Command; 10] = [
 const FAR_UP: f64 = 1.7;
 /// The same for reaching up a bit. The lowest was at 1.29 m.
 const UP: f64 = 1.29;
+/// Down to the floor, up, and far up.
+static REACHING: [Command; 3] = [Command::Pickup, Command::Pickup15, Command::Pickup20];
 
 /// A command that's in one of the lists.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,10 +163,11 @@ impl Pose {
     /// Reaching for something this many meters above one's feet. That's the server's doing
     /// too.
     pub(crate) fn reaching(height: f64) -> Self {
+        let [down, up, far_up] = &REACHING;
         Self(match height {
-            FAR_UP.. => &Command::Pickup20,
-            UP.. => &Command::Pickup15,
-            _ => &Command::Pickup,
+            FAR_UP.. => far_up,
+            UP.. => up,
+            _ => down,
         })
     }
 
@@ -176,7 +179,7 @@ impl Pose {
 
     /// Whether the server has the character do this, for some time.
     pub(crate) fn is_servers(self) -> bool {
-        self == Self::READING || self.is_casting()
+        self == Self::READING || self.is_casting() || REACHING.contains(self.0)
     }
 
     /// Whether someone rests like this.

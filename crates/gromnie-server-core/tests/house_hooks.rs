@@ -7,8 +7,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    Command, GameAction, GameEvent, HookType, ObjectDescriptionFlag, PhysicsState, PropertyBool,
-    PropertyInt, PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
+    CombatMode, Command, GameAction, GameEvent, HookType, ObjectDescriptionFlag, PhysicsState,
+    PropertyBool, PropertyInt, PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::{
@@ -365,6 +365,23 @@ async fn characters_reach_for_hooks_first() {
             assert_eq!(motions(&bo.pushed(), own), [None]);
         }
     }
+}
+
+#[tokio::test]
+async fn characters_go_on_reaching_when_they_get_ready_to_fight() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
+    go_in(&mut ari, &settlement).await;
+    open(&mut ari, &settlement, WALL).await;
+    settlement.server.wait(1);
+    ari.act(PUT, &[dagger, WALL, 0]).await;
+    let mode = GameAction::CombatChangeCombatMode as u32;
+    let received = ari.act(mode, &[CombatMode::MELEE.bits()]).await;
+    assert_eq!(motions(&received, ari.id), [Some(Command::Pickup20)]);
+    let received = reach(&mut ari, Vec::new()).await;
+    assert_eq!(motions(&received, ari.id), [None]);
+    assert_eq!(stored(&settlement, WALL).await, [(DAGGER, 1)]);
 }
 
 #[tokio::test]

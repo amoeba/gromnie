@@ -2,8 +2,10 @@
 //!
 //! In the retail captures of January 2017, characters did that 653 of the 676 times that
 //! players moved something to or from a hook. The other 23 times, it happened at once, and
-//! it isn't known why. That something which can't work is refused right away is ACE's
-//! (`Player.HandleActionPutItemInContainer_Verify`).
+//! it isn't known why. Items that can't hang there are refused right away, and so is
+//! everything while the character is busy or the house has reached its limit of hooks. Both
+//! are ACE's (`Player.HandleActionPutItemInContainer_Verify`). Whether there's room, and
+//! whether something is too heavy, only turns out once the character has reached for it.
 
 use std::time::Duration;
 
