@@ -189,8 +189,7 @@ mostly because random loot is for later, or because they touch something else th
   scrolls as loot.
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
 - **To decide:** spells on items that are always the same are in since 2026-12-27. Item Enchantment is
-  undecided. *Recommended: yes, but
-  only with spells of level I that players can cast here already.* Most of tier 1's spells are others,
+  undecided. *Recommended: yes, but only with spells of level I that players can cast here already.* Most of tier 1's spells are others,
   so this gets better with each spell that Spellcasting adds.
 
 #### 8. A higher tier
