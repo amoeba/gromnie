@@ -1516,6 +1516,9 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
     let world = rusqlite::Connection::open(&world).unwrap();
     let sql = "UPDATE monster_placements SET cell = 0xA9B40019, x = 94.0, y = 17.0, z = 94.005, home_radius = 0.0, floor = 0, temporary = 0";
     assert_eq!(world.execute(sql, []), Ok(monsters::all().len()));
+    // So does Aun Akuarea.
+    let sql = "UPDATE npc_placements SET cell = 0xA9B40019, x = 90.0, y = 17.0, z = 94.005, temporary = 0 WHERE class = 27266";
+    assert_eq!(world.execute(sql, []), Ok(1));
     drop(world);
 
     let (worker, port) = start("near");

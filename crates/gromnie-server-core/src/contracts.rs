@@ -157,8 +157,8 @@ impl Tracker {
         before.is_none().then_some(stage)
     }
 
-    /// The client hears about this stamp, with how often they did the quest now. Returns the contracts that it's for, in the
-    /// order of their numbers, with their stages.
+    /// The client hears about this stamp, with how often they did the quest now. Returns the
+    /// contracts that it's for, in the order of their numbers, with their stages.
     pub(crate) fn stamp(&mut self, quest: String, times: u32) -> Vec<(Arc<Contract>, u32)> {
         self.quests.insert(quest.clone(), times);
         self.about(&quest)

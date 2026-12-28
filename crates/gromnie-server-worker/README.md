@@ -133,7 +133,7 @@ Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings 
 Pathwarden Sollerets (33605), Pathwarden Gauntlets (33606), Pathwarden Helm (33607),
 Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, 10 Tasty Puddings, or 100 of any other
 food, potion, ingredient or token;
-sacks, books, baking pans, healing kits, scrolls and contracts don't stack. The main pack has room for 7 packs
+sacks, books, baking pans, healing kits, scrolls, contracts and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
