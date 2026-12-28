@@ -23,9 +23,6 @@ use gromnie_server_core::store::Store;
 /// The class of the Scroll of Harm Other.
 const SCROLL: u32 = 1554;
 const HARM_OTHER: u16 = 7;
-/// The class of the scroll called Aura of Blood Drinker Self.
-const BLOOD_DRINKER_SCROLL: u32 = 1588;
-const BLOOD_DRINKER: u16 = 35;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Answer {
@@ -149,26 +146,59 @@ async fn a_scroll_teaches_its_spell_and_is_used_up() {
 }
 
 #[tokio::test]
-async fn a_scroll_teaches_a_spell_that_nobody_starts_with() {
-    let test = Test::new().await;
-    let scroll = test.give(BLOOD_DRINKER_SCROLL, 1).await;
-    let mut ari = play(&test).await;
-    let text = "Inscribed spell: Aura of Blood Drinker Self I\nIncreases a weapon's damage value by 2 points.";
-    let using = "Use this item to attempt to learn its spell.";
-    let strings = [
-        (PropertyString::LongDesc, text),
-        (PropertyString::Use, using),
-    ];
-    let mut seen = Seen::new(&[(VALUE, 1), (BURDEN, 30)], &strings);
-    seen.flags |= 0x10; // It has a spell
-    seen.spells = vec![BLOOD_DRINKER];
-    assert_eq!(examine(&mut ari, scroll).await, seen);
+async fn scrolls_teach_spells_that_nobody_starts_with() {
+    for (class, spell, name, does) in [
+        (
+            1588,
+            35,
+            "Aura of Blood Drinker Self I",
+            "Increases a weapon's damage value by 2 points.",
+        ),
+        (
+            1785,
+            1177,
+            "Revitalize Self I",
+            "Restores 15-35 points of the caster's Stamina.",
+        ),
+        (
+            1862,
+            1278,
+            "Health to Mana Self I",
+            "Drains one-half of the caster's Health and gives 90% of that to his/her Mana (maximum of 50).",
+        ),
+        (
+            1872,
+            1664,
+            "Stamina to Health Self I",
+            "Drains one-half of the caster's Stamina and gives 90% of that to his/her Health (maximum of 50).",
+        ),
+        (
+            1874,
+            1676,
+            "Stamina to Mana Self I",
+            "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana (maximum of 50).",
+        ),
+    ] {
+        let test = Test::new().await;
+        let scroll = test.give(class, 1).await;
+        let mut ari = play(&test).await;
+        let text = format!("Inscribed spell: {name}\n{does}");
+        let using = "Use this item to attempt to learn its spell.";
+        let strings = [
+            (PropertyString::LongDesc, &*text),
+            (PropertyString::Use, using),
+        ];
+        let mut seen = Seen::new(&[(VALUE, 1), (BURDEN, 30)], &strings);
+        seen.flags |= 0x10; // It has a spell
+        seen.spells = vec![spell];
+        assert_eq!(examine(&mut ari, scroll).await, seen);
 
-    let told = finish(&mut ari, scroll).await;
-    let learned = "You learn the Aura of Blood Drinker Self I spell.".into();
-    assert!(told.contains(&Learns(BLOOD_DRINKER)), "{told:?}");
-    assert!(told.contains(&Says(ChatFragmentType::Default, learned)));
-    assert_eq!(known(&test).await, [BLOOD_DRINKER]);
+        let told = finish(&mut ari, scroll).await;
+        let learned = format!("You learn the {name} spell.");
+        assert!(told.contains(&Learns(spell)), "{told:?}");
+        assert!(told.contains(&Says(ChatFragmentType::Default, learned)));
+        assert_eq!(known(&test).await, [spell]);
+    }
 }
 
 #[tokio::test]

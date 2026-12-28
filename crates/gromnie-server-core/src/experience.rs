@@ -28,7 +28,7 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use asheron_rs::enums::HeritageGroup;
+use asheron_rs::enums::{CurVitalId, HeritageGroup};
 use serde::{Deserialize, Serialize};
 
 use crate::allegiance;
@@ -46,6 +46,15 @@ use crate::vitae::Deaths;
 
 pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
+
+/// Where the vital with this number of `CurVitalId` is in `Traits::vitals`, and its name.
+pub(crate) fn find_vital(number: u32) -> Option<(usize, &'static str)> {
+    Some(match CurVitalId::try_from(number).ok()? {
+        CurVitalId::CurrentHealth => (0, "health"),
+        CurVitalId::CurrentStamina => (1, "stamina"),
+        CurVitalId::CurrentMana => (2, "mana"),
+    })
+}
 pub const MAX_LEVEL: u32 = LEVEL_EXPERIENCE.len() as u32;
 
 /// What `CharacterStats::new` starts from: every attribute at 10, every vital at 50. Those who
