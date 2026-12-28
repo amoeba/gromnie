@@ -70,15 +70,25 @@ fn clothes(class: u32) -> NewItem {
 
 /// Ari has these, and has trained Armor and Item Tinkering, with this in all attributes.
 async fn workshop(attributes: u32, items: &[NewItem]) -> (Test, Player, Vec<u32>) {
+    let both = [SkillId::ArmorTinkering, SkillId::ItemTinkering];
+    workshop_with(&both, attributes, items).await
+}
+
+/// The same, with only these skills trained
+async fn workshop_with(
+    trained: &[SkillId],
+    attributes: u32,
+    items: &[NewItem],
+) -> (Test, Player, Vec<u32>) {
     let test = Test::new().await;
     let mut stats = CharacterStats::new();
     for attribute in &mut stats.attributes {
         attribute.innate = attributes;
     }
-    for tinkering in [SkillId::ArmorTinkering, SkillId::ItemTinkering] {
-        let tinkering = skills::info(tinkering as u32).unwrap();
-        let price = tinkering.training_cost;
-        stats.train_skill(tinkering, price, 1).unwrap();
+    for skill in trained {
+        let skill = skills::info(skill.clone() as u32).unwrap();
+        let price = skill.training_cost;
+        stats.train_skill(skill, price, 1).unwrap();
     }
     test.store.inner.save_stats(test.ari, &stats).await.unwrap();
     let ids = test.fill(items).await;
@@ -255,23 +265,27 @@ async fn steel_is_only_for_armor_with_workmanship() {
 }
 
 #[tokio::test]
-async fn tinkering_needs_a_trained_skill() {
-    let (test, mut ari, ids) = workshop(1000, &[bag(8, 1), girth(None)]).await;
-    ari.log_off().await;
-    let untrained = CharacterStats::new();
-    test.store
-        .inner
-        .save_stats(test.ari, &untrained)
-        .await
-        .unwrap();
-    let before = test.has().await;
-    let mut ari = test.play().await;
-    let refused = WeenieError::YouAreNotTrainedInThatTradeSkill;
-    assert_eq!(
-        told(&tinker(&mut ari, ids[0], ids[1]).await),
-        [Told::Mistake(refused.clone()), Told::Used(refused)]
-    );
-    assert_eq!(test.has().await, before);
+async fn each_material_needs_its_own_trained_skill() {
+    let steel = (STEEL_BAG, MaterialType::Steel, SkillId::ArmorTinkering);
+    let pine = (PINE_BAG, MaterialType::Pine, SkillId::ItemTinkering);
+    for (class, material, skill) in [steel, pine] {
+        for trained in [SkillId::ArmorTinkering, SkillId::ItemTinkering] {
+            let items = [bag_of(class, material.clone(), 8, 1), girth(None)];
+            let trained = std::slice::from_ref(&trained);
+            let (test, mut ari, ids) = workshop_with(trained, 1000, &items).await;
+            let before = test.has().await;
+            let told = told(&tinker(&mut ari, ids[0], ids[1]).await);
+            if trained[0] == skill {
+                assert!(told.contains(&Told::Used(WeenieError::None)), "{told:?}");
+                assert_eq!(test.has().await, [(ids[1], 1, 0)]);
+            } else {
+                let refused = WeenieError::YouAreNotTrainedInThatTradeSkill;
+                let expected = [Told::Mistake(refused.clone()), Told::Used(refused)];
+                assert_eq!(told, expected, "{material:?}");
+                assert_eq!(test.has().await, before);
+            }
+        }
+    }
 }
 
 #[tokio::test]
