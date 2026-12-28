@@ -28,8 +28,6 @@ pub(super) const TURNING_SPEED: f64 = 1.5;
 /// Someone who has to turn less than this already faces the target.
 pub(super) const FACING: f64 = 0.01;
 
-/// Mana for a spell that fizzles, as in ACE and GDLE.
-const FIZZLE_COST: u32 = 5;
 /// ACE's `PlayScript::Fizzle`. asheron-rs has no names for these.
 pub(crate) const FIZZLE: i32 = 0x51;
 
@@ -87,16 +85,8 @@ pub(crate) struct Cast {
     /// How good the caster is in the spell's school. 0 if they aren't trained.
     pub(crate) skill: u32,
     pub(crate) fizzles: bool,
-}
-
-impl Cast {
-    pub(crate) fn cost(&self) -> u32 {
-        if self.fizzles {
-            FIZZLE_COST
-        } else {
-            self.spell.mana
-        }
-    }
+    /// How much mana it takes this time.
+    pub(crate) mana: u32,
 }
 
 /// What the caster reads about the target's death.
@@ -142,7 +132,7 @@ impl Presence {
         let session = session.ok_or(WeenieError::ActionCancelled)?;
         session.check_magic()?;
         let angle = self.angle_to_target(&state, cast)?;
-        if session.details.traits.vitals[MANA] < cast.cost() {
+        if session.details.traits.vitals[MANA] < cast.mana {
             return Err(WeenieError::YouDontHaveEnoughManaToCast.into());
         }
         Ok(if angle < FACING {
@@ -270,9 +260,9 @@ impl Presence {
         }
         // They may have put the wand away, even if they took it again.
         let is_ready = !session.left_magic && session.body.state().motion.stance == Stance::Magic;
-        let has_mana = session.details.traits.vitals[MANA] >= cast.cost();
+        let has_mana = session.details.traits.vitals[MANA] >= cast.mana;
         let here = *session.body.position();
-        state.spend(now, self.character, MANA, cast.cost());
+        state.spend(now, self.character, MANA, cast.mana);
         let resisted = Fight::Sound {
             by: cast.target,
             sound: Sound::ResistSpell,

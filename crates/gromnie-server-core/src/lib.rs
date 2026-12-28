@@ -103,6 +103,7 @@ pub mod houses;
 pub mod items;
 mod killers;
 pub mod looks;
+mod mana_conversion;
 pub mod moderation;
 pub mod monsters;
 mod movement;

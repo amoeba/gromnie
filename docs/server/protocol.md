@@ -44,7 +44,7 @@ attacks uses the same messages as the one to accept gifts. The spellbook and spe
 `LoginPlayerDescription`, which is the only message that tells clients about the bars.
 Scrolls also use `InventoryUseEvent`, `ItemUseDone`, `MovementSetObjectMovement`,
 `CommunicationTextboxString`, `EffectsPlayScriptType`, and the messages of Carrying items.
-Casting spells also uses `ItemUseDone`, `CommunicationWeenieError`,
+Casting spells also uses `QualitiesPrivateUpdateSkill`, `ItemUseDone`, `CommunicationWeenieError`,
 `CommunicationWeenieErrorWithString`,
 `CommunicationTransientString`, `CommunicationTextboxString`, `CommunicationHearSpeech`,
 `MovementSetObjectMovement`, `EffectsPlayScriptType`, `EffectsSoundEvent`,
