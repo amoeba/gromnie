@@ -70,8 +70,8 @@ so T is right only where they agree with it.
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, material, workmanship (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, mana |
-| Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item | All of it |
-| Spells on items | On most of the examined ones (C), using up their mana | None | Undecided |
+| Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item. For later, as decided on 2026-12-27 | All of it |
+| Spells on items | On most of the examined ones (C), using up their mana | None. In scope since 2026-12-27 for items that are always the same, such as the Pathwarden armor | All of it |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`) | Other materials |
 
@@ -188,9 +188,10 @@ mostly because random loot is for later, or because they touch something else th
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
   scrolls as loot.
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
-- **To decide:** spells from items and Item Enchantment are undecided. *Recommended: yes, but
-  only with spells of level I that players can cast here already.* Most of tier 1's spells are others,
-  so this gets better with each spell that Spellcasting adds.
+- **To decide:** which spells random items may have. *Recommended: only those of level I that
+  players can cast here already.* Most of tier 1's spells are others, so this gets better with each
+  spell that Spellcasting adds. Items that are always the same are in since 2026-12-27, with the
+  spells that they had in retail.
 
 #### 8. A higher tier
 
