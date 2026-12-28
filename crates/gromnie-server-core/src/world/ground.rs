@@ -343,6 +343,13 @@ impl World {
         self.load_ground(known, store, now).await
     }
 
+    /// Whether someone changes what's on the ground right now, and the world knows what was
+    /// there before. The store may take long, so whoever enters the world doesn't wait for
+    /// that. They see the change when it's done.
+    pub(crate) fn is_changing_ground(&self) -> bool {
+        self.lock().ground.placed.is_some() && self.ground_known.try_lock().is_err()
+    }
+
     async fn load_ground<'a>(
         &'a self,
         known: MutexGuard<'a, bool>,

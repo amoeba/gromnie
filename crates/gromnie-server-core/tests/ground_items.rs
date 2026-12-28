@@ -708,3 +708,30 @@ async fn nothing_moves_while_someone_logs_off() {
     let told = tell(&mut alice, put(apples, sack, 0)).await;
     assert_eq!(told[1], Told::Contains(apples, sack, 0));
 }
+
+/// Otherwise, a store that never answers one player would keep everyone else out. It can
+/// stop at any point.
+#[tokio::test]
+async fn nobody_waits_for_someone_who_drops_an_item_to_enter_the_world() {
+    let mut stops = 0;
+    loop {
+        let test = Test::new().await;
+        let apples = test.give(APPLE, 5).await;
+        let mut ari = test.play().await;
+        let bo = test.server.add("bob", "Bo").await;
+
+        let dropping = ari.send(drop_item(apples));
+        let Ok(dropping) = test.store.pause_after(stops, dropping) else {
+            break;
+        };
+        stops += 1;
+        let mut bob = finish_soon(test.server.enter("bob", bo));
+        assert_eq!(hears(&mut bob), []);
+
+        // The store answers after all, and Bo sees the apples.
+        dropping.await;
+        assert_eq!(test.on_ground().await, [(apples, 5)]);
+        assert!(!hears(&mut bob).is_empty());
+    }
+    assert!(stops > 1, "{stops}");
+}
