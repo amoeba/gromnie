@@ -654,10 +654,11 @@ async fn players_fight_with_the_weapon_that_they_hold() {
     }
 }
 
-/// Training weapons, see `starting` in the server.
+/// Where these are in `CharacterStats::attributes`.
 const STRENGTH: usize = 0;
 const COORDINATION: usize = 3;
 
+/// Training weapons, see `starting` in the server.
 const DIRK: u32 = 12739;
 const CESTUS: u32 = 12742;
 const TRIDENT: u32 = 12745;
