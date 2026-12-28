@@ -43,6 +43,7 @@ use common::looks::{self, CHOICE, Choice};
 use common::*;
 use common::{trading, vendors};
 use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::experience::{CharacterStats, level_for};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::portals::{self, PortalRecord};
@@ -617,6 +618,29 @@ async fn a_replaced_client_hears_that_its_attack_is_over() {
         received.extend(old.log_off().await);
         assert_eq!(done(&received), [WeenieError::ActionCancelled as u32]);
     }
+}
+
+/// Their new client was never told about the attack.
+#[tokio::test]
+async fn whoever_logs_in_again_hears_nothing_of_an_earlier_attack() {
+    let monster = dummy();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(attack(monster.id, AttackHeight::High, 0.2)).await;
+    let mut waited = 0;
+    while events(&pass(&server, &mut ari, 1), BEGAN).is_empty() {
+        waited += 1;
+        assert!(waited < 20);
+    }
+    server.wait(60);
+    ari.sealer = PacketSealer::default();
+    ari.log_in().await;
+    assert!(ari.log().contains("the player logs in again"));
+    ari.start().await;
+    assert!(entered(&ari.enter(id).await));
+    ari.send(loaded()).await;
+    assert_eq!(done(&ari.log_off().await), []);
 }
 
 /// Without this property, the client never attacks, and doesn't say why

@@ -749,6 +749,7 @@ impl Session {
         if has_begun {
             // The client hears that each one is over before the next one begins. In the
             // captures, it did 950,000 times, and 874 times it didn't, or that was lost.
+            attack.is_repeated = true;
             self.tell_own(Fight::Done(None));
         }
         true

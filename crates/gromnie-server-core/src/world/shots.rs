@@ -553,6 +553,30 @@ mod tests {
         assert!(switched);
     }
 
+    /// The first shot begins without a word, but not one after another.
+    #[test]
+    fn the_shot_after_a_first_one_that_was_called_off_begins_with_a_word() {
+        let (world, mut archer, _target) = aiming();
+        let near = enter(&world, 3);
+        let here = *world.lock().sessions[&1].body.position();
+        {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&3).unwrap();
+            session.avatar.killer_status = KillerStatus::Lite;
+            state.teleport(READY, 3, here.ahead(5.0, 0.0));
+        }
+        near.finish_loading(READY);
+        archer.look(READY);
+        archer.attack(READY, CombatMode::MISSLE, 3, AttackHeight::Medium, 0.0);
+        kill(&world, 2);
+        assert_eq!(archer.draw_arrow(SHOT), None);
+        world.expire(SHOT + 0.1);
+        assert!(archer.next_shot(SHOT + 0.1).is_some());
+        let mut seen = fights(&mut archer, SHOT + 0.1);
+        seen.retain(|it| matches!(it, Fight::Began | Fight::Done(_)));
+        assert_eq!(seen, [Fight::Done(None), Fight::Began]);
+    }
+
     #[test]
     fn logging_off_ends_a_shot() {
         let cancelled = Fight::Done(Some(WeenieError::ActionCancelled));

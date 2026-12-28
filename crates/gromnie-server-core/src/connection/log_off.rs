@@ -93,6 +93,8 @@ impl Connection {
         if let Some(presence) = self.presence.take() {
             presence.log_off(now);
         }
+        // The client is gone. The next one here doesn't know about an attack.
+        self.is_attacking = false;
         let logging_off = self.logging_off.take();
         self.forget_character();
         self.save_played(id, played).await;
