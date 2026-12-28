@@ -1780,7 +1780,10 @@ const THROWN: [Thrown; 8] = [
 
 #[tokio::test]
 async fn every_bolt_looks_like_retails_and_hurts() {
-    let monster = far_dummy();
+    let monster = MonsterRecord {
+        health: 10_000, // So that any damage is little
+        ..far_dummy()
+    };
     let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
     for thrown in THROWN {
         let begins = mage.cast(thrown.spell, monster.id).await;
