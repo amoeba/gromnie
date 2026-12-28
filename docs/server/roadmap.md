@@ -69,14 +69,14 @@ so T is right only where they agree with it.
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 66 picked, 41 failed (C) | None. A chest's difficulty is stored and shown | Undecided |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
-| Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, material, workmanship (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, mana |
+| Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, material, workmanship, the mana that's left (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, how much mana fits |
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item. For later, as decided on 2026-12-27 | All of it |
-| Spells on items | On most of the examined ones (C), using up their mana | None. In scope since 2026-12-27 for items that are always the same, such as the Pathwarden armor | All of it |
+| Spells on items | On most of the examined ones (C), using up their mana | None. In scope since 2026-12-27 for items that are always the same, such as the Pathwarden armor. Examining shows them already | What they do, and using up their mana |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`) | Other materials |
 
-The messages for opening, looking and taking are all there. asheron-rs also has the option for
-sharing loot. New messages are only needed for items' mana.
+The messages for opening, looking and taking are all there, and so are those about items' mana.
+asheron-rs also has the option for sharing loot.
 
 ### Phases
 
@@ -125,8 +125,9 @@ mostly because random loot is for later, or because they touch something else th
   each tier (T).
 - **Data:** treasure types and the chances of each kind and item, as tables in the world database, for tier 1.
   About ten items. The roll itself, which 4 and 5 use too.
-- **Leaves out:** lockpicks until 6. Mana stones and peas can only be sold at first: nothing here
-  has mana, and splitting peas is a recipe that we don't have.
+- **Leaves out:** lockpicks until 6. Mana stones and peas can only be sold at first: the
+  maintainer left filling up mana with stones out for now, and splitting peas is a recipe that we
+  don't have.
 - **To decide:** when to start with random loot, which is for later, and with which tiers.
   *Recommended: only tier 1, as T has the numbers.*
 
@@ -183,8 +184,8 @@ mostly because random loot is for later, or because they touch something else th
   mana, and need Arcane Lore. Mana stones get their use, and scrolls come as loot.
 - **Evidence:** which spells at which tier (T), about 500 examined ones of tier 1 (C), the formulas (A). Missing: a check of
   mana, spellcraft and Arcane Lore against those.
-- **Data:** spells and mana of single items. Current mana needs a column of its own, as it changes
-  all the time.
+- **Data:** spells and mana of single items. The mana that's left is in `own_values` already
+  (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
   scrolls as loot.
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).

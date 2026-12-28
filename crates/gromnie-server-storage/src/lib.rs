@@ -61,6 +61,7 @@ use gromnie_server_core::store::{
     WorldInfo, auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema,
     vitals_text, world_schema,
 };
+use rusqlite::limits::Limit;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params_from_iter,
@@ -125,10 +126,26 @@ fn attach(conn: &Connection, path: &Path, alias: &str) -> rusqlite::Result<()> {
     conn.pragma_update(Some(alias), "user_version", version)
 }
 
+/// SQLite with the limits that hosted D1 has, so that queries which it would refuse fail
+/// here too. From https://developers.cloudflare.com/d1/platform/limits/ in December 2026.
+fn connect() -> rusqlite::Result<Connection> {
+    let conn = Connection::open_in_memory()?;
+    for (limit, most) in [
+        (Limit::SQLITE_LIMIT_FUNCTION_ARG, 127),
+        (Limit::SQLITE_LIMIT_COLUMN, 100),
+        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, 100),
+        (Limit::SQLITE_LIMIT_COMPOUND_SELECT, 5),
+        (Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 50),
+    ] {
+        conn.set_limit(limit, most)?;
+    }
+    Ok(conn)
+}
+
 impl SqliteStore {
     /// Ephemeral store: three `:memory:` databases, no files.
     pub fn in_memory() -> Result<Self, StoreError> {
-        let conn = Connection::open_in_memory().map_err(err)?;
+        let conn = connect().map_err(err)?;
         // A separate attach per database, each a private `:memory:` db.
         conn.execute_batch("ATTACH ':memory:' AS auth;")
             .map_err(err)?;
@@ -151,7 +168,7 @@ impl SqliteStore {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)
             .map_err(|error| StoreError::new(format!("{}: {error}", dir.display())))?;
-        let conn = Connection::open_in_memory().map_err(err)?;
+        let conn = connect().map_err(err)?;
         for alias in ["auth", "shard", "world"] {
             let path = dir.join(format!("{alias}.db"));
             attach(&conn, &path, alias)

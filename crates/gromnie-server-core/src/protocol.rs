@@ -11,7 +11,8 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameactions::{
     CharacterFinishBarber, CombatQueryHealth, CommunicationChannelBroadcast,
-    CommunicationTalkDirect, InventoryUseEvent, ItemAppraise, SocialAbandonContract,
+    CommunicationTalkDirect, InventoryUseEvent, ItemAppraise, ItemQueryItemMana,
+    SocialAbandonContract,
 };
 use asheron_rs::messages::{
     c2s::{self, CommunicationTurbineChatType3BlobDispatchTypeVariant as ChatRequest},
@@ -133,6 +134,7 @@ pub const GAME_ACTION_CLEAR_CONSENT: u32 = action_opcode!(CharacterClearPlayerCo
 pub const GAME_ACTION_SUICIDE: u32 = action_opcode!(CharacterSuicide);
 pub const GAME_ACTION_FINISH_BARBER: u32 = action_opcode!(CharacterFinishBarber);
 pub const GAME_ACTION_APPRAISE: u32 = action_opcode!(ItemAppraise);
+pub const GAME_ACTION_QUERY_ITEM_MANA: u32 = action_opcode!(ItemQueryItemMana);
 pub const GAME_ACTION_QUERY_HEALTH: u32 = action_opcode!(CombatQueryHealth);
 pub const GAME_ACTION_CHANGE_COMBAT_MODE: u32 = action_opcode!(CombatChangeCombatMode);
 pub const GAME_ACTION_CAST_TARGETED: u32 = action_opcode!(MagicCastTargetedSpell);
@@ -1455,6 +1457,12 @@ pub(crate) fn parse_finish_barber(action_data: &[u8]) -> Option<CharacterFinishB
 pub(crate) fn parse_appraise(action_data: &[u8]) -> Option<u32> {
     let appraise = ItemAppraise::read(&mut Cursor::new(action_data)).ok()?;
     Some(appraise.object_id.0)
+}
+
+/// Parse `ItemQueryItemMana`: whose mana to tell, or 0 for nothing.
+pub(crate) fn parse_query_item_mana(action_data: &[u8]) -> Option<u32> {
+    let query = ItemQueryItemMana::read(&mut Cursor::new(action_data)).ok()?;
+    Some(query.object_id.0)
 }
 
 /// Parse `CombatQueryHealth`: whose health to tell, or 0 for nobody.
