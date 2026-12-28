@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use asheron_rs::enums::{ChatFragmentType, PropertyInt, SkillId, Sound, WeenieError};
+use asheron_rs::enums::{ChatFragmentType, EquipMask, PropertyInt, SkillId, Sound, WeenieError};
 use asheron_rs::gameactions::{MagicCastTargetedSpell, MagicCastUntargetedSpell};
 use asheron_rs::messages::s2c::CommunicationHearSpeech;
 use asheron_rs::types::{LayeredSpellId, ObjectId};
@@ -17,6 +17,7 @@ use super::waking::time_left;
 use crate::components::{self, COMPONENTS};
 use crate::enchantments::Standing;
 use crate::experience::CharacterStats;
+use crate::items::moves::Inventory;
 use crate::mana_conversion;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
@@ -94,6 +95,7 @@ impl Connection {
         let fizzles = roll() >= spell.chance(skill);
         // As in retail, what counts is how much it takes this time, not without the skill.
         let thrift = skill_level(&stats, MANA_CONVERSION);
+        let thrift = thrift.map(|skill| with_wand(skill, &items));
         let cost = mana_conversion::cost((spell.mana, spell.power), fizzles, thrift, roll);
         let cast = Cast {
             fizzles,
@@ -439,6 +441,15 @@ impl Connection {
 /// How good someone is at this skill, if they trained it.
 fn skill_level(stats: &CharacterStats, id: u32) -> Option<u32> {
     skills::info(id).and_then(|skill| stats.skill_level(skill))
+}
+
+/// Mana Conversion with what the wand in the hand adds. That fits the captures best. Rounding
+/// is as in ACE.
+fn with_wand(skill: u32, items: &Inventory) -> u32 {
+    let mut items = items.items().iter();
+    let wand = items.find(|item| item.worn_in() == Some(EquipMask::WAND));
+    let bonus = wand.map_or(1.0, |wand| wand.stack.mana_conversion());
+    (f64::from(skill) * bonus).round() as u32
 }
 
 /// How the text goes on if the target had the spell already.
