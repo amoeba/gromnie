@@ -1,6 +1,6 @@
-//! Shots with a bow: archers turn to the target, aim, let the arrow go, and put the next one
-//! on the bow. The arrow hits or misses when it gets there, wherever the target is then, as
-//! the bolts of spells do.
+//! Shots with a bow, crossbow or atlatl: archers turn to the target, aim, let the arrow go,
+//! and put the next one on. The arrow hits or misses when it gets there, wherever the target
+//! is then, as the bolts of spells do.
 //!
 //! Whoever shoots has one arrow fewer, and that has to be stored before it flies. So
 //! `State::go_on_fighting` only does what comes before that. The archer's connection wakes
