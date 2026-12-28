@@ -250,7 +250,7 @@ mod tests {
             let session = &state.sessions[&1];
             let chest = DamageLocation::Chest;
             let from = *session.body.position();
-            let (armor, _) = session.protection(&chest, DamageType::FIRE, &from);
+            let [armor, ..] = session.protection(&chest, DamageType::FIRE, &from);
             let target = state.target(0.0, 1, DamageType::FIRE).unwrap();
             let stats = &session.details.stats;
             let healing = stats.enchantments.healing();

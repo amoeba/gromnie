@@ -339,6 +339,13 @@ async fn bare_hands_kick_with_a_lot_of_power() {
     }
 }
 
+/// A hit bleeds more the more health it took, and the less is left. That fits the hits in
+/// the retail captures.
+fn assert_blood(speed: f32, damage: u32, left: u32, max: u32) {
+    let expected = 6.0 * damage as f32 / (max + 2 * left) as f32;
+    assert!((speed - expected).abs() < 1e-4, "{speed} {expected}");
+}
+
 /// The client doesn't have to ask for each swing.
 #[tokio::test]
 async fn a_player_fights_until_they_stop() {
@@ -400,7 +407,9 @@ async fn a_player_fights_until_they_stop() {
         let blood: Vec<EffectsPlayScriptType> = blood.map(|(_, payload)| read(payload)).collect();
         assert_eq!(blood.len(), hits.len());
         // SplatterUpLeftBack in ACE: the player is right behind the drudge.
-        assert_eq!((blood[0].script_type, blood[0].speed), (0x63, 1.0));
+        assert_eq!(blood[0].script_type, 0x63);
+        let hit: CombatHandleAttackerNotificationEvent = read(&hits[0]);
+        assert_blood(blood[0].speed, hit.damage, 1000 - hit.damage, 1000);
     }
 
     let cancel = GameAction::CombatCancelAttack as u32;
@@ -1282,8 +1291,7 @@ async fn monsters_attack_players_who_come_close() {
         let location = hit.location.clone() as u32;
         let parts = if is_low { 6..=8 } else { 1..=6 };
         assert!(parts.contains(&location), "{location}");
-        let expected = 2.0 * hit.damage as f32 / 1000.0;
-        assert!((blood.speed - expected).abs() <= 1.0 / 1000.0, "{blood:?}");
+        assert_blood(blood.speed, hit.damage, health, 1000);
     }
     for received in [&received, &seen] {
         let sounds: Vec<EffectsSoundEvent> = all(received, SOUND);
