@@ -638,18 +638,31 @@ async fn players_fight_with_the_weapon_that_they_hold() {
     }
 }
 
+/// As in the captures: they stay ready to fight with what's left, or with what they take.
 #[tokio::test]
-async fn putting_the_weapon_away_ends_the_fight() {
+async fn fighters_can_change_what_they_hold() {
     let test = Test::new().await;
-    let axe = test.give(AXE, 1).await;
+    let me = test.ari;
+    let [axe, shield] = [test.give(AXE, 1).await, test.give(BUCKLER, 1).await];
     let mut ari = test.play().await;
     ari.send(wear(axe, HAND)).await;
+    ari.send(wear(shield, SHIELD)).await;
     ari.send(change_mode(CombatMode::MELEE)).await;
-    let mut received = ari.send(put(axe, test.ari, 0)).await;
-    received.extend(ari.pushed());
-    let stance = &free_motions(&received, test.ari)[0].stance;
-    assert_eq!(*stance, StanceMode::NonCombat);
-    assert_eq!(modes(&received), [CombatMode::NON_COMBAT.bits() as i32]);
+    for (change, stance) in [
+        (put(axe, me, 0), Some(StanceMode::HandCombat)),
+        // Bare hands are the same with and without a shield.
+        (put(shield, me, 0), None),
+        (wear(shield, SHIELD), None),
+        (wear(axe, HAND), Some(StanceMode::SwordShieldCombat)),
+        (put(shield, me, 0), Some(StanceMode::SwordCombat)),
+    ] {
+        let mut received = ari.send(change).await;
+        received.extend(ari.pushed());
+        let stances = free_motions(&received, me).into_iter().map(|it| it.stance);
+        assert_eq!(stances.collect::<Vec<_>>(), Vec::from_iter(stance.clone()));
+        let melee = stance.map(|_| CombatMode::MELEE.bits() as i32);
+        assert_eq!(modes(&received), Vec::from_iter(melee));
+    }
 }
 
 /// Clients only ask for these modes with a bow or a wand.
@@ -741,31 +754,17 @@ async fn a_dagger_strikes_twice_with_each_swing() {
     }
 }
 
-/// TODO: In ACE, they can.
+/// Their stance is the one for bare hands, as in the captures.
 #[tokio::test]
-async fn nobody_can_fight_with_only_a_shield() {
+async fn players_can_fight_with_only_a_shield() {
     let test = Test::new().await;
     let shield = test.give(BUCKLER, 1).await;
     let mut ari = test.play().await;
     ari.send(wear(shield, SHIELD)).await;
-    let peace = CombatMode::NON_COMBAT.bits() as i32;
-    let received = ari.send(change_mode(CombatMode::MELEE)).await;
-    let stance = &free_motions(&received, test.ari)[0].stance;
-    assert_eq!(*stance, StanceMode::NonCombat);
-    assert_eq!(modes(&received), [peace]);
-
-    ari.send(put(shield, test.ari, 0)).await;
     let received = ari.send(change_mode(CombatMode::MELEE)).await;
     let stance = &free_motions(&received, test.ari)[0].stance;
     assert_eq!(*stance, StanceMode::HandCombat);
     assert!(modes(&received).is_empty());
-
-    // Holding something ends it.
-    let mut received = ari.send(wear(shield, SHIELD)).await;
-    received.extend(ari.pushed());
-    let stance = &free_motions(&received, test.ari)[0].stance;
-    assert_eq!(*stance, StanceMode::NonCombat);
-    assert_eq!(modes(&received), [peace]);
 }
 
 /// All messages of one kind.

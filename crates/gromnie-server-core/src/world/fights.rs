@@ -485,12 +485,12 @@ impl Session {
             return self.arrows().map_or(Stance::Peace, |_| Stance::Bow);
         }
         let mut hands = self.held.iter().filter_map(Item::worn_in);
-        let is_empty_handed = hands.all(|slots| hand(slots).is_none());
+        let has_free_fist = hands.all(|slots| slots == EquipMask::SHIELD || hand(slots).is_none());
         match (self.weapon(), has_shield) {
             (Some(_), false) => Stance::OneHanded,
             (Some(_), true) => Stance::OneHandedAndShield,
-            (None, _) if is_empty_handed => Stance::BareHands,
-            // TODO: Fighting with only a shield.
+            // Also with only a shield: in the captures, that's the same stance.
+            (None, _) if has_free_fist => Stance::BareHands,
             (None, _) => Stance::Peace,
         }
     }
@@ -661,10 +661,17 @@ impl Session {
         }
     }
 
-    /// Stop fighting if that takes another stance now.
-    pub(super) fn fight_only_with_what_is_held(&mut self) {
-        if self.stance_with_held() != self.body.state().motion.stance {
-            self.stop_fighting();
+    /// Someone who's ready to fight stays that way with what they hold now, if that's
+    /// possible, but stops attacking. In captures from four servers, clients were told the
+    /// new stance and mode about 2,400 times after such a change.
+    ///
+    /// TODO: Retail told the stance first, and the change of a weapon or shield about 1.2
+    /// seconds later.
+    pub(super) fn fight_with_what_is_held(&mut self) {
+        let (old, new) = (self.body.state().motion.stance, self.stance_with_held());
+        if old.fights() && new != old {
+            self.give_up();
+            self.change_stance(new, true);
         }
     }
 

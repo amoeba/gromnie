@@ -188,8 +188,8 @@ async fn the_strong_and_enduring_resist_damage() {
 
 #[tokio::test]
 async fn shields_protect_fighters_from_what_is_in_front() {
-    // Nobody fights with only a shield yet. Characters face north when they enter.
-    let shield = [(AXE, HAND), (BUCKLER, SHIELD)];
+    // Characters face north when they enter.
+    let shield = [(BUCKLER, SHIELD)];
     // Without training, half of the skill counts: 5 with weak arms, and more than the
     // buckler's 10 with strong ones.
     let strong = [100, 10, 10, 100];
