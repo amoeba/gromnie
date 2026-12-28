@@ -5,8 +5,11 @@ mod common;
 
 use asheron_rs::enums::PacketHeaderFlags;
 use asheron_rs::network::crypto::{Isaac, checksum};
+use asheron_rs::packets::s2c_packet::S2CPacket;
+use asheron_rs::readers::ACDataType;
 use common::*;
 use gromnie_server_core::client_packets::PacketSealer;
+use std::io::Cursor;
 
 const RESENT: u32 = PacketHeaderFlags::RETRANSMISSION.bits();
 const ENCRYPTED: u32 = PacketHeaderFlags::ENCRYPTED_CHECKSUM.bits();
@@ -211,14 +214,55 @@ async fn what_the_client_has_is_not_kept() {
 
     server.wait(1);
     player.exchange(&ack(sent[2])).await;
-    let again = player.exchange(&request(&sent)).await;
+    let mut again = player.exchange(&request(&sent)).await;
+    assert_eq!(rejected(&again.pop().unwrap()), sent[..2]);
     assert_eq!(sequences(&again), sent[2..]);
 
     // A client asks for the oldest first, so it has everything before that.
     server.wait(1);
     player.exchange(&request(&sent[3..])).await;
-    let again = player.exchange(&request(&sent)).await;
+    let mut again = player.exchange(&request(&sent)).await;
+    assert_eq!(rejected(&again.pop().unwrap()), sent[..3]);
     assert_eq!(sequences(&again), sent[3..]);
+}
+
+/// The packets that the server says it won't send again.
+fn rejected(datagram: &[u8]) -> Vec<u32> {
+    let mut rest = Cursor::new(datagram);
+    let packet = S2CPacket::read(&mut rest).unwrap();
+    assert_eq!(rest.position(), datagram.len() as u64);
+    assert_eq!(packet.flags, PacketHeaderFlags::REJECT_RETRANSMIT);
+    assert_eq!(key(datagram), 0, "retail servers sent these without a key");
+    packet.reject_sequences.unwrap().list
+}
+
+/// The client would wait for them forever, as it asks again until it hears that
+/// they're gone.
+#[tokio::test]
+async fn the_client_hears_which_packets_are_gone() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let old = sequence(&player.answer_to_talk().await);
+    server.wait(121);
+    let new = sequence(&player.answer_to_talk().await);
+
+    for proven in [true, false] {
+        // Nor does it hear about numbers that no packet had yet.
+        let request = request(&[0, 1, old, new, new + 1, u32::MAX]);
+        let answers = if proven {
+            player.exchange(&request).await
+        } else {
+            player.conn.handle_datagram(&plain(&request)).await
+        };
+        let [again, rejection] = &answers[..] else {
+            panic!("{answers:?}");
+        };
+        assert_eq!((sequence(again), flags(again) & RESENT), (new, RESENT));
+        assert_eq!(rejected(rejection), [old]);
+        // It repeats the last number, and doesn't use one up.
+        assert_eq!(sequence(rejection), new);
+    }
+    assert_eq!(sequence(&player.answer_to_talk().await), new + 1);
 }
 
 #[tokio::test]
