@@ -257,7 +257,7 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
-| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
+| Spellcasting | Event | `MagicDispelEnchantment` (for spells that dispel others), `MagicDispelMultipleEnchantments`, `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Housing | Action | `HouseListAvailableHouses` |
 | Housing | Event | `HouseAvailableHouses` |
 
@@ -267,7 +267,6 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Spellcasting | Event | `MagicDispelEnchantment` (for spells that dispel others), `MagicDispelMultipleEnchantments` |
 | Housing | Action | `AllegianceDoAllegianceHouseAction`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
 ## Out
