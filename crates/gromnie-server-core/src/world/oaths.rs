@@ -97,8 +97,13 @@ impl World {
         Ok(())
     }
 
-    /// Load the oaths unless the world knows them already.
+    /// Load the oaths unless the world knows them already. While someone changes them, it
+    /// still knows the old ones, so this doesn't wait for that: the store may take long.
+    /// Everyone in the world who's affected is told about the change later.
     pub(crate) async fn load_oaths(&self, store: &dyn Store) -> Result<(), StoreError> {
+        if !self.lock().doubts_oaths {
+            return Ok(());
+        }
         self.oaths(store).await.map(|_| ())
     }
 
@@ -112,13 +117,17 @@ impl World {
     }
 
     /// Remove the deleted characters whose time has come, also from their
-    /// allegiances.
+    /// allegiances. While someone changes oaths, that waits for the next time: the store may
+    /// take long, and nobody can log in before this is done.
     pub(crate) async fn remove_deleted(
         &self,
         store: &dyn Store,
         now: f64,
     ) -> Result<(), StoreError> {
-        let mut known = self.turn().await;
+        let Ok(known) = self.oaths_known.try_lock() else {
+            return self.refresh_homes(store, now).await;
+        };
+        let mut known = Turn { world: self, known };
         let before = std::mem::take(&mut *known);
         let removed = store.remove_deleted(now).await;
         let removed = removed.inspect_err(|_| self.doubt_homes())?;

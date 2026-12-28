@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 
 use asheron_rs::enums::{
-    AttributeId, Command, CurVitalId, EnchantmentTypeFlags, PropertyInt, SkillAdvancementClass,
-    SkillId, SpellBookFilterOptions, SpellCategory,
+    AttributeId, Command, CurVitalId, EnchantmentTypeFlags, PropertyFloat, PropertyInt,
+    SkillAdvancementClass, SkillId, SpellBookFilterOptions, SpellCategory,
 };
 use serde::{Deserialize, Serialize};
 
@@ -80,10 +80,12 @@ pub struct SpellRecord {
     /// For how many seconds.
     pub lasts: u32,
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
-    /// number, for an attribute that of `AttributeId`, and for the damage of a weapon, that of `PropertyInt::WeaponAuraDamage`.
+    /// number, for an attribute that of `AttributeId`, for the damage of a weapon, that of
+    /// `PropertyInt::WeaponAuraDamage`, and for a resistance or how fast health comes back,
+    /// that of `PropertyFloat`.
     pub stat: u32,
     pub stat_key: u32,
-    /// How much it adds, or takes if it's below 0.
+    /// How much it adds, or takes if it's below 0. Or what it multiplies by.
     pub points: f32,
 }
 
@@ -98,17 +100,19 @@ pub(crate) enum SpellEffect {
     DrainHealth = 3,
     /// Throws a bolt that hurts someone else.
     Bolt = 4,
-    /// Changes one of the caster's skills or attributes, or the damage of their weapons, for
+    /// Changes one of the caster's skills or attributes, the damage of their weapons, their
+    /// armor, what one kind of damage does to them, or how fast their health comes back, for
     /// some time.
     EnchantSelf = 5,
-    /// Changes the armor of someone else for some time.
-    Imperil = 6,
+    /// Changes the last three for someone else.
+    EnchantOther = 6,
     /// Turns one of the caster's vitals into another.
     MoveOwn = 7,
 }
 
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `HealthUpRed`, `HealthDownRed`,
-/// `HealthUpYellow`, `ShieldDownGrey`, `EnchantUpRed`, `SwapHealth_Red_To_Blue`,
+/// `HealthUpYellow`, `RegenUpRed`, `RegenDownRed`, `ShieldUpRed`, `ShieldDownRed`,
+/// `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`, `SwapHealth_Red_To_Blue`,
 /// `SwapHealth_Yellow_To_Red` and `SwapHealth_Yellow_To_Blue` in ACE's `PlayScript`.
 /// asheron-rs has no names for these.
 const ATTRIBUTE_UP_BLUE: u32 = 0x0E;
@@ -117,6 +121,11 @@ const SKILL_UP_YELLOW: u32 = 0x16;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
 const STAMINA_UP: u32 = 0x23;
+const REGENERATION_UP_RED: u32 = 0x25;
+const REGENERATION_DOWN_RED: u32 = 0x26;
+const SHIELD_UP_RED: u32 = 0x2B;
+const SHIELD_DOWN_RED: u32 = 0x2C;
+const SHIELD_UP_GREY: u32 = 0x37;
 const SHIELD_DOWN_GREY: u32 = 0x38;
 const ENCHANT_UP_RED: u32 = 0x39;
 const HEALTH_TO_MANA: u32 = 0x4A;
@@ -141,14 +150,16 @@ const MAX_LASTS: u32 = 86_400;
 impl SpellRecord {
     /// What casting it does, and how that looks. `None` if nobody can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
-        use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, Imperil, MoveOwn, RestoreSelf};
+        use SpellEffect::{
+            Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreSelf,
+        };
         let effects = [
             RestoreSelf,
             Harm,
             DrainHealth,
             Bolt,
             EnchantSelf,
-            Imperil,
+            EnchantOther,
             MoveOwn,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
@@ -156,11 +167,13 @@ impl SpellRecord {
             Bolt => self.bolt().is_some(),
             EnchantSelf => {
                 let change = self.change();
-                let is_known =
-                    change.is_of_skill() || change.is_of_attribute() || change.is_of_weapon();
+                let is_known = change.is_of_skill()
+                    || change.is_of_attribute()
+                    || change.is_of_weapon()
+                    || change.is_of_toughness();
                 is_known && self.lasts > 0
             }
-            Imperil => self.change().is_of_armor() && self.lasts > 0,
+            EnchantOther => self.change().is_of_toughness() && self.lasts > 0,
             RestoreSelf => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
             Harm | DrainHealth => true,
@@ -181,7 +194,7 @@ impl SpellRecord {
         Change {
             kind: self.stat,
             key: self.stat_key,
-            points: self.points.round() as i32,
+            points: self.points,
         }
     }
 
@@ -339,7 +352,7 @@ impl Spellbook {
 /// them. The latter are those of level II.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 33] {
+pub fn temporary() -> [SpellRecord; 37] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -373,6 +386,10 @@ pub fn temporary() -> [SpellRecord; 33] {
         (1676, "Stamina to Mana Self I", Life, Trained),
         (1796, "Flame Streak I", War, Trained),
         (2739, "Flame Arc I", War, Trained),
+        (20, "Fire Protection Self I", Life, Trained),
+        (21, "Fire Vulnerability Other I", Life, Trained),
+        (165, "Regeneration Self I", Life, Trained),
+        (171, "Fester Other I", Life, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
         (1328, "Strength Self II", Creature, Trained),
         (1350, "Endurance Self II", Creature, Trained),
@@ -408,13 +425,16 @@ pub fn temporary() -> [SpellRecord; 33] {
 /// has the gesture and the times of Invulnerability Self I, which the one cast of it in the
 /// captures fits: 0.44 and 1.06. Revitalize Self I and the three that turn one vital into
 /// another have those of Heal Self I, which fits 668 casts: 0.37 or 0.38, then 1.15 to 1.24.
+/// It also fits Regeneration Self, which has the same gesture. Those of Armor Self I and Fire
+/// Protection Self I are from about 80 spells of any level with their gesture, and those of
+/// Fester Other I from 35.
 ///
 /// For a spell that only items have, it's what the spell changes. In the captures, the armor of
 /// items with Impenetrability II was 50 better while it worked, and clients were told that each
 /// attribute was 15 better.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
-    use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, Imperil, MoveOwn, RestoreSelf};
+    use SpellEffect::{Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreSelf};
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
         effect: effect as u32,
@@ -483,6 +503,40 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             .bits(),
         stat_key: attribute as u32,
         points: 15.0,
+        ..spell
+    };
+    // For what makes someone take damage better or worse.
+    const MULTIPLIES: EnchantmentTypeFlags = EnchantmentTypeFlags::FLOAT
+        .union(EnchantmentTypeFlags::SINGLE_STAT)
+        .union(EnchantmentTypeFlags::MULTIPLICATIVE);
+    let protecting = |words: &str, category: SpellCategory, script, spell| SpellRecord {
+        effect: EnchantSelf as u32,
+        mana: 15,
+        loss: 0.01,
+        power: 1,
+        words: words.into(),
+        gesture: Command::MagicPray as u32,
+        lands: 0.37,
+        recovers: 1.47,
+        script,
+        category: category as u16,
+        lasts: 1800,
+        ..spell
+    };
+    let weakening = |words: &str, category: SpellCategory, script, spell| SpellRecord {
+        effect: EnchantOther as u32,
+        mana: 10,
+        loss: 0.01,
+        power: 25,
+        range: 5.0,
+        range_per_skill: 1.0,
+        words: words.into(),
+        gesture: Command::MagicClap as u32,
+        lands: 0.94,
+        recovers: 0.61,
+        script,
+        category: category as u16,
+        lasts: 60,
         ..spell
     };
     match spell.id {
@@ -575,26 +629,83 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 10.0,
             ..spell
         },
+        24 => SpellRecord {
+            loss: 0.0, // Also in the client's table
+            stat: (EnchantmentTypeFlags::BODY_ARMOR_VALUE
+                | EnchantmentTypeFlags::MULTIPLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            points: 20.0,
+            ..protecting(
+                "Helkas Quasith",
+                SpellCategory::ArmorRaising,
+                SHIELD_UP_GREY,
+                spell,
+            )
+        },
+        20 => SpellRecord {
+            stat: (MULTIPLIES | EnchantmentTypeFlags::BENEFICIAL).bits(),
+            stat_key: PropertyFloat::ResistFire as u32,
+            points: 0.91,
+            ..protecting(
+                "Helkas Quatak",
+                SpellCategory::FireProtection,
+                SHIELD_UP_RED,
+                spell,
+            )
+        },
+        165 => SpellRecord {
+            mana: 20,
+            gesture: Command::MagicSelfHeart as u32,
+            recovers: 1.21,
+            stat: (MULTIPLIES | EnchantmentTypeFlags::BENEFICIAL).bits(),
+            stat_key: PropertyFloat::HealthRate as u32,
+            points: 1.1,
+            ..protecting(
+                "Boquar Zhapaj",
+                SpellCategory::HealthAccelerating,
+                REGENERATION_UP_RED,
+                spell,
+            )
+        },
         25 => SpellRecord {
-            effect: Imperil as u32,
-            mana: 10,
-            loss: 0.01,
-            power: 25,
-            range: 5.0,
-            range_per_skill: 1.0,
-            words: "Cruath Quasith".into(),
-            gesture: Command::MagicClap as u32,
-            lands: 0.94,
-            recovers: 0.61,
-            script: SHIELD_DOWN_GREY,
-            category: SpellCategory::ArmorLowering as u16,
-            lasts: 60,
             stat: (EnchantmentTypeFlags::BODY_ARMOR_VALUE
                 | EnchantmentTypeFlags::MULTIPLE_STAT
                 | EnchantmentTypeFlags::ADDITIVE)
                 .bits(),
             points: -20.0,
-            ..spell
+            ..weakening(
+                "Cruath Quasith",
+                SpellCategory::ArmorLowering,
+                SHIELD_DOWN_GREY,
+                spell,
+            )
+        },
+        21 => SpellRecord {
+            stat: MULTIPLIES.bits(),
+            stat_key: PropertyFloat::ResistFire as u32,
+            points: 1.1,
+            ..weakening(
+                "Cruath Quatak",
+                SpellCategory::FireVulnerability,
+                SHIELD_DOWN_RED,
+                spell,
+            )
+        },
+        171 => SpellRecord {
+            gesture: Command::MagicHarm as u32,
+            lands: 0.49,
+            recovers: 1.25,
+            stat: MULTIPLIES.bits(),
+            stat_key: PropertyFloat::HealthRate as u32,
+            points: 0.91,
+            ..weakening(
+                "Yanoi Zhapaj",
+                SpellCategory::HealthDecelerating,
+                REGENERATION_DOWN_RED,
+                spell,
+            )
         },
         1421 => on_attribute(
             AttributeId::Focus,
