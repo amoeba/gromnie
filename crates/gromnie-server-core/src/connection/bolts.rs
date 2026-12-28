@@ -37,8 +37,8 @@ const DEFAULT_SCRIPT_INTENSITY: u32 = 0x4000;
 const LAUNCH: i32 = 4;
 const EXPLODE: i32 = 5;
 const PROJECTILE_COLLISION: u32 = 0x5A;
-/// How strong these are for a spell of level I.
-const INTENSITY: f32 = 0.0;
+/// How strong the first is for an arrow.
+const ARROW_INTENSITY: f32 = 0.0;
 
 /// How fast something thrown turns over in the air, in radians per second: twice around. So
 /// did all 237 Throwing Daggers that flew in the captures, and all Whirling Blades.
@@ -59,12 +59,12 @@ fn state(bolt: &Bolt) -> PhysicsState {
 
 fn describe(flying: &Flying) -> ItemCreateObject {
     match &flying.missile {
-        Missile::Bolt(bolt, spell) => describe_bolt(flying, bolt, *spell),
+        Missile::Bolt { bolt, .. } => describe_bolt(flying, bolt),
         Missile::Arrow(arrow) => describe_arrow(flying, arrow),
     }
 }
 
-fn describe_bolt(flying: &Flying, bolt: &Bolt, spell: u16) -> ItemCreateObject {
+fn describe_bolt(flying: &Flying, bolt: &Bolt) -> ItemCreateObject {
     let path = &flying.path;
     let mut object = describe_creature(Creature {
         id: flying.id,
@@ -115,7 +115,7 @@ fn describe_bolt(flying: &Flying, bolt: &Bolt, spell: u16) -> ItemCreateObject {
     about.container_capacity = None;
     about.useability = None;
     about.radar_enum = None;
-    about.spell_id = Some(SpellId(spell));
+    about.spell_id = Some(SpellId(bolt.spell));
     object
 }
 
@@ -172,11 +172,15 @@ impl Connection {
     pub(super) fn build_launch(&mut self, flying: &Flying) -> Vec<Vec<u8>> {
         let payload = encode_message(&describe(flying));
         let mut outputs = self.build_object_message(OPCODE_ITEM_CREATE_OBJECT, &payload);
-        outputs.extend(self.build_script(flying.id, LAUNCH, INTENSITY));
+        let intensity = match flying.missile {
+            Missile::Bolt { intensity, .. } => intensity,
+            Missile::Arrow(_) => ARROW_INTENSITY,
+        };
+        outputs.extend(self.build_script(flying.id, LAUNCH, intensity));
         outputs
     }
 
-    pub(super) fn build_burst(&mut self, id: u32, bolt: &Bolt) -> Vec<Vec<u8>> {
+    pub(super) fn build_burst(&mut self, id: u32, bolt: &Bolt, intensity: f32) -> Vec<Vec<u8>> {
         let payload = encode_message(&ItemSetState {
             object_id: ObjectId(id),
             new_state: state(bolt)
@@ -188,7 +192,7 @@ impl Connection {
             object_state_sequence: 1,
         });
         let mut outputs = self.build_object_message(OPCODE_ITEM_SET_STATE, &payload);
-        outputs.extend(self.build_script(id, EXPLODE, INTENSITY));
+        outputs.extend(self.build_script(id, EXPLODE, intensity));
         outputs
     }
 

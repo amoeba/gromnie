@@ -189,6 +189,17 @@ impl SpellRecord {
         bolts::Bolt::find(self.bolt)
     }
 
+    /// How strong the effects of its bolt are when that starts and hits something, from 0 to
+    /// 1, which depends on the level: `GetProjectileScriptIntensity` in ACE's
+    /// `SpellProjectile.cs`. The bolts in the captures have just these values.
+    ///
+    /// TODO: This is 0.4 for level III, 0.6 for IV, 0.8 for V and 1 above that. None of those is
+    /// here yet.
+    pub(crate) fn intensity(&self) -> f32 {
+        // The bolts of level I have a power of 1.
+        if self.power < 50 { 0.0 } else { 0.2 }
+    }
+
     /// What it changes while it lasts.
     pub(crate) fn change(&self) -> Change {
         Change {
@@ -347,12 +358,12 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. The last twelve aren't among them: eleven have
-/// to be learned from their scrolls, and nobody can cast Impenetrability II, which only
-/// items have.
+/// Item Enchantment and Void Magic had some too. The last fourteen aren't among them: eleven
+/// have to be learned from their scrolls. Nobody can cast Impenetrability II, which only
+/// items have, and no player can learn the two bolts of level II, which only monsters cast.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 31] {
+pub fn temporary() -> [SpellRecord; 33] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -391,6 +402,8 @@ pub fn temporary() -> [SpellRecord; 31] {
         (165, "Regeneration Self I", Life, Trained),
         (171, "Fester Other I", Life, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
+        (59, "Acid Stream II", War, Trained),
+        (65, "Shock Wave II", War, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -422,6 +435,9 @@ pub fn temporary() -> [SpellRecord; 31] {
 /// It also fits Regeneration Self, which has the same gesture. Those of Armor Self I and Fire
 /// Protection Self I are from about 80 spells of any level with their gesture, and those of
 /// Fester Other I from 35.
+///
+/// The bolts of level II have the times of level I. TODO: Players make another gesture first,
+/// for which there's nothing here, as none can learn them.
 ///
 /// For a spell that only items have, it's what the spell changes. In the captures, the armor of
 /// items with Impenetrability II was 50 better while it worked.
@@ -462,6 +478,16 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         least: 16,
         most: 31,
         bolt,
+        ..spell
+    };
+    // What the bolts of level II have in common.
+    let second = |spell| SpellRecord {
+        mana: 10,
+        loss: 0.05,
+        power: 50,
+        range_per_skill: 0.6,
+        least: 26,
+        most: 52,
         ..spell
     };
     let on_attribute =
@@ -729,6 +755,8 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             loss: 0.01,
             ..throwing(1634, "Zojak Quareth", spell)
         },
+        59 => second(throwing(1633, "Zojak Quafeth", spell)),
+        65 => second(throwing(1634, "Zojak Quareth", spell)),
         75 => throwing(1635, "Zojak Quasith", spell),
         86 => throwing(1667, "Zojak Quazael", spell),
         92 => SpellRecord {
@@ -929,6 +957,9 @@ mod tests {
         let points = |id, roll| spell(id).points(roll);
         assert_eq!([0.0, 0.5, 0.999].map(|roll| points(7, roll)), [4, 5, 6]);
         assert_eq!([0.0, 0.999].map(|roll| points(6, roll)), [10, 25]);
+        for id in [59, 65] {
+            assert_eq!([0.0, 0.999].map(|roll| points(id, roll)), [26, 52]);
+        }
     }
 
     #[test]

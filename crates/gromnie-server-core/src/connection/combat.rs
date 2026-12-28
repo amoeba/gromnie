@@ -250,7 +250,7 @@ impl Connection {
             Fight::Sound { by, sound } => self.build_sound_of(by, sound, 1.0),
             Fight::Magic(text) => self.build_typed_textbox_string(&text, ChatFragmentType::Magic),
             Fight::Launched(flying) => self.build_launch(&flying),
-            Fight::Burst(id, bolt) => self.build_burst(id, bolt),
+            Fight::Burst(id, bolt, intensity) => self.build_burst(id, bolt, intensity),
             Fight::Landed(arrow) => self.build_sound_of(arrow, Sound::Collision, 1.0),
             Fight::Error(error) => self.build_error(error),
             // The message is the same for everything.
