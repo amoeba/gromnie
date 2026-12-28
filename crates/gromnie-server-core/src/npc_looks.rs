@@ -2,19 +2,23 @@
 //!
 //! It's in the world database, by the class of the NPC: `npc_palettes` has the colors,
 //! `npc_textures` the textures, and `npc_parts` the parts of the body. NPCs without any
-//! rows are bare. The IDs are without the first byte, which says what they're for.
+//! rows are bare. Those that aren't like a player's character have their body in
+//! `npc_bodies`. The IDs are without the first byte, which says what they're for.
 
+use asheron_rs::enums::CreatureType;
 use asheron_rs::types::{AnimPartChange, ObjDesc, Subpalette, TextureMapChange};
 use serde::Deserialize;
 
 use crate::looks::tables::{plain_description, without_type};
-use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
+use crate::npcs::{ANY, CLASS, Column, NpcRecord, table, table_name};
 
-/// The palette that the others change. The scriveners in the captures have it.
-/// TODO: NPCs who aren't human may have others.
+/// The palette that the others change, for NPCs without a body of their own. The scriveners
+/// in the captures have it.
 const BASE_PALETTE: u32 = 0x007E;
 /// How many of each there can be. Clients are told the number in one byte.
 const MAX_CHANGES: usize = 255;
+/// The biggest that an NPC can be, compared to its setup.
+const MAX_SCALE: i32 = 10;
 
 /// Colors that replace others, as they're stored: a row of `npc_palettes`. Both numbers
 /// count in steps of 8 colors.
@@ -42,19 +46,43 @@ pub struct PartRecord {
     pub model: u32,
 }
 
+/// The body of an NPC that no player's character can have, as it's stored: a row of
+/// `npc_bodies`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BodyRecord {
+    /// `CreatureType`
+    pub kind: u32,
+    pub icon: u32,
+    /// These three do have their first byte.
+    pub setup: u32,
+    pub motions: u32,
+    pub sounds: u32,
+    /// How big it is, compared to its setup.
+    pub scale: f32,
+    /// The palette of the setup, which the others change.
+    pub palette: u32,
+}
+
 /// All of that for one class, each in the order of the first columns.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct LooksRecord {
     pub palettes: Vec<PaletteRecord>,
     pub textures: Vec<TextureRecord>,
     pub parts: Vec<PartRecord>,
+    /// `None` for one that depends on its heritage and gender.
+    pub body: Option<BodyRecord>,
 }
 
 impl LooksRecord {
     /// Whether clients can be told about it.
     pub(crate) fn fits(&self) -> bool {
         let counts = [self.palettes.len(), self.textures.len(), self.parts.len()];
-        counts.iter().all(|count| *count <= MAX_CHANGES)
+        let is_body = |body: &BodyRecord| {
+            CreatureType::try_from(body.kind).is_ok()
+                && body.scale > 0.0
+                && body.scale <= MAX_SCALE as f32
+        };
+        counts.iter().all(|count| *count <= MAX_CHANGES) && self.body.as_ref().is_none_or(is_body)
     }
 
     pub(crate) fn description(&self) -> ObjDesc {
@@ -72,12 +100,13 @@ impl LooksRecord {
             part_index: record.part,
             part_id: without_type(record.model),
         });
+        let base = self.body.as_ref().map_or(BASE_PALETTE, |body| body.palette);
         ObjDesc {
             // See `fits`.
             palette_count: palettes.len() as u8,
             texture_count: textures.len() as u8,
             model_count: parts.len() as u8,
-            palette: (!self.palettes.is_empty()).then(|| without_type(BASE_PALETTE)),
+            palette: (!self.palettes.is_empty()).then(|| without_type(base)),
             subpalettes: palettes.collect(),
             tm_changes: textures.collect(),
             ap_changes: parts.collect(),
@@ -108,6 +137,7 @@ fn looks(
         palettes: palettes.collect(),
         textures: textures.collect(),
         parts: parts.collect(),
+        body: None,
     }
 }
 
@@ -301,6 +331,21 @@ const PARTS: (&str, &[(&str, Column)], usize) = (
     2,
 );
 
+const BODIES: (&str, &[(&str, Column)], usize) = (
+    "npc_bodies",
+    &[
+        ("class", CLASS),
+        ("kind", ID),
+        ("icon", ID),
+        ("setup", ANY),
+        ("motions", ANY),
+        ("sounds", ANY),
+        ("scale", Column::Real(0, MAX_SCALE)),
+        ("palette", ID),
+    ],
+    1,
+);
+
 /// The tables, with the looks of these NPCs as temporary rows.
 pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
     let all = |rows: fn(&NpcRecord) -> Vec<String>| npcs.iter().flat_map(rows).collect::<Vec<_>>();
@@ -326,7 +371,30 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
         let row = |it: &PartRecord| format!("{}, {}, {}", npc.class, it.part, it.model);
         npc.looks.parts.iter().map(row).collect()
     });
-    let tables = [(PALETTES, palettes), (TEXTURES, textures), (PARTS, parts)];
+    let bodies = all(|npc| {
+        let row = |it: &BodyRecord| {
+            let BodyRecord {
+                kind,
+                icon,
+                setup,
+                motions,
+                sounds,
+                scale,
+                palette,
+            } = it;
+            format!(
+                "{}, {kind}, {icon}, {setup}, {motions}, {sounds}, {scale:?}, {palette}",
+                npc.class
+            )
+        };
+        npc.looks.body.iter().map(row).collect()
+    });
+    let tables = [
+        (PALETTES, palettes),
+        (TEXTURES, textures),
+        (PARTS, parts),
+        (BODIES, bodies),
+    ];
     let tables = tables.map(|((name, columns, keys), rows)| {
         table(&table_name(prefix, name), columns, keys, &rows)
     });
@@ -335,10 +403,13 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
 
 /// An expression: the `LooksRecord` of the class that `class` is, as JSON.
 pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
-    let [palettes, textures, parts] = [PALETTES, TEXTURES, PARTS].map(|(name, columns, keys)| {
+    let fields = |columns: &[(&str, Column)]| {
         let fields = columns[1..].iter();
         let fields = fields.map(|(name, _)| format!("'{name}', {name}"));
-        let fields = fields.collect::<Vec<_>>().join(", ");
+        fields.collect::<Vec<_>>().join(", ")
+    };
+    let [palettes, textures, parts] = [PALETTES, TEXTURES, PARTS].map(|(name, columns, keys)| {
+        let fields = fields(columns);
         let order: Vec<&str> = columns[1..keys].iter().map(|(name, _)| *name).collect();
         let order = order.join(", ");
         let table = table_name(prefix, name);
@@ -346,7 +417,31 @@ pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
             "json((SELECT json_group_array(json_object({fields})) FROM (SELECT * FROM {table} WHERE class = {class} ORDER BY {order})))"
         )
     });
-    format!("json_object('palettes', {palettes}, 'textures', {textures}, 'parts', {parts})")
+    let (name, columns, _) = BODIES;
+    let body = format!(
+        "json((SELECT json_object({}) FROM {} WHERE class = {class}))",
+        fields(columns),
+        table_name(prefix, name)
+    );
+    format!(
+        "json_object('palettes', {palettes}, 'textures', {textures}, 'parts', {parts}, 'body', {body})"
+    )
+}
+
+/// Aun Akuarea, a Tumerok: 17 times in the captures.
+pub(crate) fn aun_akuarea() -> LooksRecord {
+    LooksRecord {
+        body: Some(BodyRecord {
+            kind: CreatureType::AunTumerok as u32,
+            icon: 0x210C,
+            setup: 0x0200_0A7D,
+            motions: 0x0900_0001,
+            sounds: 0x2000_0013,
+            scale: 0.9,
+            palette: 0x1140,
+        }),
+        ..looks(&[(0, 0, 0x1196)], &[], &[])
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +481,26 @@ mod tests {
                 .sort_by_key(|it| (it.part_index, it.old_tex_id.0));
             expected.ap_changes.sort_by_key(|it| it.part_index);
             assert_eq!(looks.description(), expected);
+        }
+    }
+
+    #[test]
+    fn a_body_of_its_own_comes_with_its_palette() {
+        let mut aun = aun_akuarea();
+        assert!(aun.fits());
+        let description = aun.description();
+        assert_eq!(description.palette, Some(without_type(0x1140)));
+        assert_eq!(
+            description.subpalettes,
+            [Subpalette {
+                palette: without_type(0x1196),
+                offset: 0,
+                num_colors: 0
+            }]
+        );
+        for scale in [0.0, 10.5, f32::NAN] {
+            aun.body.as_mut().unwrap().scale = scale;
+            assert!(!aun.fits(), "{scale}");
         }
     }
 

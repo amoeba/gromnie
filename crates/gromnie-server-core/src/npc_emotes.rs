@@ -32,11 +32,14 @@ use crate::contracts::{Contract, Contracts};
 use crate::experience::experience_to_next_level;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
-use crate::items::{Definition, PATHWARDEN_KEY, PATHWARDEN_TOKEN, Stack};
+use crate::items::{
+    Definition, MUDSLINGER_TOKEN, PATHWARDEN_KEY, PATHWARDEN_TOKEN, Stack, TASTY_PUDDING,
+};
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
 use crate::stamps::{
-    BARTENDER_QUEST, LIFESTONE_QUEST, MUKKIR_COUNTER, MUKKIR_QUEST, PATHWARDEN_QUEST, Quest, Stamp,
-    TOKEN_QUEST, duration as wait_text, temporary_limit, temporary_wait, time_left,
+    BARTENDER_QUEST, LIFESTONE_QUEST, MUKKIR_COUNTER, MUKKIR_QUEST, PATHWARDEN_QUEST, Quest,
+    SLUDGE_LORD_COUNTER, SLUDGE_LORD_QUEST, SLUDGE_LORD_TOTAL, Stamp, TOKEN_QUEST,
+    duration as wait_text, temporary_limit, temporary_wait, time_left,
 };
 
 /// The longest pause before one, in seconds. This and the next two are only there so
@@ -45,7 +48,7 @@ const MAX_DELAY: i32 = 60;
 /// The most that an NPC does in a row.
 const MAX_STEPS: usize = 20;
 /// The most quests that it asks about, one after the other.
-const MAX_TESTS: usize = 5;
+const MAX_TESTS: usize = 8;
 /// The most quests that it stamps or erases in a row, which is all that the store can
 /// change at once.
 const MAX_STAMPS: usize = 2;
@@ -916,6 +919,120 @@ pub(crate) fn royal_guard() -> Vec<EmoteRecord> {
     ])
 }
 
+/// Mudslinger. The number is from ACE World, and is `Mudslinger` in ACE's `CharacterTitle`.
+const MUDSLINGER: u32 = 97;
+
+/// Those of Aun Akuarea, who wants five Mud Golem Sludge Lords dead, and has more for
+/// whoever killed ten of them at all. His request is from the captures, where nobody came
+/// back to him. All that he says after that and what he gives is from ACE World 0.9.296, and
+/// so is that he wants ten, which the client's list of contracts says too.
+///
+/// TODO: In ACE World, he goes on with the task for five after he gave the reward for ten.
+/// Here, he only does when he's used again, as that would be three quests at once.
+pub(crate) fn aun_akuarea() -> Vec<EmoteRecord> {
+    const ANSWERS: [&str; 6] = [
+        "GolemMudSludgeLordSlayerQuest@1",
+        "GolemMudSludgeLordSlayerQuest@2",
+        "GolemMudSludgeLordSlayerQuest@3",
+        "GolemMudSludgeLordSlayerQuest@4",
+        "GolemMudSludgeLordSlayerQuest@5",
+        "GolemMudSludgeLordSlayerQuest@6",
+    ];
+    let [five, four, three, two, one, none] = ANSWERS;
+    let good_luck = tell(
+        "Good luck to you, hunter! Return to me to see your progress in your efforts against the Mud Golem Sludge Lords. The spirits will speak and tell me of your victories!",
+    );
+    let progress = |kills: &str| {
+        let text = format!(
+            "The spirits tell me you have defeated {kills} of the Sludge Lords! Good! You are well on your way as a warrior!"
+        );
+        vec![(0.0, tell(&text))]
+    };
+    let ask_for = |quest, kills| vec![(0.0, ask_times(quest, kills, kills))];
+    all_of([
+        set(USED, vec![(0.0, ask_times(SLUDGE_LORD_TOTAL, 10, 9999))]),
+        set(
+            done(SLUDGE_LORD_TOTAL),
+            vec![
+                (
+                    0.0,
+                    tell(
+                        "Excellent! Your keh burns brightly with victory! Here is something to recognize your efforts in hunting the Mud Golem Sludge Lords!",
+                    ),
+                ),
+                (1.0, gift(MUDSLINGER_TOKEN, 1)),
+                (1.0, reward(100_000)),
+                (
+                    1.0,
+                    tell(
+                        "Return the token to me and I will bestow an appropriate title upon you, buhdi!",
+                    ),
+                ),
+                (0.0, erase(SLUDGE_LORD_TOTAL)),
+            ],
+        ),
+        set(open(SLUDGE_LORD_TOTAL), vec![(0.0, ask(SLUDGE_LORD_QUEST))]),
+        set(
+            open(SLUDGE_LORD_QUEST),
+            vec![
+                (
+                    0.0,
+                    tell(
+                        "Greetings. I am Aun Akuarea. I am the youngest of the seven who have left Palenqual to hunt! As I am the youngest, I have chosen the Mud Golem Sludge Lord as my prey. They are slow, but powerful for one such as I.",
+                    ),
+                ),
+                (
+                    1.0,
+                    tell(
+                        "Would you like to hunt them as well? Very well, scour this region and others like it and I am sure you will find the golem. Kill five of these golems, return to me and I will see that your battles are rewarded!",
+                    ),
+                ),
+                (0.0, start_counting(SLUDGE_LORD_COUNTER)),
+                (0.0, stamp(SLUDGE_LORD_QUEST)),
+            ],
+        ),
+        set(
+            done(SLUDGE_LORD_QUEST),
+            vec![(0.0, ask_times(five, 5, 9999))],
+        ),
+        set(
+            done(five),
+            vec![
+                (
+                    0.0,
+                    tell(
+                        "Excellent! Your keh burns brightly with victory! As I promised, a reward for you! It isn't much, simply some fixings I brought with me from Timaru! Here, feast with me as we celebrate your achievement!",
+                    ),
+                ),
+                (0.0, erase(SLUDGE_LORD_COUNTER)),
+                (0.0, erase(SLUDGE_LORD_QUEST)),
+                (1.0, gift(TASTY_PUDDING, 6)),
+            ],
+        ),
+        set(open(five), ask_for(four, 4)),
+        set(done(four), progress("four")),
+        set(open(four), ask_for(three, 3)),
+        set(done(three), progress("three")),
+        set(open(three), ask_for(two, 2)),
+        set(done(two), progress("two")),
+        set(open(two), ask_for(one, 1)),
+        set(done(one), progress("one")),
+        set(open(one), ask_for(none, 0)),
+        set(done(none), vec![(0.0, good_luck.clone())]),
+        set(open(none), vec![(0.0, good_luck)]),
+        set(
+            (EmoteCategory::GiveEmoteCategory, MUDSLINGER_TOKEN, ""),
+            vec![
+                (
+                    0.0,
+                    tell("Welcome back, Buhdi! Have you come to get your title? Excellent!"),
+                ),
+                (1.0, give_title(MUDSLINGER)),
+            ],
+        ),
+    ])
+}
+
 /// The columns of `npc_emotes`, apart from `temporary`. The first five are its key.
 const EMOTES: [(&str, Column); 13] = [
     ("npc", CLASS),
@@ -1033,6 +1150,7 @@ mod tests {
             (buckminster(), &[]),
             (thorolf(), &[PATHWARDEN_TOKEN]),
             (royal_guard(), &[]),
+            (aun_akuarea(), &[MUDSLINGER_TOKEN]),
         ] {
             let all = all(emotes);
             let items: Vec<_> = all.wants.iter().map(|wanted| wanted.item).collect();

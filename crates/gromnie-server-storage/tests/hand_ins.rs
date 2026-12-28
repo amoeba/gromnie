@@ -289,7 +289,7 @@ async fn a_reward_can_erase_a_stamp() {
             let begun = StampChange::set(QUEST, None, 0, NOON);
             let begin = plan_reward(store, id, None, &[], Some(begun.clone())).await;
             assert!(store.hand_in(id, &begin).await.unwrap().is_some());
-            let counted = store.count_kill(id, QUEST, 9, NOON).await;
+            let counted = store.count_kill(id, QUEST, 9, false, NOON).await;
             assert_eq!(counted.unwrap(), Some(1));
             let [counter, _] = has().await;
             // Nothing happens if there was another kill than expected.
@@ -309,8 +309,14 @@ async fn a_reward_can_erase_a_stamp() {
                 assert_eq!(handed_in.is_some(), expected.is_some());
                 assert_eq!(has().await, expected.unwrap_or([counter, None]));
             }
-            assert_eq!(store.count_kill(id, QUEST, 9, NOON).await.unwrap(), None);
-            assert_eq!(store.tracked(id).await.unwrap().quests, [OTHER_QUEST]);
+            assert_eq!(
+                store.count_kill(id, QUEST, 9, false, NOON).await.unwrap(),
+                None
+            );
+            assert_eq!(
+                store.tracked(id).await.unwrap().quests,
+                [(OTHER_QUEST.to_string(), 1)]
+            );
         }
     }
 }
@@ -320,7 +326,7 @@ async fn a_reward_can_erase_a_stamp() {
 async fn contracts_come_with_the_reward_until_they_are_abandoned() {
     let has = |contracts: &[u32], quests: &[&str]| Tracked {
         contracts: contracts.into(),
-        quests: quests.iter().map(|quest| quest.to_string()).collect(),
+        quests: quests.iter().map(|quest| (quest.to_string(), 1)).collect(),
     };
     for store in stores() {
         let store = store.as_ref();
@@ -367,7 +373,7 @@ async fn contracts_come_with_the_reward_until_they_are_abandoned() {
 async fn stores_have_the_same_contracts() {
     let [memory, sqlite] = stores();
     let contracts = memory.contracts().await.unwrap();
-    assert_eq!(contracts.len(), 5);
+    assert_eq!(contracts.len(), 6);
     assert_eq!(sqlite.contracts().await.unwrap(), contracts);
 }
 

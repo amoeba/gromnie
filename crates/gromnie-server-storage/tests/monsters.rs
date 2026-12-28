@@ -225,27 +225,29 @@ async fn the_operator_can_change_what_calm_monsters_do() {
 async fn the_operator_decides_which_quests_count_a_monster() {
     let dir = TempDir::new("quests");
     let mut expected = all();
-    let mukkirs: Vec<_> = (0..expected.len())
-        .filter(|index| !expected[*index].quests.is_empty())
-        .collect();
-    let counter = expected[mukkirs[0]].quests[0].quest.clone();
+    // The first are the Mukkirs.
+    let counter = expected.iter().find_map(|it| it.quests.first());
+    let counter = counter.unwrap().quest.clone();
     drop(dir.open());
     let world = dir.world();
     world
         .execute_batch(&format!(
             "UPDATE quest_definitions SET max_solves = 20, temporary = 0 WHERE name = '{counter}';
-             INSERT INTO monster_quests (class, quest) VALUES (7, '{counter}'), (7, 'Bob''s');"
+             INSERT INTO monster_quests (class, quest, silent) VALUES (7, '{counter}', 0), (7, 'Bob''s', 1);"
         ))
         .unwrap();
     drop(world);
-    let quest = |quest: &str, max_solves| KillQuestRecord {
+    let quest = |quest: &str, silent, max_solves| KillQuestRecord {
         quest: quest.into(),
+        silent,
         max_solves,
     };
-    expected[0].quests = vec![quest("Bob's", 0), quest(&counter, 20)];
-    for mukkir in mukkirs {
-        expected[mukkir].quests = vec![quest(&counter, 20)];
+    for counted in expected.iter_mut().flat_map(|it| &mut it.quests) {
+        if counted.quest == counter {
+            counted.max_solves = 20;
+        }
     }
+    expected[0].quests = vec![quest("Bob's", 1, 0), quest(&counter, 0, 20)];
     assert_eq!(monsters(&dir.open()).await, expected);
 }
 

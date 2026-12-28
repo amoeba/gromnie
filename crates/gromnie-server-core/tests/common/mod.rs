@@ -710,12 +710,13 @@ impl Store for FlakyStore {
         id: u32,
         quest: &'a str,
         goal: u32,
+        begins: bool,
         now: f64,
     ) -> StoreFuture<'a, Option<u32>> {
         if self.failing_counts.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
-        self.unless_failing(self.inner.count_kill(id, quest, goal, now))
+        self.unless_failing(self.inner.count_kill(id, quest, goal, begins, now))
     }
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         if self.failing_monsters.load(Ordering::Relaxed) {

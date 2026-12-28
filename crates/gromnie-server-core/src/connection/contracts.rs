@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{ContractStage, GameEvent, PropertyInt, WeenieError};
+use asheron_rs::enums::{GameEvent, PropertyInt, WeenieError};
 use asheron_rs::gameevents::{
     SocialSendClientContractTracker, SocialSendClientContractTrackerTable,
 };
@@ -25,11 +25,11 @@ use crate::world::character_locks::CharacterLocks;
 const BUCKETS: u16 = 32;
 
 /// As retail sent it for contracts that nobody can repeat.
-fn describe(contract: &Contract, stage: ContractStage) -> ContractTracker {
+fn describe(contract: &Contract, stage: u32) -> ContractTracker {
     ContractTracker {
         version: 0,
         contract_id: contract.id.clone(),
-        contract_stage: stage as u32,
+        contract_stage: stage,
         time_when_done: 0.0,
         time_when_repeats: 0.0,
     }
@@ -86,7 +86,7 @@ impl Connection {
     fn build_contract(
         &mut self,
         contract: &Contract,
-        stage: ContractStage,
+        stage: u32,
         changes: bool,
         is_first: bool,
     ) -> Vec<Vec<u8>> {
@@ -109,9 +109,9 @@ impl Connection {
     }
 
     /// Tell the client how far its contracts are after this stamp, which is stored
-    /// already.
-    pub(super) fn build_stamped(&mut self, quest: String) -> Vec<Vec<u8>> {
-        let changed = self.flow.tracker.stamp(quest);
+    /// already. The character did the quest this often now.
+    pub(super) fn build_stamped(&mut self, quest: String, times: u32) -> Vec<Vec<u8>> {
+        let changed = self.flow.tracker.stamp(quest, times);
         self.build_stages(changed)
     }
 
@@ -121,7 +121,7 @@ impl Connection {
         self.build_stages(changed)
     }
 
-    fn build_stages(&mut self, changed: Vec<(Arc<Contract>, ContractStage)>) -> Vec<Vec<u8>> {
+    fn build_stages(&mut self, changed: Vec<(Arc<Contract>, u32)>) -> Vec<Vec<u8>> {
         let changed = changed.into_iter();
         let outputs = changed.flat_map(|(it, stage)| self.build_contract(&it, stage, false, false));
         outputs.collect()

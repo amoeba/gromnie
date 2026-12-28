@@ -21,7 +21,9 @@ use asheron_rs::enums::{
 use serde::Deserialize;
 
 use super::store::{quote, table};
-use super::{BOTH_HANDS, NewItem, PATHWARDEN_KEY, PATHWARDEN_TOKEN};
+use super::{
+    BOTH_HANDS, MUDSLINGER_TOKEN, NewItem, PATHWARDEN_KEY, PATHWARDEN_TOKEN, TASTY_PUDDING,
+};
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
     TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
@@ -501,7 +503,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 88] {
+pub(crate) fn temporary() -> [Definition; 91] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1472,6 +1474,45 @@ pub(crate) fn temporary() -> [Definition; 88] {
             ContractId::Contract199FacilityHub,
             "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
         ),
+        // Only the operator can give this one so far. In ACE World, Hanadi the Barkeeper sells
+        // it, in a dungeon. All of this is from there too (v0.9.296).
+        Definition {
+            setup_id: 0x0200_0C79,
+            use_text: Some("Recommended Level: 15".into()),
+            ..contract(
+                51222,
+                "Contract for Golem Hunters: Mud Golem Sludge Lord",
+                ContractId::Contract279GolemHuntersMudGolemSludgeLord,
+                "Defeat Mud Golem Sludge Lords.",
+            )
+        },
+        // What Aun Akuarea gives. All about the token is from ACE's world data (v0.9.296).
+        Definition {
+            kind: ItemType::GEM.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+            value: 0,
+            burden: 5,
+            max_stack: 1,
+            attuned: Some(AttunedStatus::Attuned as u8),
+            bonded: Some(BondedStatus::Bonded as u8),
+            short_description: Some("An ornate Aun token given by Aun Akuarea in recognition of your hunting prowess. Return this token to him for the title - Mudslinger.".into()),
+            ..food(MUDSLINGER_TOKEN, "Mudslinger Title Token", None, 0x2158, 0x0200_0B20)
+        },
+        // In the captures, 167 of these looked like this, and 74 were examined.
+        // TODO: Eating it cast Good Eating (3205) on whoever did, which added 10 to their Melee
+        // Defense for 4 hours. Here, nobody can eat it, and it doesn't say that it has a spell.
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            value: 100,
+            burden: 75,
+            max_stack: 10,
+            description: Some("A hearty pudding made from carenzi meat and spices found on the Marescent Plateau.".into()),
+            ..food(TASTY_PUDDING, "Tasty Pudding", None, 0x332D, 0x0200_0600)
+        },
         // For a new spell, add its scroll here, and its class to what a scrivener sells, in
         // `vendors`.
         // The class, name, icon and spell are from what the scriveners near Holtburg sold in the
@@ -1925,7 +1966,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
     )
 }
 

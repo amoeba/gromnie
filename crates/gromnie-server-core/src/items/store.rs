@@ -569,9 +569,18 @@ impl Items {
         character: u32,
         quest: &str,
         goal: u32,
+        begins: bool,
         now: f64,
     ) -> Option<u32> {
-        let stamp = self.stamps.get_mut(&(character, quest.into()))?;
+        let key = (character, quest.into());
+        let none = Stamp {
+            times: 0,
+            stamped_at: now,
+        };
+        let stamp = match begins {
+            true => self.stamps.entry(key).or_insert(none),
+            false => self.stamps.get_mut(&key)?,
+        };
         *stamp = Stamp {
             times: stamp.times.saturating_add(1).min(goal),
             stamped_at: now,
@@ -585,7 +594,7 @@ impl Items {
 
     pub(crate) fn tracked(&self, character: u32) -> Tracked {
         let contracts = self.contracts.iter();
-        let quests = self.stamps.keys();
+        let quests = self.stamps.iter();
         let is_theirs = |other: u32| other == character;
         Tracked {
             contracts: contracts
@@ -593,8 +602,8 @@ impl Items {
                 .map(|(_, contract)| *contract)
                 .collect(),
             quests: quests
-                .filter(|(other, _)| is_theirs(*other))
-                .map(|(_, quest)| quest.clone())
+                .filter(|((other, _), _)| is_theirs(*other))
+                .map(|((_, quest), stamp)| (quest.clone(), stamp.times))
                 .collect(),
         }
     }

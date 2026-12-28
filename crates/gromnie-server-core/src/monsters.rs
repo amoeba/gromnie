@@ -232,6 +232,9 @@ pub struct MonsterRecord {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct KillQuestRecord {
     pub quest: String,
+    /// 1 if a kill begins the quest for whoever hasn't got it yet, and players read nothing
+    /// about any of them, or 0.
+    pub silent: u32,
     /// How many it asks for, or 0 if there's no such quest or it has no limit.
     pub max_solves: u32,
 }
@@ -242,19 +245,24 @@ pub(crate) struct KillQuest {
     pub(crate) name: String,
     /// How many it asks for. It doesn't count any more than that.
     pub(crate) goal: u32,
+    /// Whether it begins with the first kill, and players read nothing about it.
+    pub(crate) is_silent: bool,
     /// What the player reads about several of these monsters.
     plural: String,
 }
 
 impl KillQuest {
     /// What a player reads who killed this many so far, as in the captures.
-    pub(crate) fn describe(&self, kills: u32) -> String {
+    pub(crate) fn describe(&self, kills: u32) -> Option<String> {
+        if self.is_silent {
+            return None;
+        }
         let Self { goal, plural, .. } = self;
         let rest = match kills >= *goal {
             true => "Your task is complete!".into(),
             false => format!("You must kill {goal} to complete your task."),
         };
-        format!("You have killed {kills} {plural}! {rest}")
+        Some(format!("You have killed {kills} {plural}! {rest}"))
     }
 }
 
@@ -630,6 +638,7 @@ impl MonsterRecord {
             Arc::new(KillQuest {
                 name: it.quest,
                 goal: it.max_solves,
+                is_silent: it.silent == 1,
                 plural: plural.clone(),
             })
         });
@@ -1418,7 +1427,11 @@ const IDLE_COLUMNS: [(&str, Column); 8] = [
 /// The columns of `monster_holds`, apart from `temporary`.
 const HOLD_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("item", CLASS)];
 /// The columns of `monster_quests`, apart from `temporary`.
-const QUEST_COLUMNS: [(&str, Column); 2] = [("class", CLASS), ("quest", Column::Name)];
+const QUEST_COLUMNS: [(&str, Column); 3] = [
+    ("class", CLASS),
+    ("quest", Column::Name),
+    ("silent", Column::Number(0, 1)),
+];
 
 /// As in `store::world_schema`, `prefix` is the alias of an attached SQLite
 /// database, or `None` for D1.
@@ -1597,7 +1610,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let quests = monsters.iter().flat_map(|monster| {
         let row = |it: &KillQuestRecord| {
             let quest = it.quest.replace('\'', "''");
-            format!("{}, '{quest}'", monster.class)
+            format!("{}, '{quest}', {}", monster.class, it.silent)
         };
         monster.quests.iter().map(row)
     });
@@ -1687,7 +1700,7 @@ pub fn list(prefix: Option<&str>) -> String {
     let idles = list(&idles, &IDLE_COLUMNS, "number");
     let holds = list(&holds, &HOLD_COLUMNS, "item");
     let quests = format!(
-        "json((SELECT json_group_array(json_object('quest', t.quest, 'max_solves', t.max_solves)) FROM (SELECT m.quest, COALESCE(q.max_solves, 0) AS max_solves FROM {quests} m LEFT JOIN {known_quests} q ON q.name = m.quest WHERE m.class = d.class ORDER BY m.quest) t))"
+        "json((SELECT json_group_array(json_object('quest', t.quest, 'silent', t.silent, 'max_solves', t.max_solves)) FROM (SELECT m.quest, m.silent, COALESCE(q.max_solves, 0) AS max_solves FROM {quests} m LEFT JOIN {known_quests} q ON q.name = m.quest WHERE m.class = d.class ORDER BY m.quest) t))"
     );
     format!(
         "SELECT json_object({fields}, 'attacks', {attacks}, 'spells', {spells}, 'textures', {textures}, 'drops', {drops}, 'idles', {idles}, 'holds', {holds}, 'tiles', {tiles}, 'quests', {quests}) AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
@@ -1719,7 +1732,7 @@ mod tests {
                 "You have killed 15 Small Fledgling Mukkirs! Your task is complete!",
             ),
         ] {
-            assert_eq!(quest.describe(kills), expected);
+            assert_eq!(quest.describe(kills).as_deref(), Some(expected));
         }
     }
 

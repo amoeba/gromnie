@@ -68,8 +68,8 @@ enum News {
     Contract(Arc<Contract>),
     /// The number of a title that the player didn't have.
     Title(u32),
-    /// The player did this quest, which their contracts can be about.
-    Stamp(String),
+    /// The player did this quest this many times now, which their contracts can be about.
+    Stamp(String, u32),
     /// The same, but they lost the stamp for it.
     Erased(String),
     /// Only its pause is left.
@@ -108,6 +108,15 @@ impl Talk {
         forget_contract(&mut self.lines, number);
     }
 
+    /// The player's stamp for this quest changed since.
+    pub(super) fn forget_quest(&mut self, quest: &str) {
+        for line in &mut self.lines {
+            if matches!(&line.news, News::Stamp(name, _) | News::Erased(name) if name == quest) {
+                line.news = News::Nothing;
+            }
+        }
+    }
+
     /// How long until the next line.
     pub(super) fn time_left(&self, now: f64) -> Duration {
         time_left(self.next_at, now, MAX_DURATION)
@@ -123,13 +132,18 @@ fn forget_contract(lines: &mut VecDeque<Line>, number: u32) {
 }
 
 /// What the client is told about these steps. `gifts` are the items that the NPC gives,
-/// in order, or `None` for those that don't fit.
+/// in order, or `None` for those that don't fit, and `stamps` are the new ones.
 fn lines(
     npc: &Npc,
     steps: Vec<Step>,
     mut stats: CharacterStats,
     gifts: Vec<Option<Item>>,
+    stamps: &[Option<(&str, Stamp)>],
 ) -> VecDeque<Line> {
+    let times = |quest: &str| {
+        let stamp = stamps.iter().flatten().find(|(name, _)| *name == quest);
+        stamp.map_or(0, |(_, stamp)| stamp.times)
+    };
     let mut gifts = gifts.into_iter();
     let mut lines = VecDeque::new();
     let mut delay = 0.0;
@@ -151,7 +165,10 @@ fn lines(
             },
             Action::Contract(contract) => News::Contract(contract),
             Action::Title(title) if stats.titles.earn(title) => News::Title(title),
-            Action::Stamp(quest) | Action::SetTimes(quest, _) => News::Stamp(quest.name),
+            Action::Stamp(quest) | Action::SetTimes(quest, _) => {
+                let times = times(&quest.name);
+                News::Stamp(quest.name, times)
+            }
             Action::Erase(quest) => News::Erased(quest.name),
             // They have that title, or `react` made this `Experience` already.
             Action::Title(_) | Action::LevelExperience { .. } => News::Nothing,
@@ -335,7 +352,7 @@ impl Connection {
                 .ok_or_else(|| busy(npc))?
                 .until(now + duration(&steps));
             let outputs = self.build_use_done(WeenieError::None);
-            let lines = lines(npc, steps, CharacterStats::default(), Vec::new());
+            let lines = lines(npc, steps, CharacterStats::default(), Vec::new(), &[]);
             return Ok(self.start_talking(npc, lines, None, outputs).await);
         }
 
@@ -461,7 +478,9 @@ impl Connection {
         let gifts = fit
             .into_iter()
             .map(|fits| if fits { given.next() } else { None });
-        let mut lines = lines(npc, steps, hand_in.old_stats.clone(), gifts.collect());
+        let old_stats = hand_in.old_stats.clone();
+        let stamps = hand_in.new_stamps();
+        let mut lines = lines(npc, steps, old_stats, gifts.collect(), &stamps);
         if let Some(contract) = lost_contract {
             forget_contract(&mut lines, contract);
         }
@@ -580,7 +599,7 @@ impl Connection {
             Some(News::Gift(label, item)) => self.build_npc_gift(&npc, &label, item),
             Some(News::Contract(contract)) => self.build_new_contract(contract),
             Some(News::Title(title)) => self.build_new_title(title),
-            Some(News::Stamp(quest)) => self.build_stamped(quest),
+            Some(News::Stamp(quest, times)) => self.build_stamped(quest, times),
             Some(News::Erased(quest)) => self.build_erased(&quest),
             Some(News::Nothing) | None => Vec::new(),
         }
