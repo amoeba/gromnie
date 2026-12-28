@@ -15,7 +15,7 @@ use asheron_rs::types::{MovementData, Origin};
 use common::items::{SPAWN, SPAWN_CELL, read, stand_at};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::spells;
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -26,9 +26,15 @@ const EXPLODE: i32 = 5;
 /// A Mud Golem that lives north of where characters enter the world. It always casts, and
 /// nobody resists.
 fn golem(away: f32) -> MonsterRecord {
-    let [_, _, mut golem, ..] = temporary();
+    casting("Mud Golem", 64, away) // Shock Wave I
+}
+
+/// The same for any monster and one of its spells.
+fn casting(name: &str, spell: u16, away: f32) -> MonsterRecord {
+    let mut all = monsters::all().into_iter();
+    let mut golem = all.find(|it| it.name == name).unwrap();
     golem.idles.clear();
-    golem.spells.retain(|known| known.spell == 64); // Shock Wave I
+    golem.spells.retain(|known| known.spell == spell);
     golem.spells[0].chance = 1.0;
     MonsterRecord {
         cell: SPAWN_CELL,
@@ -255,6 +261,27 @@ async fn a_golem_that_does_not_cast_runs_and_swings() {
     let mut fight = Fight::with(golem).await;
     let told = fight.until(|it| *it == Swings);
     assert_eq!(told, [Stands(StanceMode::HandCombat), Runs, Swings]);
+}
+
+/// In the captures, the Sludge Lord did up to 45 damage with this spell, and nobody read
+/// one of level I from it.
+#[tokio::test]
+async fn a_sludge_lord_casts_a_shock_wave_of_level_two() {
+    let lord = casting("Mud Golem Sludge Lord", 65, 10.0);
+    let mut fight = Fight::with(lord).await;
+    let flies = fight.until(|it| matches!(it, Flies(..)));
+    let Some(Flies(_, start, _)) = flies.last() else {
+        panic!("{flies:?}");
+    };
+    // It's twice as big as its setup.
+    assert!((start[2] - SPAWN[2] - 2.78).abs() < 0.001, "{start:?}");
+    let hits = fight.until(is_text);
+    let Some(Reads(ChatFragmentType::Magic, text)) = hits.iter().find(|it| is_text(it)) else {
+        panic!("{hits:?}");
+    };
+    let text = text.strip_prefix("Critical hit! ").unwrap_or(text);
+    assert!(text.starts_with("Mud Golem Sludge Lord "), "{text}");
+    assert!(text.ends_with(" points with Shock Wave II."), "{text}");
 }
 
 /// Its setup is for several golems, and only the textures make it one of mud.

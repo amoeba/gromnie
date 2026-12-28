@@ -16,6 +16,7 @@
 mod cave_of_alabree;
 mod floors;
 mod mukkirs;
+mod sludge_lord;
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
 use serde::Deserialize;
@@ -738,7 +739,7 @@ impl MonsterRecord {
 /// each of these two spells. In the captures, 37 of 268 attacks up close were spells, but
 /// those were four kinds. How good it is at War Magic is from there too, with ACE's formula: 30, and a
 /// quarter of 120 for its focus and self. TODO: The other two are Shock Wave II and Drain
-/// Stamina Other I.
+/// Stamina Other I. The Sludge Lord casts the first.
 ///
 /// The gestures and what the chicken does are from ACE World, with the same chances. The 54
 /// chickens in the captures did all of that too, every 4 to 6 seconds. Only about a quarter
@@ -1201,8 +1202,10 @@ pub fn temporary() -> [MonsterRecord; 6] {
 /// All monsters that come with the server, in the order of their IDs.
 pub fn all() -> Vec<MonsterRecord> {
     let mut monsters = temporary().to_vec();
+    let [_, _, golem, ..] = temporary();
     monsters.extend(cave_of_alabree::monsters());
     monsters.extend(mukkirs::monsters());
+    monsters.push(sludge_lord::monster(golem));
     monsters
 }
 
@@ -1685,7 +1688,10 @@ mod tests {
 
     #[test]
     fn players_read_how_many_are_left_as_in_retail() {
-        let mukkir = all().pop().and_then(MonsterRecord::monster).unwrap();
+        let mukkir = mukkirs::monsters()
+            .pop()
+            .and_then(MonsterRecord::monster)
+            .unwrap();
         let [quest] = &*mukkir.quests else {
             panic!("one quest");
         };
@@ -1705,7 +1711,7 @@ mod tests {
 
     #[test]
     fn a_monster_that_counts_for_no_real_quest_is_left_out() {
-        let mukkir = all().pop().unwrap();
+        let mukkir = mukkirs::monsters().pop().unwrap();
         assert!(mukkir.clone().monster().is_some());
         let mut unknown = mukkir.clone();
         unknown.quests[0].max_solves = 0;
@@ -1719,7 +1725,10 @@ mod tests {
     #[test]
     fn mukkirs_have_a_breath() {
         assert_eq!(Command::SpecialAttack1 as u32, 0xCD);
-        let mukkir = all().pop().and_then(MonsterRecord::monster).unwrap();
+        let mukkir = mukkirs::monsters()
+            .pop()
+            .and_then(MonsterRecord::monster)
+            .unwrap();
         let breaths = mukkir
             .attacks
             .iter()

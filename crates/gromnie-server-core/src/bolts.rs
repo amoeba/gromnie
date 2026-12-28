@@ -48,7 +48,8 @@ impl Bolt {
 
 const FLAME: [u32; 3] = [0x0200_040D, 0x2000_0037, 0x3400_0005];
 
-/// All bolts of level I, a streak and an arc. TODO: The other six of each.
+/// All bolts, which are the same for each level, a streak and an arc. TODO: The other six of
+/// those two.
 const BOLTS: [Bolt; 9] = [
     Bolt::new(1499, "Flame Bolt", DamageType::FIRE, FLAME),
     Bolt {
