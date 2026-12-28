@@ -107,6 +107,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | The text about how much mana it gave | Always the whole charge: 25 of 25 times when the items needed less | Only what the items took | The same | #486 |
 | Using it when nothing needs mana | "No wielded items require mana.": 2 times | "You have no items equipped that need mana." | The same | #486 |
 | Using it on something without mana | "You can't use a Mana Stone on that!": 16 times | Says nothing | The same | #486 |
+| Answer when the client asks about an item (0xF6EA, `ObjectSendForceObjdesc`), as it does when one that it knew is described as being somewhere else | The message that creates the item (0xF745) again, as the item is then: 50 of 50 times right after such a description, two of them about creatures. Never the other message, in about 13,000 questions. Nothing about what the player didn't see | Only its look (0xF625, `ItemObjDescEvent`), of anything anywhere | `WorldObjects/Player.cs`, `HandleActionForceObjDescSend` | #PRNUM |
 | Plural of a name that has none in the data | Always adds an "s", also to "The Story of the Lost Sisters" | Adds "es" after some endings, and nothing after "th" | `ACE.Common`, `StringExtensions.Pluralize` | #273 |
 
 ## ACE World
@@ -118,6 +119,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Burden of the Light Training Crossbow and the Training Atlatl | 300 and 100, in the same examinations | 850 and 400 | #455 |
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
+| Look of the Training Spadone | A palette of its own (0x04001D6C): 38 of 38 | Only a base palette | #PRNUM |
+| Look of the Pathwarden Token | Other textures and another part than its model has: 309 of 309 | Plain | #PRNUM |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
 | What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #469 |
 | Bolts of the Mud Golem Sludge Lord | Shock Wave II twice and Acid Stream II once, and none of level I | Shock Wave II, Shock Wave I and Acid Stream I, but no Acid Stream II | #494 |

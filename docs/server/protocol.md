@@ -127,6 +127,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | World entry | Action | `CharacterLoginCompleteNotification` |
 | World entry | S2C | `LoginCreatePlayer`, `MovementPositionEvent`, `QualitiesPrivateUpdateInt` |
 | World entry | Event | `LoginPlayerDescription` |
+| Seeing players | C2S | `ObjectSendForceObjdesc` (about items, answered with `ItemCreateObject`) |
 | Seeing players | S2C | `ItemCreateObject`, `ItemDeleteObject`, `ItemObjDescEvent` |
 | Carrying items | Action | `InventoryPutItemInContainer`, `InventoryGiveObjectRequest` (to players and NPCs), `InventoryStackableMerge`, `InventoryStackableSplitToContainer`, `InventoryDropItem`, `InventoryStackableSplitTo3D`, `CharacterAddShortCut`, `CharacterRemoveShortCut` |
 | Carrying items | S2C | `ItemServerSaysRemove`, `ItemUpdateStackSize`, `QualitiesUpdateInstanceId`, `InventoryPickupEvent` |
@@ -238,7 +239,6 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Seeing players | C2S | `ObjectSendForceObjdesc` |
 | Seeing players | S2C | `CharacterSetPlayerVisualDesc` |
 | Fellowships | Event | `FellowshipFellowStatsDone` |
 | Attribute training | S2C | `QualitiesPrivateUpdateAttributeLevel` |

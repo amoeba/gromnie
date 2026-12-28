@@ -58,6 +58,7 @@ mod npcs;
 mod permits;
 mod player_corpses;
 mod portals;
+mod questions;
 mod reaching;
 mod recalls;
 mod salvage;
@@ -107,8 +108,9 @@ use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
     OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_LOGIN_SEND_ENTER_WORLD,
-    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_ORDERED_GAME_ACTION,
-    OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview, name_of_c2s_opcode,
+    OPCODE_LOGIN_SEND_ENTER_WORLD_REQUEST, OPCODE_OBJECT_SEND_FORCE_OBJDESC,
+    OPCODE_ORDERED_GAME_ACTION, OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview,
+    name_of_c2s_opcode,
 };
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::world::{Avatar, Presence, World};
@@ -829,6 +831,7 @@ impl Connection {
                         self.load_monsters().await;
                         self.load_portals().await;
                         self.load_fixtures().await;
+                        self.load_item_looks().await;
                         self.world.add_resident(&account, parsed_enter.character_id);
                         self.settle_rents().await;
                         self.flow.last_house_purchase = self.last_house_purchase(&account).await;
@@ -969,6 +972,9 @@ impl Connection {
                 }
                 Some((_id, opcode, _payload)) if *opcode == OPCODE_SOCIAL_SEND_FRIENDS_COMMAND => {
                     outputs.extend(self.handle_friends_command());
+                }
+                Some((_id, opcode, payload)) if *opcode == OPCODE_OBJECT_SEND_FORCE_OBJDESC => {
+                    outputs.extend(self.handle_item_question(payload).await);
                 }
                 Some((_id, opcode, payload)) if *opcode == OPCODE_COMMUNICATION_TURBINE_CHAT => {
                     outputs.extend(self.handle_channel_chat(payload));

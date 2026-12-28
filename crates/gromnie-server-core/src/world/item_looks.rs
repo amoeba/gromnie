@@ -1,0 +1,41 @@
+//! What items look like by themselves: in a hand, on the ground, on a hook, or in a pack.
+//!
+//! The store has that if the operator imported it. The world reads it once, so what's
+//! imported again later needs a restart.
+
+use std::sync::OnceLock;
+
+use asheron_rs::types::ObjDesc;
+
+use super::World;
+use crate::items::definitions::{Definition, clothing_ids};
+use crate::looks::clothing::ClothingTables;
+use crate::store::{Store, StoreError};
+
+/// The files that items have, by ID, once there are any.
+#[derive(Default)]
+pub(super) struct ItemLooks(OnceLock<ClothingTables>);
+
+impl World {
+    /// Find out what items look like, unless the world knows that already. If nobody imported
+    /// that yet, this tries again each time.
+    pub(crate) async fn load_item_looks(&self, store: &dyn Store) -> Result<(), StoreError> {
+        let looks = &self.item_looks.0;
+        if looks.get().is_some() {
+            return Ok(());
+        }
+        let found = store.clothing(clothing_ids().into_iter().collect()).await?;
+        if !found.is_empty() {
+            // Someone else may have been faster, with the same.
+            looks.get_or_init(|| found);
+        }
+        Ok(())
+    }
+
+    /// How an item looks different from its setup. `None` if it doesn't, or if that wasn't
+    /// imported.
+    pub(crate) fn item_look(&self, item: &Definition) -> Option<ObjDesc> {
+        let look = self.item_looks.0.get()?.get(&item.clothing_id?)?;
+        look.describe(item)
+    }
+}

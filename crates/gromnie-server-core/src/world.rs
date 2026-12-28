@@ -66,6 +66,7 @@ pub(crate) mod holding;
 pub(crate) mod homes;
 pub(crate) mod hooks;
 mod idling;
+mod item_looks;
 mod item_spells;
 mod killers;
 mod lifestones;
@@ -84,6 +85,7 @@ pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
 pub(crate) mod shots;
+pub(crate) mod shown_items;
 mod staff;
 mod suicides;
 pub(crate) mod trades;
@@ -158,6 +160,7 @@ pub struct World {
     /// Which rooms can be seen from which. It has its own lock.
     blocks: view::Blocks,
     fixtures: fixtures::Fixtures,
+    item_looks: item_looks::ItemLooks,
 }
 
 /// What others see of a character.
@@ -597,6 +600,7 @@ impl Default for World {
             portals: portals::Portals::default(),
             blocks: view::Blocks::default(),
             fixtures: fixtures::Fixtures::default(),
+            item_looks: item_looks::ItemLooks::default(),
         }
     }
 }

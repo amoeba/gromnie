@@ -9,12 +9,9 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::{ItemSetState, ItemUpdateObject, QualitiesUpdateBool};
-use asheron_rs::types::{
-    DataId, HookAppraisalProfile, ObjDesc, ObjectId, PhysicsDesc, PublicWeenieDesc,
-};
+use asheron_rs::types::{DataId, HookAppraisalProfile, ObjectId, PhysicsDesc, PublicWeenieDesc};
 
 use super::Connection;
-use super::fixtures::describe;
 use super::inscriptions::{self, ItemSheet};
 use super::items::{ANIMATION_FRAME, BURDEN, HOOK_TYPE, VALUE};
 use super::npcs::{EFFECT_TABLE, ITEMS_CAPACITY, SCALE, USE_RADIUS};
@@ -54,20 +51,14 @@ fn state_changes(hung: &Hung) -> u16 {
 }
 
 /// Fill in what only hooks have. They look like what hangs there, and are called like it.
-/// So do its colors and textures, except that only clothes have them so far.
+/// Its colors and textures come later: see `Connection::describe_fixture`.
 pub(super) fn describe_hook(
     fixture: &Fixture,
     hook: Hook,
     hung: &Hung,
-    looks: &mut ObjDesc,
     body: &mut PhysicsDesc,
     desc: &mut PublicWeenieDesc,
 ) {
-    let clothing = hung.clothing.as_deref().zip(hung.stack());
-    let described = clothing.and_then(|(clothing, stack)| clothing.describe(&stack.definition));
-    if let Some(described) = described {
-        *looks = described;
-    }
     body.state = state(hung);
     body.object_position_sequence = hung.changes;
     body.object_state_sequence = state_changes(hung);
@@ -175,7 +166,7 @@ impl Connection {
         tenancy: &Tenancy,
         hung: &Hung,
     ) -> Vec<Vec<u8>> {
-        let object = describe(fixture, Door::default(), tenancy, hung);
+        let object = self.describe_fixture(fixture, Door::default(), tenancy, hung);
         let object = protocol::encode_message(&ItemUpdateObject {
             object_id: object.object_id,
             object_desc: object.object_description,
@@ -230,15 +221,6 @@ impl Connection {
         self.drain_mailbox()
     }
 
-    /// Something is about to hang on a hook. If the store fails, it can't.
-    pub(super) async fn prepare_to_hang(&self, item: &Item) -> Result<(), WeenieError> {
-        let prepared = self.world.prepare_to_hang(&*self.store, item).await;
-        prepared.map_err(|err| {
-            self.log(&format!("STORE_ERROR clothing: {err}"));
-            WeenieError::ActionCancelled
-        })
-    }
-
     /// How many more items the house can have on its hooks, if the player looks at one.
     pub(super) fn hooks_left(&self) -> Option<usize> {
         self.presence.as_ref()?.hooks_left()
@@ -271,6 +253,7 @@ mod tests {
     use asheron_rs::messages::s2c::ItemCreateObject;
     use asheron_rs::readers::ACDataType;
 
+    use super::super::fixtures::describe;
     use super::*;
     use crate::fixtures::temporary;
     use crate::items::definitions;
@@ -383,13 +366,12 @@ mod tests {
             fits: [(0x0200_00D3, changes)].into(),
             colors: [(16, vec![dye])].into(),
         };
-        let hung = Hung {
-            clothing: Some(Arc::new(clothing)),
-            ..hung(cap)
-        };
+        let look = clothing.describe(&cap);
+        let hung = hung(cap);
         let mut fixture = hook(0x7B2B_3000);
         fixture.id = retail.object_id.0;
         let mut ours = describe(&fixture, Door::default(), &Tenancy::default(), &hung);
+        ours.object_description = look.unwrap();
         ours.physics_description.position = retail.physics_description.position.clone();
         let desc = &mut ours.weenie_description;
         desc.header |= super::super::fixtures::OWNER;
@@ -399,16 +381,32 @@ mod tests {
 
     #[test]
     fn a_hook_looks_like_what_hangs_there() {
-        let mut retail = read(BUCKLER);
+        let retail = read(BUCKLER);
         let mut buckler = definition(44);
         // This one was made of something lighter.
         buckler.burden = 221;
+        // The numbers are those of the client's data file.
+        let dye = Dye {
+            palettes: vec![0x0400_0BF4],
+            ranges: vec![(0, 0)],
+        };
+        let changes = Changes {
+            textures: vec![(0, 0x0500_0FD9, 0x0500_0FD8)],
+            parts: vec![(0, 0x0100_0450)],
+        };
+        // Ours has another color.
+        buckler.palette_template = Some(61);
+        let clothing = Clothing {
+            fits: [(0x0200_0162, changes)].into(),
+            colors: [(61, vec![dye])].into(),
+        };
+        let look = clothing.describe(&buckler);
         let hung = hung(buckler);
         let mut fixture = hook(0x7B2B_3000);
         fixture.id = retail.object_id.0;
         let mut ours = describe(&fixture, Door::default(), &Tenancy::default(), &hung);
         ours.physics_description.position = retail.physics_description.position.clone();
-        retail.object_description = ours.object_description.clone();
+        ours.object_description = look.unwrap();
         let desc = &mut ours.weenie_description;
         desc.header |= super::super::fixtures::OWNER;
         desc.owner_id = Some(ObjectId(0x5000_0001));

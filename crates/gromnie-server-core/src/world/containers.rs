@@ -415,6 +415,14 @@ impl Presence {
         self.world.lock().opened.shows(container, viewer, is_empty);
     }
 
+    /// The container that the player looks into, and the burden of what's in this pack there.
+    pub(super) fn weigh_inside(&self, pack: u32) -> Option<(u32, u32)> {
+        let contents = self.contents.as_ref()?;
+        let inside = contents.items.iter().filter(|it| it.container == pack);
+        let burdens = inside.map(|it| it.stack.burden());
+        Some((contents.container, burdens.fold(0, u32::saturating_add)))
+    }
+
     /// An item in the container that the player looks into.
     pub(super) fn item_inside(&self, state: &State, id: u32) -> Option<&Item> {
         let contents = self.contents.as_ref()?;

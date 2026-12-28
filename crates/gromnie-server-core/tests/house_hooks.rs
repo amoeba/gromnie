@@ -4,8 +4,6 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use std::sync::atomic::Ordering;
-
 use asheron_rs::enums::{
     CombatMode, Command, GameAction, GameEvent, HookType, ObjectDescriptionFlag, PhysicsState,
     PropertyBool, PropertyInt, PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
@@ -306,25 +304,6 @@ async fn clothes_hang_there_in_their_colors() {
     let hook = shown(&received, WALL);
     assert_eq!(hook.weenie_description.name, "Cloth Cap");
     assert_eq!(colors(&hook.object_description), cap);
-}
-
-#[tokio::test]
-async fn nothing_moves_if_the_store_cannot_tell_how_it_looks() {
-    let settlement = Settlement::with_hooks();
-    let mut ari = settlement.owner("Ari").await;
-    let cap = settlement.give("Ari", &[(CAP, 1)]).await[0];
-    go_in(&mut ari, &settlement).await;
-    let failing = &settlement.store.failing_clothing;
-    failing.store(true, Ordering::Relaxed);
-    let received = hang(&mut ari, &settlement, cap, WALL).await;
-    let cancelled = WeenieError::ActionCancelled as u32;
-    assert_eq!(failures(&received), [cancelled]);
-    assert_eq!(stored(&settlement, WALL).await, []);
-    failing.store(false, Ordering::Relaxed);
-    let received = put(&mut ari, &settlement, cap, WALL).await;
-    // Nobody imported any looks.
-    let hook = update(&received, WALL).unwrap();
-    assert_eq!(colors(&hook.object_desc), (None, vec![], 0, 0));
 }
 
 /// The times are medians of 536 times in the captures.

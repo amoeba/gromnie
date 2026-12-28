@@ -170,7 +170,13 @@ fn set_in_motion(body: &mut PhysicsDesc, path: &Path) {
 
 impl Connection {
     pub(super) fn build_launch(&mut self, flying: &Flying) -> Vec<Vec<u8>> {
-        let payload = encode_message(&describe(flying));
+        let mut object = describe(flying);
+        if let Missile::Arrow(arrow) = &flying.missile
+            && let Some(look) = self.world.item_look(arrow)
+        {
+            object.object_description = look;
+        }
+        let payload = encode_message(&object);
         let mut outputs = self.build_object_message(OPCODE_ITEM_CREATE_OBJECT, &payload);
         let intensity = match flying.missile {
             Missile::Bolt { intensity, .. } => intensity,

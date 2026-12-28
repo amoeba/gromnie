@@ -54,9 +54,15 @@ pub(crate) struct Worn {
 impl Worn {
     /// `None` if it isn't clothing.
     fn of(definition: &Definition) -> Option<Self> {
+        definition.coverage?;
+        Self::by_itself(definition)
+    }
+
+    /// The same for items that aren't clothing, but have such a file too. They cover nothing.
+    fn by_itself(definition: &Definition) -> Option<Self> {
         let shade = f64::from(definition.shade.unwrap_or(0.0));
         Some(Self {
-            coverage: CoverageMask::from_bits_retain(definition.coverage?),
+            coverage: CoverageMask::from_bits_retain(definition.coverage.unwrap_or(0)),
             clothing_id: definition.clothing_id?,
             palette_template: definition.palette_template.unwrap_or(0),
             hue: Hue::from_bits(shade.to_bits())?,
@@ -95,17 +101,24 @@ pub(crate) fn dress(outfit: Vec<Worn>, clothes: &[Worn]) -> Vec<Worn> {
 
 /// The palette of clothes that nobody wears. Every Cloth Cap had this one in the retail
 /// captures, and every Pathwarden Helm.
-const BASE_PALETTE: u32 = 0x0400_007E;
+const CLOTHES_PALETTE: u32 = 0x0400_007E;
+
+/// The one of all other items there, such as bows, sacks and potions. Only the Training
+/// Spadone had another, 0x04001A25. Nobody sees any of it, as each item replaces all of it.
+const ITEM_PALETTE: u32 = 0x0400_0BEF;
 
 impl Clothing {
-    /// What an item with this clothing looks like by itself. The clothing has something for
+    /// What an item with this file looks like by itself. The file has something for
     /// its own setup then, as it has for those of players. `None` if it doesn't.
     pub(crate) fn describe(&self, item: &Definition) -> Option<ObjDesc> {
-        let worn = Worn::of(item)?;
+        let worn = Worn::by_itself(item)?;
         self.fits.get(&item.setup_id)?;
         let mut description = Description::default();
         self.put_on(&worn, [item.setup_id; 2], &mut description);
-        description.with_palette(BASE_PALETTE)
+        description.with_palette(match item.coverage {
+            Some(_) => CLOTHES_PALETTE,
+            None => ITEM_PALETTE,
+        })
     }
 
     /// `palette_set` reads one by its ID.
@@ -165,14 +178,18 @@ impl Clothing {
 }
 
 /// Data files count single colors, and descriptions groups of 8. There, a length
-/// of 0 means all 256 groups, which no clothes from character creation dye.
+/// of 0 means all 256 groups, as retail sent it for most items that aren't clothes.
 fn groups(offset: u32, colors: u32) -> Result<(u8, u8), String> {
     let group = |colors: u32| {
         let groups = (colors % 8 == 0).then_some(colors / 8);
         groups.and_then(|groups| u8::try_from(groups).ok())
     };
+    let length = match (offset, colors) {
+        (0, 2048) => Some(0),
+        _ => group(colors).filter(|length| *length != 0),
+    };
     group(offset)
-        .zip(group(colors).filter(|length| *length != 0))
+        .zip(length)
         .ok_or_else(|| format!("it dyes {colors} colors from {offset}"))
 }
 
@@ -271,8 +288,14 @@ mod tests {
     }
 
     #[test]
+    fn a_length_of_0_is_the_whole_palette() {
+        let clothing = read(&table(0, 2048)).unwrap();
+        assert_eq!(clothing.colors[&93][0].ranges, [(0, 0)]);
+    }
+
+    #[test]
     fn ranges_that_descriptions_cant_have_are_refused() {
-        for (offset, colors) in [(321, 192), (320, 191), (2048, 8), (0, 2048), (320, 0)] {
+        for (offset, colors) in [(321, 192), (320, 191), (2048, 8), (8, 2048), (320, 0)] {
             assert!(read(&table(offset, colors)).is_err(), "{offset} {colors}");
         }
     }

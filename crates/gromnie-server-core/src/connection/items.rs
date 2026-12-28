@@ -137,7 +137,7 @@ fn total(numbers: impl Iterator<Item = u32>) -> i32 {
     i32::try_from(total).unwrap_or(i32::MAX)
 }
 
-fn burdens<'a>(items: impl Iterator<Item = &'a Item>) -> impl Iterator<Item = u32> {
+pub(super) fn burdens<'a>(items: impl Iterator<Item = &'a Item>) -> impl Iterator<Item = u32> {
     items.map(|item| item.stack.burden())
 }
 
@@ -544,10 +544,36 @@ impl Connection {
     ) -> ItemCreateObject {
         let position = self.presence.as_ref().and_then(Presence::footing);
         let place = match item.worn_in() {
-            Some(slots) => Place::On(character_id, slots, position, item.hand(), 0),
+            Some(slots) => {
+                let sequence = self.item_spot(item.id);
+                Place::On(character_id, slots, position, item.hand(), sequence)
+            }
             None => Place::In(container_id(item.container, character_id)),
         };
-        describe(item, place, contents)
+        self.describe_item(item, place, contents)
+    }
+
+    /// Tell a client about an item, with its colors and textures. In retail, it had them
+    /// everywhere: in packs too, where nobody sees them.
+    pub(super) fn describe_item(
+        &self,
+        item: &Item,
+        place: Place,
+        contents: u32,
+    ) -> ItemCreateObject {
+        let mut object = describe(item, place, contents);
+        if let Some(look) = self.world.item_look(&item.stack.definition) {
+            object.object_description = look;
+        }
+        object
+    }
+
+    /// Have the world know what items look like. If the store fails, they're plain until
+    /// the next player enters.
+    pub(super) async fn load_item_looks(&self) {
+        if let Err(err) = self.world.load_item_looks(&*self.store).await {
+            self.log(&format!("STORE_ERROR clothing: {err}"));
+        }
     }
 
     pub(super) fn build_objects(
@@ -676,9 +702,6 @@ impl Connection {
             {
                 let item = inventory.carried(request.item()).map_err(reason)?;
                 check_hook(&to, &contents, item)?;
-                if to.hook.is_some() {
-                    self.prepare_to_hang(item).await?;
-                }
                 // What's in a pack goes with it.
                 let is_offered = |item: &Item| self.is_traded(item.id);
                 if inventory.contents(item.id).any(is_offered) {
@@ -1248,7 +1271,7 @@ impl Connection {
 
     /// Tell the client about an item that it didn't know, in this container.
     pub(super) fn build_new_item(&mut self, item: &Item, container: u32) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(item, Place::In(container), 0));
+        let payload = protocol::encode_message(&self.describe_item(item, Place::In(container), 0));
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
@@ -1259,13 +1282,19 @@ impl Connection {
         spot: movement::Position,
     ) -> Vec<Vec<u8>> {
         let sequence = self.next_item_spot(item.id);
-        let payload = protocol::encode_message(&describe(item, Place::At(spot, sequence), 0));
+        let payload =
+            protocol::encode_message(&self.describe_item(item, Place::At(spot, sequence), 0));
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
     /// Show the client an item that someone else has in their hand.
     pub(super) fn build_held_item(&mut self, held: &Held) -> Vec<Vec<u8>> {
         let sequence = self.next_item_spot(held.item.id);
+        let payload = protocol::encode_message(&self.describe_held(held, sequence));
+        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
+    }
+
+    pub(super) fn describe_held(&self, held: &Held, sequence: u16) -> ItemCreateObject {
         let place = Place::On(
             held.by,
             held.slots,
@@ -1273,8 +1302,7 @@ impl Connection {
             Some(held.hand.clone()),
             sequence,
         );
-        let payload = protocol::encode_message(&describe(&held.item, place, 0));
-        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
+        self.describe_item(&held.item, place, 0)
     }
 
     /// The client can't see it on the ground anymore.
@@ -1304,6 +1332,12 @@ impl Connection {
         let mut outputs = self.build_wielder(id, 0);
         outputs.extend(self.build_item_taken(id));
         outputs
+    }
+
+    /// The number of the last message about where an item is in the world.
+    pub(super) fn item_spot(&self, id: u32) -> u16 {
+        let sequences = self.flow.item_sequences.get(&id);
+        sequences.map_or(0, |it| it.position)
     }
 
     /// The number of the next message about where an item is in the world.
@@ -1487,7 +1521,7 @@ mod tests {
     }
 
     /// Apart from the size of the stack and the cooldown, which are left out, this is what
-    /// retail sent in the captures. The last one is as in ACE World, where only its
+    /// retail sent in the captures, all 22 times. The last one is as in ACE World, where only its
     /// model differs from the others.
     #[test]
     fn contract_items_are_as_in_retail() {
@@ -1505,7 +1539,7 @@ mod tests {
             let setup = if contract == 279 {
                 0x0200_0C79
             } else {
-                0x0200_00D5
+                0x0200_0155
             };
             assert_eq!(physics.setup_id, Some(DataId(setup)));
             assert_eq!(physics.sound_id, Some(DataId(0x2000_0014)));
