@@ -26,9 +26,9 @@ use super::{Presence, Seen, Session, State};
 use crate::bolts::HUMAN;
 use crate::bows::Launcher;
 use crate::combat::{
-    CRITICAL_CHANCE, Damage, UNARMED, UNARMED_TIME, armor_factor, free_defense_chance, hit_chance,
-    hit_location, natural_resistance, points, points_by_player, stamina_cost, strength_factor,
-    swing, swing_damage, swing_speed, whole_damage,
+    CRITICAL_CHANCE, Damage, Hand, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME, armor_factor,
+    free_defense_chance, hit_chance, hit_location, natural_resistance, points, points_by_player,
+    stamina_cost, strength_factor, swing, swing_damage, swing_speed, whole_damage,
 };
 use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
@@ -488,6 +488,7 @@ impl Session {
     fn stance_with_held(&self) -> Stance {
         let mut slots = self.held.iter().filter_map(Item::worn_in);
         let has_shield = slots.any(|slots| slots == EquipMask::SHIELD);
+        let has_second = self.held.iter().any(Item::is_second_weapon);
         let has_caster = |item: &Item| item.stack.definition.kind == ItemType::CASTER.bits();
         if self.held.iter().any(has_caster) {
             return Stance::Magic;
@@ -499,9 +500,18 @@ impl Session {
                 None => Stance::Peace,
             };
         }
+        if has_second {
+            // Also with nothing in the right hand: in the captures, that's the same stance.
+            let mut weapons = self.held.iter().filter(|item| item.hand().is_some());
+            let are_known = weapons.all(|item| item.stack.definition.weapon().is_some());
+            return match are_known {
+                true => Stance::TwoWeapons,
+                false => Stance::Peace,
+            };
+        }
         let mut hands = self.held.iter().filter_map(Item::worn_in);
         let has_free_fist = hands.all(|slots| slots == EquipMask::SHIELD || hand(slots).is_none());
-        match (self.weapon(), has_shield) {
+        match (self.weapon(Hand::Right), has_shield) {
             (Some(weapon), _) if weapon.skill == TWO_HANDED => Stance::TwoHanded,
             (Some(_), false) => Stance::OneHanded,
             (Some(_), true) => Stance::OneHandedAndShield,
@@ -518,10 +528,33 @@ impl Session {
         held.unwrap_or(Stance::Peace)
     }
 
-    /// The weapon that the character holds, if it's one to fight with.
-    fn weapon(&self) -> Option<Weapon> {
-        let mut held = self.held.iter();
+    /// The weapon that the character holds in this hand, if it's one to fight with. One that
+    /// takes both is in the right one.
+    fn weapon(&self, hand: Hand) -> Option<Weapon> {
+        let held = self.held.iter();
+        let mut held = held.filter(|item| item.is_second_weapon() == (hand == Hand::Left));
         held.find_map(|item| item.stack.definition.weapon())
+    }
+
+    fn has_two_weapons(&self) -> bool {
+        self.body.state().motion.stance == Stance::TwoWeapons
+    }
+
+    /// The hand that the character swings with now.
+    fn swinging_hand(&self) -> Hand {
+        match self.has_two_weapons() {
+            true => self.hand,
+            false => Hand::Right,
+        }
+    }
+
+    /// How many seconds this much of the power bar takes to fill.
+    fn refill(&self, power: f32) -> f64 {
+        let share = match self.has_two_weapons() {
+            true => REFILL_WITH_TWO_WEAPONS,
+            false => 1.0,
+        };
+        f64::from(power) * share
     }
 
     pub(super) fn is_exhausted(&self) -> bool {
@@ -615,6 +648,10 @@ impl Session {
         if self.is_falling() {
             return;
         }
+        if self.body.state().motion.stance != stance {
+            // The right one is next.
+            self.hand = Hand::Left;
+        }
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
         self.left_magic |= stance != Stance::Magic;
@@ -655,14 +692,16 @@ impl Session {
     /// The target is gone, so go on with the next one, or give up. The pause counts from
     /// `at`. Returns whether there's a next one.
     pub(super) fn take_next(&mut self, at: f64) -> bool {
-        let Some(attack) = &mut self.attack else {
-            return false;
-        };
-        let Some(next) = attack.next.take() else {
+        let next = self.attack.as_mut().and_then(|attack| attack.next.take());
+        let Some(next) = next else {
             self.give_up();
             return false;
         };
-        attack.stage = Stage::Waiting(at.max(self.swung_at + f64::from(next.power)));
+        let full = self.swung_at + self.refill(next.power);
+        let Some(attack) = &mut self.attack else {
+            return false;
+        };
+        attack.stage = Stage::Waiting(at.max(full));
         attack.order = next;
         true
     }
@@ -736,7 +775,7 @@ impl Session {
             let next = next.filter(|next| !is_over || next.target != target);
             let next = next.or(again);
             self.attack = next.filter(|_| !attack.is_cancelled).map(|order| Attack {
-                stage: Stage::Waiting(at + f64::from(order.power)),
+                stage: Stage::Waiting(at + self.refill(order.power)),
                 order,
                 next: None,
                 is_repeated: true,
@@ -943,8 +982,15 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return false;
         };
-        let weapon = session.weapon();
-        let weapon_time = weapon.as_ref().map_or(UNARMED_TIME, |weapon| weapon.time);
+        let hand = match session.has_two_weapons() {
+            true => session.hand.other(),
+            false => Hand::Right,
+        };
+        let weapon = session.weapon(hand);
+        // In the captures, both hands were as fast as the weapon in the right one: in 1,847 of
+        // 1,850 pairs of swings. ACE takes the weapon that swings.
+        let fast = session.weapon(Hand::Right);
+        let weapon_time = fast.map_or(UNARMED_TIME, |weapon| weapon.time);
         let Some(attack) = &mut session.attack else {
             return false;
         };
@@ -980,6 +1026,7 @@ impl State {
         }
         let swing = swing(
             state.motion.stance,
+            hand,
             weapon.map(|weapon| weapon.attacks),
             &attack.order.height,
             attack.order.power,
@@ -990,6 +1037,7 @@ impl State {
         let power = attack.order.power;
         let hits = [Some(swing.lands), swing.lands_again].map(|it| it.map(after));
         attack.stage = Stage::Swinging(hits, after(swing.lasts));
+        session.hand = hand;
         if attack.is_repeated {
             session.tell_own(Fight::Began);
         }
@@ -1060,12 +1108,17 @@ impl State {
         };
         let here = *session.body.position();
         let stance = session.body.state().motion.stance;
-        let kind_of = |weapon: &Weapon| swing_damage(weapon.kind, weapon.attacks, stance);
+        let kind_of = |weapon: &Weapon| swing_damage(weapon.kind, weapon.attacks, stance, power);
         // In the captures, the exhausted hit as with an empty power bar.
         let hit_power = if session.is_exhausted() { 0.0 } else { power };
         let traits = &session.details.traits;
-        let weapon = session.weapon();
-        let skill = traits.melee_attack(weapon.as_ref().map(|weapon| weapon.skill));
+        let hand = session.swinging_hand();
+        let weapon = session.weapon(hand);
+        let skill = weapon.as_ref().map(|weapon| weapon.skill);
+        let skill = match hand {
+            Hand::Right => traits.melee_attack(skill),
+            Hand::Left => traits.left_attack(skill),
+        };
         let strength = traits.attributes[STRENGTH];
         // Spells add to weapons only, and before the variance (ACE's `BaseDamageMod.cs`).
         // TODO: Weapons that no spell can change (`ResistMagic`). There are none yet.
@@ -1107,7 +1160,10 @@ impl State {
 
     /// How many others than the target each strike of a player can hit.
     fn others_hit_by(&self, id: u32) -> usize {
-        let weapon = self.sessions.get(&id).and_then(Session::weapon);
+        let weapon = self
+            .sessions
+            .get(&id)
+            .and_then(|it| it.weapon(it.swinging_hand()));
         weapon.map_or(0, |weapon| weapon.targets.saturating_sub(1) as usize)
     }
 
@@ -1374,6 +1430,9 @@ impl Presence {
                 power.clamp(0.0, 1.0)
             },
         };
+        // The client's power bar fills after each swing, so nobody has more power than this
+        // sooner.
+        let full = session.swung_at + session.refill(order.power);
         match &mut session.attack {
             Some(attack)
                 if attack.stage.has_begun()
@@ -1386,9 +1445,6 @@ impl Presence {
             // replaces it. The client may have got stuck, so it's told to walk again
             // even if it's the same target.
             attack => {
-                // The client's power bar fills after each swing, so nobody has more
-                // power than this sooner.
-                let full = session.swung_at + f64::from(order.power);
                 *attack = Some(Attack {
                     order,
                     next: None,

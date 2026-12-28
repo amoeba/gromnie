@@ -90,6 +90,15 @@ pub(crate) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
     }
 }
 
+/// Where a character holds a second weapon, which is in the slot for shields.
+const LEFT_WEAPON: (ParentLocation, Placement) =
+    (ParentLocation::LeftWeapon, Placement::RightHandCombat);
+
+/// Whether it's a weapon that takes one hand. Either will do.
+pub(crate) fn is_for_one_hand(definition: &Definition) -> bool {
+    definition.slots == Some(EquipMask::MELEE_WEAPON.bits())
+}
+
 /// Where an archer holds the next arrow while they're ready to shoot it.
 pub(crate) const NOCKED: (ParentLocation, Placement) =
     (ParentLocation::RightHand, Placement::RightHandCombat);
@@ -307,6 +316,9 @@ impl Item {
 
     /// Where a character holds it, and how. `None` if it isn't in a hand, as for `hand`.
     pub(crate) fn hand(&self) -> Option<(ParentLocation, Placement)> {
+        if self.is_second_weapon() {
+            return Some(LEFT_WEAPON);
+        }
         match Launcher::of(&self.stack.definition) {
             // An atlatl and its darts are both in the right hand in the captures, and so are
             // things to throw.
@@ -317,6 +329,11 @@ impl Item {
             }
             _ => hand(self.worn_in()?),
         }
+    }
+
+    /// Whether it's a weapon in the left hand.
+    pub(crate) fn is_second_weapon(&self) -> bool {
+        self.worn_in() == Some(EquipMask::SHIELD) && is_for_one_hand(&self.stack.definition)
     }
 
     /// Whether the character who plans a move with it has it. Otherwise, it's on the
