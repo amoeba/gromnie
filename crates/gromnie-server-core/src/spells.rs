@@ -225,8 +225,8 @@ impl SpellRecord {
     ///
     /// The rounding isn't ACE's, but fits 327 of 327 captured spells of level I that turned
     /// one of the caster's vitals into another: half a point more is lost, but not gained,
-    /// and if there isn't room for everything, the loss is rounded down. Drain Health Other
-    /// has the same rule here, though no capture shows what both sides had.
+    /// and if there isn't room for everything, the loss is rounded down. No capture shows
+    /// what both sides of Drain Health Other had, so its loss is rounded as in ACE.
     pub(crate) fn moved(&self, points: u32, missing: u32) -> [u32; 2] {
         let limit = f64::from(self.most);
         let taken = (f64::from(points) * f64::from(self.share)).round();
@@ -236,7 +236,12 @@ impl SpellRecord {
         if gained <= room {
             return [taken as u32, gained as u32];
         }
-        [(taken * room / gained) as u32, room as u32]
+        let taken = taken * room / gained;
+        let taken = match self.effect == SpellEffect::MoveOwn as u32 {
+            true => taken.floor(),
+            false => taken.round(),
+        };
+        [taken as u32, room as u32]
     }
 }
 
@@ -797,7 +802,8 @@ mod tests {
     fn draining_gives_twice_the_health_up_to_what_is_missing() {
         let drain = spell(1237);
         assert_eq!(drain.moved(40, 100), [10, 20]);
-        assert_eq!(drain.moved(40, 5), [2, 5]);
+        assert_eq!(drain.moved(40, 5), [3, 5]);
+        assert_eq!(drain.moved(40, 1), [1, 1]);
         assert_eq!(drain.moved(40, 0), [0, 0]);
         // Retail had a limit of 60 for each.
         assert_eq!(drain.moved(1000, 100), [30, 60]);
