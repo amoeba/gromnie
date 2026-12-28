@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use asheron_rs::enums::{EmoteType, S2CMessage, WeenieError, WeenieErrorWithString};
+use common::allegiance::sworn;
 use common::items::*;
 use common::trading::{offer, open};
 use common::*;
@@ -201,6 +202,19 @@ async fn someone_who_leaves_keeps_the_reward() {
     ari.pushed();
     assert!(test.after(10, &mut ari).await.is_empty());
     assert_eq!(test.experience().await, 1200);
+}
+
+/// Of 200, a new vassal generates 101, and a patron without Leadership receives half.
+#[tokio::test]
+async fn patrons_get_some_of_the_experience() {
+    let (test, mut ari, apples) = ready(wanting(APPLE, 200)).await;
+    let bo_id = test.server.add("bob", "Bo").await;
+    let mut bo = test.server.enter("bob", bo_id).await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    tell(&mut ari, give(flinrala().id, apples, 1)).await;
+    bo.wake().await;
+    let stats = test.store.inner.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, 1051);
 }
 
 /// What they spend while the NPC talks doesn't come back on the screen.

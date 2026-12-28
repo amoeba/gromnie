@@ -420,6 +420,12 @@ impl CharacterStats {
     /// character levelled up.
     pub fn gain_experience(&mut self, amount: u64) -> bool {
         self.recover(amount);
+        self.receive_experience(amount)
+    }
+
+    /// The same for experience from vassals, which doesn't reduce the vitae: see
+    /// `Player.GrantXP` in ACE.
+    pub(crate) fn receive_experience(&mut self, amount: u64) -> bool {
         let gained = amount.min(self.experience_left());
         self.total_experience += gained;
         self.available_experience = self.available_experience.saturating_add(gained);

@@ -33,7 +33,7 @@ impl Connection {
         if self.earned_in(now) != Some(Duration::ZERO) {
             return Vec::new();
         }
-        let Some(_locks) = self.lock_items(None).await else {
+        let Some(locks) = self.lock_items(None).await else {
             return Vec::new();
         };
         let (id, _) = self.actor_identity();
@@ -48,12 +48,23 @@ impl Connection {
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
         };
+        drop(locks);
+        self.pass_up(id, earned.own_experience()).await;
         let mut outputs = self.settle_gain(&stats, before, gained);
         if is_purged {
             let content = MagicPurgeEnchantments {};
             outputs.extend(self.build_event(GameEvent::MagicPurgeEnchantments, &content));
         }
         outputs
+    }
+
+    /// A character earned experience, and that's stored. Its patron gets some of that.
+    pub(super) async fn pass_up(&self, id: u32, experience: u64) {
+        let now = (self.now_fn)();
+        let passed = self.world.pass_up(&*self.store, now, id, experience);
+        if let Err(err) = passed.await {
+            self.log(&format!("STORE_ERROR pass_up({id}): {err}"));
+        }
     }
 
     /// The character just got this much experience, and these stats are stored. `before` was
@@ -94,6 +105,8 @@ impl Connection {
         });
         if stored.await.is_none() {
             self.world.return_earned(id, earned);
+            return;
         }
+        self.pass_up(id, earned.own_experience()).await;
     }
 }

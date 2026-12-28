@@ -40,9 +40,9 @@ use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp, StampChange};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
-    auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema, vitals_text,
-    world_schema,
+    FriendRecord, MemberRecord, MemberRow, OLD_ACCOUNTS, Oath, PassedUp, Played, Store, StoreError,
+    WorldInfo, auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema,
+    vitals_text, world_schema,
 };
 use worker::{
     Env,
@@ -114,35 +114,6 @@ struct ClothingRow {
 #[derive(serde::Deserialize)]
 struct IdRow {
     id: u32,
-}
-
-#[derive(serde::Deserialize)]
-struct MemberRow {
-    id: u32,
-    account: String,
-    name: String,
-    level: Option<u32>,
-    heritage_group: u32,
-    gender: u32,
-    patron_id: Option<u32>,
-    sworn_at: Option<f64>,
-}
-
-impl From<MemberRow> for MemberRecord {
-    fn from(row: MemberRow) -> Self {
-        Self {
-            id: row.id,
-            account: row.account,
-            name: row.name,
-            level: row.level.unwrap_or(1),
-            heritage_group: row.heritage_group,
-            gender: row.gender,
-            oath: row.patron_id.map(|patron| Oath {
-                patron,
-                sworn_at: row.sworn_at.unwrap_or_default(),
-            }),
-        }
-    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1387,20 +1358,58 @@ impl Store for D1Store {
             let stmt = self.shard.prepare(shard_sql::allegiance_members(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<MemberRow> = result.results().map_err(err)?;
-            Ok(rows.into_iter().map(Into::into).collect())
+            let read = |stats: &str| serde_json::from_str(stats).ok();
+            Ok(rows.into_iter().map(|row| row.into_record(read)).collect())
         })
     }
 
     fn swear(
         &self,
         vassal: u32,
-        patron: u32,
-        sworn_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
-        Box::pin(SendFuture::new(async move {
-            let params = [vassal.into(), patron.into(), sworn_at].map(JsValue::from_f64);
-            self.change_character(shard_sql::swear(None), &params).await
-        }))
+        oath: Oath,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>> {
+        #[derive(serde::Deserialize)]
+        struct Served {
+            passed_up: u32,
+        }
+        Box::pin(async move {
+            let statements = {
+                let params = [
+                    vassal.into(),
+                    oath.patron.into(),
+                    oath.sworn_at,
+                    oath.played_at.into(),
+                    u32::from(oath.passes_up).into(),
+                ];
+                let params = params.map(JsValue::from_f64);
+                let [swear, serve] = shard_sql::swear(None);
+                let swear = self.shard.prepare(swear).bind(&params[..3]).map_err(err)?;
+                let serve = self.shard.prepare(serve).bind(&params).map_err(err)?;
+                vec![swear, serve]
+            };
+            let results = self.run_batch(statements).await?;
+            let [sworn, served] = &results[..] else {
+                return Err(StoreError::new("a batch returned too little"));
+            };
+            let sworn: Vec<IdRow> = sworn.results().map_err(err)?;
+            let served: Vec<Served> = served.results().map_err(err)?;
+            let passed_up = served.first().map_or(0, |it| it.passed_up);
+            Ok((!sworn.is_empty()).then_some(passed_up))
+        })
+    }
+
+    fn pass_up<'a>(
+        &'a self,
+        passed: &'a [PassedUp],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let passed = serde_json::to_string(passed).map_err(err)?;
+            let statement = {
+                let statement = self.shard.prepare(shard_sql::pass_up(None));
+                statement.bind(&[passed.into()]).map_err(err)?
+            };
+            self.run_batch(vec![statement]).await.map(|_| ())
+        })
     }
 
     fn allegiance_charters(

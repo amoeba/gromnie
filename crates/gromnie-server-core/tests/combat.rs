@@ -28,7 +28,7 @@ use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
-use common::allegiance::{SET_OPTION, TEXT, events, words};
+use common::allegiance::{Profile, SET_OPTION, TEXT, events, sworn, update, words};
 use common::contracts::HIDEOUT_ITEM;
 use common::fellows::found_fellowship;
 use common::items::{
@@ -38,8 +38,10 @@ use common::items::{
 use common::looks::{self, CHOICE, Choice};
 use common::*;
 use common::{trading, vendors};
-use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::experience::{CharacterStats, level_for};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::skills;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const MOTION: u32 = 0xF74C;
@@ -1201,6 +1203,126 @@ async fn fellows_share_experience() {
         let told = if shares { vec![after[1]] } else { vec![] };
         assert_eq!(experience(&others), told);
     }
+}
+
+/// The numbers are those of the formulas in `passing_up`, for characters without anything
+/// but the ranks in Loyalty that everyone has. Bo trained Leadership too.
+#[tokio::test]
+async fn patrons_get_some_of_what_their_vassals_earn() {
+    let monster = MonsterRecord {
+        health: 5,
+        experience: 1_000_000,
+        ..dummy()
+    };
+    let store = Arc::new(MemoryStore::new().with_monsters(vec![monster.clone()]));
+    let server = Server::with_store(store.clone());
+    let (mut ari, id) = enter(&server, "ari").await;
+    let bo_id = server.add("bo", "bo").await;
+    let mut stats = CharacterStats::new();
+    stats.gain_experience(1000);
+    let leadership = skills::info(35).unwrap();
+    let price = leadership.training_cost;
+    let heritage = CharacterSetup::default().heritage_group;
+    stats.train_skill(leadership, price, heritage).unwrap();
+    stats.raise_skill(leadership, 1000).unwrap();
+    assert_eq!(stats.skill_level(leadership), Some(7));
+    store.save_stats(bo_id, &stats).await.unwrap();
+    let mut bo = server.enter("bo", bo_id).await;
+    let (mut cy, cy_id) = enter(&server, "cy").await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    sworn(&mut bo, &mut cy, cy_id).await;
+    let total = async |id| {
+        let stats = server.store.get_stats(id).await.unwrap().unwrap();
+        stats.total_experience
+    };
+    let everyone = async || [total(id).await, total(bo_id).await, total(cy_id).await];
+    assert_eq!(everyone().await, [1000; 3]);
+
+    let received = kill(&server, &mut ari, monster.id).await;
+    assert_eq!(experience(&received), [1_001_000]);
+    for (patron, total) in [(&mut bo, 256_050), (&mut cy, 1121)] {
+        patron.pushed();
+        assert_eq!(experience(&patron.woken().await), [total]);
+    }
+    let after = [1_001_000, 256_050, 1121];
+    assert_eq!(everyone().await, after);
+    assert!(ari.woken().await.is_empty());
+
+    // What a vassal generated shows in the panel, also after the world starts again.
+    let passed_up = |profile: Profile| {
+        let listed = profile.listed.into_iter();
+        let listed = listed.map(|it| (it.id, it.passes_up, it.passed_up));
+        listed.collect::<Vec<_>>()
+    };
+    let expected = [(cy_id, false, 0), (bo_id, true, 241), (id, true, 503_866)];
+    assert_eq!(passed_up(bo.profile().await), expected);
+    drop((ari, bo, cy));
+    let server = Server::with_store(store);
+    let mut bo = server.log_in("bo").await;
+    let received = bo.enter(bo_id).await;
+    assert_eq!(passed_up(update(&received)), expected);
+}
+
+/// In the captures, nobody who swore to someone of a lower level passed up anything. That
+/// this ends when the patron reaches that level is from ACE.
+#[tokio::test]
+async fn nobody_passes_up_experience_to_a_patron_below_their_level() {
+    let monster = MonsterRecord {
+        health: 5,
+        experience: 100_000,
+        ..dummy()
+    };
+    let server = server(std::slice::from_ref(&monster));
+    let id = server.add("ari", "ari").await;
+    let mut stats = CharacterStats::new();
+    stats.gain_experience(5000);
+    server.store.save_stats(id, &stats).await.unwrap();
+    let mut ari = server.enter("ari", id).await;
+    ari.send(loaded()).await;
+    let (mut bo, bo_id) = enter(&server, "bo").await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    let total = async |id| {
+        let stats = server.store.get_stats(id).await.unwrap().unwrap();
+        stats.total_experience
+    };
+    kill(&server, &mut ari, monster.id).await;
+    bo.woken().await;
+    assert_eq!(total(id).await, 105_000);
+    assert_eq!(total(bo_id).await, 1000);
+    assert!(!bo.profile().await.listed[1].passes_up);
+
+    // Bo gets there with a monster of their own.
+    pass(&server, &mut ari, 65);
+    kill(&server, &mut bo, monster.id).await;
+    pass(&server, &mut bo, 65);
+    ari.pushed();
+    assert_eq!(total(bo_id).await, 101_000);
+    assert_eq!(level_for(101_000), level_for(105_000));
+    assert!(bo.profile().await.listed[1].passes_up);
+    kill(&server, &mut ari, monster.id).await;
+    bo.woken().await;
+    assert_eq!(total(bo_id).await, 101_000 + 25_194);
+}
+
+/// Fellows share first. Then everyone's part goes up to their patron, as in ACE.
+#[tokio::test]
+async fn vassals_pass_up_their_share_of_a_fellowship() {
+    let monster = MonsterRecord {
+        health: 5,
+        ..dummy()
+    };
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, _) = enter(&server, "ari").await;
+    let (mut bo, bo_id) = enter(&server, "bo").await;
+    let (mut cy, cy_id) = enter(&server, "cy").await;
+    sworn(&mut bo, &mut cy, cy_id).await;
+    found_fellowship(&mut ari, &mut bo, bo_id, true).await;
+    kill(&server, &mut ari, monster.id).await;
+    bo.pushed();
+    assert_eq!(experience(&bo.woken().await), [1750]);
+    cy.pushed();
+    // Bo generates 378 of the 750, and Cy receives half.
+    assert_eq!(experience(&cy.woken().await), [1189]);
 }
 
 /// Someone who killed a monster, although the store fails since then.

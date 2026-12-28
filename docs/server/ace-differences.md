@@ -54,6 +54,10 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What | Retail, from captures | ACE | Where in ACE | PR |
 | --- | --- | --- | --- | --- |
 | Share of the experience with nine fellows | 31.1%: 465 gains fit that, and none fits 30%. The client's table has it too | 30% | `Entity/Fellowship.cs` | #416 |
+| Experience that a vassal generates for its patron | 50% + 22.5% x Loyalty / 291. Loyalty first grows by days since the oath / 730 x hours played since then / 720, each at most 1, and is rounded. That fits 632 gains of 45 vassals within 2 points. In others, the shown Loyalty can be out of date, or vassals of their own add something | Always counts both times as the longest, which fits none of these gains. Doesn't round Loyalty | `Managers/AllegianceManager.cs`, `DoPassXP` | #462 |
+| Experience that a patron generates out of what its vassals gave it | 5.5% x Loyalty / 291, with the same Loyalty: 1,821 of 1,845 gains, but only of 4 patrons | 16% + 8% x Loyalty / 291, with the longest times | `Managers/AllegianceManager.cs`, `DoPassXP` | #462 |
+| What a vassal has passed up, after swearing again | Starts at 0 with another patron (twice), and goes on with the same one (about 12 times) | Always starts at 0 | `WorldObjects/Player_Allegiance.cs` | #462 |
+| Times in the allegiance panel | How long ago the oath was, and how much of that the member was in the world | Both 0. A comment there says that they're still to do | `Network/Structure/AllegianceData.cs` | #462 |
 | Inviting someone who ignores invitations | Only the text "X is not accepting Fellowship requests.", with a capital F | A small f, and an error message as well | `WorldObjects/Player_Fellowship.cs` | #427 |
 | Inviting someone while an earlier invitation isn't answered | An error (0x1D, `YoureTooBusy`): 96 times for the same player, and twice for another one, who could be invited once the first had answered | Asks the other one too. For the same player, the text "X is busy.", which retail had for those who were doing something | `Entity/Fellowship.cs`, `AddFellowshipMember` | #452 |
 | Time to answer an invitation to a fellowship | 15 seconds: 5 times. Then the invited player reads "You waited too long to confirm the fellowship offered by X.". Once, the inviter got an error (0x4DC) after 30 seconds instead | 30 seconds, and the invited player reads nothing | `WorldObjects/Managers/ConfirmationManager.cs` | #452 |
@@ -96,6 +100,7 @@ The captures are thin here, or something else could explain the difference.
 | What | Why we think so | ACE | PR |
 | --- | --- | --- | --- |
 | Fellows whose levels grow apart | In one capture, a leader and a fellow still shared when they were 11 levels apart | Decides again at each new level | #416 |
+| How Leadership grows with vassals | By 30% x vassals / 4 (at most 1) + 70% x the average days / 730 x the average hours / 720 of their oaths. That fits 10 patrons, but 30% and 70% are our fit, not published numbers | By vassals / 4 x both times, which always count as the longest | #462 |
 | Where new characters start in Sanamar | Only seen twice, both at another place than ACE World's two | About 2 m and 100 m away from there | #284 |
 | Where arrows start and what they aim at | Those of spells fit the captured shots, nearly all at medium height | Other points than for spells | #396 |
 | Items alone that give more than 100 units of salvage | Inferred: the rest was lost when a bag was too full, but no capture shows items alone | Fills another bag | #424 |

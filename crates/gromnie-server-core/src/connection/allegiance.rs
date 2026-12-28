@@ -204,19 +204,29 @@ fn to_client_profile(profile: Option<&Profile>, now: f64) -> AllegianceProfile {
 }
 
 fn to_client_member(member: &Listed, now: f64) -> AllegianceData {
+    // From ACE (`AllegianceIndex`), as asheron-rs has no names for them
     const LOGGED_IN: u32 = 0x1;
     const HAS_ALLEGIANCE_AGE: u32 = 0x4;
     const HAS_PACKED_LEVEL: u32 = 0x8;
+    const PASSES_UP: u32 = 0x10;
     let record = &member.record;
     let online = if member.online { LOGGED_IN } else { 0 };
+    let oath = record.oath.as_ref();
+    let passes_up = match oath.is_some_and(|oath| oath.passes_up) {
+        true => PASSES_UP,
+        false => 0,
+    };
+    let service = oath.map(|oath| oath.service(record.merits.played, now));
+    let service = service.unwrap_or_default();
+    let skill = |level: u32| u16::try_from(level).unwrap_or(u16::MAX);
     // Clients choose these numbers when they create a character.
     let gender = u8::try_from(record.gender).ok();
     let heritage = u8::try_from(record.heritage_group).ok();
     AllegianceData {
         character_id: ObjectId(record.id),
         xp_cached: 0,
-        xp_tithed: 0,
-        flags: HAS_ALLEGIANCE_AGE | HAS_PACKED_LEVEL | online,
+        xp_tithed: oath.map_or(0, |oath| oath.passed_up),
+        flags: HAS_ALLEGIANCE_AGE | HAS_PACKED_LEVEL | online | passes_up,
         gender: gender
             .and_then(|gender| Gender::try_from(gender).ok())
             .unwrap_or(Gender::Invalid),
@@ -225,10 +235,10 @@ fn to_client_member(member: &Listed, now: f64) -> AllegianceData {
             .unwrap_or(HeritageGroup::Invalid),
         rank: member.rank as u16,
         level: Some(record.level),
-        loyalty: 0,
-        leadership: 0,
-        time_online: Some(0),
-        allegiance_age: Some(record.oath.map_or(0.0, |oath| now - oath.sworn_at) as u32),
+        loyalty: skill(record.merits.loyalty),
+        leadership: skill(record.merits.leadership),
+        time_online: Some(service.played as u64),
+        allegiance_age: Some(service.sworn_for as u32),
         name: record.name.clone(),
     }
 }
@@ -320,7 +330,8 @@ impl Connection {
     /// `always` or if it had one. The first time after entering the world, this
     /// comes with the message of the day.
     fn build_standing(&mut self, always: bool) -> Vec<Vec<u8>> {
-        let standing = self.presence.as_ref().and_then(Presence::standing);
+        let now = (self.now_fn)();
+        let standing = self.presence.as_ref().and_then(|it| it.standing(now));
         let Some(Standing { profile, listens }) = standing else {
             return Vec::new();
         };
@@ -473,6 +484,7 @@ const BOOTED_FROM_CHAT: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::passing_up::Merits;
     use crate::store::{MemberRecord, Oath};
 
     #[test]
@@ -512,7 +524,15 @@ mod tests {
                 oath: sworn_at.map(|sworn_at| Oath {
                     patron: parent,
                     sworn_at,
+                    played_at: 50,
+                    passes_up: online,
+                    passed_up: id * 1000,
                 }),
+                merits: Merits {
+                    loyalty: id * 10,
+                    leadership: id * 20,
+                    played: 80,
+                },
             },
             parent,
             rank,
@@ -540,18 +560,18 @@ mod tests {
             words(&[77, 0, 0]),
             words(&[1, 0, 0, 0xD]),
             b"\x02\x02\x02\0".to_vec(),
-            words(&[101, 0, 0, 0]),
+            words(&[101, 10 | 20 << 16, 0, 0]),
             b"\x02\0Mo".to_vec(),
             [
-                words(&[1, 3, 0, 0, 0xC]),
+                words(&[1, 3, 0, 3000, 0xC]),
                 b"\x02\x02\x01\0".to_vec(),
-                words(&[103, 0, 0, 0]),
+                words(&[103, 30 | 60 << 16, 30, 0]),
             ]
             .concat(),
             b"\x06\0Vassal".to_vec(),
-            words(&[1, 2, 0, 0, 0xD]),
+            words(&[1, 2, 0, 2000, 0x1D]),
             b"\x02\x02\0\0".to_vec(),
-            [words(&[102, 0, 0, 100]), b"\x02\0Bo".to_vec()].concat(),
+            [words(&[102, 20 | 40 << 16, 30, 100]), b"\x02\0Bo".to_vec()].concat(),
         ];
         assert_eq!(encode_update(Some(&profile), 1000.0), expected.concat());
     }
@@ -587,6 +607,7 @@ mod tests {
                     heritage_group,
                     gender,
                     oath: None,
+                    merits: Merits::default(),
                 },
                 parent: 0,
                 rank: 0,

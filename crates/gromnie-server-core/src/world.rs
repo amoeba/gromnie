@@ -32,6 +32,7 @@ use crate::moderation::{Accounts, Role};
 use crate::monsters::Monster;
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::npcs::Npc;
+use crate::passing_up::Merits;
 use crate::portals::Portal;
 use crate::regeneration::Regeneration;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
@@ -72,6 +73,7 @@ mod monster_magic;
 mod monsters;
 mod npcs;
 mod oaths;
+mod passing_up;
 pub(crate) mod permits;
 pub(crate) mod player_corpses;
 pub(crate) mod player_deaths;
@@ -814,6 +816,7 @@ impl World {
                     heritage_group: setup.heritage_group,
                     gender: setup.gender,
                     oath: None,
+                    merits: Merits::default(),
                 },
                 allegiance_options: stats.allegiance,
                 account,
@@ -1057,6 +1060,8 @@ impl State {
             self.watch.leave(character, &session.friends);
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
+            let merits = session.details.merits(None);
+            self.allegiances.set_merits(character, merits);
             self.leave_allegiance(character, &session.avatar.name);
             let places = [*session.body.announced(), *session.body.position()];
             self.tell_near(places, None);
