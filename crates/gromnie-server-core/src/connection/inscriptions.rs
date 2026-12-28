@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    MaterialType, ObjectDescriptionFlag, PropertyFloat, PropertyInt, PropertyString, SkillId,
-    WeaponHighlightMask,
+    MaterialType, ObjectDescriptionFlag, PropertyBool, PropertyFloat, PropertyInt, PropertyString,
+    SkillId, WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
@@ -12,7 +12,8 @@ use asheron_rs::types::{ArmorProfile, PackableList, WeaponProfile};
 
 use super::Connection;
 use super::examine::{
-    ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties, with_floats,
+    ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties, with_bool,
+    with_floats,
 };
 use super::items::parse;
 use super::spells::layered;
@@ -47,6 +48,8 @@ pub(super) struct ItemSheet {
     /// `BondedStatus` and `AttunedStatus`
     pub(super) bonded: Option<u8>,
     pub(super) attuned: Option<u8>,
+    /// 0 if no vendor buys it.
+    pub(super) sellable: Option<u8>,
     pub(super) description: Option<String>,
     /// How to use it.
     pub(super) use_text: Option<String>,
@@ -202,6 +205,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         floats.push((PropertyFloat::WeaponDefense, weapon.melee_defense));
     }
     let mut info = with_floats(properties(target, ints, strings), floats);
+    if let Some(sellable) = sheet.sellable {
+        info = with_bool(info, PropertyBool::IsSellable, sellable != 0);
+    }
     if let Some(spell) = sheet.spell {
         info.flags |= SPELL_BOOK;
         info.spell_book = Some(PackableList {
@@ -294,6 +300,7 @@ impl Connection {
             inscription,
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,
+            sellable: stack.definition.sellable,
             description,
             use_text: stack.definition.use_text.clone(),
             short_description: stack.definition.short_description.clone(),
@@ -418,7 +425,12 @@ mod tests {
             "Contract for Holtburg Redoubt",
             "Contract for Facilty Hub",
             "Scroll of Harm Other",
+            "Scroll of Heal Self",
+            "Scroll of Imperil Other",
+            "Scroll of Drain Health Other I",
+            "Scroll of Invulnerability Self",
             "Aura of Blood Drinker Self",
+            "Scroll of Shock Wave",
             "Pathwarden Supply Key",
             "Pathwarden Plate Hauberk",
             "Pathwarden Plate Leggings",

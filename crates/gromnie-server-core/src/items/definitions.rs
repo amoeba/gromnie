@@ -94,6 +94,8 @@ pub struct Definition {
     pub attuned: Option<u8>,
     /// `BondedStatus`: whether someone keeps it when they die.
     pub bonded: Option<u8>,
+    /// 0 if no vendor buys it, whatever else they buy.
+    pub sellable: Option<u8>,
     /// What someone did who takes one that the world has: see `placements`.
     pub quest: Option<String>,
     /// The number of the contract that using it gives: see `contracts`.
@@ -174,7 +176,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 62] = [
+const COLUMNS: [(&str, Column); 63] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -204,6 +206,7 @@ const COLUMNS: [(&str, Column); 62] = [
     ("shade", Column::OptionalShade),
     ("attuned", Column::OptionalCapacity),
     ("bonded", Column::OptionalCapacity),
+    ("sellable", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
     ("contract", Column::OptionalNumber),
     ("unlocks", Column::OptionalText),
@@ -407,6 +410,7 @@ impl Definition {
             length(self.shade),
             number(self.attuned.map(Into::into)),
             number(self.bonded.map(Into::into)),
+            number(self.sellable.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), quote),
             number(self.contract),
             self.unlocks.as_deref().map_or("NULL".into(), quote),
@@ -464,7 +468,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 62] {
+pub(crate) fn temporary() -> [Definition; 67] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -495,6 +499,7 @@ pub(crate) fn temporary() -> [Definition; 62] {
         shade: None,
         attuned: None,
         bonded: None,
+        sellable: None,
         quest: None,
         contract: None,
         unlocks: None,
@@ -669,8 +674,8 @@ pub(crate) fn temporary() -> [Definition; 62] {
         usable: Some(Usable::SOURCE_UNUSABLE.bits()),
         ..food(class, name, None, icon, setup_id)
     };
-    // The captures have them attuned. That they're bonded too is from ACE World.
-    // TODO: retail's vendors didn't buy these, whatever else they bought.
+    // The captures have them attuned, and that no vendor buys them. That they're bonded too
+    // is from ACE World.
     let focus = |class, name: &str, icon, description: &str| Definition {
         kind: ItemType::MISC.bits(),
         behavior: (ObjectDescriptionFlag::INSCRIBABLE
@@ -687,8 +692,22 @@ pub(crate) fn temporary() -> [Definition; 62] {
         max_stack: 1,
         attuned: Some(AttunedStatus::Attuned as u8),
         bonded: Some(BondedStatus::Bonded as u8),
+        sellable: Some(0),
         description: Some(description.into()),
         ..food(class, name, None, icon, 0x0200_0151)
+    };
+    // The class, name, icon and spell are from what the scriveners near Holtburg sold in the
+    // captures: see `vendors`. So are the texts, unless there's a note.
+    let scroll = |class, name: &str, icon, spell, text: &str| Definition {
+        kind: ItemType::WRITABLE.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
+        value: 1,
+        burden: 30,
+        max_stack: 1,
+        scale: Some(1.5),
+        spell: Some(spell),
+        description: Some(format!("Inscribed spell: {text}")),
+        ..food(class, name, None, icon, 0x0200_018A)
     };
     [
         restoring(
@@ -1403,37 +1422,59 @@ pub(crate) fn temporary() -> [Definition; 62] {
             ContractId::Contract199FacilityHub,
             "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
         ),
-        // These two are from ACE's world data (v0.9.296), as they aren't in the captures.
-        // Those of higher levels are, and only differ in class, name, value, spell and text.
-        Definition {
-            kind: ItemType::WRITABLE.bits(),
-            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
-                .bits(),
-            value: 1,
-            burden: 30,
-            max_stack: 1,
-            scale: Some(1.5),
-            spell: Some(7), // Harm Other I
-            description: Some(
-                "Inscribed spell: Harm Other I\nDrains 4-6 points of the target's Health.".into(),
-            ),
-            ..food(1554, "Scroll of Harm Other", None, 0x3546, 0x0200_018A)
-        },
-        Definition {
-            kind: ItemType::WRITABLE.bits(),
-            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
-                .bits(),
-            value: 1,
-            burden: 30,
-            max_stack: 1,
-            scale: Some(1.5),
-            spell: Some(35), // Aura of Blood Drinker Self I
-            description: Some(
-                "Inscribed spell: Aura of Blood Drinker Self I\nIncreases a weapon's damage value by 2 points."
-                    .into(),
-            ),
-            ..food(1588, "Aura of Blood Drinker Self", None, 0x342F, 0x0200_018A)
-        },
+        // For a new spell, add its scroll here, and its class to what a scrivener sells, in
+        // `vendors`.
+        scroll(
+            1554,
+            "Scroll of Harm Other",
+            0x3546,
+            7,
+            "Harm Other I\nDrains 4-6 points of the target's Health.",
+        ),
+        scroll(
+            1556,
+            "Scroll of Heal Self",
+            0x3543,
+            6,
+            "Heal Self I\nRestores 10-25 points of the caster's Health.",
+        ),
+        // Nobody examined this one, but those of levels II to VI had the same text.
+        scroll(
+            1778,
+            "Scroll of Imperil Other",
+            0x3540,
+            25,
+            "Imperil Other I\nDecreases the target's natural armor by 20 points.",
+        ),
+        scroll(
+            1859,
+            "Scroll of Drain Health Other I",
+            0x3546,
+            1237,
+            "Drain Health Other I\nDrains 25% of the target's Health and gives 200% of it to the caster.",
+        ),
+        // Nor this one. The text is that of Invulnerability Other I, with "caster".
+        scroll(
+            1585,
+            "Scroll of Invulnerability Self",
+            0x3373,
+            18,
+            "Invulnerability Self I\nIncreases the caster's Melee Defense skill by 10 points.",
+        ),
+        scroll(
+            1588,
+            "Aura of Blood Drinker Self",
+            0x342F,
+            35,
+            "Aura of Blood Drinker Self I\nIncreases a weapon's damage value by 2 points.",
+        ),
+        scroll(
+            1641,
+            "Scroll of Shock Wave",
+            0x3590,
+            64,
+            "Shock Wave I\nShoots a shock wave at the target. The wave does 16-31 points of bludgeoning damage to the first thing it hits.",
+        ),
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.
         Definition {

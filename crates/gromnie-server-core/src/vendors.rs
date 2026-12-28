@@ -158,6 +158,40 @@ pub(crate) fn temporary() -> ShopRecord {
     }
 }
 
+/// What the three scriveners near Holtburg sell, in retail's order. In the captures from
+/// January 2017, they had a focus or two and all scrolls of level I of their schools: 57, 55
+/// and 131. The others can be added here once their spells work.
+pub(crate) const ITEM_AND_WAR: [u32; 4] = [
+    15269, // Foci of Artifice
+    15271, // Foci of Strife
+    1588,  // Aura of Blood Drinker Self
+    1641,  // Scroll of Shock Wave
+];
+pub(crate) const LIFE: [u32; 5] = [
+    15270, // Foci of Verdancy
+    1554,  // Scroll of Harm Other
+    1556,  // Scroll of Heal Self
+    1778,  // Scroll of Imperil Other
+    1859,  // Scroll of Drain Health Other I
+];
+pub(crate) const CREATURE: [u32; 2] = [
+    15268, // Foci of Enchantment
+    1585,  // Scroll of Invulnerability Self
+];
+
+/// The shop of one of them, who sells `goods`. All three had these terms, all 29 times that
+/// their windows opened in the captures. A scroll is worth 1 pyreal, so it costs 50.
+pub(crate) fn scrivener(goods: &[u32]) -> ShopRecord {
+    ShopRecord {
+        kinds: (ItemType::MISC | ItemType::WRITABLE | ItemType::PROMISSORY_NOTE).bits(),
+        min_value: 0,
+        max_value: 100_000,
+        buy_rate: 0.5,
+        sell_rate: 50.0,
+        goods: goods.to_vec(),
+    }
+}
+
 /// The columns of both tables, apart from `temporary`.
 const VENDORS: [(&str, Column); 6] = [
     ("class", CLASS),

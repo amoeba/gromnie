@@ -7,17 +7,23 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ChatFragmentType, CombatMode, Command, GameAction, GameEvent, PropertyString, S2CMessage,
-    StanceMode, WeenieError,
+    ChatFragmentType, CombatMode, Command, GameAction, GameEvent, ItemType, PropertyBool,
+    PropertyString, S2CMessage, StanceMode, WeenieError,
 };
-use asheron_rs::gameevents::{ItemUseDone, MagicUpdateSpell};
+use asheron_rs::gameevents::{
+    CommunicationHearDirectSpeech, ItemSetAppraiseInfo, ItemUseDone, MagicUpdateSpell,
+    VendorVendorInfo,
+};
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, MovementSetObjectMovement,
 };
-use asheron_rs::types::MovementData;
+use asheron_rs::types::{ItemProfile, MovementData};
+use common::allegiance::events;
 use common::examining::*;
 use common::items::*;
+use common::vendors::{buy_from, refused, sell_to};
 use common::*;
+use gromnie_server_core::npcs::{self, NpcRecord};
 use gromnie_server_core::store::Store;
 
 /// The class of the Scroll of Harm Other.
@@ -380,4 +386,104 @@ async fn nobody_recalls_while_reading() {
         [Stands(test.ari), Item(Told::Burden(0))]
     );
     assert_eq!(known(&test).await, [HARM_OTHER]);
+}
+
+/// The three in the building south of Holtburg, but here they stand where players arrive.
+fn scrivener(id: u32) -> NpcRecord {
+    let [orla, ..] = npcs::temporary();
+    let scrivener = npcs::temporary().into_iter().find(|npc| npc.id == id);
+    NpcRecord {
+        cell: orla.cell,
+        x: orla.x,
+        y: orla.y,
+        z: orla.z,
+        ..scrivener.unwrap()
+    }
+}
+
+/// Their terms, their greeting and the order of their wares are from the captures, where
+/// they were used 29 times. Each has the scrolls of all spells that work here.
+#[tokio::test]
+async fn scriveners_sell_the_scrolls_of_their_schools() {
+    let wares = [
+        (0x7A9B_3008, vec![15269, 15271, 1588, 1641]),
+        (0x7A9B_3009, vec![15270, 1554, 1556, 1778, 1859]),
+        (0x7A9B_300A, vec![15268, 1585]),
+    ];
+    let mut taught = Vec::new();
+    for (id, expected) in wares {
+        let test = Test::with_npcs(vec![scrivener(id)]).await;
+        let mut ari = play(&test).await;
+        let received = ari.send(use_it(id)).await;
+        let shop = &events(&received, GameEvent::VendorVendorInfo as u32)[0];
+        let shop: VendorVendorInfo = read(shop);
+        let profile = &shop.profile;
+        let kinds = ItemType::MISC | ItemType::WRITABLE | ItemType::PROMISSORY_NOTE;
+        assert_eq!(profile.categories, kinds);
+        assert_eq!((profile.min_value, profile.max_value), (0, 100_000));
+        assert_eq!((profile.buy_price, profile.sell_price), (0.5, 50.0));
+        let goods = shop.items.list.iter().map(|item| match item {
+            ItemProfile::TypeNeg1(item) => &item.weenie_description,
+            other => panic!("{other:?}"),
+        });
+        let goods: Vec<_> = goods.collect();
+        let classes: Vec<u32> = goods.iter().map(|it| it.weenie_class_id.0).collect();
+        assert_eq!(classes, expected);
+        for scroll in goods.iter().filter(|it| it.type_ == ItemType::WRITABLE) {
+            assert_eq!((scroll.value, scroll.burden), (Some(1), Some(30)));
+            taught.push(scroll.spell_id.unwrap().0);
+        }
+        let greeting =
+            "Isn't it wonderful what Asheron and the Arcanum were able to accomplish for us?";
+        let told = events(&received, GameEvent::CommunicationHearDirectSpeech as u32);
+        let told: CommunicationHearDirectSpeech = read(&told[0]);
+        assert_eq!(told.message, greeting);
+    }
+    let spells = Test::new().await.store.inner.spells().await.unwrap();
+    let mut castable: Vec<u16> = spells
+        .iter()
+        .filter(|it| it.effect != 0)
+        .map(|it| it.id)
+        .collect();
+    taught.sort_unstable();
+    castable.sort_unstable();
+    assert_eq!(taught, castable);
+}
+
+#[tokio::test]
+async fn someone_buys_a_scroll_and_learns_its_spell() {
+    let seller = scrivener(0x7A9B_3009);
+    let test = Test::with_npcs(vec![seller.clone()]).await;
+    test.give(PYREAL, 60).await;
+    let mut ari = play(&test).await;
+    let heal_self = 0x7F00_0002; // The third thing that he sells
+    ari.send(buy_from(seller.id, &[(heal_self, 1)])).await;
+    let has = test.has().await;
+    let (scroll, coins) = (has[1], has[0]);
+    assert_eq!(coins.1, 10, "a scroll costs 50 pyreals");
+    test.server.wait(1);
+    let told = finish(&mut ari, scroll.0).await;
+    assert!(told.contains(&Learns(6)), "{told:?}");
+}
+
+/// Every mage starts with one, and retail's appraisals said that nobody buys it.
+#[tokio::test]
+async fn scriveners_buy_scrolls_but_no_foci() {
+    const FOCUS: u32 = 15270;
+    let seller = scrivener(0x7A9B_3009);
+    let test = Test::with_npcs(vec![seller.clone()]).await;
+    let focus = test.give(FOCUS, 1).await;
+    let scroll = test.give(SCROLL, 1).await;
+    let mut ari = play(&test).await;
+    let bools = |info: ItemSetAppraiseInfo| info.bool_properties.map(|it| it.table);
+    let shown = bools(appraise(&mut ari, focus).await).unwrap();
+    assert_eq!(shown.get(&PropertyBool::IsSellable), Some(&false));
+    assert_eq!(bools(appraise(&mut ari, scroll).await), None);
+
+    let reason = refused(&test, &mut ari, sell_to(seller.id, &[(focus, 1)])).await;
+    assert_eq!(reason, "This vendor doesn't buy that.");
+    ari.send(sell_to(seller.id, &[(scroll, 1)])).await;
+    let items = test.store.inner.list_items(test.ari).await.unwrap();
+    let classes: Vec<u32> = items.iter().map(|item| item.class).collect();
+    assert_eq!(classes, [FOCUS, PYREAL]);
 }

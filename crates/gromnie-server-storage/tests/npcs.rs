@@ -40,7 +40,8 @@ async fn npcs(store: &dyn Store) -> Vec<NpcRecord> {
 
 #[tokio::test]
 async fn every_store_has_the_temporary_npcs() {
-    let expected = temporary();
+    let mut expected = temporary();
+    expected.sort_by_key(|npc| npc.id);
     let reversed = expected.iter().rev().cloned().collect();
     let memory = MemoryStore::new().with_npcs(reversed);
     assert_eq!(npcs(&memory).await, expected);
@@ -88,13 +89,13 @@ async fn the_operator_decides_what_vendors_sell() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "UPDATE npc_vendors SET sell_rate = 1.5, temporary = 0;
+            "UPDATE npc_vendors SET sell_rate = 1.5, temporary = 0 WHERE class = {};
              UPDATE vendor_goods SET place = 30, temporary = 0 WHERE item = 166;
              UPDATE vendor_goods SET place = 31, temporary = 0 WHERE item = 258;
              INSERT INTO vendor_goods (vendor, item, place) VALUES ({}, 273, 0);
              INSERT INTO npc_vendors (class, kinds, min_value, max_value, buy_rate, sell_rate)
                  VALUES ({}, 32, 1, 2, 0, 1);",
-            first.class, second.class
+            first.class, first.class, second.class
         ))
         .unwrap();
     drop(world);
@@ -102,6 +103,7 @@ async fn the_operator_decides_what_vendors_sell() {
     let shops = npcs(&dir.open())
         .await
         .into_iter()
+        .filter(|npc| [first.id, second.id].contains(&npc.id))
         .filter_map(|npc| npc.shop);
     let changed = ShopRecord {
         sell_rate: 1.5,

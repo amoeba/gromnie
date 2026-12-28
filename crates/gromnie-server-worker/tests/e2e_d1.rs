@@ -1507,7 +1507,9 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
 
     let (worker, port) = start("near");
     let (client, mut events, _) = enter(port, "ari", "Ari").await;
+    // The scriveners are too far away.
     let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
+    let npcs = &npcs[..5];
     let monsters = monsters::all().into_iter();
     let monsters = monsters.map(|monster| (monster.id, monster.name));
     let mut expected = npcs.to_vec();
@@ -2618,7 +2620,7 @@ async fn worker_d1_hands_in_items_once() {
     // Flinrala stands 2 m from new characters, so nobody has to walk to her, and wants
     // apples, until she has one.
     // Buckminster and Thorolf are there too.
-    let [greeter, flinrala, _, buckminster, thorolf] = npcs::temporary();
+    let [greeter, flinrala, _, buckminster, thorolf, ..] = npcs::temporary();
     let world = format!(
         "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id IN ({}, {}, {}); UPDATE npc_emotes SET item = 258, temporary = 0 WHERE item = 5027;",
         greeter.cell, 84.0, 9.1, flinrala.id, buckminster.id, thorolf.id
@@ -2707,7 +2709,7 @@ async fn worker_d1_keeps_experience_for_patrons() {
     let (_, _, vassal) = enter(port, "vassal", "Bo").await;
     drop(worker);
     // Buckminster gives experience to everyone who talks to him. Put him next to new characters.
-    let [greeter, _, _, buckminster, _] = npcs::temporary();
+    let [greeter, _, _, buckminster, ..] = npcs::temporary();
     let world_file = file_with(&persist, "npc_placements").expect("a world database");
     let world = rusqlite::Connection::open(world_file).unwrap();
     let sql = "UPDATE npc_placements SET cell = ?1, x = 84.0, y = 9.1, temporary = 0 WHERE id = ?2";
@@ -2799,7 +2801,7 @@ async fn worker_d1_keeps_contracts_in_a_new_world_database() {
     assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
     drop(enter(port, "ari", "Ari").await);
     drop(worker);
-    let [greeter, _, _, buckminster, _] = npcs::temporary();
+    let [greeter, _, _, buckminster, ..] = npcs::temporary();
     change_world(&format!(
         "UPDATE npc_placements SET cell = {}, x = {}, y = {}, temporary = 0 WHERE id = {}",
         greeter.cell, greeter.x, greeter.y, buckminster.id
