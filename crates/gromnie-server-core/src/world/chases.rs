@@ -53,7 +53,8 @@ pub(crate) const STROLL_SPEED: f32 = 2.0;
 /// fits how long chickens took in the captures.
 const STROLL_TURN: f64 = RUNNING_TURN * STROLL_SPEED as f64;
 /// How much faster than in their animation monsters turn when they run. The rate of their run
-/// counts too: that fits how The Chicken turned in the captures.
+/// counts too: that fits how The Chicken turned in the captures. Those who ran at a player also
+/// turned this much faster for the rest of the fight, before they cast.
 const RUNNING_TURN: f64 = 1.5;
 /// How much longer a stroll takes if there's any way to walk, in seconds: to start and to
 /// stop. It's how much longer chickens took in the captures than their way and their turns.
@@ -156,6 +157,12 @@ impl Living {
         Bearing { state, course }
     }
 
+    /// How fast it turns to someone whom it fights, in radians per second.
+    pub(super) fn turn_speed(&self) -> f64 {
+        let faster = if self.has_run { RUNNING_TURN } else { 1.0 };
+        self.monster.legs.turn_speed * faster
+    }
+
     /// Whether it does nothing, or only passes the time.
     pub(super) fn is_calm(&self) -> bool {
         match &self.stage {
@@ -229,6 +236,7 @@ impl Living {
             self.plan = None;
             self.put_arrow_away();
             self.is_roused = false;
+            self.has_run = false;
         }
     }
 
@@ -444,6 +452,9 @@ impl State {
         } else {
             0.0
         };
+        if matches!(course, Course::After { .. }) {
+            living.has_run = true;
+        }
         living.goes_to(before.facing(to));
         living.stage = Some(Stage::Walking(Walk {
             course,
@@ -476,6 +487,7 @@ impl State {
             living.provoked_by.clear();
         }
         living.plan = None;
+        living.has_run = false;
         living.put_arrow_away();
         let walked = matches!(living.stage.take(), Some(Stage::Walking(_)));
         if living.is_roused || walked {

@@ -17,6 +17,7 @@ use super::chases::{GETTING_READY, Walk, Whereabouts};
 use super::clinging::Cling;
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, Strike, is_due, since};
+use super::monster_archery::Archer;
 use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
@@ -34,6 +35,10 @@ use crate::skills::MELEE_DEFENSE;
 /// of their swings came up to half a second after the one before ended.
 const LONGEST_PAUSE: f64 = 1.0;
 
+/// A monster that looks this close to its target doesn't turn before it casts or shoots, in
+/// radians. In the captures, they turned by as little as a few degrees.
+const SMALLEST_TURN: f64 = 0.02;
+
 /// What a monster in a fight does.
 #[derive(Clone, Debug)]
 pub(super) enum Stage {
@@ -42,6 +47,8 @@ pub(super) enum Stage {
     Waiting { until: f64, last: Option<u32> },
     /// It's on its way to a player, or home.
     Walking(Walk),
+    /// It turns to a player until then, and casts or shoots as it has planned.
+    Turning { target: u32, until: f64 },
     /// The hit lands at the first time, unless it did already, and the swing ends at
     /// the second one.
     Swinging {
@@ -146,8 +153,8 @@ impl State {
     }
 
     fn go_on_with_monster(&mut self, id: u32, now: f64) {
-        // Each step makes the next one due later, so this ends. A swing with the pause
-        // before it has three.
+        // Each step makes the next one due later, so this ends. A spell with the pause and the
+        // turn before it has four.
         const MOST_STEPS: usize = 6;
         self.cling(id, now);
         for _ in 0..MOST_STEPS {
@@ -166,6 +173,14 @@ impl State {
                 Some(Stage::Walking(_)) => {
                     self.go_on_walking(id, now);
                     return;
+                }
+                Some(Stage::Turning { target, until }) if is_due(*until, now) => {
+                    let (at, target) = (since(*until, now), *target);
+                    if self.may_attack(id, target).is_ok() {
+                        self.begin_attack(id, target, at);
+                    } else {
+                        self.wait(id, at, None);
+                    }
                 }
                 Some(Stage::Swinging {
                     target,
@@ -263,8 +278,47 @@ impl State {
         }
     }
 
-    /// Swing at a player or cast a spell at them, as the monster has planned.
+    /// Swing at a player, shoot at them or cast a spell at them, as the monster has planned.
     pub(super) fn attack(&mut self, id: u32, target: u32, at: f64) {
+        if !self.turns_to(id, target, at) {
+            self.begin_attack(id, target, at);
+        }
+    }
+
+    /// Turn to a player, if the monster needs to before it can do what it has planned. Returns
+    /// whether it does.
+    fn turns_to(&mut self, id: u32, target: u32, at: f64) -> bool {
+        let there = self.sessions.get(&target);
+        let there = there.map(|session| *session.body.position());
+        let Some((living, there)) = self.monsters.get_mut(id).zip(there) else {
+            return false;
+        };
+        let turns_first = match living.plan() {
+            // Clients turn it during the swing.
+            Plan::Swing => false,
+            // It takes the arrow into its hand first.
+            Plan::Shoot => living.archer.as_ref().is_some_and(Archer::is_ready),
+            Plan::Cast(_) => true,
+        };
+        let here = living.monster.position;
+        let angle = here.angle_to(&there);
+        if !turns_first || angle < SMALLEST_TURN {
+            return false;
+        }
+        let until = at + angle / living.turn_speed();
+        living.stage = Some(Stage::Turning { target, until });
+        let state = living.moves(true);
+        let turn = Fight::Turn {
+            by: id,
+            state,
+            target,
+        };
+        self.show_fight(&here, None, &turn);
+        true
+    }
+
+    /// The same as `attack`, once the monster has turned.
+    fn begin_attack(&mut self, id: u32, target: u32, at: f64) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };

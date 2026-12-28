@@ -34,6 +34,9 @@ fn child(away: f32) -> MonsterRecord {
         x: SPAWN[0],
         y: SPAWN[1] + away,
         z: SPAWN[2],
+        // It looks south, at those who enter.
+        qw: 0.0,
+        qz: 1.0,
         melee_attack: 100_000,
         ..child
     }
@@ -44,6 +47,8 @@ enum Seen {
     Does(Command),
     Stands(StanceMode),
     Runs,
+    /// It turns to this player.
+    Turns(u32),
     /// The monster has something of this class in a hand.
     Holds(u32, ParentLocation),
     PutsAway,
@@ -122,8 +127,15 @@ impl Fight {
                 if event.object_id.0 != self.monster.id {
                     return None;
                 }
-                let MovementData::Type0(motion) = event.movement_data else {
-                    return Some(Runs);
+                let motion = match event.movement_data {
+                    MovementData::Type0(motion) => motion,
+                    MovementData::Type8(turn) => {
+                        assert_eq!(turn.stance, StanceMode::BowCombat);
+                        assert_eq!(turn.turn_to_params.bitmember, 0x1F09_EE0F);
+                        assert_eq!(turn.turn_to_params.animation_speed, 1.0);
+                        return Some(Turns(turn.target_id.0));
+                    }
+                    _ => return Some(Runs),
                 };
                 match motion.state.forward_command {
                     Some(command) => {
@@ -263,6 +275,41 @@ async fn a_shadow_child_shoots_at_a_player_whom_it_notices() {
     let aims = next.iter().position(|it| *it == Does(Command::AimHigh15));
     assert!(nocked.unwrap() < aims.unwrap(), "{next:?}");
     assert!(!next.contains(&Runs), "{next:?}");
+}
+
+/// As in the captures, it takes the arrow into its hand first, waits, and then turns as fast
+/// as in its animation.
+#[tokio::test]
+async fn a_shadow_child_turns_to_the_player_before_it_aims() {
+    let mut fight = Fight::with(MonsterRecord {
+        qw: 1.0,
+        qz: 0.0,
+        ..child(10.0)
+    })
+    .await;
+    let turns = Turns(fight.me);
+    let begins = fight.until(|it| *it == turns);
+    let ready = || Stands(StanceMode::BowCombat);
+    let nocked = Holds(ARROW, ParentLocation::RightHand);
+    assert_eq!(
+        begins,
+        [ready(), Does(Command::Reload), ready(), nocked, turns]
+    );
+    let mut ticks = 1;
+    let aims = loop {
+        let seen = fight.tick();
+        if !seen.is_empty() {
+            break seen;
+        }
+        ticks += 1;
+    };
+    assert_eq!(aims, [Does(Command::AimHigh15)]);
+    // Half a turn at 1.5 radians per second
+    assert!((20..=22).contains(&ticks), "{ticks}");
+    // It looks at the player now.
+    fight.until(flies);
+    let next = fight.until(flies);
+    assert!(!next.iter().any(|it| matches!(it, Turns(_))), "{next:?}");
 }
 
 #[tokio::test]

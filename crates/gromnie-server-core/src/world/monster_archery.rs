@@ -1,8 +1,7 @@
 //! How monsters shoot: they stand where they are, put an arrow on the bow, aim, and let it
 //! go. `flights` and `State::try_to_hit` have the rest, as for players.
 //!
-//! TODO: Crossbows and thrown weapons. In retail, monsters turned to their target first,
-//! while here they face it at once, as with a swing. They also took to their fists after some
+//! TODO: Crossbows and thrown weapons. In retail, monsters also took to their fists after some
 //! arrows had hit something else, which the server doesn't know.
 
 use std::sync::Arc;
@@ -104,6 +103,11 @@ impl Archer {
             ],
             is_nocked: false,
         })
+    }
+
+    /// Whether it has an arrow on the bow.
+    pub(super) fn is_ready(&self) -> bool {
+        self.is_nocked
     }
 
     /// What others see in its hands.
