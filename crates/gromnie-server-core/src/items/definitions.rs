@@ -176,6 +176,8 @@ pub struct Definition {
     pub melee_defense: Option<u32>,
     /// How much better a wand makes its holder at Mana Conversion: 0.05 is 5%.
     pub mana_conversion: Option<f32>,
+    /// What a wand multiplies the damage of war spells by that do its `damage_type`: 1.02 adds 2%.
+    pub spell_damage: Option<f32>,
     /// How well it protects whoever wears it, if it's armor or a shield, and what that's
     /// multiplied by for each kind of damage: see `armor`.
     pub armor: Option<u32>,
@@ -210,7 +212,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 71] = [
+const COLUMNS: [(&str, Column); 72] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -272,6 +274,7 @@ const COLUMNS: [(&str, Column); 71] = [
     ("ammunition_type", Column::OptionalShort),
     ("melee_defense", Column::OptionalNumber),
     ("mana_conversion", Column::OptionalLength),
+    ("spell_damage", Column::OptionalLength),
     ("armor", Column::OptionalNumber),
     ("armor_slashing", Column::OptionalLength),
     ("armor_piercing", Column::OptionalLength),
@@ -501,6 +504,7 @@ impl Definition {
             number(self.ammunition_type.map(Into::into)),
             number(self.melee_defense),
             length(self.mana_conversion),
+            length(self.spell_damage),
             number(self.armor),
             length(self.armor_slashing),
             length(self.armor_piercing),
@@ -523,7 +527,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 158] {
+pub(crate) fn temporary() -> [Definition; 159] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -586,6 +590,7 @@ pub(crate) fn temporary() -> [Definition; 158] {
         ammunition_type: None,
         melee_defense: None,
         mana_conversion: None,
+        spell_damage: None,
         armor: None,
         armor_slashing: None,
         armor_piercing: None,
@@ -2101,6 +2106,29 @@ pub(crate) fn temporary() -> [Definition; 158] {
                     EquipMask::WAND,
                     0x1F87,
                     0x0200_09E5,
+                ),
+            )
+        },
+        // From ACE World. The captures don't have this one, nor the six for other kinds of damage.
+        Definition {
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_effects: Some(IconHighlight::ACID.bits()),
+            scale: Some(0.6),
+            damage_type: Some(DamageType::ACID.bits()),
+            spell_damage: Some(1.02),
+            value: 200,
+            burden: 50,
+            hooks: Some(HookType::WALL.bits()),
+            ..colored(
+                0x1000_0588,
+                8,
+                wearable(
+                    27881,
+                    "Searing Orb",
+                    ItemType::CASTER,
+                    EquipMask::WAND,
+                    0x1532,
+                    0x0200_11F0,
                 ),
             )
         },

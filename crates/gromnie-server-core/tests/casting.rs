@@ -43,6 +43,7 @@ use gromnie_server_core::store::{MemoryStore, Store};
 const WAND: u32 = 12748;
 /// Hieromancer's Orb
 const ORB: u32 = 9064;
+const SEARING_ORB: u32 = 27881;
 const LEAD_SCARAB: u32 = 691;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
@@ -448,6 +449,11 @@ fn spells(change: impl Fn(&mut SpellRecord)) -> Vec<SpellRecord> {
     spells.into()
 }
 
+/// With spells that never use up components.
+fn lossless(store: MemoryStore) -> MemoryStore {
+    store.with_spells(spells(|spell| spell.loss = 0.0))
+}
+
 /// Ari with a wand in the hand.
 struct Mage {
     test: Test,
@@ -465,8 +471,7 @@ impl Mage {
 
     /// The same, with this store.
     async fn lossless(stats: CharacterStats, store: MemoryStore) -> Self {
-        let store = store.with_spells(spells(|spell| spell.loss = 0.0));
-        Self::with(stats, store, &COMPONENTS).await
+        Self::with(stats, lossless(store), &COMPONENTS).await
     }
 
     async fn with(stats: CharacterStats, store: MemoryStore, items: &[(u32, u32)]) -> Self {
@@ -1498,7 +1503,7 @@ impl Mage {
     /// Ready to cast spells at Bo, who's 2 m north. If they are killers, both are
     /// Player Killers Lite.
     async fn facing_bo(theirs: CharacterStats, are_killers: bool) -> (Self, Player, u32) {
-        Self::facing_bo_in(MemoryStore::new(), theirs, are_killers).await
+        Self::facing_bo_in(lossless(MemoryStore::new()), theirs, are_killers).await
     }
 
     /// The same, with this store.
@@ -1507,7 +1512,7 @@ impl Mage {
         theirs: CharacterStats,
         are_killers: bool,
     ) -> (Self, Player, u32) {
-        let mut mage = Self::lossless(wizard(), store).await;
+        let mut mage = Self::with(wizard(), store, &COMPONENTS).await;
         let id = mage.test.server.add("bo", "Bo").await;
         let store = &mage.test.store.inner;
         store.save_stats(id, &theirs).await.unwrap();
@@ -1620,6 +1625,73 @@ async fn a_shock_wave_hits_another_killer() {
         Says(MAGIC, text),
     ];
     assert_eq!(seen, expected);
+}
+
+/// How many points this spell takes when it's no critical hit.
+async fn strike(mage: &mut Mage, spell: u32, target: u32) -> u32 {
+    // Chance decides about critical hits.
+    for _ in 0..100 {
+        let mut told = mage.cast(spell, target).await;
+        assert!(matches!(told[0], Words(..)), "{spell} {target} {told:?}");
+        // The bolt leaves and arrives, and then the next spell can begin.
+        while !told.contains(&Done(WeenieError::None)) {
+            assert!(mage.ari.conn.wakes_in().is_some(), "{told:?}");
+            told.extend(answers(&mage.ari.wake().await));
+        }
+        let text = told.iter().rev().find_map(|it| match it {
+            Says(MAGIC, text) => Some(text),
+            _ => None,
+        });
+        let text = text.unwrap();
+        if !text.starts_with("Critical hit! ") {
+            let (_, points) = text.split_once(" for ").unwrap();
+            return number(points, "", &points[points.find(' ').unwrap()..]);
+        }
+    }
+    panic!("they were all critical");
+}
+
+/// Everyone of these takes the same each time, so all of the difference is from the orb.
+#[tokio::test]
+async fn a_searing_orb_makes_acid_spells_stronger() {
+    let strong = || {
+        MemoryStore::new().with_spells(spells(|spell| {
+            spell.loss = 0.0;
+            spell.mana = 0;
+            if [ACID_STREAM, SHOCK_WAVE].contains(&spell.id.into()) {
+                (spell.least, spell.most) = (1000, 1000);
+            }
+        }))
+    };
+    let monster = MonsterRecord {
+        health: 1_000_000,
+        ..dummy()
+    };
+    let monsters = strong().with_monsters(vec![monster.clone()]);
+    let alone = Mage::with(wizard(), monsters, &COMPONENTS).await;
+    let mut bo = healthy(1_000_000);
+    bo.vitals[0].innate = 1_000_000;
+    let (facing, _bo, id) = Mage::facing_bo_in(strong(), bo, true).await;
+    // Players only take half of the 2% more, as the client says about it.
+    for (mut mage, target, more) in [(alone, monster.id, 1.02), (facing, id, 1.01)] {
+        let orb = mage.test.give(SEARING_ORB, 1).await;
+        let mut taken = Vec::new();
+        for wand in [mage.wand, orb] {
+            mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+            mage.ari.send(put(mage.wand, mage.me, 0)).await;
+            mage.ari.send(wear(wand, EquipMask::WAND)).await;
+            mage.send(change_mode(CombatMode::MAGIC)).await;
+            for spell in [ACID_STREAM, SHOCK_WAVE] {
+                taken.push(f64::from(strike(&mut mage, spell, target).await));
+            }
+        }
+        let [acid, shock, stronger_acid, same_shock] = taken[..] else {
+            panic!("{taken:?}");
+        };
+        assert!(acid > 1000.0, "{acid}");
+        assert!((stronger_acid - acid * more).abs() <= 1.0, "{taken:?}");
+        assert_eq!(same_shock, shock);
+    }
 }
 
 /// The one who resists reads about it too, and both hear it.
@@ -2102,7 +2174,7 @@ async fn a_spell_stays_that_lands_while_its_target_earns_experience() {
         ..dummy()
     };
     let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
-    let (mut mage, mut bo, id) = Mage::facing_bo_in(store, healthy(400), false).await;
+    let (mut mage, mut bo, id) = Mage::facing_bo_in(lossless(store), healthy(400), false).await;
     sworn(&mut bo, &mut mage.ari, mage.me).await;
     bo.send(change_mode(CombatMode::MELEE)).await;
     let how = [monster.id, AttackHeight::High as u32, 0];
@@ -2155,7 +2227,7 @@ async fn npcs_reward_someone_who_gets_a_spell_meanwhile() {
     let npc = wanting(APPLE, 200);
     let npc_id = npc.id;
     let store = MemoryStore::new().with_npcs(vec![npc]);
-    let (mut mage, mut bo, id) = Mage::facing_bo_in(store, healthy(400), false).await;
+    let (mut mage, mut bo, id) = Mage::facing_bo_in(lossless(store), healthy(400), false).await;
     let apple = mage.test.give_to("Bo", APPLE, 1).await;
     let store = mage.test.store.clone();
     let before = store.inner.get_stats(id).await.unwrap().unwrap();

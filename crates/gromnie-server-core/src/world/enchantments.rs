@@ -299,6 +299,7 @@ mod tests {
                 pose,
                 target: 2,
                 skill: 100,
+                boost: 1.0,
                 fizzles: false,
             };
             player.enchant_other(1.0, &cast, &stats, enchantment, String::new());
