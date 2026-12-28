@@ -226,9 +226,6 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 
 ## In scope, not supported yet
 
-What's missing of Monsters that move isn't in this table: as far as is known, that only
-needs messages from the other tables. Whoever builds that adds what else it needs.
-
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
 | Seeing players | C2S | `ObjectSendForceObjdesc` |

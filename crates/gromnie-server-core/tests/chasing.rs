@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
-use asheron_rs::enums::{GameAction, StanceMode};
+use asheron_rs::enums::{GameAction, MovementOption, StanceMode};
 use asheron_rs::messages::s2c::{
     ItemCreateObject, MovementPositionEvent, MovementSetObjectMovement,
 };
@@ -17,12 +17,13 @@ use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::store::MemoryStore;
 
 /// A drudge that lives 9 m north of where characters enter the world. It always hits, but
-/// its hits do nothing.
+/// its hits do nothing. Whichever attack it picks lasts longer than it stays with its target.
 fn drudge() -> MonsterRecord {
     let [mut drudge, ..] = temporary();
     drudge.idles.clear();
     for attack in &mut drudge.attacks {
         attack.damage = 0.0;
+        attack.lasts = 3.0;
     }
     MonsterRecord {
         cell: 0xA9B4_0019,
@@ -170,7 +171,8 @@ async fn a_monster_goes_home_when_a_player_gets_too_far_away() {
     let seen = steps(&pass(&server, &mut ari, 6), &monster);
     assert!(seen.iter().any(is_swing), "{seen:?}");
 
-    // The player runs west, and the monster can't keep up.
+    // The player runs west, and the monster can't keep up after the start of a swing.
+    wait_for_swing(&server, &mut ari, &monster);
     let mut seen = Vec::new();
     for step in 1..=7u32 {
         let place = [SPAWN[0] - 5.0 * step as f32, SPAWN[1], SPAWN[2]];
@@ -241,4 +243,90 @@ async fn whoever_comes_during_a_chase_sees_it_go_on() {
         .object_movement_sequence
         .wrapping_sub(physics.object_movement_sequence);
     assert_eq!(ahead, 1);
+}
+
+fn wait_for_swing(server: &Server, player: &mut Player, monster: &MonsterRecord) -> Step {
+    for _ in 0..50 {
+        server.wait_millis(200);
+        server.world.expire(server.now());
+        let seen = steps(&player.pushed(), monster);
+        if let Some(swing) = seen.into_iter().find(is_swing) {
+            return swing;
+        }
+    }
+    panic!("it should swing");
+}
+
+/// In the captures, monsters stayed with a player who ran for the first second of a swing,
+/// and stood still for the rest of it. Clients do that by themselves.
+#[tokio::test]
+async fn a_monster_stays_with_its_target_for_a_second_of_a_swing() {
+    let monster = drudge();
+    let server = server(&monster);
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(loaded()).await;
+    let swing = wait_for_swing(&server, &mut ari, &monster);
+    let Step::Moves(MovementData::Type0(swing)) = swing else {
+        unreachable!();
+    };
+    assert_eq!(swing.option_flags, MovementOption::StickToObject);
+    assert_eq!(swing.sticky_object.map(|it| it.0), Some(id));
+
+    let from = |step: u32, west: f32| {
+        let place = [SPAWN[0] - west, SPAWN[1], SPAWN[2]];
+        // `Step::At` has the distance from there first.
+        let there = MonsterRecord {
+            x: place[0],
+            y: place[1],
+            ..monster.clone()
+        };
+        (stand_at(step, place), there)
+    };
+    let (runs, there) = from(2, 6.0);
+    ari.send(runs).await;
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        server.wait_millis(200);
+        server.world.expire(server.now());
+        seen.extend(steps(&ari.pushed(), &there));
+    }
+    // 0.3 m between them, half of the monster, and half of the player
+    let near = 0.3 + 0.6166 * 0.95 + 0.6788;
+    let Some(Step::At(left, _)) = seen.iter().rfind(|it| matches!(it, Step::At(..))) else {
+        panic!("{seen:?}");
+    };
+    assert!((left - near).abs() < 0.02, "{left}");
+
+    // The second is over. It has to run after them again.
+    let (runs, there) = from(3, 12.0);
+    ari.send(runs).await;
+    let seen = steps(&pass(&server, &mut ari, 3), &there);
+    let next = seen.iter().find(|it| matches!(it, Step::Moves(_)));
+    assert!(
+        matches!(next, Some(Step::Moves(MovementData::Type6(_)))),
+        "{seen:?}"
+    );
+}
+
+/// It never leaves the open ground around its home, and tells clients so, as those have it
+/// go on.
+#[tokio::test]
+async fn whoever_leaves_the_circle_during_a_swing_gets_away() {
+    let monster = drudge();
+    let server = server(&monster);
+    let (mut ari, _) = enter(&server, "ari").await;
+    ari.send(loaded()).await;
+    wait_for_swing(&server, &mut ari, &monster);
+    let place = [SPAWN[0] - 23.0, SPAWN[1], SPAWN[2]];
+    ari.send(stand_at(2, place)).await;
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        server.wait_millis(200);
+        server.world.expire(server.now());
+        seen.extend(steps(&ari.pushed(), &monster));
+    }
+    let [Step::At(home, _)] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert!((5.0..9.0).contains(&home), "{home}");
 }

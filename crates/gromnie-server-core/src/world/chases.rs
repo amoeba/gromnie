@@ -35,7 +35,7 @@ pub(super) const GETTING_READY: f64 = 1.3;
 pub(crate) const WALKING_RANGE: f32 = 15.0;
 /// How wide a player is from the middle, in meters. It's from the setups of humans in
 /// client_portal.dat.
-const PLAYER_RADIUS: f64 = 0.6788;
+pub(super) const PLAYER_RADIUS: f64 = 0.6788;
 /// Positions are rounded, so a monster can be this far away from where it stops, in meters.
 const ROUNDING: f64 = 0.01;
 /// How much space a monster leaves to the point that it strolls toward, in meters. It's
@@ -188,6 +188,7 @@ impl Living {
     /// Be back at home right away, and calm.
     pub(super) fn settle(&mut self) {
         self.provoked_by.clear();
+        self.cling = None;
         if self.is_alive() && self.stage.take().is_some() {
             self.monster = self.placed.clone();
             self.plan = None;
@@ -543,7 +544,7 @@ impl State {
         }
     }
 
-    fn tell_where(&mut self, id: u32) {
+    pub(super) fn tell_where(&mut self, id: u32) {
         if let Some(living) = self.monsters.get_mut(id) {
             living.positions = living.positions.wrapping_add(1);
             let (here, state) = (living.monster.position, living.state());
