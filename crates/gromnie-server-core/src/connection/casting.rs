@@ -3,12 +3,10 @@
 //!
 //! The order of all this, the texts and the times are those of retail captures from
 //! January 2017, where others cast the same spells about 1,400 times.
-//!
-//! TODO: Mana Conversion, which makes spells cheaper.
 
 use std::time::Duration;
 
-use asheron_rs::enums::{ChatFragmentType, PropertyInt, Sound, WeenieError};
+use asheron_rs::enums::{ChatFragmentType, PropertyInt, SkillId, Sound, WeenieError};
 use asheron_rs::gameactions::{MagicCastTargetedSpell, MagicCastUntargetedSpell};
 use asheron_rs::messages::s2c::CommunicationHearSpeech;
 use asheron_rs::types::{LayeredSpellId, ObjectId};
@@ -18,6 +16,8 @@ use super::items::parse;
 use super::waking::time_left;
 use crate::components::{self, COMPONENTS};
 use crate::enchantments::Standing;
+use crate::experience::CharacterStats;
+use crate::mana_conversion;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
 use crate::spells::SpellRecord;
@@ -25,6 +25,7 @@ use crate::world::casting::{Cast, FIZZLE, Landing, Refusal, count};
 use crate::world::examine::roll;
 use crate::world::fights::Fight;
 
+const MANA_CONVERSION: u32 = SkillId::ManaConversion as u32;
 /// Longer than any part of a spell, in seconds.
 const LONGEST: f64 = 10.0;
 
@@ -71,10 +72,12 @@ impl Connection {
         if self.is_busy() {
             return self.build_cast_error(WeenieError::YoureTooBusy);
         }
-        let (spell, skill) = match self.find_spell(&spell).await {
+        let (spell, stats) = match self.find_spell(&spell).await {
             Ok(found) => found,
             Err(reason) => return self.build_use_done(reason),
         };
+        // 0 if they didn't train the school.
+        let skill = skill_level(&stats, spell.skill).unwrap_or_default();
         let Some((effect, pose)) = spell.effect() else {
             // ACE says this about spells that it doesn't have.
             let text = format!("{} spell not implemented, yet!", spell.name);
@@ -88,8 +91,13 @@ impl Connection {
         if !components::has_all(&items, spell.skill) {
             return self.build_cast_error(WeenieError::YouDontHaveAllTheComponents);
         }
+        let fizzles = roll() >= spell.chance(skill);
+        // As in retail, what counts is how much it takes this time, not without the skill.
+        let thrift = skill_level(&stats, MANA_CONVERSION);
+        let cost = mana_conversion::cost((spell.mana, spell.power), fizzles, thrift, roll);
         let cast = Cast {
-            fizzles: roll() >= spell.chance(skill),
+            fizzles,
+            mana: cost.mana,
             effect,
             pose,
             target,
@@ -115,6 +123,13 @@ impl Connection {
             }
         }
         outputs.extend(self.drain_mailbox());
+        // In the captures, this came at once, long before the spell worked.
+        if let Some(difficulty) = cost.practiced
+            && let Some(skill) = skills::info(MANA_CONVERSION)
+            && let Some(_locks) = self.lock_items(None).await
+        {
+            outputs.extend(self.practice(skill, difficulty).await);
+        }
         if turning == 0.0 {
             outputs.extend(self.begin_gesture(cast));
             return outputs;
@@ -126,9 +141,11 @@ impl Connection {
         outputs
     }
 
-    /// The spell, if the character knows it, and how good it is in that school: 0 if it
-    /// isn't trained.
-    async fn find_spell(&self, id: &LayeredSpellId) -> Result<(SpellRecord, u32), WeenieError> {
+    /// The spell, if the character knows it, and what the character can do.
+    async fn find_spell(
+        &self,
+        id: &LayeredSpellId,
+    ) -> Result<(SpellRecord, CharacterStats), WeenieError> {
         let (character_id, _) = self.actor_identity();
         let stats = self.load_stats(character_id).await?;
         if id.layer != 0 || !stats.spells.known().contains(&id.id.0) {
@@ -143,8 +160,7 @@ impl Connection {
                 WeenieError::ActionCancelled
             })?;
         let spell = spell.ok_or(WeenieError::MagicInvalidSpellType)?;
-        let skill = skills::info(spell.skill).and_then(|skill| stats.skill_level(skill));
-        Ok((spell, skill.unwrap_or_default()))
+        Ok((spell, stats))
     }
 
     /// In the captures, these came as an error, and the client was told that it's done
@@ -418,6 +434,11 @@ impl Connection {
         });
         self.build_ui_message(OPCODE_COMMUNICATION_HEAR_SPEECH, &payload)
     }
+}
+
+/// How good someone is at this skill, if they trained it.
+fn skill_level(stats: &CharacterStats, id: u32) -> Option<u32> {
+    skills::info(id).and_then(|skill| stats.skill_level(skill))
 }
 
 /// How the text goes on if the target had the spell already.

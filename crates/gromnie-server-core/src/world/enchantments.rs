@@ -293,6 +293,7 @@ mod tests {
             let (effect, pose) = spell.effect().unwrap();
             let enchantment = Enchantment::cast(&spell, 1, 0);
             let cast = Cast {
+                mana: spell.mana,
                 spell,
                 effect,
                 pose,
