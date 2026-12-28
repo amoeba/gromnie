@@ -63,6 +63,11 @@ impl Connection {
                 self.build_error_about(error, &name)
             }
             Opening::NotTheirs(None) => self.build_error(WeenieError::HookItemNotUsableCannotOpen),
+            Opening::Hidden(Some(name)) => {
+                let error = WeenieErrorWithString::ItemUnusableOnHookCanOpen;
+                self.build_error_about(error, &name)
+            }
+            Opening::Hidden(None) => self.build_error(WeenieError::HookItemNotUsableCanOpen),
             Opening::TooFar => Vec::new(),
         };
         outputs.extend(self.build_use_done(WeenieError::None));

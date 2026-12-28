@@ -322,6 +322,7 @@ async fn an_owner_decides_who_can_go_in() {
         guests.guests.insert(bo, "Bo".into());
         let mut open = guests.clone();
         open.is_open = true;
+        open.hides_hooks = true;
         let set = async |owner, before: &Access, after: &Access| {
             let set = store.set_house_access(HOUSE, owner, before, after);
             set.await.unwrap()

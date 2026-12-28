@@ -10,7 +10,9 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{ChatFragmentType, GameEvent, WeenieError};
-use asheron_rs::gameactions::{HouseChangeStoragePermission, HouseSetOpenHouseStatus};
+use asheron_rs::gameactions::{
+    HouseChangeStoragePermission, HouseSetHooksVisibility, HouseSetOpenHouseStatus,
+};
 use asheron_rs::gameevents::HouseUpdateHAR;
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{GuestInfo, HAR, ObjectId, PackableHashTable, PackableList};
@@ -41,6 +43,8 @@ pub(super) enum Order {
     ShareStorage,
     /// No guest can.
     KeepStorage,
+    /// Whether everyone sees the empty hooks
+    ShowHooks(bool),
     Boot(String),
     BootAll,
     List,
@@ -56,6 +60,11 @@ impl Order {
         let change = HouseChangeStoragePermission::read(&mut Cursor::new(action_data)).ok()?;
         let name = Self::name(&change.guest_name);
         Some(Self::ChangeStorage(name, change.has_permission))
+    }
+
+    pub(super) fn show_hooks(action_data: &[u8]) -> Option<Self> {
+        let order = HouseSetHooksVisibility::read(&mut Cursor::new(action_data));
+        order.ok().map(|it| Self::ShowHooks(it.visible))
     }
 
     /// An order that only takes a name.
@@ -99,6 +108,7 @@ impl Connection {
             Order::ChangeStorage(name, false) => self.refuse_storage(&home, &name).await,
             Order::ShareStorage => self.share_storage(&home).await,
             Order::KeepStorage => self.keep_storage(&home).await,
+            Order::ShowHooks(show) => self.hide_hooks(&home, !show).await,
             Order::Boot(name) => self.boot(&home, &name),
             Order::BootAll => self.boot_all(&home),
             Order::List => self.build_guests(&home),
@@ -360,7 +370,11 @@ impl Connection {
 
     /// Store who can go in, and tell the world. Returns the names of those who had to
     /// leave, or `None` if it didn't change.
-    async fn change_access(&mut self, home: &Home, access: Access) -> Option<Vec<String>> {
+    pub(super) async fn change_access(
+        &mut self,
+        home: &Home,
+        access: Access,
+    ) -> Option<Vec<String>> {
         let house = &home.house;
         let change = (house.house, house.owner);
         let stored = self

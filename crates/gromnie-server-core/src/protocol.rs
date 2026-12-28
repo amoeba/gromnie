@@ -181,6 +181,7 @@ pub const GAME_ACTION_HOUSE_BOOT_SPECIFIC_HOUSE_GUEST: u32 =
 pub const GAME_ACTION_HOUSE_BOOT_EVERYONE: u32 = action_opcode!(HouseBootEveryone);
 pub const GAME_ACTION_HOUSE_REQUEST_FULL_GUEST_LIST: u32 =
     action_opcode!(HouseRequestFullGuestList);
+pub const GAME_ACTION_HOUSE_SET_HOOKS_VISIBILITY: u32 = action_opcode!(HouseSetHooksVisibility);
 pub const GAME_ACTION_HOUSE_TELE_TO_HOUSE: u32 = action_opcode!(HouseTeleToHouse);
 pub const GAME_ACTION_SET_CHARACTER_OPTION: u32 = action_opcode!(CharacterPlayerOptionChangedEvent);
 pub const GAME_ACTION_SET_CHARACTER_OPTIONS: u32 = action_opcode!(CharacterCharacterOptionsEvent);

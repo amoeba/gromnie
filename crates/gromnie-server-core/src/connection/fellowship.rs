@@ -263,6 +263,7 @@ impl Connection {
                 Sighting::HookChanged(fixture, tenancy, hung) => {
                     self.build_hook(&fixture, &tenancy, &hung)
                 }
+                Sighting::HookTurned(id, hung) => self.build_hook_turned(id, &hung),
                 Sighting::TenancyChanged(fixture, tenancy) => {
                     self.build_tenancy(&fixture, &tenancy)
                 }

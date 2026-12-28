@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::State;
-use super::containers::{Container, Opening};
+use super::containers::Container;
 use super::homes::Homes;
 use crate::fixtures::{Fixture, Kind};
 use crate::hooks::{Hook, LIMIT};
@@ -23,6 +23,10 @@ pub(crate) struct Hung {
     /// How often that changed. Clients only follow what has a higher number than the
     /// last.
     pub(crate) changes: u16,
+    /// Whether nobody sees it. That's only possible for empty ones.
+    pub(crate) is_hidden: bool,
+    /// How often it was hidden or shown while it was empty.
+    pub(crate) turns: u16,
 }
 
 impl Hung {
@@ -85,13 +89,17 @@ impl Hooks {
             let placed = Placed {
                 fixture: fixture.clone(),
                 hook,
-                hung: Hung { item, changes: 0 },
+                hung: Hung {
+                    item,
+                    ..Hung::default()
+                },
             };
             hooks.insert(fixture.id, placed);
         }
         Ok(Self(hooks))
     }
 
+    /// This doesn't know what's hidden: see `State::hung`.
     pub(super) fn get(&self, id: u32) -> Hung {
         let placed = self.0.get(&id);
         placed.map(|it| it.hung.clone()).unwrap_or_default()
@@ -116,12 +124,6 @@ impl Hooks {
         })
     }
 
-    /// What someone is told who can't use a hook.
-    pub(super) fn refusal(&self, id: u32) -> Opening {
-        let hung = self.get(id);
-        Opening::NotTheirs(hung.stack().map(|stack| stack.definition.name.clone()))
-    }
-
     /// How many more items the hooks of this one's house can have.
     pub(super) fn left(&self, id: u32) -> usize {
         let house = self.hook(id).and_then(|hook| hook.house);
@@ -134,6 +136,34 @@ impl Hooks {
 impl State {
     pub(super) fn set_hooks(&mut self, hooks: Hooks) {
         self.hooks = hooks;
+    }
+
+    /// What hangs on a hook. Nothing if it isn't one.
+    pub(super) fn hung(&self, id: u32) -> Hung {
+        let hung = self.hooks.get(id);
+        Hung {
+            is_hidden: hung.item.is_none() && self.hides_hooks(id),
+            ..hung
+        }
+    }
+
+    /// Whether this is a hook at a house whose empty hooks are hidden.
+    pub(super) fn hides_hooks(&self, id: u32) -> bool {
+        let house = self.hooks.hook(id).and_then(|hook| hook.house);
+        house.is_some_and(|house| self.homes.hides_hooks(house))
+    }
+
+    /// The empty hooks of this house are hidden now, or aren't anymore.
+    pub(super) fn turn_hooks(&mut self, house: u32) {
+        let hooks = self.hooks.0.values_mut();
+        let empty = hooks.filter(|it| it.hook.house == Some(house) && it.hung.item.is_none());
+        let places = empty.map(|it| {
+            it.hung.turns = it.hung.turns.wrapping_add(1);
+            it.fixture.position
+        });
+        for place in places.collect::<Vec<_>>() {
+            self.tell_near([place; 2], None);
+        }
     }
 
     /// The store has this on a hook, if it's one. Tell those near it if that's new. If

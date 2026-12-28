@@ -49,8 +49,9 @@ pub struct OwnedHouse {
     pub access: Access,
 }
 
-/// Who else can go into a house, apart from the characters of the owner's account. It's
-/// one value in the house's row, so it's gone when the house has no owner anymore.
+/// Who else can go into a house, apart from the characters of the owner's account, and
+/// what else the owner chose. It's one value in the house's row, so it's gone when the
+/// house has no owner anymore.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Access {
     /// Whether everyone can.
@@ -61,6 +62,9 @@ pub struct Access {
     /// The guests who can use the chest, too.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub storage: BTreeSet<u32>,
+    /// Whether nobody sees the hooks that have nothing on them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hides_hooks: bool,
 }
 
 impl OwnedHouse {

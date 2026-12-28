@@ -84,6 +84,8 @@ pub(crate) enum Opening {
     Denied(String),
     /// It's a hook that isn't at their house, and that has this on it.
     NotTheirs(Option<String>),
+    /// It's a hook at their house, with this on it, but its empty hooks are hidden.
+    Hidden(Option<String>),
     TooFar,
 }
 
@@ -173,13 +175,17 @@ impl State {
     }
 
     /// What this character is told if they use a chest or a hook of a house that they have
-    /// no right to use.
+    /// no right to use, or a hook while empty ones are hidden. In the captures, owners had
+    /// to show those first.
     fn denies(&self, character: u32, id: u32) -> Option<Opening> {
+        let is_hook = self.hooks.hook(id).is_some();
+        let name = || Some(self.hooks.get(id).stack()?.definition.name.clone());
         if self.may_store(character, id) != Some(false) {
-            return None;
+            let is_hidden = is_hook && self.hides_hooks(id);
+            return is_hidden.then(|| Opening::Hidden(name()));
         }
-        if self.hooks.hook(id).is_some() {
-            return Some(self.hooks.refusal(id));
+        if is_hook {
+            return Some(Opening::NotTheirs(name()));
         }
         let name = self.container(id)?.name;
         let text = format!("You do not have permission to access {name}");
