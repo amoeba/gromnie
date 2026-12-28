@@ -10,6 +10,7 @@
 //! [`Connection::next_push`], and [`Connection::close`], which a host has to
 //! await before it drops a connection.
 
+mod acknowledgments;
 mod admission;
 mod allegiance;
 mod altars;
@@ -150,7 +151,7 @@ pub struct Connection {
     last_question: u32,
     /// While the character eats or drinks.
     meal: Option<meals::Meal>,
-    /// While the character reaches for a hook.
+    /// While the character reaches for a hook, or gets into the stance for what it holds next.
     reaching: Option<reaching::Reaching>,
     /// While the character uses a healing kit.
     healing: Option<healing::Healing>,
@@ -1035,6 +1036,7 @@ impl Connection {
         // the first game message (DDD) follows at sequence 3.
         let server_time = (self.now_fn)();
         outputs.push(self.build_time_sync(server_time));
+        self.flow.acknowledgments.start(server_time);
         self.log("sent initial TimeSync");
         // The real flow sends the DDD interrogation first; the
         // client answers with a DDD response, and only then does the

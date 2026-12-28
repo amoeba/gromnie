@@ -618,11 +618,12 @@ impl Connection {
         self.do_item_move(request).await
     }
 
-    /// The same, once the character is near enough. It has to reach for hooks first.
+    /// The same, once the character is near enough. It has to reach for hooks first, or get
+    /// into another stance.
     pub(super) async fn do_item_move(&mut self, request: Request) -> Vec<Vec<u8>> {
         match self.hook_for(&request).await {
             Ok(Some(hook)) => self.reach_for(hook, request).await,
-            Ok(None) => self.finish_item_move(request).await,
+            Ok(None) => self.move_with_stance(request).await,
             Err(reason) => self.build_item_refusal(request.item(), reason),
         }
     }

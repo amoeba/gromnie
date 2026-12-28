@@ -103,8 +103,15 @@ impl Session {
     /// didn't yet.
     pub(super) fn raise_bow(&mut self, now: f64) {
         let launcher = self.body.state().motion.stance.launcher();
-        if let Some(launcher) = launcher.filter(|_| self.nocking == Nocking::Idle) {
-            let raised_at = now + launcher.raising_time();
+        if let Some(launcher) = launcher {
+            self.raise_bow_until(now + launcher.raising_time());
+        }
+    }
+
+    /// The same, but the character stands like that then.
+    pub(super) fn raise_bow_until(&mut self, raised_at: f64) {
+        let launcher = self.body.state().motion.stance.launcher();
+        if launcher.is_some() && self.nocking == Nocking::Idle {
             self.nocking = Nocking::Raising(raised_at, self.body.actions());
         }
     }

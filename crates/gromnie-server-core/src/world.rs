@@ -505,8 +505,10 @@ struct Session {
     regeneration: Regeneration,
     /// The monster or player that the player selected.
     watched: Option<fights::Watched>,
-    /// What the character has in its hands.
+    /// What the character has in its hands. While it changes that, this is already what it
+    /// fights with next.
     held: Vec<Item>,
+    changing: Option<holding::Changing>,
     /// The armor and the shield that it wears, by the ID of the item.
     armor: BTreeMap<u32, Armor>,
     /// Those of the items that it wears whose spells work, by the ID of the item.
@@ -857,6 +859,7 @@ impl World {
                 deliveries: Vec::new(),
                 refuses_gifts: stats.refuses_gifts,
                 fights: Vec::new(),
+                changing: None,
                 nocking: archery::Nocking::default(),
                 left_magic: false,
                 attack: None,

@@ -312,6 +312,26 @@ impl TwoSocketClient {
     }
 }
 
+/// This is also up to the host, which has to wait for the right time.
+#[tokio::test]
+async fn the_server_acknowledges_packets_while_a_client_only_pings() {
+    let server = TestServer::spawn("acknowledgments", None);
+    let client = TwoSocketClient::connect(&server, "ari").await;
+    let cookie = client.request_login().await;
+    client.respond(cookie).await;
+    client.roster().await;
+    let ping = build_c2s_packet(0, PacketHeaderFlags::TIME_SYNC, 0, 0, 8, 1, &[0; 8]);
+    let ping = client.seal(&ping);
+    client.login.send(&ping).await.unwrap();
+    loop {
+        let packet = recv(&client.login).await;
+        let flags = PacketHeaderFlags::ACK_SEQUENCE.bits().to_le_bytes();
+        if packet[4..8] == flags && packet[20..] == ping[..4] {
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn clients_can_use_a_socket_per_port() {
     let server = TestServer::spawn("two-sockets", None);

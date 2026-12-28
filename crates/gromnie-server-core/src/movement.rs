@@ -521,6 +521,20 @@ impl Stance {
         self != Self::Peace
     }
 
+    /// How many seconds someone takes from the peaceful stance to this one, or back. Between
+    /// two others, they go through the peaceful one. From the client's animations.
+    pub(crate) fn raising_time(self) -> f64 {
+        match self {
+            Self::Peace => 0.0,
+            Self::BareHands => 0.606,
+            Self::OneHanded | Self::TwoHanded | Self::TwoWeapons => 0.545,
+            Self::OneHandedAndShield => 0.576,
+            Self::Magic => 0.521,
+            Self::Missiles(launcher) => launcher.raising_time(),
+            Self::ThrownAndShield => Launcher::Thrown.raising_time(),
+        }
+    }
+
     /// What the client calls it.
     pub(crate) fn mode(self) -> CombatMode {
         match self {

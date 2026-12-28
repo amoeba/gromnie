@@ -190,6 +190,7 @@ async fn relay_datagrams(
     let mut upkeep = pin!(Delay::from(UPKEEP_INTERVAL));
     loop {
         let wakes_in = connection.wakes_in();
+        let acknowledges_in = connection.acknowledges_in();
         let datagrams = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(WebsocketEvent::Message(message))) => {
@@ -202,6 +203,9 @@ async fn relay_datagrams(
             pushes = connection.next_push() => pushes,
             () = Delay::from(wakes_in.unwrap_or_default()), if wakes_in.is_some() => {
                 connection.wake().await
+            }
+            () = Delay::from(acknowledges_in.unwrap_or_default()), if acknowledges_in.is_some() => {
+                connection.acknowledge()
             }
             () = &mut upkeep => {
                 if world.keep_current(now())

@@ -333,6 +333,7 @@ async fn connection_task(
 
     while !conn.is_over() {
         let wakes_in = conn.wakes_in();
+        let acknowledges_in = conn.acknowledges_in();
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
@@ -354,6 +355,10 @@ async fn connection_task(
             () = tokio::time::sleep(wakes_in.unwrap_or_default()), if wakes_in.is_some() => {
                 let pushes = conn.wake().await;
                 ctx.send(pushes, client).await;
+            }
+            () = tokio::time::sleep(acknowledges_in.unwrap_or_default()), if acknowledges_in.is_some() => {
+                let datagrams = conn.acknowledge();
+                ctx.send(datagrams, client).await;
             }
             // To see if it has left by now
             _ = leaving.tick(), if conn.is_leaving() => {}

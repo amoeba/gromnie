@@ -36,8 +36,8 @@ use common::allegiance::{
 use common::contracts::HIDEOUT_ITEM;
 use common::fellows::found_fellowship;
 use common::items::{
-    APPLE, BOTH_HANDS, BUCKLER, DAGGER, HAND, SHIELD, SPADONE, SPAWN, SPAWN_CELL, Test, give, put,
-    read, stand_at, wanting, wear,
+    APPLE, BOTH_HANDS, BUCKLER, DAGGER, HAND, SHIELD, SPADONE, SPAWN, SPAWN_CELL, Test, Told, give,
+    put, read, stand_at, told, wanting, wear,
 };
 use common::looks::{self, CHOICE, Choice};
 use common::*;
@@ -653,7 +653,9 @@ async fn players_fight_with_the_weapon_that_they_hold() {
     }
 }
 
-/// As in the captures: they stay ready to fight with what's left, or with what they take.
+/// As in the captures: they stay ready to fight with what's left, or with what they take. If
+/// they stand in another way then, they do that first. The item follows once they've gone from
+/// the old stance to the peaceful one, and from there to the new one.
 #[tokio::test]
 async fn fighters_can_change_what_they_hold() {
     let test = Test::new().await;
@@ -663,21 +665,114 @@ async fn fighters_can_change_what_they_hold() {
     ari.send(wear(axe, HAND)).await;
     ari.send(wear(shield, SHIELD)).await;
     ari.send(change_mode(CombatMode::MELEE)).await;
-    for (change, stance) in [
-        (put(axe, me, 0), Some(StanceMode::HandCombat)),
+    // In milliseconds
+    for (item, change, stance) in [
+        (axe, put(axe, me, 0), Some((StanceMode::HandCombat, 1182))),
         // Bare hands are the same with and without a shield.
-        (put(shield, me, 0), None),
-        (wear(shield, SHIELD), None),
-        (wear(axe, HAND), Some(StanceMode::SwordShieldCombat)),
-        (put(shield, me, 0), Some(StanceMode::SwordCombat)),
+        (shield, put(shield, me, 0), None),
+        (shield, wear(shield, SHIELD), None),
+        (
+            axe,
+            wear(axe, HAND),
+            Some((StanceMode::SwordShieldCombat, 1182)),
+        ),
+        (
+            shield,
+            put(shield, me, 0),
+            Some((StanceMode::SwordCombat, 1121)),
+        ),
     ] {
         let mut received = ari.send(change).await;
         received.extend(ari.pushed());
         let stances = free_motions(&received, me).into_iter().map(|it| it.stance);
-        assert_eq!(stances.collect::<Vec<_>>(), Vec::from_iter(stance.clone()));
-        let melee = stance.map(|_| CombatMode::MELEE.bits() as i32);
+        let expected = stance.iter().map(|(stance, _)| stance.clone());
+        assert_eq!(stances.collect::<Vec<_>>(), Vec::from_iter(expected));
+        let melee = stance.iter().map(|_| CombatMode::MELEE.bits() as i32);
         assert_eq!(modes(&received), Vec::from_iter(melee));
+        if let Some((_, milliseconds)) = stance {
+            assert_eq!(about_items(&received), []);
+            test.server.wait_millis(milliseconds - 1);
+            assert_eq!(about_items(&ari.woken().await), []);
+            test.server.wait_millis(2); // The clock isn't exact.
+            received = ari.woken().await;
+            assert_eq!(modes(&received), []);
+        }
+        let told = about_items(&received).into_iter();
+        assert!(told.clone().any(|it| changes(&it, item)), "{told:?}");
     }
+}
+
+/// What the client is told, apart from how anyone moves and is ready to fight.
+fn about_items(received: &[Received]) -> Vec<Told> {
+    let received = received.iter().filter(|it| ![MOTION, INT].contains(&it.0));
+    told(&received.cloned().collect::<Vec<_>>())
+}
+
+/// Whether the client hears that this item is on or off now.
+fn changes(told: &Told, item: u32) -> bool {
+    matches!(told, Told::Wears(id, _) | Told::Contains(id, ..) if *id == item)
+}
+
+/// Others see it at the same time. The player can't change anything else until then, and an
+/// attack waits for it, too.
+#[tokio::test]
+async fn nothing_else_happens_until_fighters_hold_it() {
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let [axe, shield] = [test.give(AXE, 1).await, test.give(BUCKLER, 1).await];
+    let bo = test.server.add("bob", "Bo").await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    let mut bo = test.server.enter("bob", bo).await;
+    bo.send(loaded()).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    test.server.wait(5);
+    bo.pushed();
+
+    ari.send(wear(axe, HAND)).await;
+    let seen = bo.pushed();
+    let stances = free_motions(&seen, test.ari)
+        .into_iter()
+        .map(|it| it.stance);
+    assert_eq!(stances.collect::<Vec<_>>(), [StanceMode::SwordCombat]);
+    let has_axe = |seen: &[Received]| opcodes(seen).contains(&CREATE);
+    assert!(!has_axe(&seen));
+
+    let refused = ari.send(wear(shield, SHIELD)).await;
+    let busy = Told::Refused(shield, WeenieError::YoureTooBusy);
+    assert_eq!(told(&refused), [busy]);
+    let attack = attack(monster.id, AttackHeight::Medium, 0.0);
+    let mut received = ari.send(attack).await;
+    test.server.wait_millis(1100);
+    test.server.world.expire(test.server.now());
+    received.extend(ari.woken().await);
+    received.extend(ari.pushed());
+    assert!(swings(&received, test.ari).is_empty());
+    assert!(!has_axe(&bo.pushed()));
+
+    test.server.wait_millis(51);
+    let mut received = ari.woken().await;
+    assert!(about_items(&received).iter().any(|it| changes(it, axe)));
+    assert!(has_axe(&bo.pushed()));
+    test.server.world.expire(test.server.now());
+    received.extend(ari.pushed());
+    assert_eq!(swings(&received, test.ari).len(), 1);
+}
+
+#[tokio::test]
+async fn fighters_who_leave_first_keep_what_they_hold() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let axe = test.give(AXE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(wear(axe, HAND)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let before = test.has().await;
+    ari.send(put(axe, me, 0)).await;
+    ari.log_off().await;
+    assert_eq!(ari.conn.wakes_in(), None);
+    assert_eq!(test.has().await, before);
 }
 
 /// Also a shield that leaves the stance as it was, as in ACE.
@@ -701,7 +796,8 @@ async fn changing_what_is_held_ends_an_attack() {
             let mut received = ari.send(change).await;
             received.extend(ari.pushed());
             assert_eq!(done(&received), ended, "{class}");
-            let later = pass(&test.server, &mut ari, 10);
+            let mut later = pass(&test.server, &mut ari, 10);
+            later.extend(ari.woken().await);
             assert!(swings(&later, test.ari).is_empty(), "{class}");
             assert!(events(&later, HIT).is_empty(), "{class}");
         }
@@ -1024,6 +1120,7 @@ async fn whoever_puts_one_of_two_weapons_away_goes_on_with_the_other() {
         received.extend(ari.pushed());
         let stances = free_motions(&received, me).into_iter().map(|it| it.stance);
         assert_eq!(stances.collect::<Vec<_>>(), Vec::from_iter(stance));
+        ari.wake().await;
     }
     for command in [Command::PunchSlowMed, Command::OffhandSlashMed] {
         test.server.wait(5);

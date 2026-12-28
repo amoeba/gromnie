@@ -86,6 +86,7 @@ impl Connection {
         }
         self.forget_first_reply();
         self.flow.leaves_at = None;
+        self.flow.acknowledgments.hear(packet.header.sequence);
         Admission::Accepted(packet)
     }
 

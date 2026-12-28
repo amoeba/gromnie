@@ -66,6 +66,29 @@ impl Connection {
         outputs
     }
 
+    /// How long until the client should hear which of its packets arrived. A host should
+    /// call `acknowledge` then.
+    pub fn acknowledges_in(&self) -> Option<Duration> {
+        if self.is_leaving() {
+            return None;
+        }
+        self.flow.acknowledgments.time_left((self.now_fn)())
+    }
+
+    /// Tell the client which of its packets arrived, if it's time for that. Returns the
+    /// datagram to send. The client keeps its packets until then.
+    ///
+    /// Retail servers added this to another packet if they were just sending one. On its
+    /// own, it was like here.
+    pub fn acknowledge(&mut self) -> Vec<Vec<u8>> {
+        if self.is_leaving() {
+            return Vec::new();
+        }
+        let now = (self.now_fn)();
+        let newest = self.flow.acknowledgments.next(now);
+        newest.map(|it| self.build_ack(it)).into_iter().collect()
+    }
+
     async fn do_next(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
         outputs.extend(self.collect_experience().await);

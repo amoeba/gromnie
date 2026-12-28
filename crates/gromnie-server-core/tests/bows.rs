@@ -335,8 +335,9 @@ async fn nobody_shoots_without_arrows() {
     pass(&test, 1.5, [&mut ari, &mut bo], me);
     let mut received = ari.send(put(arrows, me, 0)).await;
     received.extend(ari.pushed());
-    let expected = [Shown::Gone(arrows), stands(StanceMode::NonCombat)];
+    let expected = [stands(StanceMode::NonCombat), Shown::Gone(arrows)];
     assert_eq!(shown(&received, me), expected);
+    ari.wake().await;
     assert_eq!(pass(&test, 1.5, [&mut ari, &mut bo], me)[0], []);
 
     let received = ari.send(change_mode(CombatMode::MISSLE)).await;
@@ -350,7 +351,7 @@ async fn nobody_shoots_without_arrows() {
     assert_eq!(told(&texts), [Told::Status(text)]);
 }
 
-/// As in the captures. The arrow comes a moment after the bow.
+/// As in the captures: they get an arrow ready before the bow is in their hand.
 #[tokio::test]
 async fn fighters_can_take_a_bow() {
     let Archer {
@@ -369,13 +370,40 @@ async fn fighters_can_take_a_bow() {
     let shows = shown(&received, me);
     assert!(shows.contains(&stands(StanceMode::HandCombat)), "{shows:?}");
     assert!(shows.contains(&Shown::Gone(arrows)), "{shows:?}");
+    test.server.wait_millis(1112);
+    assert_eq!(told(&ari.woken().await), []);
+    test.server.wait_millis(2); // The clock isn't exact.
+    assert!(told(&ari.woken().await).contains(&Told::Contains(bow, me, 0)));
+    bo.pushed();
 
     let mut received = ari.send(wear(bow, EquipMask::MISSILE_WEAPON)).await;
     received.extend(ari.pushed());
     let shows = shown(&received, me);
-    assert!(shows.contains(&stands(StanceMode::BowCombat)), "{shows:?}");
-    let [shows, _] = pass(&test, 2.0, [&mut ari, &mut bo], me);
-    assert_eq!(shows.last(), Some(&nocked(arrows)));
+    assert_eq!(shows, [stands(StanceMode::BowCombat)]);
+    // In steps of 10 ms
+    let mut sees = Vec::new();
+    for step in 1..=300 {
+        test.server.wait_millis(10);
+        test.server.world.expire(test.server.now());
+        ari.woken().await;
+        ari.pushed();
+        let new = shown(&bo.pushed(), me).into_iter();
+        sees.extend(new.map(|it| (step, it)));
+    }
+    let reload = Some(Command::Reload);
+    let commands = |it: &Shown| match it {
+        Shown::Moves(StanceMode::BowCombat, forward) => forward.as_ref().map(|it| it.0.clone()),
+        _ => None,
+    };
+    let reloads = sees.iter().find(|(_, it)| commands(it) == reload);
+    // From bare hands to the peaceful stance, and from there to the one for bows
+    assert_eq!(reloads.unwrap().0, 112);
+    let find = |wanted: &Shown| sees.iter().find(|(_, it)| it == wanted).unwrap().0;
+    let is_ready = find(&nocked(arrows));
+    assert!(is_ready > 112, "{sees:?}");
+    let left = Shown::Holds(bow, ParentLocation::LeftHand, Placement::LeftHand);
+    let takes = find(&left) - is_ready;
+    assert!((73..=75).contains(&takes), "{sees:?}");
 }
 
 /// Taking some of the arrows doesn't change what's in the hand.

@@ -1102,6 +1102,7 @@ async fn casters_who_put_the_wand_away_while_they_turn_do_not_cast() {
     let (wand, me) = (mage.wand, mage.me);
     mage.cast(HARM_OTHER, monster.id).await;
     mage.send(put(wand, me, 0)).await;
+    mage.ari.wake().await;
     mage.send(wear(wand, EquipMask::WAND)).await;
     mage.ari.pushed();
     let unprepared = [
@@ -1109,6 +1110,7 @@ async fn casters_who_put_the_wand_away_while_they_turn_do_not_cast() {
         Done(WeenieError::None),
     ];
     assert_eq!(answers(&mage.ari.wake().await), unprepared);
+    mage.ari.wake().await; // They hold the wand again now.
     assert_eq!(mage.ari.conn.wakes_in(), None);
 }
 
@@ -2129,7 +2131,8 @@ async fn spells_fizzle_without_the_wand() {
     let told = mage.wait(0.5).await;
     assert!(told.contains(&Error(WeenieError::YourSpellFizzled)));
     assert!(told.contains(&fists), "{told:?}");
-    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+    mage.wait(0.627).await; // The wand is in the pack now.
+    assert_eq!(mage.wait(0.233).await, [Done(WeenieError::None)]);
 }
 
 #[tokio::test]
@@ -2837,6 +2840,7 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     // resistance of 0.66 take some.
     let (wand, bag) = (mage.wand, mage.me);
     mage.ari.send(put(wand, bag, 0)).await;
+    mage.ari.wake().await;
     let (hits, critical) = mage.strike(monster.id).await;
     assert!(hits.iter().all(|it| (1..=3).contains(it)), "{hits:?}");
     assert_eq!(critical, 5);
@@ -2844,6 +2848,7 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     // 7.5 to 15 instead of 6.5 to 13, and 30 instead of 26. Here, it's an armor of 5 and a
     // resistance of 0.86.
     mage.ari.send(wear(axe, HAND)).await;
+    mage.ari.wake().await;
     let (hits, critical) = mage.strike(monster.id).await;
     assert!(hits.iter().all(|it| (9..=17).contains(it)), "{hits:?}");
     assert_eq!(critical, 34);
@@ -2868,8 +2873,10 @@ async fn examining_a_weapon_shows_the_damage_with_the_spells_of_whoever_holds_it
     assert_eq!(info.weapon_highlight, None);
 
     let (wand, bag) = (mage.wand, mage.me);
-    mage.ari.send(put(wand, bag, 0)).await;
-    mage.ari.send(wear(axe, HAND)).await;
+    for change in [put(wand, bag, 0), wear(axe, HAND)] {
+        mage.ari.send(change).await;
+        mage.ari.wake().await;
+    }
     mage.ari.pushed();
     bo.pushed();
     for player in [&mut mage.ari, &mut bo] {
@@ -3127,7 +3134,7 @@ async fn what_a_bolt_kills_leaves_a_corpse() {
     assert_eq!(names, ["Corpse of Drudge Skulker"]);
 }
 
-/// As in ACE. They could punch meanwhile, or the spell would still work.
+/// As in ACE. They can't take it before it's away, or punch meanwhile.
 #[tokio::test]
 async fn taking_the_wand_again_does_not_save_a_spell() {
     let monster = dummy();
@@ -3142,15 +3149,18 @@ async fn taking_the_wand_again_does_not_save_a_spell() {
     assert!(told.contains(&Error(WeenieError::YoureTooBusy)), "{told:?}");
     let mut told = mage.send(wear(wand, EquipMask::WAND)).await;
     told.extend(answers(&mage.ari.pushed()));
-    assert!(told.contains(&Stands(me, StanceMode::Magic)), "{told:?}");
+    assert!(!told.contains(&Stands(me, StanceMode::Magic)), "{told:?}");
     let told = mage.wait(0.5).await;
     assert!(
         told.contains(&Error(WeenieError::YourSpellFizzled)),
         "{told:?}"
     );
-    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+    mage.wait(0.627).await; // The wand is in the pack now.
+    assert_eq!(mage.wait(0.233).await, [Done(WeenieError::None)]);
 
     // The next one works again.
+    mage.send(wear(wand, EquipMask::WAND)).await;
+    mage.ari.wake().await;
     mage.cast(HARM_OTHER, monster.id).await;
     let told = mage.wait(0.5).await;
     let fizzled = Error(WeenieError::YourSpellFizzled);
