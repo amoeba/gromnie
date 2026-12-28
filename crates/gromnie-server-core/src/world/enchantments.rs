@@ -275,18 +275,19 @@ mod tests {
         assert_eq!(abilities(&world), weaker);
     }
 
-    /// The store can take its time with the spell, and someone else kills the target meanwhile.
+    /// The store can take its time with the spell, and someone else kills the target or
+    /// the caster meanwhile.
     #[test]
     fn a_spell_that_weakens_does_not_keep_the_dead_waiting() {
-        for has_died in [false, true] {
+        for dead in [None, Some(1), Some(2)] {
             let (world, player) = player();
             let stats = CharacterStats::new();
             let fellow = Fellow::new(2, "Bo", &stats);
             let setup = CharacterSetup::default();
             let played = Played::default();
             let _bo = world.enter(0.0, fellow, setup, String::new(), stats.clone(), played);
-            if has_died {
-                world.lock().earned.entry(2).or_default().die(true, None);
+            if let Some(dead) = dead {
+                world.lock().earned.entry(dead).or_default().die(true, None);
             }
             let spell = spells().into_iter().find(|it| it.id == 3).unwrap();
             let (effect, pose) = spell.effect().unwrap();
@@ -302,7 +303,7 @@ mod tests {
             player.enchant_other(1.0, &cast, &stats, enchantment, String::new());
             let state = world.lock();
             let waits = [1, 2].map(|id| state.sessions[&id].cannot_escape(2.0));
-            assert_eq!(waits, [true, !has_died]);
+            assert_eq!(waits, [dead != Some(1), dead != Some(2)]);
         }
     }
 
