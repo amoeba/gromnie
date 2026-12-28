@@ -108,8 +108,10 @@ impl World {
     /// can't lose or duplicate anything, as the store refuses changes to items that
     /// aren't as they were.
     ///
-    /// TODO: the locks of the second kind have no such limit. If the store doesn't
-    /// answer to someone who drops something, nobody can enter the world anymore.
+    /// The locks of the second kind have no such limit. While the store doesn't answer to
+    /// someone who drops something, nobody else can drop or pick up anything, and the same
+    /// goes for oaths. Players can still enter the world, unless what they need was never
+    /// loaded or has to be loaded again after a failure.
     pub(crate) async fn lock_characters(
         &self,
         characters: &[u32],

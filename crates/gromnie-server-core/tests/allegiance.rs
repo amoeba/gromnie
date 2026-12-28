@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use common::allegiance::*;
 use common::*;
-use gromnie_server_core::store::{CharacterKey, MemoryStore, Store};
+use gromnie_server_core::store::{CharacterKey, MemoryStore, Oath, Store};
 
 #[tokio::test]
 async fn a_player_swears_with_the_patrons_consent() {
@@ -475,6 +475,38 @@ async fn oaths_that_race_cannot_make_a_loop() {
         texts(&told)
     );
     assert_eq!(a.profile().await.names(), ["Char b", "Char a"]);
+}
+
+/// Otherwise, a store that never answers one player would keep everyone else out.
+#[tokio::test]
+async fn nobody_waits_for_someone_who_swears_to_enter_the_world() {
+    let store = Arc::new(FlakyStore::default());
+    let server = Server::with_store(store.clone());
+    let mut ids = Vec::new();
+    for account in ["a", "b", "c"] {
+        ids.push(server.add(account, &format!("Char {account}")).await);
+    }
+    let oath = Oath {
+        patron: ids[1],
+        sworn_at: 0.0,
+        played_at: 0,
+        passes_up: true,
+        passed_up: 0,
+    };
+    assert_eq!(store.inner.swear(ids[2], oath).await.unwrap(), Some(0));
+    let mut a = server.enter("a", ids[0]).await;
+    let mut b = server.enter("b", ids[1]).await;
+    a.swear(ids[1]).await;
+    let to_b = asked(&mut b);
+
+    // C is a vassal of B already.
+    let swearing = store.start(b.answer(to_b, true));
+    let mut c = finish_soon(server.enter("c", ids[2]));
+    assert_eq!(finish_soon(c.profile()).members, 2);
+
+    // The store answers after all.
+    swearing.await;
+    assert_eq!(update(&c.pushed()).members, 3);
 }
 
 #[tokio::test]
