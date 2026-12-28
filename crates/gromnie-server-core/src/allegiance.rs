@@ -265,7 +265,7 @@ impl Allegiances {
         }
     }
 
-    /// This member has more experience waiting for it.
+    /// This member has more experience waiting for it, or will once that's stored.
     pub(crate) fn wait(&mut self, id: u32, experience: u64) {
         if let Some(member) = self.members.get_mut(&id) {
             let more = u32::try_from(experience).unwrap_or(u32::MAX);
@@ -273,9 +273,11 @@ impl Allegiances {
         }
     }
 
-    pub(crate) fn forget_waiting(&mut self, id: u32) {
+    /// This much of it doesn't wait anymore. The rest may still be on its way to the store.
+    pub(crate) fn forget_waiting(&mut self, id: u32, experience: u64) {
         if let Some(member) = self.members.get_mut(&id) {
-            member.record.waiting = 0;
+            let less = u32::try_from(experience).unwrap_or(u32::MAX);
+            member.record.waiting = member.record.waiting.saturating_sub(less);
         }
     }
 
@@ -1143,6 +1145,19 @@ mod tests {
             .collect();
         all.sort_unstable();
         all
+    }
+
+    /// The store can take a while. What a vassal earns while its patron collects the rest
+    /// still waits.
+    #[test]
+    fn only_what_was_collected_stops_waiting() {
+        let mut allegiances = load(&[(1, 2)]);
+        allegiances.wait(2, 100);
+        allegiances.wait(2, 30);
+        allegiances.forget_waiting(2, 100);
+        assert_eq!(allegiances.members[&2].record.waiting, 30);
+        allegiances.forget_waiting(2, 40);
+        assert_eq!(allegiances.members[&2].record.waiting, 0);
     }
 
     fn rank(allegiances: &Allegiances, id: u32) -> u32 {

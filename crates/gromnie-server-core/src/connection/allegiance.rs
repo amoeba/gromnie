@@ -347,10 +347,10 @@ impl Connection {
                 return Vec::new();
             }
         };
-        self.world.forget_waiting(id);
         let Some(Collected { waited, old, new }) = collected else {
             return Vec::new();
         };
+        self.world.forget_waiting(id, waited.into());
         let gained = new.total_experience - old.total_experience;
         let mut outputs = self.settle_gain(&new, old.granted_level(), gained);
         let text = format!(

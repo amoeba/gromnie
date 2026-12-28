@@ -1489,6 +1489,20 @@ async fn experience_from_vassals_waits_on_if_it_could_not_be_stored() {
     assert_eq!(experience(&received), [1000, 1000 + i64::from(waited)]);
 }
 
+/// The panel only shows what the patron will get.
+#[tokio::test]
+async fn experience_that_could_not_be_stored_does_not_wait() {
+    let monster = worth_a_million();
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    store.failing_pass_up.store(true, Ordering::Relaxed);
+    let ([_ari, _bo, mut cy], [_, bo_id, _], _) = patron_away(&server, monster.id).await;
+    assert_eq!(store.waiting_experience(bo_id).await.unwrap(), 0);
+    assert_eq!(waits(cy.profile().await), [0; 2]);
+}
+
 /// In the captures, nobody who swore to someone of a lower level passed up anything. That
 /// this ends when the patron reaches that level is from ACE.
 #[tokio::test]

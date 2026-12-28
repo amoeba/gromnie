@@ -77,11 +77,18 @@ impl World {
         if passed.is_empty() {
             return Ok(());
         }
-        store.pass_up(&passed).await
+        let stored = store.pass_up(&passed).await;
+        if stored.is_err() {
+            for step in &passed {
+                self.forget_waiting(step.patron, step.waits);
+            }
+        }
+        stored
     }
 
-    /// The character has the experience that waited for it.
-    pub(crate) fn forget_waiting(&self, character: u32) {
-        self.lock().allegiances.forget_waiting(character);
+    /// This much experience doesn't wait for the character anymore.
+    pub(crate) fn forget_waiting(&self, character: u32, experience: u64) {
+        let mut state = self.lock();
+        state.allegiances.forget_waiting(character, experience);
     }
 }

@@ -155,6 +155,8 @@ pub struct FlakyStore {
     pub hanging_stats: AtomicBool,
     /// Only for replacing stats.
     pub failing_saves: AtomicBool,
+    /// Only what vassals pass up can't be stored.
+    pub failing_pass_up: AtomicBool,
     /// Only for changed stats
     pub failing_stats: AtomicBool,
     /// Whether to wait before storing time played.
@@ -483,6 +485,9 @@ impl Store for FlakyStore {
     }
 
     fn pass_up<'a>(&'a self, passed: &'a [PassedUp]) -> StoreFuture<'a, ()> {
+        if self.failing_pass_up.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
         self.unless_failing(self.inner.pass_up(passed))
     }
 
