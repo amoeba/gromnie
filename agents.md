@@ -138,6 +138,8 @@ Rules:
 - Only the maintainer changes a mechanic's status.
 - When you add support for a message or mechanic, update both files in the same
   pull request.
+- When retail captures show something that ACE does differently, add it to
+  [`docs/server/ace-differences.md`](docs/server/ace-differences.md).
 
 This applies only to the `gromnie-server*` crates, not to the clients.
 
