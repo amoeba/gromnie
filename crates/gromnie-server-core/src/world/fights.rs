@@ -603,6 +603,7 @@ impl Session {
         }
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
+        self.left_magic |= stance != Stance::Magic;
         if stance != Stance::Bow {
             self.put_arrow_away();
         }
@@ -678,9 +679,14 @@ impl Session {
         }
     }
 
+    /// Whether the character walks up to what it attacks.
+    pub(super) fn is_approaching(&self) -> bool {
+        matches!(&self.attack, Some(it) if matches!(it.stage, Stage::Approaching))
+    }
+
     /// Someone who's ready to fight stays that way with what they hold now, if that's
-    /// possible. In captures from four servers, clients were told the
-    /// new stance and mode about 2,400 times after such a change.
+    /// possible. In captures from four servers, clients were told the new stance and mode
+    /// about 2,400 times after such a change.
     ///
     /// TODO: Retail told the stance first, and the change of a weapon or shield about 1.2
     /// seconds later.

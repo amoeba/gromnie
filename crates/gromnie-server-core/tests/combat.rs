@@ -693,6 +693,41 @@ async fn changing_what_is_held_ends_an_attack() {
     }
 }
 
+/// Otherwise, they'd go on to a monster that they don't attack anymore.
+#[tokio::test]
+async fn taking_a_shield_ends_the_walk_to_a_monster() {
+    let monster = MonsterRecord {
+        y: SPAWN[1] + 9.0,
+        ..dummy()
+    };
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let shield = test.give(BUCKLER, 1).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let received = ari
+        .send(attack(monster.id, AttackHeight::Medium, 0.0))
+        .await;
+    let walk = motions(&received, test.ari).pop();
+    assert!(matches!(walk, Some(MovementData::Type6(_))), "{walk:?}");
+    let mut received = ari.send(wear(shield, SHIELD)).await;
+    received.extend(ari.pushed());
+    assert_eq!(done(&received), [WeenieError::ActionCancelled as u32]);
+    let stands = free_motions(&received, test.ari);
+    let [stands] = &stands[..] else {
+        panic!("{stands:?}");
+    };
+    assert_eq!(stands.stance, StanceMode::HandCombat);
+    assert_eq!(stands.state.forward_command, None);
+    assert!(modes(&received).is_empty());
+
+    // Nothing to stop
+    let mut received = ari.send(put(shield, test.ari, 0)).await;
+    received.extend(ari.pushed());
+    assert!(motions(&received, test.ari).is_empty());
+}
+
 /// Clients only ask for these modes with a bow or a wand.
 #[tokio::test]
 async fn nobody_shoots_or_casts_with_an_axe() {

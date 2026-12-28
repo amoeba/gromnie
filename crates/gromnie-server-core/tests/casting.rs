@@ -827,6 +827,24 @@ async fn casters_can_change_their_mind_while_they_turn() {
     assert_eq!(mage.ari.conn.wakes_in(), None);
 }
 
+/// Also if they take the wand again before the turn is over.
+#[tokio::test]
+async fn casters_who_put_the_wand_away_while_they_turn_do_not_cast() {
+    let monster = behind();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let (wand, me) = (mage.wand, mage.me);
+    mage.cast(HARM_OTHER, monster.id).await;
+    mage.send(put(wand, me, 0)).await;
+    mage.send(wear(wand, EquipMask::WAND)).await;
+    mage.ari.pushed();
+    let unprepared = [
+        Error(WeenieError::YouAreUnpreparedToCastASpell),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(answers(&mage.ari.wake().await), unprepared);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
 #[tokio::test]
 async fn nothing_is_paid_if_the_target_is_too_far_away_after_the_turn() {
     let monster = MonsterRecord {
@@ -1896,4 +1914,34 @@ async fn what_a_bolt_kills_leaves_a_corpse() {
         }
     }
     assert_eq!(names, ["Corpse of Drudge Skulker"]);
+}
+
+/// As in ACE. They could punch meanwhile, or the spell would still work.
+#[tokio::test]
+async fn taking_the_wand_again_does_not_save_a_spell() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.cast(HARM_OTHER, monster.id).await;
+    let (wand, me) = (mage.wand, mage.me);
+    mage.send(put(wand, me, 0)).await;
+    let punch = [monster.id, AttackHeight::Medium as u32, 0];
+    let told = mage
+        .send(action(GameAction::CombatTargetedMeleeAttack, &punch))
+        .await;
+    assert!(told.contains(&Error(WeenieError::YoureTooBusy)), "{told:?}");
+    let mut told = mage.send(wear(wand, EquipMask::WAND)).await;
+    told.extend(answers(&mage.ari.pushed()));
+    assert!(told.contains(&Stands(me, StanceMode::Magic)), "{told:?}");
+    let told = mage.wait(0.5).await;
+    assert!(
+        told.contains(&Error(WeenieError::YourSpellFizzled)),
+        "{told:?}"
+    );
+    assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
+
+    // The next one works again.
+    mage.cast(HARM_OTHER, monster.id).await;
+    let told = mage.wait(0.5).await;
+    let fizzled = Error(WeenieError::YourSpellFizzled);
+    assert!(!told.contains(&fizzled), "{told:?}");
 }
