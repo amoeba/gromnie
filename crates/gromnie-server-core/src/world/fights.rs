@@ -1047,6 +1047,14 @@ impl State {
         else {
             return;
         };
+        let more = self.others_hit_by(id);
+        // The client turns to the target during a swing, but may not have said so yet. That
+        // matters for whom else the weapon hits, also once the target is gone.
+        if let Some(there) = self.place_of(target).filter(|_| more > 0)
+            && let Some(session) = self.sessions.get_mut(&id)
+        {
+            session.body.face(&there);
+        }
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
@@ -1084,7 +1092,7 @@ impl State {
             attribute: strength_factor(strength),
             from: here,
         };
-        let others = self.others_in_front(id, target, self.others_hit_by(id));
+        let others = self.others_in_front(id, target, more);
         self.try_to_hit(now, attempt.clone());
         for target in others {
             self.try_to_hit(
@@ -1110,10 +1118,7 @@ impl State {
         let Some(session) = self.sessions.get(&by).filter(|_| count > 0) else {
             return Vec::new();
         };
-        // The client turns to the target during a swing. If that's gone, nobody turns anymore.
         let here = *session.body.position();
-        let there = self.place_of(target);
-        let here = there.map_or(here, |there| here.facing(&there));
         let reach = CLEAVING_RANGE + session.avatar.appearance.width();
         let players = self.sessions.iter();
         let players = players.map(|(id, it)| (*id, it.avatar.appearance.width()));

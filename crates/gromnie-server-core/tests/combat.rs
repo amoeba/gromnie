@@ -889,25 +889,35 @@ async fn a_weapon_for_two_hands_cleaves() {
     }
 }
 
-/// In the captures, that was so 4,741 of 4,945 times.
+/// In the captures, that was so 4,741 of 4,945 times. The client turns to the target during
+/// the swing, but may not have said so yet.
 #[tokio::test]
 async fn the_second_strike_still_hits_others_if_the_first_defeats_the_target() {
     for _ in 0..40 {
         let monster = MonsterRecord {
             health: 1,
+            y: SPAWN[1] - 2.0,
             ..dummy()
         };
         let other = MonsterRecord {
             id: monster.id + 1,
             name: "Other".into(),
             x: SPAWN[0] + 1.0,
-            ..dummy()
+            health: 1000,
+            ..monster.clone()
         };
-        let store = MemoryStore::new().with_monsters(vec![monster.clone(), other]);
+        let behind = MonsterRecord {
+            id: monster.id + 2,
+            name: "Behind".into(),
+            y: SPAWN[1] + 1.0,
+            ..other.clone()
+        };
+        let store = MemoryStore::new().with_monsters(vec![monster.clone(), other, behind]);
         let test = Test::with_store(store).await;
         let spadone = test.give(SPADONE, 1).await;
         let mut ari = test.play().await;
         ari.send(loaded()).await;
+        ari.send(stand_at(1, SPAWN)).await; // Facing north
         ari.send(wear(spadone, BOTH_HANDS)).await;
         ari.send(change_mode(CombatMode::MELEE)).await;
         ari.send(only_once()).await;
@@ -916,16 +926,20 @@ async fn the_second_strike_still_hits_others_if_the_first_defeats_the_target() {
             .await;
         received.extend(pass(&test.server, &mut ari, 5));
         assert_eq!(swings(&received, test.ari).len(), 1);
-        let missed = events(&received, MISS).into_iter().any(|miss| {
+        let missed = events(&received, MISS).into_iter().map(|miss| {
             let miss: CombatHandleEvasionAttackerNotificationEvent = read(&miss);
-            miss.defender_name == monster.name
+            miss.defender_name
         });
-        if missed {
-            continue;
+        let hit = events(&received, HIT).into_iter().map(|hit| {
+            let hit: CombatHandleAttackerNotificationEvent = read(&hit);
+            hit.defender_name
+        });
+        let reached: Vec<String> = missed.chain(hit).collect();
+        if reached.contains(&monster.name) {
+            continue; // The first strike missed.
         }
         assert_eq!(events(&received, KILLED).len(), 1);
-        let others = events(&received, HIT).len() + events(&received, MISS).len();
-        assert_eq!(others, 2, "one for each strike");
+        assert_eq!(reached, ["Other", "Other"], "once with each strike");
         return;
     }
     panic!("the first strike never hit");
