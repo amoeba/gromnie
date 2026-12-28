@@ -81,6 +81,7 @@ fn seen(received: &[Received], monster: &MonsterRecord) -> Vec<Seen> {
                         assert_eq!(motion.autonomous, 0);
                         let state = motion.state;
                         match (state.forward_command, state.commands.is_empty()) {
+                            (Some(command), true) if command == Command::Reload => return None,
                             (Some(command), true) => {
                                 Does(command, state.forward_speed.unwrap(), motion.stance)
                             }
@@ -106,9 +107,14 @@ fn seen(received: &[Received], monster: &MonsterRecord) -> Vec<Seen> {
                     landcell: it.landcell,
                     location: it.frame.origin,
                 })?;
-                assert_eq!(object.weenie_description.name, "Shockwave");
-                // That of level I, also for Shock Wave II
-                assert_eq!(object.weenie_description.spell_id, Some(SpellId(64)));
+                let bolt = (
+                    object.weenie_description.name.as_str(),
+                    object.weenie_description.spell_id,
+                );
+                // Shock Wave II has the number of level I too.
+                let known = [("Shockwave", 64), ("Frost Bolt", 28)];
+                let known = known.map(|(name, spell)| (name, Some(SpellId(spell))));
+                assert!(known.contains(&bolt), "{bolt:?}");
                 let start = [location.x, location.y, location.z];
                 Some(Flies(
                     object.object_id.0,
@@ -337,6 +343,96 @@ async fn a_sludge_lord_casts_a_shock_wave_of_level_two() {
     let text = text.strip_prefix("Critical hit! ").unwrap_or(text);
     assert!(text.starts_with("Mud Golem Sludge Lord "), "{text}");
     assert!(text.ends_with(" points with Shock Wave II."), "{text}");
+}
+
+/// One golem in the captures cast it at least once, and ACE World has it cast that a third as
+/// often as Shock Wave I.
+#[tokio::test]
+async fn a_golem_can_cast_a_shock_wave_of_level_two() {
+    let mut fight = Fight::with(casting("Mud Golem", 65, 10.0)).await;
+    let hits = fight.until(is_text);
+    let Some(Reads(ChatFragmentType::Magic, text)) = hits.iter().find(|it| is_text(it)) else {
+        panic!("{hits:?}");
+    };
+    assert!(text.ends_with(" points with Shock Wave II."), "{text}");
+}
+
+/// ACE's `PlayScript.HealthDownYellow`
+const STAMINA_DOWN: i32 = 0x24;
+
+/// In the captures, 8 of 9 players read this from golems, which hadn't lost any stamina.
+#[tokio::test]
+async fn a_golem_tries_to_drain_stamina() {
+    let mut fight = Fight::with(casting("Mud Golem", 1249, 5.0)).await;
+    let told = fight.until(is_text);
+    let text =
+        "You fail to affect your  stamina due to Mud Golem casting Drain Stamina Other I on you";
+    let expected = [
+        Stands(StanceMode::HandCombat),
+        Does(Command::CastSpell, 2.0, StanceMode::HandCombat),
+        Effect(fight.me, STAMINA_DOWN, 0.0),
+        Reads(ChatFragmentType::Magic, text.into()),
+        Stands(StanceMode::HandCombat),
+    ];
+    assert_eq!(told, expected);
+}
+
+#[tokio::test]
+async fn players_can_resist_the_drain_of_a_golem() {
+    let mut fight = Fight::with(MonsterRecord {
+        war_magic: 0,
+        ..casting("Mud Golem", 1249, 5.0)
+    })
+    .await;
+    let told = fight.until(is_text);
+    let text = "You resist the spell cast by Mud Golem".into();
+    assert!(told.contains(&Reads(ChatFragmentType::Magic, text)));
+    assert!(!told.contains(&Effect(fight.me, STAMINA_DOWN, 0.0)));
+}
+
+/// Each spell costs what it costs players. In the captures, no golem got that far.
+#[tokio::test]
+async fn a_golem_without_mana_runs_and_swings() {
+    let mut fight = Fight::with(MonsterRecord {
+        mana: 12,
+        ..golem(8.0)
+    })
+    .await;
+    let told = fight.until(|it| *it == Swings);
+    // Each took 5.
+    assert_eq!(told.iter().filter(|it| is_cast(it)).count(), 2, "{told:?}");
+    assert!(told.contains(&Runs));
+}
+
+/// In the captures, it kept the arrow in its hand, and everything took longer than without a
+/// bow: 1.9 seconds until the bolt left, and 3.8 more until it aimed.
+#[tokio::test]
+async fn a_shadow_child_casts_between_its_shots() {
+    // Frost Bolt I
+    let mut fight = Fight::with(casting("Small Shadow Child", 28, 10.0)).await;
+    let cast = Does(Command::CastSpell, 2.0, StanceMode::BowCombat);
+    let begins = fight.until(is_cast);
+    // It stands ready once it has raised the bow, and once the arrow is in its hand.
+    let ready = || Stands(StanceMode::BowCombat);
+    assert_eq!(begins, [ready(), ready(), cast]);
+    let mut ticks = 0;
+    let flies = loop {
+        let seen = fight.tick();
+        ticks += 1;
+        if !seen.is_empty() {
+            break seen;
+        }
+    };
+    assert!((19..=20).contains(&ticks), "{ticks}");
+    assert!(
+        matches!(flies[..], [Flies(..), Effect(_, LAUNCH, 0.0), Stands(_)]),
+        "{flies:?}"
+    );
+    ticks = 0;
+    while !fight.tick().iter().any(is_cast) {
+        ticks += 1;
+    }
+    assert!((37..=39).contains(&ticks), "{ticks}");
 }
 
 /// Its setup is for several golems, and only the textures make it one of mud.

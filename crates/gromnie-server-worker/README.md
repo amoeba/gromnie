@@ -263,9 +263,12 @@ its class, in the same way as in `items`. It's empty for all others, and only wo
 `most` is 1. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
 `monster_spells` has what a monster casts instead of an attack: `spell` is a number in
-`spells`, of one that throws a bolt, and `chance` how likely that is each time, from 0 to 1.
-The bolt leaves after `lands` seconds, and the monster goes on after `lasts`. `war_magic` is
-how good it is at that. `monster_textures` has the textures that a monster has instead of
+`spells`, of one that throws a bolt or drains stamina, and `chance` how likely that is each time, from 0 to 1.
+The spell works after `lands` seconds, and the monster goes on after `lasts`. `war_magic` is
+how good it is at that, also for the drain. Each spell takes its `mana` in `spells` from the
+`mana` in `monster_definitions`, and a monster that doesn't have enough left does something else.
+`stamina` is how much of that a monster can have. It only matters for how much a drain takes.
+`translucency` is how transparent the monster is, from 0 to 1. `monster_textures` has the textures that a monster has instead of
 those of its setup: on this `part` of the body, `new` takes the place of `old`. The IDs are
 without the 0x05000000 that they start with.
 `monster_holds` has what a monster has in its hands, by the class of the `item`: a bow (no

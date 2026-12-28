@@ -17,8 +17,13 @@ use crate::skills::{ENDURANCE, STRENGTH};
 const BEAT: f64 = 5.0;
 /// What players gain each time: health, stamina and mana.
 const PLAYERS: [f64; VITALS_COUNT] = [0.3, 3.0, 1.0];
-/// How much health monsters gain each time. Both of those that there are have the same.
-pub(crate) const MONSTERS: f64 = 0.067;
+/// What monsters gain each time.
+///
+/// The one for health is from ACE World, where the first two monsters have the same. The others
+/// are from what players saw who examined the same Mud Golem or Small Shadow Child several times
+/// in a fight: 1 mana about every 5 seconds, and 2 or 3 stamina. In ACE
+/// World, it's 5 stamina and 2 mana for golems, and 2.5 and 1 for the children.
+pub(crate) const MONSTERS: [f64; VITALS_COUNT] = [0.067, 2.5, 1.0];
 
 /// When someone gains something next, and what they have of it so far.
 #[derive(Clone, Copy, Debug, Default)]

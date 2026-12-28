@@ -13,7 +13,8 @@
 //! of level I. ACE World has Shock Wave II, but with 2%, Shock Wave I and Acid Stream I with
 //! 6% each, and Drain Stamina Other I. So the spells here are those of the captures, each
 //! with the 6% that ACE World has for the ones of level I. TODO: Whether they cast Drain
-//! Stamina Other I in retail isn't known, and here, they don't.
+//! Stamina Other I in retail isn't known, and here, they don't: 16 of their 17 casts threw a
+//! bolt, and a player resisted the last one, so nobody read what it was.
 //!
 //! Two quests count them. For the one of Aun Akuarea, see `npc_emotes::aun_akuarea`: in the
 //! captures, only those who had it read how many they killed. The other counts all kills
@@ -27,7 +28,7 @@ use crate::stamps::{SLUDGE_LORD_COUNTER, SLUDGE_LORD_TOTAL, temporary_limit};
 
 /// The Sludge Lord, from what it has in common with the Mud Golem.
 pub(super) fn monster(golem: MonsterRecord) -> MonsterRecord {
-    // Acid Stream II and Shock Wave II. The golem has two spells as well.
+    // Acid Stream II and Shock Wave II, like the golem's first two
     let spells = [59, 65].into_iter().zip(golem.spells);
     let spells = spells.map(|(spell, known)| KnownSpellRecord { spell, ..known });
     let quests = [(SLUDGE_LORD_COUNTER, 0), (SLUDGE_LORD_TOTAL, 1)];
@@ -42,6 +43,8 @@ pub(super) fn monster(golem: MonsterRecord) -> MonsterRecord {
         name: "Mud Golem Sludge Lord".into(),
         level: 20,
         health: 270,
+        stamina: 290,
+        mana: 230,
         melee_defense: 23,
         missile_defense: 34,
         magic_defense: 55,

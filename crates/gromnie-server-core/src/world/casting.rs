@@ -59,7 +59,7 @@ impl World {
 
 /// What these spells do to health: `Health` in ACE's `DamageType`, which asheron-rs
 /// doesn't have.
-const LOST_HEALTH: DamageType = DamageType::from_bits_retain(0x80);
+pub(super) const LOST_HEALTH: DamageType = DamageType::from_bits_retain(0x80);
 
 /// Why a spell can't be cast.
 #[derive(Clone, Debug, PartialEq)]
@@ -577,7 +577,7 @@ impl State {
     }
 
     /// Someone with a lot of news waiting misses it.
-    fn tell_target(&mut self, target: u32, text: String) {
+    pub(super) fn tell_target(&mut self, target: u32, text: String) {
         if let Some(session) = self.sessions.get_mut(&target)
             && session.fights.len() < MAX_WAITING
         {
@@ -593,7 +593,7 @@ pub(crate) fn count(points: u32) -> String {
     }
 }
 
-fn effect(on: u32, script: i32, speed: f32) -> Fight {
+pub(super) fn effect(on: u32, script: i32, speed: f32) -> Fight {
     Fight::Effect { on, script, speed }
 }
 

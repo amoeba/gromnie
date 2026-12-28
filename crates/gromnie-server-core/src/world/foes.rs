@@ -17,7 +17,7 @@ use super::chases::{GETTING_READY, Walk, Whereabouts};
 use super::clinging::Cling;
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING, Strike, is_due, since};
-use super::monster_archery::Archer;
+use super::monster_archery::PAUSE;
 use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
@@ -57,8 +57,8 @@ pub(super) enum Stage {
         lands: Option<f64>,
         ends: f64,
     },
-    /// It casts a spell. The bolt leaves at the first time, unless it did already, and it's
-    /// over at the second one.
+    /// It casts a spell. That works at the first time, unless it did already, and it's over at
+    /// the second one.
     Casting {
         target: u32,
         spell: Arc<KnownSpell>,
@@ -100,6 +100,12 @@ impl Living {
         state.sequences.position = self.positions;
         state.run_rate = self.monster.legs.run_rate;
         state
+    }
+
+    /// Lose this much stamina. In the captures, each swing and each attack on it cost monsters
+    /// about one point, and each shot two.
+    pub(super) fn tire(&mut self, cost: u32) {
+        self.stamina = self.stamina.saturating_sub(cost);
     }
 
     /// Start with another motion. Clients also hear where it is.
@@ -216,7 +222,10 @@ impl State {
                         ..
                     },
                 ) if is_due(*ends, now) => {
-                    let (last, next) = (*target, since(*ends, now) + pause());
+                    let last = *target;
+                    // Those with a bow always stand there as long as before a shot.
+                    let pause = living.archer.as_ref().map_or_else(pause, |_| PAUSE);
+                    let next = since(*ends, now) + pause;
                     self.wait(id, next, Some(last));
                 }
                 Some(Stage::Reloading { until, last }) if is_due(*until, now) => {
@@ -280,7 +289,13 @@ impl State {
 
     /// Swing at a player, shoot at them or cast a spell at them, as the monster has planned.
     pub(super) fn attack(&mut self, id: u32, target: u32, at: f64) {
-        if !self.turns_to(id, target, at) {
+        let Some(living) = self.monsters.get(id) else {
+            return;
+        };
+        if living.archer.as_ref().is_some_and(|it| !it.is_ready()) {
+            // In the captures, it also did that before spells: 121 of 121 times.
+            self.reload(id, Some(target), at);
+        } else if !self.turns_to(id, target, at) {
             self.begin_attack(id, target, at);
         }
     }
@@ -293,13 +308,8 @@ impl State {
         let Some((living, there)) = self.monsters.get_mut(id).zip(there) else {
             return false;
         };
-        let turns_first = match living.plan() {
-            // Clients turn it during the swing.
-            Plan::Swing => false,
-            // It takes the arrow into its hand first.
-            Plan::Shoot => living.archer.as_ref().is_some_and(Archer::is_ready),
-            Plan::Cast(_) => true,
-        };
+        // Clients turn it during a swing.
+        let turns_first = !matches!(living.plan(), Plan::Swing);
         let here = living.monster.position;
         let angle = here.angle_to(&there);
         if !turns_first || angle < SMALLEST_TURN {
@@ -396,6 +406,7 @@ impl State {
             state: living.moves(true),
             clings,
         };
+        living.tire(1);
         living.cling = clings.then(|| Cling::to(target, at));
         living.stage = Some(Stage::Swinging {
             target,

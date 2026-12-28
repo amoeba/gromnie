@@ -1,21 +1,27 @@
-//! How monsters cast spells: a bolt of War Magic now and then instead of a swing.
+//! How monsters cast spells: now and then instead of a swing or a shot, they throw a bolt of War
+//! Magic or drain stamina.
 //!
-//! They turn to their target and hold out their arms, the bolt leaves a moment later, and they stand again.
-//! `flights` has the rest. `foes` and `chases` decide whom they fight.
+//! They turn to their target and hold out their arms, the spell works a moment later, and they
+//! stand again. `flights` has the rest about bolts. `foes` and `chases` decide whom they fight.
 //!
-//! TODO: Mana. In ACE, a monster that doesn't have enough anymore stops casting.
+//! Each spell takes as much of their mana as it takes from a player's. As in ACE, a monster that
+//! doesn't have enough for one attacks in another way. No capture shows one that ran out: they
+//! never missed more than 16 of 100.
 //!
 //! TODO: Retail aimed ahead of players who moved.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use asheron_rs::enums::Sound;
+
 use super::State;
-use super::casting::Spells;
+use super::casting::{LOST_HEALTH, Spells, count, effect};
 use super::examine::roll;
 use super::fights::{Fight, MAX_WAITING};
 use super::flights::{Load, Throw};
 use super::foes::Stage;
+use super::healing::STAMINA;
 use super::monsters::Living;
 use crate::bolts::Bolt;
 use crate::monsters::{KnownSpellRecord, Monster};
@@ -28,7 +34,8 @@ use crate::store::{Store, StoreError};
 pub(super) struct KnownSpell {
     known: KnownSpellRecord,
     spell: SpellRecord,
-    bolt: &'static Bolt,
+    /// Without one, it drains stamina.
+    bolt: Option<&'static Bolt>,
 }
 
 /// How a monster attacks next.
@@ -54,10 +61,14 @@ impl Spells {
         let all: BTreeMap<u16, &SpellRecord> = all.iter().map(|spell| (spell.id, spell)).collect();
         let spells = monster.spells.iter().map(|known| {
             let spell = *all.get(&known.spell)?;
+            let bolt = spell.bolt();
+            if bolt.is_none() && !spell.drains_stamina() {
+                return None;
+            }
             Some(Arc::new(KnownSpell {
                 known: known.clone(),
                 spell: spell.clone(),
-                bolt: spell.bolt()?,
+                bolt,
             }))
         });
         Ok(spells.collect())
@@ -68,14 +79,14 @@ impl Living {
     /// How it attacks next. It sticks to that until it did, however long it has to run
     /// first, as in ACE. The chances are tried one after the other, as in its `TryRollSpell`.
     pub(super) fn plan(&mut self) -> Plan {
-        let spells = &self.spells;
+        let (spells, mana) = (&self.spells, self.mana);
         let usual = if self.archer.is_some() {
             Plan::Shoot
         } else {
             Plan::Swing
         };
         let plan = self.plan.get_or_insert_with(|| {
-            let mut spells = spells.iter();
+            let mut spells = spells.iter().filter(|it| it.spell.mana <= mana);
             let spell = spells.find(|it| roll() < f64::from(it.known.chance));
             spell.map_or(usual, |spell| Plan::Cast(spell.clone()))
         });
@@ -117,9 +128,12 @@ impl State {
         self.show_fight(&here, None, &Fight::Casts { monster: id, state });
     }
 
-    /// The bolt leaves, and the monster stands again. Nothing leaves if the player died
-    /// or left.
+    /// The spell works, and the monster stands again. Nothing happens if the player died or
+    /// left.
     pub(super) fn throw_at(&mut self, id: u32, target: u32, spell: &KnownSpell, now: f64) {
+        if let Some(living) = self.monsters.get_mut(id) {
+            living.mana = living.mana.saturating_sub(spell.spell.mana);
+        }
         let Some(monster) = self.monsters.living(id) else {
             return;
         };
@@ -127,14 +141,18 @@ impl State {
         if self.may_attack(id, target).is_err() {
             // There's nobody to throw it at.
         } else if self.is_in_range(id, target, spell) {
-            let throw = Throw {
-                by: id,
-                target,
-                spell: spell.spell.clone(),
-                bolt: spell.bolt,
-                skill,
-            };
-            self.launch(now, &here, Load::Bolt(throw));
+            if let Some(bolt) = spell.bolt {
+                let throw = Throw {
+                    by: id,
+                    target,
+                    spell: spell.spell.clone(),
+                    bolt,
+                    skill,
+                };
+                self.launch(now, &here, Load::Bolt(throw));
+            } else {
+                self.drain(now, id, target, &spell.spell);
+            }
         } else if let Some(session) = self.sessions.get_mut(&target)
             && session.fights.len() < MAX_WAITING
         {
@@ -145,6 +163,47 @@ impl State {
             let state = living.moves(true);
             self.show_fight(&here, None, &Fight::Roused { monster: id, state });
         }
+    }
+
+    /// The monster takes stamina from a player, but only as much as it can use. The player also
+    /// sees and reads about it if that's nothing, as in the captures.
+    fn drain(&mut self, now: f64, id: u32, target: u32, spell: &SpellRecord) {
+        let monster = self.monsters.living(id);
+        let monster = monster.map(|it| (it.name.clone(), it.war_magic));
+        // Nothing resists this but Magic Defense, so the kind of damage doesn't matter.
+        let hit = self.target(now, target, LOST_HEALTH);
+        let Some(((name, skill), hit)) = monster.zip(hit) else {
+            return;
+        };
+        if self.is_shielded(target) {
+            return;
+        }
+        if self.resists(&name, target, skill, hit.magic_defense) {
+            let sound = Sound::ResistSpell;
+            self.show_fight(&hit.place, None, &Fight::Sound { by: target, sound });
+            return;
+        }
+        let session = self.sessions.get(&target);
+        let points = session.map_or(0, |it| it.details.traits.vitals[STAMINA]);
+        let Some(living) = self.monsters.get_mut(id) else {
+            return;
+        };
+        let missing = living.monster.max_stamina.saturating_sub(living.stamina);
+        let [lost, gained] = spell.moved(points, missing);
+        living.stamina += gained;
+        self.tire(now, target, lost);
+        let seen = effect(target, spell.script as i32, spell.intensity());
+        self.show_fight(&hit.place, None, &seen);
+        // Also the two spaces are from the captures.
+        let lost = match lost {
+            0 => "fail to affect your  stamina".into(),
+            _ => format!("lose {} of stamina", count(lost)),
+        };
+        let spell = &spell.name;
+        self.tell_target(
+            target,
+            format!("You {lost} due to {name} casting {spell} on you"),
+        );
     }
 }
 
@@ -226,13 +285,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_golem_casts_as_often_as_in_ace() {
-        let world = world(1.0, |golem| golem.attacks.truncate(1)).await;
+        let world = world(1.0, |golem| {
+            golem.attacks.truncate(1);
+            golem.spells.truncate(3);
+            golem.mana = 1_000_000;
+        })
+        .await;
         let mut player = play(&world);
         let seen = pass(&world, &mut player, 0.0, 10_000.0);
         let (casts, swings) = (count(&seen, is_cast), count(&seen, is_swing));
         let share = casts as f64 / (casts + swings) as f64;
-        // 6% for each of two spells
-        assert!((0.09..0.14).contains(&share), "{casts} and {swings}");
+        // 6% for each of two spells, and 2% for the third
+        assert!((0.11..0.16).contains(&share), "{casts} and {swings}");
         // The last one may not have left yet.
         let casting = world.lock().monsters.get(golem_id()).unwrap().stage.clone();
         let is_open = matches!(casting, Some(Stage::Casting { lands: Some(_), .. }));
@@ -367,6 +431,79 @@ mod tests {
         kill(&world, now + 0.1);
         let seen = pass(&world, &mut player, now + 0.1, now + 10.0);
         assert_eq!(count(&seen, is_cast), 0, "{seen:?}");
+    }
+
+    /// What the golem has of this.
+    fn has(world: &World, vital: fn(&Living) -> u32) -> u32 {
+        vital(world.lock().monsters.get(golem_id()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn each_spell_costs_a_golem_mana_that_comes_back() {
+        let world = world(10.0, |golem| {
+            golem.spells.retain(|it| it.spell == 65);
+            golem.spells[0].chance = 1.0;
+        })
+        .await;
+        let mut player = play(&world);
+        let mut now = 0.0;
+        while count(&pass(&world, &mut player, now, now + 0.1), is_cast) == 0 {
+            now += 0.1;
+        }
+        // It costs nothing yet, as in the captures.
+        assert_eq!(has(&world, |it| it.mana), 100);
+        pass(&world, &mut player, now + 0.1, now + 0.7);
+        assert_eq!(has(&world, |it| it.mana), 90);
+        kill(&world, now + 0.7);
+        pass(&world, &mut player, now + 0.7, now + 21.0);
+        assert_eq!(has(&world, |it| it.mana), 94);
+    }
+
+    #[tokio::test]
+    async fn a_golem_loses_stamina_when_it_swings() {
+        let world = world(1.0, |golem| golem.spells.clear()).await;
+        let mut player = play(&world);
+        let mut now = 0.0;
+        while count(&pass(&world, &mut player, now, now + 0.1), is_swing) == 0 {
+            now += 0.1;
+        }
+        assert_eq!(has(&world, |it| it.stamina), 120);
+    }
+
+    /// Once, a player read in the captures that they had lost 3 points of stamina.
+    #[tokio::test]
+    async fn a_golem_drains_as_much_stamina_as_it_can_use() {
+        let mut spells = crate::spells::temporary().into_iter();
+        let drain = spells.find(|it| it.id == 1249).unwrap();
+        // What the golem misses, what the player has and loses, and what the golem gets
+        for (missing, points, lost, gained) in [
+            (0, 200, 0, 0),
+            (6, 200, 3, 6),
+            (100, 200, 20, 40),
+            (121, 1000, 30, 60),
+        ] {
+            let world = world(5.0, |_| {}).await;
+            let mut player = play(&world);
+            let mut state = world.lock();
+            state.monsters.get_mut(golem_id()).unwrap().stamina -= missing;
+            let traits = &mut state.sessions.get_mut(&1).unwrap().details.traits;
+            traits.vitals[STAMINA] = points;
+            state.drain(0.1, golem_id(), 1, &drain);
+            let left = state.sessions[&1].details.traits.vitals[STAMINA];
+            assert_eq!(points - left, lost, "with {missing}");
+            drop(state);
+            assert_eq!(has(&world, |it| it.stamina), 121 - missing + gained);
+            let told = player.look(0.1).into_iter().find_map(|it| match it {
+                Sighting::Fight(Fight::Magic(text)) => Some(text),
+                _ => None,
+            });
+            let lost = match lost {
+                0 => "fail to affect your  stamina".into(),
+                _ => format!("lose {lost} points of stamina"),
+            };
+            let text = format!("You {lost} due to Mud Golem casting Drain Stamina Other I on you");
+            assert_eq!(told, Some(text));
+        }
     }
 
     #[tokio::test]

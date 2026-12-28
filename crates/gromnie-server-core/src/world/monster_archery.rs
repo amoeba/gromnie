@@ -27,7 +27,7 @@ use crate::store::{Store, StoreError};
 /// How long a monster stands there with the next arrow in its hand before it aims, in
 /// seconds. In the captures of Small Shadow Children, it was 1.45 in the middle, and that
 /// includes up to a tenth of a second until the server did it.
-const PAUSE: f64 = 1.4;
+pub(super) const PAUSE: f64 = 1.4;
 
 /// What it shoots with.
 #[derive(Debug)]
@@ -47,7 +47,8 @@ pub(super) struct Archer {
     bow: Bow,
     /// What clients see in its hands: the bow always, and the arrow while it's ready.
     ///
-    /// TODO: It never runs out of arrows.
+    /// It never runs out of arrows. In the captures, the stack kept its number, which was around
+    /// 20, after up to 11 shots.
     items: [Item; 2],
     is_nocked: bool,
 }
@@ -175,7 +176,7 @@ impl Presence {
 }
 
 impl State {
-    /// Shoot at a player, or first put an arrow on the bow.
+    /// Aim at a player.
     pub(super) fn shoot_at(&mut self, id: u32, target: u32, at: f64) {
         let player = self.target(at, target, DamageType::PIERCING);
         let Some(living) = self.monsters.get_mut(id) else {
@@ -185,10 +186,6 @@ impl State {
             living.stage = None;
             return;
         };
-        if !archer.is_nocked {
-            self.reload(id, Some(target), at);
-            return;
-        }
         let ballistics = archer.bow.ballistics;
         let here = living.monster.position.facing(&player.place);
         Arc::make_mut(&mut living.monster).position = here;
@@ -222,6 +219,7 @@ impl State {
         let height = height.unwrap_or(AttackHeight::Medium);
         let shot = Shot::by_monster(&living.monster, target, height, &archer.bow);
         let here = living.monster.position;
+        living.tire(2);
         self.reload(id, Some(target), at);
         if let Some(sound) = Launcher::Bow.sound() {
             self.show_fight(&here, None, &Fight::Sound { by: id, sound });
@@ -231,7 +229,7 @@ impl State {
     }
 
     /// Start to put an arrow on the bow.
-    fn reload(&mut self, id: u32, last: Option<u32>, at: f64) {
+    pub(super) fn reload(&mut self, id: u32, last: Option<u32>, at: f64) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -294,6 +292,7 @@ mod tests {
             y,
             z,
             melee_attack: 100_000,
+            spells: Vec::new(),
             ..child
         }
     }
