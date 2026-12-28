@@ -338,7 +338,8 @@ Players can own the 8 cottages of Evensong Settlement:
   everyone, and `@house hooks on` shows them again. While they're hidden, the owner can't
   use the others either. No more than 25 hooks of a cottage can be in use. Once they are,
   the empty ones are hidden, too, until something is taken off. For that, the owner has to
-  show them first. All of this is as in retail.
+  show them first. All of this is as in retail. The next owner starts with visible hooks,
+  which is our choice.
 - **Rent:** 30,000 pyreals every 30 days, as in retail. The first period starts when the
   house is bought. Anyone who gets to the crystal can pay, also in parts, but not for
   the next period yet. An account whose rent isn't paid is warned whenever it enters the
