@@ -262,12 +262,10 @@ impl Connection {
         outputs
     }
 
-    /// Add the spells of what the character wears to stats from the store, which doesn't know
-    /// them.
+    /// Add the spells of what a character wears to its stats from the store, which doesn't know
+    /// them. It can be that of another player.
     pub(super) fn add_worn_spells(&self, character_id: u32, stats: &mut CharacterStats) {
-        let (own, _) = self.actor_identity();
-        if let Some(presence) = self.presence.as_ref().filter(|_| character_id == own) {
-            stats.enchantments.set_worn(presence.worn_spells());
-        }
+        let worn = self.world.worn_spells(character_id);
+        stats.enchantments.set_worn(worn);
     }
 }

@@ -46,6 +46,13 @@ impl World {
     pub(crate) fn age_of(&self, character: u32, now: f64) -> Option<u32> {
         self.lock().sessions.get(&character)?.details.age(now)
     }
+
+    /// The spells of items that work on a character. None if it isn't in the world.
+    pub(crate) fn worn_spells(&self, character: u32) -> Vec<Enchantment> {
+        let state = self.lock();
+        let stats = state.sessions.get(&character).map(|it| &it.details.stats);
+        stats.map_or_else(Vec::new, |it| it.enchantments.worn().to_vec())
+    }
 }
 
 impl Presence {
@@ -95,15 +102,6 @@ impl Presence {
             ended = stats.enchantments.keep_worn(|item| working.contains(&item));
         });
         ended
-    }
-
-    /// The spells of items that work on the character.
-    pub(crate) fn worn_spells(&self) -> Vec<Enchantment> {
-        let state = self.world();
-        let session = state
-            .as_ref()
-            .and_then(|it| it.sessions.get(&self.character));
-        session.map_or_else(Vec::new, |it| it.details.stats.enchantments.worn().to_vec())
     }
 
     /// The spells of an item, if the character wears it, or if someone in sight has it in

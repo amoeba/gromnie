@@ -750,6 +750,8 @@ impl Connection {
                             return outputs;
                         };
                         let working = self.working_items(&items, age).await;
+                        // Those of an older session, which can still be in the world.
+                        stats.enchantments.set_worn(Vec::new());
                         for (_, spells) in &working {
                             for spell in &spells.on_wearer {
                                 stats.enchantments.wear(spell.clone());

@@ -193,6 +193,23 @@ async fn they_still_work_after_coming_back() {
     assert_eq!(heard(&received), expected);
 }
 
+/// The character is still in the world then.
+#[tokio::test]
+async fn another_client_that_takes_over_knows_each_spell_once() {
+    let test = Test::new().await;
+    let helm = test.fill(&[NewItem::new(HELM, 1)]).await[0];
+    let mut first = test.play().await;
+    first.send(wear(helm, EquipMask::HEAD)).await;
+    let mut second = test.server.log_in("alice").await;
+    let received = second.enter(test.ari).await;
+    let described = events(&received, GameEvent::LoginPlayerDescription as u32);
+    let described: LoginPlayerDescription = read(&described[0]);
+    let registry = described.qualities.enchantments.unwrap();
+    let list = registry.creature_spells.unwrap().list;
+    let spells: Vec<_> = list.iter().map(|it| (it.id.id.0, it.id.layer)).collect();
+    assert_eq!(spells, [(FOCUS, 1), (WILLPOWER, 1)]);
+}
+
 /// Arcane Lore is a third of the focus and 5 from training, and the trinket needs 15.
 #[tokio::test]
 async fn a_better_attribute_counts_for_skills() {
