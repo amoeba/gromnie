@@ -226,6 +226,9 @@ impl FixtureRecord {
 /// TODO: These are temporary, until there's data for all of them.
 pub fn temporary() -> Vec<FixtureRecord> {
     type Place = (u32, [f32; 3], [f32; 2]);
+    /// All doors in the captures had these flags while they were closed, and some had more.
+    const DOOR_STATE: PhysicsState =
+        PhysicsState::REPORT_COLLISION.union(PhysicsState::HAS_PHYSICS_BSP);
     /// Retail numbered them in the order of their IDs.
     const FIRST_HOUSE: u32 = 127;
     // Each has its cell in the landblock, its place, and which way it faces.
@@ -392,7 +395,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
         let door = FixtureRecord {
             motions: 0x0900_0202,
             sounds: 0x2000_0023,
-            state: 0x0001_0008,
+            state: DOOR_STATE.bits(),
             ..plain(412, DOOR, "Door", 0x0200_19FF, 0x1317)
         };
         place(id, at, door)
@@ -468,7 +471,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
         id: 0x7016_2012,
         motions: 0x0900_0016,
         sounds: 0x2000_0022,
-        state: 0x0001_0018,
+        state: (DOOR_STATE | PhysicsState::IGNORE_COLLISION).bits(),
         burden: 500,
         cell: 0x0162_018E,
         x: 90.0,
