@@ -1,12 +1,11 @@
 //! How monsters cast spells: a bolt of War Magic now and then instead of a swing.
 //!
-//! They hold out their arms, the bolt leaves a moment later, and they stand again.
+//! They turn to their target and hold out their arms, the bolt leaves a moment later, and they stand again.
 //! `flights` has the rest. `foes` and `chases` decide whom they fight.
 //!
 //! TODO: Mana. In ACE, a monster that doesn't have enough anymore stops casting.
 //!
-//! TODO: Retail aimed ahead of players who moved. In retail, monsters also turned to their
-//! target first, while here they face it at once, as with a swing.
+//! TODO: Retail aimed ahead of players who moved.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -151,6 +150,10 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::FRAC_1_SQRT_2;
+
+    use asheron_rs::enums::DamageType;
+
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
@@ -158,6 +161,7 @@ mod tests {
     use crate::monsters::{MonsterRecord, temporary};
     use crate::movement::Position;
     use crate::store::{MemoryStore, Played};
+    use crate::world::player_deaths::Blow;
     use crate::world::{Presence, Sighting, World};
 
     /// A world with a golem that stands so many meters from where players enter.
@@ -263,6 +267,106 @@ mod tests {
         let first = seen.iter().find(|it| is_cast(it) || is_swing(it));
         assert!(first.is_some_and(is_swing), "{seen:?}");
         assert!(count(&seen, is_cast) > 0);
+    }
+
+    /// The player dies of something else.
+    fn kill(world: &World, now: f64) {
+        let blow = Blow {
+            by: golem_id(),
+            name: "Mud Golem",
+            kind: DamageType::BLUDGEONING,
+            is_critical: false,
+        };
+        world.lock().hurt_player(now, 1, u32::MAX, &blow);
+    }
+
+    fn is_turn(fight: &Fight) -> bool {
+        matches!(fight, Fight::Turn { .. })
+    }
+
+    /// How long the golem turned before it cast. It has to turn halfway around.
+    fn time_to_turn(world: &World, player: &mut Presence, from: f64) -> f64 {
+        let mut now = from;
+        let mut next = |is_one: fn(&Fight) -> bool| {
+            loop {
+                let seen = pass(world, player, now, now + 0.1);
+                now += 0.1;
+                assert!(now < from + 20.0);
+                if count(&seen, is_one) > 0 {
+                    return now;
+                }
+            }
+        };
+        let begins = next(is_turn);
+        next(is_cast) - begins
+    }
+
+    /// In the captures, golems that had run in the same fight turned 1.2 to 1.5 times as fast.
+    #[tokio::test]
+    async fn a_golem_that_has_run_turns_faster() {
+        for (has_run, seconds) in [(false, 1.047), (true, 0.698)] {
+            let world = world(10.0, |golem| {
+                golem.spells[0].chance = 1.0;
+                // East, away from the player
+                (golem.qw, golem.qz) = (FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
+            })
+            .await;
+            let mut player = play(&world);
+            pass(&world, &mut player, 0.0, 0.1);
+            world.lock().monsters.get_mut(golem_id()).unwrap().has_run = has_run;
+            let took = time_to_turn(&world, &mut player, 0.1);
+            assert!((took - seconds).abs() < 0.11, "{took}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_golem_only_turns_faster_until_it_is_calm() {
+        let world = world(10.0, |golem| golem.spells.clear()).await;
+        let mut player = play(&world);
+        pass(&world, &mut player, 0.0, 5.0);
+        assert!(world.lock().monsters.get(golem_id()).unwrap().has_run);
+        // It goes home, and the player comes back to life later.
+        kill(&world, 5.0);
+        let calms_down = (0..300).any(|step| {
+            let now = 5.0 + f64::from(step) / 10.0;
+            pass(&world, &mut player, now, now + 0.1);
+            let state = world.lock();
+            let golem = state.monsters.get(golem_id()).unwrap();
+            assert!(golem.is_roused || !golem.has_run);
+            !golem.is_roused
+        });
+        assert!(calms_down);
+    }
+
+    #[tokio::test]
+    async fn a_golem_that_comes_back_to_life_has_not_run() {
+        let world = world(10.0, |golem| golem.spells.clear()).await;
+        let mut player = play(&world);
+        pass(&world, &mut player, 0.0, 5.0);
+        let mut state = world.lock();
+        assert!(state.monsters.get(golem_id()).unwrap().has_run);
+        state.hurt_monster(5.0, 1, golem_id(), 1000);
+        let golem = state.monsters.get_mut(golem_id()).unwrap();
+        golem.revive();
+        assert!(golem.is_alive() && !golem.has_run);
+    }
+
+    #[tokio::test]
+    async fn a_golem_does_not_cast_at_someone_who_died_while_it_turned() {
+        let world = world(10.0, |golem| {
+            golem.spells[0].chance = 1.0;
+            (golem.qw, golem.qz) = (FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
+        })
+        .await;
+        let mut player = play(&world);
+        let mut now = 0.0;
+        while count(&pass(&world, &mut player, now, now + 0.1), is_turn) == 0 {
+            now += 0.1;
+            assert!(now < 10.0);
+        }
+        kill(&world, now + 0.1);
+        let seen = pass(&world, &mut player, now + 0.1, now + 10.0);
+        assert_eq!(count(&seen, is_cast), 0, "{seen:?}");
     }
 
     #[tokio::test]

@@ -230,7 +230,7 @@ impl Living {
     }
 
     /// Come back as it was placed.
-    fn revive(&mut self) {
+    pub(super) fn revive(&mut self) {
         self.monster = self.placed.clone();
         self.health = self.monster.max_health;
         self.fate = Fate::Alive;
@@ -239,6 +239,7 @@ impl Living {
         self.put_arrow_away();
         self.cling = None;
         self.is_roused = false;
+        self.has_run = false;
         self.provoked_by.clear();
         self.regeneration = Regeneration::default();
         self.harm = Harm::default();

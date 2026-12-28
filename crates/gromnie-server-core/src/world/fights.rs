@@ -331,6 +331,7 @@ impl Fight {
             | Self::OnItsWay { monster, .. }
             | Self::Calmed { monster, .. }
             | Self::Died { monster, .. } => knows(monsters.get(monster)),
+            Self::Turn { by, .. } if monsters.contains_key(by) => knows(monsters.get(by)),
             Self::Swing(Strike { by, state, .. })
             | Self::Approach { by, state, .. }
             | Self::Turn { by, state, .. }

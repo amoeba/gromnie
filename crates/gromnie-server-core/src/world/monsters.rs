@@ -41,6 +41,8 @@ pub(super) struct Living {
     pub(super) plan: Option<Plan>,
     /// Whether it's in the stance for fighting.
     pub(super) is_roused: bool,
+    /// Whether it ran at someone since it was calm: then it turns faster.
+    pub(super) has_run: bool,
     /// The number of its latest motion.
     pub(super) motions: u16,
     /// How often clients were told where it is.
@@ -228,6 +230,7 @@ impl World {
                 archer,
                 plan: None,
                 is_roused: false,
+                has_run: false,
                 motions: 0,
                 positions: 0,
                 idles_at: 0.0,
