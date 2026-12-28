@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, CurVitalId, DamageType, EquipMask, GameAction, GameEvent,
-    PhysicsState, Placement, SkillId, Sound, StanceMode, WeenieError,
+    ParentLocation, PhysicsState, Placement, SkillId, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -35,6 +35,7 @@ const CROSSBOW: u32 = 12749;
 const QUARREL: u32 = 31716;
 const ATLATL: u32 = 12746;
 const DART: u32 = 31715;
+const THROWING_DAGGER: u32 = 315;
 
 /// Places in `CharacterStats::attributes`
 const STRENGTH: usize = 0;
@@ -161,15 +162,26 @@ fn event(payload: &[u8]) -> Option<Seen> {
     })
 }
 
-/// Everything but the numbers of the flight is what retail sent for such an arrow.
+/// Everything but the numbers of the flight is what retail sent for such an arrow. All 237
+/// Throwing Daggers in flight spun twice a second.
 fn check_arrow(object: &ItemCreateObject) {
     let body = &object.physics_description;
+    let about = &object.weenie_description;
+    if about.name == "Throwing Dagger" {
+        assert_eq!((body.flags, body.state.bits()), (0x0002_9B15, 0x0002_0648));
+        let spin = body.omega.as_ref().unwrap();
+        assert!((spin.x - 12.566).abs() < 0.001 && (spin.y, spin.z) == (0.0, 0.0));
+        assert_eq!(body.animation_frame, Some(Placement::MissileFlight as u32));
+        assert_eq!((body.friction, body.elasticity), (Some(1.0), Some(0.0)));
+        assert_eq!(about.stack_size, Some(1));
+        assert_eq!(about.valid_slots, Some(EquipMask::MISSILE_WEAPON));
+        return;
+    }
     assert_eq!(body.flags, 0x0002_9B05);
     assert_eq!(body.state.bits(), 0x0002_0748);
     assert!(body.state.contains(PhysicsState::GRAVITY));
     assert_eq!(body.animation_frame, Some(Placement::MissileFlight as u32));
     assert_eq!((body.friction, body.elasticity), (Some(1.0), Some(0.0)));
-    let about = &object.weenie_description;
     // Without the one for hooks in houses
     assert_eq!(about.header, 0x0021_3318);
     let names = ["Arrow", "Quarrel", "Atlatl Dart"];
@@ -269,6 +281,40 @@ impl Archer {
         };
         let ready = archer.pass(2.0).await;
         assert!(ready.contains(&Nocked(arrows)), "{ready:?}");
+        archer
+    }
+
+    /// Ari with this many daggers to throw. They're in the hand from the start.
+    async fn thrower(monsters: &[MonsterRecord], daggers: u32, has_shield: bool) -> Self {
+        let store = MemoryStore::new().with_monsters(monsters.to_vec());
+        let test = Test::with_store(store).await;
+        let me = test.ari;
+        let saved = test.store.inner.save_stats(me, &marksman()).await;
+        saved.unwrap();
+        let arrows = test.give(THROWING_DAGGER, daggers).await;
+        let shield = test.give(BUCKLER, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(stand_at(1, SPAWN)).await;
+        ari.send(wear(arrows, EquipMask::MISSILE_WEAPON)).await;
+        if has_shield {
+            ari.send(wear(shield, EquipMask::SHIELD)).await;
+        }
+        let mut archer = Self {
+            test,
+            ari,
+            me,
+            arrows,
+        };
+        let stance = if has_shield {
+            StanceMode::ThrownShieldCombat
+        } else {
+            StanceMode::ThrownWeaponCombat
+        };
+        let ready = archer.send(change_mode(CombatMode::MISSLE)).await;
+        assert_eq!(ready, [Stands(me, stance)]);
+        // Nothing to reload, and nothing changes in the hand.
+        assert_eq!(archer.pass(2.0).await, []);
         archer
     }
 
@@ -422,6 +468,140 @@ async fn an_atlatl_throws_darts() {
     let ready = archer.pass(0.06).await;
     let expected = [Stands(me, StanceMode::AtlatlCombat), Nocked(darts)];
     assert_eq!(ready[..2], expected);
+}
+
+/// The stack is gone from the hand while the thrower takes the next one, as in the
+/// captures.
+#[tokio::test]
+async fn throwing_a_dagger_uses_up_one_of_those_in_the_hand() {
+    for has_shield in [false, true] {
+        let dummy = dummy(5.0);
+        let monsters = std::slice::from_ref(&dummy);
+        let mut archer = Archer::thrower(monsters, 20, has_shield).await;
+        let (me, daggers) = (archer.me, archer.arrows);
+        let aims = archer.send(shoot(dummy.id, 0.0)).await;
+        assert_eq!(aims[0], Does(me, Command::AimLevel));
+        assert_eq!(archer.pass(0.39).await, []);
+        let shot = archer.pass(0.02).await;
+        assert_eq!(shot[0], Does(me, Command::Reload));
+        assert!(shot.iter().any(|it| matches!(it, Flies(_))), "{shot:?}");
+        assert!(!shot.iter().any(|it| matches!(it, Sound(..))), "{shot:?}");
+        assert!(shot.contains(&Taken(daggers)), "{shot:?}");
+        assert!(shot.contains(&Left(daggers, 19)), "{shot:?}");
+
+        // With quickness 10 and the dagger's time of 10: 0.667 s at 0.97 times the speed
+        let reloads = archer.pass(0.66).await;
+        assert!(!reloads.contains(&Nocked(daggers)), "{reloads:?}");
+        let hits = |it: &Seen| matches!(it, Hit(DamageType::PIERCING, _));
+        assert!(reloads.iter().any(hits), "{reloads:?}");
+        let ready = archer.pass(0.08).await;
+        assert!(
+            matches!(ready[..2], [Stands(..), Nocked(id)] if id == daggers),
+            "{ready:?}"
+        );
+        let waits = archer.pass(0.9).await;
+        assert!(!waits.contains(&Done(0)), "{waits:?}");
+        let done = archer.pass(0.1).await;
+        assert!(done.contains(&Done(0)), "{done:?}");
+    }
+}
+
+#[tokio::test]
+async fn everyone_near_sees_the_hand_of_a_thrower() {
+    let dummy = dummy(5.0);
+    let mut archer = Archer::thrower(std::slice::from_ref(&dummy), 20, false).await;
+    let (me, daggers) = (archer.me, archer.arrows);
+    let mut bo = archer.enter("bo", "Bo", &CharacterStats::new()).await;
+    // Whether the daggers come into the hand, or leave it
+    let changes = |received: &[Received]| -> Vec<bool> {
+        let change = |(opcode, payload): &Received| match *opcode {
+            CREATE_OBJECT => {
+                let object: ItemCreateObject = read(payload);
+                let body = object.physics_description;
+                (object.object_id.0 == daggers).then(|| {
+                    assert_eq!(body.parent_id, Some(ObjectId(me)));
+                    assert_eq!(body.parent_location, Some(ParentLocation::RightHand));
+                    true
+                })
+            }
+            0xF74A => {
+                (read::<InventoryPickupEvent>(payload).object_id.0 == daggers).then_some(false)
+            }
+            _ => None,
+        };
+        received.iter().filter_map(change).collect()
+    };
+    archer.send(shoot(dummy.id, 0.0)).await;
+    archer.pass(0.39).await;
+    assert_eq!(changes(&bo.pushed()), []);
+    archer.pass(0.1).await;
+    assert_eq!(changes(&bo.pushed()), [false]);
+    archer.pass(0.5).await;
+    assert_eq!(changes(&bo.pushed()), []);
+    archer.pass(0.2).await;
+    assert_eq!(changes(&bo.pushed()), [true]);
+}
+
+/// In the captures, 4 of 4 players heard so once they'd have had the next one in the hand.
+#[tokio::test]
+async fn throwing_the_last_dagger_ends_the_fight() {
+    for has_shield in [false, true] {
+        let dummy = dummy(5.0);
+        let monsters = std::slice::from_ref(&dummy);
+        let mut archer = Archer::thrower(monsters, 1, has_shield).await;
+        let (me, dagger) = (archer.me, archer.arrows);
+        archer.send(shoot(dummy.id, 0.0)).await;
+        let shot = archer.pass(0.41).await;
+        assert_eq!(shot[0], Does(me, Command::Reload));
+        assert!(shot.contains(&UsedUp(dagger)), "{shot:?}");
+        assert!(!shot.iter().any(|it| matches!(it, Stands(..))), "{shot:?}");
+        assert_eq!(archer.arrows_left().await, 0);
+        archer.pass(0.6).await;
+        let end = archer.pass(0.15).await;
+        let error = Error(WeenieError::YouAreOutOfAmmunition);
+        assert!(end.contains(&error), "{end:?}");
+        assert!(end.contains(&Stands(me, StanceMode::NonCombat)), "{end:?}");
+        let rest = archer.pass(3.0).await;
+        assert!(!rest.contains(&Began), "{rest:?}");
+    }
+}
+
+/// Peace, while the next one isn't in the hand yet
+#[tokio::test]
+async fn a_thrower_who_stops_has_the_daggers_in_the_hand_again() {
+    let dummy = dummy(5.0);
+    let mut archer = Archer::thrower(std::slice::from_ref(&dummy), 20, false).await;
+    let (me, daggers) = (archer.me, archer.arrows);
+    archer.send(shoot(dummy.id, 0.0)).await;
+    archer.pass(0.5).await;
+    let peace = archer.send(change_mode(CombatMode::NON_COMBAT)).await;
+    let expected = [Stands(me, StanceMode::NonCombat), Nocked(daggers)];
+    let place = |it| peace.iter().position(|seen| *seen == it);
+    assert!(expected.into_iter().map(place).is_sorted(), "{peace:?}");
+    assert!(peace.contains(&Nocked(daggers)), "{peace:?}");
+    // Otherwise, nothing changes in the hand.
+    let calm = archer.pass(2.0).await;
+    assert!(!calm.contains(&Nocked(daggers)), "{calm:?}");
+    archer.send(change_mode(CombatMode::MISSLE)).await;
+    archer.pass(1.0).await;
+    let peace = archer.send(change_mode(CombatMode::NON_COMBAT)).await;
+    assert_eq!(peace, [Stands(me, StanceMode::NonCombat)]);
+}
+
+/// The client would let them vanish from the ground otherwise.
+#[tokio::test]
+async fn a_thrower_can_drop_the_daggers_while_none_is_in_the_hand() {
+    let dummy = dummy(5.0);
+    let mut archer = Archer::thrower(std::slice::from_ref(&dummy), 20, false).await;
+    let (me, daggers) = (archer.me, archer.arrows);
+    archer.send(shoot(dummy.id, 0.0)).await;
+    archer.pass(0.5).await;
+    let dropped = archer.send(drop_item(daggers)).await;
+    assert!(!dropped.contains(&Nocked(daggers)), "{dropped:?}");
+    let rest = archer.pass(3.0).await;
+    assert!(!rest.contains(&Nocked(daggers)), "{rest:?}");
+    assert!(!rest.contains(&Taken(daggers)), "{rest:?}");
+    assert!(!rest.contains(&Does(me, Command::AimLevel)), "{rest:?}");
 }
 
 /// As in ACE: coordination counts for quarrels, and strength for darts.
