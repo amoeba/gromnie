@@ -49,6 +49,14 @@ pub(crate) struct Worn {
     pub(crate) hue: Hue,
 }
 
+impl Worn {
+    /// Whether it goes on the head and nowhere else. Hoods that belong to something bigger
+    /// don't count, as in ACE (`Creature.CalculateObjDesc`).
+    pub(crate) fn is_helm(&self) -> bool {
+        self.coverage == CoverageMask::HEAD
+    }
+}
+
 /// The clothes among a character's items that it wears, in the same order
 /// whatever order the items are in.
 pub(crate) fn worn_clothes(items: &[Item]) -> Vec<Worn> {
@@ -157,14 +165,25 @@ mod tests {
         CloObjectEffect, CloSubPalEffect, CloSubPalette, CloSubPaletteRange, CloTextureEffect,
     };
 
-    #[test]
-    fn clothes_replace_what_is_in_their_place_and_go_under_higher_layers() {
-        let worn = |coverage, clothing_id| Worn {
+    fn worn(coverage: CoverageMask, clothing_id: u32) -> Worn {
+        Worn {
             coverage,
             clothing_id,
             palette_template: 0,
             hue: Hue::of_place(0, 1),
-        };
+        }
+    }
+
+    #[test]
+    fn robes_with_hoods_are_no_helmets() {
+        let is_helm = |coverage| worn(coverage, 1).is_helm();
+        assert!(is_helm(CoverageMask::HEAD));
+        assert!(!is_helm(CoverageMask::HEAD | CoverageMask::CHEST));
+        assert!(!is_helm(CoverageMask::CHEST));
+    }
+
+    #[test]
+    fn clothes_replace_what_is_in_their_place_and_go_under_higher_layers() {
         let trousers = CoverageMask::ABDOMEN_UNDERWEAR | CoverageMask::LOWER_LEGS_UNDERWEAR;
         let outfit = vec![worn(trousers, 1), worn(CoverageMask::FEET, 2)];
         let layers = |clothes: &[Worn]| -> Vec<u32> {
