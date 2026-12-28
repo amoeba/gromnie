@@ -387,6 +387,9 @@ async fn the_database_refuses_definitions_that_cannot_be() {
         "max_uses = 0",
         "max_uses = 65536",
         "hooks = 65536",
+        "spells = ''",
+        "spells = '1482,1328'",
+        "mana_rate = -1.0",
         "temporary = 2",
     ] {
         let sql = format!("UPDATE item_definitions SET {change} WHERE class = 258");
