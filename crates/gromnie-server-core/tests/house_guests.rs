@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{ChatFragmentType, GameAction, GameEvent, S2CMessage, WeenieError};
+use asheron_rs::enums::{ChatFragmentType, GameAction, GameEvent, WeenieError};
 use common::allegiance::{events, texts, word, words};
 use common::houses::*;
 use common::*;
@@ -22,7 +22,6 @@ const BOOT_ALL: u32 = GameAction::HouseBootEveryone as u32;
 const LIST: u32 = GameAction::HouseRequestFullGuestList as u32;
 const GUESTS: u32 = GameEvent::HouseUpdateHAR as u32;
 const TEXT: u32 = 0xF7E0;
-const CREATE: u32 = S2CMessage::ItemCreateObject as u32;
 
 /// In the yard of the cottage, which only its owner and guests can be in.
 const YARD: (u32, [f32; 3]) = (0xB2B3_001F, [86.0, 150.0, 116.0]);
@@ -144,7 +143,7 @@ async fn the_client_lets_in_every_guest_and_all_characters_of_the_owner() {
         .find_map(|(id, name)| (name == "Bo").then_some(*id))
         .unwrap();
     let (_, received) = settlement.enter("Bo", bo).await;
-    let mut objects = all(&received, CREATE).into_iter();
+    let mut objects = all(&received, CREATE_OBJECT).into_iter();
     let object = objects.find(|it| word(it, 0) == HOUSE).unwrap();
     let version = 0x1000_0002_u32.to_le_bytes();
     let start = object.windows(4).position(|it| it == version).unwrap();
