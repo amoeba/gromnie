@@ -494,11 +494,12 @@ impl D1Store {
         let statements = {
             let items = item_store::move_parameters(character_id, planned);
             let [owners, before, changed] = items.map(JsValue::from);
+            let new = stamp.given()?;
             let key = [
                 character_id.into(),
                 stamp.quest.as_str().into(),
-                stamp.after.times.into(),
-                stamp.after.stamped_at.into(),
+                new.times.into(),
+                new.stamped_at.into(),
             ];
             let old = match stamp.before {
                 Some(old) => [old.times.into(), old.stamped_at.into()],
@@ -565,10 +566,11 @@ impl D1Store {
                 None => [JsValue::NULL, JsValue::NULL],
             };
             let old_stamps = stamps.map(|it| numbers(it.and_then(|stamp| stamp.before)));
-            let new_stamps = stamps.map(|it| numbers(it.map(|stamp| stamp.after)));
+            let new_stamps = hand_in.new_stamps();
+            let text = |quest: Option<&str>| quest.map_or(JsValue::NULL, JsValue::from);
             let [quest, second_quest] = &quests;
             let [[old_times, old_time], [second_times, second_time]] = &old_stamps;
-            let [mark, record, give, change, clean_up, unmark] = hand_ins::hand_in(None);
+            let [mark, record, erase, give, change, clean_up, unmark] = hand_ins::hand_in(None);
             let bind = |sql, params: &[&JsValue]| {
                 let params: Vec<_> = params.iter().copied().cloned().collect();
                 self.shard.prepare(sql).bind(&params).map_err(err)
@@ -576,10 +578,12 @@ impl D1Store {
             let contract = hand_in.contract;
             let contract = contract.map_or(JsValue::NULL, JsValue::from);
             let record_stamp = |index: usize| {
-                let [times, time] = &new_stamps[index];
-                let params = [&id, &marked, &quests[index], times, time];
-                bind(record.clone(), &params)
+                let new = new_stamps[index];
+                let [times, time] = numbers(new.map(|(_, stamp)| stamp));
+                let quest = text(new.map(|(quest, _)| quest));
+                bind(record.clone(), &[&id, &marked, &quest, &times, &time])
             };
+            let [erased, also_erased] = hand_in.erased().map(text);
             vec![
                 bind(
                     mark,
@@ -599,6 +603,7 @@ impl D1Store {
                 )?,
                 record_stamp(0)?,
                 record_stamp(1)?,
+                bind(erase, &[&id, &marked, &erased, &also_erased])?,
                 bind(give, &[&id, &marked, &contract])?,
                 bind(change, &[&id, &marked, &owners, &before, &changed])?,
                 self.shard.prepare(clean_up),
@@ -606,7 +611,7 @@ impl D1Store {
             ]
         };
         let results = self.run_batch(statements).await?;
-        let [marked, _, _, _, moved, ..] = &results[..] else {
+        let [marked, _, _, _, _, moved, ..] = &results[..] else {
             return Err(StoreError::new("a batch returned nothing"));
         };
         let marked: Vec<serde_json::Value> = marked.results().map_err(err)?;
@@ -1171,6 +1176,23 @@ impl Store for D1Store {
             let stmt = self.shard.prepare(stamps::find(None));
             let stmt = stmt.bind(&key).map_err(err)?;
             SendFuture::new(stmt.first(None)).await.map_err(err)
+        })
+    }
+
+    fn count_kill<'a>(
+        &'a self,
+        character_id: u32,
+        quest: &'a str,
+        goal: u32,
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let params = [character_id.into(), quest.into(), goal.into(), now.into()];
+            let stmt = self.shard.prepare(stamps::count_kill(None));
+            let stmt = stmt.bind(&params).map_err(err)?;
+            SendFuture::new(stmt.first(Some("times")))
+                .await
+                .map_err(err)
         })
     }
 

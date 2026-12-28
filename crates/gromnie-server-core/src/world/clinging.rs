@@ -134,7 +134,8 @@ mod tests {
     /// Next to a wall, it stands as far away from that as it's wide.
     #[tokio::test]
     async fn nobody_pushes_a_monster_into_a_wall() {
-        let shreth = crate::monsters::all().pop().unwrap();
+        let mut monsters = crate::monsters::all().into_iter();
+        let shreth = monsters.rfind(|it| it.floor != 0).unwrap();
         let (id, x) = (shreth.id, shreth.x);
         let store = MemoryStore::new().with_monsters(vec![shreth]);
         let world = World::new();
