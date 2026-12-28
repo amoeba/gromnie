@@ -102,8 +102,11 @@ async fn tinkering_gives_as_much_as_it_was_hard() {
     let test = Test::new().await;
     let stats = trained(1000, &[TINKERING]);
     test.store.inner.save_stats(test.ari, &stats).await.unwrap();
-    let ids = test.fill(&[bag(), girth(7, 0), bag()]).await;
+    let trinket = NewItem::new(TRINKET, 1);
+    let ids = test.fill(&[bag(), girth(7, 0), bag(), trinket]).await;
     let mut ari = test.play().await;
+    // Its spell doesn't give more for this, as in the captures.
+    ari.send(wear(ids[3], TRINKET_SLOT)).await;
     let before = test.stats().await;
     let (total, unspent) = (
         before.total_experience as i64,

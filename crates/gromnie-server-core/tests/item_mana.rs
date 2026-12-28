@@ -161,10 +161,7 @@ async fn clients_hear_again_how_much_mana_is_left() {
 /// Ari, whose Focus is enough for the trinket's Arcane Lore.
 async fn with_focus() -> Test {
     let test = Test::new().await;
-    let mut stats = CharacterStats::new();
-    stats.attributes[4].innate = 100;
-    let store = &test.server.store;
-    store.save_stats(test.ari, &stats).await.unwrap();
+    test.learn_lore().await;
     test
 }
 

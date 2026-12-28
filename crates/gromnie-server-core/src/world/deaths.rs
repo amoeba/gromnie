@@ -276,7 +276,8 @@ impl State {
 
     /// The monster dies, and everyone who hurt it gets experience for their share. As
     /// in ACE, the shares of those who left are lost.
-    /// They share it with their fellows. Patrons get some of it once it's stored.
+    /// Spells for more experience add to it before they share it with their fellows, as in the
+    /// captures. Patrons get some of it once it's stored.
     fn kill(&mut self, now: f64, id: u32) {
         // It falls where clients have it.
         self.cling(id, now);
@@ -291,6 +292,10 @@ impl State {
         let (here, state) = (living.monster.position, living.falls());
         self.show_fight(&here, None, &Fight::Died { monster: id, state });
         for (player, experience) in shares {
+            let session = self.sessions.get(&player);
+            let experience = session.map_or(experience, |it| {
+                it.details.stats.enchantments.experience(experience)
+            });
             self.share_out(player, experience, true);
         }
         for quest in quests {
@@ -513,6 +518,7 @@ mod tests {
     use super::super::player_deaths::Blow;
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::enchantments::Enchantment;
 
     use crate::fellowship::Fellow;
     use crate::monsters::temporary;
@@ -608,6 +614,29 @@ mod tests {
                 [experience(750), get(expected), Earned::default()],
                 "{distance}"
             );
+        }
+    }
+
+    /// A share of 75% of 1,039, as in the captures, where fellows without the spell got that
+    /// too.
+    #[tokio::test]
+    async fn a_spell_of_whoever_hurt_the_monster_gives_more_experience_to_all_fellows() {
+        let mut spells = crate::spells::temporary().into_iter();
+        let spell = spells.find(|it| it.id == 5154).unwrap();
+        for (wearer, are_fellows, expected) in [
+            (1, false, [1039, 0]),
+            (1, true, [779, 779]),
+            (2, true, [750, 750]),
+        ] {
+            let (world, players, id) = world(&[1, 2]).await;
+            let worn = Enchantment::worn(&spell, 0x8000_0001);
+            players[wearer - 1].enchant_wearer(0.0, vec![worn]);
+            let mut state = world.lock();
+            state.fellowships.found(&[1, 2], are_fellows);
+            state.hurt_monster(0.0, 1, id, 42);
+            drop(state);
+            let earned = [1, 2].map(|it| world.take_earned(it).own_experience());
+            assert_eq!(earned, expected, "{wearer} {are_fellows}");
         }
     }
 
