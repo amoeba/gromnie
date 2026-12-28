@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::Appearance;
 use crate::armor::Armor;
+use crate::combat::Hand;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::fixtures::Fixture;
@@ -482,6 +483,8 @@ struct Session {
     attack: Option<fights::Attack>,
     /// When its last swing ended.
     swung_at: f64,
+    /// The hand of the latest swing. With a weapon in each, they take turns.
+    hand: Hand,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
     /// While the character eats: the mode that its client is in, for after that.
@@ -845,6 +848,7 @@ impl World {
                 left_magic: false,
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
+                hand: Hand::Left,
                 mode_after_meal: None,
                 taken_vitals: None,
                 taken_place: None,

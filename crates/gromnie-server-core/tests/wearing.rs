@@ -118,6 +118,46 @@ async fn a_weapon_for_two_hands_leaves_none_for_anything_else() {
     }
 }
 
+/// The slot for shields takes a second weapon for one hand, and everyone near sees that in
+/// the left hand, as in the captures. What it goes together with is from ACE.
+#[tokio::test]
+async fn a_second_weapon_goes_into_the_left_hand() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let [right, left] = [test.give(DAGGER, 1).await, test.give(DAGGER, 1).await];
+    let mut ari = test.play().await;
+    let left_hand = Some(ParentLocation::LeftWeapon);
+    let told = tell(&mut ari, wear(left, SHIELD)).await;
+    assert_eq!(told, worn(left, me, SHIELD, left_hand.clone()));
+    let refused = |item| Told::Refused(item, WeenieError::ConflictingInventoryLocation);
+    for (class, slots) in [
+        (BUCKLER, SHIELD),
+        (SPADONE, BOTH_HANDS),
+        (12741, EquipMask::MISSILE_WEAPON), // Training Shortbow
+        (315, EquipMask::MISSILE_WEAPON),   // Throwing Dagger
+        (12748, EquipMask::WAND),           // Training Wand
+    ] {
+        // Nobody may move this many things at once.
+        test.server.wait(5);
+        let other = test.give(class, 1).await;
+        assert_eq!(tell(&mut ari, wear(other, slots)).await, [refused(other)]);
+        tell(&mut ari, put(left, me, 0)).await;
+        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 5, "{class}");
+        assert_eq!(tell(&mut ari, wear(left, SHIELD)).await, [refused(left)]);
+        tell(&mut ari, put(other, me, 0)).await;
+        let told = tell(&mut ari, wear(left, SHIELD)).await;
+        assert_eq!(told, worn(left, me, SHIELD, left_hand.clone()), "{class}");
+    }
+    let told = tell(&mut ari, wear(right, HAND)).await;
+    assert_eq!(told, worn(right, me, HAND, Some(ParentLocation::RightHand)));
+    // From one hand to the other
+    assert_eq!(tell(&mut ari, wear(right, SHIELD)).await, [refused(right)]);
+    drop(ari);
+
+    let (_ari, objects, _) = enter_again(&test).await;
+    assert!(objects.contains(&Told::Worn(left, me, SHIELD.bits(), left_hand)));
+}
+
 /// Both take the abdomen's slot, but only one covers it. Many players in retail
 /// captures wore such pairs, and none wore two that cover the same.
 #[tokio::test]
@@ -155,7 +195,7 @@ async fn items_only_go_where_they_belong() {
     let not_mine = WeenieError::IllegalInventoryTransaction;
     for (item, slots, reason) in [
         (dagger, EquipMask::empty(), &wrong_slot),
-        (dagger, SHIELD, &wrong_slot),
+        (shirt_id, SHIELD, &wrong_slot),
         (dagger, HAND | SHIELD, &wrong_slot),
         (dagger, EquipMask::from_bits_retain(u32::MAX), &wrong_slot),
         (shirt_id, EquipMask::CHEST_UNDERWEAR, &wrong_slot),
