@@ -623,6 +623,7 @@ async fn skulkers_leave_items_with_workmanship() {
     let info = appraise(&mut ari, *axe).await;
     let weapon = info.weapon_profile.unwrap();
     assert_eq!((weapon.damage, weapon.variance as f32), (16, 0.93));
+    assert_eq!(weapon.offsense, 1.04);
     let floats = info.float_properties.unwrap().table;
     assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.02);
     let ints = info.int_properties.unwrap().table;

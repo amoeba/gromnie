@@ -173,6 +173,7 @@ The captures are thin here, or something else could explain the difference.
 | Where new characters start in Sanamar | Only seen twice, both at another place than ACE World's two | About 2 m and 100 m away from there | #284 |
 | Where arrows start and what they aim at | Those of spells fit the captured shots, nearly all at medium height | Other points than for spells | #396 |
 | Items alone that give more than 100 units of salvage | Inferred: the rest was lost when a bag was too full, but no capture shows items alone | Fills another bag | #424 |
+| What shoes do to kicks | The captures neither confirm nor contradict ACE: examining shoes shows no damage, and none of the kicks are by someone known to wear plain shoes. But by ACE's rule, shoes make kicks weaker than bare feet do | Damage of the shoes' own replaces the 2 of bare feet (`GetBaseDamageMod` in `WorldObjects/Player_Combat.cs`). Shoes, Slippers, Leather Boots and Viamontian Laced Boots have 1 in ACE World | #547 |
 | How fast thrown weapons fly | 237 Throwing Daggers mostly had 15 to 23 m/s, and some up to 49. It seems to depend on who throws them | Always 20 m/s | #458 |
 | Damage of bare hands | The captures fit about 2.4 to 2.7 at most | 2 | #308 |
 | When players are walked up to a chest or corpse | Retail sent a walk even to players who were nearly near enough already: at 2 m, the limit is sharp to about 5 cm | Seems to do it less often | #429 |

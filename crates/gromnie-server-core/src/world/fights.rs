@@ -34,7 +34,7 @@ use crate::combat::{
 };
 use crate::deaths::describe_kill;
 use crate::enchantments::Enchantment;
-use crate::items::{Item, Weapon, hand};
+use crate::items::{Item, Stack, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
 use crate::skills::{
@@ -577,6 +577,20 @@ impl Session {
         self.details.traits.vitals[STAMINA] == 0
     }
 
+    /// How good the character is at hitting with this hand. What weapons add only counts in
+    /// fights (ACE's `GetWeaponOffenseModifier` in `WorldObject_Weapon.cs`), and there are no
+    /// swings without one.
+    fn melee_attack(&self, hand: Hand) -> u32 {
+        let traits = &self.details.traits;
+        let skill_used = self.weapon(hand).map(|weapon| weapon.skill);
+        let skill = match hand {
+            Hand::Right => traits.melee_attack(skill_used),
+            Hand::Left => traits.left_attack(skill_used),
+        };
+        let factor = self.best_in_hands(Stack::attack);
+        (f64::from(skill) * factor).round() as u32
+    }
+
     /// How good the character is at evading melee attacks now. In the captures, those
     /// without stamina hardly ever did.
     pub(super) fn melee_defense(&self) -> u32 {
@@ -593,10 +607,14 @@ impl Session {
         if !self.body.state().motion.stance.fights() {
             return 1.0;
         }
+        self.best_in_hands(Stack::melee_defense)
+    }
+
+    /// The highest factor of what the character has in its hands, but at least 1.
+    fn best_in_hands(&self, factor: impl Fn(&Stack) -> f64) -> f64 {
         let held = self.held.iter();
         let held = held.filter(|item| item.worn_in().and_then(hand).is_some());
-        held.map(|item| item.stack.melee_defense())
-            .fold(1.0, f64::max)
+        held.map(|item| factor(&item.stack)).fold(1.0, f64::max)
     }
 
     /// The same for arrows, as in ACE.
@@ -1149,10 +1167,7 @@ impl State {
         let hand = session.swinging_hand();
         let weapon = session.weapon(hand);
         let skill_used = weapon.as_ref().map(|weapon| weapon.skill);
-        let skill = match hand {
-            Hand::Right => traits.melee_attack(skill_used),
-            Hand::Left => traits.left_attack(skill_used),
-        };
+        let skill = session.melee_attack(hand);
         // As in ACE (`GetAttributeMod` in `Creature_Combat.cs`).
         let attribute = match skill_used {
             Some(FINESSE_WEAPONS) => COORDINATION,
@@ -1668,6 +1683,42 @@ mod tests {
         change(225, 10);
         player.change_stance(0.0, CombatMode::NON_COMBAT);
         assert_eq!(defense(), (225, 225), "at peace");
+    }
+
+    /// That it multiplies the skill, that the better one of two weapons counts for both hands,
+    /// and that it's rounded is from ACE.
+    #[tokio::test]
+    async fn a_weapon_can_help_to_hit() {
+        let (world, player, _) = ready(|_| {}).await;
+        let change = |one_handed, dual_wield| {
+            let mut state = world.lock();
+            let traits = &mut state.sessions.get_mut(&1).unwrap().details.traits;
+            (traits.one_handed, traits.dual_wield) = ([one_handed; 3], dual_wield);
+        };
+        let attack = |hand| world.lock().sessions[&1].melee_attack(hand);
+        change(112, 100);
+        player.hold(&[held_dagger()]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(attack(Hand::Right), 112);
+
+        let mut dagger = held_dagger();
+        let values = Values {
+            attack: Some(4),
+            ..Values::default()
+        };
+        dagger.stack.own = Own::new(values);
+        player.hold(std::slice::from_ref(&dagger));
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(attack(Hand::Right), 116, "116.48 is rounded");
+
+        let mut second = held_dagger();
+        (second.id, second.place) = (second.id + 1, EquipMask::SHIELD.bits());
+        player.hold(&[dagger, second]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(attack(Hand::Right), 116);
+        assert_eq!(attack(Hand::Left), 104);
+        change(u32::MAX, 10);
+        assert_eq!(attack(Hand::Right), u32::MAX);
     }
 
     #[tokio::test]

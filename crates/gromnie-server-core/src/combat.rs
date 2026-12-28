@@ -238,7 +238,8 @@ pub(crate) struct Swing {
 /// commands in these stances. `weapon` is how the weapon can attack. `hand` only matters with
 /// two of them.
 ///
-/// TODO: In ACE, shoes and gloves with damage of their own change what kicks and punches do.
+/// In ACE, shoes and gloves with damage of their own change what kicks and punches do. The
+/// captures don't show whether the shoes here did: see `docs/server/ace-differences.md`.
 pub(crate) fn swing(
     stance: Stance,
     hand: Hand,

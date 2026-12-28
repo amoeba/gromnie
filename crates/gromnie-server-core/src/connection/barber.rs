@@ -161,10 +161,10 @@ impl Connection {
 
     /// Tell the client that a character that it knows looks different.
     ///
-    /// TODO: this message has no setup or motion table, so others see someone who
+    /// This message has no setup or motion table, so others see someone who
     /// changed between skeleton and zombie, or whose crown, flames or floating
-    /// changed, in the old body until they meet again. ACE does the same, and says
-    /// that nobody has a capture of what retail did.
+    /// changed, in the old body until they meet again. ACE does the same, and what
+    /// retail did isn't known: see `docs/server/mechanics.md`.
     pub(super) fn build_look(
         &mut self,
         id: u32,
