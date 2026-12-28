@@ -10,7 +10,7 @@
 
 use serde::Deserialize;
 
-use crate::appearance::CharacterSetup;
+use crate::appearance::{CharacterSetup, body_for};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
 use crate::npc_emotes::{self, EmoteRecord, Reaction, Wanted};
@@ -88,6 +88,16 @@ pub(crate) struct Npc {
     pub(crate) wants: Vec<Wanted>,
     /// What it does when it's used, instead of saying its greeting.
     pub(crate) used: Option<Reaction>,
+}
+
+impl Npc {
+    /// How far it reaches from its center, in meters, or `None` if that isn't known.
+    pub(crate) fn width(&self) -> Option<f64> {
+        match &self.looks.body {
+            None => Some(body_for(self.setup.heritage_group, self.setup.gender).width()),
+            Some(body) => npc_looks::setup_width(body.setup).map(|it| it * f64::from(body.scale)),
+        }
+    }
 }
 
 impl NpcRecord {

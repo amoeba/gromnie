@@ -18,7 +18,7 @@ use gromnie_server_core::store::Store;
 use common::examining::{Seen, examine};
 use common::items::*;
 use common::trading::*;
-use common::vendors::{APPLES, buy, customer, refused, sell, traded, vendor};
+use common::vendors::{APPLES, buy, customer, refused, sell, texts, traded, vendor};
 use common::*;
 
 /// The number of the option to ignore trade requests, from ACE's `CharacterOption`.
@@ -972,12 +972,14 @@ async fn offered_items_are_not_sold() {
     let (test, mut alice, _bob, [apples, _]) = trading_at_a_vendor().await;
     let bread = test.give(BREAD, 1).await;
     let reason = "You can't sell what you offer in a trade.";
-    for wanted in [vec![(apples, 1)], vec![(bread, 1), (apples, 5)]] {
-        assert_eq!(refused(&test, &mut alice, sell(&wanted)).await, reason);
-    }
+    let refusal = refused(&test, &mut alice, sell(&[(apples, 1)])).await;
+    assert_eq!(refusal, reason);
     // Everything else is.
-    let told = traded(&mut alice, sell(&[(bread, 1)])).await;
-    assert!(told.contains(&Told::Contains(bread, vendor().id, 0)));
+    let received = alice.send(sell(&[(apples, 5), (bread, 1)])).await;
+    assert_eq!(texts(&received), [reason]);
+    let has = test.has().await;
+    assert!(has.iter().any(|item| item.0 == apples && item.1 == 5));
+    assert!(!has.iter().any(|item| item.0 == bread));
     alice.send(reset()).await;
     let told = traded(&mut alice, sell(&[(apples, 1)])).await;
     assert!(

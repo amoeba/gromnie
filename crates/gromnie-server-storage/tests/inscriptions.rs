@@ -176,7 +176,7 @@ async fn selling_an_item_removes_its_inscription() {
             max_value: u32::MAX,
         };
         let sale = has.sell(&terms, &[(FIRST, 1)], &definitions[&PYREAL]);
-        let deal = sale.unwrap().deal;
+        let deal = sale.exchange.unwrap().deal;
         store.make_deal(ari, &deal).await.unwrap().unwrap();
         assert_eq!(text(store, FIRST).await, None);
         assert_eq!(text(store, SECOND).await.as_deref(), Some("Ari's"));

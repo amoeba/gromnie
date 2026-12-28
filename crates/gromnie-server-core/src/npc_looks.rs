@@ -428,13 +428,24 @@ pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
     )
 }
 
+/// The setup of Aun Akuarea.
+const AUN: u32 = 0x0200_0A7D;
+
+/// How far a body with this setup reaches from its center, in meters, before it's scaled: the
+/// radius of the setup in `client_portal.dat`. `None` for those that aren't here yet.
+///
+/// TODO: a vendor needs this, or its shop doesn't open for some: see `world::errands`.
+pub(crate) fn setup_width(setup: u32) -> Option<f64> {
+    (setup == AUN).then_some(0.650_538)
+}
+
 /// Aun Akuarea, a Tumerok: 17 times in the captures.
 pub(crate) fn aun_akuarea() -> LooksRecord {
     LooksRecord {
         body: Some(BodyRecord {
             kind: CreatureType::AunTumerok as u32,
             icon: 0x210C,
-            setup: 0x0200_0A7D,
+            setup: AUN,
             motions: 0x0900_0001,
             sounds: 0x2000_0013,
             scale: 0.9,

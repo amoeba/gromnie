@@ -83,8 +83,24 @@ pub async fn traded(player: &mut Player, message: Vec<u8>) -> Vec<Told> {
     told(&about_items)
 }
 
-/// Try to, and return the reason why not.
+/// Try to, and return the reason why not. A sale fails with the ID of the vendor, and a
+/// purchase with the player's.
 pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> String {
+    let sale = game_action(GameAction::VendorSell as u32, &[]);
+    let action = &sale[sale.len() - 12..];
+    let start = message.windows(12).position(|part| part == action);
+    let vendor = start.map(|start| &message[start + 12..start + 16]);
+    let about = vendor.map_or(test.ari, |id| u32::from_le_bytes(id.try_into().unwrap()));
+    refused_about(about, test, player, message).await
+}
+
+/// The same, if it fails with this ID.
+pub async fn refused_about(
+    about: u32,
+    test: &Test,
+    player: &mut Player,
+    message: Vec<u8>,
+) -> String {
     let before = test.has().await;
     let received = player.send(message).await;
     let kinds: Vec<u32> = received.iter().map(event).collect();
@@ -92,10 +108,19 @@ pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> Stri
     assert_eq!(kinds, [REASON, failed, USED]);
     assert_eq!(
         told(&received[1..2]),
-        [Told::Refused(test.ari, WeenieError::None)]
+        [Told::Refused(about, WeenieError::None)]
     );
     assert_eq!(test.has().await, before);
-    let reason = &received[0].1[12..];
-    let length = usize::from(u16::from_le_bytes([reason[0], reason[1]]));
-    String::from_utf8(reason[2..2 + length].to_vec()).unwrap()
+    texts(&received).remove(0)
+}
+
+/// The reasons in what the client was told.
+pub fn texts(received: &[Received]) -> Vec<String> {
+    let reasons = received.iter().filter(|message| event(message) == REASON);
+    let text = |(_, payload): &Received| {
+        let reason = &payload[12..];
+        let length = usize::from(u16::from_le_bytes([reason[0], reason[1]]));
+        String::from_utf8(reason[2..2 + length].to_vec()).unwrap()
+    };
+    reasons.map(text).collect()
 }

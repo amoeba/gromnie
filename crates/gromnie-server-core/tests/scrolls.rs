@@ -536,7 +536,7 @@ async fn scriveners_buy_scrolls_but_no_foci() {
     assert_eq!(bools(appraise(&mut ari, scroll).await), None);
 
     let reason = refused(&test, &mut ari, sell_to(seller.id, &[(focus, 1)])).await;
-    assert_eq!(reason, "This vendor doesn't buy that.");
+    assert_eq!(reason, "This item cannot be sold.");
     ari.send(sell_to(seller.id, &[(scroll, 1)])).await;
     let items = test.store.inner.list_items(test.ari).await.unwrap();
     let classes: Vec<u32> = items.iter().map(|item| item.class).collect();
