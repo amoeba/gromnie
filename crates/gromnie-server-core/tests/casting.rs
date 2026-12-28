@@ -64,6 +64,8 @@ const FIRE_PROTECTION: u32 = 20;
 const FIRE_VULNERABILITY: u32 = 21;
 const REGENERATION: u32 = 165;
 const FESTER: u32 = 171;
+const MAGIC_YIELD: u32 = 280;
+const WEAKNESS: u32 = 3;
 const BLOOD_DRINKER: u32 = 35;
 const FOCUS: u32 = 1421;
 const WILLPOWER: u32 = 1445;
@@ -374,6 +376,8 @@ fn wizard() -> CharacterStats {
         FIRE_VULNERABILITY,
         REGENERATION,
         FESTER,
+        MAGIC_YIELD,
+        WEAKNESS,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -1554,6 +1558,8 @@ async fn players_are_no_targets_for_spells_that_weaken() {
         (IMPERIL, "Imperil Other I"),
         (FIRE_VULNERABILITY, "Fire Vulnerability Other I"),
         (FESTER, "Fester Other I"),
+        (MAGIC_YIELD, "Magic Yield Other I"),
+        (WEAKNESS, "Weakness Other I"),
     ] {
         let text = format!("{name} cannot be cast on Bo.");
         let refused = [Status(text), Done(WeenieError::None)];
@@ -2479,6 +2485,22 @@ async fn spells_weaken_a_monster() {
             Command::MagicHarm,
             0x26,
             [0.49, 1.25],
+        ),
+        (
+            MAGIC_YIELD,
+            "Magic Yield Other I",
+            "Equin Opaj",
+            Command::MagicPenalty,
+            0x17,
+            [0.56, 0.69],
+        ),
+        (
+            WEAKNESS,
+            "Weakness Other I",
+            "Equin Cazael",
+            Command::MagicPenalty,
+            0x07,
+            [0.56, 0.69],
         ),
     ] {
         let monster = dummy();

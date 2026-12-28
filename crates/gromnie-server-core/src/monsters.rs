@@ -141,6 +141,9 @@ pub struct MonsterRecord {
     /// The attribute that makes its hits stronger. For a monster with a bow, that's
     /// coordination.
     pub strength: u32,
+    /// Together with strength, it's a part of how good it is at hitting with its body: see
+    /// `Living::attack`.
+    pub coordination: u32,
     pub quickness: u32,
     /// How good it is at running, attributes included.
     pub run: u32,
@@ -534,6 +537,7 @@ pub(crate) struct Monster {
     pub(crate) melee_attack: u32,
     pub(crate) war_magic: u32,
     pub(crate) strength: u32,
+    pub(crate) coordination: u32,
     pub(crate) quickness: u32,
     pub(crate) legs: Legs,
     pub(crate) experience: u32,
@@ -680,6 +684,7 @@ impl MonsterRecord {
             melee_attack: self.melee_attack,
             war_magic: self.war_magic,
             strength: self.strength,
+            coordination: self.coordination,
             quickness: self.quickness,
             legs,
             experience: self.experience,
@@ -858,6 +863,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_attack: 58,
         war_magic: 0,
         strength: 70,
+        coordination: 90,
         quickness: 110,
         run: 150,
         walk_speed: 0.879,
@@ -939,6 +945,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         electric_resistance: 0.85,
         melee_attack: 27,
         strength: 15,
+        coordination: 20,
         quickness: 20,
         run: 40,
         walk_speed: 1.25,
@@ -1000,6 +1007,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_attack: 38,
         war_magic: 60,
         strength: 80,
+        coordination: 20,
         quickness: 20,
         run: 30,
         walk_speed: 1.48,
@@ -1080,6 +1088,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         melee_attack: 43,
         war_magic: 0,
         strength: 5,
+        coordination: 5,
         quickness: 10,
         run: 30,
         walk_speed: 1.235,
@@ -1145,6 +1154,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         electric_resistance: 0.5,
         melee_attack: 120,
         strength: 80, // Coordination
+        coordination: 80,
         quickness: 100,
         run: 100,
         walk_speed: 1.1538,
@@ -1290,7 +1300,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 42] = [
+const DEFINITIONS: [(&str, Column); 43] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -1318,6 +1328,7 @@ const DEFINITIONS: [(&str, Column); 42] = [
     ("melee_attack", ANY),
     ("war_magic", ANY),
     ("strength", ANY),
+    ("coordination", ANY),
     ("quickness", ANY),
     ("run", ANY),
     ("walk_speed", Column::Real(0, MAX_ANIMATION_SPEED as i32)),
@@ -1469,7 +1480,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.electric_resistance,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -1487,6 +1498,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.melee_attack,
             monster.war_magic,
             monster.strength,
+            monster.coordination,
             monster.quickness,
             monster.run,
             moves.map(|number| format!("{number:?}")).join(", "),
@@ -1697,6 +1709,8 @@ pub fn list(prefix: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -1747,6 +1761,37 @@ mod tests {
             .iter()
             .filter(|it| it.kind == DamageType::COLD);
         assert_eq!(breaths.count(), 3);
+    }
+
+    /// Someone who copies a monster has to look these up for the new one: its coordination, and
+    /// its own points in the skill that it hits with, both from ACE World 0.9.296. A third of its
+    /// strength and coordination adds to that skill, or half of its coordination with a bow.
+    #[test]
+    fn every_monster_has_its_own_coordination() {
+        let known = BTreeMap::from([
+            (7, (90, 5)),
+            (200, (20, 5)),
+            (4110, (70, 20)),
+            (4111, (90, 35)),
+            (4131, (20, 15)),
+            (6535, (80, 80)), // With its bow
+            (24937, (5, 40)),
+            (25578, (5, 25)),
+            (27255, (40, 5)),
+            (33804, (105, 117)),
+        ]);
+        for monster in all() {
+            let name = &monster.name;
+            let Some((coordination, trained)) = known.get(&monster.class) else {
+                panic!("{name} isn't in the list");
+            };
+            let share = match monster.holds[..] {
+                [] => (monster.strength + coordination + 1) / 3,
+                _ => coordination / 2,
+            };
+            let found = (monster.coordination, monster.melee_attack);
+            assert_eq!(found, (*coordination, trained + share), "{name}");
+        }
     }
 
     #[test]

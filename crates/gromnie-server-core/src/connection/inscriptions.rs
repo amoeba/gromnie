@@ -553,6 +553,8 @@ mod tests {
             "Scroll of Regenerate Self",
             "Scroll of Drain Health Other I",
             "Scroll of Focus Self",
+            "Scroll of Weakness Other",
+            "Scroll of Magic Yield Other",
             "Scroll of Willpower Self",
             "Scroll of Invulnerability Self",
             "Aura of Blood Drinker Self",

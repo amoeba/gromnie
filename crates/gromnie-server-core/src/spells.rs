@@ -104,20 +104,22 @@ pub(crate) enum SpellEffect {
     /// armor, what one kind of damage does to them, or how fast their health comes back, for
     /// some time.
     EnchantSelf = 5,
-    /// Changes the last three for someone else.
+    /// Changes the last three for someone else, or their Strength or Magic Defense.
     EnchantOther = 6,
     /// Turns one of the caster's vitals into another.
     MoveOwn = 7,
 }
 
-/// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `HealthUpRed`, `HealthDownRed`,
-/// `HealthUpYellow`, `RegenUpRed`, `RegenDownRed`, `ShieldUpRed`, `ShieldDownRed`,
-/// `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`, `SwapHealth_Red_To_Blue`,
-/// `SwapHealth_Yellow_To_Red` and `SwapHealth_Yellow_To_Blue` in ACE's `PlayScript`.
-/// asheron-rs has no names for these.
+/// `AttribDownRed`, `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
+/// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `RegenUpRed`, `RegenDownRed`,
+/// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
+/// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red` and `SwapHealth_Yellow_To_Blue` in
+/// ACE's `PlayScript`. asheron-rs has no names for these.
+const ATTRIBUTE_DOWN_RED: u32 = 0x07;
 const ATTRIBUTE_UP_BLUE: u32 = 0x0E;
 const ATTRIBUTE_UP_PURPLE: u32 = 0x10;
 const SKILL_UP_YELLOW: u32 = 0x16;
+const SKILL_DOWN_YELLOW: u32 = 0x17;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
 const STAMINA_UP: u32 = 0x23;
@@ -173,7 +175,7 @@ impl SpellRecord {
                     || change.is_of_toughness();
                 is_known && self.lasts > 0
             }
-            EnchantOther => self.change().is_of_toughness() && self.lasts > 0,
+            EnchantOther => self.change().works_on_monsters() && self.lasts > 0,
             RestoreSelf => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
             Harm | DrainHealth => true,
@@ -363,7 +365,7 @@ impl Spellbook {
 /// of level II: only monsters cast the two bolts, and only items have the others.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 39] {
+pub fn temporary() -> [SpellRecord; 41] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -401,6 +403,8 @@ pub fn temporary() -> [SpellRecord; 39] {
         (21, "Fire Vulnerability Other I", Life, Trained),
         (165, "Regeneration Self I", Life, Trained),
         (171, "Fester Other I", Life, Trained),
+        (280, "Magic Yield Other I", Creature, Trained),
+        (3, "Weakness Other I", Creature, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
         (1328, "Strength Self II", Creature, Trained),
         (1350, "Endurance Self II", Creature, Trained),
@@ -440,7 +444,8 @@ pub fn temporary() -> [SpellRecord; 39] {
 /// another have those of Heal Self I, which fits 668 casts: 0.37 or 0.38, then 1.15 to 1.24.
 /// It also fits Regeneration Self, which has the same gesture. Those of Armor Self I and Fire
 /// Protection Self I are from about 80 spells of any level with their gesture, and those of
-/// Fester Other I from 35.
+/// Fester Other I from 35. Magic Yield Other I was cast 7 times that nothing else followed at
+/// once, and Weakness Other I, which nobody cast in the captures, has the same gesture.
 ///
 /// The bolts of level II have the times of level I. TODO: Players make another gesture first,
 /// for which there's nothing here, as none can learn them.
@@ -565,6 +570,19 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         lasts: 60,
         ..spell
     };
+    // For another's skills and attributes. What it changes has to add `kind`.
+    let sapping =
+        |words: &str, category, script, kind: EnchantmentTypeFlags, key, spell| SpellRecord {
+            power: 1,
+            gesture: Command::MagicPenalty as u32,
+            lands: 0.56,
+            recovers: 0.69,
+            stat: (kind | EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::ADDITIVE)
+                .bits(),
+            stat_key: key,
+            points: -10.0,
+            ..weakening(words, category, script, spell)
+        };
     match spell.id {
         1328 => of_items(AttributeId::Strength, SpellCategory::StrengthRaising, spell),
         1350 => of_items(
@@ -733,6 +751,22 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 spell,
             )
         },
+        280 => sapping(
+            "Equin Opaj",
+            SpellCategory::MagicDefenseLowering,
+            SKILL_DOWN_YELLOW,
+            EnchantmentTypeFlags::SKILL,
+            SkillId::MagicDefense as u32,
+            spell,
+        ),
+        3 => sapping(
+            "Equin Cazael",
+            SpellCategory::StrengthLowering,
+            ATTRIBUTE_DOWN_RED,
+            EnchantmentTypeFlags::ATTRIBUTE,
+            AttributeId::Strength as u32,
+            spell,
+        ),
         1421 => on_attribute(
             AttributeId::Focus,
             SpellCategory::FocusRaising,

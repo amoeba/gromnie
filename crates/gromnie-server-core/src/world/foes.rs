@@ -361,6 +361,7 @@ impl State {
             return;
         };
         let monster = living.monster.clone();
+        let (skill, strength) = (living.attack(now), living.strength(now));
         let Some(session) = self.sessions.get(&target) else {
             return;
         };
@@ -379,7 +380,7 @@ impl State {
         let location = hit_location(&attack.target_height, roll());
         let (armor, resistance) = session.protection(&location, attack.kind, &monster.position);
         self.tire_target(now, target, MELEE_DEFENSE);
-        if roll() >= hit_chance(monster.melee_attack, defense) {
+        if roll() >= hit_chance(skill, defense) {
             self.tell_evaded(target, attacker);
             return;
         }
@@ -388,7 +389,7 @@ impl State {
             attack.damage,
             roll() as f32,
             is_critical,
-            monster.strength,
+            strength,
             armor,
             resistance,
         );
@@ -772,6 +773,40 @@ mod tests {
         let state = world.lock();
         let fellow = state.fellowships.vitals_of(1);
         assert_eq!(fellow.unwrap()[0], health);
+    }
+
+    #[tokio::test]
+    async fn a_monster_without_strength_hits_less_and_not_as_hard() {
+        // All of its skill is from its strength.
+        let world = world(|monster| {
+            monster.melee_attack = 333;
+            (monster.strength, monster.coordination) = (1000, 0);
+        });
+        let world = world.await;
+        let mut player = play(&world, 0.0, 1);
+        let mut fight = |from: f64| {
+            let seen = pass(&world, &mut player, from, from + 30.0, 0.2);
+            let evaded = seen.iter().filter(|it| matches!(it, Fight::Evaded(_)));
+            let damage = seen.iter().filter_map(|it| match it {
+                Fight::Hurt { damage, .. } => Some(*damage),
+                _ => None,
+            });
+            (evaded.count(), damage.max())
+        };
+        let (evaded, most) = fight(0.0);
+        assert_eq!(evaded, 0);
+        assert!(most > Some(10), "{most:?}");
+        let mut weakness = crate::spells::temporary()
+            .into_iter()
+            .find(|it| it.id == 3)
+            .unwrap();
+        weakness.points = -990.0;
+        for living in world.lock().monsters.all_mut() {
+            living.enchant(30.0, &weakness, 2);
+        }
+        let (evaded, most) = fight(30.0);
+        assert!(evaded > 0);
+        assert!(most < Some(10), "{most:?}");
     }
 
     #[tokio::test]

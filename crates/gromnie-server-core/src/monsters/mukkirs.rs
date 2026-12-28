@@ -64,6 +64,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         melee_attack: 200,
         war_magic: 60,
         strength: 145,
+        coordination: 105,
         quickness: 105,
         run: 105,
         walk_speed: 1.0,
