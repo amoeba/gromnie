@@ -141,14 +141,13 @@ One item can also differ from others of its class: put that in its `own_values`,
 `value=697;armor=87;material=57;workmanship=4`. It can have any of those and `damage`, all
 whole numbers. `material` is retail's number for it, such as 57 for brass. `mana` is how much
 mana it has left, if its definition has a `max_mana`: without it, the item has all of it.
-The rest is as in its definition.
+The rest is as in its definition. Items that come in stacks can't have any, and players don't
+see an item whose `own_values` make no sense, but keep it.
 
 In `item_definitions`, `spells` has the numbers of an item's spells, with spaces between
 them: `1482 1328`. `spellcraft` and `difficulty` are how strong they are and how much Arcane
 Lore they need, `max_mana` is how much mana a new item has, and `mana_rate` how much of it
 they use each second. Players only see all that so far.
- Items that come in stacks can't have any, and players don't see an item
-whose `own_values` make no sense, but keep it.
 
 Bags of salvage also have `items`, which is how many items went into them. Their
 `workmanship` is then that of all these items together, and the column `uses` has the
