@@ -162,7 +162,8 @@ others.
 What's still missing:
 
 - Thorolf taking back the armor, for salvage or the key to another chest.
-- The spells on the armor, the robe and the trinket, and what the Great Mana Charge is for.
+- The other [spells on the armor, the robe and the trinket](#spells-on-items), and what the Great Mana Charge is
+  for.
 - The Pathwardens of the other towns, with their chests.
 - Which other items new characters had in retail.
 - A new token for characters from before there were any.
