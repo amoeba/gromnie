@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::Connection;
 use crate::appearance::{Appearance, CharacterSetup};
+use crate::experience::CharacterStats;
 use crate::items::Item;
 use crate::looks::Looks;
 use crate::looks::clothing::{Worn, worn_clothes};
@@ -12,16 +13,18 @@ use crate::looks::wardrobe::Wardrobe;
 
 impl Connection {
     /// Load everything that the look of a character needs who enters the world with
-    /// these items. Returns the look, `None` if there's none to show, which keeps
+    /// these stats and items. Returns the look, `None` if there's none to show, which keeps
     /// nobody out of the world, or an error if the store failed.
     pub(super) async fn load_look(
         &mut self,
-        looks: Option<Looks>,
+        stats: &CharacterStats,
         items: &[Item],
     ) -> Result<Option<Arc<Look>>, ()> {
         let setup = self.flow.character_setup;
+        let looks = stats.looks.clone();
         let clothes = worn_clothes(items);
         self.flow.wardrobe = Wardrobe::default();
+        self.flow.wardrobe.hides_helm = !stats.client_options.shows_helm();
         let table = match &looks {
             Some(looks) => {
                 let table = self.load_look_table(setup).await?;
@@ -103,9 +106,24 @@ impl Connection {
     /// Show everyone near what the character wears now, unless that's still what it
     /// wore `before`. Returns what the client is told.
     pub(super) fn show_clothes(&mut self, before: &[Worn]) -> Vec<Vec<u8>> {
-        if self.flow.wardrobe.clothes == before {
+        match self.flow.wardrobe.clothes == before {
+            true => Vec::new(),
+            false => self.show_look(),
+        }
+    }
+
+    /// Show or hide the helmet, for everyone near. Returns what the client is told. In the
+    /// captures from four servers, clients were told their look all 45 times they changed
+    /// this.
+    pub(super) fn show_helm(&mut self, on: bool) -> Vec<Vec<u8>> {
+        if self.flow.wardrobe.hides_helm != on {
             return Vec::new();
         }
+        self.flow.wardrobe.hides_helm = !on;
+        self.show_look()
+    }
+
+    fn show_look(&mut self) -> Vec<Vec<u8>> {
         let setup = self.flow.character_setup;
         let look = self.flow.wardrobe.look(setup);
         let now = (self.now_fn)();
