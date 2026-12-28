@@ -108,6 +108,8 @@ pub(crate) enum Event {
     Joined(Arc<Fellow>),
     /// This member's vitals changed. It can be the player.
     Vitals(Arc<Fellow>),
+    /// This member reached a new level. It can be the player.
+    Level(Arc<Fellow>),
     /// A member left. It can be the player.
     Quit(u32),
     /// The leader removed a member. It can be the player.
@@ -148,7 +150,7 @@ pub(crate) enum Event {
 /// Why someone can't be invited. Retail told the inviter so in a line with their name.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum NotInvited {
-    /// They don't want any invitations.
+    /// They don't want any invitations, or none from the inviter.
     Unwilling,
     /// They're in the inviter's own fellowship.
     OwnFellow,
@@ -218,6 +220,8 @@ pub(crate) struct Fellowships {
     joining: HashSet<u32>,
     /// Those who can't be invited until they've done what they're doing.
     busy: HashSet<u32>,
+    /// Those who squelched the player who invited them last.
+    squelching: HashSet<u32>,
     fellowships: HashMap<u64, Fellowship>,
     /// The fellowship that each member is in.
     membership: HashMap<u32, u64>,
@@ -298,6 +302,15 @@ impl Fellowships {
         }
     }
 
+    /// Set whether a character who is in the world squelched whoever invites them next.
+    pub(crate) fn set_squelching(&mut self, character: u32, on: bool) {
+        if on {
+            self.squelching.insert(character);
+        } else {
+            self.squelching.remove(&character);
+        }
+    }
+
     /// A character has other vitals now.
     pub(crate) fn set_vitals(
         &mut self,
@@ -328,6 +341,26 @@ impl Fellowships {
             self.changed_vitals.insert(id);
         }
         self.tell_vitals(now)
+    }
+
+    /// Tell everyone in the character's fellowship that it reached this level, whether or not
+    /// their panels are open. Someone who gains several at once is told about once. The
+    /// captures have both. The character can have a higher level already that it hasn't been
+    /// told about.
+    pub(crate) fn tell_level(&self, character: u32, level: u32) -> Outbox {
+        let id = self.membership.get(&character);
+        let fellowship = id.and_then(|id| self.fellowships.get(id));
+        let (Some(fellowship), Some(fellow)) = (fellowship, self.online.get(&character)) else {
+            return Outbox::new();
+        };
+        let fellow = Arc::new(Fellow {
+            level,
+            ..fellow.clone()
+        });
+        let members = fellowship.members.iter();
+        members
+            .map(|member| (*member, Event::Level(fellow.clone())))
+            .collect()
     }
 
     /// Tell fellows whose panels are open about vitals that changed, unless they
@@ -407,6 +440,7 @@ impl Fellowships {
         self.accepting.remove(&character);
         self.joining.remove(&character);
         self.busy.remove(&character);
+        self.squelching.remove(&character);
         self.watching.remove(&character);
         self.changed_vitals.remove(&character);
         outbox
@@ -484,7 +518,7 @@ impl Fellowships {
 
     /// Why someone who's online can't be invited to a fellowship now. The order is ACE's.
     fn obstacle_to(&self, id: u64, target: u32) -> Option<NotInvited> {
-        if !self.accepting.contains(&target) {
+        if !self.accepting.contains(&target) || self.squelching.contains(&target) {
             return Some(NotInvited::Unwilling);
         }
         if let Some(theirs) = self.membership.get(&target) {
@@ -1110,6 +1144,22 @@ mod tests {
         };
         assert_eq!(f.set_vitals(NOW, 2, [7, 8, 9]), [(1, vitals(hurt))]);
         assert_eq!(f.set_vitals(NOW, 5, [7, 8, 9]), [], "nobody's here");
+    }
+
+    #[test]
+    fn a_new_level_is_told_to_everyone_in_the_fellowship() {
+        let mut f = with_levels(&[20, 30, 20], true);
+        f.enter(fellow(4), true);
+        let at = |id, level| Fellow {
+            level,
+            ..fellow(id)
+        };
+        let expected = |member| (member, Event::Level(Arc::new(at(2, 33))));
+        assert_eq!(f.change(NOW, at(2, 34)), [], "whoever it is hears it first");
+        assert_eq!(f.tell_level(2, 33), [1, 2, 3].map(expected));
+        assert_eq!(f.tell_level(4, 9), [], "nobody's there to be told");
+        // They still share as before, as in a capture.
+        assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::ByLevel);
     }
 
     #[test]

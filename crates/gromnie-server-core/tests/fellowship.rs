@@ -1922,6 +1922,35 @@ async fn a_squelched_fellow_is_not_heard() {
     assert_ne!(third.pushed(), []);
 }
 
+/// As the client's help for the option to ignore invitations says: "you always ignore
+/// fellowship requests from players you have squelched, regardless of this setting".
+#[tokio::test]
+async fn invitations_from_squelched_players_are_ignored() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut friend = server.enter("friend").await;
+    leader.create("Roadhouse").await;
+    friend.set_option(ACCEPT_INVITATIONS, true).await;
+    friend.squelch(true, leader.id, "", FELLOWSHIP_CHAT).await;
+    leader.pushed();
+    let refusal = [text("friend is not accepting Fellowship requests.")];
+    assert_eq!(leader.recruit(friend.id).await, refusal);
+    assert_eq!(friend.pushed(), []);
+
+    // Someone else can still invite them, also if they don't want to read fellowship chat.
+    friend.filter(true, FELLOWSHIP_CHAT).await;
+    let mut other = server.enter("other").await;
+    other.create("Inn").await;
+    other.recruit(friend.id).await;
+    only_update(&friend.pushed());
+    friend.act(QUIT, 0).await;
+
+    friend.squelch(false, leader.id, "", ALL_MESSAGES).await;
+    leader.recruit(friend.id).await;
+    let joined = friend.pushed();
+    assert!(matches!(&joined[..], [Seen::Full(_)]), "{joined:?}");
+}
+
 #[tokio::test]
 async fn squelching_an_account_covers_all_of_its_characters() {
     let server = Server::new();
