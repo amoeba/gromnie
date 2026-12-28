@@ -222,9 +222,7 @@ async fn patrons_get_some_of_the_experience() {
     assert_eq!(stats.total_experience, 1051);
 }
 
-/// Retail cut off the rest: 200 gives 207.99. The text has the whole amount, and patrons get
-/// some of that.
-/// They don't hear about a new level before the player does.
+/// Fellows don't hear about a new level before the player does.
 #[tokio::test]
 async fn fellows_hear_about_a_level_when_the_npc_gives_the_experience() {
     let test = Test::with_npcs(vec![flinrala()]).await;
@@ -250,6 +248,8 @@ async fn fellows_hear_about_a_level_when_the_npc_gives_the_experience() {
     assert_eq!(events(&seen, update).len(), 1);
 }
 
+/// Retail cut off the rest: 200 gives 207.99. The text has the whole amount, and patrons get
+/// some of that.
 #[tokio::test]
 async fn the_spell_of_a_trinket_gives_more_experience() {
     let test = Test::with_npcs(vec![wanting(APPLE, 200)]).await;
