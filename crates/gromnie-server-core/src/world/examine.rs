@@ -37,7 +37,7 @@ pub(super) struct Details {
     /// When the character was created, in seconds.
     created_at: Option<f64>,
     /// How many seconds it had been played, and when that was.
-    age: Option<(u32, f64)>,
+    pub(super) age: Option<(u32, f64)>,
 }
 
 impl Details {

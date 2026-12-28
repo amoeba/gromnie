@@ -265,6 +265,13 @@ impl Allegiances {
         }
     }
 
+    /// How many seconds this member has been in the world in all.
+    pub(crate) fn set_played(&mut self, id: u32, seconds: u32) {
+        if let Some(member) = self.members.get_mut(&id) {
+            member.record.merits.played = seconds;
+        }
+    }
+
     /// Everyone whose merits count when this member earns something.
     pub(crate) fn involved(&self, id: u32) -> Vec<u32> {
         let line: Vec<u32> = self.line(id).collect();
