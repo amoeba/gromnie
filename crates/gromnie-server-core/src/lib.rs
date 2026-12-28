@@ -121,6 +121,7 @@ pub mod recipes;
 mod regeneration;
 pub mod rooms;
 mod salvage;
+mod sent_packets;
 pub mod shard_sql;
 pub mod shortcuts;
 pub mod skills;

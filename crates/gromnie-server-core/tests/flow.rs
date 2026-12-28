@@ -1120,11 +1120,6 @@ async fn reports_of_received_bytes_that_make_no_sense_are_logged() {
     for (flags, body) in [
         (FLOW, &[0x28, 1, 0][..]),
         (FLOW, &[0x28, 1, 0, 0, 0xfe, 0x86, 0][..]),
-        // This also asks for packet 3 again, which isn't supported yet
-        (
-            FLOW | REQUEST_RETRANSMIT,
-            &[1, 0, 0, 0, 3, 0, 0, 0, 0x28, 1, 0, 0, 0xfe, 0x86][..],
-        ),
     ] {
         let mut t = TestConn::new();
         enter_world_ready(&mut t, "flow-odd-report", FIRST_ID).await;
@@ -1313,7 +1308,6 @@ const TIME_SYNC: u32 = 0x0100_0000;
 const FLOW: u32 = PacketHeaderFlags::FLOW.bits();
 const ECHO_REQUEST: u32 = PacketHeaderFlags::ECHO_REQUEST.bits();
 const RETRANSMISSION: u32 = PacketHeaderFlags::RETRANSMISSION.bits();
-const REQUEST_RETRANSMIT: u32 = PacketHeaderFlags::REQUEST_RETRANSMIT.bits();
 
 /// Whether each reply echoes the matching text, with none left over.
 fn echoes(replies: &[Vec<u8>], texts: &[&str]) -> bool {

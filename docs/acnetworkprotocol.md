@@ -119,8 +119,9 @@ gromnie-server checks this for everything that clients send:
   key, and each key works once. Retail clients encrypted all of these.
 - Retail clients also sent some packets with a plain checksum: ACKs, requests to
   send packets again, `CICMDCOMMAND` and `DISCONNECT`. The server ignores them,
-  except that a plain `DISCONNECT` ends the session if nothing encrypted follows
-  within 30 seconds.
+  with two exceptions. A plain `DISCONNECT` ends the session if nothing encrypted
+  follows within 30 seconds. And a packet that only asks for lost packets gets
+  them, but only so often, as anyone could have sent it.
 - A repeated LoginRequest gets the same answer again. Once the client has used
   its keys, it starts a new session instead, but only with the same account and
   password, and after 5 seconds without anything encrypted.
@@ -230,8 +231,9 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
 
 ## Known gaps / not yet confirmed
 
-- Full reliability/retransmission behavior (NAKs/retransmit cache) is not
-  implemented; gromnie ignores ACKs and requests to send packets again.
+- The server sends lost packets again when the client asks for them, but it
+  doesn't say yet which ones it doesn't have anymore (`REJECT_RETRANSMIT`). It
+  also doesn't ask for lost packets of the client.
 - ACE's timed bundle flushing (minimum time between bundles, 2-second ACK
   cadence, 20-second TimeSync cadence) is simplified to request-driven
   immediate sends.
