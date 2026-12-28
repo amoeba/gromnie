@@ -169,6 +169,18 @@ impl Connection {
         Ok(outputs)
     }
 
+    /// When the account last bought a house. The client says from when on it can buy another
+    /// one: right away, if the store fails.
+    pub(super) async fn last_house_purchase(&self, account: &str) -> Option<u32> {
+        match self.store.last_house_purchase(account).await {
+            Ok(time) => time,
+            Err(err) => {
+                self.log(&format!("STORE_ERROR last_house_purchase: {err}"));
+                None
+            }
+        }
+    }
+
     /// Find out who owns the houses, as the store may know other owners than the world
     /// does. If that fails, it's done when the next account logs in.
     pub(super) async fn refresh_homes(&self) {

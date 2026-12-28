@@ -177,6 +177,9 @@ pub(crate) struct FlowState {
     /// The character's rank that the client was told, or 0 without an
     /// allegiance.
     pub(crate) allegiance_rank: u32,
+    /// When the account had last bought a house when the character entered the world, if it
+    /// ever did.
+    pub(crate) last_house_purchase: Option<u32>,
     /// Update sequence number of that rank.
     pub(crate) rank_sequence: u8,
     /// Whether the player still has to get the allegiance's message of the day.
@@ -266,6 +269,7 @@ impl FlowState {
             afk_sequence: 0,
             allegiance_room: 0,
             allegiance_rank: 0,
+            last_house_purchase: None,
             rank_sequence: 0,
             awaits_motd: false,
             toll: Toll::default(),
@@ -310,6 +314,7 @@ impl FlowState {
         self.afk_sequence = 0;
         self.allegiance_room = 0;
         self.allegiance_rank = 0;
+        self.last_house_purchase = None;
         self.rank_sequence = 0;
         self.toll = Toll::default();
         self.vitae_ends_at = None;
