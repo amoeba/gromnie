@@ -6,7 +6,6 @@ use std::sync::Arc;
 use super::chases::Whereabouts;
 use super::clinging::Cling;
 use super::deaths::{Fate, Harm};
-use super::enchantments::Imperiled;
 use super::fights::Watched;
 use super::flights::FIRST_HELD_ID;
 use super::foes::Stage;
@@ -15,6 +14,7 @@ use super::monster_archery::Archer;
 use super::monster_magic::{KnownSpell, Plan};
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
+use crate::enchantments::Enchantments;
 use crate::monsters::Monster;
 use crate::movement::Position;
 use crate::regeneration::Regeneration;
@@ -50,7 +50,8 @@ pub(super) struct Living {
     /// Who attacked it since it was calm.
     pub(super) provoked_by: BTreeSet<u32>,
     pub(super) regeneration: Regeneration,
-    pub(super) imperiled: Option<Imperiled>,
+    /// The spells on it. Those that ran out can still be here: see `Living::affected_by`.
+    pub(super) enchantments: Enchantments,
 }
 
 /// All monsters, by ID.
@@ -89,11 +90,6 @@ impl Monsters {
     pub(super) fn radii(&self) -> impl Iterator<Item = (u32, f64)> {
         let living = self.0.iter().filter(|(_, it)| it.is_alive());
         living.map(|(id, it)| (*id, it.monster.legs.radius))
-    }
-
-    /// What a spell adds to a monster's armor now.
-    pub(super) fn more_armor(&self, id: u32, now: f64) -> f32 {
-        self.0.get(&id).map_or(0.0, |it| it.more_armor(now))
     }
 
     /// Where a living monster stands.
@@ -234,7 +230,7 @@ impl World {
                 cling: None,
                 provoked_by: BTreeSet::new(),
                 regeneration: Regeneration::default(),
-                imperiled: None,
+                enchantments: Enchantments::default(),
                 monster,
             };
             monsters.insert(id, living);
