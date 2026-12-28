@@ -1266,6 +1266,9 @@ impl State {
         }
         self.provoke(target, id, now);
         self.tire_target(now, target, defense_skill);
+        if let Some(living) = self.monsters.get_mut(target) {
+            living.tire(1);
+        }
         if roll() >= hit_chance(attempt.skill, defense) {
             if let Some(session) = self.sessions.get_mut(&id) {
                 session.tell_own(Fight::Missed(hit.name));

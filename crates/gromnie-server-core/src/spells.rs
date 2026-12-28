@@ -113,10 +113,12 @@ pub(crate) enum SpellEffect {
     RestoreOther = 8,
     /// Changes the same for a player as `EnchantSelf` does for the caster.
     StrengthenOther = 9,
+    /// Takes stamina from a player and gives it to the caster. Only monsters can cast it.
+    DrainStamina = 10,
 }
 
 /// `AttribDownRed`, `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
-/// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `RegenUpRed`, `RegenDownRed`,
+/// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
 /// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
 /// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red` and `SwapHealth_Yellow_To_Blue` in
 /// ACE's `PlayScript`. asheron-rs has no names for these.
@@ -128,6 +130,7 @@ const SKILL_DOWN_YELLOW: u32 = 0x17;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
 const STAMINA_UP: u32 = 0x23;
+const STAMINA_DOWN: u32 = 0x24;
 const REGENERATION_UP_RED: u32 = 0x25;
 const REGENERATION_DOWN_RED: u32 = 0x26;
 const SHIELD_UP_RED: u32 = 0x2B;
@@ -167,11 +170,11 @@ impl SpellEffect {
 }
 
 impl SpellRecord {
-    /// What casting it does, and how that looks. `None` if nobody can cast it.
+    /// What casting it does, and how that looks. `None` if no player can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         use SpellEffect::{
-            Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreOther, RestoreSelf,
-            StrengthenOther,
+            Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
+            RestoreOther, RestoreSelf, StrengthenOther,
         };
         let effects = [
             RestoreSelf,
@@ -199,11 +202,17 @@ impl SpellRecord {
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
             Harm | DrainHealth => true,
+            DrainStamina => false,
         };
         if !is_complete {
             return None;
         }
         Some((effect, Pose::casting(self.gesture)?))
+    }
+
+    /// Whether it takes stamina from a player for a monster.
+    pub(crate) fn drains_stamina(&self) -> bool {
+        self.effect == SpellEffect::DrainStamina as u32
     }
 
     /// The bolt that it throws, if it does that.
@@ -382,10 +391,11 @@ impl Spellbook {
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
 /// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
-/// of level II: only monsters cast the two bolts, and only items have the others.
+/// of level II and Drain Stamina Other I: only monsters cast that and the two bolts, and only items
+/// have the others.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 42] {
+pub fn temporary() -> [SpellRecord; 43] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -435,6 +445,7 @@ pub fn temporary() -> [SpellRecord; 42] {
         (5154, "Augmented Understanding II", Life, Trained),
         (59, "Acid Stream II", War, Trained),
         (65, "Shock Wave II", War, Trained),
+        (1249, "Drain Stamina Other I", Life, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -480,8 +491,8 @@ pub fn temporary() -> [SpellRecord; 42] {
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
-        Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreOther, RestoreSelf,
-        StrengthenOther,
+        Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreOther,
+        RestoreSelf, StrengthenOther,
     };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
@@ -928,6 +939,15 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             returns: 2.0,
             ..spell
         },
+        // It takes a tenth of the target's stamina. That the caster gets twice as much is from ACE
+        // World. In the captures, whatever players got from Drain Mana Other I was even, too.
+        1249 => SpellRecord {
+            effect: DrainStamina as u32,
+            words: "Feazh Zhavik".into(),
+            script: STAMINA_DOWN,
+            share: 0.1,
+            ..like(1237)
+        },
         _ => spell,
     }
 }
@@ -947,7 +967,7 @@ const COLUMNS: [(&str, Column); 28] = [
     ("place", Column::Number(0, u32::MAX)),
     (
         "effect",
-        Column::Number(0, SpellEffect::StrengthenOther as u32),
+        Column::Number(0, SpellEffect::DrainStamina as u32),
     ),
     ("mana", ANY),
     ("loss", Column::Real(0, 1)),
@@ -1032,6 +1052,16 @@ mod tests {
             known: known.into_iter().collect(),
             ..Spellbook::default()
         }
+    }
+
+    /// Those of level II and the drain are for monsters. No scroll teaches them either.
+    #[test]
+    fn players_cannot_cast_or_start_with_a_drain_of_stamina() {
+        let drain = temporary().into_iter().find(|it| it.id == 1249).unwrap();
+        assert!(drain.drains_stamina());
+        assert_eq!(drain.effect(), None);
+        assert_eq!(drain.place, 0);
+        assert_eq!((drain.mana, drain.power, drain.reach(500)), (10, 38, 10.0));
     }
 
     #[test]

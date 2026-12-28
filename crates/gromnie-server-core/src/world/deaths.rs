@@ -233,6 +233,8 @@ impl Living {
     pub(super) fn revive(&mut self) {
         self.monster = self.placed.clone();
         self.health = self.monster.max_health;
+        self.stamina = self.monster.max_stamina;
+        self.mana = self.monster.max_mana;
         self.fate = Fate::Alive;
         self.stage = None;
         self.plan = None;

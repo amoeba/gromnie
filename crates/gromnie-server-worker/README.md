@@ -263,9 +263,12 @@ its class, in the same way as in `items`. It's empty for all others, and only wo
 `most` is 1. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.
 `monster_spells` has what a monster casts instead of an attack: `spell` is a number in
-`spells`, of one that throws a bolt, and `chance` how likely that is each time, from 0 to 1.
-The bolt leaves after `lands` seconds, and the monster goes on after `lasts`. `war_magic` is
-how good it is at that. `monster_textures` has the textures that a monster has instead of
+`spells`, of one that throws a bolt or drains stamina, and `chance` how likely that is each time, from 0 to 1.
+The spell works after `lands` seconds, and the monster goes on after `lasts`. `war_magic` is
+how good it is at that, also for the drain. Each spell takes its `mana` in `spells` from the
+`mana` in `monster_definitions`, and a monster that doesn't have enough left does something else.
+`stamina` is how much of that a monster can have. It only matters for how much a drain takes.
+`translucency` is how transparent the monster is, from 0 to 1. `monster_textures` has the textures that a monster has instead of
 those of its setup: on this `part` of the body, `new` takes the place of `old`. The IDs are
 without the 0x05000000 that they start with.
 `monster_holds` has what a monster has in its hands, by the class of the `item`: a bow (no
@@ -368,7 +371,7 @@ target, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one 
 in `crates/gromnie-server-core/src/bolts.rs`. The target of 2, 3, 4 and 6 is a monster, or
 another player if both are Player Killers, or both Player Killers Lite. 5 changes one of the caster's skills or attributes, or the
 damage of any weapon that they hold, but not of bare hands, their armor, what one kind of damage does to them, or how fast their health comes back, by `points` for as many seconds as `lasts` says.
-6 changes one of the last three for the target, or their Strength or Magic Defense. 8 does the same as 1, and 9 the same as 5, for any player whom the caster may help, or the caster. `stat` and `stat_key`
+6 changes one of the last three for the target, or their Strength or Magic Defense. 8 does the same as 1, and 9 the same as 5, for any player whom the caster may help, or the caster. 10 takes a `share` of a player's stamina, up to `most`, and gives the caster `returns` times as much, but no more than it lacks. Only monsters can cast it. `stat` and `stat_key`
 say what changes, and `category` which spells are of the same sort: they're the numbers that
 clients get, as in ACE. For a skill, `stat_key` is its number, for an attribute 1 to 6 (Strength, Endurance, Quickness, Coordination, Focus and Self), and for the damage of weapons it's
 360 (`WeaponAuraDamage`). Of several spells of a `category`, only the one with the most `power` works. `vital` and `from_vital` are 2 for health, 4 for stamina and 6 for mana. With an `effect` of 0, nobody can cast the spell, but items can have it: then `stat`, `stat_key` and `points` say what it does. The other columns

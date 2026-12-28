@@ -30,6 +30,7 @@ const ARROW: u32 = 31717;
 fn child(away: f32) -> MonsterRecord {
     let [.., child, _] = temporary();
     MonsterRecord {
+        spells: Vec::new(),
         cell: SPAWN_CELL,
         x: SPAWN[0],
         y: SPAWN[1] + away,
@@ -68,6 +69,7 @@ struct Fight {
     monster: MonsterRecord,
     /// What it holds at the moment, by ID, and the class of each.
     held: Vec<(u32, u32)>,
+    has_appeared: bool,
 }
 
 impl Fight {
@@ -93,12 +95,14 @@ impl Fight {
             me,
             monster,
             held: Vec::new(),
+            has_appeared: false,
         };
         // It has the bow in its hand at peace too.
         assert_eq!(
             fight.those_of_it(&received),
             [Holds(YUMI, ParentLocation::LeftHand)]
         );
+        assert!(fight.has_appeared);
         fight
     }
 
@@ -150,6 +154,15 @@ impl Fight {
                 let id = object.object_id.0;
                 let class = object.weenie_description.weenie_class_id.0;
                 let body = object.physics_description;
+                if id == self.monster.id {
+                    // All 334 in the captures were half transparent.
+                    assert_eq!(body.translucency, Some(0.5));
+                    assert_eq!(body.flags & 0x4_0000, 0x4_0000);
+                    self.has_appeared = true;
+                    return None;
+                }
+                // What it holds isn't.
+                assert_eq!(body.translucency, None);
                 if let Some(by) = body.parent_id {
                     assert_eq!(by.0, self.monster.id);
                     assert_eq!(object.weenie_description.wielder_id, Some(by));

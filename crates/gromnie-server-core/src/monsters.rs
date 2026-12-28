@@ -111,6 +111,10 @@ pub struct MonsterRecord {
     pub kind: u32,
     pub level: u32,
     pub health: u32,
+    /// It loses stamina in fights, and only `DrainStamina` needs to know how much.
+    pub stamina: u32,
+    /// What it can spend on spells. They cost as much as for players.
+    pub mana: u32,
     /// How good it is at evading melee attacks, attributes included.
     pub melee_defense: u32,
     /// The same for arrows.
@@ -206,6 +210,8 @@ pub struct MonsterRecord {
     /// monster in its setup's own colors.
     pub base_palette: u32,
     pub palette: u32,
+    /// How transparent it is, from 0 to 1.
+    pub translucency: f32,
     /// In the order of the parts, and then of the old textures.
     pub textures: Vec<TextureRecord>,
     /// The landblock in the upper half, and the cell in the lower one.
@@ -296,12 +302,13 @@ pub struct AttackRecord {
 /// A spell that a monster casts, as it's stored: a row of `monster_spells`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct KnownSpellRecord {
-    /// Its number in `spells`. So far, monsters can only cast those that throw a bolt.
+    /// Its number in `spells`. So far, monsters can only cast those that throw a bolt or drain
+    /// stamina.
     pub spell: u16,
     /// How likely the monster casts it whenever it could attack, from 0 to 1. It tries one
     /// spell after the other.
     pub chance: f32,
-    /// When the bolt leaves, and when the monster can go on, in seconds.
+    /// When the bolt leaves or the drain works, and when the monster can go on, in seconds.
     pub lands: f32,
     pub lasts: f32,
 }
@@ -571,6 +578,8 @@ pub(crate) struct Monster {
     pub(crate) kind: u32,
     pub(crate) level: u32,
     pub(crate) max_health: u32,
+    pub(crate) max_stamina: u32,
+    pub(crate) max_mana: u32,
     pub(crate) melee_defense: u32,
     pub(crate) missile_defense: u32,
     pub(crate) magic_defense: u32,
@@ -613,6 +622,7 @@ pub(crate) struct Monster {
     pub(crate) scale: f32,
     /// The setup's palette, and the one to use instead.
     pub(crate) colors: Option<[u32; 2]>,
+    pub(crate) translucency: f32,
     pub(crate) textures: Vec<TextureRecord>,
     pub(crate) position: Position,
     /// The floor that it can walk on, if it's in a dungeon.
@@ -684,6 +694,7 @@ impl MonsterRecord {
             && self.holds.len() <= MAX_HELD
             && self.quests.len() <= MAX_QUESTS
             && self.quests.iter().all(|it| it.max_solves > 0)
+            && is_chance(&self.translucency)
             && self.scale > 0.0
             && self.scale <= MAX_SCALE;
         let attacks = self.attacks.iter().map(AttackRecord::attack);
@@ -726,6 +737,8 @@ impl MonsterRecord {
             kind: self.kind,
             level: self.level,
             max_health: self.health,
+            max_stamina: self.stamina,
+            max_mana: self.mana,
             melee_defense: self.melee_defense,
             missile_defense: self.missile_defense,
             magic_defense: self.magic_defense,
@@ -762,6 +775,7 @@ impl MonsterRecord {
             height: self.height,
             scale: self.scale,
             colors: (!colors.contains(&0)).then_some(colors),
+            translucency: self.translucency,
             textures: self.textures,
             position,
             floor,
@@ -805,10 +819,14 @@ impl MonsterRecord {
 ///
 /// Its looks are from the captures too, and so is what it does to cast, and how long that
 /// takes, which its motion table has as well. How often it casts is from ACE World: 6% for
-/// each of these two spells. In the captures, 37 of 268 attacks up close were spells, but
-/// those were four kinds. How good it is at War Magic is from there too, with ACE's formula: 30, and a
-/// quarter of 120 for its focus and self. TODO: The other two are Shock Wave II and Drain
-/// Stamina Other I. The Sludge Lord casts the first.
+/// each spell, and 2% for Shock Wave II. In the captures, 37 of 268 attacks up close were
+/// spells, and all four kinds are named there. How good it is at War Magic is from ACE World too,
+/// with ACE's formula: 30, and a quarter of 120 for its focus and self. Its Life Magic, which the
+/// drain needs, is the same.
+///
+/// How much stamina and mana they have is from ACE World. Those of the Mud Golem, the Sludge Lord
+/// and the Small Shadow Child were the same in the captures, whenever a player examined one well
+/// enough: 373 times.
 ///
 /// The gestures and what the chicken does are from ACE World, with the same chances. The 54
 /// chickens in the captures did all of that too, every 4 to 6 seconds. Only about a quarter
@@ -842,10 +860,15 @@ impl MonsterRecord {
 ///
 /// From how far away it notices players is from ACE World: 17 m. In the captures, most of
 /// them went on until the player was 25 to 30 m away. TODO: Some of them had an elemental bow,
-/// or only fists, and took to those after their arrows had hit something else. They also cast
-/// Frost Bolts now and then. In ACE World, one's corpse has random treasure.
+/// or only fists, and took to those after their arrows had hit something else. In ACE World,
+/// one's corpse has random treasure.
 ///
-/// TODO: They were half transparent.
+/// All 334 in the captures were half transparent. They cast these five bolts, and ACE World has 3%
+/// for each. Their War Magic is from there too: 34, and a quarter of 80 for their focus and self.
+/// With a bow in the hand, the bolt left 1.92 seconds after the cast began, and the next thing that
+/// they did came 3.84 seconds later. The last 1.4 of those are the pause that they make before
+/// each shot. TODO: ACE World has some more spells for them, with about 1% each. One capture has
+/// Drain Stamina Other I.
 pub fn temporary() -> [MonsterRecord; 6] {
     let [high, medium, low] =
         [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low].map(|height| height as u32);
@@ -902,6 +925,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         kind: 3, // Drudge
         level: 8,
         health: 42,
+        stamina: 80,
+        mana: 15,
         melee_defense: 72,
         missile_defense: 55,
         magic_defense: 9,
@@ -970,6 +995,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         scale: 0.95,
         base_palette: 0x0400_0F6C,
         palette: 0x0400_0F71,
+        translucency: 0.0,
         textures: Vec::new(),
         cell: 0xA8B5_0034,
         x: 150.0,
@@ -990,6 +1016,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         kind: 10, // Rat
         level: 8,
         health: 15,
+        stamina: 115,
+        mana: 15,
         melee_defense: 33,
         missile_defense: 45,
         magic_defense: 22,
@@ -1056,6 +1084,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         kind: 13, // Golem
         level: 8,
         health: 61,
+        stamina: 121,
+        mana: 100,
         melee_defense: 13,
         missile_defense: 28,
         magic_defense: 49,
@@ -1095,11 +1125,11 @@ pub fn temporary() -> [MonsterRecord; 6] {
             punch(Command::AttackMed2, medium, 0.7, 1.867),
             punch(Command::AttackMed3, medium, 0.7, 1.433),
         ],
-        // Acid Stream I and Shock Wave I
-        spells: [58, 64]
-            .map(|spell| KnownSpellRecord {
+        // Acid Stream I, Shock Wave I, Shock Wave II and Drain Stamina Other I
+        spells: [(58, 0.06), (64, 0.06), (65, 0.02), (1249, 0.06)]
+            .map(|(spell, chance)| KnownSpellRecord {
                 spell,
-                chance: 0.06,
+                chance,
                 lands: 0.433,
                 lasts: 1.033,
             })
@@ -1142,6 +1172,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         kind: 69, // Chicken
         level: 4,
         health: 3,
+        stamina: 5,
+        mana: 1,
         melee_defense: 25,
         missile_defense: 23,
         magic_defense: 5,
@@ -1196,6 +1228,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         scale: 1.0,
         base_palette: 0x0400_15CF,
         palette: 0x0400_15D0,
+        translucency: 0.0,
         cell: 0xA9B2_001D,
         x: 91.848,
         y: 118.523,
@@ -1214,6 +1247,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         kind: 22, // Shadow
         level: 8,
         health: 40,
+        stamina: 70,
+        mana: 50,
         melee_defense: 104,
         missile_defense: 114,
         magic_defense: 57,
@@ -1233,6 +1268,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         electric_resistance: 0.5,
         parts: bodies::upright([80; 9]),
         melee_attack: 120,
+        war_magic: 54,
         strength: 80, // Coordination
         coordination: 80,
         quickness: 100,
@@ -1245,6 +1281,15 @@ pub fn temporary() -> [MonsterRecord; 6] {
         stops_at: 0.0,
         falls_for: 1.1,
         attacks: Vec::new(),
+        // Flame Bolt I, Frost Bolt I, Lightning Bolt I, Force Bolt I and Whirling Blade I
+        spells: [27, 28, 75, 86, 92]
+            .map(|spell| KnownSpellRecord {
+                spell,
+                chance: 0.03,
+                lands: 1.92,
+                lasts: 4.36,
+            })
+            .to_vec(),
         drops: Vec::new(),
         idles: Vec::new(),
         holds: [YUMI, TRAINING_ARROW]
@@ -1259,6 +1304,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         scale: 0.5,
         base_palette: 0x0400_007E,
         palette: 0x0400_0F9C,
+        translucency: 0.5,
         cell: 0xABB9_0027,
         x: 99.4446,
         y: 164.2609,
@@ -1398,12 +1444,14 @@ impl Monster {
 const FACTOR: Column = Column::Real(0, MAX_RESISTANCE as i32);
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 47] = [
+const DEFINITIONS: [(&str, Column); 50] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
     ("level", ANY),
     ("health", Column::Number(1, MAX_HEALTH)),
+    ("stamina", ANY),
+    ("mana", ANY),
     ("melee_defense", ANY),
     ("missile_defense", ANY),
     ("magic_defense", ANY),
@@ -1446,6 +1494,7 @@ const DEFINITIONS: [(&str, Column); 47] = [
     ("scale", Column::Real(0, MAX_SCALE as i32)),
     ("base_palette", ANY),
     ("palette", ANY),
+    ("translucency", Column::Real(0, 1)),
 ];
 
 /// The columns of `monster_placements` that those of NPCs don't have.
@@ -1599,11 +1648,13 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.electric_resistance,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}, {:?}",
             monster.class,
             monster.kind,
             monster.level,
             monster.health,
+            monster.stamina,
+            monster.mana,
             monster.melee_defense,
             monster.missile_defense,
             monster.magic_defense,
@@ -1624,6 +1675,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.scale,
             monster.base_palette,
             monster.palette,
+            monster.translucency,
         )
     });
     let placements = placed.iter().map(|monster| {
