@@ -125,8 +125,9 @@ mostly because random loot is for later, or because they touch something else th
   each tier (T).
 - **Data:** treasure types and the chances of each kind and item, as tables in the world database, for tier 1.
   About ten items. The roll itself, which 4 and 5 use too.
-- **Leaves out:** lockpicks until 6. Mana stones and peas can only be sold at first: nothing here
-  has mana, and splitting peas is a recipe that we don't have.
+- **Leaves out:** lockpicks until 6. Mana stones and peas can only be sold at first: the
+  maintainer left filling up mana with stones out for now, and splitting peas is a recipe that we
+  don't have.
 - **To decide:** when to start with random loot, which is for later, and with which tiers.
   *Recommended: only tier 1, as T has the numbers.*
 
@@ -183,8 +184,8 @@ mostly because random loot is for later, or because they touch something else th
   mana, and need Arcane Lore. Mana stones get their use, and scrolls come as loot.
 - **Evidence:** which spells at which tier (T), about 500 examined ones of tier 1 (C), the formulas (A). Missing: a check of
   mana, spellcraft and Arcane Lore against those.
-- **Data:** spells and mana of single items. Current mana needs a column of its own, as it changes
-  all the time.
+- **Data:** spells and mana of single items. The mana that's left is in `own_values` already
+  (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
   scrolls as loot.
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
