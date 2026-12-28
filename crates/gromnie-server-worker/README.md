@@ -47,8 +47,9 @@ cargo run -p gromnie-server -- import-looks "path/to/client_portal.dat" --sql lo
 wrangler d1 execute gromnie-world --remote --file looks.sql
 ```
 
-Players look the way they chose the next time they enter the world. The file is
-made from the game's own, so don't publish it.
+Do this before anyone creates a character: only characters created after it get the
+clothes that they chose. The others have the face, hair, eyes and skin that they chose the
+next time they enter the world. The file is made from the game's own, so don't publish it.
 
 ## What players see in dungeons
 

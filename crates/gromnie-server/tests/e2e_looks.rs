@@ -74,6 +74,10 @@ fn a_real_client_portal_is_imported() {
     let dir = temp_data_dir("looks");
     let (worked, said) = import(&dir, &[&portal]);
     assert!(worked, "{said}");
+    assert!(
+        said.contains("created from now on get the clothes"),
+        "{said}"
+    );
 
     let sql = dir.join("looks.sql");
     let args = [&portal, OsStr::new("--sql"), sql.as_os_str()];

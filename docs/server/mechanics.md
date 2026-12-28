@@ -433,8 +433,8 @@ gromnie-server import-looks "path/to/client_portal.dat"
 This also has what items look like: clothes on players, and everything that's held, lies on
 the ground, flies or hangs on a hook. After an update that adds more items, import it again.
 
-The server can be running: players look the way they chose the next time they
-enter the world. Until then, and for characters whose choices don't exist,
+The server can be running: players have the face, hair, eyes and skin that they chose the
+next time they enter the world. Until then, and for characters whose choices don't exist,
 everyone has the plain body of their heritage and gender. Clothes that don't
 exist are left out. The clothes that new characters can choose are read at creation, so import looks before
 anyone creates a character. If the server is running and had looks already, the colors of new items

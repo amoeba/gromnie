@@ -147,7 +147,7 @@ pub async fn notice(store: &dyn Store) -> Option<String> {
     match store.look_table(1, 1).await {
         Ok(Some(_)) => None,
         Ok(None) => Some(
-            "characters have plain looks, as nobody imported what players can choose from. Use import-looks to do that"
+            "characters have plain looks, and new ones get no clothes, as nobody imported what players can choose from. Use import-looks to do that before anyone creates a character"
                 .into(),
         ),
         Err(err) => Some(format!("characters have plain looks: {err}")),
