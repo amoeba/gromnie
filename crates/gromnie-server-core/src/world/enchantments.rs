@@ -144,6 +144,7 @@ mod tests {
     use crate::spells::temporary as spells;
     use crate::store::{MemoryStore, Played};
     use crate::world::World;
+    use crate::world::casting::Cast;
 
     fn player() -> (Arc<World>, Presence) {
         let world = Arc::new(World::new());
@@ -272,6 +273,37 @@ mod tests {
         player.set_stats(0.0, &stats);
         let weaker = (-20.0, fire * 1.1, 0.91, magic_defense - 10, 90);
         assert_eq!(abilities(&world), weaker);
+    }
+
+    /// The store can take its time with the spell, and someone else kills the target meanwhile.
+    #[test]
+    fn a_spell_that_weakens_does_not_keep_the_dead_waiting() {
+        for has_died in [false, true] {
+            let (world, player) = player();
+            let stats = CharacterStats::new();
+            let fellow = Fellow::new(2, "Bo", &stats);
+            let setup = CharacterSetup::default();
+            let played = Played::default();
+            let _bo = world.enter(0.0, fellow, setup, String::new(), stats.clone(), played);
+            if has_died {
+                world.lock().earned.entry(2).or_default().die(true, None);
+            }
+            let spell = spells().into_iter().find(|it| it.id == 3).unwrap();
+            let (effect, pose) = spell.effect().unwrap();
+            let enchantment = Enchantment::cast(&spell, 1, 0);
+            let cast = Cast {
+                spell,
+                effect,
+                pose,
+                target: 2,
+                skill: 100,
+                fizzles: false,
+            };
+            player.enchant_other(1.0, &cast, &stats, enchantment, String::new());
+            let state = world.lock();
+            let waits = [1, 2].map(|id| state.sessions[&id].cannot_escape(2.0));
+            assert_eq!(waits, [true, !has_died]);
+        }
     }
 
     /// The skulker has 58 with a strength of 70 and a coordination of 90 in ACE World: 5, and

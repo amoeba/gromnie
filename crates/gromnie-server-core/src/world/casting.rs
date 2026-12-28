@@ -517,6 +517,13 @@ impl Presence {
         state.set_stats(now, cast.target, stats);
         if !cast.effect.helps_others() {
             state.note_fight(now, self.character, cast.target);
+            // They can have died while the store took its time, and then don't have to wait.
+            let has_died = state.earned.get(&cast.target).is_some_and(Earned::has_died);
+            if let Some(target) = state.sessions.get_mut(&cast.target)
+                && has_died
+            {
+                target.fought_at = None;
+            }
         }
         let Some(there) = state.place_of(cast.target) else {
             return;
