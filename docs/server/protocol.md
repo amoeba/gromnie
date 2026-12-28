@@ -196,6 +196,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Tinkering | S2C | `QualitiesUpdateDataId` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
+| Experience for using skills | S2C | `QualitiesPrivateUpdateSkill` |
 | Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList` |
 | Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString`, `ItemUpdateObject` |
 | Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime`, `HouseUpdateHAR` |

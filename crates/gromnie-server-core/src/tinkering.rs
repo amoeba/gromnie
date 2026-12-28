@@ -107,7 +107,7 @@ impl Tinkering {
         skills::chance(level, self.difficulty())
     }
 
-    fn difficulty(&self) -> u32 {
+    pub(crate) fn difficulty(&self) -> u32 {
         let help = match self.bag >= f64::from(self.item) {
             true => 2.0,
             false => 1.0,

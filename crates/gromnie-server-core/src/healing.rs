@@ -59,9 +59,7 @@ impl Healer {
     pub(crate) fn chance(&self, missing: u32, fights: bool) -> f64 {
         let practice = if self.is_specialized { 1.5 } else { 1.1 };
         let level = (self.skill_with_kit() * practice).round() as u32;
-        let hurry = if fights { 1.1 } else { 1.0 };
-        let difficulty = (f64::from(missing) * 2.0 * hurry).round() as u32;
-        skills::chance(level, difficulty)
+        skills::chance(level, difficulty(missing, fights))
     }
 
     /// How much health it gives, before any limit. `luck` is from 0 to 1.
@@ -75,6 +73,12 @@ impl Healer {
         let factor = if is_expert { EXPERT_FACTOR } else { 1.0 };
         (self.skill_with_kit() * f64::from(self.kit.factor) * share * factor).round() as u32
     }
+}
+
+/// How hard it is to heal someone who's `missing` this much health.
+pub(crate) fn difficulty(missing: u32, fights: bool) -> u32 {
+    let hurry = if fights { 1.1 } else { 1.0 };
+    (f64::from(missing) * 2.0 * hurry).round() as u32
 }
 
 /// How much of a heal someone gets who's `missing` this much health, and how much stamina

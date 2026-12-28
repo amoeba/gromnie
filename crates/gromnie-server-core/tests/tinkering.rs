@@ -138,7 +138,7 @@ async fn steel_makes_armor_stronger() {
     let Definition { icon, burden, .. } = definitions.unwrap().remove(0);
     let text = "Ari successfully applies the Steel Salvage (100) (workmanship 7.17) to the Gold Chainmail Girth.";
     assert_eq!(
-        told(&tinker(&mut ari, bag, girth).await),
+        told(&without_practice(&tinker(&mut ari, bag, girth).await)),
         [
             Told::Burden(burden as i32),
             Told::TinkeredBy(girth, "Ari".into()),
