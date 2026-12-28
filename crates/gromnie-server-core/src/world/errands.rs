@@ -200,6 +200,14 @@ impl Presence {
         true
     }
 
+    /// Whether the server has the character walk up to something, as far as it knows.
+    pub(crate) fn walks_on(&self) -> bool {
+        let state = self.world();
+        let state = state.as_ref();
+        let session = state.and_then(|state| state.sessions.get(&self.character));
+        session.is_some_and(|session| session.body.walks_on())
+    }
+
     /// Have the character stop where it is.
     pub(crate) fn halt(&self, now: f64) {
         let Some(mut state) = self.world() else {
