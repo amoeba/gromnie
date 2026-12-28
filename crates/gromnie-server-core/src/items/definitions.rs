@@ -528,7 +528,6 @@ pub(crate) fn temporary() -> [Definition; 56] {
         target_kind: Some((ItemType::FOOD | ItemType::CRAFT_COOKING_BASE).bits()),
         ..food(class, name, Some(plural), icon, setup_id)
     };
-    // Both numbers are what examining them showed.
     // What all bags of salvage have in common
     let salvage = |definition| Definition {
         kind: ItemType::TINKERING_MATERIAL.bits(),
@@ -542,6 +541,7 @@ pub(crate) fn temporary() -> [Definition; 56] {
         bonded: Some(BondedStatus::Bonded as u8),
         ..definition
     };
+    // Both numbers are what examining them showed.
     let protecting = |level, factors: [f32; 7], definition| {
         let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] = factors.map(Some);
         Definition {
