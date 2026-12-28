@@ -441,7 +441,7 @@ pub(super) fn container_id(container: u32, owner: u32) -> u32 {
 
 /// How much a character with these stats can carry.
 pub(super) fn burden_limit(stats: &CharacterStats) -> i32 {
-    let strength = stats.attributes[0].base();
+    let strength = stats.attribute(0);
     let max = strength.saturating_mul(BURDEN_PER_STRENGTH * MAX_LOAD);
     i32::try_from(max).unwrap_or(i32::MAX)
 }

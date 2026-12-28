@@ -17,6 +17,7 @@ use super::Connection;
 use super::items::parse;
 use super::waking::time_left;
 use crate::components::{self, COMPONENTS};
+use crate::enchantments::Standing;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
 use crate::spells::SpellRecord;
@@ -213,12 +214,12 @@ impl Connection {
         // health.
         let mut outputs = self.drain_mailbox();
         outputs.extend(self.burn_components(cast).await);
-        let mut is_refreshed = false;
+        let mut suffix = String::new();
         if landing == Landing::Enchanted {
             match self.enchant(&cast.spell).await {
-                Some((enchantment, refreshed)) => {
+                Some((enchantment, standing)) => {
                     outputs.extend(enchantment);
-                    is_refreshed = refreshed;
+                    suffix = self.describe_standing(&cast.spell, standing).await;
                 }
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
@@ -244,8 +245,11 @@ impl Connection {
                 "You cast {spell} and restore {} of your health.",
                 count(*points)
             )),
-            Landing::Enchanted => Some(cast_on(spell, "yourself", is_refreshed)),
-            Landing::Imperiled(name, is_refreshed) => Some(cast_on(spell, name, *is_refreshed)),
+            Landing::Enchanted => Some(format!("You cast {spell} on yourself{suffix}")),
+            Landing::Imperiled(name, is_refreshed) => {
+                let suffix = is_refreshed.then(|| refreshing(spell)).unwrap_or_default();
+                Some(format!("You cast {spell} on {name}{suffix}"))
+            }
             Landing::Harmed(name, points, _) => Some(format!(
                 "With {spell} you drain {} of health from {name}.",
                 count(*points)
@@ -282,6 +286,25 @@ impl Connection {
             ends_at: now + f64::from(cast.spell.recovers),
         });
         outputs
+    }
+
+    /// How the text about a spell that lasts goes on, because of others of its category.
+    async fn describe_standing(&mut self, spell: &SpellRecord, standing: Standing) -> String {
+        let (words, other) = match standing {
+            Standing::Alone => return String::new(),
+            Standing::Refreshes => return refreshing(&spell.name),
+            Standing::Surpasses(other) => ("surpassing", other),
+            Standing::SurpassedBy(other) => ("but it is surpassed by", other),
+        };
+        match self.world.spell(&*self.store, other).await {
+            Ok(Some(other)) => format!(", {words} {}", other.name),
+            // The operator can have removed it since.
+            Ok(None) => String::new(),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR spells: {err}"));
+                String::new()
+            }
+        }
     }
 
     /// What the caster sees or hears of how the spell went.
@@ -354,12 +377,7 @@ impl Connection {
     }
 }
 
-/// What casters read about a spell that lasts.
-fn cast_on(spell: &str, target: &str, is_refreshed: bool) -> String {
-    let refreshing = if is_refreshed {
-        format!(", refreshing {spell}")
-    } else {
-        String::new()
-    };
-    format!("You cast {spell} on {target}{refreshing}")
+/// How the text goes on if the target had the spell already.
+fn refreshing(spell: &str) -> String {
+    format!(", refreshing {spell}")
 }
