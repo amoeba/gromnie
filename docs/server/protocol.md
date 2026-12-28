@@ -135,6 +135,8 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
+| Spells on items | Action | `ItemQueryItemMana` |
+| Spells on items | Event | `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance`, `CommunicationTransientString` |
 | Books and inscriptions | Action | `WritingBookPageData`, `WritingBookData`, `WritingBookAddPage`, `WritingBookModifyPage`, `WritingBookDeletePage`, `WritingSetInscription` |
@@ -248,8 +250,6 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
-| Spells on items | Action | `ItemQueryItemMana` |
-| Spells on items | Event | `ItemQueryItemManaResponse` |
 | Housing | Action | `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseAvailableHouses` |
 

@@ -193,16 +193,23 @@ impl Presence {
         sees.then_some(target)
     }
 
-    /// Look closely at another player whom the client was told about, or at this
-    /// character. Returns `None` if another connection plays it now.
-    pub(crate) fn examine(&mut self, now: f64, target: u32) -> Option<Examined> {
+    /// Whether the player may examine something, or did so too often lately. If they may,
+    /// this counts as once. `None` if another connection plays this character now.
+    pub(crate) fn may_examine(&self, now: f64) -> Option<bool> {
         let mut state = self.world.lock();
         let examiner = state.sessions.get(&self.character);
         let examiner = examiner.filter(|session| session.token == self.token)?;
         let account = examiner.account.clone();
-        if !state.examinations.allow(now, &account) {
+        Some(state.examinations.allow(now, &account))
+    }
+
+    /// Look closely at another player whom the client was told about, or at this
+    /// character. Returns `None` if another connection plays it now.
+    pub(crate) fn examine(&mut self, now: f64, target: u32) -> Option<Examined> {
+        if !self.may_examine(now)? {
             return Some(Examined::TooOften);
         }
+        let state = self.world.lock();
         let examiner = state.sessions.get(&self.character)?;
         if target == self.character {
             let sheet = state.sheet(examiner, true, now);

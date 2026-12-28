@@ -7,15 +7,18 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    DamageType, GameAction, PropertyFloat, PropertyInt, PropertyString, SkillId,
+    DamageType, GameAction, GameEvent, PropertyFloat, PropertyInt, PropertyString, SkillId,
 };
 use asheron_rs::gameactions::WritingSetInscription;
+use asheron_rs::gameevents::ItemQueryItemManaResponse;
 use asheron_rs::types::{ObjectId, WeaponProfile};
 use common::examining::*;
 use common::items::*;
 use common::vendors::{customer, vendor};
 use common::*;
+use gromnie_server_core::items::NewItem;
 use gromnie_server_core::items::books::PageChange;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::Store;
@@ -287,4 +290,118 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         assert_eq!(floats.len(), 1);
         assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.0);
     }
+}
+
+/// Pathwarden Helm, Gauntlets, Robe and Trinket
+const HELM: u32 = 33607;
+const GAUNTLETS: u32 = 33606;
+const ROBE: u32 = 40439;
+const TRINKET: u32 = 41513;
+
+/// All numbers and the order of the spells are what retail sent about these.
+#[tokio::test]
+async fn examining_an_item_with_spells_shows_them_and_its_mana() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    for (class, flags, spells, [spellcraft, mana, difficulty], rate) in [
+        // Impenetrability II, Focus Self II and Willpower Self II
+        (
+            HELM,
+            0x9D,
+            vec![1482, 1422, 1446],
+            [100, 1000, 0],
+            ARMOR_RATE,
+        ),
+        // Impenetrability II and Coordination Self II
+        (
+            GAUNTLETS,
+            0x9D,
+            vec![1482, 1374],
+            [100, 1000, 0],
+            ARMOR_RATE,
+        ),
+        // Also Endurance Self II and Strength Self II
+        (
+            ROBE,
+            0x95,
+            vec![1350, 1482, 1422, 1446, 1328],
+            [100, 1000, 0],
+            ARMOR_RATE,
+        ),
+        // Augmented Understanding II
+        (TRINKET, 0x1D, vec![5154], [50, 6000, 15], -0.049_f32),
+    ] {
+        let item = test.give(class, 1).await;
+        let seen = examine(&mut ari, item).await;
+        assert_eq!(seen.flags, flags, "{class}");
+        assert_eq!(seen.spells, spells);
+        for (key, expected) in [
+            (PropertyInt::ItemSpellcraft, spellcraft),
+            (PropertyInt::ItemCurMana, mana),
+            (PropertyInt::ItemMaxMana, mana),
+            (PropertyInt::ItemDifficulty, difficulty),
+        ] {
+            assert_eq!(seen.ints.get(&(key as u32)), Some(&expected), "{class}");
+        }
+        let rates = [(PropertyFloat::ManaRate as u32, f64::from(rate))];
+        assert_eq!(seen.floats, rates.into());
+    }
+}
+
+const ARMOR_RATE: f32 = -0.033_333_3;
+
+/// Retail told clients which part of its mana an item still had. About items without
+/// mana, and about what isn't there, it said that it couldn't.
+#[tokio::test]
+async fn a_client_learns_how_much_mana_an_item_has_left() {
+    let test = Test::new().await;
+    let used = |mana| {
+        let values = Values {
+            mana: Some(mana),
+            ..Values::default()
+        };
+        special(HELM, values)
+    };
+    let new = |class| NewItem::new(class, 1);
+    let items = [new(HELM), used(250), used(0), new(APPLE)];
+    let items = test.fill(&items).await;
+    let mut ari = test.play().await;
+    for (item, mana, success) in [
+        (items[0], 1.0, true),
+        (items[1], 0.25, true),
+        (items[2], 0.0, true),
+        (items[3], 0.0, false),
+        (0x9000_0000, 0.0, false),
+    ] {
+        let received = ari.send(query_mana(item)).await;
+        let answer = event(&received, GameEvent::ItemQueryItemManaResponse);
+        let answer: ItemQueryItemManaResponse = read(answer);
+        assert_eq!(answer.object_id, ObjectId(item));
+        assert_eq!((answer.mana, answer.success), (mana, success));
+    }
+    // That's what clients ask when nothing is selected anymore.
+    assert_eq!(ari.send(query_mana(0)).await, []);
+
+    let left = |seen: Seen| seen.ints[&(PropertyInt::ItemCurMana as u32)];
+    assert_eq!(left(examine(&mut ari, items[1]).await), 250);
+    assert_eq!(left(examine(&mut ari, items[2]).await), 0);
+}
+
+fn query_mana(item: u32) -> Vec<u8> {
+    action(GameAction::ItemQueryItemMana, &[item])
+}
+
+/// Each account has a limit, as asking reads what the character has.
+#[tokio::test]
+async fn nobody_can_ask_about_mana_all_the_time() {
+    let test = Test::new().await;
+    let helm = test.give(HELM, 1).await;
+    let mut ari = test.play().await;
+    let mut answers = 0;
+    for _ in 0..30 {
+        answers += ari.send(query_mana(helm)).await.len();
+    }
+    assert_eq!(answers, 20);
+    test.server.wait(1);
+    assert_eq!(ari.send(query_mana(helm)).await.len(), 1);
 }
