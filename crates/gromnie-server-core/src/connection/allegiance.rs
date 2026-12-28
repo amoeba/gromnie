@@ -206,10 +206,11 @@ fn to_client_profile(profile: Option<&Profile>, now: f64) -> AllegianceProfile {
 }
 
 fn to_client_member(member: &Listed, now: f64) -> AllegianceData {
+    // From ACE (`AllegianceIndex`), as asheron-rs has no names for them
     const LOGGED_IN: u32 = 0x1;
-    const PASSES_UP: u32 = 0x10;
     const HAS_ALLEGIANCE_AGE: u32 = 0x4;
     const HAS_PACKED_LEVEL: u32 = 0x8;
+    const PASSES_UP: u32 = 0x10;
     let record = &member.record;
     let online = if member.online { LOGGED_IN } else { 0 };
     let oath = record.oath.as_ref();
