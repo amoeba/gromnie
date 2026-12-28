@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::HookType;
+use asheron_rs::enums::{HookType, PhysicsState};
 use serde::Deserialize;
 
 use crate::chests::{self, Chest, ChestRecord};
@@ -61,6 +61,11 @@ pub struct FixtureRecord {
     pub icon: u32,
     /// How doors, crystals, lifestones, altars and chests move. 0 for the others, which don't.
     pub motions: u32,
+    /// How a door sounds. 0 for the others: those of a kind all sound the same.
+    pub sounds: u32,
+    /// The physics state of a door that's closed: some have more flags than others. 0 for
+    /// the others, where it depends on the kind.
+    pub state: u32,
     pub value: u32,
     pub burden: u32,
     /// The landblock in the upper half, and the cell in the lower one.
@@ -134,6 +139,10 @@ pub(crate) struct Fixture {
     pub(crate) setup: u32,
     pub(crate) icon: u32,
     pub(crate) motions: u32,
+    /// `FixtureRecord::sounds`
+    pub(crate) sounds: u32,
+    /// `FixtureRecord::state`
+    pub(crate) state: PhysicsState,
     pub(crate) value: u32,
     pub(crate) burden: u32,
     pub(crate) position: Position,
@@ -197,6 +206,8 @@ impl FixtureRecord {
             setup: self.setup,
             icon: self.icon,
             motions: self.motions,
+            sounds: self.sounds,
+            state: PhysicsState::from_bits_retain(self.state),
             value: self.value,
             burden: self.burden,
             position,
@@ -351,6 +362,8 @@ pub fn temporary() -> Vec<FixtureRecord> {
             setup: 0x0200_0BD7,
             icon: 0x12D3,
             motions: 0,
+            sounds: 0,
+            state: 0,
             value: 125,
             burden: 9000,
             cell: 0,
@@ -378,6 +391,8 @@ pub fn temporary() -> Vec<FixtureRecord> {
     let doors = DOORS.map(|(id, at)| {
         let door = FixtureRecord {
             motions: 0x0900_0202,
+            sounds: 0x2000_0023,
+            state: 0x0001_0008,
             ..plain(412, DOOR, "Door", 0x0200_19FF, 0x1317)
         };
         place(id, at, door)
@@ -446,6 +461,23 @@ pub fn temporary() -> Vec<FixtureRecord> {
             0x1020,
         )
     });
+    // The door in front of Brogord's Axe, in the Cave of Alabree. It's from the captures, and
+    // nobody needed a key for it. Only its burden, which clients aren't told, is from ACE
+    // World 0.9.296.
+    fixtures.push(FixtureRecord {
+        id: 0x7016_2012,
+        motions: 0x0900_0016,
+        sounds: 0x2000_0022,
+        state: 0x0001_0018,
+        burden: 500,
+        cell: 0x0162_018E,
+        x: 90.0,
+        y: -155.25,
+        z: 6.0,
+        qw: 1.0,
+        qz: 0.0,
+        ..plain(5030, DOOR, "Armory Door", 0x0200_024F, 0x1317)
+    });
     let altar = |class, kind, name, setup| plain(class, kind, name, setup, 0x134F);
     fixtures.push(FixtureRecord {
         id: 0x7018_A10B,
@@ -492,7 +524,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
 }
 
 /// The columns of `fixture_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 9] = [
+const DEFINITIONS: [(&str, Column); 11] = [
     ("class", CLASS),
     ("kind", Column::Number(SIGN, YARD_HOOK)),
     ("name", Column::Name),
@@ -500,6 +532,8 @@ const DEFINITIONS: [(&str, Column); 9] = [
     ("setup", ANY),
     ("icon", ANY),
     ("motions", ANY),
+    ("sounds", ANY),
+    ("state", ANY),
     ("value", ANY),
     ("burden", ANY),
 ];
@@ -512,7 +546,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let mut definitions: Vec<String> = Vec::new();
     for it in &fixtures {
         let row = format!(
-            "{}, {}, {}, {}, {}, {}, {}, {}, {}",
+            "{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
             it.class,
             it.kind,
             text(&it.name),
@@ -520,6 +554,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             it.setup,
             it.icon,
             it.motions,
+            it.sounds,
+            it.state,
             it.value,
             it.burden
         );

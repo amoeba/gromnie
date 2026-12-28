@@ -63,7 +63,6 @@ pub(super) const OPEN_HOUSE: u32 = 1;
 /// How many buckets the table of guests has.
 const GUEST_BUCKETS: u32 = 768;
 
-const DOOR_SOUNDS: u32 = 0x2000_0023;
 const DOOR_EFFECTS: u32 = 0x3400_002B;
 const CRYSTAL_SCALE: f32 = 1.2;
 const LIFESTONE_SOUNDS: u32 = 0x2000_0014;
@@ -161,12 +160,12 @@ pub(super) fn describe(
         }
         Kind::Door => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE | EFFECT_TABLE;
-            body.state = PhysicsState::REPORT_COLLISION | PhysicsState::HAS_PHYSICS_BSP;
+            body.state = fixture.state;
             body.state.set(PhysicsState::ETHEREAL, door.is_open);
             body.movement_buffer = Some(encode_pose(switch(door.is_open)));
             body.autonomous = Some(false);
             body.motion_id = Some(DataId(fixture.motions));
-            body.sound_id = Some(DataId(DOOR_SOUNDS));
+            body.sound_id = Some(DataId(fixture.sounds));
             body.physics_script_id = Some(DataId(DOOR_EFFECTS));
             body.object_movement_sequence = door.moves;
             body.object_server_control_sequence = door.moves;
@@ -573,6 +572,22 @@ mod tests {
         "20901F701100000003880100100401000800000000003D000000000000000000DF01F9016ABC4442000070C23CDF3F41F30435BF0000000000000000F30435BF2E000009340000205903000201000100000000000000010000000000BB010000300020001400416C746172206F66204261656C275A6861726F6E000056034F138000000014040000200000000000A04032000000",
         "03D01F701100000003880100100400000800000000003D0000000000000000000201FD010000B4420000DCC2F4FDBFC1F30435BF0000000000000000F30435BF2D000009350000204E03000201000100000000000000010000000000CE050000300020001000416C746172206F662041736865726F6E000057034F138000000014080000200000000000A04064000000",
     ];
+
+    /// The Armory Door in the Cave of Alabree while it's closed, from the same.
+    const ARMORY_DOOR: &str = "122016701100000003980100180001000C00000000003D00020000000C000000000000008E0162010000B44200401BC30000C0400000803F00000000000000000000000016000009220000202B0000344F020002010002000000000000000200000000006C020000300000000B0041726D6F727920446F6F72000000A613171380000000141000002000000000000040";
+
+    #[test]
+    fn the_armory_door_looks_as_in_retail() {
+        let (ours, retail) = compare(ARMORY_DOOR, Door::default());
+        assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
+        let open = Door {
+            is_open: true,
+            ..Door::default()
+        };
+        // The same number as in the capture where it was open: players can go through.
+        let (ours, _) = compare(ARMORY_DOOR, open);
+        assert_eq!(ours.physics_description.state.bits(), 0x0001_001C);
+    }
 
     #[test]
     fn altars_look_as_in_retail() {
