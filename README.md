@@ -216,8 +216,9 @@ Contributions are welcome. The general flow:
 1. **Fork / branch.** Create a topic branch off `main`, e.g.
    `git checkout -b feat/my-change`.
 2. **Make your change**, and add or update tests where it makes sense.
-3. **Run the checks** locally (see below). CI runs formatting, clippy, `cargo check`, and the
-   test suite on Linux and Windows. macOS is tested after merging.
+3. **Run the checks** locally (see below). Run the tests that your change
+   touches, or all of them with `scripts/test.sh`. CI doesn't run on pull requests, only on
+   `main` after the merge.
 4. **Commit** with a clear message.
 5. **Open a pull request** against `main` and describe what changed and why.
 
