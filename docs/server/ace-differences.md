@@ -110,6 +110,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
 | What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #469 |
+| Bolts of the Mud Golem Sludge Lord | Shock Wave II twice and Acid Stream II once, and none of level I | Shock Wave II, Shock Wave I and Acid Stream I, but no Acid Stream II | #494 |
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
 | Whether vendors buy potions | Appraisals of the Stamina Potion said nothing about it, 23 of 23, but those of the four starter foci said that they can't be sold | Neither the three potions nor the foci can be sold | #479 |
 | What the scrolls of level I say | Texts of their own, with the numbers of the spell | "When learned, this spell…", with other numbers for some | #479 |

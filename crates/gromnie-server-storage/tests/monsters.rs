@@ -225,8 +225,10 @@ async fn the_operator_can_change_what_calm_monsters_do() {
 async fn the_operator_decides_which_quests_count_a_monster() {
     let dir = TempDir::new("quests");
     let mut expected = all();
-    let mukkir = expected.pop().unwrap();
-    let counter = mukkir.quests[0].quest.clone();
+    let mukkirs: Vec<_> = (0..expected.len())
+        .filter(|index| !expected[*index].quests.is_empty())
+        .collect();
+    let counter = expected[mukkirs[0]].quests[0].quest.clone();
     drop(dir.open());
     let world = dir.world();
     world
@@ -241,11 +243,9 @@ async fn the_operator_decides_which_quests_count_a_monster() {
         max_solves,
     };
     expected[0].quests = vec![quest("Bob's", 0), quest(&counter, 20)];
-    let mut mukkirs = [expected.pop().unwrap(), mukkir];
-    for mukkir in &mut mukkirs {
-        mukkir.quests = vec![quest(&counter, 20)];
+    for mukkir in mukkirs {
+        expected[mukkir].quests = vec![quest(&counter, 20)];
     }
-    expected.extend(mukkirs);
     assert_eq!(monsters(&dir.open()).await, expected);
 }
 

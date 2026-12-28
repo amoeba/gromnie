@@ -32,8 +32,11 @@ pub(super) const FIRST_HELD_ID: u32 = 0xFF00_0000;
 /// Something that flies.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Missile {
-    /// A bolt of the spell with this number.
-    Bolt(&'static Bolt, u16),
+    /// A bolt, whose effects are this strong.
+    Bolt {
+        bolt: &'static Bolt,
+        intensity: f32,
+    },
     Arrow(Arc<Definition>),
 }
 
@@ -95,7 +98,10 @@ impl Load {
 
     fn missile(&self) -> Missile {
         match self {
-            Self::Bolt(throw) => Missile::Bolt(throw.bolt, throw.spell.id),
+            Self::Bolt(throw) => Missile::Bolt {
+                bolt: throw.bolt,
+                intensity: throw.spell.intensity(),
+            },
             Self::Arrow(shot) => Missile::Arrow(shot.arrow.clone()),
         }
     }
@@ -179,7 +185,10 @@ impl State {
                     self.tell_watchers(&flight, &Fight::BurntOut(id));
                 }
                 (Load::Bolt(throw), Stage::Flies(_)) => {
-                    self.tell_watchers(&flight, &Fight::Burst(id, throw.bolt));
+                    self.tell_watchers(
+                        &flight,
+                        &Fight::Burst(id, throw.bolt, throw.spell.intensity()),
+                    );
                     self.hit(now, throw, &flight.from);
                     self.flights.all.push(Flight {
                         stage: Stage::Burst(now + BURNT_OUT),
