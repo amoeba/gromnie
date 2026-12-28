@@ -1634,7 +1634,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("contract_definitions", "progress"),
         ("monster_quests", "silent"),
         ("monster_definitions", "height"),
-        ("monster_definitions", "pierce_armor"),
+        ("monster_definitions", "acid_armor"),
         ("monster_definitions", "war_magic"),
         ("spells", "loss"),
         ("monster_definitions", "falls_for"),

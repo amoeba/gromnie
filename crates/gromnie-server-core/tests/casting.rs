@@ -2836,7 +2836,7 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     assert_eq!(mage.wait(1.08).await, [Done(WeenieError::None)]);
 
     // As in ACE, it does nothing for bare hands: 0.625 to 2.5, or 5 for a critical hit. The
-    // power bar makes it 1.4 times as much. The drudge's armor of 6 against that and its
+    // power bar makes it 1.4 times as much. The drudge's armor of 5 or 7, times 1.1, and its
     // resistance of 0.66 take some.
     let (wand, bag) = (mage.wand, mage.me);
     mage.ari.send(put(wand, bag, 0)).await;
@@ -2845,8 +2845,8 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     assert!(hits.iter().all(|it| (1..=3).contains(it)), "{hits:?}");
     assert_eq!(critical, 5);
 
-    // 7.5 to 15 instead of 6.5 to 13, and 30 instead of 26. Here, it's an armor of 5 and a
-    // resistance of 0.86.
+    // 7.5 to 15 instead of 6.5 to 13, and 30 instead of 26. Here, the armor is
+    // multiplied by 0.9, and the resistance is 0.86.
     mage.ari.send(wear(axe, HAND)).await;
     mage.ari.wake().await;
     let (hits, critical) = mage.strike(monster.id).await;

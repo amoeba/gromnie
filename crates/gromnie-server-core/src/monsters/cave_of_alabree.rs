@@ -30,7 +30,7 @@
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType};
 use std::f32::consts::FRAC_1_SQRT_2;
 
-use super::{AttackRecord, IdleRecord, MonsterRecord, TileRecord, numbered};
+use super::{AttackRecord, IdleRecord, MonsterRecord, TileRecord, bodies, numbered};
 
 /// Where one lives: the room, `x`, `y`, `qw`, `qz` and the number of its floor in `floors`.
 type Home = (u32, [f32; 2], [f32; 2], u32);
@@ -213,16 +213,21 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         melee_defense: 85,
         missile_defense: 98,
         magic_defense: 33,
-        bludgeon_armor: 32,
+        bludgeon_armor: 0.8,
         bludgeon_resistance: 1.0,
-        slash_armor: 2,
+        slash_armor: 0.05,
         slash_resistance: 0.58,
-        pierce_armor: 15,
+        pierce_armor: 0.36,
         pierce_resistance: 0.75,
+        fire_armor: 0.22,
         fire_resistance: 0.5,
+        cold_armor: 0.6,
         cold_resistance: 1.0,
+        acid_armor: 0.8,
         acid_resistance: 1.0,
+        electric_armor: 0.28,
         electric_resistance: 0.6,
+        parts: bodies::upright([40, 45, 40, 45, 45, 45, 35, 35, 35]),
         melee_attack: 65,
         war_magic: 0,
         strength: 65,
@@ -278,11 +283,16 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         melee_defense: 101,
         missile_defense: 125,
         magic_defense: 63,
-        bludgeon_armor: 47,
-        slash_armor: 18,
-        pierce_armor: 30,
+        bludgeon_armor: 0.8,
+        slash_armor: 0.3,
+        pierce_armor: 0.51,
+        acid_armor: 0.06,
         acid_resistance: 0.42,
+        electric_armor: 0.27,
         electric_resistance: 0.5,
+        fire_armor: 0.52,
+        cold_armor: 0.6,
+        parts: bodies::upright([65, 75, 70, 60, 60, 60, 45, 45, 45]),
         melee_attack: 92,
         strength: 80,
         coordination: 90,

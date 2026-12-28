@@ -19,7 +19,7 @@
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType};
 
-use super::{AttackRecord, KillQuestRecord, MonsterRecord};
+use super::{AttackRecord, KillQuestRecord, MonsterRecord, bodies};
 use crate::stamps::{MUKKIR_COUNTER, temporary_limit};
 
 /// In the order of their IDs.
@@ -51,16 +51,21 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         melee_defense: 150,
         missile_defense: 140,
         magic_defense: 150,
-        bludgeon_armor: 70,
+        bludgeon_armor: 0.7,
         bludgeon_resistance: 0.9,
-        slash_armor: 80,
+        slash_armor: 0.8,
         slash_resistance: 0.8,
-        pierce_armor: 70,
+        pierce_armor: 0.7,
         pierce_resistance: 0.9,
+        fire_armor: 1.0,
         fire_resistance: 0.8,
+        cold_armor: 1.1,
         cold_resistance: 0.5,
+        acid_armor: 1.0,
         acid_resistance: 0.8,
+        electric_armor: 1.0,
         electric_resistance: 0.8,
+        parts: bodies::mukkir(),
         melee_attack: 200,
         war_magic: 60,
         strength: 145,
