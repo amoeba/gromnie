@@ -467,21 +467,28 @@ async fn a_gift_that_is_too_heavy_is_lost_and_others_are_not() {
         ..npc.emotes.last().unwrap().clone()
     };
     npc.emotes.push(apples);
-    let (test, mut ari) = ready(&npc).await;
-    let stats = test.store.inner.get_stats(test.ari).await.unwrap().unwrap();
-    // Three times 150 for each point of strength is the most that someone can carry.
-    let max = stats.attributes[0].base() * 450;
-    let mut burden = 0;
-    while burden + 100 <= max {
-        let amount = ((max - burden - 50) / 50).min(100);
-        test.give(APPLE, amount).await;
-        burden += amount * 50;
+    // Then someone puts on what makes them stronger, and can carry it.
+    for is_stronger in [false, true] {
+        let (test, mut ari) = ready(&npc).await;
+        let stats = test.store.inner.get_stats(test.ari).await.unwrap().unwrap();
+        // Three times 150 for each point of strength is the most that someone can carry.
+        let max = stats.attributes[0].base() * 450;
+        let mut burden = 0;
+        while burden + 100 <= max {
+            let amount = ((max - burden - 50) / 50).min(100);
+            test.give(APPLE, amount).await;
+            burden += amount * 50;
+        }
+        if is_stronger {
+            let hauberk = test.give(HAUBERK, 1).await;
+            ari.send(wear(hauberk, HAUBERK_SLOTS)).await;
+        }
+        tell(&mut ari, use_npc(&npc)).await;
+        let (_, told) = next(&mut ari).await;
+        let heavy = text("Alcott tries to give you 2 Apples.");
+        assert_eq!(told.contains(&heavy), !is_stronger, "{told:?}");
+        assert!(told.contains(&Told::Coins(30)), "{told:?}");
     }
-    tell(&mut ari, use_npc(&npc)).await;
-    let (_, told) = next(&mut ari).await;
-    let heavy = text("Alcott tries to give you 2 Apples.");
-    assert!(told.contains(&heavy), "{told:?}");
-    assert!(told.contains(&Told::Coins(30)), "{told:?}");
 }
 
 #[tokio::test]

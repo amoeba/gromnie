@@ -57,6 +57,12 @@ pub const CAP: u32 = 118;
 pub const SHIRT: u32 = 130;
 pub const PANTS: u32 = 127;
 
+/// Pathwarden Plate Hauberk, whose spell makes strength 15 better, and its slots
+pub const HAUBERK: u32 = 33597;
+pub const HAUBERK_SLOTS: EquipMask = EquipMask::CHEST
+    .union(EquipMask::ABDOMEN)
+    .union(EquipMask::UPPER_ARMS)
+    .union(EquipMask::LOWER_ARMS);
 /// Pathwarden Helm and Trinket
 pub const HELM: u32 = 33607;
 pub const TRINKET: u32 = 41513;

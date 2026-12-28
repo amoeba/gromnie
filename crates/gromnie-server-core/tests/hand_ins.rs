@@ -7,8 +7,11 @@ mod common;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use asheron_rs::enums::{EmoteType, S2CMessage, WeenieError, WeenieErrorWithString};
-use common::allegiance::sworn;
+use asheron_rs::enums::{
+    EmoteType, EquipMask, GameEvent, S2CMessage, WeenieError, WeenieErrorWithString,
+};
+use asheron_rs::gameevents::MagicDispelEnchantment;
+use common::allegiance::{events, sworn};
 use common::items::*;
 use common::trading::{offer, open};
 use common::*;
@@ -679,6 +682,22 @@ async fn an_npc_can_take_a_worn_item() {
     // The hand is free now.
     let other = test.give(DAGGER, 1).await;
     assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
+}
+
+/// The same as when the player takes it off.
+#[tokio::test]
+async fn spells_of_a_worn_item_end_when_an_npc_takes_it() {
+    let npc = wanting(HELM, 200);
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let helm = test.give(HELM, 1).await;
+    let mut ari = test.play().await;
+    ari.send(wear(helm, EquipMask::HEAD)).await;
+    let received = ari.send(give(npc.id, helm, 1)).await;
+    assert!(test.has().await.is_empty());
+    let ended = events(&received, GameEvent::MagicDispelEnchantment as u32);
+    let ended = ended.iter().map(|it| read::<MagicDispelEnchantment>(it));
+    let ended: Vec<u16> = ended.map(|it| it.spell_id.id.0).collect();
+    assert_eq!(ended, [1422, 1446]);
 }
 
 /// Otherwise the partner would agree to something that's gone.

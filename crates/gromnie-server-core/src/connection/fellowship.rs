@@ -186,6 +186,8 @@ impl Connection {
         while let Some(event) = self.presence.as_mut().and_then(Presence::try_next) {
             outputs.extend(self.build_news(event));
         }
+        // Someone else can have what the character wore.
+        outputs.extend(self.end_worn_spells());
         if self.presence.as_ref().is_some_and(Presence::is_replaced) {
             if let Some(logging_off) = &mut self.logging_off {
                 // If it isn't there yet, `next_push` waits for it.

@@ -277,6 +277,26 @@ async fn nobody_gets_what_they_do_not_want() {
     assert_eq!(tell(&mut alice, give(bo, apples, 5)).await.len(), 3);
 }
 
+/// The spell of the hauberk is worth 6,750 more units of burden, and the hauberk has 2,500.
+#[tokio::test]
+async fn those_who_are_stronger_because_of_an_item_can_be_given_more() {
+    for is_worn in [false, true] {
+        let (test, mut alice, bo, mut bob) = two().await;
+        let hauberk = test.give_to("Bo", HAUBERK, 1).await;
+        if is_worn {
+            bob.send(wear(hauberk, HAUBERK_SLOTS)).await;
+        }
+        let mut fits = CharacterStats::new().attributes[0].base() * 9;
+        while fits > 0 {
+            test.give_to("Bo", APPLE, fits.min(100)).await;
+            fits = fits.saturating_sub(100);
+        }
+        let apple = test.give(APPLE, 1).await;
+        tell(&mut alice, give(bo, apple, 1)).await;
+        assert_eq!(test.has().await.is_empty(), is_worn);
+    }
+}
+
 /// Clients also send all options at once.
 #[tokio::test]
 async fn gifts_can_be_turned_off_with_all_options() {
