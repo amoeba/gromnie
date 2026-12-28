@@ -468,8 +468,7 @@ mod tests {
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
         let [greeter, others @ ..] = temporary().map(|record| record.npc().unwrap());
         let here = Position::HOLTBURG;
-        // The scriveners are in another place.
-        for other in &others[..4] {
+        for other in &others {
             assert!(here.can_see(&other.position, false), "{}", other.name);
         }
 
