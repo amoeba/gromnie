@@ -37,8 +37,10 @@ const LAST_PLAYER_CORPSE_ID: u32 = 0x61FF_FFFF;
 /// same.
 const LASTS: f64 = 300.0;
 /// The same for one that's empty, from when it's closed. In those captures, 125 of the
-/// 145 that players had emptied were gone 5 to 8 seconds after that. TODO: ACE leaves
-/// one that was empty from the start for 15, and nothing else is known about those.
+/// 145 that players had emptied were gone 5 to 8 seconds after that, and so were those that were
+/// empty from the start, once a player had looked. TODO: Nobody knows how long one of those
+/// stayed that nobody opened: up to 39 seconds in the captures, but others went sooner, and
+/// ACE has 15. Here, it's as long as after closing it.
 const EMPTY_LASTS: f64 = 6.0;
 /// How long only whoever killed it may open it, as in ACE (`Corpse.HalfLife`, which is
 /// how much time is left then). In the captures, players were refused mostly within

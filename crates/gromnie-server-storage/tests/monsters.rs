@@ -117,6 +117,7 @@ async fn the_operator_can_change_how_monsters_attack() {
     // A monster without any attacks or parts is fine.
     second.class = 5;
     second.attacks.clear();
+    second.drops.clear();
     second.parts.clear();
     second.idles.clear();
     assert_eq!(
@@ -168,8 +169,8 @@ async fn the_operator_can_change_what_monsters_leave() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "UPDATE monster_drops SET most = 9, temporary = 0 WHERE class = {0} AND item = 273;
-             INSERT INTO monster_drops (class, item, least, most, own_values) VALUES ({0}, 258, 2, 2, ''), ({1}, 314, 1, 1, 'damage=5');",
+            "UPDATE monster_drops SET most = 9, chance = 0.25, temporary = 0 WHERE class = {0} AND item = 273;
+             INSERT INTO monster_drops (class, item, least, most, chance, own_values) VALUES ({0}, 258, 2, 2, 0.5, ''), ({1}, 314, 1, 1, 1.0, 'damage=5');",
             first.class, second.class
         ))
         .unwrap();
@@ -178,15 +179,20 @@ async fn the_operator_can_change_what_monsters_leave() {
         item,
         least: amount,
         most: amount,
+        chance: 1.0,
         own_values: String::new(),
     };
     first.drops[0].most = 9;
-    first.drops.insert(0, drop(258, 2));
+    first.drops[0].chance = 0.25;
+    let mut apples = drop(258, 2);
+    apples.chance = 0.5;
+    first.drops.insert(0, apples);
     let own_values = "damage=5".into();
-    second.drops.push(DropRecord {
+    let dagger = DropRecord {
         own_values,
         ..drop(314, 1)
-    });
+    };
+    second.drops.insert(0, dagger);
     assert_eq!(
         monsters(&dir.open()).await,
         with_the_rest([first, second, third, chicken, child, road])
@@ -355,6 +361,8 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_quests SET quest = ''",
         "UPDATE monster_drops SET least = 0",
         "UPDATE monster_drops SET most = 65536",
+        "UPDATE monster_drops SET chance = 1.1",
+        "UPDATE monster_drops SET chance = -0.1",
         "UPDATE monster_drops SET own_values = NULL",
         "UPDATE monster_definitions SET peaceful = 2",
         "UPDATE monster_definitions SET idles_every = 1.0",

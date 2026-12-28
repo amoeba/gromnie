@@ -139,6 +139,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Damage modifier of the Light Training Crossbow and the Training Atlatl | 0.8, in 10 and 13 examinations on 5 servers | 1.0 | #455 |
 | Burden of the Light Training Crossbow and the Training Atlatl | 300 and 100, in the same examinations | 850 and 400 | #455 |
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
+| How often a Small Shadow Child leaves a Dark Speck | 7 of 45 corpses, on 2 servers | 1 of 100 | #555 |
 | What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Healing kits of new characters who specialized Healing | 2 Handy Healing Kits, and 1 for those who only trained it | Always 1 (`starterGear.json`) | #530 |
@@ -178,5 +179,6 @@ The captures are thin here, or something else could explain the difference.
 | How fast thrown weapons fly | 237 Throwing Daggers mostly had 15 to 23 m/s, and some up to 49. It seems to depend on who throws them | Always 20 m/s | #458 |
 | Damage of bare hands | The captures fit about 2.4 to 2.7 at most | 2 | #308 |
 | When players are walked up to a chest or corpse | Retail sent a walk even to players who were nearly near enough already: at 2 m, the limit is sharp to about 5 cm | Seems to do it less often | #429 |
+| How long a corpse stays that's empty from the start and that nobody opens | The Chicken's were always empty. Six of them stayed for 18 to 39 seconds, and others were gone sooner, perhaps after someone else had looked | 15 seconds (`EmptyDecayTime` in `WorldObjects/Corpse.cs`) | #555 |
 | Items in corpses of tier 1 | 3.1 on average in 521 corpses, and hardly any tableware | Its rules give 3.5, with more jewelry and tableware | #412 |
 | How many lost packets a server asks for at once | From reading only: the client of 2015 refuses a list of more than 114, and it would ignore the request. Retail servers asked for 60 at most in the captures of four servers | Up to 115 | #543 |

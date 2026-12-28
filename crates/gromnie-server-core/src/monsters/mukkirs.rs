@@ -15,11 +15,12 @@
 //!
 //! TODO: In ACE World, they sometimes cast a spell instead, 2% of the time for each of Frost
 //! Bolt I and two others, and they have random treasure. In the captures, they made a few
-//! gestures while they were calm, and ACE World has none.
+//! gestures while they were calm, and ACE World has none. 1 of the 31 corpses that players
+//! opened had pyreals, and none had anything else that wasn't random.
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType};
 
-use super::{AttackRecord, KillQuestRecord, MonsterRecord, bodies};
+use super::{AttackRecord, DropRecord, KillQuestRecord, MonsterRecord, bodies};
 use crate::stamps::{MUKKIR_COUNTER, temporary_limit};
 
 /// In the order of their IDs.
@@ -94,7 +95,8 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
             breath(low),
         ],
         spells: Vec::new(),
-        drops: Vec::new(),
+        // There was only one stack, of 40, so this is how many all monsters here had.
+        drops: vec![DropRecord::coins(1.0 / 31.0, [7, 50])],
         idles_every: 5.0,
         idles: Vec::new(),
         holds: Vec::new(),

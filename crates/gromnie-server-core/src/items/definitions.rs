@@ -523,11 +523,23 @@ impl Definition {
 /// What Drudge Skulkers leave, see `monsters`.
 pub(crate) const CHAINMAIL_GIRTH: u32 = 415;
 pub(crate) const WAR_AXE: u32 = 31769;
+pub(crate) const DRUDGE_CHARM: u32 = 3669;
+pub(crate) const PEPPERMINT_STICK: u32 = 13222;
+pub(crate) const ACADEMY_STAMP: u32 = 20854;
+/// What other monsters leave.
+pub(crate) const CHICKEN: u32 = 262;
+pub(crate) const TAN_RAT_TAIL: u32 = 4133;
+pub(crate) const DARK_SPECK: u32 = 6060;
+pub(crate) const PYREAL_MOTE: u32 = 6353;
+pub(crate) const MUD_GOLEM_HEART: u32 = 11351;
+/// Two kinds with the same name, which look the same.
+pub(crate) const LITTLE_GREEN_SEEDS: u32 = 11688;
+pub(crate) const MORE_GREEN_SEEDS: u32 = 11689;
 
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 159] {
+pub(crate) fn temporary() -> [Definition; 169] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -947,6 +959,38 @@ pub(crate) fn temporary() -> [Definition; 159] {
         spell: Some(spell),
         description: Some(format!("Inscribed spell: {spell_name}\n{does}")),
         ..food(class, name, None, icon, 0x0200_018A)
+    };
+    // What monsters leave sometimes, see `monsters`. Nobody has a use for them here yet.
+    let trophy = |class, name: &str, icon, setup_id, scale, value, burden| Definition {
+        kind: ItemType::MISC.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
+        usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+        scale,
+        value,
+        burden,
+        max_stack: 1,
+        ..food(class, name, None, icon, setup_id)
+    };
+    // The same for those that are used on something else.
+    let part = |target_kind: ItemType, trophy| Definition {
+        usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
+        target_kind: Some(target_kind.bits()),
+        ..trophy
+    };
+    let seeds = |class| Definition {
+        short_description: Some(
+            "A few small seeds, found on a Shreth. They do not seem to have any apparent use."
+                .into(),
+        ),
+        ..trophy(
+            class,
+            "Little Green Seeds",
+            0x20D8,
+            0x0200_0A8A,
+            Some(1.6),
+            50,
+            5,
+        )
     };
     // For casting spells, see `components`.
     let component = |class, name: &str, icon, setup_id| Definition {
@@ -2730,6 +2774,87 @@ pub(crate) fn temporary() -> [Definition; 159] {
                 0x0200_0179,
             )
         },
+        restoring(
+            CurVitalId::CurrentStamina,
+            10,
+            Definition {
+                kind: ItemType::CRAFT_COOKING_BASE.bits(),
+                value: 20,
+                burden: 460,
+                use_text: Some("Use this item to eat it.".into()),
+                ..food(CHICKEN, "Chicken", None, 0x1043, 0x0200_0177)
+            },
+        ),
+        trophy(DRUDGE_CHARM, "Drudge Charm", 0x1A58, 0x0200_00FB, Some(0.37), 5, 40),
+        // Nobody got one in the captures, so all of this is from ACE World.
+        Definition {
+            use_text: Some("This has no apparent use.".into()),
+            ..part(
+                ItemType::CRAFT_COOKING_BASE,
+                colored(
+                    0x1000_0178,
+                    40,
+                    trophy(TAN_RAT_TAIL, "Tan Rat Tail", 0x1A70, 0x0200_0181, Some(0.4), 2, 30),
+                ),
+            )
+        },
+        Definition {
+            kind: ItemType::GEM.bits(),
+            use_text: Some("Combine with another dark speck to make a dark sliver.".into()),
+            description: Some("A jet-black, tiny bit of something hard and crystalline.".into()),
+            hooks: Some(HookType::WALL.bits()),
+            ..part(
+                ItemType::GEM,
+                colored(
+                    0x1000_01FE,
+                    39,
+                    trophy(DARK_SPECK, "Dark Speck", 0x1CAE, 0x0200_07B6, Some(0.8), 0, 1),
+                ),
+            )
+        },
+        Definition {
+            use_text: Some("Use this with other pyreal motes.".into()),
+            description: Some("A mote of pyreal.".into()),
+            hooks: Some(HookType::WALL.bits()),
+            ..part(
+                ItemType::MISC,
+                colored(
+                    0x1000_01FE,
+                    21,
+                    trophy(PYREAL_MOTE, "Pyreal Mote", 0x1C28, 0x0200_07B6, Some(0.8), 10, 1),
+                ),
+            )
+        },
+        colored(
+            0x1000_0178,
+            39,
+            trophy(MUD_GOLEM_HEART, "Mud Golem Heart", 0x2160, 0x0200_0181, Some(0.4), 75, 100),
+        ),
+        seeds(LITTLE_GREEN_SEEDS),
+        seeds(MORE_GREEN_SEEDS),
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            target_kind: Some(
+                (ItemType::FOOD | ItemType::MISC | ItemType::CRAFT_COOKING_BASE).bits(),
+            ),
+            value: 14,
+            burden: 15,
+            use_text: Some("This item is used in cooking.".into()),
+            short_description: Some("A small stick of peppermint candy.".into()),
+            hooks: Some((HookType::FLOOR | HookType::YARD).bits()),
+            ..ingredient(PEPPERMINT_STICK, "Peppermint Stick", "Peppermint Sticks", 0x239F, 0x0200_0BC2)
+        },
+        Definition {
+            icon_overlay: Some(0x2645),
+            clothing_id: Some(0x1000_03C1),
+            use_text: Some("Use Item Tinkering skill to stamp this symbol onto a flag. Dye this stamp first if you wish the symbol to be a color other than white. This item can be placed on wall hooks.".into()),
+            short_description: Some("A stamp with the symbol of the Academy Guard.".into()),
+            hooks: Some(HookType::WALL.bits()),
+            ..part(
+                ItemType::ARMOR | ItemType::CLOTHING,
+                trophy(ACADEMY_STAMP, "Academy Stamp", 0x26DB, 0x0200_09BA, None, 100, 10),
+            )
+        },
     ]
 }
 
@@ -2751,7 +2876,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
     )
 }
 

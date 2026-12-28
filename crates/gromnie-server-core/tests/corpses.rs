@@ -138,6 +138,7 @@ const DONE: Told = Told::Used(WeenieError::None);
 async fn a_player_loots_what_they_killed() {
     let mut monster = prey();
     monster.drops.truncate(1); // The coins
+    monster.drops[0].chance = 1.0;
     let test = world(vec![monster.clone()]).await;
     let mut ari = test.play().await;
     enter(&mut ari).await;
@@ -183,6 +184,7 @@ fn with_drops(drops: &[(u32, u32)]) -> MonsterRecord {
         item: *item,
         least: *amount,
         most: *amount,
+        chance: 1.0,
         own_values: String::new(),
     });
     MonsterRecord {
@@ -599,10 +601,37 @@ async fn nothing_stays_in_the_store_after_a_failed_opening() {
     assert_eq!(test.store.inner.list_items(corpse).await.unwrap(), []);
 }
 
-/// Retail rolled what they left. These two are from captures.
+/// Each item has a chance of its own, so a corpse can have all of them, some or none.
+#[tokio::test]
+async fn a_monster_leaves_some_items_only_sometimes() {
+    let mut monster = with_drops(&[(PYREAL, 5), (APPLE, 1), (DAGGER, 1)]);
+    monster.drops[0].chance = 0.0;
+    monster.drops[2].chance = 0.0;
+    let test = world(vec![monster.clone()]).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let corpse = slay(&test, &mut ari, monster.id).await;
+    // It weighs as much as what's there, not what could be.
+    let [burden] = burdens(&test, [APPLE]).await;
+    let shown = corpse.weenie_description.burden.map(i32::from);
+    assert_eq!(shown, Some(6000 + burden));
+    let corpse = corpse.object_id.0;
+    let opened = news(&ari.send(use_object(corpse)).await);
+    let [Told::Holds(_, inside), Told::New(apple, _, 1), DONE] = &opened[..] else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(inside, &[*apple]);
+    assert_eq!(
+        test.store.inner.list_items(corpse).await.unwrap()[0].class,
+        APPLE
+    );
+}
+
+/// Retail rolled what they left. These two are from captures, and always there.
 #[tokio::test]
 async fn skulkers_leave_items_with_workmanship() {
-    let monster = prey();
+    let mut monster = prey();
+    monster.drops.retain(|drop| drop.chance == 1.0);
     let test = world(vec![monster.clone()]).await;
     let mut ari = test.play().await;
     enter(&mut ari).await;
@@ -626,14 +655,10 @@ async fn skulkers_leave_items_with_workmanship() {
         ),
         ("War Axe", Some(583), Some(5.0), Some(MaterialType::Pine)),
     ];
-    assert_eq!(
-        shown.skip(1).collect::<Vec<_>>(),
-        expected,
-        "after the coins"
-    );
+    assert_eq!(shown.collect::<Vec<_>>(), expected);
 
     // They stay as they are for whoever takes them.
-    let [_, (girth, _), (axe, _)] = &items[..] else {
+    let [(girth, _), (axe, _)] = &items[..] else {
         panic!("{items:?}");
     };
     for item in [*girth, *axe] {
