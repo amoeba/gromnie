@@ -1,0 +1,95 @@
+# Where ACE may differ from retail
+
+A list of places where ACE, or its world data (ACE World), doesn't match what
+retail servers sent. We came across them while building gromnie-server. Each one is
+a **possible** bug: the captures only show some characters and places in January 2017,
+and ACE may differ on purpose. Some of its options change the behavior too.
+
+This list is for us, so that nobody copies ACE where the captures say otherwise.
+Nothing in it was reported to ACE. It isn't complete, so check the
+comments in the code of a mechanic too before you copy ACE.
+
+- **Captures** are from retail servers in January 2017.
+- **ACE** is commit `5929bee4`, and paths are in `Source/ACE.Server`. **ACE World** is 0.9.296.
+- **PR** says where our evidence is, and what gromnie-server does instead.
+
+**When you find another one,** add a row in the pull request that relies on it: what retail
+did and how often you saw it, what ACE does and where, and the PR. If the captures are
+thin, or it's from reading only, put it under [Less certain](#less-certain).
+
+## Skills, crafting and salvage
+
+| What | Retail, from captures | ACE | Where in ACE | PR |
+| --- | --- | --- | --- | --- |
+| Experience for using a skill, harder than the last use that counted | The whole amount at once: 731 of 731 heals, 74 of 74 crafts, 73 of 73 tinkers | Less if it's under 15 minutes since then. That fits 34 of the 731 heals | `Entity/Proficiency.cs` | To come |
+| The same for any other use | Nothing for 2 minutes, then a share that grows evenly until 15 minutes: 431 of 439 heals, 61 of 65 crafts | Nothing until 15 minutes have passed, then all of it | `Entity/Proficiency.cs` | To come |
+| Difficulty of tinkering | The same factor of 10 for every material: 127 of 127 uses fit within 1 point | 10, 11, 12, 20 or 25, depending on the material, so the chances are lower | `Managers/RecipeManager.cs`, `GetMaterialMod` | To come |
+| Value of a bag of salvage | Item's value x skill / 967.5, which fits 672 single items. 967.5 is our fit, not a published number | Divides by 387, so bags are worth 2.5 times as much. The wiki page that it cites is about the time before 2013 | `WorldObjects/Player_Crafting.cs` | #424 |
+| Value of several items salvaged together | Added up before rounding: 131 of 131 | Each one is rounded | `WorldObjects/Player_Crafting.cs` | #424 |
+| An item that gives more units than fit in the bag | One bag of 100, and the rest is lost: 17 of 17 | The rest goes into another bag. A comment there says that this differs on purpose | `WorldObjects/Player_Crafting.cs` | #424 |
+| Salvaging with a tinkering skill that isn't trained | It counts: one character used it 45 times | It has to be trained | `WorldObjects/Player_Crafting.cs`, `GetStructure` | #424 |
+
+## Fighting, resting and dying
+
+| What | Retail, from captures | ACE | Where in ACE | PR |
+| --- | --- | --- | --- | --- |
+| Stamina while crouching, sitting and lying | Comes back 1.25, 1.5 and 2 times as fast | 2, 2.5 and 3 times. A comment there says that they're unverified | `WorldObjects/Creature_Vitals.cs`, `GetStanceMod` | #436 |
+| Stamina for a swing | With the whole power bar, 2 with one weapon (burden 161 to 412) and 3 with a shield too (720 to 1,140). With a third of the bar or less, always 1 | Goes by a table of burdens, which doesn't fit | `Entity/StaminaTable.cs` | #382 |
+| Endurance makes swings cheaper | 0.969 times at 100, 0.722 times at 200 (60,000 swings) | 0.896 and 0.688 times | `WorldObjects/Player_Combat.cs`, `GetStaminaMod` | #382 |
+| Stamina for a shot | The same whatever the accuracy, in about 1,600 shots | Less accuracy costs less | `WorldObjects/Player_Missile.cs` | #396 |
+| Damage with a fraction, when a player hits | Rounded up: 8,121 hits by one player all did 2 or 3. When monsters hit players, ACE's rounding fits | Rounded to the nearest number | `WorldObjects/Player_Combat.cs` | #308 |
+| How fast bare hands swing | As if the weapon's time were 0 | 40. A comment there marks it as a guess | `WorldObjects/WorldObject_Weapon.cs`, `defaultSpeed` | #308 |
+| Working off vitae when a gain gives back several percent | Each percent has the same price: 55 gains match exactly, 11 more are off by 1 | A new price for each | `WorldObjects/Player_Xp.cs`, `UpdateXpVitae` | #375 |
+| Pyreals lost at death | Half, rounded up, in 69 deaths | Half, rounded down | `WorldObjects/Player_Death.cs`, `GetNumCoinsDropped` | #367 |
+| Items lost to a monster at levels 11 to 20 | Always one: 37 of 37 deaths | None or one, at random | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #367 |
+| Items that a Player Killer loses to another one | Low levels don't protect them: up to 2 items below level 10, 1 to 3 below 20, and 4 to 6 from 40 to 49 (Darktide) | None up to level 10, one at most up to 20, and level / 20 + 0 to 2 above. Its own comments quote the other rule | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #405 |
+| How much a healing kit heals | GDLE's amounts fit the heals in 90 captures | Other amounts, which don't fit. A comment there says that they still have to be found | `WorldObjects/Healer.cs`, `GetHealAmount` | #346 |
+| Time between dying and being back | 1.1 seconds in the middle, from 0.3 to 1.9 (84 deaths) | The whole animation and another second | `WorldObjects/Player_Death.cs` | #348 |
+
+## Players and fellowships
+
+| What | Retail, from captures | ACE | Where in ACE | PR |
+| --- | --- | --- | --- | --- |
+| Share of the experience with nine fellows | 31.1%: 465 gains fit that, and none fits 30%. The client's table has it too | 30% | `Entity/Fellowship.cs` | #416 |
+| Inviting someone who ignores invitations | Only the text "X is not accepting Fellowship requests.", with a capital F | A small f, and an error message as well | `WorldObjects/Player_Fellowship.cs` | #427 |
+| Examining someone who shows how often they died, but never did | Shows 0: 98 times | Leaves the number out, as the property isn't set before the first death | `WorldObjects/Player_Properties.cs`, `NumDeaths` | #425 |
+| `/age` | Months, days, hours, minutes and seconds. Leaves out what's 0, except for the seconds: `1h 14m 0s`, `26mo 19d 2h 58m 14s` | Also has years and weeks, and leaves out the seconds too if they're 0 | `Network/GameAction/Actions/GameActionQueryAge.cs` | #206 |
+| Running with a skill above 800 | Follows the formula, up to 3.247 times as fast: 888 run speeds above 3.205, and none of 1,284,407 was 4.5. The client gives 4.5 only at exactly 800 | 4.5 from 800 up | `Physics/Animation/MovementSystem.cs` | #225 |
+| Motion for drinks | The same as for eating: 1,423 of 1,423 | One of its own | `WorldObjects/Food.cs` | #337 |
+| Moving during `/pklite` | It fails if you end up too far away: 7 of 8 failures were at 5.67 m or more, and 3.68 m was near enough | Doesn't check that. Its recalls allow 8 m | `WorldObjects/Player.cs`, `HandleActionEnterPkLite`; `WorldObjects/Player_Location.cs` | #312 |
+| Type of the line "X is looking for a fight!" | 0x17 | 0 (`Broadcast`) | `WorldObjects/Player.cs` | #312 |
+
+## Messages and the world
+
+| What | Retail, from captures | ACE | Where in ACE | PR |
+| --- | --- | --- | --- | --- |
+| Using a portal soon after another | Refused for up to 9.76 seconds, and it worked again after 10.17 or more. One unexplained exception, after 1.75 | Refused for 3.5 seconds | `WorldObjects/Portal.cs`, `minTimeSinceLastPortal` | #287 |
+| How long dropped items stay | 10 minutes if they're worth 400 or more. Cheaper ones go sooner: about 1 minute for a value of 10 (3,839 items) | 5 minutes by default | `WorldObjects/WorldObject_Decay.cs` | #262 |
+| How long doors stay open | 5 minutes: 212 of 226 | 30 seconds by default | `WorldObjects/Door.cs` | #310 |
+| Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |
+| Adding a contract (`SendClientContractTracker`) | Both flags are 1, for deleting and for showing: 167 times | Both are 0 | `WorldObjects/Managers/ContractManager.cs` | #314 |
+| Reason when a gift is refused | The error's number, in the refusal of the item too | `None` in the refusal of the item | `WorldObjects/Player_Inventory.cs` | #297 |
+| Plural of a name that has none in the data | Always adds an "s", also to "The Story of the Lost Sisters" | Adds "es" after some endings, and nothing after "th" | `ACE.Common`, `StringExtensions.Pluralize` | #273 |
+
+## ACE World
+
+| What | Retail, from captures | ACE World | PR |
+| --- | --- | --- | --- |
+| Damage modifier of the Training Shortbow | 0.8, in 63 examinations on 5 servers | 1.0 | #396 |
+| Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
+| Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
+| Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
+
+## Less certain
+
+The captures are thin here, or something else could explain the difference.
+
+| What | Why we think so | ACE | PR |
+| --- | --- | --- | --- |
+| Fellows whose levels grow apart | In one capture, a leader and a fellow still shared when they were 11 levels apart | Decides again at each new level | #416 |
+| Where new characters start in Sanamar | Only seen twice, both at another place than ACE World's two | About 2 m and 100 m away from there | #284 |
+| Where arrows start and what they aim at | Those of spells fit the captured shots, nearly all at medium height | Other points than for spells | #396 |
+| Items alone that give more than 100 units of salvage | Inferred: the rest was lost when a bag was too full, but no capture shows items alone | Fills another bag | #424 |
+| Damage of bare hands | The captures fit about 2.4 to 2.7 at most | 2 | #308 |
+| When players are walked up to a chest or corpse | Retail sent a walk even to players who were nearly near enough already: at 2 m, the limit is sharp to about 5 cm | Seems to do it less often | #429 |
+| Items in corpses of tier 1 | 3.1 on average in 521 corpses, and hardly any tableware | Its rules give 3.5, with more jewelry and tableware | #412 |
