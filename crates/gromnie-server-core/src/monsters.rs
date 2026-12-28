@@ -705,7 +705,6 @@ pub fn temporary() -> [MonsterRecord; 6] {
         own_values: Own::new(values).map_or(String::new(), |own| own.text().to_string()),
     };
     // Retail rolled what each had. These were in the corpses of two others.
-    // TODO: the axe also gave 2% melee defense.
     let girth = Values {
         value: Some(2030),
         armor: Some(130),
@@ -716,6 +715,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
     let axe = Values {
         value: Some(583),
         damage: Some(16),
+        melee_defense: Some(2),
         material: Some(MaterialType::Pine as u32),
         workmanship: Some(5),
         ..Values::default()

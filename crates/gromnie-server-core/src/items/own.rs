@@ -15,6 +15,8 @@ pub struct Values {
     pub value: Option<u32>,
     pub armor: Option<u32>,
     pub damage: Option<u32>,
+    /// By how many percent it raises Melee Defense in the hand of whoever fights with it.
+    pub melee_defense: Option<u32>,
     /// `MaterialType`
     pub material: Option<u32>,
     /// For a bag of salvage, that of all items in it together.
@@ -31,11 +33,12 @@ const TINKERER: &str = "tinkerer";
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 7] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 8] {
         [
             ("value", &mut self.value),
             ("armor", &mut self.armor),
             ("damage", &mut self.damage),
+            ("melee_defense", &mut self.melee_defense),
             ("material", &mut self.material),
             ("workmanship", &mut self.workmanship),
             ("items", &mut self.items),
