@@ -141,6 +141,9 @@ One item can also differ from others of its class: put that in its `own_values`,
 `value=697;armor=87;material=57;workmanship=4`. It can have any of those and `damage`, all
 whole numbers. `material` is retail's number for it, such as 57 for brass. `mana` is how much
 mana it has left, if its definition has a `max_mana`: without it, the item has all of it.
+`since` is how many seconds the character had been played when it had that much. Only items that
+someone wears have that, while their spells use mana, so to change the mana of such an item, have
+the character take it off first.
 The rest is as in its definition. Items that come in stacks can't have any, and players don't
 see an item whose `own_values` make no sense, but keep it.
 

@@ -16,6 +16,7 @@ pub mod deals;
 pub mod definitions;
 pub mod inscriptions;
 pub(crate) mod losses;
+mod mana;
 pub mod moves;
 pub mod own;
 pub mod placements;
@@ -27,6 +28,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{EquipMask, HeritageGroup, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
+pub(crate) use mana::Mana;
 pub use moves::Move;
 pub use own::Own;
 use own::Values;
@@ -264,16 +266,31 @@ impl Stack {
         Some((left.unwrap_or(max).min(max), max))
     }
 
-    /// The same item after its spells used this much of its mana, or all that's left. `None`
-    /// if it doesn't have any.
-    pub(crate) fn after_using_mana(&self, mana: u32) -> Option<Self> {
+    /// Its mana as its spells use it up. `None` if they don't work now.
+    pub(crate) fn mana_in_use(&self) -> Option<Mana> {
+        let since = self.own.as_ref()?.values().since?;
         let (left, _) = self.mana()?;
+        Some(Mana::new(left, since, self.definition.mana_rate?))
+    }
+
+    /// The same item with this much mana, which its spells use up if it's known since when.
+    /// `None` if it can't have any.
+    pub(crate) fn with_mana(&self, mana: u32, since: Option<u32>) -> Option<Self> {
+        self.mana()?;
         let own = self.own.as_ref().map(|own| own.values().clone());
         let own = Own::new(Values {
-            mana: Some(left.saturating_sub(mana)),
+            mana: Some(mana),
+            since,
             ..own.unwrap_or_default()
         })?;
         Self::with_own(&self.definition, self.amount.into(), self.uses, Some(own))
+    }
+
+    /// The same item with the mana that it still has when its owner has been played for `age`
+    /// seconds.
+    fn counted(&self, age: u32) -> Option<Self> {
+        let (left, since) = self.mana_in_use()?.at(age).points_and_since();
+        self.with_mana(left, Some(since))
     }
 
     /// How many items were salvaged for it, if it's a bag of salvage.

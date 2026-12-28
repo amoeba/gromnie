@@ -1,0 +1,189 @@
+//! Integration tests for items whose spells use up their mana while someone wears them. The
+//! texts, the times and the sound are from retail captures of January 2017.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use asheron_rs::enums::{
+    ChatFragmentType, EquipMask, GameAction, GameEvent, PropertyInt, S2CMessage,
+};
+use asheron_rs::gameevents::ItemQueryItemManaResponse;
+use asheron_rs::messages::s2c::{CommunicationTextboxString, EffectsSoundEvent};
+use common::allegiance::events;
+use common::examining::examine;
+use common::items::*;
+use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::NewItem;
+use gromnie_server_core::items::own::Values;
+
+/// Pathwarden Helm and Trinket
+const HELM: u32 = 33607;
+const TRINKET: u32 = 41513;
+/// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
+const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
+
+async fn mana_of(player: &mut Player, item: u32) -> i32 {
+    let seen = examine(player, item).await;
+    seen.ints[&(PropertyInt::ItemCurMana as u32)]
+}
+
+fn helm(mana: u32) -> NewItem {
+    let values = Values {
+        mana: Some(mana),
+        ..Values::default()
+    };
+    special(HELM, values)
+}
+
+fn take_off(test: &Test, item: u32) -> Vec<u8> {
+    let into_pack = [item, test.ari, 0];
+    action(GameAction::InventoryPutItemInContainer, &into_pack)
+}
+
+fn query(item: u32) -> Vec<u8> {
+    action(GameAction::ItemQueryItemMana, &[item])
+}
+
+#[tokio::test]
+async fn items_use_mana_while_they_are_worn() {
+    let test = Test::new().await;
+    let mut stats = CharacterStats::new();
+    stats.attributes[4].innate = 100; // Focus, for Arcane Lore
+    let store = &test.server.store;
+    store.save_stats(test.ari, &stats).await.unwrap();
+    // Everything is a multiple of 5 seconds, so the trinket needs 25 for a point, not 20.4.
+    for (class, slots, max, every) in [
+        (HELM, EquipMask::HEAD, 1000, 30),
+        (TRINKET, TRINKET_SLOT, 6000, 25),
+    ] {
+        let item = test.fill(&[NewItem::new(class, 1)]).await[0];
+        let mut ari = test.play().await;
+        test.server.wait(100);
+        assert_eq!(mana_of(&mut ari, item).await, max, "in the pack");
+        ari.send(wear(item, slots)).await;
+        assert_eq!(mana_of(&mut ari, item).await, max - 1);
+        test.server.wait(every - 1);
+        assert_eq!(mana_of(&mut ari, item).await, max - 1);
+        test.server.wait(1);
+        assert_eq!(mana_of(&mut ari, item).await, max - 2);
+        test.server.wait(2 * every + 3);
+        assert_eq!(mana_of(&mut ari, item).await, max - 4);
+
+        ari.send(take_off(&test, item)).await;
+        let mana = |left| Some(Arc::from(format!("mana={left}")));
+        assert_eq!(own_values(&test).await, mana(max - 4));
+        test.server.wait(100);
+        assert_eq!(mana_of(&mut ari, item).await, max - 4);
+        ari.log_off().await;
+    }
+}
+
+/// What makes Ari's only item different.
+async fn own_values(test: &Test) -> Option<Arc<str>> {
+    let items = test.server.store.list_items(test.ari).await.unwrap();
+    assert_eq!(items.len(), 1);
+    items[0].own.clone()
+}
+
+#[tokio::test]
+async fn items_use_no_mana_while_their_owner_is_away() {
+    let test = Test::new().await;
+    let helm = test.fill(&[helm(500)]).await[0];
+    let mut ari = test.play().await;
+    ari.send(wear(helm, EquipMask::HEAD)).await;
+    test.server.wait(65);
+    ari.log_off().await;
+    test.server.wait(3600);
+    let mut ari = test.play().await;
+    assert_eq!(mana_of(&mut ari, helm).await, 497);
+    test.server.wait(40);
+    assert_eq!(mana_of(&mut ari, helm).await, 496);
+}
+
+/// Texts about mana and sounds, in the order that they came.
+fn heard(received: &[Received]) -> Vec<String> {
+    let mut heard = Vec::new();
+    for (opcode, payload) in received {
+        if *opcode == S2CMessage::CommunicationTextboxString as u32 {
+            let text: CommunicationTextboxString = read(payload);
+            assert_eq!(text.type_, ChatFragmentType::Magic);
+            heard.push(text.text);
+        } else if *opcode == S2CMessage::EffectsSoundEvent as u32 {
+            let sound: EffectsSoundEvent = read(payload);
+            heard.push(format!("{:?}", sound.sound_type));
+        }
+    }
+    heard
+}
+
+#[tokio::test]
+async fn players_hear_when_mana_is_low_and_gone() {
+    let test = Test::new().await;
+    let helm = test.fill(&[helm(7)]).await[0];
+    let mut ari = test.play().await;
+    ari.send(wear(helm, EquipMask::HEAD)).await;
+    // Two of the 6 points are used first.
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(60)));
+    let received = ari.wake().await;
+    assert_eq!(heard(&received), ["Your Pathwarden Helm is low on Mana."]);
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(120)));
+    let armor = async |ari: &mut Player| {
+        let seen = examine(ari, helm).await;
+        seen.ints[&(PropertyInt::ArmorLevel as u32)]
+    };
+    assert_eq!(armor(&mut ari).await, 170);
+    test.server.wait(118);
+    ari.send(query(helm)).await;
+    let received = ari.wake().await;
+    let out = ["Your Pathwarden Helm is out of Mana.", "ItemManaDepleted"];
+    assert_eq!(heard(&received), out);
+    assert_eq!(share(&received), [(helm, 0.0)]);
+    assert_eq!(ari.conn.wakes_in(), None);
+    assert_eq!(armor(&mut ari).await, 120);
+    assert_eq!(mana_of(&mut ari, helm).await, 0);
+    drop(ari);
+    let mut ari = test.play().await;
+    assert_eq!(armor(&mut ari).await, 120);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+/// The items that the client was told about, and which part of their mana they have.
+fn share(received: &[Received]) -> Vec<(u32, f32)> {
+    let answers = events(received, GameEvent::ItemQueryItemManaResponse as u32);
+    let answers = answers.iter().map(|it| read(it));
+    let answers = answers.map(|it: ItemQueryItemManaResponse| (it.object_id.0, it.mana));
+    answers.collect()
+}
+
+/// Clients ask about what the player selected, and show the answer as a bar.
+#[tokio::test]
+async fn clients_hear_again_how_much_mana_is_left() {
+    let test = Test::new().await;
+    let items = test.fill(&[helm(501), helm(500)]).await;
+    let (worn, other) = (items[0], items[1]);
+    let mut ari = test.play().await;
+    ari.send(wear(worn, EquipMask::HEAD)).await;
+    assert_eq!(share(&ari.send(query(worn)).await), [(worn, 0.5)]);
+    for _ in 0..5 {
+        assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(5)));
+        assert_eq!(share(&ari.wake().await), [(worn, 0.5)]);
+    }
+    assert_eq!(share(&ari.wake().await), [(worn, 0.499)]);
+
+    let is_quiet = |ari: &Player| ari.conn.wakes_in() > Some(Duration::from_secs(5));
+    assert_eq!(share(&ari.send(query(other)).await), [(other, 0.5)]);
+    assert!(is_quiet(&ari), "nothing changes");
+    ari.send(query(worn)).await;
+    assert!(!is_quiet(&ari));
+    assert_eq!(ari.send(query(0)).await, []);
+    assert!(is_quiet(&ari));
+
+    ari.send(query(worn)).await;
+    ari.send(take_off(&test, worn)).await;
+    assert_eq!(share(&ari.wake().await), []);
+    assert_eq!(ari.conn.wakes_in(), None);
+}

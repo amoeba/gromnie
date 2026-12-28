@@ -170,13 +170,15 @@ async fn armor_protects_as_well_as_its_own_level_says() {
 /// Impenetrability II only adds its 50 while the item has mana. Putting it on uses one.
 #[tokio::test]
 async fn impenetrability_needs_mana() {
-    for (mana, expected, left) in [(0, 12, 0), (1, 12, 0), (2, 9, 1)] {
+    for (mana, expected, left) in [(0, 12, 0), (1, 12, 0), (50, 9, 49)] {
         let values = Values {
             mana: Some(mana),
             ..Values::default()
         };
         let worn = vec![(special(SOLLERETS, values), EquipMask::FEET)];
         let mut fight = Fight::with(1.0, WEAK, worn).await;
+        let (sollerets, ..) = fight.test.has().await[0];
+        assert_eq!(mana_of(&mut fight.ari, sollerets).await, left);
         let hits = fight.hits();
         let feet = hits.iter().filter(|hit| hit.0 == DamageLocation::Foot);
         let feet: Vec<u32> = feet.map(|hit| hit.1).collect();
@@ -184,8 +186,6 @@ async fn impenetrability_needs_mana() {
             !feet.is_empty() && feet.iter().all(|damage| *damage == expected),
             "{mana}: {feet:?}"
         );
-        let (sollerets, ..) = fight.test.has().await[0];
-        assert_eq!(mana_of(&mut fight.ari, sollerets).await, left);
     }
 }
 

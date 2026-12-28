@@ -13,6 +13,7 @@ use asheron_rs::enums::EquipMask;
 
 use super::deals::PYREAL;
 use super::losses::Losses;
+use super::own::Own;
 use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
     Spot, Stack, WORN, grouped, hand, is_for_one_hand, needs_same_hand,
@@ -261,6 +262,17 @@ impl Inventory {
         (inventory, wrong)
     }
 
+    /// Have everything that the character wears show the mana that's left when the character
+    /// has been played for `age` seconds.
+    pub(crate) fn count_mana(&mut self, age: u32) {
+        let worn = self.items.iter_mut().filter(|it| it.container == WORN);
+        for item in worn {
+            if let Some(counted) = item.stack.counted(age) {
+                item.stack = counted;
+            }
+        }
+    }
+
     /// Don't pay with any of these.
     pub(crate) fn keep(&mut self, items: Vec<u32>) {
         self.kept = items;
@@ -363,14 +375,29 @@ impl Inventory {
             let mut known = self.items.iter().chain(others);
             // Its definition is that of its class, with its own values. The name of a bag of
             // salvage says how many units it has, too.
-            let known = known.find(|item| {
+            let same = known.clone().find(|item| {
                 let stack = &item.stack;
                 stack.class() == new.class
                     && stack.own_text() == new.own
                     && (stack.salvaged_items().is_none() || stack.uses == new.uses)
             });
+            // Or it isn't worn anymore, and is as it was apart from that.
+            let mut same = same.map(|item| item.stack.clone());
+            if same.is_none() {
+                same = known
+                    .find(|item| {
+                        let text = item.stack.own_text();
+                        let text = text.as_ref().and_then(Own::taken_off);
+                        item.stack.class() == new.class && new.own.is_some() && text == new.own
+                    })
+                    .and_then(|item| {
+                        let own = Own::parse(new.own.as_ref()?)?;
+                        let definition = &item.stack.definition;
+                        Stack::with_own(definition, new.amount, new.uses, Some(own))
+                    });
+            }
             let id = new.id.or_else(|| new_ids.next());
-            let (Some(known), Some(id), true) = (known, id, new.theirs == theirs) else {
+            let (Some(known), Some(id), true) = (same, id, new.theirs == theirs) else {
                 continue;
             };
             let Some(amount) = u16::try_from(new.amount).ok().filter(|n| *n > 0) else {
@@ -379,10 +406,9 @@ impl Inventory {
             items.push(Item {
                 id,
                 stack: Stack {
-                    definition: known.stack.definition.clone(),
                     amount,
                     uses: new.uses,
-                    own: known.stack.own.clone(),
+                    ..known
                 },
                 container: new.container,
                 place: new.place,
@@ -433,6 +459,14 @@ impl Inventory {
     }
 
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
+        // Only what the character wears uses up mana.
+        let taken_off = |item: ChangedItem| match item.container {
+            WORN if !item.theirs => item,
+            _ => ChangedItem {
+                own: item.own.as_ref().and_then(Own::taken_off),
+                ..item
+            },
+        };
         // What's left there stays where it was.
         let stored = |item: ChangedItem| match item.container {
             ELSEWHERE => ChangedItem {
@@ -446,7 +480,7 @@ impl Inventory {
             before: self.records.clone(),
             spot: self.spot,
             to: self.from.clone(),
-            changed: changed.into_iter().map(stored).collect(),
+            changed: changed.into_iter().map(taken_off).map(stored).collect(),
             stamp: self.stamp.clone(),
         }
     }
@@ -1709,6 +1743,59 @@ mod tests {
         assert!(inventory.put(axe, sack, 0).is_ok());
         assert!(inventory.wear(axe, EquipMask::MELEE_WEAPON).is_ok());
         assert!(inventory.hand_in(Some(axe), &[]).is_ok(), "NPCs take them");
+    }
+
+    /// Only what's worn uses mana, so what's left is stored when that ends.
+    #[test]
+    fn a_worn_item_keeps_the_mana_that_is_left_when_it_goes() {
+        const HELM: u32 = 33607;
+        let definitions = temporary().into_iter().filter(|it| it.class == HELM);
+        let definitions: Vec<Definition> = definitions
+            .map(|it| Definition {
+                attuned: None,
+                ..it
+            })
+            .collect();
+        let known = by_class(definitions);
+        let helm = |own: &str| ItemRecord {
+            id: 7,
+            class: HELM,
+            amount: 1,
+            container: WORN,
+            place: EquipMask::HEAD.bits(),
+            uses: None,
+            own: Some(own.into()),
+        };
+        let nobody = Inventory::default();
+        let spot = Spot {
+            position: crate::movement::Position::HOLTBURG,
+            since: 1.0,
+        };
+        for (age, own, left) in [
+            (160, "mana=500;since=100", 498),
+            (99, "mana=500;since=100", 500),
+            (100_000, "mana=500;since=100", 0),
+            (160, "mana=500", 500),
+        ] {
+            let (mut inventory, _) = Inventory::new(vec![helm(own)], &known);
+            inventory.count_mana(age);
+            let worn = inventory.items()[0].clone();
+            assert_eq!(worn.stack.mana(), Some((left, 1000)), "{own} at {age}");
+            let off = inventory.put(7, 0, 0).unwrap().0;
+            let given = inventory.give(7, 1, 8, &nobody).unwrap().0;
+            let traded = inventory.trade(&[7], 8, &nobody, &[]).unwrap().0;
+            let dropped = inventory.clone().drop(7, spot).unwrap().0;
+            for planned in [&off, &given, &traded, &dropped] {
+                assert_eq!(planned.before, [helm(own)], "as the store has it");
+                let own = planned.changed[0].own.as_deref().unwrap();
+                assert_eq!(own, format!("mana={left}"));
+            }
+            let after = inventory.after(&off, &[]);
+            assert_eq!(after[0].stack.mana(), Some((left, 1000)));
+            assert!(after[0].stack.mana_in_use().is_none());
+            let ring = inventory.wear(7, EquipMask::HEAD).unwrap().0;
+            assert!(ring.changed.is_empty(), "it's worn there already");
+        }
     }
 
     /// It's hidden as long as there's no definition of it, but still needs room.

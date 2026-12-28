@@ -47,7 +47,10 @@ impl World {
         classes.sort_unstable();
         classes.dedup();
         let definitions = by_class(store.item_definitions(&classes).await?);
-        let (inventory, _) = Inventory::new(records, &definitions);
+        let (mut inventory, _) = Inventory::new(records, &definitions);
+        if let Some(age) = self.age_of(id, now) {
+            inventory.count_mana(age);
+        }
         let losses = losses(level, death.looter.is_some(), inventory.items(), roll);
         if losses.is_empty() {
             return Ok(None);
