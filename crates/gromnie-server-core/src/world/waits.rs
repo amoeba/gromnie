@@ -62,7 +62,7 @@ impl Session {
 }
 
 impl State {
-    /// One player hit another one, whatever they did it with.
+    /// One player hit another one, whatever they did it with, or weakened them with a spell.
     pub(super) fn note_fight(&mut self, now: f64, by: u32, target: u32) {
         if by == target || !self.sessions.contains_key(&by) {
             return;

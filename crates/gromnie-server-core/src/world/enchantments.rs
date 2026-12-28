@@ -136,7 +136,7 @@ impl Presence {
 mod tests {
     use std::sync::Arc;
 
-    use asheron_rs::enums::DamageType;
+    use asheron_rs::enums::{DamageLocation, DamageType};
 
     use super::*;
     use crate::appearance::CharacterSetup;
@@ -234,6 +234,44 @@ mod tests {
         let highest = state.sessions[&1].details.traits.max_vitals;
         assert!(highest[1] < stats.max_vital(1));
         assert_eq!(state.fellowships.max_vitals_of(1), Some(highest));
+    }
+
+    #[test]
+    fn spells_weaken_what_a_player_can_do() {
+        let (world, player) = player();
+        let mut stats = CharacterStats::new();
+        for attribute in &mut stats.attributes {
+            attribute.innate = 100;
+        }
+        player.set_stats(0.0, &stats);
+        let abilities = |world: &World| {
+            let state = world.lock();
+            let session = &state.sessions[&1];
+            let chest = DamageLocation::Chest;
+            let from = *session.body.position();
+            let (armor, _) = session.protection(&chest, DamageType::FIRE, &from);
+            let target = state.target(0.0, 1, DamageType::FIRE).unwrap();
+            let stats = &session.details.stats;
+            let healing = stats.enchantments.healing();
+            let magic_defense = target.magic_defense;
+            (
+                armor,
+                target.resistance,
+                healing,
+                magic_defense,
+                stats.attribute(0),
+            )
+        };
+        let (armor, fire, healing, magic_defense, strength) = abilities(&world);
+        assert_eq!((armor, healing, strength), (0.0, 1.0, 100));
+        for spell in spells() {
+            if [25, 21, 171, 280, 3].contains(&spell.id) {
+                stats.enchantments.add(Enchantment::cast(&spell, 2, 0));
+            }
+        }
+        player.set_stats(0.0, &stats);
+        let weaker = (-20.0, fire * 1.1, 0.91, magic_defense - 10, 90);
+        assert_eq!(abilities(&world), weaker);
     }
 
     /// The skulker has 58 with a strength of 70 and a coordination of 90 in ACE World: 5, and

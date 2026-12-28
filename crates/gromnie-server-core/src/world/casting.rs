@@ -128,7 +128,7 @@ pub(crate) enum Landing {
     /// This other player got this much of this vital.
     Helped(String, u32, &'static str),
     /// It works on this other player once `connection::enchantments` has stored it.
-    Strengthened(String),
+    EnchantedOther(String),
     /// How much the caster got.
     Drained(String, u32, Option<Kill>),
 }
@@ -170,15 +170,10 @@ impl Presence {
         let monster = state
             .monsters
             .in_sight(&here, &self.seen_monsters, cast.target);
-        let monster = monster.map(|(it, _)| (it.position, it.name.clone(), true));
+        let monster = monster.map(|(it, _)| (it.position, it.name.clone()));
         let player = self.player_in_sight(state, &here, cast.target);
-        // TODO: These work on players too.
-        let takes_players = cast.effect != SpellEffect::EnchantOther;
-        let player = player.map(|it| {
-            let name = it.avatar.name.clone();
-            (*it.body.position(), name, takes_players)
-        });
-        let Some((there, name, is_possible)) = monster.or(player) else {
+        let player = player.map(|it| (*it.body.position(), it.avatar.name.clone()));
+        let Some((there, name)) = monster.or(player) else {
             let own = state.sessions.get(&self.character).filter(|_| is_own);
             let name = own.map(|it| it.avatar.name.clone());
             let npc = self.npc_in_sight(&here, cast.target);
@@ -188,7 +183,7 @@ impl Presence {
                 None => WeenieError::TargetNotAcquired.into(),
             });
         };
-        if is_for_self || !is_possible {
+        if is_for_self {
             return Err(Refusal::WrongTarget(name));
         }
         // As in ACE, only the end of the spell shows whether both are killers.
@@ -290,10 +285,10 @@ impl Presence {
             self.work(state, now, cast)
         };
         let seen = match &landing {
-            // `State::launch` told everyone, and `show_enchanted` or `strengthen` do once
+            // `State::launch` told everyone, and `show_enchanted` or `enchant_other` do once
             // it's stored. `help` told the others.
             Landing::Failed(_) | Landing::Launched(_) => None,
-            Landing::Enchanted | Landing::Strengthened(_) => None,
+            Landing::Enchanted | Landing::EnchantedOther(_) => None,
             Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
             Landing::Resisted(_) => there.map(|there| (there, resisted)),
@@ -387,12 +382,24 @@ impl Presence {
         if state.is_shielded(cast.target) {
             return Landing::Shielded;
         }
+        // TODO: These should work on someone who's logging off, as long as they're frozen. For
+        // now, nothing changes their stats anymore.
+        let is_player = state.sessions.contains_key(&cast.target);
+        if cast.effect == SpellEffect::EnchantOther
+            && is_player
+            && self.find_patient(state, cast.target).is_none()
+        {
+            return Landing::Failed(WeenieError::TargetNotAcquired);
+        }
         state.provoke(cast.target, me, now);
         let name = target.name;
         if state.resists(&caster, cast.target, cast.skill, target.magic_defense) {
             return Landing::Resisted(name);
         }
         if cast.effect == SpellEffect::EnchantOther {
+            if is_player {
+                return Landing::EnchantedOther(name);
+            }
             let Some(living) = state.monsters.get_mut(cast.target) else {
                 return Landing::Failed(WeenieError::TargetNotAcquired);
             };
@@ -455,7 +462,7 @@ impl Presence {
             return Landing::Refused;
         }
         if cast.effect == SpellEffect::StrengthenOther {
-            return Landing::Strengthened(target_name);
+            return Landing::EnchantedOther(target_name);
         }
         let Some((vital, vital_name)) = find_vital(cast.spell.vital) else {
             return gone;
@@ -474,9 +481,9 @@ impl Presence {
         Landing::Helped(target_name, points, vital_name)
     }
 
-    /// How long the target of a helpful spell has been played, in seconds, if the spell can
-    /// still work.
-    pub(crate) fn age_of_helped(&self, now: f64, cast: &Cast) -> Option<u32> {
+    /// How long the other player whom a lasting spell is for has been played, in seconds, if
+    /// the spell can still work.
+    pub(crate) fn age_of_target(&self, now: f64, cast: &Cast) -> Option<u32> {
         let state = self.world()?;
         // A death has to be stored first, as that ends all spells.
         let earned = state.earned.get(&cast.target);
@@ -485,14 +492,18 @@ impl Presence {
         }
         let caster = state.sessions.get(&self.character)?;
         let target = self.find_patient(&state, cast.target)?;
-        let status = target.avatar.killer_status;
-        caster.avatar.killer_status.may_help(status).ok()?;
+        if cast.effect.helps_others() {
+            let status = target.avatar.killer_status;
+            caster.avatar.killer_status.may_help(status).ok()?;
+        } else {
+            state.may_attack(self.character, cast.target).ok()?;
+        }
         target.details.age(now)
     }
 
-    /// A helpful spell on another player is stored now, with these stats. It works, and
+    /// A lasting spell on another player is stored now, with these stats. It works, and
     /// everyone else near sees it.
-    pub(crate) fn strengthen(
+    pub(crate) fn enchant_other(
         &self,
         now: f64,
         cast: &Cast,
@@ -504,6 +515,9 @@ impl Presence {
             return;
         };
         state.set_stats(now, cast.target, stats);
+        if !cast.effect.helps_others() {
+            state.note_fight(now, self.character, cast.target);
+        }
         let Some(there) = state.place_of(cast.target) else {
             return;
         };
