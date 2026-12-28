@@ -161,11 +161,19 @@ pub(crate) fn temporary() -> ShopRecord {
 /// What the three scriveners near Holtburg sell, in retail's order. In the captures from
 /// January 2017, they had a focus or two and all scrolls of level I of their schools: 57, 55
 /// and 131. The others can be added here once their spells work.
-pub(crate) const ITEM_AND_WAR: [u32; 4] = [
+pub(crate) const ITEM_AND_WAR: [u32; 12] = [
     15269, // Foci of Artifice
     15271, // Foci of Strife
     1588,  // Aura of Blood Drinker Self
+    1638,  // Scroll of Acid Stream
+    1569,  // Scroll of Flame Bolt
+    8920,  // Scroll of Flame Streak
+    21302, // Scroll of Flame Arc I
+    1639,  // Scroll of Force Bolt
+    1573,  // Scroll of Frost Bolt
+    1640,  // Scroll of Lightning Bolt
     1641,  // Scroll of Shock Wave
+    1642,  // Scroll of Whirling Blade
 ];
 pub(crate) const LIFE: [u32; 9] = [
     15270, // Foci of Verdancy

@@ -28,6 +28,7 @@ const EXPLODE: i32 = 5;
 fn golem(away: f32) -> MonsterRecord {
     let [_, _, mut golem, ..] = temporary();
     golem.idles.clear();
+    golem.spells.retain(|known| known.spell == 64); // Shock Wave I
     golem.spells[0].chance = 1.0;
     MonsterRecord {
         cell: SPAWN_CELL,

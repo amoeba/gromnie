@@ -125,6 +125,13 @@ pub struct MonsterRecord {
     /// The same for piercing, which arrows do.
     pub pierce_armor: u32,
     pub pierce_resistance: f32,
+    /// The same for the elements. Spells ignore the armor.
+    ///
+    /// TODO: Against weapons and arrows, it's the one for bludgeoning.
+    pub fire_resistance: f32,
+    pub cold_resistance: f32,
+    pub acid_resistance: f32,
+    pub electric_resistance: f32,
     /// How good it is at hitting with what it fights with, attributes included: its bow if
     /// it holds one, and otherwise its body.
     pub melee_attack: u32,
@@ -510,6 +517,11 @@ pub(crate) struct Monster {
     bludgeon: Protection,
     slash: Protection,
     pierce: Protection,
+    /// Only the resistances
+    fire: f32,
+    cold: f32,
+    acid: f32,
+    electric: f32,
     pub(crate) melee_attack: u32,
     pub(crate) war_magic: u32,
     pub(crate) strength: u32,
@@ -555,14 +567,21 @@ impl MonsterRecord {
             _ => Some(Floor::around(&position, self.tiles)?),
         };
         let walks = self.home_radius > 0.0 || floor.is_some();
+        let resistances = [
+            self.bludgeon_resistance,
+            self.slash_resistance,
+            self.pierce_resistance,
+            self.fire_resistance,
+            self.cold_resistance,
+            self.acid_resistance,
+            self.electric_resistance,
+        ];
         let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
             && self.class <= MAX_CLASS
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
             && is_readable(&self.name)
             && (1..=MAX_HEALTH).contains(&self.health)
-            && (0.0..=MAX_RESISTANCE).contains(&self.bludgeon_resistance)
-            && (0.0..=MAX_RESISTANCE).contains(&self.slash_resistance)
-            && (0.0..=MAX_RESISTANCE).contains(&self.pierce_resistance)
+            && resistances.iter().all(|it| (0.0..=MAX_RESISTANCE).contains(it))
             && (0.0..=MAX_FALL).contains(&self.falls_for)
             && self.respawn > 0
             && (0.0..=MAX_ANIMATION_SPEED).contains(&self.walk_speed)
@@ -644,6 +663,10 @@ impl MonsterRecord {
                 armor: self.pierce_armor as f32,
                 resistance: self.pierce_resistance,
             },
+            fire: self.fire_resistance,
+            cold: self.cold_resistance,
+            acid: self.acid_resistance,
+            electric: self.electric_resistance,
             melee_attack: self.melee_attack,
             war_magic: self.war_magic,
             strength: self.strength,
@@ -712,10 +735,10 @@ impl MonsterRecord {
 ///
 /// Its looks are from the captures too, and so is what it does to cast, and how long that
 /// takes, which its motion table has as well. How often it casts is from ACE World: 6% for
-/// this spell. In the captures, 37 of 268 attacks up close were spells, but those were four
-/// kinds. How good it is at War Magic is from there too, with ACE's formula: 30, and a
-/// quarter of 120 for its focus and self. TODO: The other three are Acid Stream I, Shock Wave
-/// II and Drain Stamina Other I.
+/// each of these two spells. In the captures, 37 of 268 attacks up close were spells, but
+/// those were four kinds. How good it is at War Magic is from there too, with ACE's formula: 30, and a
+/// quarter of 120 for its focus and self. TODO: The other two are Shock Wave II and Drain
+/// Stamina Other I.
 ///
 /// The gestures and what the chicken does are from ACE World, with the same chances. The 54
 /// chickens in the captures did all of that too, every 4 to 6 seconds. Only about a quarter
@@ -818,6 +841,10 @@ pub fn temporary() -> [MonsterRecord; 6] {
         slash_resistance: 0.86,
         pierce_armor: 5,
         pierce_resistance: 0.75,
+        fire_resistance: 1.42,
+        cold_resistance: 1.42,
+        acid_resistance: 0.75,
+        electric_resistance: 1.42,
         melee_attack: 58,
         war_magic: 0,
         strength: 70,
@@ -896,6 +923,10 @@ pub fn temporary() -> [MonsterRecord; 6] {
         slash_resistance: 0.6,
         pierce_armor: 4,
         pierce_resistance: 1.6,
+        fire_resistance: 2.1,
+        cold_resistance: 0.6,
+        acid_resistance: 0.85,
+        electric_resistance: 0.85,
         melee_attack: 27,
         strength: 15,
         quickness: 20,
@@ -952,6 +983,10 @@ pub fn temporary() -> [MonsterRecord; 6] {
         slash_resistance: 0.83,
         pierce_armor: 40,
         pierce_resistance: 0.83,
+        fire_resistance: 1.0,
+        cold_resistance: 1.0,
+        acid_resistance: 0.33,
+        electric_resistance: 0.83,
         melee_attack: 38,
         war_magic: 60,
         strength: 80,
@@ -972,12 +1007,15 @@ pub fn temporary() -> [MonsterRecord; 6] {
             punch(Command::AttackMed2, medium, 0.7, 1.867),
             punch(Command::AttackMed3, medium, 0.7, 1.433),
         ],
-        spells: vec![KnownSpellRecord {
-            spell: 64, // Shock Wave I
-            chance: 0.06,
-            lands: 0.433,
-            lasts: 1.033,
-        }],
+        // Acid Stream I and Shock Wave I
+        spells: [58, 64]
+            .map(|spell| KnownSpellRecord {
+                spell,
+                chance: 0.06,
+                lands: 0.433,
+                lasts: 1.033,
+            })
+            .to_vec(),
         drops: Vec::new(),
         idles_every: 5.0,
         idles: numbered(vec![gesture(Command::Twitch1, 0.075)]),
@@ -1025,6 +1063,10 @@ pub fn temporary() -> [MonsterRecord; 6] {
         slash_resistance: 0.86,
         pierce_armor: 2,
         pierce_resistance: 0.8,
+        fire_resistance: 1.0,
+        cold_resistance: 0.86,
+        acid_resistance: 0.8,
+        electric_resistance: 1.0,
         melee_attack: 43,
         war_magic: 0,
         strength: 5,
@@ -1087,6 +1129,10 @@ pub fn temporary() -> [MonsterRecord; 6] {
         slash_resistance: 1.0,
         pierce_armor: 49,
         pierce_resistance: 0.5,
+        fire_resistance: 1.0,
+        cold_resistance: 0.1,
+        acid_resistance: 0.2,
+        electric_resistance: 0.5,
         melee_attack: 120,
         strength: 80, // Coordination
         quickness: 100,
@@ -1194,15 +1240,19 @@ fn wandering(gesture: impl Fn(Command, f32) -> IdleRecord) -> Vec<IdleRecord> {
 
 impl Monster {
     /// What it has against this kind of damage.
-    ///
-    /// TODO: Only slashing, piercing and bludgeoning have numbers of their own.
     pub(crate) fn protection(&self, kind: DamageType) -> Protection {
-        if kind == DamageType::SLASHING {
-            self.slash
-        } else if kind == DamageType::PIERCING {
-            self.pierce
-        } else {
-            self.bludgeon
+        let element = |resistance| Protection {
+            resistance,
+            ..self.bludgeon
+        };
+        match kind {
+            DamageType::SLASHING => self.slash,
+            DamageType::PIERCING => self.pierce,
+            DamageType::FIRE => element(self.fire),
+            DamageType::COLD => element(self.cold),
+            DamageType::ACID => element(self.acid),
+            DamageType::ELECTRIC => element(self.electric),
+            _ => self.bludgeon,
         }
     }
 
@@ -1228,7 +1278,7 @@ impl Monster {
 }
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 38] = [
+const DEFINITIONS: [(&str, Column); 42] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -1246,6 +1296,13 @@ const DEFINITIONS: [(&str, Column); 38] = [
     ("slash_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
     ("pierce_armor", ANY),
     ("pierce_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
+    ("fire_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
+    ("cold_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
+    ("acid_resistance", Column::Real(0, MAX_RESISTANCE as i32)),
+    (
+        "electric_resistance",
+        Column::Real(0, MAX_RESISTANCE as i32),
+    ),
     ("melee_attack", ANY),
     ("war_magic", ANY),
     ("strength", ANY),
@@ -1389,8 +1446,14 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.awareness,
             monster.stops_at,
         ];
+        let elements = [
+            monster.fire_resistance,
+            monster.cold_resistance,
+            monster.acid_resistance,
+            monster.electric_resistance,
+        ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -1404,6 +1467,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.slash_resistance,
             monster.pierce_armor,
             monster.pierce_resistance,
+            elements.map(|number| format!("{number:?}")).join(", "),
             monster.melee_attack,
             monster.war_magic,
             monster.strength,
@@ -1699,7 +1763,7 @@ mod tests {
             ..good
         };
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 65] = [
+        let changes: [fn(&mut MonsterRecord); 66] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -1712,6 +1776,7 @@ mod tests {
             |monster| monster.bludgeon_resistance = -1.0,
             |monster| monster.bludgeon_resistance = f32::NAN,
             |monster| monster.slash_resistance = -1.0,
+            |monster| monster.electric_resistance = -1.0,
             |monster| monster.falls_for = -1.0,
             |monster| monster.falls_for = f32::NAN,
             |monster| monster.respawn = 0,

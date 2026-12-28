@@ -3,7 +3,7 @@
 
 use asheron_rs::enums::{AmmoType, Command, EquipMask, HeritageGroup, SkillId, Sound};
 
-use crate::bolts::Ballistics;
+use crate::bolts::{Ballistics, GRAVITY, MIDDLE};
 use crate::combat::{coordination_factor, strength_factor, swing_speed};
 use crate::items::{Definition, NewItem};
 use crate::skills::Skills;
@@ -134,14 +134,13 @@ fn at_speed(quickness: u32, weapon_time: u32, seconds: f64) -> (f32, f64) {
     (speed, seconds / f64::from(speed))
 }
 
-/// In m/s²: `PhysicsGlobals.Gravity` in ACE. It fits the captures.
-const GRAVITY: f64 = 9.8;
-
 /// How arrows fly from a bow that shoots this fast, in m/s.
 pub(crate) fn ballistics(missile_speed: f32) -> Ballistics {
     Ballistics {
         speed: missile_speed.into(),
         gravity: GRAVITY,
+        from: MIDDLE,
+        to: MIDDLE,
     }
 }
 

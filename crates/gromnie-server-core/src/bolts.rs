@@ -13,7 +13,7 @@ use crate::movement::Position;
 /// What a kind of bolt looks like and does.
 ///
 /// Each of the values is in retail captures from January 2017, with the same object for
-/// the same spell. ACE World 0.9.296 has them too.
+/// the same spell: at least 3,000 objects of each kind. ACE World 0.9.296 has them too.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Bolt {
     /// The number of its definition.
@@ -24,24 +24,93 @@ pub(crate) struct Bolt {
     pub(crate) setup: u32,
     pub(crate) sounds: u32,
     pub(crate) effects: u32,
+    pub(crate) scale: Option<f32>,
     pub(crate) kind: DamageType,
+    pub(crate) flight: Ballistics,
 }
 
-/// TODO: The other six bolts of level I, when monsters have a resistance for each kind of
-/// damage.
-const BOLTS: [Bolt; 1] = [Bolt {
-    class: SHOCK_WAVE,
-    name: "Shockwave",
-    icon: 0x1066,
-    setup: 0x0200_03FA,
-    sounds: 0x2000_003B,
-    effects: 0x3400_0009,
-    kind: DamageType::BLUDGEONING,
-}];
-pub(crate) const SHOCK_WAVE: u32 = 1634;
+impl Bolt {
+    const fn new(class: u32, name: &'static str, kind: DamageType, looks: [u32; 3]) -> Self {
+        let [setup, sounds, effects] = looks;
+        Self {
+            class,
+            name,
+            icon: 0x1066,
+            setup,
+            sounds,
+            effects,
+            scale: None,
+            kind,
+            flight: BOLT,
+        }
+    }
+}
 
-/// How fast bolts are at most, in m/s: `MaximumVelocity` in ACE World.
-pub(crate) const SPEED: f64 = 15.0;
+const FLAME: [u32; 3] = [0x0200_040D, 0x2000_0037, 0x3400_0005];
+
+/// All bolts of level I, a streak and an arc. TODO: The other six of each.
+const BOLTS: [Bolt; 9] = [
+    Bolt::new(1499, "Flame Bolt", DamageType::FIRE, FLAME),
+    Bolt {
+        scale: Some(0.4),
+        ..Bolt::new(
+            1503,
+            "Frost Bolt",
+            DamageType::COLD,
+            [0x0200_03F4, 0x2000_0036, 0x3400_0006],
+        )
+    },
+    Bolt {
+        scale: Some(0.5),
+        ..Bolt::new(
+            1633,
+            "Acid Stream",
+            DamageType::ACID,
+            [0x0200_03F6, 0x2000_0039, 0x3400_000B],
+        )
+    },
+    Bolt::new(
+        1634,
+        "Shockwave",
+        DamageType::BLUDGEONING,
+        [0x0200_03FA, 0x2000_003B, 0x3400_0009],
+    ),
+    Bolt::new(
+        1635,
+        "Lightning Bolt",
+        DamageType::ELECTRIC,
+        [0x0200_03F0, 0x2000_0038, 0x3400_0007],
+    ),
+    Bolt {
+        scale: Some(0.5),
+        ..Bolt::new(
+            1636,
+            "Whirling Blade",
+            DamageType::SLASHING,
+            [0x0200_03FC, 0x2000_003C, 0x3400_0008],
+        )
+    },
+    Bolt {
+        scale: Some(0.4),
+        ..Bolt::new(
+            1667,
+            "Force Bolt",
+            DamageType::PIERCING,
+            [0x0200_03F3, 0x2000_003B, 0x3400_0009],
+        )
+    },
+    // Of Flame Streak
+    Bolt {
+        flight: STREAK,
+        ..Bolt::new(7263, "Flame Bolt", DamageType::FIRE, FLAME)
+    },
+    // Of Flame Arc
+    Bolt {
+        flight: ARC,
+        ..Bolt::new(20974, "Flame Bolt", DamageType::FIRE, FLAME)
+    },
+];
+
 /// How big they are: the first sphere of the setup in client_portal.dat. It's the same
 /// for arrows.
 const RADIUS: f64 = 0.1;
@@ -81,8 +150,11 @@ impl Build {
     }
 }
 
-/// Bolts fly from here to here on a body, as a part of its height: ACE's `ProjHeight`.
-const HEIGHT: f64 = 2.0 / 3.0;
+/// Bolts and arrows fly from here to here on a body, as a part of its height: ACE's
+/// `ProjHeight`.
+pub(crate) const MIDDLE: f64 = 2.0 / 3.0;
+/// In m/s²: `PhysicsGlobals.Gravity` in ACE. It fits the captures.
+pub(crate) const GRAVITY: f64 = 9.8;
 /// With less than this between the caster and the target, the bolt starts closer to the
 /// caster: `CalculateProjectileOrigins` in ACE's `WorldObject_Magic.cs`.
 const CLOSE: f64 = 0.6;
@@ -102,7 +174,9 @@ pub(crate) struct Path {
 ///
 /// The formula is in ACE's `GetProjectileSpeed` in `WorldObject_Magic.cs`, but ACE doesn't
 /// use it. In the captures, 30 bolts of level I flew at just this speed, from 2 to 70 m
-/// away. So did most of 6,000 arrows, with other limits.
+/// away. So did most of 6,000 arrows, and the streaks, with other limits.
+///
+/// TODO: Arcs were a bit faster than this: by 4% at 5 m, 2% at 12 m and 0.7% at 30 m.
 fn speed(max: f64, distance: f64) -> f64 {
     let share = 0.999_836_3 - 0.620_34 / distance + 0.448_68 / distance.powi(2)
         - 0.252_56 / distance.powi(3);
@@ -114,35 +188,105 @@ impl Bolt {
         BOLTS.iter().find(|bolt| bolt.class == class)
     }
 
-    /// What the caster reads that this much damage does to someone who can have `health`:
-    /// `GetAttackVerb` in ACE's `Strings.cs`. The captures have all four.
-    pub(crate) fn verb(damage: u32, health: u32) -> &'static str {
+    /// Whether it turns over in the air, instead of pointing where it flies.
+    pub(crate) fn spins(&self) -> bool {
+        self.kind == DamageType::SLASHING
+    }
+
+    /// What the caster reads that this much damage does to someone who can have `health`,
+    /// and what the target reads that the caster did: `GetAttackVerb` in ACE's
+    /// `Strings.cs`. The captures have all of them.
+    pub(crate) fn verbs(&self, damage: u32, health: u32) -> [&'static str; 2] {
+        // From the least to the most
+        let all = match self.kind {
+            DamageType::SLASHING => [
+                ["scratch", "scratches"],
+                ["cut", "cuts"],
+                ["slash", "slashes"],
+                ["mangle", "mangles"],
+            ],
+            DamageType::PIERCING => [
+                ["nick", "nicks"],
+                ["stab", "stabs"],
+                ["impale", "impales"],
+                ["gore", "gores"],
+            ],
+            DamageType::FIRE => [
+                ["singe", "singes"],
+                ["scorch", "scorches"],
+                ["burn", "burns"],
+                ["incinerate", "incinerates"],
+            ],
+            DamageType::COLD => [
+                ["numb", "numbs"],
+                ["chill", "chills"],
+                ["frost", "frosts"],
+                ["freeze", "freezes"],
+            ],
+            DamageType::ACID => [
+                ["blister", "blisters"],
+                ["sear", "sears"],
+                ["corrode", "corrodes"],
+                ["dissolve", "dissolves"],
+            ],
+            DamageType::ELECTRIC => [
+                ["spark", "sparks"],
+                ["shock", "shocks"],
+                ["jolt", "jolts"],
+                ["blast", "blasts"],
+            ],
+            _ => [
+                ["graze", "grazes"],
+                ["bash", "bashes"],
+                ["smash", "smashes"],
+                ["crush", "crushes"],
+            ],
+        };
         let share = f64::from(damage) / f64::from(health);
+        let [least, less, more, most] = all;
         if share > 0.5 {
-            "crush"
+            most
         } else if share > 0.25 {
-            "smash"
+            more
         } else if share > 0.1 {
-            "bash"
+            less
         } else {
-            "graze"
+            least
         }
     }
 }
 
 /// How something flies.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ballistics {
     /// How fast it is at most, in m/s.
     pub(crate) speed: f64,
     /// How much faster it falls each second, in m/s.
     pub(crate) gravity: f64,
+    /// Where it starts and what it's aimed at, as a part of the height of a body.
+    pub(crate) from: f64,
+    pub(crate) to: f64,
 }
 
-/// Bolts fly straight.
-pub(crate) const BOLT: Ballistics = Ballistics {
-    speed: SPEED,
+/// Bolts fly straight. The speeds are `MaximumVelocity` in ACE World.
+const BOLT: Ballistics = Ballistics {
+    speed: 15.0,
     gravity: 0.0,
+    from: MIDDLE,
+    to: MIDDLE,
+};
+/// 137 streaks in the captures flew this fast.
+const STREAK: Ballistics = Ballistics {
+    speed: 45.0,
+    ..BOLT
+};
+/// Arcs start above the caster, and fall. The heights are from ACE's `CalculatePreOffset` and
+/// `ProjHeightArc`, and fit about 2,000 arcs in the captures.
+const ARC: Ballistics = Ballistics {
+    speed: 40.0,
+    gravity: GRAVITY,
+    from: 1.0,
+    to: 5.0 / 6.0,
 };
 
 impl Ballistics {
@@ -179,9 +323,9 @@ pub(crate) fn path(
     let between = distance - 2.0 * build.radius;
     let ahead = build.bump + RADIUS;
     let ahead = if between < CLOSE { ahead } else { 2.0 * ahead };
-    let start = here.facing(target).ahead(ahead, build.height * HEIGHT);
+    let start = here.facing(target).ahead(ahead, build.height * throw.from);
     let [x, y, _] = start.offset_to(target);
-    let up = up + f64::from(height) * HEIGHT - build.height * HEIGHT;
+    let up = up + f64::from(height) * throw.to - build.height * throw.from;
     // It has to go somewhere.
     let flat = x.hypot(y).max(0.01);
     let speed = speed(throw.speed, flat);
@@ -202,7 +346,8 @@ mod tests {
     /// From a Training Shortbow
     const ARROW: Ballistics = Ballistics {
         speed: 22.5,
-        gravity: 9.8,
+        gravity: GRAVITY,
+        ..BOLT
     };
 
     /// This far to the north of Holtburg's start.
@@ -225,7 +370,7 @@ mod tests {
             (44.62, 14.80),
         ];
         for (distance, expected) in captured {
-            let speed = speed(SPEED, distance);
+            let speed = speed(BOLT.speed, distance);
             assert!((speed - expected).abs() < 0.1, "{distance}: {speed}");
         }
     }
@@ -272,6 +417,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_arc_falls_onto_the_upper_part_of_its_target() {
+        let [here, there] = north(30.0);
+        let path = path(&here, HUMAN, &there, 1.8, ARC);
+        assert!((path.start.origin[2] - here.origin[2] - 1.835).abs() < 0.001);
+        assert!(path.velocity[2] > 0.0);
+        let fallen = path.lasts * (f64::from(path.velocity[2]) - GRAVITY / 2.0 * path.lasts);
+        let end = f64::from(path.start.origin[2] - there.origin[2]) + fallen;
+        assert!((end - 1.5).abs() < 0.001, "{end}");
+    }
+
     /// This is only for show, as the server lets it hit anyway.
     #[test]
     fn an_arrow_at_something_too_high_still_flies() {
@@ -295,8 +451,18 @@ mod tests {
     }
 
     #[test]
-    fn words_depend_on_the_share_of_the_health() {
-        let verbs = [20, 21, 50, 51, 100, 101].map(|damage| Bolt::verb(damage, 200));
-        assert_eq!(verbs, ["graze", "bash", "bash", "smash", "smash", "crush"]);
+    fn words_depend_on_the_share_of_the_health_and_the_kind_of_damage() {
+        let verbs = |class| {
+            let bolt = Bolt::find(class).unwrap();
+            [20, 21, 50, 51, 100, 101].map(|damage| bolt.verbs(damage, 200)[0])
+        };
+        assert_eq!(
+            verbs(1634),
+            ["graze", "bash", "bash", "smash", "smash", "crush"]
+        );
+        assert_eq!(
+            verbs(1499),
+            ["singe", "scorch", "scorch", "burn", "burn", "incinerate"]
+        );
     }
 }

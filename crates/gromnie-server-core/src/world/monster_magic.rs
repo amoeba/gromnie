@@ -227,7 +227,8 @@ mod tests {
         let seen = pass(&world, &mut player, 0.0, 10_000.0);
         let (casts, swings) = (count(&seen, is_cast), count(&seen, is_swing));
         let share = casts as f64 / (casts + swings) as f64;
-        assert!((0.04..0.08).contains(&share), "{casts} and {swings}");
+        // 6% for each of two spells
+        assert!((0.09..0.14).contains(&share), "{casts} and {swings}");
         // The last one may not have left yet.
         let casting = world.lock().monsters.get(golem_id()).unwrap().stage.clone();
         let is_open = matches!(casting, Some(Stage::Casting { lands: Some(_), .. }));
@@ -238,7 +239,11 @@ mod tests {
     /// Otherwise, one that has to run far would nearly always cast in the end.
     #[tokio::test]
     async fn a_golem_that_runs_has_decided_how_it_attacks() {
-        let world = world(10.0, |golem| golem.spells[0].chance = 0.0).await;
+        let world = world(10.0, |golem| {
+            golem.spells.truncate(1);
+            golem.spells[0].chance = 0.0;
+        })
+        .await;
         let mut player = play(&world);
         pass(&world, &mut player, 0.0, 2.0);
         let mut state = world.lock();
