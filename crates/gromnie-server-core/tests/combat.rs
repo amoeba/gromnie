@@ -665,6 +665,34 @@ async fn fighters_can_change_what_they_hold() {
     }
 }
 
+/// Also a shield that leaves the stance as it was, as in ACE.
+#[tokio::test]
+async fn changing_what_is_held_ends_an_attack() {
+    let ended = [WeenieError::ActionCancelled as u32];
+    for (class, slot) in [(AXE, HAND), (BUCKLER, SHIELD)] {
+        let monster = dummy();
+        let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+        let test = Test::with_store(store).await;
+        let item = test.give(class, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        for change in [wear(item, slot), put(item, test.ari, 0)] {
+            test.server.wait(5);
+            let received = ari
+                .send(attack(monster.id, AttackHeight::Medium, 0.5))
+                .await;
+            assert_eq!(swings(&received, test.ari).len(), 1);
+            let mut received = ari.send(change).await;
+            received.extend(ari.pushed());
+            assert_eq!(done(&received), ended, "{class}");
+            let later = pass(&test.server, &mut ari, 10);
+            assert!(swings(&later, test.ari).is_empty(), "{class}");
+            assert!(events(&later, HIT).is_empty(), "{class}");
+        }
+    }
+}
+
 /// Clients only ask for these modes with a bow or a wand.
 #[tokio::test]
 async fn nobody_shoots_or_casts_with_an_axe() {

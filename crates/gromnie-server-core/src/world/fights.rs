@@ -662,7 +662,7 @@ impl Session {
     }
 
     /// Someone who's ready to fight stays that way with what they hold now, if that's
-    /// possible, but stops attacking. In captures from four servers, clients were told the
+    /// possible. In captures from four servers, clients were told the
     /// new stance and mode about 2,400 times after such a change.
     ///
     /// TODO: Retail told the stance first, and the change of a weapon or shield about 1.2
@@ -670,7 +670,6 @@ impl Session {
     pub(super) fn fight_with_what_is_held(&mut self) {
         let (old, new) = (self.body.state().motion.stance, self.stance_with_held());
         if old.fights() && new != old {
-            self.give_up();
             self.change_stance(new, true);
         }
     }

@@ -1,6 +1,6 @@
 //! What players have in their hands, as others see it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use asheron_rs::enums::{EquipMask, ParentLocation, Placement};
 
@@ -88,7 +88,16 @@ impl State {
         };
         let held = held(session);
         if session.held != held {
+            // Fewer arrows are still the same ones.
+            let places = |items: &[Item]| -> HashSet<_> {
+                let places = items.iter().map(|item| (item.id, item.place));
+                places.collect()
+            };
+            let is_other = places(&session.held) != places(&held);
             session.held = held;
+            if is_other && session.body.state().motion.stance.fights() {
+                session.give_up();
+            }
             session.fight_with_what_is_held();
             let places = [*session.body.announced(), *session.body.position()];
             self.tell_near(places, Some(player));
