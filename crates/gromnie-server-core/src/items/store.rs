@@ -184,8 +184,11 @@ fn fields() -> [String; 10] {
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|index| format!("json_extract(value, '$[{index}]')"))
 }
 
-/// A condition: those who take part have exactly what they had before.
-/// `owners` and `before` are the parameters with that.
+/// A condition: those who take part have exactly what they had before, and what's on the
+/// ground is as it was. `owners` and `before` are the parameters with that.
+///
+/// D1 counts every row that a statement reads, also those of `json_each`. So this goes
+/// through the items once, and looks each one up by its ID in `before`.
 pub(crate) fn has_all(prefix: Option<&str>, owners: &str, before: &str) -> String {
     let items = table(prefix, "items");
     let [
@@ -200,9 +203,30 @@ pub(crate) fn has_all(prefix: Option<&str>, owners: &str, before: &str) -> Strin
         uses,
         own,
     ] = fields();
+    // The same text as `held_text`
+    let text = "owner || ',' || class || ',' || amount || ',' || container || ',' || place || ',' || COALESCE(uses, '') || COALESCE('=' || own_values, '')";
     format!(
-        "(SELECT COUNT(*) FROM {items} WHERE owner IN (SELECT value FROM json_each({owners}))) = (SELECT COUNT(*) FROM json_each({before}) WHERE {owner} <> {GROUND}) AND (SELECT COUNT(*) FROM json_each({before}) JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location} AND i.uses IS {uses} AND i.own_values IS {own}) = json_array_length({before})"
+        "(SELECT COUNT(*), COUNT(CASE WHEN {text} = json_extract({before}, '$.held.\"' || id || '\"') THEN 1 END) FROM {items} WHERE owner IN (SELECT value FROM json_each({owners}))) = (json_extract({before}, '$.count'), json_extract({before}, '$.count')) AND (SELECT COUNT(*) FROM json_each({before}, '$.ground') JOIN {items} i ON i.id = {id} WHERE i.owner = {owner} AND i.class = {class} AND i.amount = {amount} AND i.container = {container} AND i.place = {place} AND i.location IS {location} AND i.uses IS {uses} AND i.own_values IS {own}) = json_array_length({before}, '$.ground')"
     )
+}
+
+/// Everything about an item that someone has, except for its ID. Two texts are only equal if
+/// all of it is: `own` comes last, and before it are only numbers.
+fn held_text(owner: u32, item: &ItemRecord) -> String {
+    let ItemRecord {
+        id: _,
+        class,
+        amount,
+        container,
+        place,
+        uses,
+        own,
+    } = item;
+    let uses = uses.map_or(String::new(), |uses| uses.to_string());
+    let own = own
+        .as_deref()
+        .map_or(String::new(), |own| format!("={own}"));
+    format!("{owner},{class},{amount},{container},{place},{uses}{own}")
 }
 
 /// The first statement of `move_items`, with these as its parameters, if
@@ -240,8 +264,9 @@ fn json_text(text: &str) -> String {
     format!("\"{}\"", escaped.collect::<String>())
 }
 
-/// Who takes part, what there was before and what changes, as JSON. It's all
-/// numbers, except for the locations and what's in `own`.
+/// Who takes part, what there was before and what changes, as JSON. What there was is an
+/// object: `held` has the `held_text` of each item that someone had, by its ID, `count` is
+/// how many those are, and `ground` lists what was on the ground, like what changes.
 pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
     // The location, and since when it's there.
     let spot = planned.spot;
@@ -260,8 +285,13 @@ pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
         let own = own.as_deref().map_or("null".into(), json_text);
         format!("[{row},{uses},{own}]")
     };
-    let had = |item: &ItemRecord, owner| {
-        let owner = owner_of(item.container, owner);
+    let before = planned.before.iter().map(|item| (character_id, item));
+    let to = planned.to.iter();
+    let theirs = to.flat_map(|to| to.before.iter().map(|item| (to.id, item)));
+    let (ground, held): (Vec<_>, Vec<_>) = before
+        .chain(theirs)
+        .partition(|(_, item)| item.container == ON_GROUND);
+    let ground = ground.into_iter().map(|(_, item)| {
         let ItemRecord {
             id,
             class,
@@ -270,12 +300,15 @@ pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
             place,
             ..
         } = *item;
-        let row = row(Some(id), class, amount, container, place, owner);
+        let row = row(Some(id), class, amount, container, place, GROUND);
         with(row, item.uses, &item.own)
-    };
-    let before = planned.before.iter().map(|item| had(item, character_id));
-    let to = planned.to.iter();
-    let theirs = to.flat_map(|to| to.before.iter().map(|item| had(item, to.id)));
+    });
+    let count = held.len();
+    let held = held.into_iter().map(|(owner, item)| {
+        let text = json_text(&held_text(owner, item));
+        format!("\"{}\":{text}", item.id)
+    });
+    let held = held.collect::<Vec<_>>().join(",");
     let changed = planned.changed.iter().map(|item| {
         let ChangedItem {
             id, class, place, ..
@@ -294,7 +327,10 @@ pub fn move_parameters(character_id: u32, planned: &Move) -> [String; 3] {
     let owners = std::iter::once(character_id).chain(to);
     [
         json(owners.map(|id| id.to_string()).collect()),
-        json(before.chain(theirs).collect()),
+        format!(
+            "{{\"held\":{{{held}}},\"count\":{count},\"ground\":{}}}",
+            json(ground.collect())
+        ),
         json(changed.collect()),
     ]
 }

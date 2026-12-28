@@ -11,11 +11,14 @@ use gromnie_server_core::items::deals::Terms;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::own::{Own, Values};
+use gromnie_server_core::items::store as item_store;
 use gromnie_server_core::items::{
     Definition, FIRST_ITEM_ID, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS, Move,
     NewItem, Position, Spot, Stack,
 };
-use gromnie_server_core::store::{AddCharacter, MemoryStore, Played, Store, StoreError};
+use gromnie_server_core::store::{
+    AddCharacter, MemoryStore, Played, Store, StoreError, shard_schema,
+};
 use gromnie_server_storage::SqliteStore;
 
 const APPLE: u32 = 258;
@@ -1238,6 +1241,284 @@ async fn equal_items_go_to_the_right_player() {
             assert!(moved.unwrap().new_ids.is_empty());
             assert_eq!([ids(ari).await, ids(bo).await], [aris, bos]);
         }
+    }
+}
+
+/// D1 counts every row that a statement reads, so nothing may go through all items twice.
+#[test]
+fn a_move_reads_each_item_once() {
+    let database = rusqlite::Connection::open_in_memory().unwrap();
+    database.execute_batch(&shard_schema(None)).unwrap();
+    let [change, _] = item_store::move_items(None);
+    let sql = format!("EXPLAIN QUERY PLAN {change}");
+    let mut stmt = database.prepare(&sql).unwrap();
+    let steps = stmt.query_map(["[]", "[]", "[]"], |row| row.get("detail"));
+    let mut steps: Vec<String> = steps.unwrap().map(Result::unwrap).collect();
+    // Going through JSON counts, too: once for the owners, what was on the ground and what
+    // changes, but never for what everyone had.
+    let lists = steps.iter().filter(|step| step.contains("VIRTUAL TABLE"));
+    assert_eq!(lists.count(), 3, "{steps:#?}");
+    let reads = |step: &str| step.starts_with("SEARCH ") || step.starts_with("SCAN ");
+    steps.retain(|step| reads(step) && !step.contains("VIRTUAL TABLE"));
+    steps.sort();
+    assert_eq!(
+        steps,
+        [
+            "SEARCH i USING INTEGER PRIMARY KEY (rowid=?)",
+            "SEARCH items USING INDEX items_by_owner (owner=?)",
+        ]
+    );
+}
+
+/// Whatever is different about any item of those who take part, nothing moves.
+#[tokio::test]
+async fn a_move_is_refused_if_anything_is_different() {
+    let dir = TempDir::new("anything-different");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    let bo = add(&store, "Bo").await;
+    let cy = add(&store, "Cy").await;
+    for (name, class) in [
+        ("Ari", APPLE),
+        ("Ari", DAGGER),
+        ("Ari", APPLE),
+        ("Bo", APPLE),
+        ("Bo", PYREAL),
+    ] {
+        store.give_item(name, stack(class, 1).await).unwrap();
+    }
+    let [apple, dagger, dropped, bos, coin] = [0, 1, 2, 3, 4].map(|index| FIRST_ITEM_ID + index);
+    let has = inventory(&store, ari).await;
+    let drop = has.drop(dropped, spot(1.0)).unwrap().0;
+    store.move_items(ari, &drop).await.unwrap().unwrap();
+    let row = store.ground_items().await.unwrap().remove(0);
+
+    let has = inventory(&store, ari).await;
+    let theirs = inventory(&store, bo).await;
+    let trade = has.trade(&[apple], bo, &theirs, &[coin]).unwrap().0;
+    let reaches = reaching(&store, ari, &row).await;
+    let take = reaches.put(dropped, 0, 0).unwrap().0;
+
+    let (both, trades, takes) = ([&trade, &take], [&trade], [&take]);
+    let mut changes: Vec<(String, &[&Move])> = Vec::new();
+    let held = [
+        (apple, both.as_slice()),
+        (dagger, &both),
+        (bos, &trades),
+        (coin, &trades),
+    ];
+    for (id, moves) in held {
+        for change in [
+            "UPDATE items SET class = 259",
+            "UPDATE items SET amount = 2",
+            "UPDATE items SET container = 5",
+            "UPDATE items SET place = 5",
+            "UPDATE items SET uses = 5",
+            "UPDATE items SET own_values = ''",
+            "UPDATE items SET id = id + 100",
+            &format!("UPDATE items SET owner = {cy}"),
+            "DELETE FROM items",
+        ] {
+            changes.push((format!("{change} WHERE id = {id}"), moves));
+        }
+    }
+    for change in [
+        "UPDATE items SET class = 259",
+        "UPDATE items SET amount = 2",
+        "UPDATE items SET place = 5",
+        "UPDATE items SET uses = 5",
+        "UPDATE items SET own_values = ''",
+        "UPDATE items SET location = location || '0'",
+        "UPDATE items SET id = id + 100",
+        &format!(
+            "UPDATE items SET owner = {cy}, container = 0, location = NULL, dropped_at = NULL"
+        ),
+        "DELETE FROM items",
+    ] {
+        changes.push((format!("{change} WHERE id = {dropped}"), &takes));
+    }
+    // The same number of items, and all of them known
+    changes.push((
+        format!("UPDATE items SET owner = {ari} + {bo} - owner WHERE id IN ({apple}, {bos})"),
+        &trades,
+    ));
+    for (owner, moves) in [(ari, both.as_slice()), (bo, &trades)] {
+        let insert = format!("INSERT INTO items (class, amount, owner) VALUES (258, 1, {owner})");
+        changes.push((insert, moves));
+    }
+
+    dir.execute("CREATE TABLE kept AS SELECT * FROM items")
+        .unwrap();
+    let restore = || {
+        dir.execute("DELETE FROM items").unwrap();
+        dir.execute("INSERT INTO items SELECT * FROM kept").unwrap();
+    };
+    let all = async || {
+        let held = store.list_items_of(&[ari, bo, cy]).await.unwrap();
+        (held, store.ground_items().await.unwrap())
+    };
+    for (change, moves) in changes {
+        assert_ne!(dir.execute(&change).unwrap(), 0, "{change}");
+        let before = all().await;
+        for planned in moves {
+            let moved = store.move_items(ari, planned).await.unwrap();
+            assert_eq!(moved, None, "{change}");
+        }
+        assert_eq!(all().await, before, "{change}");
+        restore();
+    }
+    for planned in [&trade, &take] {
+        let moved = store.move_items(ari, planned).await.unwrap();
+        assert!(moved.is_some(), "it's as it was planned");
+        restore();
+    }
+}
+
+/// Two players with as much as they can carry, all of it with the longest values, swap a
+/// dagger. D1 takes statements of up to 100 KB and parameters of up to 2 MB.
+#[tokio::test]
+async fn players_with_full_packs_can_trade() {
+    let dir = TempDir::new("full-packs");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    let bo = add(&store, "Bo").await;
+    let max = Some(u32::MAX);
+    let values = Values {
+        value: max,
+        armor: max,
+        damage: max,
+        melee_defense: max,
+        material: max,
+        workmanship: max,
+        items: None,
+        mana: max,
+        since: max,
+        tinkers: max,
+        // Each of these takes more room in JSON
+        tinkerer: Some("\"\\\u{1}".repeat(11).into()),
+    };
+    let dagger = NewItem {
+        own: Own::new(values),
+        ..NewItem::new(DAGGER, 1)
+    };
+    assert!(dagger.own.is_some());
+    let new: Vec<_> = std::iter::repeat_n(NewItem::new(SACK, 1), 7)
+        .chain(std::iter::repeat_n(dagger, 102 + 7 * 24))
+        .collect();
+    let mut daggers = Vec::new();
+    for owner in [ari, bo] {
+        let fill = Move::fill(Vec::new(), &new);
+        let ids = store.move_items(owner, &fill).await.unwrap().unwrap();
+        let ids = ids.new_ids;
+        for (pack, inside) in ids[..7].iter().zip(ids[109..].chunks(24)) {
+            let sql = format!(
+                "UPDATE items SET container = {pack}, place = id - {first} WHERE id BETWEEN {first} AND {last}",
+                first = inside[0],
+                last = inside[23]
+            );
+            assert_eq!(dir.execute(&sql), Ok(24));
+        }
+        daggers.push(ids[7]);
+    }
+    let [aris, bos] = daggers[..] else {
+        panic!("{daggers:?}");
+    };
+    let has = inventory(&store, ari).await;
+    let theirs = inventory(&store, bo).await;
+    assert_eq!([&has, &theirs].map(|it| it.items().len()), [277; 2]);
+    let planned = has.trade(&[aris], bo, &theirs, &[bos]).unwrap().0;
+    for param in item_store::move_parameters(ari, &planned) {
+        assert!(param.len() < 500_000, "{}", param.len());
+    }
+    assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+    assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
+    let ids = async |owner| {
+        let items = store.list_items(owner).await.unwrap();
+        items.iter().map(|item| item.id).collect::<Vec<_>>()
+    };
+    let [has, theirs] = [ids(ari).await, ids(bo).await];
+    assert_eq!([has.len(), theirs.len()], [277; 2]);
+    assert!(has.contains(&bos) && theirs.contains(&aris));
+}
+
+/// None of these can be taken for another, whatever is in the text.
+#[tokio::test]
+async fn uses_and_values_are_compared_exactly() {
+    let dir = TempDir::new("exactly");
+    let store = dir.open();
+    let ari = add(&store, "Ari").await;
+    for class in [BUCKLER, APPLE] {
+        store.give_item("Ari", stack(class, 1).await).unwrap();
+    }
+    let apple = FIRST_ITEM_ID + 1;
+    let known = by_class(store.item_definitions(&[APPLE, BUCKLER]).await.unwrap());
+    let states = [
+        (None, None),
+        (Some(1), None),
+        (Some(11), None),
+        (None, Some("")),
+        (Some(1), Some("")),
+        (Some(1), Some("1")),
+        (None, Some("1")),
+        (None, Some("11")),
+        (None, Some("=")),
+        (None, Some("=1")),
+        (None, Some("null")),
+        (None, Some("NULL")),
+        (None, Some(",")),
+        (None, Some("1,")),
+        (None, Some(",1")),
+        (None, Some(";")),
+        (None, Some("armor=1;mana=2")),
+        (None, Some("armor=1,mana=2")),
+        (None, Some("tinkerer=Ari Al'Dun")),
+        (None, Some("tinkerer=Ari Al''Dun")),
+        (None, Some("\"")),
+        (None, Some("\\\"")),
+        (None, Some("\",\"")),
+        (None, Some("\"}],[")),
+        (None, Some("\\")),
+        (None, Some("\\n")),
+        (None, Some("\n")),
+        (None, Some("\r\n")),
+        (None, Some("\u{1}")),
+        (None, Some("\u{7f}")),
+        (None, Some("\u{85}")),
+        (None, Some("\\u0001")),
+        (None, Some(" ")),
+        (None, Some("a")),
+        (None, Some("A")),
+        (None, Some("a ")),
+        (None, Some("\u{e9}")),
+        (None, Some("e\u{301}")),
+        (None, Some("\u{1f34e}")),
+        (None, Some("?2 $[0] %s")),
+    ];
+    let set = |(uses, own): (Option<u16>, Option<&str>)| {
+        let shard = rusqlite::Connection::open(dir.0.join("shard.db")).unwrap();
+        let sql = "UPDATE items SET uses = ?1, own_values = ?2 WHERE id = ?3";
+        let changed = shard.execute(sql, (uses, own, FIRST_ITEM_ID));
+        assert_eq!(changed, Ok(1));
+    };
+    let mut plans = Vec::new();
+    for state in states {
+        set(state);
+        let (has, _) = Inventory::new(store.list_items(ari).await.unwrap(), &known);
+        plans.push((state, has.drop(apple, spot(1.0)).unwrap().0));
+    }
+    for state in states {
+        set(state);
+        for (other, planned) in plans.iter().filter(|(other, _)| *other != state) {
+            let moved = store.move_items(ari, planned).await.unwrap();
+            assert_eq!(moved, None, "{state:?} was taken for {other:?}");
+        }
+        let (_, planned) = plans.iter().find(|(other, _)| *other == state).unwrap();
+        let moved = store.move_items(ari, planned).await.unwrap();
+        assert!(moved.is_some(), "{state:?}");
+        // Back to where it was
+        let back = "UPDATE items SET owner = ?1, container = 0, place = 4294967295, location = NULL, dropped_at = NULL WHERE id = ?2";
+        let shard = rusqlite::Connection::open(dir.0.join("shard.db")).unwrap();
+        assert_eq!(shard.execute(back, [ari, apple]), Ok(1));
     }
 }
 
