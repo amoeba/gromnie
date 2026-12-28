@@ -3,19 +3,18 @@
 //! The store has it, like what's in chests. The world reads it once, and then again
 //! whenever someone opens a hook or changes what's there.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::containers::Container;
 use super::homes::Homes;
-use super::{Presence, State, World};
+use super::{Presence, State};
 use crate::emotes::Pose;
 use crate::fixtures::{Fixture, Kind};
 use crate::hooks::{Hook, LIMIT};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack};
-use crate::looks::clothing::Clothing;
 use crate::movement::Snapshot;
 use crate::store::{Store, StoreError};
 
@@ -23,8 +22,6 @@ use crate::store::{Store, StoreError};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hung {
     pub(crate) item: Option<Arc<Item>>,
-    /// What that looks like, if it's clothing. `None` if the operator didn't import it.
-    pub(crate) clothing: Option<Arc<Clothing>>,
     /// How often that changed. Clients only follow what has a higher number than the
     /// last.
     pub(crate) changes: u16,
@@ -50,25 +47,6 @@ struct Placed {
 pub(super) struct Hooks {
     /// All of them, by ID.
     placed: BTreeMap<u32, Placed>,
-    /// Of what hung there since the start.
-    clothing: BTreeMap<u32, Arc<Clothing>>,
-}
-
-/// Which clothing an item is, if it can hang on a hook.
-fn clothing_of(item: &Item) -> Option<u32> {
-    let definition = &item.stack.definition;
-    definition.hooks.and(definition.clothing_id)
-}
-
-async fn load_clothing(
-    store: &dyn Store,
-    ids: Vec<u32>,
-) -> Result<BTreeMap<u32, Arc<Clothing>>, StoreError> {
-    if ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let found = store.clothing(ids).await?.into_iter();
-    Ok(found.map(|(id, it)| (id, Arc::new(it))).collect())
 }
 
 /// The IDs of the hooks at houses that somebody owns. What's on others is lost: the next
@@ -123,15 +101,7 @@ impl Hooks {
             };
             placed.insert(fixture.id, hook);
         }
-        let items = placed.values().filter_map(|it| it.hung.item.as_deref());
-        let clothes: BTreeSet<u32> = items.filter_map(clothing_of).collect();
-        let clothing = load_clothing(store, clothes.into_iter().collect()).await?;
-        let mut hooks = Self { placed, clothing };
-        for hook in hooks.placed.values_mut() {
-            let id = hook.hung.item.as_deref().and_then(clothing_of);
-            hook.hung.clothing = id.and_then(|id| hooks.clothing.get(&id).cloned());
-        }
-        Ok(hooks)
+        Ok(Self { placed })
     }
 
     /// This doesn't know what's hidden: see `State::hung`.
@@ -212,8 +182,6 @@ impl State {
         if placed.hung.item.as_deref() == item {
             return;
         }
-        let clothing = item.and_then(clothing_of);
-        placed.hung.clothing = clothing.and_then(|id| self.hooks.clothing.get(&id).cloned());
         placed.hung.item = item.cloned().map(Arc::new);
         placed.hung.changes = placed.hung.changes.wrapping_add(1);
         let place = placed.fixture.position;
@@ -228,26 +196,6 @@ impl State {
         for id in hooks {
             self.hang(id, None);
         }
-    }
-}
-
-impl World {
-    /// Find out what this looks like on a hook, before it hangs there. It's an error if the
-    /// store failed.
-    pub(crate) async fn prepare_to_hang(
-        &self,
-        store: &dyn Store,
-        item: &Item,
-    ) -> Result<(), StoreError> {
-        let Some(id) = clothing_of(item) else {
-            return Ok(());
-        };
-        if self.lock().hooks.clothing.contains_key(&id) {
-            return Ok(());
-        }
-        let found = load_clothing(store, vec![id]).await?;
-        self.lock().hooks.clothing.extend(found);
-        Ok(())
     }
 }
 

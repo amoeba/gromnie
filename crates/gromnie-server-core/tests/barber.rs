@@ -11,7 +11,7 @@ use asheron_rs::enums::{EquipMask, PropertyDataId};
 use asheron_rs::gameevents::CharacterStartBarber;
 use asheron_rs::messages::s2c::QualitiesPrivateUpdateDataId;
 use asheron_rs::readers::ACDataType;
-use common::items::{CAP, Told, told, wear};
+use common::items::{CAP, DAGGER, Told, told, wear};
 use common::looks::*;
 use common::trading::{accept, offer, open};
 use common::*;
@@ -594,7 +594,37 @@ async fn a_swap_can_take_clothes_during_a_visit() {
     }
 }
 
-/// The same if the player heard of the swap right before.
+/// Only the visit shows the new look then, as a weapon isn't part of it.
+#[tokio::test]
+async fn a_swap_can_take_a_weapon_during_a_visit() {
+    for uses in 0..=2 {
+        let mut shop = Shop::new(CHOICE).await;
+        let watcher = shop.store.find("Watcher").await;
+        let dagger = shop.store.give("Bones", DAGGER, 1).await;
+        let hold = wear(dagger, EquipMask::MELEE_WEAPON);
+        shop.player.send(hold).await;
+        let started = told(&shop.player.send(open(watcher)).await);
+        let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+            panic!("{started:?}");
+        };
+        shop.player.send(offer(dagger)).await;
+        shop.open().await;
+        shop.server.wait(2);
+        shop.player.send(accept(*stamp, &[dagger], &[])).await;
+        shop.watcher.pushed();
+        let finishing = shop.player.send(finish(NEW_FORM));
+        let finishing = shop.store.start_after(uses, finishing);
+        let swap = shop.watcher.send(accept(*stamp, &[], &[dagger]));
+        let (mut received, ..) = interrupt(finishing, swap).await;
+        received.extend(shop.player.pushed());
+        let looks = opcodes(&received).into_iter();
+        let looks = looks.filter(|opcode| *opcode == OBJ_DESC_EVENT);
+        assert_eq!(looks.count(), 1, "after {uses} uses");
+        assert_eq!(shown(&changed(&received).1), new_look());
+    }
+}
+
+/// The same with clothes if the player heard of the swap right before.
 #[tokio::test]
 async fn a_swap_can_take_clothes_right_before_a_new_look() {
     let mut shop = Shop::new(CHOICE).await;

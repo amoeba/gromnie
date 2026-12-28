@@ -28,6 +28,7 @@ use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, 
 use crate::fixtures::Fixture;
 use crate::items::Item;
 use crate::killers::KillerStatus;
+use crate::looks::clothing::worn_clothes;
 use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
 use crate::monsters::Monster;
@@ -67,6 +68,7 @@ pub(crate) mod holding;
 pub(crate) mod homes;
 pub(crate) mod hooks;
 mod idling;
+mod item_looks;
 mod item_spells;
 mod killers;
 mod lifestones;
@@ -85,6 +87,7 @@ pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
 pub(crate) mod shots;
+pub(crate) mod shown_items;
 mod staff;
 mod suicides;
 pub(crate) mod trades;
@@ -159,6 +162,7 @@ pub struct World {
     /// Which rooms can be seen from which. It has its own lock.
     blocks: view::Blocks,
     fixtures: fixtures::Fixtures,
+    item_looks: item_looks::ItemLooks,
 }
 
 /// What others see of a character.
@@ -600,6 +604,7 @@ impl Default for World {
             portals: portals::Portals::default(),
             blocks: view::Blocks::default(),
             fixtures: fixtures::Fixtures::default(),
+            item_looks: item_looks::ItemLooks::default(),
         }
     }
 }
@@ -1650,9 +1655,8 @@ impl Presence {
     pub(crate) fn restyle(&self, now: f64, look: Arc<Look>) -> Option<u16> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
-        if gave.any(|item| item.worn_in().is_some() && item.stack.definition.clothing_id.is_some())
-        {
+        let mut gave = session.deliveries.iter().map(|news| news.changes().0);
+        if gave.any(|items| !worn_clothes(items).is_empty()) {
             return None;
         }
         session.avatar.appearance.look = Some(look);

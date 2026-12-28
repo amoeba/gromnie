@@ -118,6 +118,8 @@ pub const OPCODE_DDD_RESPONSE_UP_TO_DATE: u32 = C2SMessage::DDDInterrogationResp
 pub const OPCODE_DDD_ON_END_DDD: u32 = C2SMessage::DDDOnEndDDD as u32;
 pub const OPCODE_ORDERED_GAME_ACTION: u32 = C2SMessage::OrderedGameAction as u32;
 pub const OPCODE_SOCIAL_SEND_FRIENDS_COMMAND: u32 = C2SMessage::SocialSendFriendsCommand as u32;
+/// A client asks about an item that it knows.
+pub const OPCODE_OBJECT_SEND_FORCE_OBJDESC: u32 = C2SMessage::ObjectSendForceObjdesc as u32;
 /// Both ways.
 pub const OPCODE_COMMUNICATION_TURBINE_CHAT: u32 = C2SMessage::CommunicationTurbineChat as u32;
 

@@ -5,7 +5,7 @@
 mod common;
 
 use asheron_rs::enums::{
-    Command, GameAction, GameEvent, PropertyInt, PropertyString, Sound, WeenieError,
+    C2SMessage, Command, GameAction, GameEvent, PropertyInt, PropertyString, Sound, WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use common::allegiance::{events, texts, word, words};
@@ -165,6 +165,27 @@ async fn an_owner_finds_what_they_stored_again() {
     assert_eq!(events(&received, CONTAINS), [contains]);
     assert_eq!(stored(&settlement, ari.id).await, [(APPLE, 5)]);
     assert_eq!(stored(&settlement, CHEST).await, [(BREAD, 3)]);
+}
+
+/// The client asks about items that it knew from somewhere else.
+#[tokio::test]
+async fn items_in_the_open_chest_are_described_again() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let apples = settlement.give("Ari", &[(APPLE, 5)]).await[0];
+    go_to_chest(&mut ari, &settlement).await;
+    open(&mut ari, &settlement).await;
+    put(&mut ari, &settlement, apples, CHEST).await;
+    let ask = message(C2SMessage::ObjectSendForceObjdesc as u32, &words(&[apples]));
+    settlement.server.wait(1);
+    ari.act(USE, &[CHEST]).await;
+    assert_eq!(ari.player.send(ask.clone()).await, [], "it's closed");
+    settlement.server.wait(1);
+    let received = ari.act(USE, &[CHEST]).await;
+    let is_it = |it: &&Received| it.0 == CREATE_OBJECT && word(&it.1, 0) == apples;
+    let shown: Vec<_> = received.iter().filter(is_it).cloned().collect();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(ari.player.send(ask).await, shown);
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@ use super::foes::Stage;
 use super::holding::{Held, SeenHeld};
 use super::monsters::Living;
 use super::shots::Shot;
-use super::{Sighting, State};
+use super::{Presence, Sighting, State};
 use crate::bolts::{Ballistics, Build, path};
 use crate::bows::{Aim, Launcher, ballistics};
 use crate::combat::{Damage, pick};
@@ -106,6 +106,26 @@ impl Archer {
         })
     }
 
+    /// What others see in its hands.
+    fn in_hands(&self, by: u32, here: &Position) -> impl Iterator<Item = Held> {
+        let [bow, arrow] = &self.items;
+        let in_hands = [
+            Some((bow, EquipMask::MISSILE_WEAPON)),
+            self.is_nocked.then_some((arrow, EquipMask::AMMUNITION)),
+        ];
+        let position = *here;
+        in_hands
+            .into_iter()
+            .flatten()
+            .map(move |(item, slots)| Held {
+                item: item.clone(),
+                by,
+                slots,
+                hand: hand(slots).unwrap_or(NOCKED),
+                position,
+            })
+    }
+
     /// The same as `holding::look`, for the monster with this ID.
     pub(super) fn look(
         &self,
@@ -113,26 +133,12 @@ impl Archer {
         here: &Position,
         seen: &mut SeenHeld,
     ) -> (Vec<u32>, Vec<Sighting>) {
-        let [bow, arrow] = &self.items;
-        let in_hands = [
-            Some((bow, EquipMask::MISSILE_WEAPON)),
-            self.is_nocked.then_some((arrow, EquipMask::AMMUNITION)),
-        ];
-        let in_hands = in_hands.into_iter().flatten();
-        let now: SeenHeld = in_hands.clone().map(|(it, slots)| (it.id, slots)).collect();
-        let before = std::mem::replace(seen, now);
+        let now = self.in_hands(by, here).map(|it| (it.item.id, it.slots));
+        let before = std::mem::replace(seen, now.collect());
         let gone = before.into_keys().collect::<Vec<_>>();
-        let new = in_hands.filter(|(item, _)| !gone.contains(&item.id));
-        let new = new.map(|(item, slots)| {
-            Sighting::Holds(Held {
-                item: item.clone(),
-                by,
-                slots,
-                hand: hand(slots).unwrap_or(NOCKED),
-                position: *here,
-            })
-        });
-        let new = new.collect();
+        let new = self.in_hands(by, here);
+        let new = new.filter(|held| !gone.contains(&held.item.id));
+        let new = new.map(Sighting::Holds).collect();
         let gone = gone.into_iter().filter(|id| !seen.contains_key(id));
         (gone.collect(), new)
     }
@@ -143,6 +149,24 @@ impl Living {
         if let Some(archer) = &mut self.archer {
             archer.is_nocked = false;
         }
+    }
+}
+
+impl Presence {
+    /// What a monster in sight has in its hand, if the client was told about it.
+    pub(super) fn in_a_monsters_hand(
+        &self,
+        state: &State,
+        here: &Position,
+        id: u32,
+    ) -> Option<Held> {
+        let mut holders = self.seen_monsters_held.iter();
+        let (by, _) = holders.find(|(_, held)| held.contains_key(&id))?;
+        let seen = &self.seen_monsters;
+        let (monster, _) = state.monsters.in_sight(here, seen, *by)?;
+        let archer = state.monsters.get(*by)?.archer.as_ref()?;
+        let mut held = archer.in_hands(*by, &monster.position);
+        held.find(|it| it.item.id == id)
     }
 }
 
@@ -251,6 +275,7 @@ mod tests {
     use crate::monsters::{HoldRecord, MonsterRecord, temporary};
     use crate::store::{MemoryStore, Played};
     use crate::world::player_deaths::Blow;
+    use crate::world::shown_items::ShownItem;
     use crate::world::{Presence, World};
 
     const CHILD: u32 = 0x7EDE_E104;
@@ -429,6 +454,13 @@ mod tests {
         let other = enter(&world, 2);
         assert_eq!(other.seen_monsters_held[&CHILD].len(), 2);
         assert_eq!(player.seen_monsters_held[&CHILD].len(), 2);
+        // Clients can ask about them.
+        for id in other.seen_monsters_held[&CHILD].keys() {
+            let shown = other.shown_item(*id);
+            let is_held = |held: &Held| held.item.id == *id && held.by == CHILD;
+            assert!(matches!(&shown, Some(ShownItem::Held(held)) if is_held(held)));
+        }
+        assert_eq!(other.shown_item(CHILD), None);
     }
 
     #[tokio::test]

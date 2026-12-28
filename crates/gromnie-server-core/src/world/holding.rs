@@ -77,16 +77,21 @@ pub(super) fn look(session: &Session, seen: &mut SeenHeld) -> (Vec<u32>, Vec<Sig
         .filter(|(id, slots)| seen.get(id) != Some(slots));
     let gone = gone.map(|(id, _)| *id).collect();
     let new = in_hands(session).filter(|(item, slots, _)| is_new(item.id, *slots));
-    let new = new.map(|(item, slots, hand)| {
-        Sighting::Holds(Held {
-            item: item.clone(),
-            by: session.avatar.id,
-            slots,
-            hand,
-            position: *session.body.position(),
-        })
-    });
+    let new = new.map(|it| Sighting::Holds(held_by(session, it)));
     (gone, new.collect())
+}
+
+fn held_by(
+    session: &Session,
+    (item, slots, hand): (&Item, EquipMask, (ParentLocation, Placement)),
+) -> Held {
+    Held {
+        item: item.clone(),
+        by: session.avatar.id,
+        slots,
+        hand,
+        position: *session.body.position(),
+    }
 }
 
 impl Session {
@@ -311,6 +316,13 @@ impl Presence {
             let mut held = session.still_held().iter().filter(|_| is_there);
             Some((session, &held.find(|item| item.id == id)?.stack))
         })
+    }
+
+    /// What another player in sight has in their hand, if the client was told about it.
+    pub(super) fn in_a_hand(&self, state: &State, here: &Position, id: u32) -> Option<Held> {
+        let (session, _) = self.held_in_sight(&state.sessions, here, id)?;
+        let held = in_hands(session).find(|(item, ..)| item.id == id)?;
+        Some(held_by(session, held))
     }
 
     /// What spells add to the damage of a weapon that the character or someone in sight

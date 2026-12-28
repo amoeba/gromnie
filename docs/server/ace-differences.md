@@ -112,6 +112,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | The text about how much mana it gave | Always the whole charge: 25 of 25 times when the items needed less | Only what the items took | The same | #486 |
 | Using it when nothing needs mana | "No wielded items require mana.": 2 times | "You have no items equipped that need mana." | The same | #486 |
 | Using it on something without mana | "You can't use a Mana Stone on that!": 16 times | Says nothing | The same | #486 |
+| Answer when the client asks about an item (0xF6EA, `ObjectSendForceObjdesc`), as it does when one that it knew is described as being somewhere else | The message that creates the item (0xF745) again, as the item is then: 50 of 50 times right after such a description, two of them about creatures. Never the other message, in about 13,000 questions. Nothing about what the player didn't see | Only its look (0xF625, `ItemObjDescEvent`), of anything anywhere | `WorldObjects/Player.cs`, `HandleActionForceObjDescSend` | #520 |
 | Plural of a name that has none in the data | Always adds an "s", also to "The Story of the Lost Sisters" | Adds "es" after some endings, and nothing after "th" | `ACE.Common`, `StringExtensions.Pluralize` | #273 |
 | Text for an item that a vendor doesn't take | "This item cannot be sold." if no vendor buys it, 49 of 49 that were examined, and "The item is unsellable." if this vendor doesn't buy that kind, or it has no value, 20 of 20 | "The X is unsellable." with its name for the first two, and "The X has no value and cannot be sold." A comment there says that the names are on purpose | `WorldObjects/Player_Commerce.cs`, `VerifySellItems` | #522 |
 | Whom the failure of a sale is about | The vendor: 119 of 119 | The player | `WorldObjects/Player_Commerce.cs`, `HandleActionSellItem` | #522 |
@@ -127,6 +128,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
+| Look of the Training Spadone | A palette of its own (0x04001D6C): 38 of 38 | Only a base palette | #520 |
+| Look of the Pathwarden Token | Other textures and another part than its model has: 309 of 309 | Plain | #520 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
 | What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #469 |
 | Bolts of the Mud Golem Sludge Lord | Shock Wave II twice and Acid Stream II once, and none of level I | Shock Wave II, Shock Wave I and Acid Stream I, but no Acid Stream II | #494 |

@@ -146,8 +146,7 @@ pub(super) fn describe(
         radar_enum: None,
         ..object.weenie_description
     };
-    let (looks, body, desc) = (
-        &mut object.object_description,
+    let (body, desc) = (
         &mut object.physics_description,
         &mut object.weenie_description,
     );
@@ -219,7 +218,7 @@ pub(super) fn describe(
             desc.value = Some(fixture.value);
             desc.burden = Some(fixture.burden as u16);
         }
-        Kind::Hook(hook) => hooks::describe_hook(fixture, *hook, hung, looks, body, desc),
+        Kind::Hook(hook) => hooks::describe_hook(fixture, *hook, hung, body, desc),
         Kind::Altar(altar) => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE;
             body.state |= PhysicsState::GRAVITY;
@@ -471,6 +470,24 @@ impl Connection {
         }
     }
 
+    /// A hook looks like what hangs there, with its colors and textures.
+    pub(super) fn describe_fixture(
+        &self,
+        fixture: &Fixture,
+        door: Door,
+        tenancy: &Tenancy,
+        hung: &Hung,
+    ) -> ItemCreateObject {
+        let mut object = describe(fixture, door, tenancy, hung);
+        let look = hung
+            .stack()
+            .and_then(|it| self.world.item_look(&it.definition));
+        if let Some(look) = look {
+            object.object_description = look;
+        }
+        object
+    }
+
     pub(super) fn build_fixture(
         &mut self,
         fixture: &Fixture,
@@ -478,7 +495,8 @@ impl Connection {
         tenancy: &Tenancy,
         hung: &Hung,
     ) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(fixture, door, tenancy, hung));
+        let object = self.describe_fixture(fixture, door, tenancy, hung);
+        let payload = protocol::encode_message(&object);
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 

@@ -84,8 +84,8 @@ pub struct Definition {
     pub coverage: Option<u32>,
     /// `CombatUse`
     pub combat_use: Option<u8>,
-    /// The file that says how it looks when it's worn, by body and color. Its ID
-    /// starts with 0x10.
+    /// The file that says how it looks by itself, and when it's worn, by body and color. Its
+    /// ID starts with 0x10.
     pub clothing_id: Option<u32>,
     /// Which of the colors in that file it has.
     pub palette_template: Option<u32>,
@@ -589,8 +589,16 @@ pub(crate) fn temporary() -> [Definition; 94] {
         ..definition
     };
     let on_walls_and_ground = HookType::WALL | HookType::FLOOR | HookType::YARD;
-    // TODO: retail's also had palettes, like the sacks.
-    let potion = |class, name: &str, plural: Option<&str>, icon, value, vital| {
+    // Which file in the client's data has the colors, textures and models of these, and the
+    // number of the color there. Together, they give what retail sent: nearly all of each kind
+    // looked the same in the captures. Of the few that came in many colors, it's the one that
+    // goes with the icon.
+    let colored = |clothing_id, palette_template, definition| Definition {
+        clothing_id: Some(clothing_id),
+        palette_template: Some(palette_template),
+        ..definition
+    };
+    let potion = |class, name: &str, plural: Option<&str>, icon, value, vital, color| {
         let bottle = Definition {
             kind: ItemType::MISC.bits(),
             value,
@@ -598,7 +606,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             hooks: Some(on_walls_and_ground.bits()),
             ..food(class, name, plural, icon, 0x0200_00AB)
         };
-        drink(restoring(vital, 25, bottle))
+        drink(restoring(vital, 25, colored(0x1000_0168, color, bottle)))
     };
     let ingredient = |class, name: &str, plural: &str, icon, setup_id| Definition {
         kind: ItemType::CRAFT_COOKING_BASE.bits(),
@@ -726,7 +734,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
         bonded: Some(BondedStatus::Bonded as u8),
         contract: Some(contract as u32),
         description: Some(description.into()),
-        ..food(class, name, None, 0x6FD9, 0x0200_00D5)
+        ..food(class, name, None, 0x6FD9, 0x0200_0155)
     };
     let scroll = |class, name: &str, icon, spell, spell_name: &str, does: &str| Definition {
         kind: ItemType::WRITABLE.bits(),
@@ -739,8 +747,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
         description: Some(format!("Inscribed spell: {spell_name}\n{does}")),
         ..food(class, name, None, icon, 0x0200_018A)
     };
-    // For casting spells, see `components`. TODO: retail's also had palettes and textures,
-    // which matter when they lie on the ground.
+    // For casting spells, see `components`.
     let component = |class, name: &str, icon, setup_id| Definition {
         kind: ItemType::SPELL_COMPONENTS.bits(),
         behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
@@ -749,7 +756,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
     };
     // The captures have them attuned, and that no vendor buys them. That they're bonded too
     // is from ACE World.
-    let focus = |class, name: &str, icon, description: &str| Definition {
+    let focus = |class, name: &str, icon, color, description: &str| Definition {
         kind: ItemType::MISC.bits(),
         behavior: (ObjectDescriptionFlag::INSCRIBABLE
             | ObjectDescriptionFlag::ATTACKABLE
@@ -767,7 +774,11 @@ pub(crate) fn temporary() -> [Definition; 94] {
         bonded: Some(BondedStatus::Bonded as u8),
         sellable: Some(0),
         description: Some(description.into()),
-        ..food(class, name, None, icon, 0x0200_0151)
+        ..colored(
+            0x1000_019B,
+            color,
+            food(class, name, None, icon, 0x0200_0151),
+        )
     };
     [
         restoring(
@@ -791,6 +802,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             0x32D6,
             170,
             CurVitalId::CurrentHealth,
+            14,
         ),
         potion(
             378,
@@ -799,6 +811,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             0x32DB,
             75,
             CurVitalId::CurrentStamina,
+            17,
         ),
         potion(
             379,
@@ -807,6 +820,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             0x32E2,
             170,
             CurVitalId::CurrentMana,
+            2,
         ),
         Definition {
             kind: ItemType::MISC.bits(),
@@ -838,8 +852,6 @@ pub(crate) fn temporary() -> [Definition; 94] {
             max_stack: 25_000,
             ..food(273, "Pyreal", None, 0x229F, 0x0200_0B77)
         },
-        // TODO: retail's sacks also have a palette and a texture. They matter
-        // once sacks can lie on the ground.
         Definition {
             kind: ItemType::CONTAINER.bits(),
             behavior: (ObjectDescriptionFlag::OPENABLE
@@ -853,7 +865,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             burden: 15,
             max_stack: 1,
             items_capacity: Some(24),
-            ..food(166, "Sack", None, 0x1A82, 0x0200_0181)
+            ..colored(0x1000_0179, 21, food(166, "Sack", None, 0x1A82, 0x0200_0181))
         },
         // Retail's had 12 pages.
         Definition {
@@ -875,13 +887,16 @@ pub(crate) fn temporary() -> [Definition; 94] {
             burden: 25,
             ..book(365, "Parchment", 0x1310, 0x0200_0155, 1)
         },
-        // TODO: retail's water also has a palette and textures, like the sacks.
         drink(restoring(
             CurVitalId::CurrentStamina,
             4,
             Definition {
                 value: 2,
-                ..food(4746, "Water", Some("Flasks of Water"), 0x1CA8, 0x0200_00AB)
+                ..colored(
+                    0x1000_021C,
+                    2,
+                    food(4746, "Water", Some("Flasks of Water"), 0x1CA8, 0x0200_00AB),
+                )
             },
         )),
         Definition {
@@ -911,8 +926,6 @@ pub(crate) fn temporary() -> [Definition; 94] {
                 ..food(4709, "Apple Pie", Some("Apple Pies"), 0x19F6, 0x0200_060A)
             },
         ),
-        // TODO: retail's also had palettes and textures, which matter when they're
-        // held or lie on the ground.
         Definition {
             value: 40,
             burden: 135,
@@ -926,17 +939,20 @@ pub(crate) fn temporary() -> [Definition; 94] {
             attack_type: Some(STRIKES_TWICE),
             combat_use: Some(CombatUse::Melee as u8),
             hooks: Some(HookType::WALL.bits()),
-            ..wearable(
-                314,
-                "Dagger",
-                ItemType::MELEE_WEAPON,
-                EquipMask::MELEE_WEAPON,
-                0x15CC,
-                0x0200_012F,
+            ..colored(
+                0x1000_0147,
+                20,
+                wearable(
+                    314,
+                    "Dagger",
+                    ItemType::MELEE_WEAPON,
+                    EquipMask::MELEE_WEAPON,
+                    0x15CC,
+                    0x0200_012F,
+                ),
             )
         },
         // What new characters who fight with two hands start with.
-        // TODO: retail's also had a palette and textures.
         Definition {
             value: 340,
             burden: 550,
@@ -956,13 +972,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             short_description: Some(
                 "A basic two handed spadone forged in the Strathelar Training Academy. This item can be used on an item hook.".into(),
             ),
-            ..wearable(
-                TRAINING_SPADONE,
-                "Training Spadone",
-                ItemType::MELEE_WEAPON,
-                BOTH_HANDS,
-                0x6B80,
-                0x0200_130B,
+            ..colored(
+                0x1000_0764,
+                4,
+                wearable(
+                    TRAINING_SPADONE,
+                    "Training Spadone",
+                    ItemType::MELEE_WEAPON,
+                    BOTH_HANDS,
+                    0x6B80,
+                    0x0200_130B,
+                ),
             )
         },
         Definition {
@@ -975,13 +995,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
                 10,
                 [1.0, 0.8, 1.2, 0.6, 0.6, 1.0, 0.6],
                 ArmorType::Leather,
-                wearable(
-                    44,
-                    "Buckler",
-                    ItemType::ARMOR,
-                    EquipMask::SHIELD,
-                    0x1426,
-                    0x0200_0162,
+                colored(
+                    0x1000_015F,
+                    8,
+                    wearable(
+                        44,
+                        "Buckler",
+                        ItemType::ARMOR,
+                        EquipMask::SHIELD,
+                        0x1426,
+                        0x0200_0162,
+                    ),
                 ),
             )
         },
@@ -1090,13 +1114,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             ..bound(
                 stamps::AXE_QUEST,
                 "A rough-hewn forestry axe.",
-                wearable(
-                    5027,
-                    "Brogord's Axe",
-                    ItemType::MELEE_WEAPON,
-                    EquipMask::MELEE_WEAPON,
-                    0x1639,
-                    0x0200_0125,
+                colored(
+                    0x1000_0143,
+                    20,
+                    wearable(
+                        5027,
+                        "Brogord's Axe",
+                        ItemType::MELEE_WEAPON,
+                        EquipMask::MELEE_WEAPON,
+                        0x1639,
+                        0x0200_0125,
+                    ),
                 ),
             )
         },
@@ -1136,7 +1164,6 @@ pub(crate) fn temporary() -> [Definition; 94] {
                 )
             },
         ),
-        // TODO: retail's also had a palette and textures.
         Definition {
             value: 360,
             burden: 700,
@@ -1149,13 +1176,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             attack_type: Some(SLASHES),
             combat_use: Some(CombatUse::Melee as u8),
             hooks: Some(HookType::WALL.bits()),
-            ..wearable(
-                WAR_AXE,
-                "War Axe",
-                ItemType::MELEE_WEAPON,
-                EquipMask::MELEE_WEAPON,
-                0x254F,
-                0x0200_0126,
+            ..colored(
+                0x1000_0144,
+                4,
+                wearable(
+                    WAR_AXE,
+                    "War Axe",
+                    ItemType::MELEE_WEAPON,
+                    EquipMask::MELEE_WEAPON,
+                    0x254F,
+                    0x0200_0126,
+                ),
             )
         },
         Definition {
@@ -1172,7 +1203,6 @@ pub(crate) fn temporary() -> [Definition; 94] {
             ..food(UST, "Ust", None, 0x26BA, 0x0200_0D5C)
         },
         // Each has its own name, value and number of units.
-        // TODO: retail's also had palettes.
         salvage(Definition {
             target_kind: Some((ItemType::ARMOR | ItemType::CLOTHING).bits()),
             icon_overlay: Some(0x26D5),
@@ -1180,7 +1210,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             short_description: Some(
                 "A bar of steel material salvaged from old items.".into(),
             ),
-            ..food(STEEL_BAG, "Salvaged Steel", None, 0x26C3, 0x0200_0181)
+            ..colored(0x1000_03CE, 13, food(STEEL_BAG, "Salvaged Steel", None, 0x26C3, 0x0200_0181))
         }),
         salvage(Definition {
             target_kind: Some(
@@ -1199,11 +1229,10 @@ pub(crate) fn temporary() -> [Definition; 94] {
             short_description: Some(
                 "A bundle of pine material salvaged from old items.".into(),
             ),
-            ..food(PINE_BAG, "Salvaged Pine", None, 0x26C1, 0x0200_0181)
+            ..colored(0x1000_03CE, 8, food(PINE_BAG, "Salvaged Pine", None, 0x26C1, 0x0200_0181))
         }),
-        // TODO: retail's also had palettes, textures and parts. ACE World says that
-        // the bow weighs 400, and that it doesn't change the damage of its arrows. What an
-        // arrow does is from there too.
+        // ACE World says that the bow weighs 400, and that it doesn't change the damage of its
+        // arrows. What an arrow does is from there too.
         Definition {
             value: 25,
             burden: 100,
@@ -1217,13 +1246,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             missile_speed: Some(22.5),
             combat_use: Some(CombatUse::Missile as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
-            ..wearable(
-                TRAINING_SHORTBOW,
-                "Training Shortbow",
-                ItemType::MISSILE_WEAPON,
-                EquipMask::MISSILE_WEAPON,
-                0x15A2,
-                0x0200_0129,
+            ..colored(
+                0x1000_0130,
+                4,
+                wearable(
+                    TRAINING_SHORTBOW,
+                    "Training Shortbow",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::MISSILE_WEAPON,
+                    0x15A2,
+                    0x0200_0129,
+                ),
             )
         },
         Definition {
@@ -1236,13 +1269,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             damage_type: Some(DamageType::PIERCING.bits()),
             combat_use: Some(CombatUse::Ammo as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
-            ..wearable(
-                TRAINING_ARROW,
-                "Arrow",
-                ItemType::MISSILE_WEAPON,
-                EquipMask::AMMUNITION,
-                0x10E6,
-                0x0200_0124,
+            ..colored(
+                0x1000_034F,
+                4,
+                wearable(
+                    TRAINING_ARROW,
+                    "Arrow",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::AMMUNITION,
+                    0x10E6,
+                    0x0200_0124,
+                ),
             )
         },
         // The captures show what this one and the atlatl weigh, how fast they are, that they
@@ -1261,13 +1298,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             missile_speed: Some(22.5),
             combat_use: Some(CombatUse::Missile as u8),
             ammunition_type: Some(AmmoType::BOLT.bits()),
-            ..wearable(
-                TRAINING_CROSSBOW,
-                "Light Training Crossbow",
-                ItemType::MISSILE_WEAPON,
-                EquipMask::MISSILE_WEAPON,
-                0x15B6,
-                0x0200_012D,
+            ..colored(
+                0x1000_0133,
+                4,
+                wearable(
+                    TRAINING_CROSSBOW,
+                    "Light Training Crossbow",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::MISSILE_WEAPON,
+                    0x15B6,
+                    0x0200_012D,
+                ),
             )
         },
         Definition {
@@ -1280,13 +1321,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             damage_type: Some(DamageType::PIERCING.bits()),
             combat_use: Some(CombatUse::Ammo as u8),
             ammunition_type: Some(AmmoType::BOLT.bits()),
-            ..wearable(
-                TRAINING_QUARREL,
-                "Quarrel",
-                ItemType::MISSILE_WEAPON,
-                EquipMask::AMMUNITION,
-                0x10C0,
-                0x0200_012A,
+            ..colored(
+                0x1000_0352,
+                4,
+                wearable(
+                    TRAINING_QUARREL,
+                    "Quarrel",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::AMMUNITION,
+                    0x10C0,
+                    0x0200_012A,
+                ),
             )
         },
         Definition {
@@ -1302,13 +1347,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             missile_speed: Some(22.5),
             combat_use: Some(CombatUse::Missile as u8),
             ammunition_type: Some(AmmoType::DART.bits()),
-            ..wearable(
-                TRAINING_ATLATL,
-                "Training Atlatl",
-                ItemType::MISSILE_WEAPON,
-                EquipMask::MISSILE_WEAPON,
-                0x2374,
-                0x0200_0BB9,
+            ..colored(
+                0x1000_0350,
+                4,
+                wearable(
+                    TRAINING_ATLATL,
+                    "Training Atlatl",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::MISSILE_WEAPON,
+                    0x2374,
+                    0x0200_0BB9,
+                ),
             )
         },
         Definition {
@@ -1321,13 +1370,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             damage_type: Some(DamageType::PIERCING.bits()),
             combat_use: Some(CombatUse::Ammo as u8),
             ammunition_type: Some(AmmoType::DART.bits()),
-            ..wearable(
-                TRAINING_DART,
-                "Atlatl Dart",
-                ItemType::MISSILE_WEAPON,
-                EquipMask::AMMUNITION,
-                0x2375,
-                0x0200_0BBA,
+            ..colored(
+                0x1000_0351,
+                4,
+                wearable(
+                    TRAINING_DART,
+                    "Atlatl Dart",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::AMMUNITION,
+                    0x2375,
+                    0x0200_0BBA,
+                ),
             )
         },
         // All of this is from the captures, but its speed in the air is ACE's
@@ -1373,13 +1426,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             combat_use: Some(CombatUse::Missile as u8),
             ammunition_type: Some(AmmoType::ARROW.bits()),
             slots: None,
-            ..wearable(
-                YUMI,
-                "Yumi",
-                ItemType::MISSILE_WEAPON,
-                EquipMask::MISSILE_WEAPON,
-                0x1590,
-                0x0200_0128,
+            ..colored(
+                0x1000_012F,
+                20,
+                wearable(
+                    YUMI,
+                    "Yumi",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::MISSILE_WEAPON,
+                    0x1590,
+                    0x0200_0128,
+                ),
             )
         },
         // For casting spells. This is from ACE World.
@@ -1400,24 +1457,27 @@ pub(crate) fn temporary() -> [Definition; 94] {
         Definition {
             value: 10,
             burden: 4,
-            ..component(691, "Lead Scarab", 0x13E7, 0x0200_030B)
+            ..colored(0x1000_0109, 79, component(691, "Lead Scarab", 0x13E7, 0x0200_030B))
         },
         Definition {
             value: 22,
             burden: 6,
             max_stack: 1000,
+            clothing_id: Some(0x1000_03AF),
             ..component(20631, "Prismatic Taper", 0x262A, 0x0200_03F5)
         },
         focus(
             15268,
             "Foci of Enchantment",
             0x207C,
+            2,
             "A foci used to cast spells from the School of the Left Hand.",
         ),
         focus(
             15269,
             "Foci of Artifice",
             0x1F97,
+            13,
             "A foci used to cast spells from the School of the Right Hand.",
         ),
         // The space at the end is retail's.
@@ -1425,12 +1485,14 @@ pub(crate) fn temporary() -> [Definition; 94] {
             15270,
             "Foci of Verdancy",
             0x20C3,
+            8,
             "A foci used to cast spells from the School of the Heart. ",
         ),
         focus(
             15271,
             "Foci of Strife",
             0x1F64,
+            14,
             "A foci used to cast spells from the School of the Arm.",
         ),
         // These two are for buying a house: see `houses`.
@@ -1455,13 +1517,17 @@ pub(crate) fn temporary() -> [Definition; 94] {
             value: 50,
             burden: 225,
             slots: None,
-            ..wearable(
-                3672,
-                "Iron Heart",
-                ItemType::MISC,
-                EquipMask::empty(),
-                0x1A5B,
-                0x0200_0181,
+            ..colored(
+                0x1000_0178,
+                20,
+                wearable(
+                    3672,
+                    "Iron Heart",
+                    ItemType::MISC,
+                    EquipMask::empty(),
+                    0x1A5B,
+                    0x0200_0181,
+                ),
             )
         },
         // Retail's Barkeeper Wilomine in Holtburg sold these three. The texts are from
@@ -1795,6 +1861,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
                     kind: ItemType::MISC.bits(),
                     behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
                     usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+                    clothing_id: Some(0x1000_02C2),
                     ..food(
                         PATHWARDEN_TOKEN,
                         "Pathwarden Token",
@@ -1988,7 +2055,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
     ]
 }
 
-/// The clothing IDs of all that players can wear, for what those look like.
+/// The clothing IDs of all items that have one, for what those look like.
 pub fn clothing_ids() -> BTreeSet<u32> {
     let definitions = temporary().into_iter();
     definitions.filter_map(|it| it.clothing_id).collect()

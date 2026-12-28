@@ -25,6 +25,8 @@ use common::allegiance::events;
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::skills;
 use gromnie_server_core::store::{MemoryStore, Store};
@@ -1014,4 +1016,46 @@ async fn attacks_have_to_fit_the_stance() {
     assert_eq!(archer.send(punch).await, cancelled);
     archer.send(change_mode(CombatMode::NON_COMBAT)).await;
     assert_eq!(archer.send(shoot(dummy.id, 0.0)).await, cancelled);
+}
+
+/// Retail sent every arrow in flight with the same colors as one in someone's pack.
+#[tokio::test]
+async fn an_arrow_has_its_colors_in_flight() {
+    let dummy = dummy(15.0);
+    let mut archer = Archer::new(std::slice::from_ref(&dummy), 5).await;
+    let clothing = Clothing {
+        fits: [(0x0200_0124, Changes::default())].into(),
+        colors: [(
+            4,
+            vec![Dye {
+                palettes: vec![0x0400_0BF6],
+                ranges: vec![(0, 0)],
+            }],
+        )]
+        .into(),
+    };
+    let tables = Tables {
+        clothing: [(0x1000_034F, clothing)].into(),
+        ..Tables::default()
+    };
+    archer.test.store.inner.set_look_tables(tables).unwrap();
+    // The world learns about it when someone enters.
+    archer.enter("bob", "Bo", &marksman()).await;
+    let mut received = archer.ari.send(shoot(dummy.id, 0.5)).await;
+    for _ in 0..200 {
+        archer.test.server.wait_millis(10);
+        archer.test.server.world.expire(archer.test.server.now());
+        received.extend(archer.ari.pushed());
+        if archer.ari.conn.wakes_in().is_some_and(|it| it.is_zero()) {
+            received.extend(archer.ari.woken().await);
+        }
+    }
+    let objects = received.iter().filter(|(it, _)| *it == CREATE_OBJECT);
+    let mut objects = objects.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let arrow = objects.find(|it| it.physics_description.velocity.is_some());
+    let look = arrow.unwrap().object_description;
+    assert_eq!(look.palette.unwrap().0, 0xBEF);
+    let palettes = look.subpalettes.iter();
+    let palettes = palettes.map(|it| (it.palette.0, it.offset, it.num_colors));
+    assert_eq!(palettes.collect::<Vec<_>>(), [(0xBF6, 0, 0)]);
 }

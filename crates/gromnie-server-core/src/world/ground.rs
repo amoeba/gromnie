@@ -167,10 +167,20 @@ impl Ground {
         seen: &BTreeMap<u32, Seen>,
         id: u32,
     ) -> Option<Stack> {
+        Some(self.shown(here, seen, id)?.0.stack)
+    }
+
+    /// The same, and where it lies.
+    pub(super) fn shown(
+        &self,
+        here: &Position,
+        seen: &BTreeMap<u32, Seen>,
+        id: u32,
+    ) -> Option<(Item, Position)> {
         let lying = self.items.get(&id)?;
         let is_told = seen.get(&id).is_some_and(|seen| seen.token == lying.token);
         let sees = is_told && here.can_see(&lying.spot.position, true);
-        sees.then(|| lying.item.stack.clone())
+        sees.then(|| (lying.item.clone(), lying.spot.position))
     }
 
     /// The items that `viewer` sees changed. `seen` has those that they saw
