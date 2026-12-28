@@ -84,6 +84,9 @@ pub(crate) struct Cast {
     pub(crate) target: u32,
     /// How good the caster is in the spell's school. 0 if they aren't trained.
     pub(crate) skill: u32,
+    /// `Stack::spell_damage` of the wand. The spell fizzles if the caster puts that away, so
+    /// it's still the same one when the spell works.
+    pub(crate) boost: f32,
     pub(crate) fizzles: bool,
     /// How much mana it takes this time.
     pub(crate) mana: u32,
@@ -353,6 +356,7 @@ impl Presence {
                     spell: cast.spell.clone(),
                     bolt,
                     skill: cast.skill,
+                    boost: cast.boost,
                 };
                 state.launch(now, &here, Load::Bolt(throw))
             });

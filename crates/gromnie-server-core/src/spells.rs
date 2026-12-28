@@ -253,12 +253,13 @@ impl SpellRecord {
 
     /// The points of health that a bolt takes (ACE's `CalculateDamage` in
     /// `SpellProjectile.cs`). Skill beyond the spell's power adds to it. A critical hit
-    /// adds half of `critical`: for monsters that's `most`, and for players `least`.
-    pub(crate) fn damage(&self, roll: f64, critical: u32, skill: u32, resistance: f32) -> u32 {
+    /// adds half of `critical`: for monsters that's `most`, and for players `least`. All of
+    /// that is multiplied by `factor`, which has the target's resistance and the caster's wand.
+    pub(crate) fn damage(&self, roll: f64, critical: u32, skill: u32, factor: f32) -> u32 {
         let spare = f64::from(skill.saturating_sub(self.power));
         let bonus = f64::from(self.least) * spare / 1000.0;
         let whole = f64::from(self.points(roll)) + bonus + 0.5 * f64::from(critical);
-        (whole * f64::from(resistance)).round() as u32
+        (whole * f64::from(factor)).round() as u32
     }
 
     /// How likely someone with this much skill is to cast it (ACE's

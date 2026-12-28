@@ -106,12 +106,14 @@ impl Magic {
     }
 }
 
-/// What a wand, orb or staff adds to the skills of whoever holds it.
+/// What a wand, orb or staff adds to the skills and spells of whoever holds it.
 pub(super) struct WandSheet {
     /// `Stack::melee_defense`
     melee_defense: f64,
     /// `Definition::mana_conversion`
     mana_conversion: f32,
+    /// `Definition::damage_type` and `spell_damage`
+    spell_damage: Option<(u32, f32)>,
 }
 
 impl WandSheet {
@@ -120,6 +122,7 @@ impl WandSheet {
         (definition.kind == ItemType::CASTER.bits()).then(|| Self {
             melee_defense: stack.melee_defense(),
             mana_conversion: definition.mana_conversion.unwrap_or(0.0),
+            spell_damage: definition.damage_type.zip(definition.spell_damage),
         })
     }
 }
@@ -279,6 +282,11 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         let bonus = f64::from(wand.mana_conversion);
         floats.push((PropertyFloat::WeaponDefense, wand.melee_defense));
         floats.push((PropertyFloat::ManaConversionMod, bonus));
+        // This only came if it added something.
+        if let Some((kind, factor)) = wand.spell_damage {
+            ints.push((PropertyInt::DamageType, int(kind)));
+            floats.push((PropertyFloat::ElementalDamageMod, factor.into()));
+        }
     }
     if let Some(magic) = &sheet.magic {
         floats.push((PropertyFloat::ManaRate, -f64::from(magic.rate)));

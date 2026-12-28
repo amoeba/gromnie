@@ -26,7 +26,7 @@ pub mod store;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{EquipMask, ItemType, ParentLocation, Placement};
+use asheron_rs::enums::{DamageType, EquipMask, ItemType, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
 pub(crate) use mana::Mana;
@@ -251,6 +251,14 @@ impl Stack {
     /// What it multiplies the Mana Conversion of whoever holds it by.
     pub(crate) fn mana_conversion(&self) -> f64 {
         1.0 + f64::from(self.definition.mana_conversion.unwrap_or(0.0))
+    }
+
+    /// What it multiplies the damage of war spells of this kind by, if whoever casts them holds
+    /// it. Against players, it's less: see `world::flights`.
+    pub(crate) fn spell_damage(&self, kind: DamageType) -> f32 {
+        let is_its_kind = self.definition.damage_type == Some(kind.bits());
+        let factor = self.definition.spell_damage.filter(|_| is_its_kind);
+        factor.unwrap_or(1.0)
     }
 
     /// What players see, which is the average in a bag of salvage.
