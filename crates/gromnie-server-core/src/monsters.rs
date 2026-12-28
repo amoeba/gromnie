@@ -21,7 +21,7 @@ mod sludge_lord;
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ use crate::combat::{Damage, Swing};
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
 use crate::items::definitions::{
-    ACADEMY_STAMP, CHAINMAIL_GIRTH, CHICKEN, DARK_SPECK, DRUDGE_CHARM, MUD_GOLEM_HEART,
+    ACADEMY_STAMP, CHAINMAIL_GIRTH, CHICKEN, DARK_SPECK, DRUDGE_CHARM, Definition, MUD_GOLEM_HEART,
     PEPPERMINT_STICK, PYREAL_MOTE, TAN_RAT_TAIL, WAR_AXE, json_object,
 };
 use crate::items::own::{Own, Values};
@@ -464,6 +464,8 @@ pub(crate) struct Drop {
     most: u16,
     chance: f32,
     own: Option<Own>,
+    /// What one of them weighs. 0 until `Monster::weigh_drops`.
+    burden: u32,
 }
 
 impl DropRecord {
@@ -507,6 +509,7 @@ impl DropRecord {
             most,
             chance: self.chance,
             own,
+            burden: 0,
         })
     }
 }
@@ -1462,15 +1465,27 @@ impl Monster {
         hit.map_or(0.0, |part| part.armor as f32) * self.protection(kind).armor
     }
 
-    /// What's in its corpse, by chance. `roll` gives numbers from 0 to 1, without 1.
-    pub(crate) fn leaves(&self, mut roll: impl FnMut() -> f64) -> Vec<NewItem> {
-        let mut left = Vec::new();
+    /// Find out what the items weigh that can be in its corpse. Unknown ones weigh nothing,
+    /// and nobody will see them.
+    pub(crate) fn weigh_drops(&mut self, definitions: &HashMap<u32, Arc<Definition>>) {
+        for drop in &mut self.drops {
+            let definition = definitions.get(&drop.item);
+            drop.burden = definition.map_or(0, |it| it.burden);
+        }
+    }
+
+    /// What's in its corpse, by chance, and what all of that weighs. `roll` gives numbers
+    /// from 0 to 1, without 1.
+    pub(crate) fn leaves(&self, mut roll: impl FnMut() -> f64) -> (Vec<NewItem>, u32) {
+        let (mut left, mut burden) = (Vec::new(), 0u32);
         for drop in &self.drops {
             if roll() < f64::from(drop.chance) {
-                left.push(drop.item(roll()));
+                let item = drop.item(roll());
+                burden = burden.saturating_add(drop.burden.saturating_mul(item.amount.into()));
+                left.push(item);
             }
         }
-        left
+        (left, burden)
     }
 
     /// Whether it ever does anything while it's calm.
@@ -2301,7 +2316,7 @@ mod tests {
         let coins = |amount: f64| {
             // The coins are there, and then it's about how many.
             let mut rolls = [0.0, amount].into_iter().chain(repeat(0.5));
-            let left = drudge.leaves(|| rolls.next().unwrap());
+            let (left, _) = drudge.leaves(|| rolls.next().unwrap());
             assert_eq!(left[0].class, PYREAL);
             left[0].amount
         };
@@ -2319,8 +2334,8 @@ mod tests {
                 .iter()
                 .find(|monster| monster.name == name)
                 .unwrap();
-            let left = monster.leaves(|| roll).into_iter();
-            left.map(|item| item.class).collect::<Vec<_>>()
+            let (left, _) = monster.leaves(|| roll);
+            left.iter().map(|item| item.class).collect::<Vec<_>>()
         };
         let always = [CHAINMAIL_GIRTH, WAR_AXE];
         let skulker = |roll| {

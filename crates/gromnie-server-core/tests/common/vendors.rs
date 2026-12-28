@@ -1,6 +1,6 @@
 //! Players at a vendor.
 
-use asheron_rs::enums::{GameAction, GameEvent, S2CMessage, WeenieError};
+use asheron_rs::enums::{GameAction, GameEvent, S2CMessage, Sound, WeenieError};
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 
 use super::allegiance::words;
@@ -72,12 +72,21 @@ pub async fn shopping(npcs: Vec<NpcRecord>) -> (Test, Player) {
     (test, player)
 }
 
-/// Buy or sell, and return what the client was told about the items.
+/// Whether it's the sound of someone who gets a gift.
+fn is_gift(message: &Received) -> bool {
+    event(message) == SOUND
+        && matches!(
+            told(std::slice::from_ref(message))[..],
+            [Told::Hears(_, Sound::ReceiveItem)]
+        )
+}
+
+/// Buy or sell, and return what the client was told about the items and gifts.
 pub async fn traded(player: &mut Player, message: Vec<u8>) -> Vec<Told> {
     let received = player.send(message).await;
-    let (about_items, rest): (Vec<_>, Vec<_>) = received
-        .into_iter()
-        .partition(|message| ![USED, SHOP, REASON, SOUND].contains(&event(message)));
+    let (about_items, rest): (Vec<_>, Vec<_>) = received.into_iter().partition(|message| {
+        ![USED, SHOP, REASON, SOUND].contains(&event(message)) || is_gift(message)
+    });
     let rest: Vec<u32> = rest.iter().map(event).collect();
     assert_eq!(rest, [SOUND, SHOP, USED]);
     told(&about_items)

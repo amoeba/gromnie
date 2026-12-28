@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{EmoteCategory, EmoteType, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{EmoteCategory, EmoteType, Sound, WeenieError, WeenieErrorWithString};
 use common::contracts::*;
 use common::items::*;
 use common::running::SPAWN;
@@ -299,6 +299,7 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
         (0.5, text("You've earned 9,300 experience.")),
         (0.0, Told::Coins(500)),
         (0.0, text("Buckminster gives you 500 Pyreals.")),
+        (0.0, Told::Hears(test.ari, Sound::ReceiveItem)),
         (0.0, Told::New(coins, test.ari, 500)),
         (
             0.0,
@@ -354,12 +355,13 @@ async fn alcott_buckminster_and_thorolf_send_newcomers_on() {
 }
 
 /// Everything that `giver` says to someone new, with the pauses.
-fn first(test: &Test, npc: &NpcRecord, coins: u32) -> [(f64, Told); 5] {
+fn first(test: &Test, npc: &NpcRecord, coins: u32) -> [(f64, Told); 6] {
     [
         (0.0, Told::Says(npc.id, "First!".into())),
         (1.0, text("You've earned 200 experience.")),
         (0.0, Told::Coins(30)),
         (0.0, text("Alcott gives you 30 Pyreals.")),
+        (0.0, Told::Hears(test.ari, Sound::ReceiveItem)),
         (0.0, Told::New(coins, test.ari, 30)),
     ]
 }
@@ -408,7 +410,7 @@ async fn an_npc_that_is_talking_says_nothing_else() {
             Told::Refused(apple, WeenieError::AiRefuseItemDuringEmote),
         ]
     );
-    assert_eq!(next(&mut ari).await.1.len(), 6);
+    assert_eq!(next(&mut ari).await.1.len(), 7);
     assert_eq!(test.got().await, ONCE);
     // Everyone has stamps of their own.
     let says = Told::Says(npc.id, "First!".into());
@@ -556,7 +558,9 @@ async fn the_client_hears_what_is_left_of_a_gift() {
         let given = told
             .iter()
             .position(|told| *told == text("Alcott gives you 30 Pyreals."));
-        let new: Vec<_> = told[given.unwrap() + 1..].to_vec();
+        let sound = Told::Hears(test.ari, Sound::ReceiveItem);
+        assert_eq!(told[given.unwrap() + 1], sound);
+        let new: Vec<_> = told[given.unwrap() + 2..].to_vec();
         let expected: Vec<_> = expected
             .into_iter()
             .map(|it| match it {
@@ -606,8 +610,9 @@ async fn an_npc_can_give_an_item_for_another() {
     assert!(with > without);
     let gives = text(&format!("{} gives you Buckler.", npc.name));
     assert_eq!(received[1], gives);
-    assert!(matches!(received[2], Told::New(_, owner, 1) if owner == test.ari));
-    assert_eq!(received.len(), 3);
+    assert_eq!(received[2], Told::Hears(test.ari, Sound::ReceiveItem));
+    assert!(matches!(received[3], Told::New(_, owner, 1) if owner == test.ari));
+    assert_eq!(received.len(), 4);
     assert_eq!(test.has().await.len(), 102);
 }
 

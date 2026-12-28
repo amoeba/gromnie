@@ -3,6 +3,7 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use asheron_rs::enums::Sound;
 use common::items::*;
 use common::vendors::*;
 use common::*;
@@ -94,7 +95,7 @@ async fn an_item_leaves_the_ground_before_it_is_given_during_a_deal() {
     tell(&mut bob, give(test.ari, bread, 4)).await;
     let told = traded(&mut ari, buy(&[(APPLES, 1)])).await;
     assert_eq!(told[..2], [Told::Vanishes(bread), Told::Burden(390)]);
-    assert_eq!(hears(&mut ari), []);
+    assert_eq!(hears(&mut ari), [Told::Hears(bo, Sound::PickUpItem)]);
 }
 
 /// The next gift only adds itself to what Ari has after all of the deals.

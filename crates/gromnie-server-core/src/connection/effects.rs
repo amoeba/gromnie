@@ -63,6 +63,14 @@ impl Connection {
         self.build_sound_of(id, sound_type, 1.0)
     }
 
+    /// A sound from the player's character that everyone near hears.
+    pub(super) fn sound(&mut self, sound: Sound) -> Vec<Vec<u8>> {
+        if let Some(presence) = &self.presence {
+            presence.sound(sound.clone());
+        }
+        self.build_sound(sound)
+    }
+
     pub(super) fn build_sound_of(
         &mut self,
         id: u32,

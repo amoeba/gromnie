@@ -830,13 +830,14 @@ mod tests {
             ..test_ctx(Duration::from_secs(60)).await
         };
         let client = Client::enter(&ctx, "dropper").await;
-        let mut apple = store.item_definitions(&[258]).await.unwrap();
-        let apple = Stack::new(apple.remove(0), 1).unwrap();
-        let GiveItem::Given(apple) = store.give_item("dropper", apple).unwrap() else {
+        // Cheaper ones disappear sooner.
+        let mut pyreals = store.item_definitions(&[273]).await.unwrap();
+        let pyreals = Stack::new(pyreals.remove(0), 500).unwrap();
+        let GiveItem::Given(pyreals) = store.give_item("dropper", pyreals).unwrap() else {
             panic!("not given");
         };
-        client.action(0x1B, &apple.to_le_bytes()).await; // Drop it
-        assert_eq!(client.receive(0x19A).await, apple.to_le_bytes());
+        client.action(0x1B, &pyreals.to_le_bytes()).await; // Drop it
+        assert_eq!(client.receive(0x19A).await, pyreals.to_le_bytes());
         assert_eq!(store.ground_items().await.unwrap().len(), 1);
 
         seconds.fetch_add(600, Ordering::Relaxed);
@@ -844,7 +845,7 @@ mod tests {
             deleted = client.receive(0xF747) => deleted,
             never = keep_world_current(&ctx.world, &*ctx.store, &*ctx.now) => match never {},
         };
-        assert_eq!(deleted[..4], apple.to_le_bytes());
+        assert_eq!(deleted[..4], pyreals.to_le_bytes());
         assert_eq!(store.ground_items().await.unwrap(), []);
     }
 

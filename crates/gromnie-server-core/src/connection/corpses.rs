@@ -30,7 +30,7 @@ const EFFECTS: u32 = 0x3400_006E;
 const ITEMS: u8 = 120;
 const PACKS: u8 = 10;
 /// Without what's in it.
-const WEIGHT: u16 = 6000;
+const WEIGHT: u32 = 6000;
 
 fn describe(corpse: &Corpse) -> ItemCreateObject {
     let (looks, setup, motions, scale) = match &corpse.of {
@@ -91,20 +91,22 @@ fn describe(corpse: &Corpse) -> ItemCreateObject {
         items_capacity: Some(ITEMS),
         container_capacity: Some(PACKS),
         radar_enum: None,
-        // TODO: Retail added what's in it here too.
-        burden: Some(WEIGHT),
+        burden: Some(u16::try_from(burden(corpse)).unwrap_or(u16::MAX)),
         ..object.weenie_description
     };
     object
 }
 
-/// What retail said when someone examined one. In the captures from Solclaim, what was still
-/// in it counted: `contents` is how much that weighs.
-pub(super) fn describe_examined(corpse: &Corpse, contents: u32) -> ItemSetAppraiseInfo {
-    let burden = u32::from(WEIGHT).saturating_add(contents);
+/// How much it weighs, with what's in it. That's as in the captures.
+fn burden(corpse: &Corpse) -> u32 {
+    WEIGHT.saturating_add(corpse.contents)
+}
+
+/// What retail said when someone examined one.
+pub(super) fn describe_examined(corpse: &Corpse) -> ItemSetAppraiseInfo {
     let ints = vec![
         (PropertyInt::Value, 0),
-        (PropertyInt::EncumbranceVal, int(burden)),
+        (PropertyInt::EncumbranceVal, int(burden(corpse))),
     ];
     let killer = corpse.killer.iter();
     let killer = killer.map(|name| (PropertyString::LongDesc, format!("Killed by {name}.")));
@@ -145,6 +147,7 @@ mod tests {
             position: Position::HOLTBURG,
             of: Body::Player("Ari".into(), setup.into()),
             killer: Some("Tan Rat".into()),
+            contents: 0,
         };
         let plain = describe(&corpse);
         assert_eq!(plain.weenie_description.name, "Corpse of Ari");
@@ -179,14 +182,13 @@ mod tests {
             position: monster.position,
             of: Body::Monster(Arc::new(monster)),
             killer: None,
+            contents: 140,
         };
         let mut ours = describe(&corpse);
-        // It was somewhere else, and had something in it. Each server counts how often
-        // it created an object, too.
+        // It was somewhere else. Each server counts how often it created an object, too.
         let (body, theirs) = (&mut ours.physics_description, &retail.physics_description);
         body.position = theirs.position.clone();
         body.object_instance_sequence = theirs.object_instance_sequence;
-        ours.weenie_description.burden = retail.weenie_description.burden;
         assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
     }
 }

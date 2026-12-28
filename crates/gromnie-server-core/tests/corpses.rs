@@ -490,9 +490,33 @@ async fn a_corpse_weighs_more_with_what_is_in_it() {
     let rest = weighing(6000 + 3 * apple);
     assert_eq!(examine(&mut ari, corpse).await, rest);
 
-    // Only what's known without the store.
+    // The world knows it without the store.
     test.store.failing.store(true, Ordering::Relaxed);
-    assert_eq!(examine(&mut ari, corpse).await, weighing(6000));
+    assert_eq!(examine(&mut ari, corpse).await, rest);
+}
+
+/// The same for the message with which it appears.
+#[tokio::test]
+async fn a_corpse_appears_with_the_burden_of_what_is_in_it() {
+    let monster = with_drops(&[(DAGGER, 1), (APPLE, 3)]);
+    let drudge = monster.id;
+    let test = world(vec![monster]).await;
+    let [dagger, apple] = burdens(&test, [DAGGER, APPLE]).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let burden = |corpse: &ItemCreateObject| corpse.weenie_description.burden.map(i32::from);
+    let corpse = slay(&test, &mut ari, drudge).await;
+    assert_eq!(burden(&corpse), Some(6000 + dagger + 3 * apple));
+
+    let id = corpse.object_id.0;
+    let items = open(&mut ari, id).await;
+    let received = ari.send(split(items[1], test.ari, 0, 2)).await;
+    assert_eq!(corpses(&received), [], "its burden isn't news");
+    let bo = test.server.add("bob", "Bo").await;
+    let mut player = test.server.log_in("bob").await;
+    let seen = corpses(&player.enter(bo).await);
+    let seen: Vec<_> = seen.iter().map(burden).collect();
+    assert_eq!(seen, [Some(6000 + dagger + apple)]);
 }
 
 async fn burdens<const N: usize>(test: &Test, classes: [u32; N]) -> [i32; N] {
@@ -586,7 +610,12 @@ async fn a_monster_leaves_some_items_only_sometimes() {
     let test = world(vec![monster.clone()]).await;
     let mut ari = test.play().await;
     enter(&mut ari).await;
-    let corpse = slay(&test, &mut ari, monster.id).await.object_id.0;
+    let corpse = slay(&test, &mut ari, monster.id).await;
+    // It weighs as much as what's there, not what could be.
+    let [burden] = burdens(&test, [APPLE]).await;
+    let shown = corpse.weenie_description.burden.map(i32::from);
+    assert_eq!(shown, Some(6000 + burden));
+    let corpse = corpse.object_id.0;
     let opened = news(&ari.send(use_object(corpse)).await);
     let [Told::Holds(_, inside), Told::New(apple, _, 1), DONE] = &opened[..] else {
         panic!("{opened:?}");
