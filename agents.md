@@ -37,7 +37,7 @@ git add -u && git commit --amend --no-edit
 
 ### Before a pull request merges
 
-CI doesn't run on the maintainer's own pull requests, only on main after the merge. So
+CI doesn't run on pull requests, only on main after the merge. So
 run the tests that the change touches yourself, or all of them with `scripts/test.sh`.
 The hooks and tests don't build for wasm32, which this does:
 
