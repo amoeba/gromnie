@@ -3,8 +3,6 @@
 //! Clients do that by themselves after they hear whom a monster sticks to. The server works
 //! out the same, as it has to know where the monster is afterwards.
 
-use std::sync::Arc;
-
 use super::State;
 use super::chases::PLAYER_RADIUS;
 use super::fights::is_due;
@@ -59,14 +57,14 @@ impl Living {
         let here = here.facing(&there);
         let next = here.ahead(step, 0.0);
         // Whoever steps up to it at the edge of its circle doesn't push it out.
-        let stays = step < 0.0 && !self.may_go_to(&next);
-        Arc::make_mut(&mut self.monster).position = if stays { here } else { next };
+        let stays = step < 0.0 && !self.has_room_at(&next);
+        self.goes_to(if stays { here } else { next });
     }
 }
 
 impl State {
-    /// Go on with staying with a player. Whoever leaves the circle of open ground around the
-    /// monster's home gets away. Clients have it go on for the rest of the second then, until
+    /// Go on with staying with a player. Whoever leaves the open ground around the monster's
+    /// home gets away. Clients have it go on for the rest of the second then, until
     /// they hear where it is.
     pub(super) fn cling(&mut self, id: u32, now: f64) {
         let Some(living) = self.monsters.get(id) else {
@@ -98,6 +96,8 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::monsters::temporary;
     use crate::store::MemoryStore;
@@ -129,5 +129,30 @@ mod tests {
         assert!(backs_off_from(0.4) > 1.0);
         // From someone between it and its home, it doesn't.
         assert_eq!(backs_off_from(-0.4), 0.0);
+    }
+
+    /// Next to a wall, it stands as far away from that as it's wide.
+    #[tokio::test]
+    async fn nobody_pushes_a_monster_into_a_wall() {
+        let shreth = crate::monsters::all().pop().unwrap();
+        let (id, x) = (shreth.id, shreth.x);
+        let store = MemoryStore::new().with_monsters(vec![shreth]);
+        let world = World::new();
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        let mut state = world.lock();
+        let living = state.monsters.get_mut(id).unwrap();
+        let mut backs_off_from = |west: f32| {
+            let home = living.placed.position;
+            Arc::make_mut(&mut living.monster).position = home;
+            let mut cling = Cling::to(1, 0.0);
+            let mut there = home;
+            there.origin[0] = x - west;
+            living.keep_up(&mut cling, there, 0.2);
+            living.monster.position.origin[0] - x
+        };
+        // Its corridor ends 0.72 m to the east.
+        assert_eq!(backs_off_from(0.4), 0.0);
+        assert!(backs_off_from(-0.4) < -1.0);
     }
 }

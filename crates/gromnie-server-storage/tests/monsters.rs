@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use gromnie_server_core::monsters::{
-    AttackRecord, DropRecord, HoldRecord, IdleRecord, KnownSpellRecord, MonsterRecord, temporary,
+    AttackRecord, DropRecord, HoldRecord, IdleRecord, KnownSpellRecord, MonsterRecord, TileRecord,
+    all, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
@@ -39,9 +40,17 @@ async fn monsters(store: &dyn Store) -> Vec<MonsterRecord> {
     store.monsters().await.unwrap()
 }
 
+/// These instead of those in `temporary`, and the ones in the cave.
+fn and_the_cave<const N: usize>(monsters: [MonsterRecord; N]) -> Vec<MonsterRecord> {
+    let mut monsters = monsters.to_vec();
+    monsters.extend(all().into_iter().skip(temporary().len()));
+    monsters.sort_by_key(|monster| monster.id);
+    monsters
+}
+
 #[tokio::test]
 async fn every_store_has_the_temporary_monsters() {
-    let expected = temporary();
+    let expected = all();
     let reversed = expected.iter().rev().cloned().collect();
     let memory = MemoryStore::new().with_monsters(reversed);
     assert_eq!(monsters(&memory).await, expected);
@@ -60,8 +69,8 @@ async fn the_operator_can_replace_and_move_monsters() {
             "UPDATE monster_definitions SET name = 'Bob''s Drudge', temporary = 0 WHERE class = {};
              UPDATE monster_definitions SET name = 'Not for long' WHERE class = {};
              UPDATE monster_placements SET x = 1, temporary = 0 WHERE id = {};
-             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz, respawn, home_radius)
-                 SELECT id + 7, class, cell, x, y, z, qw, qz, respawn, home_radius FROM monster_placements WHERE id = {};",
+             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz, respawn, home_radius, floor)
+                 SELECT id + 0x100, class, cell, x, y, z, qw, qz, respawn, home_radius, floor FROM monster_placements WHERE id = {};",
             first.class, second.class, second.id, first.id
         ))
         .unwrap();
@@ -72,13 +81,13 @@ async fn the_operator_can_replace_and_move_monsters() {
         ..first
     };
     let copy = MonsterRecord {
-        id: mine.id + 7,
+        id: mine.id + 0x100,
         ..mine.clone()
     };
     let moved = MonsterRecord { x: 1.0, ..second };
     assert_eq!(
         monsters(&dir.open()).await,
-        [mine, moved, third, chicken, child, road, copy]
+        and_the_cave([mine, moved, third, chicken, child, road, copy])
     );
 }
 
@@ -112,7 +121,7 @@ async fn the_operator_can_change_how_monsters_attack() {
     second.idles.clear();
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        and_the_cave([first, second, third, chicken, child, road])
     );
 }
 
@@ -145,7 +154,7 @@ async fn the_operator_can_change_what_monsters_leave() {
     });
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        and_the_cave([first, second, third, chicken, child, road])
     );
 }
 
@@ -178,7 +187,7 @@ async fn the_operator_can_change_what_monsters_cast_hold_and_look_like() {
     first.holds = [12741, 31717].map(|item| HoldRecord { item }).to_vec();
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        and_the_cave([first, second, third, chicken, child, road])
     );
 }
 
@@ -208,8 +217,39 @@ async fn the_operator_can_change_what_calm_monsters_do() {
     chicken.idles[20].x = -2.5;
     assert_eq!(
         monsters(&dir.open()).await,
-        [first, second, third, chicken, child, road]
+        and_the_cave([first, second, third, chicken, child, road])
     );
+}
+
+#[tokio::test]
+async fn the_operator_can_change_where_monsters_in_dungeons_go() {
+    let dir = TempDir::new("floors");
+    drop(dir.open());
+    let last = all().pop().unwrap();
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_floors SET north = -50.0, temporary = 0 WHERE floor = {0} AND cell = {1};
+             INSERT INTO monster_floors (floor, cell, west, south, east, north) VALUES (100, 0x01620200, 1.0, 2.0, 3.0, 4.5);
+             UPDATE monster_placements SET floor = 100, temporary = 0 WHERE id = {2};",
+            last.floor,
+            last.tiles[0].cell,
+            last.id - 1
+        ))
+        .unwrap();
+    drop(world);
+    let mut expected = all();
+    let count = expected.len();
+    expected[count - 1].tiles[0].north = -50.0;
+    expected[count - 2].floor = 100;
+    expected[count - 2].tiles = vec![TileRecord {
+        cell: 0x0162_0200,
+        west: 1.0,
+        south: 2.0,
+        east: 3.0,
+        north: 4.5,
+    }];
+    assert_eq!(monsters(&dir.open()).await, expected);
 }
 
 #[test]
@@ -247,6 +287,9 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_idles SET command = 65536",
         "UPDATE monster_idles SET heading = -1.0",
         "UPDATE monster_idles SET x = 21.0",
+        "UPDATE monster_placements SET floor = -1",
+        "UPDATE monster_floors SET floor = 0",
+        "UPDATE monster_floors SET west = 'here'",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }
