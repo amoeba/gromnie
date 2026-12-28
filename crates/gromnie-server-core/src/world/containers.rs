@@ -46,8 +46,8 @@ impl Container {
         f64::from(self.radius) + widths
     }
 
-    /// Whether someone here is near enough to use it and what's in it. That's also so for
-    /// those who can't get any nearer: see `errands`.
+    /// Whether someone here is near enough for what's in it. That's further than to open it:
+    /// see `errands`. They may have taken a step back since.
     fn is_near(&self, here: &Position, width: f64) -> bool {
         here.can_reach(&self.position) || here.is_within(self.reach(width), &self.position)
     }
@@ -235,7 +235,12 @@ impl State {
 impl Presence {
     /// The container with this ID, if the client was told about it and someone who's
     /// `here` sees it.
-    fn container_in_sight(&self, state: &State, here: &Position, id: u32) -> Option<Container> {
+    pub(super) fn container_in_sight(
+        &self,
+        state: &State,
+        here: &Position,
+        id: u32,
+    ) -> Option<Container> {
         let container = state.container(id)?;
         let is_known = self.seen_corpses.contains_key(&id) || self.seen_fixtures.contains_key(&id);
         let sees = is_known && here.can_see(&container.position, true);

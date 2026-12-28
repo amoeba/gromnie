@@ -1967,21 +1967,22 @@ async fn worker_d1_remembers_where_characters_left() {
         let sql = "SELECT vitals FROM character_played WHERE character_id = ?1";
         shard.query_row(sql, [id], |row| row.get(0)).unwrap()
     };
-    assert_eq!(vitals(), "50 50 50");
+    // All that a character with 10 in every attribute can have
+    assert_eq!(vitals(), "5 10 10");
     drop(worker);
 
-    let sql = "UPDATE character_played SET place = '23200209 60 -10 12 0 -1', vitals = '99 43 50' WHERE character_id = ?1";
+    let sql = "UPDATE character_played SET place = '23200209 60 -10 12 0 -1', vitals = '99 3 10' WHERE character_id = ?1";
     assert_eq!(shard.execute(sql, [id]), Ok(1));
     let (worker, port) = start("again");
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", id);
     let origin = [60.0f32, -10.0, 12.0].map(f32::to_le_bytes).concat();
     client.wait_for(&[words(&[23200209]), origin].concat());
-    // Once the character leaves, what it has is stored again. It can't have more than 55
+    // Once the character leaves, what it has is stored again. It can't have more than 5
     // health.
     client.send(C2SMessage::LoginLogOffCharacter as u32, &[]);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while vitals() != "55 43 50" {
+    while vitals() != "5 3 10" {
         assert!(Instant::now() < deadline, "{}", vitals());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -2281,7 +2282,7 @@ async fn worker_d1_uses_up_food_for_what_it_restores() {
     wait_for_items(&file, &[(258, 5), (259, 5), (273, 100), (33613, 1)]).await;
     drop((player, worker));
     let shard = rusqlite::Connection::open(&file).unwrap();
-    let sql = "INSERT INTO character_played (character_id, seconds, vitals) VALUES (?1, 0, '50 1 50') ON CONFLICT (character_id) DO UPDATE SET vitals = excluded.vitals";
+    let sql = "INSERT INTO character_played (character_id, seconds, vitals) VALUES (?1, 0, '5 1 10') ON CONFLICT (character_id) DO UPDATE SET vitals = excluded.vitals";
     assert_eq!(shard.execute(sql, [id]), Ok(1));
 
     let (worker, port) = start("again");
@@ -2296,7 +2297,7 @@ async fn worker_d1_uses_up_food_for_what_it_restores() {
     // The character is still in the world, so nothing else has stored them.
     let sql = "SELECT vitals FROM character_played WHERE character_id = ?1";
     let vitals: String = shard.query_row(sql, [id], |row| row.get(0)).unwrap();
-    assert_eq!(vitals, "50 5 50");
+    assert_eq!(vitals, "5 5 10");
     wait_for_items(&file, &[(258, 4), (259, 5), (273, 100), (33613, 1)]).await;
     drop((client, worker));
     let _ = std::fs::remove_dir_all(&persist);

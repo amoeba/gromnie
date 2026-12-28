@@ -19,10 +19,11 @@ use crate::world::errands::{Goal, Progress};
 /// `defaultMoveToTimeout` (`Player_Move.cs`), which isn't from retail. In the
 /// captures, nobody took more than about 11 seconds, for 51 m.
 const LONGEST: f64 = 15.0;
-/// After this many seconds in the same place, someone doesn't get any nearer. The client
-/// says once a second where its character is if that changed
-/// (`time_between_position_events` in `CmdInterp.c` of the client from September 2013, in
-/// Mag-nus/acclient-AI-RE at 6d74cf5).
+/// After this many seconds in the same place, someone doesn't get any nearer. In the captures,
+/// retail told 395 players that they can't get there, half of them within 1.4 seconds of
+/// setting out. This has to be longer than a second, as the client says once a second where
+/// its character is if that changed (`time_between_position_events` in `CmdInterp.c` of the
+/// client from September 2013, in Mag-nus/acclient-AI-RE at 6d74cf5).
 const STANDING: f64 = 2.0;
 
 /// What to do on arrival.
@@ -61,9 +62,8 @@ impl Task {
 pub(super) struct Errand {
     task: Task,
     ends_at: f64,
-    /// Where the character was last, and since when.
-    last: Option<(Position, f64)>,
-    is_in_reach: bool,
+    /// Where the character and what it goes to were last, and since when.
+    last: Option<([Position; 2], f64)>,
 }
 
 impl Errand {
@@ -71,18 +71,15 @@ impl Errand {
     pub(super) fn time_left(&self, now: f64) -> Duration {
         let end = time_left(self.ends_at, now, LONGEST);
         match self.last {
-            Some((_, since)) if self.is_in_reach => {
-                end.min(time_left(since + STANDING, now, STANDING))
-            }
-            _ => end,
+            Some((_, since)) => end.min(time_left(since + STANDING, now, STANDING)),
+            None => end,
         }
     }
 
     fn note(&mut self, now: f64, progress: Option<Progress>) {
-        self.is_in_reach = progress.is_some_and(|it| it.is_in_reach);
-        let here = progress.map(|it| it.here);
-        if here != self.last.map(|(place, _)| place) {
-            self.last = here.map(|here| (here, now));
+        let places = progress.map(|it| [it.here, it.there]);
+        if places != self.last.map(|(places, _)| places) {
+            self.last = places.map(|places| (places, now));
         }
     }
 }
@@ -105,7 +102,6 @@ impl Connection {
             let mut errand = Errand {
                 ends_at: now + LONGEST,
                 last: None,
-                is_in_reach: false,
                 task,
             };
             errand.note(now, self.progress_to(errand.task.goal()));
@@ -185,14 +181,14 @@ impl Connection {
     pub(super) async fn settle_errand(&mut self) -> Vec<Vec<u8>> {
         let goal = self.errand.as_ref().map(|errand| errand.task.goal());
         let progress = goal.and_then(|goal| self.progress_to(goal));
-        if !progress.is_some_and(|it| it.is_in_reach) {
+        if !progress.is_some_and(|it| it.is_enough) {
             let now = (self.now_fn)();
-            // Whoever they go to can have walked away.
-            if let (Some(_), Some(errand)) = (progress, &mut self.errand)
-                && !time_left(errand.ends_at, now, LONGEST).is_zero()
-            {
+            if let Some(errand) = &mut self.errand {
                 errand.note(now, progress);
-                return Vec::new();
+                // Whoever they go to walked on.
+                if progress.is_some() && !errand.time_left(now).is_zero() {
+                    return Vec::new();
+                }
             }
             return self.stop_errand(WeenieError::CantGetThere);
         }

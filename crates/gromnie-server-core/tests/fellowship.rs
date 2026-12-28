@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use asheron_rs::enums::{Channel, FellowUpdateType};
+use asheron_rs::enums::{Channel, CharacterOptions1, FellowUpdateType, GameAction};
 use asheron_rs::gameevents::{
     CommunicationChannelBroadcast, FellowshipFullUpdate, FellowshipUpdateFellow,
     LoginPlayerDescription,
@@ -48,16 +48,19 @@ const SET_AFK_MESSAGE: u32 = 0x10;
 const SQUELCH_CHARACTER: u32 = 0x58;
 const SQUELCH_ACCOUNT: u32 = 0x59;
 const FILTER: u32 = 0x5B;
+const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
+const DIE: u32 = GameAction::CharacterSuicide as u32;
+const LOG_OFF: u32 = 0xF653;
 
 const FELLOW_CHANNEL: u32 = 0x800;
 
 const FELLOWSHIP_CONFIRMATION: u32 = 4;
 
-const RECRUIT_BUSY: u32 = 0x41C;
+/// `YoureTooBusy`
+const TOO_BUSY: u32 = 0x1D;
 const MUST_BE_LEADER: u32 = 0x41D;
 const FULL: u32 = 0x41E;
 const NAME_NOT_PERMITTED: u32 = 0x41F;
-const DECLINED: u32 = 0x4DB;
 const TIMED_OUT: u32 = 0x4DC;
 const NOW_OPEN: u32 = 0x50B;
 const NOW_CLOSED: u32 = 0x50C;
@@ -76,6 +79,8 @@ const TRADE: u32 = 3;
 const LISTEN_TO_GENERAL: u32 = 0x23;
 /// `IgnoreFellowshipRequests` in ACE's CharacterOption
 const IGNORE_INVITATIONS: u32 = 0x02;
+/// `AutomaticallyAcceptFellowshipRequests` there
+const ACCEPT_INVITATIONS: u32 = 0x12;
 
 // Kinds of messages that can be squelched.
 const ALL_MESSAGES: u32 = 1;
@@ -515,7 +520,11 @@ impl Player {
 
     /// Send all options, with these in the second set.
     async fn set_options(&mut self, options: u32) -> Vec<Seen> {
-        let mut data = vec![0x40 | 0x20 | 0x400, 0]; // What's there, and the first set
+        self.set_all_options(0, options).await
+    }
+
+    async fn set_all_options(&mut self, first: u32, options: u32) -> Vec<Seen> {
+        let mut data = vec![0x40 | 0x20 | 0x400, first]; // What's there, and the first set
         data.extend([0; 8]); // Spell tabs
         data.extend([0x3FFF, options]); // Spellbook filters
         let data: Vec<u8> = data.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -750,12 +759,10 @@ async fn declining_tells_the_inviter() {
 
     let context = friend.invited_by(&mut leader).await;
     assert_eq!(friend.answer(context, false).await, []);
-    assert_eq!(leader.pushed(), [Seen::Error(DECLINED)]);
+    let declined = "friend has declined your offer of fellowship.";
+    assert_eq!(leader.pushed(), [text(declined)]);
 
-    // They get some peace before the next one.
-    assert_eq!(leader.recruit(friend.id).await, [Seen::Error(RECRUIT_BUSY)]);
-    assert_eq!(friend.pushed(), []);
-    server.wait(31);
+    // They can be asked again right away, as in retail.
     friend.join(&mut leader).await;
 }
 
@@ -765,22 +772,146 @@ async fn invitations_expire() {
     let mut leader = server.enter("leader").await;
     let mut friend = server.enter("friend").await;
     leader.create("Roadhouse").await;
+    let late = text("You waited too long to confirm the fellowship offered by leader.");
+    let silence = [text("friend did not respond to your offer of fellowship.")];
 
     let context = friend.invited_by(&mut leader).await;
-    server.wait(31);
+    server.wait(14);
+    server.world.expire(server.now());
+    assert_eq!((friend.pushed(), leader.pushed()), (vec![], vec![]));
+    server.wait(1);
+    let done = Seen::InviteDone(context);
     assert_eq!(
         friend.answer(context, true).await,
-        [Seen::InviteDone(context), Seen::Error(TIMED_OUT)]
+        [late.clone(), done, Seen::Error(TIMED_OUT)]
     );
-    assert_eq!(leader.pushed(), [Seen::Error(TIMED_OUT)]);
+    assert_eq!(leader.pushed(), silence);
     // The host can also expire them without anyone doing anything.
     let context = friend.invited_by(&mut leader).await;
-    server.wait(31);
-    server
-        .world
-        .expire(server.now.load(Ordering::Relaxed) as f64);
-    assert_eq!(friend.pushed(), [Seen::InviteDone(context)]);
-    assert_eq!(leader.pushed(), [Seen::Error(TIMED_OUT)]);
+    server.wait(15);
+    server.world.expire(server.now());
+    assert_eq!(friend.pushed(), [late, Seen::InviteDone(context)]);
+    assert_eq!(leader.pushed(), silence);
+}
+
+#[tokio::test]
+async fn an_inviter_asks_one_player_at_a_time() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut friend = server.enter("friend").await;
+    let mut other = server.enter("other").await;
+    leader.create("Roadhouse").await;
+
+    let context = friend.invited_by(&mut leader).await;
+    for id in [friend.id, other.id] {
+        assert_eq!(leader.recruit(id).await, [Seen::Error(TOO_BUSY)]);
+    }
+    assert_eq!((friend.pushed(), other.pushed()), (vec![], vec![]));
+    friend.answer(context, true).await;
+    leader.pushed();
+    other.join(&mut leader).await;
+}
+
+#[tokio::test]
+async fn whoever_accepts_all_invitations_is_not_asked() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    leader.create("Roadhouse").await;
+    let mut friend = server.enter("friend").await;
+    friend.set_option(ACCEPT_INVITATIONS, true).await;
+    leader.pushed();
+
+    let seen = leader.recruit(friend.id).await;
+    assert_eq!(joined(&seen), friend.id);
+    let seen = friend.pushed();
+    assert_eq!(member_ids(only_update(&seen)), [leader.id, friend.id]);
+    assert!(!seen.iter().any(|it| matches!(it, Seen::Invite(..))));
+
+    // They still do when they come back.
+    drop(friend);
+    let mut friend = server.log_in("friend").await;
+    friend.enter("friend").await;
+    leader.pushed();
+    assert_eq!(joined(&leader.recruit(friend.id).await), friend.id);
+
+    // Ignoring all of them comes first.
+    friend.act(QUIT, 0).await;
+    friend.set_option(IGNORE_INVITATIONS, true).await;
+    leader.pushed();
+    let refusal = [text("friend is not accepting Fellowship requests.")];
+    assert_eq!(leader.recruit(friend.id).await, refusal);
+
+    // They're asked again once they turn it off.
+    friend.set_option(IGNORE_INVITATIONS, false).await;
+    friend.set_option(ACCEPT_INVITATIONS, false).await;
+    friend.pushed();
+    friend.invited_by(&mut leader).await;
+}
+
+#[tokio::test]
+async fn all_options_at_once_cover_invitations() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    leader.create("Roadhouse").await;
+    let mut friend = server.enter("friend").await;
+    leader.pushed();
+    friend.act(LOGIN_COMPLETE, 0).await;
+    let accept = CharacterOptions1::AUTO_ACCEPT_FELLOW_REQUEST;
+    friend.set_all_options(accept.bits(), 0).await;
+    assert_eq!(joined(&leader.recruit(friend.id).await), friend.id);
+}
+
+#[tokio::test]
+async fn whoever_is_doing_something_cannot_be_invited() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    leader.create("Roadhouse").await;
+    let mut friend = server.enter("friend").await;
+    friend.set_option(ACCEPT_INVITATIONS, true).await;
+    friend.act(LOGIN_COMPLETE, 0).await;
+    leader.pushed();
+
+    // It takes them a while to recall to the lifestone.
+    friend.send(game_action(RECALL, &[])).await;
+    leader.pushed();
+    assert_eq!(leader.recruit(friend.id).await, [text("friend is busy.")]);
+    assert_eq!(leader.recruit(friend.id).await, [text("friend is busy.")]);
+
+    server.wait(16);
+    friend.conn.wake().await;
+    assert_eq!(joined(&leader.recruit(friend.id).await), friend.id);
+}
+
+#[tokio::test]
+async fn whoever_is_dying_or_leaving_cannot_be_invited() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    leader.create("Roadhouse").await;
+    let mut friend = server.enter("friend").await;
+    friend.set_option(ACCEPT_INVITATIONS, true).await;
+    friend.act(LOGIN_COMPLETE, 0).await;
+    let busy = [text("friend is busy.")];
+
+    // They say five lines, 3 seconds apart, then die, and are back a moment later.
+    friend.send(game_action(DIE, &[])).await;
+    for second in 0..=15 {
+        leader.pushed();
+        assert_eq!(leader.recruit(friend.id).await, busy, "{second}");
+        server.wait(1);
+        server.world.expire(server.now());
+        friend.pushed();
+    }
+    server.wait(5);
+    server.world.expire(server.now());
+    friend.pushed();
+    leader.pushed();
+    assert_eq!(joined(&leader.recruit(friend.id).await), friend.id);
+    friend.act(QUIT, 0).await;
+    leader.pushed();
+
+    friend.send(message(LOG_OFF, &[])).await;
+    leader.pushed();
+    assert_eq!(leader.recruit(friend.id).await, busy);
 }
 
 #[tokio::test]
@@ -807,7 +938,7 @@ async fn recruiting_has_rules() {
     assert_eq!(leader.recruit(leader.id).await.len(), 1);
 
     let context = friend.invited_by(&mut leader).await;
-    assert_eq!(other.recruit(friend.id).await, [Seen::Error(RECRUIT_BUSY)]);
+    assert_eq!(other.recruit(friend.id).await, [text("friend is busy.")]);
     // Someone else's invitation is no use.
     let mut thief = server.enter("thief").await;
     assert_eq!(thief.answer(context, true).await, [Seen::Error(TIMED_OUT)]);
@@ -846,7 +977,6 @@ async fn new_characters_ignore_invitations() {
     let context = friend.invited_by(&mut leader).await;
     friend.answer(context, false).await;
     drop(friend);
-    server.wait(31);
     let mut friend = server.log_in("friend").await;
     friend.enter("friend").await;
     leader.pushed();
@@ -872,8 +1002,12 @@ async fn two_players_cannot_both_take_the_last_place() {
     }
     let mut first = server.enter("first").await;
     let mut second = server.enter("second").await;
+    // Each inviter waits for an answer, but any member can invite others.
+    leader.act(CHANGE_OPENNESS, 1).await;
+    leader.pushed();
+    members[0].pushed();
     let first_context = first.invited_by(&mut leader).await;
-    let second_context = second.invited_by(&mut leader).await;
+    let second_context = second.invited_by(&mut members[0]).await;
 
     let seen = first.answer(first_context, true).await;
     assert_eq!(only_update(&seen).members.table.len(), 9);

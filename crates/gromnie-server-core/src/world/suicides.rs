@@ -7,7 +7,7 @@
 use asheron_rs::enums::{DamageType, WeenieError};
 
 use super::player_deaths::Blow;
-use super::{Presence, SpeechKind, State};
+use super::{Presence, Session, SpeechKind, State};
 
 const LAST_WORDS: [&str; 5] = [
     "I feel faint...",
@@ -70,6 +70,14 @@ impl State {
             is_critical: false,
         };
         self.hurt_player(now, id, u32::MAX, &blow);
+    }
+}
+
+impl Session {
+    /// Whether it does something that keeps others from inviting it to a fellowship. It's
+    /// what makes a player busy in ACE, where logging off does too.
+    pub(super) fn is_busy(&self) -> bool {
+        self.has_task || self.dying.is_some() || self.is_falling() || self.leaves_at.is_some()
     }
 }
 
