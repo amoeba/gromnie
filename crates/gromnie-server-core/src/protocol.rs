@@ -33,6 +33,7 @@ use asheron_rs::types::{
 };
 use asheron_rs::writers::{ACWritable, write_string};
 
+use crate::experience::ATTRIBUTES_COUNT;
 use crate::fellowship::Action;
 use crate::looks::Looks;
 use crate::squelch;
@@ -1342,6 +1343,8 @@ pub struct ParsedCharGenResult {
     pub skills: Vec<u32>,
     /// Which template the character started from, by number.
     pub template: u32,
+    /// The attributes that it chose, in the order of `CharacterStats::attributes`.
+    pub attributes: [u32; ATTRIBUTES_COUNT],
     /// `None` if there's no such heritage or gender.
     pub looks: Option<Looks>,
     /// `None` if there's no such town.
@@ -1390,10 +1393,21 @@ impl ParsedCharGenResult {
             *hue = read_u64(&mut cursor).ok()?;
         }
         let template = read_u32(&mut cursor).ok()?;
-        // eight attribute/class u32s
-        for _ in 0..8 {
-            let _ = read_u32(&mut cursor).ok()?;
+        let mut points = [0; 8];
+        for value in &mut points {
+            *value = read_u32(&mut cursor).ok()?;
         }
+        // Here, coordination comes before quickness.
+        let [
+            strength,
+            endurance,
+            coordination,
+            quickness,
+            focus,
+            self_,
+            _slot,
+            _class,
+        ] = points;
         // skills: u32 count + u32 per skill. Reject a count that's far too
         // large before the loop rather than trusting the wire.
         let count = read_u32(&mut cursor).ok()? as usize;
@@ -1410,6 +1424,7 @@ impl ParsedCharGenResult {
             heritage_group,
             gender,
             template,
+            attributes: [strength, endurance, quickness, coordination, focus, self_],
             setup_id: crate::appearance::setup_id_for(heritage_group, gender),
             skills,
             looks: Looks::chosen(heritage_group, gender, styles, hues),
