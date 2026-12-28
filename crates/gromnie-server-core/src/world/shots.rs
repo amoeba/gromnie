@@ -1,6 +1,6 @@
-//! Shots with a bow: archers turn to the target, aim, let the arrow go, and put the next one
-//! on the bow. The arrow hits or misses when it gets there, wherever the target is then, as
-//! the bolts of spells do.
+//! Shots with a bow, crossbow or atlatl: archers turn to the target, aim, let the arrow go,
+//! and put the next one on. The arrow hits or misses when it gets there, wherever the target
+//! is then, as the bolts of spells do.
 //!
 //! Whoever shoots has one arrow fewer, and that has to be stored before it flies. So
 //! `State::go_on_fighting` only does what comes before that. The archer's connection wakes
@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use asheron_rs::enums::{AttackHeight, DamageType, Sound, WeenieError};
+use asheron_rs::enums::{AttackHeight, DamageType, WeenieError};
 
 use super::archery::Nocking;
 use super::casting::{FACING, TURNING_SPEED};
@@ -17,12 +17,12 @@ use super::flights::Load;
 use super::monster_archery::Bow;
 use super::{Presence, State};
 use crate::bolts::{Ballistics, HUMAN, path};
-use crate::bows::{Aim, STANDING_TIME, effective_skill, range, reload};
+use crate::bows::{Aim, effective_skill, range};
 use crate::combat::{Damage, coordination_factor};
 use crate::items::Definition;
 use crate::monsters::Monster;
 use crate::movement::{Forward, Position};
-use crate::skills::{COORDINATION, QUICKNESS};
+use crate::skills::{COORDINATION, QUICKNESS, STRENGTH};
 
 /// Arrows do the same damage whatever the accuracy bar says: ACE's `GetPowerMod` in
 /// `Player_Combat.cs`.
@@ -37,7 +37,7 @@ pub(super) struct Shot {
     skill: u32,
     damage: Damage,
     pub(super) kind: DamageType,
-    /// What the archer's coordination multiplies it by.
+    /// What the archer's coordination or strength multiplies it by.
     factor: f32,
     pub(super) arrow: Arc<Definition>,
     pub(super) ballistics: Ballistics,
@@ -161,7 +161,7 @@ impl State {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        let Some(ballistics) = session.ballistics() else {
+        let Some((ballistics, launcher)) = session.ballistics().zip(session.launcher()) else {
             session.give_up();
             return;
         };
@@ -181,7 +181,7 @@ impl State {
         }
         let way = path(session.body.position(), HUMAN, &there, height, ballistics);
         let aim = Aim::along(way.velocity);
-        attack.stage = Stage::Aiming(at + aim.seconds());
+        attack.stage = Stage::Aiming(at + launcher.aiming_time(aim));
         session.give_up_protection();
         let state = session.body.aim(aim);
         session.tell_own(Fight::Stance {
@@ -256,9 +256,9 @@ impl Presence {
         let bow = session.bow().map(|it| it.stack.definition.clone());
         let time = bow.as_ref().and_then(|bow| bow.weapon_time);
         let factor = bow.and_then(|bow| bow.damage_factor).unwrap_or(1.0);
-        let bow = time.zip(session.ballistics());
+        let bow = time.zip(session.ballistics()).zip(session.launcher());
         let arrow = session.arrows().map(|it| it.stack.definition.clone());
-        let Some(((left, (time, ballistics)), arrow)) = left.zip(bow).zip(arrow) else {
+        let Some(((left, ((time, ballistics), launcher)), arrow)) = left.zip(bow).zip(arrow) else {
             session.give_up_shot();
             return;
         };
@@ -279,11 +279,12 @@ impl Presence {
                 ..damage
             },
             kind,
-            factor: coordination_factor(traits.attributes[COORDINATION]),
+            factor: launcher
+                .damage_factor(traits.attributes[STRENGTH], traits.attributes[COORDINATION]),
             arrow,
             ballistics,
         });
-        let (speed, seconds) = reload(traits.attributes[QUICKNESS], time);
+        let (speed, seconds) = launcher.reload(traits.attributes[QUICKNESS], time);
         let is_ready_at = since(at, now) + seconds;
         // Someone who walks or does something else meanwhile goes on with that.
         if matches!(session.body.state().motion.forward, Some(Forward::Aim(_))) {
@@ -294,14 +295,13 @@ impl Presence {
             });
         }
         if let Some(attack) = &mut session.attack {
-            attack.stage = Stage::Swinging([None; 2], is_ready_at + STANDING_TIME);
+            attack.stage = Stage::Swinging([None; 2], is_ready_at + launcher.standing_time());
         }
         let here = *session.body.position();
-        let release = Fight::Sound {
-            by: self.character,
-            sound: Sound::BowRelease,
-        };
-        state.show_fight(&here, None, &release);
+        if let Some(sound) = launcher.sound() {
+            let by = self.character;
+            state.show_fight(&here, None, &Fight::Sound { by, sound });
+        }
         let flying = shot.and_then(|shot| state.launch(now, &here, Load::Arrow(shot)));
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return;
@@ -324,6 +324,7 @@ mod tests {
     use asheron_rs::enums::CombatMode;
 
     use super::*;
+    use crate::bows::Launcher;
     use crate::killers::KillerStatus;
     use crate::movement::Stance;
     use crate::world::archery::tests::{ARROWS, READY, RELOADING, archer, enter};
@@ -427,7 +428,7 @@ mod tests {
             .vitals[0] = 1;
         let start = archer.start_healing(READY, 1).unwrap().unwrap();
         assert_eq!(start.state.motion.forward, None);
-        assert_eq!(start.state.motion.stance, Stance::Bow);
+        assert_eq!(start.state.motion.stance, Stance::Missiles(Launcher::Bow));
         assert_eq!(start.state.gestures.count(), 1);
         let state = world.lock();
         assert_eq!(state.sessions[&1].body.state().motion.forward, None);

@@ -41,6 +41,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | How fast bare hands swing | As if the weapon's time were 0 | 40. A comment there marks it as a guess | `WorldObjects/WorldObject_Weapon.cs`, `defaultSpeed` | #308 |
 | Putting away only the shield in a fighting stance | Straight to the stance for the weapon alone, 13 times. 10 more times no new stance was seen, and never the one for bare hands. Without a weapon, no new stance: 333 of 333 | To the stance for bare hands first, and then to the one for what's left | `WorldObjects/Player_Inventory.cs`, `HandleActionPutItemInContainer`; `WorldObjects/Player_Combat.cs`, `HandleActionChangeCombatMode` | #445 |
 | Working off vitae when a gain gives back several percent | Each percent has the same price: 55 gains match exactly, 11 more are off by 1 | A new price for each | `WorldObjects/Player_Xp.cs`, `UpdateXpVitae` | #375 |
+| Sound of a shot with an atlatl | None: 155 of 155. Bows and crossbows do have one | `ThrownWeaponRelease1` | `WorldObjects/Creature_Missile.cs`, `GetLaunchMissileSound` | #455 |
 | Pyreals lost at death | Half, rounded up, in 69 deaths | Half, rounded down | `WorldObjects/Player_Death.cs`, `GetNumCoinsDropped` | #367 |
 | Items lost to a monster at levels 11 to 20 | Always one: 37 of 37 deaths | None or one, at random | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #367 |
 | Items that a Player Killer loses to another one | Low levels don't protect them: up to 2 items below level 10, 1 to 3 below 20, and 4 to 6 from 40 to 49 (Darktide) | None up to level 10, one at most up to 20, and level / 20 + 0 to 2 above. Its own comments quote the other rule | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #405 |
@@ -80,6 +81,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What | Retail, from captures | ACE World | PR |
 | --- | --- | --- | --- |
 | Damage modifier of the Training Shortbow | 0.8, in 63 examinations on 5 servers | 1.0 | #396 |
+| Damage modifier of the Light Training Crossbow and the Training Atlatl | 0.8, in 10 and 13 examinations on 5 servers | 1.0 | #455 |
+| Burden of the Light Training Crossbow and the Training Atlatl | 300 and 100, in the same examinations | 850 and 400 | #455 |
+| Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
