@@ -1,10 +1,14 @@
 name: CI
 
+# The maintainer's own pull requests are tested locally before they're merged, so
+# their jobs are skipped here. Nobody tests those of others, such as Dependabot's,
+# so they run. To run everything on a branch: `gh workflow run ci.yml --ref <branch>`.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,6 +25,7 @@ env:
 jobs:
   check:
     name: Check
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != github.repository_owner }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -55,6 +60,7 @@ jobs:
 
   wasm:
     name: wasm32 build
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != github.repository_owner }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -86,6 +92,7 @@ jobs:
 
   prek:
     name: Prek hooks
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login != github.repository_owner }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -119,7 +126,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    needs: check
+    needs: check # also skipped if that is
     strategy:
       fail-fast: false
       matrix:
