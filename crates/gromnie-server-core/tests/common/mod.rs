@@ -149,6 +149,8 @@ pub struct FlakyStore {
     pub failing: AtomicBool,
     /// Whether to wait before reading stats.
     pub hanging_reads: AtomicBool,
+    /// The next answer with stats waits until this isn't true anymore, so it can be outdated.
+    pub held_read: Mutex<Option<Arc<AtomicBool>>>,
     /// Only for reading stats.
     pub failing_reads: AtomicBool,
     /// Whether to wait before replacing stats.
@@ -157,6 +159,8 @@ pub struct FlakyStore {
     pub failing_saves: AtomicBool,
     /// Only what vassals pass up can't be stored.
     pub failing_pass_up: AtomicBool,
+    /// Whether to wait before storing that.
+    pub hanging_pass_up: AtomicBool,
     /// Only for changed stats
     pub failing_stats: AtomicBool,
     /// Whether to wait before storing time played.
@@ -330,11 +334,16 @@ impl Store for FlakyStore {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
         let result = self.unless_failing(self.inner.get_stats(id));
+        let held = self.held_read.lock().unwrap().take();
         Box::pin(async move {
             while self.hanging_reads.load(Ordering::Relaxed) {
                 tokio::task::yield_now().await;
             }
-            result.await
+            let result = result.await;
+            while held.as_ref().is_some_and(|it| it.load(Ordering::Relaxed)) {
+                tokio::task::yield_now().await;
+            }
+            result
         })
     }
 
@@ -490,7 +499,15 @@ impl Store for FlakyStore {
         if self.failing_pass_up.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });
         }
-        self.unless_failing(self.inner.pass_up(passed))
+        let result = self.unless_failing(self.inner.pass_up(passed));
+        Box::pin(async move {
+            std::future::poll_fn(|_| match self.hanging_pass_up.load(Ordering::Relaxed) {
+                true => Poll::Pending,
+                false => Poll::Ready(()),
+            })
+            .await;
+            result.await
+        })
     }
 
     fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {

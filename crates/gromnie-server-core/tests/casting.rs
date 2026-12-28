@@ -5,7 +5,10 @@
 mod common;
 
 use std::io::Cursor;
-use std::sync::atomic::Ordering;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Waker};
 
 use asheron_rs::enums::{
     AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command, CurVitalId,
@@ -26,7 +29,7 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, PackableList, SpellId};
-use common::allegiance::events;
+use common::allegiance::{events, sworn};
 use common::examining::appraise;
 use common::items::*;
 use common::*;
@@ -81,8 +84,11 @@ const FORCE_BOLT: u32 = 86;
 const WHIRLING_BLADE: u32 = 92;
 const FLAME_STREAK: u32 = 1796;
 const FLAME_ARC: u32 = 2739;
-/// Heal Other I, which nobody can cast yet.
 const HEAL_OTHER: u32 = 5;
+const INVULNERABILITY_OTHER: u32 = 17;
+const ARMOR_OTHER: u32 = 23;
+/// Mana Conversion Mastery Self I, which nobody can cast yet.
+const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
 
 const PEACE: StanceMode = StanceMode::NonCombat;
@@ -246,7 +252,7 @@ fn answer((opcode, payload): &Received) -> Answer {
 fn enchanted(enchantment: &Enchantment) -> Answer {
     let spell = u32::from(enchantment.id.id.0);
     let (category, kind, key, value) = match spell {
-        INVULNERABILITY => (
+        INVULNERABILITY | INVULNERABILITY_OTHER => (
             SpellCategory::MeleeDefenseRaising,
             EnchantmentTypeFlags::SKILL,
             SkillId::MeleeDefense as u32,
@@ -270,7 +276,7 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             AttributeId::Self_ as u32,
             10.0,
         ),
-        ARMOR => (
+        ARMOR | ARMOR_OTHER => (
             SpellCategory::ArmorRaising,
             EnchantmentTypeFlags::BODY_ARMOR_VALUE,
             0,
@@ -290,7 +296,7 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
         ),
         other => panic!("{other}"),
     };
-    assert_eq!(enchantment.id.layer, 1);
+    assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
     assert_eq!(enchantment.power_level, 1);
     assert_eq!(enchantment.has_equipment_set, 1);
@@ -353,6 +359,9 @@ fn wizard() -> CharacterStats {
     stats.train_skill(item_magic, price, 1).unwrap();
     let others = [
         HEAL_OTHER,
+        INVULNERABILITY_OTHER,
+        ARMOR_OTHER,
+        MANA_CONVERSION,
         FLAME_BOLT,
         FROST_BOLT,
         ACID_STREAM,
@@ -407,6 +416,11 @@ impl Mage {
     /// With all components, which last forever.
     async fn new(stats: CharacterStats, monsters: &[MonsterRecord]) -> Self {
         let store = MemoryStore::new().with_monsters(monsters.to_vec());
+        Self::lossless(stats, store).await
+    }
+
+    /// The same, with this store.
+    async fn lossless(stats: CharacterStats, store: MemoryStore) -> Self {
         let store = store.with_spells(spells(|spell| spell.loss = 0.0));
         Self::with(stats, store, &COMPONENTS).await
     }
@@ -1292,12 +1306,12 @@ async fn some_spells_cannot_be_cast() {
     assert_eq!(mage.cast(0xFFFF, monster.id).await, unknown);
     // This is in it as layer 0.
     assert_eq!(mage.cast(1 << 16 | HARM_OTHER, monster.id).await, unknown);
-    let text = "Heal Other I spell not implemented, yet!".into();
+    let text = "Mana Conversion Mastery Self I spell not implemented, yet!".into();
     let later = [
         Says(ChatFragmentType::System, text),
         Done(WeenieError::MagicInvalidSpellType),
     ];
-    assert_eq!(mage.cast(HEAL_OTHER, monster.id).await, later);
+    assert_eq!(mage.cast(MANA_CONVERSION, me).await, later);
 
     let wrong = |spell: &str, name: &str| {
         let text = format!("{spell} cannot be cast on {name}.");
@@ -1344,7 +1358,16 @@ impl Mage {
     /// Ready to cast spells at Bo, who's 2 m north. If they are killers, both are
     /// Player Killers Lite.
     async fn facing_bo(theirs: CharacterStats, are_killers: bool) -> (Self, Player, u32) {
-        let mut mage = Self::new(wizard(), &[]).await;
+        Self::facing_bo_in(MemoryStore::new(), theirs, are_killers).await
+    }
+
+    /// The same, with this store.
+    async fn facing_bo_in(
+        store: MemoryStore,
+        theirs: CharacterStats,
+        are_killers: bool,
+    ) -> (Self, Player, u32) {
+        let mut mage = Self::lossless(wizard(), store).await;
         let id = mage.test.server.add("bo", "Bo").await;
         let store = &mage.test.store.inner;
         store.save_stats(id, &theirs).await.unwrap();
@@ -1566,6 +1589,347 @@ async fn players_are_no_targets_for_spells_that_weaken() {
         assert_eq!(mage.cast(spell, id).await, refused);
     }
     assert_eq!(answers(&bo.pushed()), []);
+}
+
+/// The order is that of 7,664 casts with the same gesture in retail captures. The texts are
+/// from there too.
+#[tokio::test]
+async fn heal_other_gives_another_player_health() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    let words = Words(mage.me, "Malar Zhapaj".into());
+    let gesture = Gesture(mage.me, Command::MagicHeal);
+    assert_eq!(
+        mage.cast(HEAL_OTHER, id).await,
+        [words.clone(), gesture.clone()]
+    );
+    let seen = answers(&bo.pushed());
+    assert!(seen.contains(&words) && seen.contains(&gesture), "{seen:?}");
+    let told = mage.wait(0.59).await;
+    let [stands, mana, effect, Says(MAGIC, text)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*stands, Stands(mage.me, StanceMode::Magic));
+    assert_eq!(*mana, Vital(CurVitalId::CurrentMana, 40));
+    assert_eq!(*effect, Effect(id, 0x1F, 0.0));
+    let start = "With Heal Other I you restore ";
+    let gained = number(text, start, " points of health to Bo.");
+    assert!((10..=25).contains(&gained), "{gained}");
+    let text = format!("Ari casts Heal Other I and restores {gained} points of your health.");
+    let expected = [
+        Vital(CurVitalId::CurrentHealth, 400 + gained),
+        effect.clone(),
+        Says(MAGIC, text),
+    ];
+    let seen = answers(&bo.pushed());
+    assert_eq!(seen[..3], expected, "{seen:?}");
+    assert_eq!(mage.wait(1.11).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn nobody_heals_another_player_beyond_their_highest_health() {
+    let highest = healthy(1).max_vital(0);
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(highest - 1), false).await;
+    for (gained, health) in [("1 point", Some(highest)), ("0 points", None)] {
+        mage.cast(HEAL_OTHER, id).await;
+        bo.pushed();
+        let text = format!("With Heal Other I you restore {gained} of health to Bo.");
+        assert_eq!(texts(&mage.ari.wake().await), [text]);
+        mage.ari.wake().await;
+        let seen = bo.pushed();
+        let text = format!("Ari casts Heal Other I and restores {gained} of your health.");
+        assert_eq!(texts(&seen), [text]);
+        let vitals = answers(&seen).into_iter();
+        let vitals: Vec<_> = vitals.filter(|it| matches!(it, Vital(..))).collect();
+        let health = health.map(|health| Vital(CurVitalId::CurrentHealth, health));
+        assert_eq!(vitals, Vec::from_iter(health));
+    }
+}
+
+#[tokio::test]
+async fn spells_can_strengthen_another_player() {
+    for (spell, name, words, gesture, script, [lands, recovers]) in [
+        (
+            INVULNERABILITY_OTHER,
+            "Invulnerability Other I",
+            "Malar Ozael",
+            Command::MagicBonus,
+            0x16,
+            [0.56, 1.37],
+        ),
+        (
+            ARMOR_OTHER,
+            "Armor Other I",
+            "Helkas Quasith",
+            Command::MagicClap,
+            0x37,
+            [0.94, 0.56],
+        ),
+    ] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+        let me = mage.me;
+        for (mana, suffix) in [(40, String::new()), (30, format!(", refreshing {name}"))] {
+            let begins = [Words(me, words.into()), Gesture(me, gesture.clone())];
+            assert_eq!(mage.cast(spell, id).await, begins);
+            bo.pushed();
+            let lands = mage.wait(lands).await;
+            let expected = [
+                Stands(me, StanceMode::Magic),
+                Vital(CurVitalId::CurrentMana, mana),
+                Effect(id, script, 0.0),
+                Says(MAGIC, format!("You cast {name} on Bo{suffix}")),
+            ];
+            assert_eq!(lands, expected);
+            let expected = [
+                Effect(id, script, 0.0),
+                Enchanted(spell, 1800.0, 0.0),
+                Says(MAGIC, format!("Ari cast {name} on you{suffix}")),
+            ];
+            let seen = answers(&bo.pushed());
+            assert_eq!(seen[..3], expected, "{seen:?}");
+            assert_eq!(mage.wait(recovers).await, [Done(WeenieError::None)]);
+        }
+        // It's stored for Bo, and not for Ari.
+        let store = &mage.test.store.inner;
+        let stats = store.get_stats(id).await.unwrap().unwrap();
+        assert_ne!(stats.enchantments, Default::default());
+        let own = store.get_stats(me).await.unwrap().unwrap();
+        assert_eq!(own.enchantments, Default::default());
+
+        // Bo's client hears when it's over.
+        let mut told = Vec::new();
+        for _ in 0..19 {
+            mage.test.server.wait(100);
+            told.extend(answers(&bo.send(loaded()).await));
+            if bo.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+                told.extend(answers(&bo.woken().await));
+            }
+        }
+        let ends = [Expired(spell), Sound(id, Sound::SpellExpire)];
+        assert!(told.windows(2).any(|it| *it == ends), "{told:?}");
+    }
+}
+
+/// The same spell from someone else gets a layer of its own, but the texts are the same: 36
+/// of 36 times in retail captures.
+#[tokio::test]
+async fn the_spell_of_another_caster_is_refreshed_too() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let (me, name) = (mage.me, "Armor Other I");
+    let id = mage.test.server.add("bo", "Bo").await;
+    let mut stats = healthy(400);
+    // Someone else cast it before.
+    let category = SpellCategory::ArmorRaising as u16;
+    let old = serde_json::json!({
+        "spell": ARMOR_OTHER, "layer": 1, "category": category, "power": 1,
+        "caster": 0x5000_1234, "duration": 1800, "until": 1800,
+        "change": { "kind": 41088, "key": 0, "points": 20.0 },
+    });
+    let old = serde_json::json!({ "vitae": 0, "spells": [old] });
+    stats.enchantments = serde_json::from_value(old).unwrap();
+    mage.test.store.inner.save_stats(id, &stats).await.unwrap();
+    let mut bo = mage.test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    let [x, y, z] = SPAWN;
+    bo.send(stand_at(1, [x, y + 2.0, z])).await;
+    mage.ari.pushed();
+    bo.pushed();
+    mage.cast(ARMOR_OTHER, id).await;
+    let text = format!("You cast {name} on Bo, refreshing {name}");
+    assert_eq!(texts(&mage.ari.wake().await), [text]);
+    let seen = events(&bo.pushed(), GameEvent::MagicUpdateEnchantment as u32);
+    let [event] = &seen[..] else {
+        panic!("{seen:?}");
+    };
+    let event: MagicUpdateEnchantment = read(event);
+    let enchantment = &event.enchantment;
+    assert_eq!((enchantment.id.layer, enchantment.caster_id.0), (2, me));
+}
+
+/// In 10 casts in retail captures, those who weren't killers read that at the end.
+#[tokio::test]
+async fn only_killers_can_help_killers() {
+    for spell in [HEAL_OTHER, ARMOR_OTHER] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+        bo.send(pk_lite()).await;
+        bo.wake().await;
+        mage.ari.pushed();
+        mage.cast(spell, id).await;
+        bo.pushed();
+        let told = mage.ari.wake().await;
+        let own = WeenieErrorWithString::YouFailToAffectYouAreNotPK;
+        assert_eq!(refusals(&told), [(own, "Bo".into())]);
+        let told = answers(&told);
+        let begins = [
+            Stands(mage.me, StanceMode::Magic),
+            Vital(CurVitalId::CurrentMana, 40),
+        ];
+        assert_eq!(told[..2], begins);
+        let seen = bo.pushed();
+        let theirs = WeenieErrorWithString::FailsToAffectYouTheyAreNotPK;
+        assert_eq!(refusals(&seen), [(theirs, "Ari".into())]);
+        let is_effect = |it: &Answer| matches!(it, Vital(..) | Effect(..) | Enchanted(..));
+        assert!(!answers(&seen).iter().any(is_effect), "{seen:?}");
+        mage.ari.wake().await;
+
+        // They can once they're one too.
+        mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+        mage.send(pk_lite()).await;
+        mage.ari.wake().await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.cast(spell, id).await;
+        assert_eq!(texts(&mage.ari.wake().await).len(), 1);
+    }
+}
+
+/// As in ACE.
+#[tokio::test]
+async fn killers_can_help_those_who_are_none() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+    mage.send(pk_lite()).await;
+    mage.ari.wake().await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    bo.pushed();
+    mage.cast(HEAL_OTHER, id).await;
+    mage.ari.wake().await;
+    assert_eq!(texts(&bo.pushed()).len(), 1);
+}
+
+/// In 11 casts in retail captures, players read that at the end.
+#[tokio::test]
+async fn monsters_get_no_help() {
+    let monster = dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    for spell in [HEAL_OTHER, ARMOR_OTHER] {
+        let begins = mage.cast(spell, monster.id).await;
+        assert!(matches!(begins[..], [Words(..), Gesture(..)]), "{begins:?}");
+        let told = mage.ari.wake().await;
+        let reason = WeenieErrorWithString::YouFailToAffectWithBeneficialSpells;
+        assert_eq!(refusals(&told), [(reason, "Drudge Skulker".into())]);
+        assert_eq!(texts(&told), Vec::<String>::new());
+        let told = answers(&told);
+        assert!(!told.iter().any(|it| matches!(it, Effect(..))), "{told:?}");
+        assert!(matches!(told[1], Vital(CurVitalId::CurrentMana, _)));
+        mage.ari.wake().await;
+    }
+}
+
+/// As in ACE.
+#[tokio::test]
+async fn spells_for_others_work_on_the_caster_too() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    let me = mage.me;
+    mage.cast(HEAL_OTHER, me).await;
+    let told = texts(&mage.ari.wake().await);
+    let start = "You cast Heal Other I and restore ";
+    let gained = number(&told[0], start, " points of your health.");
+    assert!((10..=25).contains(&gained), "{gained}");
+    mage.ari.wake().await;
+    mage.cast(ARMOR_OTHER, me).await;
+    let told = answers(&mage.ari.wake().await);
+    assert!(told.contains(&Enchanted(ARMOR_OTHER, 1800.0, 0.0)));
+    let text = "You cast Armor Other I on yourself";
+    assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+}
+
+#[tokio::test]
+async fn nobody_is_strengthened_if_it_cannot_be_stored() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    mage.cast(ARMOR_OTHER, id).await;
+    bo.pushed();
+    mage.test.store.failing.store(true, Ordering::Relaxed);
+    let told = mage.wait(0.94).await;
+    let failed = Error(WeenieError::ActionCancelled);
+    assert!(told.contains(&failed), "{told:?}");
+    let is_told = |it: &Answer| matches!(it, Enchanted(..) | Says(..) | Effect(..));
+    assert!(!told.iter().any(is_told), "{told:?}");
+    let seen = answers(&bo.pushed());
+    assert!(!seen.iter().any(is_told), "{seen:?}");
+}
+
+/// Bo killed a monster, and the store takes its time with what Bo's patron gets for that.
+#[tokio::test]
+async fn a_spell_stays_that_lands_while_its_target_earns_experience() {
+    let monster = MonsterRecord {
+        health: 1,
+        melee_defense: 0,
+        experience: 1000,
+        ..dummy()
+    };
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let (mut mage, mut bo, id) = Mage::facing_bo_in(store, healthy(400), false).await;
+    sworn(&mut bo, &mut mage.ari, mage.me).await;
+    bo.send(change_mode(CombatMode::MELEE)).await;
+    let how = [monster.id, AttackHeight::High as u32, 0];
+    bo.send(action(GameAction::CombatTargetedMeleeAttack, &how))
+        .await;
+    let hangs = &mage.test.store.hanging_pass_up;
+    hangs.store(true, Ordering::Relaxed);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut seconds = 0;
+    loop {
+        assert!(seconds < 200, "nothing was earned");
+        seconds += 1;
+        mage.test.server.wait(1);
+        mage.test.server.world.expire(mage.test.server.now());
+        bo.pushed();
+        let mut earns = pin!(bo.woken());
+        if earns.as_mut().poll(&mut context).is_ready() {
+            continue;
+        }
+        // The patron got theirs already.
+        mage.ari.woken().await;
+        mage.ari.pushed();
+        mage.cast(ARMOR_OTHER, id).await;
+        let told = mage.wait(0.94).await;
+        let works = Says(MAGIC, "You cast Armor Other I on Bo".into());
+        assert!(told.contains(&works), "{told:?}");
+        mage.test
+            .store
+            .hanging_pass_up
+            .store(false, Ordering::Relaxed);
+        earns.await;
+        break;
+    }
+
+    // The server still knows about it, so it ends.
+    let mut told = Vec::new();
+    for _ in 0..19 {
+        mage.test.server.wait(100);
+        told.extend(answers(&bo.send(loaded()).await));
+        if bo.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+            told.extend(answers(&bo.woken().await));
+        }
+    }
+    assert!(told.contains(&Expired(ARMOR_OTHER)), "{told:?}");
+}
+
+/// The spell lands between when the server reads Bo's stats and when it stores the reward.
+#[tokio::test]
+async fn npcs_reward_someone_who_gets_a_spell_meanwhile() {
+    let npc = wanting(APPLE, 200);
+    let npc_id = npc.id;
+    let store = MemoryStore::new().with_npcs(vec![npc]);
+    let (mut mage, mut bo, id) = Mage::facing_bo_in(store, healthy(400), false).await;
+    let apple = mage.test.give_to("Bo", APPLE, 1).await;
+    let store = mage.test.store.clone();
+    let before = store.inner.get_stats(id).await.unwrap().unwrap();
+    mage.cast(ARMOR_OTHER, id).await;
+    let is_held = Arc::new(AtomicBool::new(true));
+    *store.held_read.lock().unwrap() = Some(is_held.clone());
+    let release = async {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        is_held.store(false, Ordering::Relaxed);
+    };
+    let gives = bo.send(give(npc_id, apple, 1));
+    let (_, told, ()) = tokio::join!(gives, mage.wait(0.94), release);
+    let works = Says(MAGIC, "You cast Armor Other I on Bo".into());
+    assert!(told.contains(&works), "{told:?}");
+    let stats = store.inner.get_stats(id).await.unwrap().unwrap();
+    assert_ne!(stats.enchantments, Default::default());
+    assert_eq!(stats.total_experience, before.total_experience + 200);
 }
 
 #[tokio::test]

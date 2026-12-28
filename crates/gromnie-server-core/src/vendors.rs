@@ -175,10 +175,12 @@ pub(crate) const ITEM_AND_WAR: [u32; 12] = [
     1641,  // Scroll of Shock Wave
     1642,  // Scroll of Whirling Blade
 ];
-pub(crate) const LIFE: [u32; 14] = [
+pub(crate) const LIFE: [u32; 16] = [
     15270, // Foci of Verdancy
+    1549,  // Scroll of Armor Other
     1550,  // Scroll of Armor Self
     1554,  // Scroll of Harm Other
+    1555,  // Scroll of Heal Other
     1556,  // Scroll of Heal Self
     1778,  // Scroll of Imperil Other
     1785,  // Scroll of Revitalize Self
@@ -191,11 +193,12 @@ pub(crate) const LIFE: [u32; 14] = [
     1872,  // Scroll of Stamina to Health Self
     1874,  // Scroll of Stamina to Mana Self
 ];
-pub(crate) const CREATURE: [u32; 6] = [
+pub(crate) const CREATURE: [u32; 7] = [
     15268, // Foci of Enchantment
     1776,  // Scroll of Focus Self
     1559,  // Scroll of Weakness Other
     1837,  // Scroll of Willpower Self
+    1584,  // Scroll of Invulnerability Other
     1585,  // Scroll of Invulnerability Self
     3725,  // Scroll of Magic Yield Other
 ];

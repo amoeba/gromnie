@@ -188,6 +188,16 @@ impl KillerStatus {
         }
     }
 
+    /// Whether someone like this may cast a helpful spell on a player who's `target`. In 10
+    /// captured casts on a killer, those who weren't killers read that they aren't. The rest is
+    /// ACE's (also `CheckPKStatusVsTarget`), which has another text for them.
+    pub(crate) fn may_help(self, target: Self) -> Result<(), Mismatch> {
+        match (self, target) {
+            (_, Self::Harmless) => Ok(()),
+            _ => self.may_attack(target),
+        }
+    }
+
     /// The same for a client that gets to know the character.
     pub(crate) fn flags(self) -> ObjectDescriptionFlag {
         match self {
@@ -223,6 +233,20 @@ mod tests {
             assert_eq!(refused.for_attacker() as u32, 0x53);
             assert_eq!(refused.for_target() as u32, 0x4F8);
         }
+    }
+
+    #[test]
+    fn everyone_helps_the_harmless() {
+        use KillerStatus::{Harmless, Killer, Lite};
+        for status in [Harmless, Killer, Lite] {
+            assert_eq!(status.may_help(Harmless), Ok(()));
+            assert_eq!(status.may_help(status), Ok(()));
+        }
+        for target in [Killer, Lite] {
+            assert_eq!(Harmless.may_help(target), Err(Mismatch::AttackerIsHarmless));
+        }
+        assert_eq!(Killer.may_help(Lite), Err(Mismatch::OtherKind));
+        assert_eq!(Lite.may_help(Killer), Err(Mismatch::OtherKind));
     }
 
     #[test]

@@ -89,7 +89,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE spells SET training = 1",
         "UPDATE spells SET training = 4",
         "UPDATE spells SET place = 'first'",
-        "UPDATE spells SET effect = 8",
+        "UPDATE spells SET effect = 10",
         "UPDATE spells SET vital = 7",
         "UPDATE spells SET from_vital = -1",
         "UPDATE spells SET mana = -1",

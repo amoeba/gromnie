@@ -364,6 +364,8 @@ impl Connection {
         if let Some(stamp) = stamp {
             inventory.stamp_with(stamp);
         }
+        // Others can put spells on the character, which changes its stats.
+        let locks = self.lock_items(None).await.ok_or_else(failed)?;
         let old_stats = match self.store.get_stats(character_id).await {
             // Everyone in the world has some.
             Ok(stats) => stats.ok_or_else(failed)?,
@@ -410,7 +412,6 @@ impl Connection {
             }),
             second_stamp,
         };
-        let locks = self.lock_items(None).await.ok_or_else(failed)?;
         // Like an item that doesn't fit, a contract is lost.
         let mut lost_contract = None;
         if let Some(contract) = hand_in.contract

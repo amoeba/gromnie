@@ -95,22 +95,26 @@ impl State {
         let outbox = self.fellowships.change(now, fellow);
         self.deliver(outbox);
     }
+
+    /// Other stats are stored for a character now, as in `change_stats`.
+    pub(super) fn set_stats(&mut self, now: f64, id: u32, stats: &CharacterStats) {
+        let earned = self.earned.get(&id).cloned().unwrap_or_default();
+        self.change_stats(now, id, |known| {
+            let worn = known.enchantments.worn().to_vec();
+            *known = stats.clone();
+            // The store never knows about these.
+            known.enchantments.set_worn(worn);
+            // The store doesn't know about these yet.
+            earned.weaken(known);
+        });
+    }
 }
 
 impl Presence {
     /// Other stats are stored for the character now, as in `State::change_stats`.
     pub(crate) fn set_stats(&self, now: f64, stats: &CharacterStats) {
         if let Some(mut state) = self.world() {
-            let earned = state.earned.get(&self.character);
-            let earned = earned.cloned().unwrap_or_default();
-            state.change_stats(now, self.character, |known| {
-                let worn = known.enchantments.worn().to_vec();
-                *known = stats.clone();
-                // The store never knows about these.
-                known.enchantments.set_worn(worn);
-                // The store doesn't know about these yet.
-                earned.weaken(known);
-            });
+            state.set_stats(now, self.character, stats);
         }
     }
 

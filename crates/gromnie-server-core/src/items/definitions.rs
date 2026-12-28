@@ -503,7 +503,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 91] {
+pub(crate) fn temporary() -> [Definition; 94] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1532,6 +1532,30 @@ pub(crate) fn temporary() -> [Definition; 91] {
             6,
             "Heal Self I",
             "Restores 10-25 points of the caster's Health.",
+        ),
+        scroll(
+            1549,
+            "Scroll of Armor Other",
+            0x3540,
+            23,
+            "Armor Other I",
+            "Increases the target's natural armor by 20 points.",
+        ),
+        scroll(
+            1555,
+            "Scroll of Heal Other",
+            0x3543,
+            5,
+            "Heal Other I",
+            "Restores 10-25 points of the target's Health.",
+        ),
+        scroll(
+            1584,
+            "Scroll of Invulnerability Other",
+            0x3373,
+            17,
+            "Invulnerability Other I",
+            "Increases the target's Melee Defense skill by 10 points.",
         ),
         // Nobody examined this one, but those of levels II to VI had the same text.
         scroll(
