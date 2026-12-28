@@ -151,6 +151,10 @@ impl State {
     pub(super) fn go_on_nocking(&mut self, now: f64) {
         let mut nocked = Vec::new();
         for (id, session) in &mut self.sessions {
+            // Someone in a fighting stance may have just taken a bow.
+            if session.arrows().is_some() {
+                session.raise_bow(now);
+            }
             let is_busy = matches!(
                 session.nocking,
                 Nocking::Raising(..) | Nocking::Reloading(_)

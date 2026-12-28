@@ -430,10 +430,13 @@ async fn a_wand_is_what_it_takes_to_cast_spells() {
     let refused = mage.send(punch).await;
     assert_eq!(refused, [AttackDone(WeenieError::ActionCancelled as u32)]);
 
-    // Without it, there's no such stance.
+    // Without it, there's no such stance, and bare hands are left.
     let mut put_away = mage.send(put(mage.wand, me, 0)).await;
     put_away.extend(answers(&mage.ari.pushed()));
-    assert!(put_away.contains(&Stands(me, PEACE)), "{put_away:?}");
+    assert!(
+        put_away.contains(&Stands(me, StanceMode::HandCombat)),
+        "{put_away:?}"
+    );
     let told = mage.send(change_mode(CombatMode::MAGIC)).await;
     assert_eq!(told[0], Stands(me, PEACE));
 }
@@ -1373,10 +1376,11 @@ async fn spells_fizzle_without_the_wand() {
     let (wand, me) = (mage.wand, mage.me);
     let mut told = mage.send(put(wand, me, 0)).await;
     told.extend(answers(&mage.ari.pushed()));
-    assert!(told.contains(&Stands(me, PEACE)), "{told:?}");
+    let fists = Stands(me, StanceMode::HandCombat);
+    assert!(told.contains(&fists), "{told:?}");
     let told = mage.wait(0.5).await;
     assert!(told.contains(&Error(WeenieError::YourSpellFizzled)));
-    assert!(told.contains(&Stands(me, PEACE)), "{told:?}");
+    assert!(told.contains(&fists), "{told:?}");
     assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
 }
 

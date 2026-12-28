@@ -437,9 +437,9 @@ async fn a_fight_that_ended_before_the_walk_does_not_end_it() {
     assert_eq!(without_motions(received), [DONE, said]);
 }
 
-/// Holding something ends a fight with bare hands, and the client is told to stand.
+/// Taking a weapon changes the stance of someone who's ready to fight with bare hands.
 #[tokio::test]
-async fn the_end_of_a_fight_ends_the_walk() {
+async fn another_fighting_stance_ends_the_walk() {
     let npc = npc(12.0);
     let test = Test::with_npcs(vec![npc.clone()]).await;
     let dagger = test.give(DAGGER, 1).await;

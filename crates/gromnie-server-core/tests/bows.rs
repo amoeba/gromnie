@@ -283,6 +283,34 @@ async fn nobody_shoots_without_arrows() {
     assert_eq!(told(&texts), [Told::Status(text)]);
 }
 
+/// As in the captures. The arrow comes a moment after the bow.
+#[tokio::test]
+async fn fighters_can_take_a_bow() {
+    let Archer {
+        test,
+        mut ari,
+        mut bo,
+        bow,
+        arrows,
+        ..
+    } = archer().await;
+    let me = test.ari;
+    ari.send(change_mode(CombatMode::MISSLE)).await;
+    pass(&test, 1.5, [&mut ari, &mut bo], me);
+    let mut received = ari.send(put(bow, me, 0)).await;
+    received.extend(ari.pushed());
+    let shows = shown(&received, me);
+    assert!(shows.contains(&stands(StanceMode::HandCombat)), "{shows:?}");
+    assert!(shows.contains(&Shown::Gone(arrows)), "{shows:?}");
+
+    let mut received = ari.send(wear(bow, EquipMask::MISSILE_WEAPON)).await;
+    received.extend(ari.pushed());
+    let shows = shown(&received, me);
+    assert!(shows.contains(&stands(StanceMode::BowCombat)), "{shows:?}");
+    let [shows, _] = pass(&test, 2.0, [&mut ari, &mut bo], me);
+    assert_eq!(shows.last(), Some(&nocked(arrows)));
+}
+
 /// Taking some of the arrows doesn't change what's in the hand.
 #[tokio::test]
 async fn an_archer_can_put_some_arrows_away() {
