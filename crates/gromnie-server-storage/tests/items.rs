@@ -560,6 +560,7 @@ async fn deals_never_create_value() {
                     (item.id, amount)
                 });
                 has.sell(&terms, &wanted.collect::<Vec<_>>(), &definitions[&PYREAL])
+                    .exchange
             };
             let Ok(planned) = planned else {
                 refused += 1;
@@ -836,7 +837,7 @@ async fn vendors_pay_less_for_a_used_kit() {
     for _ in 0..20 {
         let has = inventory(&store, ari).await;
         let sold = has.sell(&terms, &[(FIRST_ITEM_ID, 1)], &coins[&PYREAL]);
-        prices.push(sold.map(|sold| sold.given[0].stack.amount()).ok());
+        prices.push(sold.exchange.map(|sold| sold.given[0].stack.amount()).ok());
         let used = has.use_once(FIRST_ITEM_ID).unwrap();
         store.make_deal(ari, &used.deal).await.unwrap().unwrap();
     }
