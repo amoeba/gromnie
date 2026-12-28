@@ -335,6 +335,20 @@ impl Connection {
                 let payload = encode_fellow(&fellow, FellowUpdateType::UpdateVitals);
                 (EVENT_FELLOWSHIP_UPDATE_FELLOW, payload)
             }
+            Event::Level(fellow) => {
+                let payload = encode_fellow(&fellow, FellowUpdateType::UpdateStats);
+                let (id, _) = self.actor_identity();
+                // Whoever it is reads about it with the rest of what they gained.
+                let mut outputs = if fellow.id == id {
+                    Vec::new()
+                } else {
+                    let text = format!("{} is now level {}!", fellow.name, fellow.level);
+                    self.build_textbox_string(&text)
+                };
+                let update = EVENT_FELLOWSHIP_UPDATE_FELLOW;
+                outputs.extend(self.build_ordered_game_event(id, update, &payload));
+                return outputs;
+            }
             Event::UpdateDone => (EVENT_FELLOWSHIP_UPDATE_DONE, Vec::new()),
             Event::Quit(id) => {
                 let object_id = ObjectId(id);

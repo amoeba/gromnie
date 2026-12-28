@@ -10,15 +10,17 @@ use std::sync::atomic::Ordering;
 use std::task::{Context, Waker};
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, Command, CurVitalId, DamageType, GameAction, GameEvent,
-    MovementOption, PropertyDataId, PropertyInt, PropertyInt64, Sound, StanceMode, WeenieError,
+    AttackHeight, CombatMode, Command, CurVitalId, DamageType, FellowUpdateType, GameAction,
+    GameEvent, MovementOption, PropertyDataId, PropertyInt, PropertyInt64, Sound, StanceMode,
+    WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleDefenderNotificationEvent, CombatHandleEvasionAttackerNotificationEvent,
     CombatHandleEvasionDefenderNotificationEvent, CombatHandleVictimNotificationEventOther,
     CombatHandleVictimNotificationEventSelf, CombatQueryHealthResponse,
-    CommunicationTransientString, CommunicationWeenieError, ItemUseDone, LoginPlayerDescription,
+    CommunicationTransientString, CommunicationWeenieError, FellowshipUpdateFellow, ItemUseDone,
+    LoginPlayerDescription,
 };
 use asheron_rs::messages::s2c::{
     CombatHandlePlayerDeathEvent, CommunicationTextboxString, EffectsPlayScriptType,
@@ -1538,6 +1540,44 @@ async fn fellows_share_experience() {
         let told = if shares { vec![after[1]] } else { vec![] };
         assert_eq!(experience(&others), told);
     }
+}
+
+/// As in the captures: the others read it once, whoever it is hears it without a text, and
+/// it doesn't matter whose panel is open.
+#[tokio::test]
+async fn fellows_are_told_about_a_new_level() {
+    let monster = MonsterRecord {
+        health: 5,
+        experience: 100_000,
+        ..dummy()
+    };
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, bo_id) = enter(&server, "bo").await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    found_fellowship(&mut ari, &mut bo, bo_id, false).await;
+    ari.pushed();
+    let mut own = kill(&server, &mut ari, monster.id).await;
+    own.extend(ari.pushed());
+    let level = server.store.get_stats(id).await.unwrap().unwrap().level;
+    assert!(level > 2, "several at once");
+
+    let seen = bo.pushed();
+    let text = format!("ari is now level {level}!");
+    assert!(!texts(&own).contains(&text));
+    assert_eq!(texts(&seen), [text]);
+    let kind = GameEvent::FellowshipUpdateFellow as u32;
+    for received in [&own, &seen] {
+        let updates = events(received, kind);
+        assert_eq!(updates.len(), 1);
+        let update: FellowshipUpdateFellow = read(&updates[0]);
+        assert_eq!(update.object_id.0, id);
+        assert_eq!(update.update_type, FellowUpdateType::UpdateStats);
+        assert_eq!(update.fellow.level, level);
+    }
+    let is_update = |it: &Received| !events(std::slice::from_ref(it), kind).is_empty();
+    let updated = seen.iter().position(is_update);
+    let read = seen.iter().position(|it| it.0 == TEXT);
+    assert!(read < updated, "the text is first");
 }
 
 /// The numbers are those of the formulas in `passing_up`, for characters without anything

@@ -1195,7 +1195,14 @@ impl Presence {
             if let Action::Recruit { target } = action {
                 let session = state.sessions.get(&target);
                 let is_busy = session.is_some_and(Session::is_busy);
+                // Whoever only filters all fellowship chat didn't squelch anyone.
+                let inviter = state.sessions.get(&self.character);
+                let is_squelching = session.zip(inviter).is_some_and(|(session, inviter)| {
+                    let kinds = squelch::FELLOWSHIP;
+                    target != self.character && session.squelches.block(inviter.person(), kinds)
+                });
                 state.fellowships.set_busy(target, is_busy);
+                state.fellowships.set_squelching(target, is_squelching);
             }
             let mut outbox = state.fellowships.act(now, self.character, action);
             // Any chat in there is from this character.
