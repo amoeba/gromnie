@@ -127,7 +127,9 @@ fn game_action(opcode: u32, values: &[u32]) -> Vec<u8> {
 fn creation(account: &str, name: &str, heritage: u32, classes: &[u32]) -> Vec<u8> {
     let mut payload = string_bytes(account);
     payload.extend(words(&[1, heritage, 1]));
-    payload.extend([0; 14 * 4 + 6 * 8 + 9 * 4]); // Looks, attributes and so on
+    payload.extend([0; 14 * 4 + 6 * 8 + 4]); // Looks and template
+    payload.extend([10u32; 6].map(u32::to_le_bytes).concat()); // Attributes
+    payload.extend([0; 2 * 4]); // Slot and class
     payload.extend(words(&[classes.len() as u32]));
     payload.extend(words(classes));
     payload.extend(string_bytes(name));

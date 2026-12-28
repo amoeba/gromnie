@@ -761,7 +761,7 @@ async fn worker_d1_stores_skills_and_spells() {
         words(&[1, 1, 1]),
         vec![0xFF; 14 * 4 + 3 * 8], // Looks. These hues are NaN,
         0.261146885586108f64.to_le_bytes().repeat(3), // and these aren't.
-        vec![0; 9 * 4],             // Attributes and so on
+        words(&[0, 10, 10, 10, 10, 10, 10, 0, 0]), // Template, attributes, slot and class
         words(&[55]),
         words(&classes),
         string_bytes("Hero"),

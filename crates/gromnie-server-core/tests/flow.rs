@@ -177,8 +177,9 @@ fn chargen_payload_with_setup(
     for _ in 0..6 {
         payload.extend_from_slice(&0u64.to_le_bytes());
     }
-    for _ in 0..9 {
-        payload.extend_from_slice(&0u32.to_le_bytes());
+    // Template, attributes, slot and class
+    for value in [0u32, 10, 10, 10, 10, 10, 10, 0, 0] {
+        payload.extend_from_slice(&value.to_le_bytes());
     }
     payload.extend_from_slice(&55u32.to_le_bytes());
     payload.extend_from_slice(&[0; 55 * 4]); // No skills

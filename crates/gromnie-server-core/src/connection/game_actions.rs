@@ -645,6 +645,15 @@ impl Connection {
                 outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
                 return;
             };
+            let base = CharacterStats::starting(parsed.heritage_group, parsed.attributes);
+            let Some(base) = base else {
+                self.log(&format!(
+                    "CHARGEN_REJECTED: {name:?} with bad attributes: {:?}",
+                    parsed.attributes
+                ));
+                outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt));
+                return;
+            };
             let skills = match Skills::choose(&parsed.skills, parsed.heritage_group) {
                 Ok(skills) => skills,
                 Err(err) => {
@@ -670,7 +679,7 @@ impl Connection {
                 titles: Titles::starting(parsed.heritage_group, parsed.template),
                 looks: Some(looks),
                 starting_town,
-                ..CharacterStats::new()
+                ..base
             };
             let now = (self.now_fn)();
             let setup = crate::appearance::CharacterSetup {
