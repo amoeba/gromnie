@@ -258,7 +258,8 @@ see `crates/gromnie-server-core/src/monsters.rs`. A monster can't have the ID of
 NPC. `monster_attacks` has the ways in which each class attacks. Without any, a monster
 doesn't fight back. `melee_attack` is how good it is at that, with a third of its `strength`
 and `coordination` in it, so a spell that takes strength lowers it too. `monster_drops` has what each class leaves in its corpse: from `least`
-to `most` of an `item`, by its class. `own_values` makes such an item different from others of
+to `most` of an `item`, by its class. `chance` is how likely that's there, from 0 to 1, for each
+row by itself. `own_values` makes such an item different from others of
 its class, in the same way as in `items`. It's empty for all others, and only works if
 `most` is 1. `experience` is what killing one gives, all in all, and `respawn` is
 after how many seconds it comes back.

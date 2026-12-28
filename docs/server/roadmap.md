@@ -11,6 +11,7 @@ Plans for mechanics that take several steps. So far, that's only loot.
 2026-12-27). Phases 3 to 5, 7 and 8 below are random loot, so
 don't start any of them until the maintainer says so. The recommendations in them are for
 when that time comes. Phases 1 and 6 aren't random loot, and are in scope since 2026-12-28.
+Phase 1 is done.
 
 Written on 2026-12-27.
 
@@ -59,9 +60,9 @@ so T is right only where they agree with it.
 
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
-| Fixed drops | Each with a chance (A) | Each monster always leaves the same rows of `monster_drops`; only amounts are random (`monsters.rs`, `leaves`) | Chances, trophies |
+| Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
 | Random treasure | See above | None, only two captured items that every Drudge Skulker leaves (#410) | All of it |
-| Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | 1 to 46 from a Drudge Skulker, every time. Retail's had some in 14 of 107 corpses (C): 12 of 66 in the count for `monsters.rs`, 2 of 41 in this one, on other servers | Too many coins |
+| Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | 5 to 50, as often as in the captures: for a Drudge Skulker in 14 of 107 corpses. A later count of all servers gave 36 of 307 (C) | They don't depend on a treasure type yet |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
@@ -86,7 +87,7 @@ mostly because random loot is for later, or because they touch something else th
 
 | # | Phase | Size | Needs | Decision |
 | --- | --- | --- | --- | --- |
-| 1 | Drops with a chance | Small, 1 PR | #410 | In scope since 2026-12-28 |
+| 1 | Drops with a chance: done (#PRNUM) | Small, 1 PR | #410 | |
 | 2 | Sharing loot in a fellowship: done (#517) | Small, 1 PR | | |
 | 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
@@ -97,14 +98,24 @@ mostly because random loot is for later, or because they touch something else th
 
 #### 1. Drops with a chance
 
-- **Players notice:** a Drudge Skulker sometimes leaves a Peppermint Stick, an Academy Stamp or
-  a Drudge Charm, and a Tan Rat its tail. Coins aren't in every corpse anymore.
-- **Evidence:** the chances are ACE World's: 10, 3 and 2 of 100, and 15 for the tail. In the
-  captures, 3 of 41 Skulkers had a Peppermint Stick. Coins: 14 of 107 (C), while T and A make it 8 of 100. Missing: enough corpses of
-  each monster to check the rare ones.
-- **Data:** a column for the chance in `monster_drops`, and up to four items.
-- **Leaves out:** what trophies are for, such as NPCs who collect them.
-- **Coins,** until phase 3 replaces that: 14 of 107 corpses, as captured. The rest is listed as still to do ("quest items").
+Done in #PRNUM. How often there are pyreals is from the captures, and most chances of trophies are ACE
+World's. Counted at the first look into each corpse, on all nine servers:
+
+| Monster | Corpses | With pyreals | Trophies, and ACE World's chance |
+| --- | --- | --- | --- |
+| Drudge Skulker | 307 | 36 | 29 Peppermint Sticks (10%), 7 Drudge Charms (2%), 6 Academy Stamps (3%) |
+| Shreths, both kinds | 185 | 16 | 4 and 4 of the two kinds of Little Green Seeds (1% each) |
+| Mud Golem | 54 | 27 | 4 Mud Golem Hearts (5%), 1 Muddy Towel (3%), no Pyreal Mote (0.5%) |
+| Mud Golem Sludge Lord | 9 | 5 | 1 Mud Golem Heart (5%), the others as for the Mud Golem |
+| Small Shadow Child | 45 | 1 | 7 Dark Specks (1%, so here it's the captured 7 of 45) |
+| Small Fledgling Mukkir | 31 | 1 | None, nor in ACE World |
+| Chicken | 26 | 0 | 20 Chickens (75%), no Whole Chicken (5%) |
+| The Chicken | 5 | 0 | None, nor in ACE World |
+| Tan Rat | 1 | 0 | No Tan Rat Tail (15%) |
+
+- **Left out:** what trophies are for, such as NPCs who collect them, the Muddy Towel and the Whole
+  Chicken.
+- **Pyreals** are part of random treasure, so phase 3 replaces these.
 
 #### 2. Sharing loot in a fellowship
 

@@ -20,8 +20,9 @@
 //! captures, only those who had it read how many they killed. The other counts all kills
 //! from the first one on, and nobody reads anything about it, but a contract shows it.
 //!
-//! That it comes back after a minute is for testing, as with the other monsters. TODO: Its
-//! corpse is empty. In ACE World, it has random treasure.
+//! That it comes back after a minute is for testing, as with the other monsters. Its corpse has
+//! the same as that of the Mud Golem, as in ACE World. 5 of the 9 that players opened had
+//! pyreals, and one had a Mud Golem Heart.
 
 use super::{KillQuestRecord, KnownSpellRecord, MonsterRecord};
 use crate::stamps::{SLUDGE_LORD_COUNTER, SLUDGE_LORD_TOTAL, temporary_limit};
