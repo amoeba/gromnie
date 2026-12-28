@@ -115,12 +115,18 @@ impl Connection {
         let went = matches!(passage, Some(Ok(_)));
         let passage = passage.map(|passage| self.build_passage(passage));
         let mut outputs = passage.unwrap_or_default();
+        self.load_rooms().await;
         if went {
             // Retail only said this to those who didn't walk in.
             outputs.extend(self.build_weenie_error(WeenieError::ITeleported));
+        } else if self.presence.as_ref().is_some_and(|it| it.walks_on()) {
+            // In the captures, this came 1.45 and 1.8 seconds after the reason. The client
+            // doesn't stop by itself: it's told to go nearer than it ever gets, and would
+            // walk in and out of the portal.
+            outputs.extend(self.halt());
+            outputs.extend(self.build_weenie_error(WeenieError::ActionCancelled));
         }
         outputs.extend(self.build_use_done(WeenieError::None));
-        self.load_rooms().await;
         outputs.extend(self.drain_mailbox());
         outputs
     }

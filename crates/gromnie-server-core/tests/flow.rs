@@ -1540,6 +1540,16 @@ impl Store for FlakyStore {
         self.inner.stamp(id, quest)
     }
 
+    fn count_kill<'a>(
+        &'a self,
+        id: u32,
+        quest: &'a str,
+        goal: u32,
+        now: f64,
+    ) -> StoreFuture<'a, Option<u32>> {
+        self.inner.count_kill(id, quest, goal, now)
+    }
+
     fn hand_in<'a>(&'a self, id: u32, hand_in: &'a HandIn) -> StoreFuture<'a, Option<Moved>> {
         self.inner.hand_in(id, hand_in)
     }

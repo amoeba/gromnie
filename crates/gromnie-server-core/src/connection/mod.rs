@@ -846,6 +846,7 @@ impl Connection {
                         for (id, spells) in working {
                             presence.begin_item_spells(id, spells);
                         }
+                        presence.set_quests(self.flow.tracker.quests().clone());
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));

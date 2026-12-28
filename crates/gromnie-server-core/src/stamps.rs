@@ -6,17 +6,21 @@
 //! and in `character_stamps` in the shard database is what each character did.
 //!
 //! Two things give someone a stamp so far: taking an item that the world has for a
-//! quest (see `items::placements`), and NPCs (see `npc_emotes`).
+//! quest (see `items::placements`), and NPCs (see `npc_emotes`). For a quest that counts
+//! kills, an NPC gives a stamp with 0 times, and each kill adds one (see `world::deaths`).
+//! The limit of such a quest is how many it asks for.
 //!
-//! TODO: undecided: other things that gave stamps or needed them, such as doors,
-//! portals and killing monsters.
+//! TODO: undecided: other things that gave stamps or needed them, such as doors and
+//! portals.
 
 use serde::Deserialize;
 
 use crate::items::store::{change_items, has_all, remove_gone};
 use crate::npcs::{ANY, Column, table, table_name};
+use crate::store::StoreError;
 
-/// What a character did about a quest. If they never did it, there's none.
+/// What a character did about a quest. If they never did it, there's none. For one that
+/// counts kills, `times` is how many there were, and there's one from when they took it.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct Stamp {
     pub times: u32,
@@ -48,25 +52,46 @@ impl Quest {
     }
 }
 
-/// A character gets a stamp, as part of a `Move`.
+/// A character gets a stamp, as part of a `Move`, or loses one, as part of a `HandIn`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StampChange {
     pub quest: String,
     pub before: Option<Stamp>,
-    pub after: Stamp,
+    pub after: Option<Stamp>,
 }
 
 impl StampChange {
     /// Another stamp for someone who had `before`.
     pub fn new(quest: &str, before: Option<Stamp>, now: f64) -> Self {
+        let times = before.map_or(1, |stamp| stamp.times.saturating_add(1));
+        Self::set(quest, before, times, now)
+    }
+
+    /// They did it this many times now, whatever was before.
+    pub fn set(quest: &str, before: Option<Stamp>, times: u32, now: f64) -> Self {
         Self {
             quest: quest.into(),
             before,
-            after: Stamp {
-                times: before.map_or(1, |stamp| stamp.times.saturating_add(1)),
+            after: Some(Stamp {
+                times,
                 stamped_at: now,
-            },
+            }),
         }
+    }
+
+    /// It's as if they had never done it.
+    pub fn erase(quest: &str, before: Option<Stamp>) -> Self {
+        Self {
+            quest: quest.into(),
+            before,
+            after: None,
+        }
+    }
+
+    /// The new stamp, for a `Move`, which can't take one away.
+    pub fn given(&self) -> Result<Stamp, StoreError> {
+        let after = self.after;
+        after.ok_or_else(|| StoreError::new("only a hand-in can erase a stamp"))
     }
 }
 
@@ -98,15 +123,21 @@ pub(crate) fn duration(seconds: u32) -> String {
 ///
 /// TODO: These are temporary, until there's data for all quests. The names are
 /// ACE's, and so are the limits. Both waits are what players were told in retail
-/// captures. The last four are what newcomers do in Holtburg. The client's own list
-/// of contracts has the names of all but the last too.
-const TEMPORARY: [(&str, u32, u32); 6] = [
+/// captures. The four after that are what newcomers do in Holtburg. The client's
+/// own list of contracts has the names of the first five too.
+///
+/// The Royal Guard's two quests are ACE's, with their wait and limit: the first is the
+/// counter, and the second says when it can be done again. Players were told to wait as
+/// long for other quests in the captures.
+const TEMPORARY: [(&str, u32, u32); 8] = [
     (AXE_QUEST, 20 * 60 * 60, 0),
     (LETTER_QUEST, 20 * 60 * 60, 0),
     (LIFESTONE_QUEST, 0, 1),
     (BARTENDER_QUEST, 0, 1),
     (PATHWARDEN_QUEST, 0, 1),
     (TOKEN_QUEST, 0, 1),
+    (MUKKIR_COUNTER, 0, 15),
+    (MUKKIR_QUEST, 20 * 60 * 60, 0),
 ];
 pub(crate) const AXE_QUEST: &str = "AxeBrogordQuest";
 pub(crate) const LETTER_QUEST: &str = "HoltburgNoteBrogord1204";
@@ -115,6 +146,9 @@ pub(crate) const BARTENDER_QUEST: &str = "BartenderFound1111";
 pub(crate) const PATHWARDEN_QUEST: &str = "PathwardenFound1111";
 /// Giving him the token.
 pub(crate) const TOKEN_QUEST: &str = "PathwardenComplete";
+/// How many Small Fledgling Mukkirs someone killed.
+pub(crate) const MUKKIR_COUNTER: &str = "KillTaskSmallFledglingMukkir0806";
+pub(crate) const MUKKIR_QUEST: &str = "KillTaskSmallFledglingMukkirCompleted0806";
 
 fn temporary(quest: &str) -> Option<&(&str, u32, u32)> {
     TEMPORARY.iter().find(|(name, ..)| *name == quest)
@@ -152,7 +186,7 @@ pub(crate) fn shard_schema(prefix: Option<&str>) -> String {
     let stamps = stamps(prefix);
     let max = u32::MAX;
     format!(
-        "CREATE TABLE IF NOT EXISTS {stamps} (character_id INTEGER NOT NULL, quest TEXT NOT NULL, times INTEGER NOT NULL CHECK (typeof(times) = 'integer' AND times BETWEEN 1 AND {max}), stamped_at REAL NOT NULL CHECK (typeof(stamped_at) = 'real'), PRIMARY KEY (character_id, quest));"
+        "CREATE TABLE IF NOT EXISTS {stamps} (character_id INTEGER NOT NULL, quest TEXT NOT NULL, times INTEGER NOT NULL CHECK (typeof(times) = 'integer' AND times BETWEEN 0 AND {max}), stamped_at REAL NOT NULL CHECK (typeof(stamped_at) = 'real'), PRIMARY KEY (character_id, quest));"
     )
 }
 
@@ -182,6 +216,25 @@ pub(crate) fn record(
     let stamps = stamps(prefix);
     format!(
         "INSERT INTO {stamps} (character_id, quest, times, stamped_at) SELECT ?1, {quest}, {times}, {time} WHERE {condition} ON CONFLICT (character_id, quest) DO UPDATE SET times = excluded.times, stamped_at = excluded.stamped_at"
+    )
+}
+
+/// One more kill for a quest, if the character has a stamp for it. Returns a row with how
+/// many there are now. Parameters: the character's ID, the quest, how many it asks for,
+/// which is also the most that it counts, and the time.
+pub fn count_kill(prefix: Option<&str>) -> String {
+    let stamps = stamps(prefix);
+    format!(
+        "UPDATE {stamps} SET times = MIN(times + 1, ?3), stamped_at = ?4 WHERE character_id = ?1 AND quest = ?2 RETURNING times"
+    )
+}
+
+/// Erases the stamps of the character ?1 for these quests, if `condition` is met. Both are
+/// parameters, or null for none.
+pub(crate) fn erase(prefix: Option<&str>, [first, second]: [&str; 2], condition: &str) -> String {
+    let stamps = stamps(prefix);
+    format!(
+        "DELETE FROM {stamps} WHERE character_id = ?1 AND quest IN ({first}, {second}) AND {condition}"
     )
 }
 
@@ -277,15 +330,16 @@ mod tests {
     #[test]
     fn stamps_are_counted() {
         let first = StampChange::new("Quest", None, 5.0);
-        assert_eq!((first.after.times, first.after.stamped_at), (1, 5.0));
-        let second = StampChange::new("Quest", Some(first.after), 9.0);
-        assert_eq!(second.before, Some(first.after));
-        assert_eq!((second.after.times, second.after.stamped_at), (2, 9.0));
+        let stamp = |times, stamped_at| Some(Stamp { times, stamped_at });
+        assert_eq!(first.after, stamp(1, 5.0));
+        let second = StampChange::new("Quest", first.after, 9.0);
+        assert_eq!(second.before, first.after);
+        assert_eq!(second.after, stamp(2, 9.0));
         let most = Stamp {
             times: u32::MAX,
             stamped_at: 9.0,
         };
         let after = StampChange::new("Quest", Some(most), 10.0).after;
-        assert_eq!(after.times, u32::MAX);
+        assert_eq!(after, stamp(u32::MAX, 10.0));
     }
 }

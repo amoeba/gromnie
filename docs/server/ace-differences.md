@@ -51,6 +51,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Pyreals lost at death | Half, rounded up, in 69 deaths | Half, rounded down | `WorldObjects/Player_Death.cs`, `GetNumCoinsDropped` | #367 |
 | Items lost to a monster at levels 11 to 20 | Always one: 37 of 37 deaths | None or one, at random | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #367 |
 | Items that a Player Killer loses to another one | Low levels don't protect them: up to 2 items below level 10, 1 to 3 below 20, and 4 to 6 from 40 to 49 (Darktide) | None up to level 10, one at most up to 20, and level / 20 + 0 to 2 above. Its own comments quote the other rule | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #405 |
+| Rounding when a spell turns one vital into another | Half a point more is lost but not gained: 49 stamina lose 25, and 30 give 13. If there isn't room for everything, the loss is rounded down. That fits 327 of 327 casts of level I | Rounds both to the nearest even number, and the loss to the nearest if there isn't room. That fits 307 | `WorldObjects/WorldObject_Magic.cs`, `HandleCastSpell_Transfer` | #484 |
 | How much a healing kit heals | GDLE's amounts fit the heals in 90 captures | Other amounts, which don't fit. A comment there says that they still have to be found | `WorldObjects/Healer.cs`, `GetHealAmount` | #346 |
 | Time between dying and being back | 1.1 seconds in the middle, from 0.3 to 1.9 (84 deaths) | The whole animation and another second | `WorldObjects/Player_Death.cs` | #348 |
 
@@ -102,6 +103,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
+| What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #469 |
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
 
 ## Less certain
@@ -110,6 +112,8 @@ The captures are thin here, or something else could explain the difference.
 
 | What | Why we think so | ACE | PR |
 | --- | --- | --- | --- |
+| The same spell from another caster | Often "surpassing" itself: 5,689 texts such as "X cast Minor Focus on you, surpassing Minor Focus". The player's own spells always "refresh" themselves, 125,274 times. Why others' did either isn't known for sure | Always says "refreshing" | #482 |
+| Casting a spell again that's still there | Mostly got a layer of its own (9,331 times, against 1,796 on the old one), and the old one ran out by itself. We do as ACE does | Begins again on the old layer | #482 |
 | Fellows whose levels grow apart | In one capture, a leader and a fellow still shared when they were 11 levels apart | Decides again at each new level | #416 |
 | How Leadership grows with vassals | By 30% x vassals / 4 (at most 1) + 70% x the average days / 730 x the average hours / 720 of their oaths. That fits 10 patrons, but 30% and 70% are our fit, not published numbers | By vassals / 4 x both times, which always count as the longest | #462 |
 | Where new characters start in Sanamar | Only seen twice, both at another place than ACE World's two | About 2 m and 100 m away from there | #284 |

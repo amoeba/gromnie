@@ -243,6 +243,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
             gesture(Command::Twitch2, 0.025),
         ]),
         holds: Vec::new(),
+        quests: Vec::new(),
         icon: 0x1918,
         setup: 0x0200_05A7,
         motions: 0x0900_0080,

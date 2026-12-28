@@ -17,6 +17,7 @@ use super::Connection;
 use super::items::parse;
 use super::waking::time_left;
 use crate::components::{self, COMPONENTS};
+use crate::enchantments::Standing;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
 use crate::spells::SpellRecord;
@@ -209,16 +210,23 @@ impl Connection {
         let Some(mut landing) = landing else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
-        // Clients read packets in the order in which they're built. Mana comes first, then
-        // health.
-        let mut outputs = self.drain_mailbox();
+        // Clients read packets in the order in which they're built. Those who change their
+        // own health, stamina or mana stand first, and see the effect before they read
+        // about it. That's how most of 900 captured casts were.
+        let on_vitals = matches!(landing, Landing::Restored(..) | Landing::Moved(_));
+        let mut outputs = Vec::new();
+        if on_vitals {
+            outputs.extend(self.build_end_of_gesture(now));
+        }
+        // Mana comes first, then health.
+        outputs.extend(self.drain_mailbox());
         outputs.extend(self.burn_components(cast).await);
-        let mut is_refreshed = false;
+        let mut suffix = String::new();
         if landing == Landing::Enchanted {
             match self.enchant(&cast.spell).await {
-                Some((enchantment, refreshed)) => {
+                Some((enchantment, standing)) => {
                     outputs.extend(enchantment);
-                    is_refreshed = refreshed;
+                    suffix = self.describe_standing(&cast.spell, standing).await;
                 }
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
@@ -240,12 +248,27 @@ impl Connection {
                 None
             }
             Landing::Resisted(name) => Some(format!("{name} resists your spell")),
-            Landing::Healed(points) => Some(format!(
-                "You cast {spell} and restore {} of your health.",
+            Landing::Restored(points, vital) => Some(format!(
+                "You cast {spell} and restore {} of your {vital}.",
                 count(*points)
             )),
-            Landing::Enchanted => Some(cast_on(spell, "yourself", is_refreshed)),
-            Landing::Imperiled(name, is_refreshed) => Some(cast_on(spell, name, *is_refreshed)),
+            Landing::Moved([(lost, from), (gained, to)]) => {
+                // Also the two spaces are from the captures. They have no spell that gave
+                // nothing.
+                let lost = match lost {
+                    0 => format!("fail to affect your  {from}"),
+                    _ => format!("lose {} of {from}", count(*lost)),
+                };
+                Some(format!(
+                    "You cast {spell} on yourself and {lost} and also gain {} of {to}",
+                    count(*gained)
+                ))
+            }
+            Landing::Enchanted => Some(format!("You cast {spell} on yourself{suffix}")),
+            Landing::Imperiled(name, is_refreshed) => {
+                let suffix = is_refreshed.then(|| refreshing(spell)).unwrap_or_default();
+                Some(format!("You cast {spell} on {name}{suffix}"))
+            }
             Landing::Harmed(name, points, _) => Some(format!(
                 "With {spell} you drain {} of health from {name}.",
                 count(*points)
@@ -259,22 +282,21 @@ impl Connection {
                 count(*points)
             )),
         };
+        if on_vitals {
+            outputs.extend(self.build_effect(cast, &landing));
+        }
         if let Some(text) = text {
             outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
         }
         if let Landing::Harmed(.., Some(kill)) | Landing::Drained(.., Some(kill)) = &landing {
             outputs.extend(self.build_fight(Fight::Killed(kill.clone())));
         }
-        let stands = self.presence.as_ref().and_then(|it| it.end_pose(now));
-        // Those who heal or strengthen themselves see the effect first.
-        let effect_first = matches!(landing, Landing::Healed(_) | Landing::Enchanted);
-        if effect_first {
+        // Those who strengthen themselves see the effect first.
+        if landing == Landing::Enchanted {
             outputs.extend(self.build_effect(cast, &landing));
-        }
-        if let Some(state) = stands {
-            outputs.extend(self.build_own_motion(&state, &state.motion));
-        }
-        if !effect_first {
+            outputs.extend(self.build_end_of_gesture(now));
+        } else if !on_vitals {
+            outputs.extend(self.build_end_of_gesture(now));
             outputs.extend(self.build_effect(cast, &landing));
         }
         self.casting = Some(Casting {
@@ -282,6 +304,31 @@ impl Connection {
             ends_at: now + f64::from(cast.spell.recovers),
         });
         outputs
+    }
+
+    /// How the text about a spell that lasts goes on, because of others of its category.
+    async fn describe_standing(&mut self, spell: &SpellRecord, standing: Standing) -> String {
+        let (words, other) = match standing {
+            Standing::Alone => return String::new(),
+            Standing::Refreshes => return refreshing(&spell.name),
+            Standing::Surpasses(other) => ("surpassing", other),
+            Standing::SurpassedBy(other) => ("but it is surpassed by", other),
+        };
+        match self.world.spell(&*self.store, other).await {
+            Ok(Some(other)) => format!(", {words} {}", other.name),
+            // The operator can have removed it since.
+            Ok(None) => String::new(),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR spells: {err}"));
+                String::new()
+            }
+        }
+    }
+
+    fn build_end_of_gesture(&mut self, now: f64) -> Vec<Vec<u8>> {
+        let stands = self.presence.as_ref().and_then(|it| it.end_pose(now));
+        let motion = stands.map(|state| self.build_own_motion(&state, &state.motion));
+        motion.unwrap_or_default()
     }
 
     /// What the caster sees or hears of how the spell went.
@@ -354,12 +401,7 @@ impl Connection {
     }
 }
 
-/// What casters read about a spell that lasts.
-fn cast_on(spell: &str, target: &str, is_refreshed: bool) -> String {
-    let refreshing = if is_refreshed {
-        format!(", refreshing {spell}")
-    } else {
-        String::new()
-    };
-    format!("You cast {spell} on {target}{refreshing}")
+/// How the text goes on if the target had the spell already.
+fn refreshing(spell: &str) -> String {
+    format!(", refreshing {spell}")
 }

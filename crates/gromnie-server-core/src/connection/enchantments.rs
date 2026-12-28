@@ -16,12 +16,10 @@ use asheron_rs::types::{
 use super::Connection;
 use super::kills::RETRY_AFTER;
 use super::waking::time_left;
-use crate::enchantments::{Change, Enchantment, Enchantments};
+use crate::enchantments::{Change, Enchantment, Enchantments, Standing};
 use crate::experience::CharacterStats;
 use crate::spells::SpellRecord;
 
-/// The layer of a spell. Retail counted up while several of one category were there.
-const LAYER: u16 = 1;
 /// What retail sent as the limit for spells that don't degrade.
 const NO_LIMIT: f32 = -666.0;
 
@@ -43,8 +41,11 @@ impl Connection {
     }
 
     /// Put a spell on the player's own character, and store that. Returns what the
-    /// client is told, and whether the spell was there already. `None` if that fails.
-    pub(super) async fn enchant(&mut self, spell: &SpellRecord) -> Option<(Vec<Vec<u8>>, bool)> {
+    /// client is told, and how the spell gets along with others. `None` if that fails.
+    pub(super) async fn enchant(
+        &mut self,
+        spell: &SpellRecord,
+    ) -> Option<(Vec<Vec<u8>>, Standing)> {
         let _locks = self.lock_items(None).await?;
         let presence = self.presence.as_ref()?;
         // A death has to be stored first, as that ends all spells.
@@ -53,8 +54,9 @@ impl Connection {
         }
         let (id, _) = self.actor_identity();
         let age = presence.age((self.now_fn)())?;
-        let change = |stats: &mut CharacterStats| stats.enchantments.add(spell, id, age);
-        let (stats, (enchantment, is_refreshed)) = self.update_stats(id, change).await?;
+        let enchantment = Enchantment::cast(spell, id, age);
+        let change = |stats: &mut CharacterStats| stats.enchantments.add(enchantment.clone());
+        let (stats, (enchantment, standing)) = self.update_stats(id, change).await?;
         if let Some(presence) = &self.presence {
             presence.set_stats((self.now_fn)(), &stats);
         }
@@ -62,7 +64,7 @@ impl Connection {
             enchantment: to_client(&enchantment, age),
         };
         let outputs = self.build_event(GameEvent::MagicUpdateEnchantment, &content);
-        Some((outputs, is_refreshed))
+        Some((outputs, standing))
     }
 
     /// End the spells that ran out. If the store fails, that's for later.
@@ -88,7 +90,7 @@ impl Connection {
         let mut outputs = Vec::new();
         for spell in ended {
             let content = MagicRemoveEnchantment {
-                spell_id: layered(spell, LAYER),
+                spell_id: layered(spell.spell, spell.layer),
             };
             outputs.extend(self.build_event(GameEvent::MagicRemoveEnchantment, &content));
             outputs.extend(self.build_sound_of(id, Sound::SpellExpire, 1.0));
@@ -107,16 +109,20 @@ fn layered(spell: u16, layer: u16) -> LayeredSpellId {
 /// For a character that has been played for `age` seconds.
 fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
     let Change { key, points, .. } = enchantment.change;
-    let left = enchantment.until.saturating_sub(age);
     let duration = f64::from(enchantment.duration);
+    // Retail sent these for a spell without an end.
+    let (start_time, duration) = enchantment.until.map_or((0.0, -1.0), |until| {
+        let left = f64::from(until.saturating_sub(age));
+        // How long ago it began, below 0
+        ((left - duration).min(0.0), duration)
+    });
     EnchantmentData {
-        id: layered(enchantment.spell, LAYER),
+        id: layered(enchantment.spell, enchantment.layer),
         spell_category: SpellCategory::try_from(enchantment.category)
             .unwrap_or(SpellCategory::Undef),
         has_equipment_set: 1,
         power_level: enchantment.power,
-        // How long ago it began, below 0
-        start_time: (f64::from(left) - duration).min(0.0),
+        start_time,
         duration,
         caster_id: ObjectId(enchantment.caster),
         degrade_modifier: 0.0,

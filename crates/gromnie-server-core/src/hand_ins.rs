@@ -14,7 +14,7 @@ use crate::items::store::{
     self as items, Moved, MovedRow, change_items, has_all, move_parameters, remove_gone,
 };
 use crate::npcs::table_name;
-use crate::stamps::{StampChange, has_stamp, record};
+use crate::stamps::{Stamp, StampChange, erase, has_stamp, record};
 use crate::store::StoreError;
 
 /// Everything that changes when an NPC takes an item or gives a reward, for `Store::hand_in`: all of it
@@ -33,9 +33,22 @@ pub struct HandIn {
 }
 
 impl HandIn {
-    /// The stamps that the character gets.
+    /// The stamps that the character gets or loses.
     pub fn stamps(&self) -> [Option<&StampChange>; 2] {
         [self.deal.change().stamp(), self.second_stamp.as_ref()]
+    }
+
+    /// Those that they get, with the quest of each.
+    pub fn new_stamps(&self) -> [Option<(&str, Stamp)>; 2] {
+        self.stamps()
+            .map(|change| change.and_then(|it| Some((it.quest.as_str(), it.after?))))
+    }
+
+    /// The quests of those that they lose.
+    pub fn erased(&self) -> [Option<&str>; 2] {
+        let erased = |change: &StampChange| change.after.is_none();
+        self.stamps()
+            .map(|change| change.filter(|it| erased(it)).map(|it| it.quest.as_str()))
     }
 }
 
@@ -47,13 +60,13 @@ pub fn marked(stats: &str) -> String {
 
 /// Statements that have to run in one transaction, in this order. The first replaces
 /// the stats, if everything is still as it was before. The others only do
-/// something after that: stamping the character, giving a contract, changing the items,
+/// something after that: stamping the character, erasing stamps, giving a contract, changing the items,
 /// which returns a `MovedRow` for each, removing what's gone, and removing the mark from the stats.
 ///
 /// The mark is there because the new stats alone don't prove anything. Someone who
 /// hands in two items at once gets the same ones for either.
 ///
-/// Parameters: `?1` is the character's ID in all but the fifth, which has none.
+/// Parameters: `?1` is the character's ID in all but the sixth, which has none.
 ///
 /// 1. The text of the old stats, the marked new ones, the first two of
 ///    `item_parameters`, and for each of both stamps: the quest, and how often and when in
@@ -61,10 +74,12 @@ pub fn marked(stats: &str) -> String {
 ///    such stamp to give. Returns a row if it did something.
 /// 2. The marked stats, the quest, and how often and when in the new stamp, or three
 ///    nulls. This one has to run for each of both stamps.
-/// 3. The marked stats, and the contract or null.
-/// 4. The marked stats, and all three of `item_parameters`.
-/// 6. The marked stats, and the new ones without the mark.
-pub fn hand_in(prefix: Option<&str>) -> [String; 6] {
+/// 3. The marked stats, and for each of both stamps: the quest if that stamp is erased, or
+///    null.
+/// 4. The marked stats, and the contract or null.
+/// 5. The marked stats, and all three of `item_parameters`.
+/// 7. The marked stats, and the new ones without the mark.
+pub fn hand_in(prefix: Option<&str>) -> [String; 7] {
     let stats = table_name(prefix, "character_stats");
     let had_all = has_all(prefix, "?4", "?5");
     let had_stamp = has_stamp(prefix, ["?6", "?7", "?8"]);
@@ -80,6 +95,7 @@ pub fn hand_in(prefix: Option<&str>) -> [String; 6] {
             ["?3", "?4", "?5"],
             &format!("?3 IS NOT NULL AND {is_marked}"),
         ),
+        erase(prefix, ["?3", "?4"], &is_marked),
         contracts::give(prefix, "?3", &is_marked),
         change_items(prefix, ["?3", "?4", "?5"], &is_marked),
         remove_gone(prefix),
@@ -93,7 +109,7 @@ pub fn item_parameters(character_id: u32, hand_in: &HandIn) -> [String; 3] {
 }
 
 /// What came of `hand_in`: whether its first statement returned a row, and what
-/// the fourth did. `None` if something wasn't as it was before.
+/// the fifth did. `None` if something wasn't as it was before.
 pub fn handed_in(
     hand_in: &HandIn,
     is_marked: bool,

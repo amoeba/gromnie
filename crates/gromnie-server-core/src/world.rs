@@ -462,6 +462,9 @@ struct Session {
     has_players_news: bool,
     /// When to look for players again, even if there's no news.
     look_again_at: Option<f64>,
+    /// The quests that it has a stamp for, which decide whose kills count. It's not told about
+    /// stamps for items from the ground, since those quests don't count any.
+    quests: BTreeSet<String>,
     /// Who was hidden by teleporting out of this player's sight since the last
     /// look. They can show again by the time of the next one.
     left_behind_by: BTreeSet<u32>,
@@ -841,6 +844,7 @@ impl World {
                 mailbox: sender,
                 has_players_news: false,
                 look_again_at: None,
+                quests: BTreeSet::new(),
                 left_behind_by: BTreeSet::new(),
                 friends: friends::Friends::new(),
                 appears_offline: stats.appear_offline,

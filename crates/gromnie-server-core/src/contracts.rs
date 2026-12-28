@@ -108,6 +108,11 @@ impl Tracker {
         }
     }
 
+    /// The quests that the character has a stamp for.
+    pub(crate) fn quests(&self) -> &BTreeSet<String> {
+        &self.quests
+    }
+
     pub(crate) fn contracts(&self) -> impl Iterator<Item = (&Arc<Contract>, ContractStage)> {
         let contracts = self.contracts.values();
         contracts.map(|contract| (contract, self.stage(contract)))
@@ -135,15 +140,26 @@ impl Tracker {
     /// The client hears about this stamp. Returns the contracts that it's for, in the
     /// order of their numbers, with their stages.
     pub(crate) fn stamp(&mut self, quest: String) -> Vec<(Arc<Contract>, ContractStage)> {
+        self.quests.insert(quest.clone());
+        self.about(&quest)
+    }
+
+    /// The same for one that the character lost.
+    pub(crate) fn erase(&mut self, quest: &str) -> Vec<(Arc<Contract>, ContractStage)> {
+        self.quests.remove(quest);
+        self.about(quest)
+    }
+
+    /// The contracts that this quest is for, with their stages.
+    fn about(&self, quest: &str) -> Vec<(Arc<Contract>, ContractStage)> {
         let contracts = self.contracts.values();
         let about = contracts.filter(|it| it.started == quest || it.finished == quest);
-        let about: Vec<_> = about.cloned().collect();
-        self.quests.insert(quest);
+        let about = about.cloned();
         let with_stage = |contract: Arc<Contract>| {
             let stage = self.stage(&contract);
             (contract, stage)
         };
-        about.into_iter().map(with_stage).collect()
+        about.map(with_stage).collect()
     }
 
     /// Whether the client has it.
@@ -302,6 +318,9 @@ mod tests {
         assert_eq!(numbers(tracker.stamp(BARTENDER_QUEST.into())), both);
         let done = [(PATHWARDEN, Done as u32)];
         assert_eq!(numbers(tracker.stamp(PATHWARDEN_QUEST.into())), done);
+        let undone = [(PATHWARDEN, InProgress as u32)];
+        assert_eq!(numbers(tracker.erase(PATHWARDEN_QUEST)), undone);
+        assert_eq!(numbers(tracker.erase("Other")), []);
         // The stamp for being done counts, whatever else someone did.
         let mut late = Tracker::default();
         late.stamp(BARTENDER_QUEST.into());

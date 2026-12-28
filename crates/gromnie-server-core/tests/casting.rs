@@ -8,10 +8,10 @@ use std::io::Cursor;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    AttackHeight, ChatFragmentType, CombatMode, Command, CurVitalId, EnchantmentRegistryFlags,
-    EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent, ItemType, MovementOption,
-    PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory, StanceMode,
-    WeaponHighlightMask, WeenieError, WeenieErrorWithString,
+    AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command, CurVitalId,
+    EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent,
+    ItemType, MovementOption, PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory,
+    StanceMode, WeaponHighlightMask, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -60,6 +60,12 @@ const SHOCK_WAVE: u32 = 64;
 const INVULNERABILITY: u32 = 18;
 const IMPERIL: u32 = 25;
 const BLOOD_DRINKER: u32 = 35;
+const FOCUS: u32 = 1421;
+const WILLPOWER: u32 = 1445;
+const REVITALIZE: u32 = 1177;
+const HEALTH_TO_MANA: u32 = 1278;
+const STAMINA_TO_HEALTH: u32 = 1664;
+const STAMINA_TO_MANA: u32 = 1676;
 /// Flame Bolt I, which nobody can cast yet.
 const FLAME_BOLT: u32 = 27;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -236,6 +242,18 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyInt::WeaponAuraDamage as u32,
             2.0,
         ),
+        FOCUS => (
+            SpellCategory::FocusRaising,
+            EnchantmentTypeFlags::ATTRIBUTE,
+            AttributeId::Focus as u32,
+            10.0,
+        ),
+        WILLPOWER => (
+            SpellCategory::SelfRaising,
+            EnchantmentTypeFlags::ATTRIBUTE,
+            AttributeId::Self_ as u32,
+            10.0,
+        ),
         other => panic!("{other}"),
     };
     assert_eq!(enchantment.id.layer, 1);
@@ -274,7 +292,7 @@ fn dummy() -> MonsterRecord {
 }
 
 /// Someone who knows all spells, and is so good at magic that nothing goes wrong. They
-/// have 50 of 505 health, and 50 mana.
+/// have 50 of 550 health, and 50 mana.
 fn wizard() -> CharacterStats {
     let mut stats = CharacterStats::new();
     // Endurance, focus and self
@@ -299,6 +317,12 @@ fn wizard() -> CharacterStats {
         INVULNERABILITY,
         IMPERIL,
         BLOOD_DRINKER,
+        FOCUS,
+        WILLPOWER,
+        REVITALIZE,
+        STAMINA_TO_MANA,
+        HEALTH_TO_MANA,
+        STAMINA_TO_HEALTH,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -645,24 +669,156 @@ async fn heal_self_gives_health_back() {
     let begins = [words, Gesture(me, Command::MagicSelfHeart)];
     assert_eq!(mage.cast(HEAL_SELF, me).await, begins);
     let told = mage.wait(0.37).await;
-    let Says(_, text) = &told[2] else {
+    let Says(_, text) = &told[4] else {
         panic!("{told:?}");
     };
     let start = "You cast Heal Self I and restore ";
     let healed = number(text, start, " points of your health.");
     assert!((10..=25).contains(&healed), "{healed}");
     let expected = [
+        Stands(me, StanceMode::Magic),
         Vital(CurVitalId::CurrentMana, 35),
         Vital(CurVitalId::CurrentHealth, 50 + healed),
-        Says(MAGIC, text.clone()),
         Effect(me, 0x1F, 0.0),
-        Stands(me, StanceMode::Magic),
+        Says(MAGIC, text.clone()),
     ];
     assert_eq!(told, expected);
     assert_eq!(mage.wait(1.21).await, [Done(WeenieError::None)]);
 
     // The client can also cast it without a target.
     assert_eq!(mage.send(cast_untargeted(HEAL_SELF)).await, begins);
+}
+
+/// Someone like the wizard, but with these points of health, stamina and mana.
+fn with_vitals(vitals: [u32; 3]) -> CharacterStats {
+    let mut stats = wizard();
+    for (vital, points) in stats.vitals.iter_mut().zip(vitals) {
+        vital.current = points;
+    }
+    stats
+}
+
+#[tokio::test]
+async fn revitalize_self_gives_stamina_back() {
+    let mut mage = Mage::ready(with_vitals([50; 3]), &[]).await;
+    let me = mage.me;
+    let words = Words(me, "Malar Zhavik".into());
+    let begins = [words, Gesture(me, Command::MagicSelfHeart)];
+    assert_eq!(mage.cast(REVITALIZE, me).await, begins);
+    let told = mage.wait(0.37).await;
+    let Says(_, text) = &told[4] else {
+        panic!("{told:?}");
+    };
+    let start = "You cast Revitalize Self I and restore ";
+    let restored = number(text, start, " points of your stamina.");
+    assert!((15..=35).contains(&restored), "{restored}");
+    let expected = [
+        Stands(me, StanceMode::Magic),
+        Vital(CurVitalId::CurrentMana, 35),
+        Vital(CurVitalId::CurrentStamina, 50 + restored),
+        Effect(me, 0x23, 0.0),
+        Says(MAGIC, text.clone()),
+    ];
+    assert_eq!(told, expected);
+    assert_eq!(mage.wait(1.21).await, [Done(WeenieError::None)]);
+}
+
+#[tokio::test]
+async fn casters_turn_one_vital_into_another() {
+    use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
+    // Half of 95 is 48, and nine tenths of that are 43. Nobody loses more than 50.
+    let cases = [
+        (
+            STAMINA_TO_MANA,
+            [500, 95, 50],
+            ("Puish Zharil", 0x4C),
+            vec![Vital(CurrentStamina, 47), Vital(CurrentMana, 83)],
+            "Stamina to Mana Self I on yourself and lose 48 points of stamina and also gain 43 points of mana",
+        ),
+        (
+            HEALTH_TO_MANA,
+            [300, 95, 50],
+            ("Puish Zhafeth", 0x4A),
+            vec![Vital(CurrentHealth, 250), Vital(CurrentMana, 85)],
+            "Health to Mana Self I on yourself and lose 50 points of health and also gain 45 points of mana",
+        ),
+        (
+            STAMINA_TO_HEALTH,
+            [100, 30, 50],
+            ("Puish Zhasith", 0x4B),
+            vec![
+                Vital(CurrentMana, 40),
+                Vital(CurrentStamina, 15),
+                Vital(CurrentHealth, 113),
+            ],
+            "Stamina to Health Self I on yourself and lose 15 points of stamina and also gain 13 points of health",
+        ),
+    ];
+    for (spell, vitals, (words, script), changes, text) in cases {
+        let mut mage = Mage::ready(with_vitals(vitals), &[]).await;
+        let me = mage.me;
+        let begins = [
+            Words(me, words.into()),
+            Gesture(me, Command::MagicSelfHeart),
+        ];
+        assert_eq!(mage.cast(spell, me).await, begins);
+        let mut expected = vec![Stands(me, StanceMode::Magic)];
+        expected.extend(changes);
+        expected.push(Effect(me, script, 0.0));
+        expected.push(Says(MAGIC, format!("You cast {text}")));
+        assert_eq!(mage.wait(0.37).await, expected);
+        assert_eq!(mage.wait(1.21).await, [Done(WeenieError::None)]);
+    }
+}
+
+#[tokio::test]
+async fn turning_vitals_stops_when_there_is_no_room() {
+    // They can have 550 health.
+    let lost = "You cast Stamina to Health Self I on yourself and lose";
+    let failed = "You cast Stamina to Health Self I on yourself and fail to affect your  stamina";
+    for (health, text) in [
+        (
+            515,
+            format!("{lost} 38 points of stamina and also gain 35 points of health"),
+        ),
+        (
+            549,
+            format!("{lost} 1 point of stamina and also gain 1 point of health"),
+        ),
+        (550, format!("{failed} and also gain 0 points of health")),
+    ] {
+        let mut mage = Mage::ready(with_vitals([health, 180, 50]), &[]).await;
+        mage.cast(STAMINA_TO_HEALTH, mage.me).await;
+        let told = mage.wait(0.37).await;
+        assert_eq!(told.last(), Some(&Says(MAGIC, text)));
+    }
+}
+
+#[tokio::test]
+async fn nobody_dies_from_turning_their_health_into_mana() {
+    let mut mage = Mage::ready(with_vitals([1, 50, 50]), &[]).await;
+    mage.cast(HEALTH_TO_MANA, mage.me).await;
+    let text = "You cast Health to Mana Self I on yourself and fail to affect your  health and also gain 0 points of mana";
+    let expected = [
+        Stands(mage.me, StanceMode::Magic),
+        Vital(CurVitalId::CurrentMana, 40),
+        Effect(mage.me, 0x4A, 0.0),
+        Says(MAGIC, text.into()),
+    ];
+    assert_eq!(mage.wait(0.37).await, expected);
+}
+
+#[tokio::test]
+async fn spells_on_ones_own_vitals_are_not_for_others() {
+    let mut mage = Mage::ready(wizard(), &[dummy()]).await;
+    for (spell, name) in [
+        (REVITALIZE, "Revitalize Self I"),
+        (HEALTH_TO_MANA, "Health to Mana Self I"),
+    ] {
+        let text = format!("{name} cannot be cast on Drudge Skulker.");
+        let told = mage.cast(spell, dummy().id).await;
+        assert_eq!(told, [Status(text), Done(WeenieError::None)]);
+    }
 }
 
 #[tokio::test]
@@ -1106,7 +1262,7 @@ async fn some_spells_cannot_be_cast() {
     for left in [35, 20, 5] {
         mage.cast(HEAL_SELF, me).await;
         let told = answers(&mage.ari.wake().await);
-        assert_eq!(told[0], Vital(CurVitalId::CurrentMana, left));
+        assert_eq!(told[1], Vital(CurVitalId::CurrentMana, left));
         mage.ari.wake().await;
     }
     let tired = error(WeenieError::YouDontHaveEnoughManaToCast);
@@ -1633,6 +1789,87 @@ async fn invulnerability_self_lasts_for_half_an_hour() {
 
     let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
     assert_eq!(stats.enchantments, Default::default());
+}
+
+#[tokio::test]
+async fn spells_raise_attributes_and_what_depends_on_them() {
+    // Focus and Self are the last two.
+    for (spell, attribute, name, words, script) in [
+        (FOCUS, 4, "Focus Self I", "Malar Caril", 0x10),
+        (WILLPOWER, 5, "Willpower Self I", "Malar Casith", 0x0E),
+    ] {
+        let mut mage = Mage::ready(wizard(), &[]).await;
+        let me = mage.me;
+        let begins = [Words(me, words.into()), Gesture(me, Command::MagicSelfHead)];
+        assert_eq!(mage.cast(spell, me).await, begins);
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 35),
+            Enchanted(spell, 1800.0, 0.0),
+            Says(MAGIC, format!("You cast {name} on yourself")),
+            Effect(me, script, 0.0),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.wait(0.45).await, expected);
+
+        let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+        let before = wizard();
+        // The client adds the spell itself.
+        assert_eq!(stats.attributes, before.attributes);
+        let more_mana = if attribute == 5 { 10 } else { 0 };
+        assert_eq!(stats.max_vital(2), before.max_vital(2) + more_mana);
+        // Magic takes a quarter of both.
+        let life = skills::info(SkillId::LifeMagic as u32).unwrap();
+        let [now, then] = [&stats, &before].map(|it| it.skill_level(life).unwrap());
+        assert!((2..=3).contains(&(now - then)), "{then} {now}");
+    }
+}
+
+/// What the client shows in its chat.
+fn texts(received: &[Received]) -> Vec<String> {
+    let is_text = |opcode| opcode == S2CMessage::CommunicationTextboxString as u32;
+    let texts = received.iter().filter(|(opcode, _)| is_text(*opcode));
+    let texts = texts.map(|(_, payload)| read::<CommunicationTextboxString>(payload).text);
+    texts.collect()
+}
+
+#[tokio::test]
+async fn casters_read_which_spell_of_a_category_works() {
+    // Willpower Self I is a better Focus Self I now.
+    let better = |spell: &mut SpellRecord| {
+        spell.loss = 0.0;
+        spell.mana = 5;
+        if u32::from(spell.id) == WILLPOWER {
+            spell.category = SpellCategory::FocusRaising as u16;
+            spell.stat_key = AttributeId::Focus as u32;
+            spell.power = 2;
+            spell.points = 20.0;
+        }
+    };
+    let store = MemoryStore::new().with_spells(spells(better));
+    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let me = mage.me;
+    let focus = "You cast Focus Self I on yourself";
+    let willpower = "You cast Willpower Self I on yourself";
+    let surpassed = format!("{focus}, but it is surpassed by Willpower Self I");
+    for (spell, text) in [
+        (FOCUS, focus.to_string()),
+        (FOCUS, format!("{focus}, refreshing Focus Self I")),
+        (WILLPOWER, format!("{willpower}, surpassing Focus Self I")),
+        (FOCUS, surpassed),
+        (
+            WILLPOWER,
+            format!("{willpower}, refreshing Willpower Self I"),
+        ),
+    ] {
+        mage.cast(spell, me).await;
+        assert_eq!(texts(&mage.ari.wake().await), [text]);
+        mage.ari.wake().await;
+    }
+    let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+    let life = skills::info(SkillId::LifeMagic as u32).unwrap();
+    let [now, then] = [&stats, &wizard()].map(|it| it.skill_level(life).unwrap());
+    assert_eq!(now - then, 5, "a quarter of 20");
 }
 
 /// Brogord's Axe

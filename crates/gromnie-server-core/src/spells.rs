@@ -8,14 +8,15 @@
 use std::collections::BTreeSet;
 
 use asheron_rs::enums::{
-    Command, EnchantmentTypeFlags, PropertyInt, SkillAdvancementClass, SkillId,
-    SpellBookFilterOptions, SpellCategory,
+    AttributeId, Command, CurVitalId, EnchantmentTypeFlags, PropertyInt, SkillAdvancementClass,
+    SkillId, SpellBookFilterOptions, SpellCategory,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::bolts;
 use crate::emotes::Pose;
 use crate::enchantments::Change;
+use crate::experience::find_vital;
 use crate::npcs::{ANY, Column, table, table_name};
 use crate::skills::{self, Skills};
 
@@ -60,12 +61,16 @@ pub struct SpellRecord {
     pub recovers: f32,
     /// The number of ACE's `PlayScript` for what everyone sees on the target.
     pub script: u32,
-    /// How many points it heals or takes. If it drains, the second is the limit for
-    /// both what the target loses and what the caster gets.
+    /// How many points it gives or takes. If it moves them from one vital to another, the
+    /// second is the limit for both what one loses and what the other gets.
     pub least: u32,
     pub most: u32,
-    /// If it drains: which part of the target's health it takes, and how much of that
-    /// the caster gets.
+    /// `CurVitalId`: which vital of the caster gets something, and which one it's taken
+    /// from. 0 for spells that don't need this.
+    pub vital: u32,
+    pub from_vital: u32,
+    /// If it moves points: which part of the vital it takes, and how much of that the
+    /// other gets.
     pub share: f32,
     pub returns: f32,
     /// If it throws a bolt: the number of the bolt's definition.
@@ -75,7 +80,7 @@ pub struct SpellRecord {
     /// For how many seconds.
     pub lasts: u32,
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
-    /// number, and for the damage of a weapon, that of `PropertyInt::WeaponAuraDamage`.
+    /// number, for an attribute that of `AttributeId`, and for the damage of a weapon, that of `PropertyInt::WeaponAuraDamage`.
     pub stat: u32,
     pub stat_key: u32,
     /// How much it adds, or takes if it's below 0.
@@ -85,37 +90,49 @@ pub struct SpellRecord {
 /// What a spell does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SpellEffect {
-    /// Gives the caster health.
-    HealSelf = 1,
+    /// Gives the caster health, stamina or mana.
+    RestoreSelf = 1,
     /// Takes health from someone else.
     Harm = 2,
     /// The same, and gives it to the caster.
     DrainHealth = 3,
     /// Throws a bolt that hurts someone else.
     Bolt = 4,
-    /// Changes one of the caster's skills, or the damage of their weapons, for some time.
+    /// Changes one of the caster's skills or attributes, or the damage of their weapons, for
+    /// some time.
     EnchantSelf = 5,
     /// Changes the armor of someone else for some time.
     Imperil = 6,
+    /// Turns one of the caster's vitals into another.
+    MoveOwn = 7,
 }
 
-/// `SkillUpYellow`, `HealthUpRed`, `HealthDownRed`, `ShieldDownGrey` and `EnchantUpRed` in
-/// ACE's `PlayScript`. asheron-rs has no names for these.
+/// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `HealthUpRed`, `HealthDownRed`,
+/// `HealthUpYellow`, `ShieldDownGrey`, `EnchantUpRed`, `SwapHealth_Red_To_Blue`,
+/// `SwapHealth_Yellow_To_Red` and `SwapHealth_Yellow_To_Blue` in ACE's `PlayScript`.
+/// asheron-rs has no names for these.
+const ATTRIBUTE_UP_BLUE: u32 = 0x0E;
+const ATTRIBUTE_UP_PURPLE: u32 = 0x10;
 const SKILL_UP_YELLOW: u32 = 0x16;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
+const STAMINA_UP: u32 = 0x23;
 const SHIELD_DOWN_GREY: u32 = 0x38;
 const ENCHANT_UP_RED: u32 = 0x39;
+const HEALTH_TO_MANA: u32 = 0x4A;
+const STAMINA_TO_HEALTH: u32 = 0x4B;
+const STAMINA_TO_MANA: u32 = 0x4C;
 
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
 /// How far away the target of any spell can be, in meters: ACE's
 /// `MaxRadarRange_Outdoors`.
 const FARTHEST: i32 = 75;
-/// Aura of Blood Drinker Self I, which no new character knows.
 const BLOOD_DRINKER: u16 = 35;
 /// Impenetrability II, which makes an item's armor better while someone wears it.
 const IMPENETRABILITY: u16 = 1482;
+/// How many of the spells in `temporary` a new character can know. They come first.
+const STARTING: u32 = 19;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -124,17 +141,29 @@ const MAX_LASTS: u32 = 86_400;
 impl SpellRecord {
     /// What casting it does, and how that looks. `None` if nobody can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
-        use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, HealSelf, Imperil};
-        let effects = [HealSelf, Harm, DrainHealth, Bolt, EnchantSelf, Imperil];
+        use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, Imperil, MoveOwn, RestoreSelf};
+        let effects = [
+            RestoreSelf,
+            Harm,
+            DrainHealth,
+            Bolt,
+            EnchantSelf,
+            Imperil,
+            MoveOwn,
+        ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
             Bolt => self.bolt().is_some(),
             EnchantSelf => {
                 let change = self.change();
-                (change.is_of_skill() || change.is_of_weapon()) && self.lasts > 0
+                let is_known =
+                    change.is_of_skill() || change.is_of_attribute() || change.is_of_weapon();
+                is_known && self.lasts > 0
             }
             Imperil => self.change().is_of_armor() && self.lasts > 0,
-            HealSelf | Harm | DrainHealth => true,
+            RestoreSelf => find_vital(self.vital).is_some(),
+            MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
+            Harm | DrainHealth => true,
         };
         if !is_complete {
             return None;
@@ -154,6 +183,11 @@ impl SpellRecord {
             key: self.stat_key,
             points: self.points.round() as i32,
         }
+    }
+
+    /// The vital that it takes from, and the one that gets it, as in `find_vital`.
+    pub(crate) fn moves(&self) -> Option<[(usize, &'static str); 2]> {
+        Some([find_vital(self.from_vital)?, find_vital(self.vital)?])
     }
 
     /// How far away the target can be for someone with this much skill, in meters (ACE's
@@ -181,25 +215,35 @@ impl SpellRecord {
         skills::magic_chance(skill, self.power)
     }
 
-    /// The points of health that it gives or takes this time.
+    /// The points that it gives or takes this time.
     pub(crate) fn points(&self, roll: f64) -> u32 {
         let more = f64::from(self.most.saturating_sub(self.least)) + 1.0;
         self.least + (roll * more) as u32
     }
 
-    /// How much health the target loses and the caster gets, if the target has
-    /// `health` and the caster misses `missing` (ACE's `HandleCastSpell_Transfer` in
-    /// `WorldObject_Magic.cs`). Nobody loses more than the caster can use.
-    pub(crate) fn drained(&self, health: u32, missing: u32) -> [u32; 2] {
+    /// How much a vital that has `points` loses, and how much another gets that misses
+    /// `missing` (ACE's `HandleCastSpell_Transfer` in `WorldObject_Magic.cs`). Nobody loses
+    /// more than the other can use.
+    ///
+    /// The rounding isn't ACE's, but fits 327 of 327 captured spells of level I that turned
+    /// one of the caster's vitals into another: half a point more is lost, but not gained,
+    /// and if there isn't room for everything, the loss is rounded down. No capture shows
+    /// what both sides of Drain Health Other had, so its loss is rounded as in ACE.
+    pub(crate) fn moved(&self, points: u32, missing: u32) -> [u32; 2] {
         let limit = f64::from(self.most);
-        let taken = (f64::from(health) * f64::from(self.share)).round();
+        let taken = (f64::from(points) * f64::from(self.share)).round();
         let taken = taken.min(limit);
-        let gained = (taken * f64::from(self.returns)).round();
+        let gained = (taken * f64::from(self.returns) - 0.5).ceil().max(0.0);
         let room = f64::from(missing).min(limit);
         if gained <= room {
             return [taken as u32, gained as u32];
         }
-        [(taken * room / gained).round() as u32, room as u32]
+        let taken = taken * room / gained;
+        let taken = match self.effect == SpellEffect::MoveOwn as u32 {
+            true => taken.floor(),
+            false => taken.round(),
+        };
+        [taken as u32, room as u32]
     }
 }
 
@@ -290,12 +334,12 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. The last two aren't among them:
-/// Aura of Blood Drinker Self I has to be learned from its scroll, and nobody can cast
-/// Impenetrability II, which only items have.
+/// Item Enchantment and Void Magic had some too. The last six aren't among them: five have
+/// to be learned from their scrolls, and nobody can cast Impenetrability II, which only
+/// items have.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 21] {
+pub fn temporary() -> [SpellRecord; 25] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -323,6 +367,10 @@ pub fn temporary() -> [SpellRecord; 21] {
         (1445, "Willpower Self I", Creature, Specialized),
         (653, "Mana Conversion Mastery Self I", Creature, Specialized),
         (BLOOD_DRINKER, "Aura of Blood Drinker Self I", Item, Trained),
+        (1177, "Revitalize Self I", Life, Trained),
+        (1278, "Health to Mana Self I", Life, Trained),
+        (1664, "Stamina to Health Self I", Life, Trained),
+        (1676, "Stamina to Mana Self I", Life, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
@@ -332,10 +380,7 @@ pub fn temporary() -> [SpellRecord; 21] {
             name: name.into(),
             skill: skill as u32,
             training: training as u32,
-            place: match id {
-                BLOOD_DRINKER | IMPENETRABILITY => 0,
-                _ => place,
-            },
+            place: if place > STARTING { 0 } else { place },
             ..SpellRecord::default()
         })
     })
@@ -348,30 +393,97 @@ pub fn temporary() -> [SpellRecord; 21] {
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
 /// else followed at once. Those of Shock Wave I are from 76 bolts of level I, those of
-/// Invulnerability Self I from 30 other spells of level I on the caster, and those of
+/// Invulnerability Self I, Focus Self I and Willpower Self I from 30 other spells of level I
+/// on the caster, and those of
 /// Imperil Other I from about 200 spells with the same gesture. Aura of Blood Drinker Self I
 /// has the gesture and the times of Invulnerability Self I, which the one cast of it in the
-/// captures fits: 0.44 and 1.06.
+/// captures fits: 0.44 and 1.06. Revitalize Self I and the three that turn one vital into
+/// another have those of Heal Self I, which fits 668 casts: 0.37 or 0.38, then 1.15 to 1.24.
 ///
 /// For a spell that only items have, it's what the spell changes. In the captures, the armor of
 /// items with Impenetrability II was 50 better while it worked.
 fn castable(spell: SpellRecord) -> SpellRecord {
-    use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, HealSelf, Imperil};
-    match spell.id {
-        6 => SpellRecord {
-            effect: HealSelf as u32,
+    use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
+    use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, Imperil, MoveOwn, RestoreSelf};
+    // What the spells on the caster's own vitals have in common.
+    let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
+        effect: effect as u32,
+        loss: 0.01,
+        power: 1,
+        words: words.into(),
+        gesture: Command::MagicSelfHeart as u32,
+        lands: 0.37,
+        recovers: 1.21,
+        vital: vital as u32,
+        ..spell
+    };
+    let moving = |from: CurVitalId, to, words, script, spell| SpellRecord {
+        mana: 10,
+        script,
+        most: 50,
+        from_vital: from as u32,
+        share: 0.5,
+        returns: 0.9,
+        ..on_vitals(MoveOwn, words, to, spell)
+    };
+    let on_attribute =
+        |attribute: AttributeId, category: SpellCategory, words: &str, script, spell| SpellRecord {
+            effect: EnchantSelf as u32,
             mana: 15,
             loss: 0.01,
             power: 1,
-            words: "Malar Zhapaj".into(),
-            gesture: Command::MagicSelfHeart as u32,
-            lands: 0.37,
-            recovers: 1.21,
+            words: words.into(),
+            gesture: Command::MagicSelfHead as u32,
+            lands: 0.45,
+            recovers: 1.08,
+            script,
+            category: category as u16,
+            lasts: 1800,
+            stat: (EnchantmentTypeFlags::ATTRIBUTE
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            stat_key: attribute as u32,
+            points: 10.0,
+            ..spell
+        };
+    match spell.id {
+        6 => SpellRecord {
+            mana: 15,
             script: HEALTH_UP,
             least: 10,
             most: 25,
-            ..spell
+            ..on_vitals(RestoreSelf, "Malar Zhapaj", CurrentHealth, spell)
         },
+        1177 => SpellRecord {
+            mana: 15,
+            script: STAMINA_UP,
+            least: 15,
+            most: 35,
+            ..on_vitals(RestoreSelf, "Malar Zhavik", CurrentStamina, spell)
+        },
+        1278 => moving(
+            CurrentHealth,
+            CurrentMana,
+            "Puish Zhafeth",
+            HEALTH_TO_MANA,
+            spell,
+        ),
+        1664 => moving(
+            CurrentStamina,
+            CurrentHealth,
+            "Puish Zhasith",
+            STAMINA_TO_HEALTH,
+            spell,
+        ),
+        1676 => moving(
+            CurrentStamina,
+            CurrentMana,
+            "Puish Zharil",
+            STAMINA_TO_MANA,
+            spell,
+        ),
         7 => SpellRecord {
             effect: Harm as u32,
             mana: 10,
@@ -429,6 +541,20 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: -20.0,
             ..spell
         },
+        1421 => on_attribute(
+            AttributeId::Focus,
+            SpellCategory::FocusRaising,
+            "Malar Caril",
+            ATTRIBUTE_UP_PURPLE,
+            spell,
+        ),
+        1445 => on_attribute(
+            AttributeId::Self_,
+            SpellCategory::SelfRaising,
+            "Malar Casith",
+            ATTRIBUTE_UP_BLUE,
+            spell,
+        ),
         BLOOD_DRINKER => SpellRecord {
             effect: EnchantSelf as u32,
             mana: 10,
@@ -498,7 +624,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 26] = [
+const COLUMNS: [(&str, Column); 28] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -510,7 +636,7 @@ const COLUMNS: [(&str, Column); 26] = [
         ),
     ),
     ("place", Column::Number(0, u32::MAX)),
-    ("effect", Column::Number(0, SpellEffect::Imperil as u32)),
+    ("effect", Column::Number(0, SpellEffect::MoveOwn as u32)),
     ("mana", ANY),
     ("loss", Column::Real(0, 1)),
     ("power", ANY),
@@ -523,6 +649,11 @@ const COLUMNS: [(&str, Column); 26] = [
     ("script", Column::Number(0, i32::MAX as u32)),
     ("least", Column::Number(0, MOST)),
     ("most", Column::Number(0, MOST)),
+    ("vital", Column::Number(0, CurVitalId::CurrentMana as u32)),
+    (
+        "from_vital",
+        Column::Number(0, CurVitalId::CurrentMana as u32),
+    ),
     ("share", Column::Real(0, 1)),
     ("returns", Column::Real(0, 10)),
     ("bolt", ANY),
@@ -539,7 +670,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -556,6 +687,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.script,
             spell.least,
             spell.most,
+            spell.vital,
+            spell.from_vital,
             spell.share,
             spell.returns,
             spell.bolt,
@@ -686,12 +819,64 @@ mod tests {
     #[test]
     fn draining_gives_twice_the_health_up_to_what_is_missing() {
         let drain = spell(1237);
-        assert_eq!(drain.drained(40, 100), [10, 20]);
-        assert_eq!(drain.drained(40, 5), [3, 5]);
-        assert_eq!(drain.drained(40, 0), [0, 0]);
+        assert_eq!(drain.moved(40, 100), [10, 20]);
+        assert_eq!(drain.moved(40, 5), [3, 5]);
+        assert_eq!(drain.moved(40, 1), [1, 1]);
+        assert_eq!(drain.moved(40, 0), [0, 0]);
         // Retail had a limit of 60 for each.
-        assert_eq!(drain.drained(1000, 100), [30, 60]);
-        assert_eq!(drain.drained(1, 100), [0, 0]);
+        assert_eq!(drain.moved(1000, 100), [30, 60]);
+        assert_eq!(drain.moved(1, 100), [0, 0]);
+    }
+
+    /// All of these are from the captures.
+    #[test]
+    fn turning_vitals_rounds_like_retail() {
+        let spell = spell(1676);
+        for (points, lost, gained) in [
+            (6, 3, 3),
+            (30, 15, 13),
+            (31, 16, 14),
+            (49, 25, 22),
+            (56, 28, 25),
+            (67, 34, 31),
+            (89, 45, 40),
+            (95, 48, 43),
+            (97, 49, 44),
+            (372, 50, 45),
+        ] {
+            assert_eq!(spell.moved(points, 500), [lost, gained], "{points}");
+        }
+        for (missing, lost) in [
+            (1, 1),
+            (17, 18),
+            (22, 24),
+            (24, 26),
+            (25, 27),
+            (26, 28),
+            (33, 36),
+            (34, 37),
+            (35, 38),
+            (37, 41),
+            (41, 45),
+            (42, 46),
+            (44, 48),
+        ] {
+            assert_eq!(spell.moved(200, missing), [lost, missing], "{missing}");
+        }
+    }
+
+    #[test]
+    fn nobody_can_turn_a_vital_into_itself() {
+        let spell = spell(1676);
+        assert!(spell.effect().is_some());
+        for (from_vital, vital) in [(4, 4), (0, 6), (4, 0), (4, 5)] {
+            let odd = SpellRecord {
+                from_vital,
+                vital,
+                ..spell.clone()
+            };
+            assert_eq!(odd.effect(), None, "{from_vital} {vital}");
+        }
     }
 
     #[test]

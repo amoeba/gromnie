@@ -780,6 +780,15 @@ impl Fellowships {
         }
     }
 
+    /// The others in the fellowship of this character, whether or not they share experience.
+    pub(crate) fn fellows(&self, character: u32) -> Vec<u32> {
+        let id = self.membership.get(&character);
+        let fellowship = id.and_then(|id| self.fellowships.get(id));
+        let members = fellowship.map_or(&[][..], |it| &it.members);
+        let others = members.iter().filter(|it| **it != character);
+        others.copied().collect()
+    }
+
     /// The name of the fellowship that this character is in.
     pub(crate) fn fellowship_name(&self, character: u32) -> Option<&str> {
         let id = self.fellowship_of(character).ok()?;

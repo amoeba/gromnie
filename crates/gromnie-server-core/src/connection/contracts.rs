@@ -111,7 +111,18 @@ impl Connection {
     /// Tell the client how far its contracts are after this stamp, which is stored
     /// already.
     pub(super) fn build_stamped(&mut self, quest: String) -> Vec<Vec<u8>> {
-        let changed = self.flow.tracker.stamp(quest).into_iter();
+        let changed = self.flow.tracker.stamp(quest);
+        self.build_stages(changed)
+    }
+
+    /// The same if it was erased.
+    pub(super) fn build_erased(&mut self, quest: &str) -> Vec<Vec<u8>> {
+        let changed = self.flow.tracker.erase(quest);
+        self.build_stages(changed)
+    }
+
+    fn build_stages(&mut self, changed: Vec<(Arc<Contract>, ContractStage)>) -> Vec<Vec<u8>> {
+        let changed = changed.into_iter();
         let outputs = changed.flat_map(|(it, stage)| self.build_contract(&it, stage, false, false));
         outputs.collect()
     }

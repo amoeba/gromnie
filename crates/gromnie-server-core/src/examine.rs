@@ -89,7 +89,7 @@ impl Traits {
             level.unwrap_or_default()
         };
         Self {
-            attributes: stats.attributes.each_ref().map(|stat| stat.base()),
+            attributes: std::array::from_fn(|index| stats.attribute(index)),
             vitals: stats.vitals.each_ref().map(|vital| vital.current),
             max_vitals: std::array::from_fn(|index| stats.max_vital(index)),
             title: stats.titles.shown(),

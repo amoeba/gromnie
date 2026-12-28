@@ -221,7 +221,8 @@ impl Connection {
         }
     }
 
-    fn halt(&mut self) -> Vec<Vec<u8>> {
+    /// Have the character stop where it is.
+    pub(super) fn halt(&mut self) -> Vec<Vec<u8>> {
         if let Some(presence) = &self.presence {
             presence.halt((self.now_fn)());
         }
