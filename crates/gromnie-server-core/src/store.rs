@@ -516,12 +516,14 @@ pub trait Store: Send + Sync + 'static {
 
     /// Count one more kill for a quest that asks for `goal` of them. Returns how many there
     /// are now, which is never more than that. If the character doesn't have a stamp for
-    /// the quest, it doesn't count, and this returns `None`.
+    /// the quest, this kill is the first one if it `begins` the quest. Otherwise it doesn't
+    /// count, and this returns `None`.
     fn count_kill<'a>(
         &'a self,
         character_id: u32,
         quest: &'a str,
         goal: u32,
+        begins: bool,
         now: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>>;
 
@@ -1517,9 +1519,12 @@ impl Store for MemoryStore {
         character_id: u32,
         quest: &'a str,
         goal: u32,
+        begins: bool,
         now: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
-        Box::pin(async move { Ok(lock(&self.items)?.count_kill(character_id, quest, goal, now)) })
+        Box::pin(async move {
+            Ok(lock(&self.items)?.count_kill(character_id, quest, goal, begins, now))
+        })
     }
 
     fn tracked(

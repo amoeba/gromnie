@@ -127,10 +127,11 @@ Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628),
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
 (30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Scroll of Heal Self (1556), Scroll of Imperil Other (1778), Scroll of Drain Health Other I (1859), Scroll of Focus Self (1776), Scroll of Willpower Self (1837), Scroll of Invulnerability Self (1585), Aura of Blood Drinker Self (1588), Scroll of Revitalize Self (1785), Scroll of Health to Mana Self (1862), Scroll of Stamina to Health Self (1872), Scroll of Stamina to Mana Self (1874), Scroll of Acid Stream (1638), Scroll of Flame Bolt (1569), Scroll of Flame Streak (8920), Scroll of Flame Arc I (21302), Scroll of Force Bolt (1639), Scroll of Frost Bolt (1573), Scroll of Lightning Bolt (1640), Scroll of Shock Wave (1641) and Scroll of Whirling Blade (1642), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
-(44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
+(44907, spelled as in retail), a fourth one, Contract for Golem Hunters: Mud Golem Sludge
+Lord (51222), what Aun Akuarea gives: Mudslinger Title Token (27273) and Tasty Pudding (27260), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
 Pathwarden Sollerets (33605), Pathwarden Gauntlets (33606), Pathwarden Helm (33607),
-Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, or 100 of any
+Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, 10 Tasty Puddings, or 100 of any other
 food, potion, ingredient or token;
 sacks, books, baking pans, healing kits, scrolls and contracts don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
@@ -193,7 +194,8 @@ restart puts them back, unless you set `temporary` to 0 on the rows you change.
 
 `npc_palettes`, `npc_textures` and `npc_parts` have an NPC's colors, textures and parts
 of the body, by its class. An NPC without any rows there looks like the bare body of its
-heritage and gender. `crates/gromnie-server-core/src/npc_looks.rs` says what the columns
+heritage and gender. `npc_bodies` has the whole body of those that no player's character
+could look like, such as a Tumerok. Their `heritage` and `gender` don't count. `crates/gromnie-server-core/src/npc_looks.rs` says what the columns
 mean.
 
 An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
@@ -244,7 +246,8 @@ this: the client never offers it items, and using it opens the shop. `quests` an
 `contract_definitions` has the contracts that players can get. `id` is the number of
 the contract in the client's data, which also has everything that players read about
 it. `started` and `finished` are the quests whose stamps show that a player is working
-on it, or done. Either can be empty. `contract` in `item_definitions` is the number of
+on it, or done. `progress` is a quest that counts something, and the client shows how
+often the player did that. Each can be empty. `contract` in `item_definitions` is the number of
 the one that an item gives. Who has which is in `character_contracts` in the shard database.
 
 Monsters work the same way as NPCs, with `monster_definitions` and `monster_placements`:
@@ -267,7 +270,8 @@ corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its c
 and `home_radius` is how far away a player can get before it gives them up, as it never
 leaves its place.
 `monster_quests` has the quests that count how many of a class someone killed. It counts for
-players who have a stamp for the `quest`, up to its `max_solves` in `quest_definitions`. A
+players who have a stamp for the `quest`, up to its `max_solves` in `quest_definitions`. If
+`silent` is 1, it also counts for all others, as the first one, and nobody reads about it. A
 monster whose quest isn't there, or has no limit, doesn't appear.
 `missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to

@@ -92,6 +92,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         holds: Vec::new(),
         quests: vec![KillQuestRecord {
             quest: MUKKIR_COUNTER.into(),
+            silent: 0,
             max_solves: temporary_limit(MUKKIR_COUNTER).unwrap_or_default(),
         }],
         icon: 0x629E,

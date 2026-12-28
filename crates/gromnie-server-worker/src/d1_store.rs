@@ -1184,10 +1184,17 @@ impl Store for D1Store {
         character_id: u32,
         quest: &'a str,
         goal: u32,
+        begins: bool,
         now: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let params = [character_id.into(), quest.into(), goal.into(), now.into()];
+            let params = [
+                character_id.into(),
+                quest.into(),
+                goal.into(),
+                now.into(),
+                u32::from(begins).into(),
+            ];
             let stmt = self.shard.prepare(stamps::count_kill(None));
             let stmt = stmt.bind(&params).map_err(err)?;
             SendFuture::new(stmt.first(Some("times")))

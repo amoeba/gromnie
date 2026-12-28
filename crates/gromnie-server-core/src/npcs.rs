@@ -138,7 +138,10 @@ pub(crate) fn is_readable(text: &str) -> bool {
 ///
 /// The last three are in a building south of Holtburg. All about them is from the captures,
 /// where each appeared 1,400 times.
-pub fn temporary() -> [NpcRecord; 9] {
+///
+/// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His level, his
+/// health and what he's called are ACE's. He's neither of a heritage nor of a gender there.
+pub fn temporary() -> [NpcRecord; 10] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -243,6 +246,26 @@ pub fn temporary() -> [NpcRecord; 9] {
         emotes: npc_emotes::royal_guard(),
         ..alcott.clone()
     };
+    let aun_akuarea = NpcRecord {
+        id: 0x7EDE_E006,
+        class: 27266,
+        name: "Aun Akuarea".into(),
+        template: "Mud Golem Hunter".into(),
+        heritage: 0,
+        gender: 0,
+        level: 11,
+        health: 70,
+        greeting: String::new(),
+        cell: 0x987C_0012,
+        x: 63.8769,
+        y: 28.2551,
+        z: 0.0045,
+        qw: 0.764511,
+        qz: 0.64461,
+        looks: npc_looks::aun_akuarea(),
+        shop: None,
+        emotes: npc_emotes::aun_akuarea(),
+    };
     let item_and_war = NpcRecord {
         id: 0x7A9B_3008,
         class: 20215,
@@ -298,6 +321,7 @@ pub fn temporary() -> [NpcRecord; 9] {
         buckminster,
         thorolf,
         royal_guard,
+        aun_akuarea,
         item_and_war,
         life,
         creature,
@@ -468,7 +492,8 @@ mod tests {
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
         let [greeter, others @ ..] = temporary().map(|record| record.npc().unwrap());
         let here = Position::HOLTBURG;
-        for other in &others {
+        // Aun Akuarea lives far away from there.
+        for other in others.iter().filter(|it| it.class != 27266) {
             assert!(here.can_see(&other.position, false), "{}", other.name);
         }
 

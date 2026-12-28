@@ -77,7 +77,17 @@ pub(super) struct Creature<'a> {
 }
 
 fn describe(npc: &Npc) -> ItemCreateObject {
-    let body = body_for(npc.setup.heritage_group, npc.setup.gender);
+    let (icon, setup, motions, sounds, scale) = match &npc.looks.body {
+        Some(body) => {
+            let scale = Some(body.scale).filter(|scale| *scale != 1.0);
+            (body.icon, body.setup, body.motions, body.sounds, scale)
+        }
+        None => {
+            let body = body_for(npc.setup.heritage_group, npc.setup.gender);
+            let tables = (body.motion_table_id, body.sound_table_id);
+            (ICON, npc.setup.setup_id, tables.0, tables.1, body.scale())
+        }
+    };
     let mut state = PhysicsState::REPORT_COLLISION
         | PhysicsState::IGNORE_COLLISION
         | PhysicsState::GRAVITY
@@ -98,13 +108,13 @@ fn describe(npc: &Npc) -> ItemCreateObject {
         id: npc.id,
         class: npc.class,
         name: &npc.name,
-        icon: ICON,
+        icon,
         looks: npc.looks.description(),
-        setup: npc.setup.setup_id,
-        motions: body.motion_table_id,
-        sounds: body.sound_table_id,
+        setup,
+        motions,
+        sounds,
         effects: None,
-        scale: body.scale(),
+        scale,
         position: &npc.position,
         motions_before: 0,
         positions_before: 0,

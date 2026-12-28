@@ -338,13 +338,19 @@ fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
 /// TODO: With the skill, players also see the attributes.
 fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
     let heritage = npc.setup.heritage_group;
-    let ints = [
-        (PropertyInt::CreatureType, creature_type(heritage) as i32),
+    let mut ints = vec![
         (PropertyInt::Level, int(npc.level)),
-        (PropertyInt::Gender, int(npc.setup.gender)),
         (PropertyInt::PlayerKillerStatus, CANNOT_BE_ATTACKED),
-        (PropertyInt::HeritageGroup, int(heritage)),
     ];
+    match &npc.looks.body {
+        // ACE World has no heritage or gender for these.
+        Some(body) => ints.push((PropertyInt::CreatureType, int(body.kind))),
+        None => ints.extend([
+            (PropertyInt::CreatureType, creature_type(heritage) as i32),
+            (PropertyInt::Gender, int(npc.setup.gender)),
+            (PropertyInt::HeritageGroup, int(heritage)),
+        ]),
+    }
     let strings = [(PropertyString::Template, npc.template.clone())];
     ItemSetAppraiseInfo {
         flags: INT_PROPERTIES | STRING_PROPERTIES | CREATURE_PROFILE,

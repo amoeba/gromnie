@@ -139,6 +139,9 @@ impl NewItem {
 /// The class of the token that Pathwarden Thorolf takes, and of the key that he gives.
 pub(crate) const PATHWARDEN_TOKEN: u32 = 33613;
 pub(crate) const PATHWARDEN_KEY: u32 = 33608;
+/// What Aun Akuarea gives.
+pub(crate) const MUDSLINGER_TOKEN: u32 = 27273;
+pub(crate) const TASTY_PUDDING: u32 = 27260;
 
 /// What new characters have. Only Olthoi go without the last: in the captures,
 /// all 111 others whose first login is there had a token, and none of 19 Olthoi.
