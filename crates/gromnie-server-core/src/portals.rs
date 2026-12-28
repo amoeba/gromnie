@@ -381,7 +381,8 @@ mod tests {
     #[test]
     fn no_portal_is_on_the_way_from_the_start_to_anything_in_holtburg() {
         let npcs = crate::npcs::temporary().map(|it| (it.cell, [it.x, it.y, it.z]));
-        let monsters = crate::monsters::temporary().map(|it| (it.cell, [it.x, it.y, it.z]));
+        let monsters = crate::monsters::all().into_iter();
+        let monsters = monsters.map(|it| (it.cell, [it.x, it.y, it.z]));
         let fixtures = crate::fixtures::temporary().into_iter();
         let fixtures = fixtures.map(|it| (it.cell, [it.x, it.y, it.z]));
         let places = npcs.into_iter().chain(monsters).chain(fixtures);

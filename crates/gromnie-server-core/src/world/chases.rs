@@ -7,7 +7,9 @@
 //!
 //! The server doesn't know where walls are. So each monster has a circle of open ground
 //! around its home, and only goes after players in it. Then every straight line that it takes
-//! is in the circle too.
+//! is in the circle too. In dungeons, it's a rectangle of floor instead, which can lie in
+//! several rooms: see `monsters::floors`. So monsters there don't follow anyone around a corner,
+//! through most doorways or to another floor, and leave those alone who are behind a wall.
 //!
 //! TODO: In retail, monsters went much further, until they were stuck or 96 m or more away
 //! from the player. That needs the heights of the ground, and somebody who looks where they
@@ -162,22 +164,42 @@ impl Living {
 
     /// Whether it may go to this place.
     pub(super) fn may_go_to(&self, there: &Position) -> bool {
+        if let Some(floor) = &self.monster.floor {
+            return floor.has(there);
+        }
         let radius = self.monster.legs.home_radius;
         radius > 0.0 && self.placed.position.is_in_range(there, radius)
     }
 
-    /// Whether it can hit this player from where it stands, or sees them and can run to them.
-    fn notices(&self, player: &Whereabouts) -> bool {
-        let here = &self.monster.position;
+    /// The same, without getting into a wall.
+    pub(super) fn has_room_at(&self, there: &Position) -> bool {
+        match &self.monster.floor {
+            Some(floor) => floor.has_room_at(there, self.monster.legs.radius as f32),
+            None => self.may_go_to(there),
+        }
+    }
+
+    /// Whether it can hit this player from where it stands. In a dungeon, there can be a wall
+    /// between it and those who aren't on its floor. It only fights them if they attacked it.
+    pub(super) fn reaches(&self, player: &Whereabouts) -> bool {
         let Whereabouts {
             player,
             position,
             footing,
         } = player;
+        let is_open = match &self.monster.floor {
+            Some(floor) => floor.has(footing) || self.provoked_by.contains(player),
+            None => true,
+        };
+        is_open && self.may_fight(*player) && self.monster.position.can_strike(position)
+    }
+
+    /// Whether it can hit this player from where it stands, or sees them and can run to them.
+    fn notices(&self, player: &Whereabouts) -> bool {
+        let there = &player.footing;
         let awareness = self.monster.legs.awareness;
-        self.may_fight(*player)
-            && (here.can_strike(position)
-                || here.is_in_range(footing, awareness) && self.may_go_to(footing))
+        let sees = self.monster.position.is_in_range(there, awareness) && self.may_go_to(there);
+        self.reaches(player) || sees && self.may_fight(player.player)
     }
 
     /// Whether it's worth a look at what it could do, with players at these places.
@@ -213,8 +235,13 @@ impl Living {
         left - far
     }
 
-    fn goes_to(&mut self, position: Position) {
-        Arc::make_mut(&mut self.monster).position = position;
+    /// In a dungeon, that can be in another room.
+    pub(super) fn goes_to(&mut self, position: Position) {
+        let monster = Arc::make_mut(&mut self.monster);
+        monster.position = match &monster.floor {
+            Some(floor) => floor.put(position),
+            None => position,
+        };
     }
 }
 
@@ -297,7 +324,7 @@ impl State {
     ///
     /// In the captures, monsters ran at players who had shot at them from up to 80 m away. In
     /// ACE, one whose target is too far away goes home and forgets them. Here, that's anyone
-    /// outside the circle that it doesn't leave.
+    /// outside the circle or off the floor that it doesn't leave.
     pub(super) fn provoke(&mut self, id: u32, by: u32, now: f64) {
         let Some(living) = self.monsters.get_mut(id) else {
             return;
@@ -566,7 +593,7 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
-    use crate::monsters::{MonsterRecord, temporary};
+    use crate::monsters::{MonsterRecord, TileRecord, temporary};
     use crate::store::{MemoryStore, Played};
     use crate::world::{Presence, World};
 
@@ -581,16 +608,22 @@ mod tests {
             x,
             y: y + north,
             z,
-            melee_attack: 0,
             ..drudge
         };
         let id = drudge.id;
-        let store = MemoryStore::new().with_monsters(vec![drudge]);
+        let (world, player) = world_of(drudge).await;
+        (world, id, player)
+    }
+
+    /// A world with this monster, and a player whom it can't kill.
+    async fn world_of(mut monster: MonsterRecord) -> (Arc<World>, Presence) {
+        monster.melee_attack = 0;
+        let store = MemoryStore::new().with_monsters(vec![monster]);
         let world = Arc::new(World::new());
         world.load_npcs(&store).await.unwrap();
         world.load_monsters(&store).await.unwrap();
         let player = enter(&world, 0.0);
-        (world, id, player)
+        (world, player)
     }
 
     fn enter(world: &Arc<World>, now: f64) -> Presence {
@@ -775,5 +808,81 @@ mod tests {
             let here = living.monster.position;
             assert!(here.distance(&living.placed.position) <= 9.0, "{here:?}");
         }
+    }
+
+    /// A dungeon with one monster, which has 8 m of floor to each side of its home, in two
+    /// rooms. The player stands at this place in the same landblock.
+    async fn dungeon(place: [f32; 3]) -> (Arc<World>, u32, Presence) {
+        let [mut drudge, ..] = temporary();
+        drudge.idles.clear();
+        (drudge.x, drudge.y, drudge.z) = (0.0, 0.0, 0.0);
+        drudge.home_radius = 0.0;
+        drudge.floor = 1;
+        let half = |cell: u32, west: f32, east: f32| TileRecord {
+            cell,
+            west,
+            south: -8.0,
+            east,
+            north: 8.0,
+        };
+        drudge.tiles = vec![half(0x0107_0100, -8.0, 1.0), half(0x0107_0101, 1.0, 8.0)];
+        drudge.cell = drudge.tiles[0].cell;
+        let id = drudge.id;
+        let (world, player) = world_of(drudge).await;
+        stand(&world, 0.0, place);
+        (world, id, player)
+    }
+
+    /// Put the player at this place in the dungeon.
+    fn stand(world: &World, now: f64, place: [f32; 3]) {
+        let place = Position::new(0x0107_0101, place, [1.0, 0.0, 0.0, 0.0]).unwrap();
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&1).unwrap();
+        session.body.teleport(now, place);
+        session.body.finish_loading();
+    }
+
+    #[tokio::test]
+    async fn a_monster_in_a_dungeon_goes_home_when_a_player_leaves_its_floor() {
+        let (world, id, _player) = dungeon([7.9, 0.0, 0.0]).await;
+        let way = pass(&world, id, 0.0, 5.0);
+        assert!(way.last().unwrap()[0] > 4.0, "{way:?}");
+        let cell = |world: &World| world.lock().monsters.get(id).unwrap().monster.position.cell;
+        assert_eq!(cell(&world), 0x0107_0101);
+        stand(&world, 5.0, [9.0, 0.0, 0.0]);
+        let way = pass(&world, id, 5.0, 20.0);
+        assert_eq!(way.last().unwrap()[0], 0.0, "{way:?}");
+        assert_eq!(cell(&world), 0x0107_0100);
+    }
+
+    /// Players can hit monsters through walls, as the server doesn't know about those. So the
+    /// monster may do that too, but it doesn't start.
+    #[tokio::test]
+    async fn a_monster_in_a_dungeon_only_fights_someone_beyond_its_floor_who_attacked_it() {
+        let (world, id, _player) = dungeon([8.5, 0.0, 0.0]).await;
+        let state = &mut *world.lock();
+        let living = state.monsters.get_mut(id).unwrap();
+        let near = Position::new(0x0107_0101, [7.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]).unwrap();
+        let mut placed = (*living.placed).clone();
+        placed.position = near;
+        living.monster = Arc::new(placed);
+        assert!(state.in_reach_of(id).is_empty());
+        assert!(state.noticed_by(id).is_empty());
+        state.provoke(id, 1, 0.0);
+        assert_eq!(state.in_reach_of(id), [1]);
+        assert_eq!(state.noticed_by(id), [1]);
+        // It still can't go there.
+        assert_eq!(state.chased(id, 1), None);
+    }
+
+    /// Someone in the air is still on the floor that they jumped from.
+    #[tokio::test]
+    async fn a_monster_in_a_dungeon_fights_on_when_its_target_jumps() {
+        let (world, id, _player) = dungeon([1.5, 0.0, 0.0]).await;
+        let state = &mut *world.lock();
+        let body = &mut state.sessions.get_mut(&1).unwrap().body;
+        let below = *body.position();
+        body.jump_from(below, 3.5);
+        assert_eq!(state.in_reach_of(id), [1]);
     }
 }

@@ -246,7 +246,11 @@ two thirds of it.
 `awareness` is from how far away a monster notices players, and `home_radius` how far it
 goes from where it was placed. The server doesn't know where walls, trees and hills are, so
 only use a circle that's flat and open, and look at it in the client. With 0, the monster
-stays where it is. `walk_speed` and `run_speed` are those of its animations, in m/s, before
+stays where it is, unless it's in a dungeon and `floor` isn't 0. That's the number of a floor in
+`monster_floors`, which the monster doesn't leave, and which several can share. Each row there
+is the part of one in a room (`cell`), from `west` to `east` and from `south` to `north`, in
+meters. All parts of a floor together have to be a rectangle without holes, flat and without
+anything in it. `walk_speed` and `run_speed` are those of its animations, in m/s, before
 `scale` and its skill in `run`. `radius` is that of its setup, and `stops_at` how much space
 it leaves between itself and a player. `turn_speed` is how fast it turns in its animation, in
 radians per second. A monster with 1 as `peaceful` only fights those who attacked it.
