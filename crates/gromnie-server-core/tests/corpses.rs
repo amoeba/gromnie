@@ -13,6 +13,7 @@ use asheron_rs::enums::{
 };
 use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::{Seen, appraise, examine};
+use common::fellows::{found_fellowship, share_loot};
 use common::items::{
     DAGGER, HAND, PYREAL, SACK, SPAWN, Test, Told, action, merge, put, read, split, stand_at, told,
     wear,
@@ -267,6 +268,40 @@ async fn others_have_to_wait_until_the_killer_is_done() {
     assert_eq!(news(&bo.send(put(coins, id, 0)).await).len(), 2);
     let items = test.store.inner.list_items(id).await.unwrap();
     assert!(items.iter().any(|item| item.id == coins));
+}
+
+/// In the captures, fellows opened 5,580 of 5,587 corpses right away that others had killed, if
+/// both shared loot. If only one of them did, they often had to wait.
+#[tokio::test]
+async fn fellows_who_share_loot_can_open_each_others_kills() {
+    let refusal = refused("You do not yet have the right to loot the Corpse of Drudge Skulker.");
+    for (ari_shares, bo_shares) in [(true, true), (true, false), (false, true)] {
+        let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+        let (mut bo, bo_id) = visitor(&test, "bo").await;
+        share_loot(&mut ari, ari_shares).await;
+        share_loot(&mut bo, bo_shares).await;
+        found_fellowship(&mut ari, &mut bo, bo_id, false).await;
+        // Someone else still has to wait.
+        let (mut cy, _) = visitor(&test, "cy").await;
+        assert_eq!(news(&cy.send(use_object(corpse)).await), refusal);
+        if ari_shares && bo_shares {
+            assert_eq!(open(&mut bo, corpse).await.len(), 1);
+        } else {
+            assert_eq!(news(&bo.send(use_object(corpse)).await), refusal);
+        }
+    }
+}
+
+#[tokio::test]
+async fn whoever_left_the_fellowship_cannot_open_its_kills() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let (mut bo, bo_id) = visitor(&test, "bo").await;
+    share_loot(&mut ari, true).await;
+    share_loot(&mut bo, true).await;
+    found_fellowship(&mut ari, &mut bo, bo_id, false).await;
+    bo.send(action(GameAction::FellowshipQuit, &[0])).await;
+    let refusal = refused("You do not yet have the right to loot the Corpse of Drudge Skulker.");
+    assert_eq!(news(&bo.send(use_object(corpse)).await), refusal);
 }
 
 #[tokio::test]

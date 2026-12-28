@@ -13,7 +13,7 @@ use super::world_entry::{
     encode_weenie_error, encode_weenie_error_with_string, write_string16l, write_u32s,
 };
 use crate::experience::CharacterStats;
-use crate::fellowship::{Action, Error, Event, Fellow, NotInvited, Sharing, Snapshot};
+use crate::fellowship::{Action, Error, Event, Fellow, Loot, NotInvited, Sharing, Snapshot};
 use crate::protocol::{CONFIRMATION_TYPE_FELLOWSHIP, encode_message};
 use crate::world::{News, Presence, Sighting};
 
@@ -55,6 +55,31 @@ fn describe_not_invited(reason: NotInvited, name: &str) -> String {
         NotInvited::OwnFellow => format!("{name} is already in your fellowship."),
         NotInvited::OthersFellow => format!("{name} is already a member of a Fellowship."),
         NotInvited::Busy => format!("{name} is busy."),
+    }
+}
+
+/// What a player reads about loot. All of it is from the retail captures of January 2017.
+fn describe_loot(loot: &Loot) -> Vec<String> {
+    match loot {
+        Loot::Shared(name) => vec![
+            format!("{name} has given you permission to loot his or her kills."),
+            format!("{name} may now loot your kills."),
+        ],
+        Loot::Lost(name) => vec![format!(
+            "You have lost permission to loot the kills of {name}."
+        )],
+        Loot::Ended(name) => vec![format!(
+            "You no longer have permission to loot the kills of {name}."
+        )],
+        Loot::AllEnded => {
+            vec!["You no longer have permission to loot anyone else's kills.".into()]
+        }
+        Loot::Revoked(name) => vec![format!("{name} may no longer loot your kills.")],
+        Loot::NeverShared(name) => {
+            vec![format!(
+                "{name} does not have permission to loot your kills."
+            )]
+        }
     }
 }
 
@@ -122,7 +147,7 @@ fn to_client(fellow: &Fellow) -> types::Fellow {
         current_health,
         current_stamina,
         current_mana,
-        share_loot: false,
+        share_loot: fellow.shares_loot,
         name: fellow.name.clone(),
     }
 }
@@ -170,6 +195,13 @@ impl Connection {
     pub(super) fn accept_all_invitations(&self, on: bool) {
         if let Some(presence) = &self.presence {
             presence.accept_at_once(on);
+        }
+    }
+
+    /// Set whether the player shares loot, from the next fellowship on.
+    pub(super) fn offer_loot(&self, on: bool) {
+        if let Some(presence) = &self.presence {
+            presence.offer_loot(on);
         }
     }
 
@@ -361,6 +393,12 @@ impl Connection {
                 (EVENT_FELLOWSHIP_DISMISS, encode_message(&dismiss))
             }
             Event::Disband => (EVENT_FELLOWSHIP_DISBAND, Vec::new()),
+            Event::Loot(loot) => {
+                let texts = describe_loot(&loot).into_iter();
+                return texts
+                    .flat_map(|text| self.build_textbox_string(&text))
+                    .collect();
+            }
             Event::SetOpen(true, fellowship) => with_string(NOW_OPEN, &fellowship),
             Event::SetOpen(false, fellowship) => with_string(NOW_CLOSED, &fellowship),
             Event::NewLeader(name) => with_string(NOW_LEADER, &name),

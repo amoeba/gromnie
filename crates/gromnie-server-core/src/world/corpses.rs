@@ -157,7 +157,14 @@ impl Corpses {
         })
     }
 
-    /// TODO: Members of the killer's fellowship may too, if it shares its loot.
+    /// Who killed the monster that this is the corpse of. Nobody shares what players leave.
+    pub(super) fn killer(&self, id: u32) -> Option<u32> {
+        let lying = self.all.get(&id)?;
+        let is_monster = matches!(lying.corpse.of, Body::Monster(_));
+        lying.first.filter(|_| is_monster)
+    }
+
+    /// Whether this character may open the corpse, apart from what others let them.
     pub(super) fn may_loot(&self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
         let Some(lying) = self.all.get(&id) else {
             return Ok(());

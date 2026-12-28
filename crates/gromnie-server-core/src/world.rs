@@ -896,6 +896,8 @@ impl World {
         state.fellowships.enter(fellow, stats.accepts_invitations);
         let joins = stats.client_options.accepts_all_invitations();
         state.fellowships.accept_at_once(character, joins);
+        let shares_loot = stats.client_options.shares_loot();
+        state.fellowships.offer_loot(character, shares_loot);
         state.tell_near([place; 2], Some(character));
         state.watch.note(character);
         drop(state);
@@ -1224,6 +1226,13 @@ impl Presence {
     pub(crate) fn accept_at_once(&self, on: bool) {
         if let Some(mut state) = self.world() {
             state.fellowships.accept_at_once(self.character, on);
+        }
+    }
+
+    /// Set whether the player shares loot, from the next fellowship on.
+    pub(crate) fn offer_loot(&self, on: bool) {
+        if let Some(mut state) = self.world() {
+            state.fellowships.offer_loot(self.character, on);
         }
     }
 

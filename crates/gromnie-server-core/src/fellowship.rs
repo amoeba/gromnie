@@ -39,6 +39,8 @@ pub(crate) struct Fellow {
     pub(crate) level: u32,
     pub(crate) max_vitals: [u32; VITALS_COUNT],
     pub(crate) vitals: [u32; VITALS_COUNT],
+    /// Whether this member shares loot: see `Fellowships::offer_loot`.
+    pub(crate) shares_loot: bool,
 }
 
 impl Fellow {
@@ -51,6 +53,7 @@ impl Fellow {
             level: stats.level.max(1),
             max_vitals: std::array::from_fn(|index| stats.max_vital(index)),
             vitals: stats.vitals.each_ref().map(|vital| vital.current),
+            shares_loot: false,
         }
     }
 }
@@ -115,6 +118,8 @@ pub(crate) enum Event {
     /// The leader removed a member. It can be the player.
     Dismiss(u32),
     Disband,
+    /// Whose kills the player can loot now, and who can loot theirs.
+    Loot(Loot),
     /// The fellowship with this name is open or closed now.
     SetOpen(bool, String),
     /// The member with this name leads the fellowship now.
@@ -145,6 +150,24 @@ pub(crate) enum Event {
     /// This player didn't answer the one with this name in time.
     TooLate(String),
     Error(Error),
+}
+
+/// What changed about looting the corpses of each other's kills. The names are those of other
+/// members.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Loot {
+    /// They and the player can loot each other's kills.
+    Shared(String),
+    /// They left, or someone else dismissed them, so the player can't loot their kills anymore.
+    Lost(String),
+    /// The same, but the player dismissed them.
+    Ended(String),
+    /// The player isn't in a fellowship anymore.
+    AllEnded,
+    /// The player left, so this one can't loot the player's kills anymore.
+    Revoked(String),
+    /// The player left, and this one couldn't loot their kills before either.
+    NeverShared(String),
 }
 
 /// Why someone can't be invited. Retail told the inviter so in a line with their name.
@@ -218,6 +241,8 @@ pub(crate) struct Fellowships {
     accepting: HashSet<u32>,
     /// Those who join without being asked, if they can be invited.
     joining: HashSet<u32>,
+    /// Those who share loot in the next fellowship that they're in.
+    offering_loot: HashSet<u32>,
     /// Those who can't be invited until they've done what they're doing.
     busy: HashSet<u32>,
     /// Those who squelched the player who invited them last.
@@ -293,6 +318,37 @@ impl Fellowships {
         }
     }
 
+    /// Set whether a character who is in the world wants to share loot. That counts from the
+    /// next fellowship on: in a capture, turning the option on did nothing until the player had
+    /// founded a new one.
+    pub(crate) fn offer_loot(&mut self, character: u32, on: bool) {
+        if on {
+            self.offering_loot.insert(character);
+        } else {
+            self.offering_loot.remove(&character);
+        }
+    }
+
+    /// Whether these two can loot each other's kills. Both have to share loot, as in the
+    /// captures. In ACE, whoever founded the fellowship decides for everyone.
+    pub(crate) fn share_loot(&self, one: u32, other: u32) -> bool {
+        let id = self.membership.get(&one);
+        id.is_some() && id == self.membership.get(&other) && self.both_share_loot(one, other)
+    }
+
+    fn both_share_loot(&self, one: u32, other: u32) -> bool {
+        let shares = |id| self.online.get(&id).is_some_and(|it| it.shares_loot);
+        shares(one) && shares(other)
+    }
+
+    /// The character is in a new fellowship.
+    fn settle_loot(&mut self, character: u32) {
+        let offers = self.offering_loot.contains(&character);
+        if let Some(fellow) = self.online.get_mut(&character) {
+            fellow.shares_loot = offers;
+        }
+    }
+
     /// Set whether a character who is in the world is doing something.
     pub(crate) fn set_busy(&mut self, character: u32, on: bool) {
         if on {
@@ -334,8 +390,10 @@ impl Fellowships {
     }
 
     /// Change what others see of a character.
-    pub(crate) fn change(&mut self, now: f64, fellow: Fellow) -> Outbox {
+    pub(crate) fn change(&mut self, now: f64, mut fellow: Fellow) -> Outbox {
         let (id, level) = (fellow.id, fellow.level);
+        let old = self.online.get(&id);
+        fellow.shares_loot = old.is_some_and(|old| old.shares_loot);
         let vitals = (fellow.max_vitals, fellow.vitals);
         let Some(old) = self.online.insert(id, fellow) else {
             return self.tell_vitals(now);
@@ -444,6 +502,7 @@ impl Fellowships {
         self.online.remove(&character);
         self.accepting.remove(&character);
         self.joining.remove(&character);
+        self.offering_loot.remove(&character);
         self.busy.remove(&character);
         self.squelching.remove(&character);
         self.watching.remove(&character);
@@ -477,6 +536,7 @@ impl Fellowships {
             },
         );
         self.membership.insert(actor, id);
+        self.settle_loot(actor);
         self.decide_sharing(id);
         let mut outbox = Vec::new();
         if let Some(Invitation { context, .. }) = self.invitations.remove(&actor) {
@@ -584,6 +644,7 @@ impl Fellowships {
         let others = fellowship.members.clone();
         fellowship.members.push(character);
         self.membership.insert(character, id);
+        self.settle_loot(character);
         self.decide_sharing(id);
         let mut outbox = self.request_update(character, true);
         // In a capture, the others weren't told either that this changed how they share. Their
@@ -591,6 +652,13 @@ impl Fellowships {
         if let Some(fellow) = self.online.get(&character).cloned().map(Arc::new) {
             let tell = |member: &u32| (*member, Event::Joined(fellow.clone()));
             outbox.extend(others.iter().map(tell));
+        }
+        for other in others {
+            if self.both_share_loot(character, other) {
+                for (to, from) in [(character, other), (other, character)] {
+                    outbox.push((to, Event::Loot(Loot::Shared(self.name_of(from)))));
+                }
+            }
         }
         Ok(outbox)
     }
@@ -607,6 +675,7 @@ impl Fellowships {
         for member in members.unwrap_or_default() {
             self.membership.remove(&member);
             outbox.push((member, Event::Disband));
+            outbox.push((member, Event::Loot(Loot::AllEnded)));
         }
         Ok(outbox)
     }
@@ -725,6 +794,21 @@ impl Fellowships {
         let mut outbox = self.cancel_invitations(|invitation| invitation.inviter == character);
         self.membership.remove(&character);
         outbox.push((character, event.clone()));
+        outbox.push((character, Event::Loot(Loot::AllEnded)));
+        let leaver = self.name_of(character);
+        let shares = |member: &u32| self.both_share_loot(character, *member);
+        let members = self.fellowships.get(&id).map(|it| it.members.clone());
+        let others = members.into_iter().flatten().filter(|it| *it != character);
+        let others: Vec<(u32, bool)> = others.map(|it| (it, shares(&it))).collect();
+        for (other, shared) in &others {
+            let name = self.name_of(*other);
+            let loot = if *shared {
+                Loot::Revoked(name)
+            } else {
+                Loot::NeverShared(name)
+            };
+            outbox.push((character, Event::Loot(loot)));
+        }
         let Some(fellowship) = self.fellowships.get_mut(&id) else {
             return outbox;
         };
@@ -734,7 +818,15 @@ impl Fellowships {
             return outbox;
         };
         let everyone = fellowship.members.clone();
-        outbox.extend(everyone.iter().map(|member| (*member, event.clone())));
+        for (other, shared) in others {
+            outbox.push((other, event.clone()));
+            if shared {
+                // Only the leader can dismiss someone.
+                let is_theirs = matches!(event, Event::Dismiss(_)) && other == fellowship.leader;
+                let loot = if is_theirs { Loot::Ended } else { Loot::Lost };
+                outbox.push((other, Event::Loot(loot(leaver.clone()))));
+            }
+        }
         if fellowship.leader == character {
             fellowship.leader = longest_standing;
             let event = Event::NewLeader(self.name_of(longest_standing));
@@ -1168,6 +1260,107 @@ mod tests {
         assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::ByLevel);
     }
 
+    /// Fellowship 1 with the players 1 to 4, of whom all but 3 share loot.
+    fn looters() -> Fellowships {
+        let mut f = online(1..=4);
+        for id in [1, 2, 4] {
+            f.offer_loot(id, true);
+        }
+        f.act(NOW, 1, create("Roadhouse"));
+        for id in 2..=4 {
+            join(&mut f, 1, id);
+        }
+        f
+    }
+
+    /// Who is told what about loot.
+    fn loot(outbox: Outbox) -> Vec<(u32, Loot)> {
+        let loot = outbox.into_iter().filter_map(|(to, event)| match event {
+            Event::Loot(loot) => Some((to, loot)),
+            _ => None,
+        });
+        loot.collect()
+    }
+
+    fn name(id: u32) -> String {
+        fellow(id).name
+    }
+
+    #[test]
+    fn two_fellows_share_loot_if_both_want_that() {
+        let f = looters();
+        for (one, other, expected) in [
+            (1, 2, true),
+            (4, 2, true),
+            (1, 3, false),
+            (3, 2, false),
+            (1, 9, false),
+            (8, 9, false),
+        ] {
+            assert_eq!(f.share_loot(one, other), expected, "{one} {other}");
+            assert_eq!(f.share_loot(other, one), expected, "{other} {one}");
+        }
+        let members = f.snapshot(1).unwrap().members;
+        let flags: Vec<bool> = members.iter().map(|it| it.shares_loot).collect();
+        assert_eq!(flags, [true, true, false, true]);
+    }
+
+    #[test]
+    fn a_new_fellow_and_those_who_share_loot_are_told() {
+        let mut f = looters();
+        f.leave(4);
+        f.enter(fellow(4), true);
+        f.offer_loot(4, true);
+        let context = invite(&mut f, NOW, 1, 4);
+        let told = loot(f.act(NOW, 4, answer(context, true)));
+        let shared = |to, from| (to, Loot::Shared(name(from)));
+        let expected = [shared(4, 1), shared(1, 4), shared(4, 2), shared(2, 4)];
+        assert_eq!(told, expected);
+    }
+
+    #[test]
+    fn changing_the_option_counts_from_the_next_fellowship_on() {
+        let mut f = looters();
+        f.offer_loot(3, true);
+        f.offer_loot(2, false);
+        f.change(NOW, healthier(2, 1));
+        f.change(NOW, healthier(3, 1));
+        assert!(f.share_loot(1, 2) && !f.share_loot(1, 3));
+        f.act(NOW, 2, QUIT);
+        f.act(NOW, 3, QUIT);
+        assert!(!f.share_loot(1, 2), "not in the same one");
+        join(&mut f, 1, 2);
+        join(&mut f, 1, 3);
+        assert!(!f.share_loot(1, 2) && f.share_loot(1, 3));
+    }
+
+    #[test]
+    fn everyone_is_told_whose_kills_they_cannot_loot_anymore() {
+        let leaver = |id, others: [(u32, bool); 3]| {
+            let others = others.map(|(other, shared)| match shared {
+                true => (id, Loot::Revoked(name(other))),
+                false => (id, Loot::NeverShared(name(other))),
+            });
+            [vec![(id, Loot::AllEnded)], others.to_vec()].concat()
+        };
+        let mut told = leaver(2, [(1, true), (3, false), (4, true)]);
+        told.extend([1, 4].map(|it| (it, Loot::Lost(name(2)))));
+        assert_eq!(loot(looters().act(NOW, 2, QUIT)), told);
+
+        // Whoever dismissed them reads something else.
+        let mut told = leaver(2, [(1, true), (3, false), (4, true)]);
+        told.extend([(1, Loot::Ended(name(2))), (4, Loot::Lost(name(2)))]);
+        let dismiss = Action::Dismiss { target: 2 };
+        assert_eq!(loot(looters().act(NOW, 1, dismiss)), told);
+
+        let told = leaver(3, [(1, false), (2, false), (4, false)]);
+        assert_eq!(loot(looters().act(NOW, 3, QUIT)), told);
+
+        let end = Action::Quit { disband: true };
+        let told = [1, 2, 3, 4].map(|it| (it, Loot::AllEnded));
+        assert_eq!(loot(looters().act(NOW, 1, end)), told);
+    }
+
     #[test]
     fn vitals_that_nobody_was_told_about_do_not_delay_the_next() {
         let mut f = led_by_1(1..=2, &[]);
@@ -1438,7 +1631,9 @@ mod tests {
         outbox.iter().map(|(id, e)| (*id, name(e))).collect()
     }
 
-    fn expect(outbox: Outbox, expected: &[(u32, &str)]) {
+    /// Compares everything apart from what they read about loot.
+    fn expect(mut outbox: Outbox, expected: &[(u32, &str)]) {
+        outbox.retain(|(_, event)| !matches!(event, Event::Loot(_)));
         let expected: Vec<_> = expected
             .iter()
             .map(|(id, e)| (*id, e.to_string()))

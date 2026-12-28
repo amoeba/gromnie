@@ -82,6 +82,10 @@ const IGNORE_INVITATIONS: u32 = 0x02;
 /// `AutomaticallyAcceptFellowshipRequests` there
 const ACCEPT_INVITATIONS: u32 = 0x12;
 
+/// `ShareFellowshipLoot` there, and its bit among all options
+const SHARE_LOOT: u32 = 0x11;
+const SHARE_LOOT_FLAG: u32 = CharacterOptions1::FELLOWSHIP_SHARE_LOOT.bits();
+
 // Kinds of messages that can be squelched.
 const ALL_MESSAGES: u32 = 1;
 const SPEECH: u32 = 2;
@@ -1024,7 +1028,7 @@ async fn the_longest_standing_member_succeeds_a_leader_who_quits() {
     let server = Server::new();
     let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
 
-    assert_eq!(leader.act(QUIT, 0).await, [Seen::Quit(leader.id)]);
+    assert_eq!(leader.act(QUIT, 0).await[0], Seen::Quit(leader.id));
     let seen = second.pushed();
     assert_eq!(third.pushed(), seen);
     assert_eq!(
@@ -1043,7 +1047,7 @@ async fn the_longest_standing_member_succeeds_a_leader_who_quits() {
     let seen = second.pushed();
     assert_eq!(seen[0], Seen::Quit(third.id));
     assert_eq!(seen.len(), 2);
-    assert_eq!(second.act(QUIT, 0).await, [Seen::Quit(second.id)]);
+    assert_eq!(second.act(QUIT, 0).await[0], Seen::Quit(second.id));
     assert_eq!(
         second.act(QUIT, 0).await,
         [Seen::Error(NOT_IN_A_FELLOWSHIP)]
@@ -1059,9 +1063,13 @@ async fn only_the_leader_can_disband() {
     let [mut leader, mut second, mut third] = fellowship_of_three(&server).await;
 
     assert_eq!(second.act(QUIT, 1).await, [Seen::Error(MUST_BE_LEADER)]);
-    assert_eq!(leader.act(QUIT, 1).await, [Seen::Disband]);
-    assert_eq!(second.pushed(), [Seen::Disband]);
-    assert_eq!(third.pushed(), [Seen::Disband]);
+    let ended = [
+        Seen::Disband,
+        text("You no longer have permission to loot anyone else's kills."),
+    ];
+    assert_eq!(leader.act(QUIT, 1).await, ended);
+    assert_eq!(second.pushed(), ended);
+    assert_eq!(third.pushed(), ended);
     assert_eq!(
         leader.act(QUIT, 1).await,
         [Seen::Error(NOT_IN_A_FELLOWSHIP)]
@@ -1092,7 +1100,7 @@ async fn only_the_leader_can_dismiss_and_only_members() {
     assert_eq!(seen[0], Seen::Dismiss(third.id));
     assert_eq!(member_ids(only_update(&seen)), [leader.id, second.id]);
     assert_eq!(second.pushed(), seen);
-    assert_eq!(third.pushed(), [Seen::Dismiss(third.id)]);
+    assert_eq!(third.pushed()[0], Seen::Dismiss(third.id));
     assert_eq!(rival.pushed(), []);
 }
 
@@ -1358,6 +1366,68 @@ async fn fellows_are_told_who_joined() {
 }
 
 const HEALTH: u32 = 1;
+
+/// The texts are those in the captures.
+#[tokio::test]
+async fn fellows_read_whose_kills_they_can_loot() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    let mut second = server.enter("second").await;
+    let mut third = server.enter("third").await;
+    leader.set_option(SHARE_LOOT, true).await;
+    second.act(LOGIN_COMPLETE, 0).await;
+    second.set_all_options(SHARE_LOOT_FLAG, 0).await;
+    leader.create("Roadhouse").await;
+    third.join(&mut leader).await;
+    leader.pushed();
+
+    let context = second.invited_by(&mut leader).await;
+    let seen = second.answer(context, true).await;
+    let flags = only_update(&seen).members.table.iter();
+    let sharing = flags.filter(|(_, it)| it.share_loot).map(|(id, _)| id.0);
+    let mut sharing: Vec<u32> = sharing.collect();
+    sharing.sort();
+    assert_eq!(sharing, [leader.id, second.id]);
+    let shared = |name| {
+        [
+            text(&format!(
+                "{name} has given you permission to loot his or her kills."
+            )),
+            text(&format!("{name} may now loot your kills.")),
+        ]
+    };
+    assert_eq!(seen[1..], shared("leader"));
+    let seen = leader.pushed();
+    assert_eq!(joined(&seen), second.id);
+    assert_eq!(seen[1..], shared("second"));
+    assert_eq!(joined(&third.pushed()), second.id);
+
+    let none = text("You no longer have permission to loot anyone else's kills.");
+    let expected = [
+        Seen::Quit(second.id),
+        none.clone(),
+        text("leader may no longer loot your kills."),
+        text("third does not have permission to loot your kills."),
+    ];
+    assert_eq!(second.act(QUIT, 0).await, expected);
+    let lost = text("You have lost permission to loot the kills of second.");
+    assert_eq!(leader.pushed()[..2], [Seen::Quit(second.id), lost]);
+    assert!(!third.pushed().iter().any(|it| matches!(it, Seen::Text(_))));
+
+    // It's stored.
+    drop(second);
+    let mut second = server.log_in("second").await;
+    second.enter("second").await;
+    let context = second.invited_by(&mut leader).await;
+    assert_eq!(second.answer(context, true).await[1..], shared("leader"));
+    leader.pushed();
+    let seen = leader.act(DISMISS, second.id).await;
+    let ended = text("You no longer have permission to loot the kills of second.");
+    assert_eq!(seen[..2], [Seen::Dismiss(second.id), ended]);
+    third.pushed();
+    leader.act(QUIT, 1).await;
+    assert_eq!(third.pushed(), [Seen::Disband, none]);
+}
 
 /// Only clients that show the fellowship panel need vitals.
 #[tokio::test]
