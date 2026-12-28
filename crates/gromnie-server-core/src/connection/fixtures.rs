@@ -60,8 +60,9 @@ pub(super) const RESTRICTIONS_VERSION: u32 = 0x1000_0002;
 /// In its flags, and in those of the guest list: everyone can go in. As in the captures of
 /// an owner who opened and closed a house.
 pub(super) const OPEN_HOUSE: u32 = 1;
-/// How many buckets the table of guests has.
-const GUEST_BUCKETS: u32 = 768;
+/// The number of buckets for the table of who may go in, as an index in the client's list
+/// (`asheron_rs::writers::BUCKET_SIZES`): 89. As in the captures.
+const GUEST_BUCKETS: u32 = 3;
 
 const DOOR_EFFECTS: u32 = 0x3400_002B;
 const CRYSTAL_SCALE: f32 = 1.2;
@@ -293,7 +294,7 @@ pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
         flags: if access.is_open { OPEN_HOUSE } else { 0 },
         monarch_id: ObjectId(0),
         permissions: PHashTable {
-            packed_size: GUEST_BUCKETS << 16 | table.len() as u32,
+            packed_size: GUEST_BUCKETS << 24 | table.len() as u32,
             table,
         },
     }
@@ -559,6 +560,8 @@ mod tests {
 
     use super::*;
     use crate::items::definitions;
+    use crate::ownership::{Access, OwnedHouse};
+    use crate::protocol::encode_message;
 
     /// Pathwarden Thorolf's chest in the retail captures, without the opcode.
     const CHEST: &str = "72409B7A1100000003980100180400000C00000000003D00020000000C000000000000002200B4A90000C6420000EC410000BC420000803F00000000000000000000000004000009210000202B0000347C00000216000C000000000000000C0000000000B45F00003E0020001800416C757669616E205061746877617264656E204368657374000000804983201000020000140000000000780AC4090000300000000000803F1C3E";
@@ -575,6 +578,55 @@ mod tests {
 
     /// The Armory Door in the Cave of Alabree while it's closed, from the same.
     const ARMORY_DOOR: &str = "122016701100000003980100180001000C00000000003D00020000000C000000000000008E0162010000B44200401BC30000C0400000803F00000000000000000000000016000009220000202B0000344F020002010002000000000000000200000000006C020000300000000B0041726D6F727920446F6F72000000A613171380000000141000002000000000000040";
+
+    /// The client drops those that aren't in the order of its buckets.
+    #[test]
+    fn who_may_go_in_is_in_the_order_of_a_retail_server() {
+        // From the same captures. The IDs were moved by a multiple of 89, so they aren't
+        // those of real players but stay in their buckets. The first two share one.
+        let retail = [
+            (0x5001_84D7, 1),
+            (0x5001_3A71, 1),
+            (0x5001_AC7D, 1),
+            (0x5001_55A3, 1),
+            (0x5000_C4AE, 0),
+            (0x5000_0053, 1),
+            (0x5001_AC4B, 1),
+            (0x5001_834E, 1),
+            (0x5001_8463, 1),
+            (0x5001_63B7, 1),
+            (0x5001_3A60, 1),
+            (0x5001_3A62, 1),
+        ];
+        let ids = |right| {
+            let ids = retail.iter().filter(move |it| it.1 == right);
+            ids.map(|it| it.0)
+        };
+        let home = Home {
+            house: OwnedHouse {
+                house: 130,
+                owner: 0x5000_0001,
+                owner_name: "Ari".into(),
+                account: "ari".into(),
+                bought_at: 0,
+                rent_since: 0,
+                rent_paid: 0,
+                access: Access {
+                    guests: ids(0).map(|id| (id, "Bo".into())).collect(),
+                    ..Access::default()
+                },
+            },
+            residents: ids(1).collect(),
+        };
+        let start = [RESTRICTIONS_VERSION, 0, 0, 0x0300_000C];
+        let entries = retail.iter().flat_map(|(id, right)| [*id, *right]);
+        let expected: Vec<_> = start.into_iter().chain(entries).collect();
+        for _ in 0..20 {
+            let bytes = encode_message(&restrictions(Some(&home)));
+            let sent = bytes.chunks(4).map(|it| it.try_into().unwrap());
+            assert_eq!(sent.map(u32::from_le_bytes).collect::<Vec<_>>(), expected);
+        }
+    }
 
     #[test]
     fn the_armory_door_looks_as_in_retail() {
