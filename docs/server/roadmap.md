@@ -8,8 +8,9 @@ Plans for mechanics that take several steps. So far, that's only loot.
 ## Loot
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
-2026-12-27). Phases 3 to 5, 7 and 8 below are random loot, and phase 6 comes after 5, so
-don't start any of them until the maintainer says so. The recommendations in them are for when that time comes.
+2026-12-27). Phases 3 to 5, 7 and 8 below are random loot, so
+don't start any of them until the maintainer says so. Phases 1 and 6 aren't random loot,
+and are in scope since 2026-12-28. The recommendations in them are for when that time comes.
 
 Written on 2026-12-27.
 
@@ -66,11 +67,11 @@ so T is right only where they agree with it.
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
 | Open chests | 2 to 4 random items (90 looks, C). They refill after 10 minutes (A) | None. Those in houses only keep what players put in | All of it |
-| Picking locks | Skill, lockpicks with uses, chance shown when examining. 66 picked, 41 failed (C) | None. A chest's difficulty is stored and shown | Undecided |
+| Picking locks | Skill, lockpicks with uses, chance shown when examining. 66 picked, 41 failed (C) | None. A chest's difficulty is stored and shown | All of it. In scope since 2026-12-28 |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, attack skill, material, workmanship, the mana that's left (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, how much mana fits |
-| Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item. For later, as decided on 2026-12-27 | All of it |
+| Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item | All of it. In scope since 2026-12-28 |
 | Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same | Mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`) | Other materials |
@@ -85,12 +86,12 @@ mostly because random loot is for later, or because they touch something else th
 
 | # | Phase | Size | Needs | Decision |
 | --- | --- | --- | --- | --- |
-| 1 | Drops with a chance | Small, 1 PR | #410 | Yes, coins only |
+| 1 | Drops with a chance | Small, 1 PR | #410 | In scope since 2026-12-28 |
 | 2 | Sharing loot in a fellowship: done (#517) | Small, 1 PR | | |
 | 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
 | 5 | Open chests that refill | Medium, 1 to 2 PRs | 3, better with 4 | Yes |
-| 6 | Picking locks | Medium, 1 to 2 PRs | 5 | Yes |
+| 6 | Picking locks | Medium, 1 to 2 PRs | Better with 5 | In scope since 2026-12-28 |
 | 7 | Magic items | Large, 4 to 5 PRs | 4, more spells | Yes |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
 
@@ -103,8 +104,7 @@ mostly because random loot is for later, or because they touch something else th
   each monster to check the rare ones.
 - **Data:** a column for the chance in `monster_drops`, and up to four items.
 - **Leaves out:** what trophies are for, such as NPCs who collect them.
-- **To decide:** how often there are coins, until phase 3 replaces that. *Recommended: 14 of 107, as
-  captured.* The rest is listed as still to do ("quest items").
+- **Coins,** until phase 3 replaces that: 14 of 107 corpses, as captured. The rest is listed as still to do ("quest items").
 
 #### 2. Sharing loot in a fellowship
 
@@ -168,8 +168,7 @@ Done in #517. Corpses with rare items, which retail didn't share (A), are left o
 - **Data:** one or two lockpicks with a bonus and uses, like healing kits; a locked chest with a
   difficulty that can be picked.
 - **Leaves out:** doors, keys that others can make, practice for the skill.
-- **To decide:** is lockpicking in? *Recommended: yes, after 5. It's cheap then, and gives a skill
-  that characters can already train a use.*
+- **Decided:** it's in scope (the maintainer's decision of 2026-12-28), and doesn't have to wait for 5.
 
 #### 7. Magic items
 
