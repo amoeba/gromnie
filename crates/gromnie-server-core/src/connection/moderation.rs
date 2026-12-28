@@ -48,7 +48,7 @@ impl Connection {
 
     pub(super) fn end(&mut self) {
         if let Some(presence) = self.presence.take() {
-            presence.leave();
+            presence.leave((self.now_fn)());
         }
         self.login = None;
         self.flow.role = Role::Player;

@@ -31,7 +31,8 @@ const FALLING_TIME: f64 = 1.1;
 const LEFT: f64 = 0.75;
 
 /// How long the lifestone protects someone, in seconds. In the captures, that ended 60.7
-/// to 61.9 seconds after they died, and it's the same in ACE.
+/// to 61.9 seconds after they died, and it's the same in ACE. In both, the time that they're
+/// out of the world doesn't count.
 const PROTECTION_TIME: f64 = 60.0;
 
 /// Whether a player can be hurt.
@@ -261,6 +262,26 @@ impl State {
         }
     }
 
+    /// A character leaves the world. The lifestone goes on protecting it when it comes back.
+    /// Whoever still falls comes back like everyone else, so they get all of it.
+    pub(super) fn keep_protection(&mut self, now: f64, id: u32, life: Life) {
+        let left = match life {
+            Life::Mortal => return,
+            Life::Falling(_) => PROTECTION_TIME,
+            Life::Protected(until) => until - now,
+        };
+        // It's never more, unless the clock was set back.
+        if left > 0.0 && left <= PROTECTION_TIME {
+            self.protected.insert(id, left);
+        }
+    }
+
+    /// A character enters the world: whether it's still protected from before.
+    pub(super) fn life_after_leaving(&mut self, now: f64, id: u32) -> Life {
+        let left = self.protected.remove(&id);
+        left.map_or(Life::Mortal, |left| Life::Protected(now + left))
+    }
+
     /// Those who died and have to leave a corpse, but have no connection anymore.
     pub(super) fn dead_who_left(&self) -> Vec<u32> {
         let is_alone = |id: &u32| match self.sessions.get(id) {
@@ -281,6 +302,7 @@ impl State {
     /// Take those who fell to where they come back, and end the protection of those who
     /// had it for long enough.
     pub(super) fn go_on_with_dead_players(&mut self, now: f64) {
+        self.went_on_at = now;
         let mut back = Vec::new();
         for (id, session) in &mut self.sessions {
             match session.life {
@@ -391,6 +413,10 @@ mod tests {
 
     /// Someone who isn't where they started.
     fn enter(world: &Arc<World>) -> Presence {
+        enter_at(world, 0.0)
+    }
+
+    fn enter_at(world: &Arc<World>, now: f64) -> Presence {
         let stats = CharacterStats::new();
         let fellow = Fellow::new(1, "Ari", &stats);
         let setup = CharacterSetup::default();
@@ -398,9 +424,9 @@ mod tests {
             origin: AWAY,
             ..Position::HOLTBURG
         };
-        let mut player = world.enter(0.0, fellow, setup, String::new(), stats, at(place));
-        player.finish_loading(0.0);
-        player.look(0.0);
+        let mut player = world.enter(now, fellow, setup, String::new(), stats, at(place));
+        player.finish_loading(now);
+        player.look(now);
         player
     }
 
@@ -611,6 +637,90 @@ mod tests {
         hurt(&world, 200.0, u32::MAX);
         world.expire(201.5);
         assert_eq!(ends(&mut player, 10.0), over);
+    }
+
+    /// The time out of the world doesn't count, as in 3 of 3 captures where it ended after
+    /// the player came back. They were away for between 7 seconds and 55 minutes.
+    #[test]
+    fn the_protection_goes_on_for_whoever_comes_back() {
+        let world = Arc::new(World::new());
+        let player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        world.expire(1.1);
+        player.log_off(16.1).unwrap();
+        world.expire(21.1);
+        assert!(!world.has(1));
+        let mut player = enter_at(&world, 5000.0);
+        world.expire(5039.9);
+        assert!(world.lock().is_shielded(1));
+        world.expire(5040.1);
+        assert!(!world.lock().is_shielded(1));
+        let over = Fight::Unprotected { by_acting: false };
+        assert!(fights(&mut player, 5040.1).contains(&over));
+
+        // Not once more
+        drop(player);
+        world.expire(5100.0);
+        let _player = enter_at(&world, 5100.0);
+        assert!(!world.lock().is_shielded(1));
+    }
+
+    #[test]
+    fn the_protection_goes_on_for_a_new_client() {
+        let world = Arc::new(World::new());
+        let _old = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        world.expire(1.1);
+        let _new = enter_at(&world, 31.1);
+        world.expire(61.0);
+        assert!(world.lock().is_shielded(1));
+        world.expire(61.2);
+        assert!(!world.lock().is_shielded(1));
+    }
+
+    /// Such as when a host gives up on a connection
+    #[test]
+    fn the_protection_goes_on_after_a_connection_was_dropped() {
+        let world = Arc::new(World::new());
+        let player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        world.expire(1.1);
+        world.expire(41.1);
+        drop(player);
+        let _player = enter_at(&world, 100.0);
+        world.expire(119.9);
+        assert!(world.lock().is_shielded(1));
+        world.expire(120.1);
+        assert!(!world.lock().is_shielded(1));
+    }
+
+    #[test]
+    fn whoever_gave_up_the_protection_comes_back_without_it() {
+        let world = Arc::new(World::new());
+        let player = enter(&world);
+        hurt(&world, 0.0, u32::MAX);
+        world.expire(1.1);
+        player.recall(2.0).unwrap();
+        player.log_off(3.0).unwrap();
+        world.expire(8.0);
+        let _player = enter_at(&world, 9.0);
+        assert!(!world.lock().is_shielded(1));
+    }
+
+    /// As in ACE, whose players get the protection before they're gone.
+    #[test]
+    fn whoever_leaves_while_they_fall_is_protected_when_they_come_back() {
+        let world = Arc::new(World::new());
+        let player = enter(&world);
+        player.log_off(0.0).unwrap();
+        hurt(&world, 1.0, u32::MAX);
+        world.expire(2.1);
+        assert!(!world.has(1));
+        let _player = enter_at(&world, 500.0);
+        world.expire(559.9);
+        assert!(world.lock().is_shielded(1));
+        world.expire(560.0);
+        assert!(!world.lock().is_shielded(1));
     }
 
     #[test]

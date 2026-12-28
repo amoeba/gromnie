@@ -497,7 +497,7 @@ impl Connection {
     /// asks about the item when they examine it again. Only trades have one, so that
     /// the player doesn't believe that it worked.
     ///
-    /// TODO: Players who are gagged can still inscribe.
+    /// Players who are gagged can still inscribe, as in ACE.
     pub(super) async fn handle_inscribe(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(set) = parse::<WritingSetInscription>(action_data) else {
             self.log(&format!(

@@ -278,7 +278,8 @@ impl State {
     }
 
     /// The monster dies, and everyone who hurt it gets experience for their share. As
-    /// in ACE, the shares of those who left are lost.
+    /// in ACE, the shares of those who left are lost. Whoever is logging off still gets theirs,
+    /// as fellows did in the captures.
     /// Spells for more experience add to it before they share it with their fellows, as in the
     /// captures. Patrons get some of it once it's stored.
     fn kill(&mut self, now: f64, id: u32) {
@@ -324,8 +325,7 @@ impl State {
         let place = |state: &Self, id: u32| {
             let session = state.sessions.get(&id)?;
             let has = quest.is_silent || session.quests.contains(&quest.name);
-            let counts = session.leaves_at.is_none() && has;
-            counts.then(|| *session.body.position())
+            has.then(|| *session.body.position())
         };
         let mut credited = BTreeSet::new();
         for slayer in slayers {
@@ -349,8 +349,7 @@ impl State {
     /// they share that and are near enough. `with_earner` is whether this is also for the
     /// player, or only for the others.
     fn share_out(&mut self, earner: u32, experience: u64, with_earner: bool) {
-        let session = self.sessions.get(&earner);
-        let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
+        let Some(session) = self.sessions.get(&earner) else {
             return;
         };
         let here = *session.body.position();
@@ -358,8 +357,7 @@ impl State {
             if fellow == earner && !with_earner {
                 continue;
             }
-            let session = self.sessions.get_mut(&fellow);
-            let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
+            let Some(session) = self.sessions.get_mut(&fellow) else {
                 continue;
             };
             let share = share * here.share_at(session.body.position());
@@ -586,14 +584,36 @@ mod tests {
         drop(state);
         // What someone did who left is lost, and nobody else gets that.
         players[2].log_off(0.0);
+        world.expire(5.0);
         let mut state = world.lock();
-        state.hurt_monster(0.0, 2, id, 10);
+        state.hurt_monster(5.0, 2, id, 10);
         drop(state);
         assert!(players[0].has_earned() && !players[2].has_earned());
         assert_eq!(
             [1, 2, 3].map(|it| world.take_earned(it)),
             [experience(500), experience(238), Earned::default()]
         );
+    }
+
+    /// In the captures, fellows still got their shares then, and ACE makes no difference for
+    /// whoever killed it either.
+    #[tokio::test]
+    async fn whoever_logs_off_gets_experience_until_they_are_gone() {
+        let (world, players, id) = world(&[1, 2]).await;
+        world.lock().fellowships.found(&[1, 2], true);
+        players[0].log_off(0.0);
+        world.lock().hurt_monster(4.9, 1, id, 42);
+        assert_eq!(
+            [1, 2].map(|it| world.take_earned(it)),
+            [experience(750), experience(750)]
+        );
+
+        world.expire(4.95);
+        let mut state = world.lock();
+        state.monsters.get_mut(id).unwrap().revive();
+        state.hurt_monster(4.95, 2, id, 42);
+        drop(state);
+        assert_eq!(world.take_earned(1), experience(750));
     }
 
     #[tokio::test]
