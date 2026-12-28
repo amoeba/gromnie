@@ -350,8 +350,12 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
         }
         _ => EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::ADDITIVE,
     };
-    let good = EnchantmentTypeFlags::BENEFICIAL;
-    let kind = kind | how | if is_good { good } else { good - good };
+    let good = if is_good {
+        EnchantmentTypeFlags::BENEFICIAL
+    } else {
+        EnchantmentTypeFlags::empty()
+    };
+    let kind = kind | how | good;
     assert_eq!(change.type_, kind);
     assert_eq!((change.key, change.value), (key, value));
     Enchanted(spell, enchantment.duration, -enchantment.start_time)
