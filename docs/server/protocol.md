@@ -196,6 +196,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Tinkering | S2C | `QualitiesUpdateDataId` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
+| Experience for using skills | S2C | `QualitiesPrivateUpdateSkill` |
 | Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList` |
 | Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString`, `ItemUpdateObject` |
 | Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime`, `HouseUpdateHAR` |
@@ -247,6 +248,8 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
+| Spells on items | Action | `ItemQueryItemMana` |
+| Spells on items | Event | `ItemQueryItemManaResponse` |
 | Housing | Action | `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
 | Housing | Event | `HouseAvailableHouses` |
 
@@ -256,8 +259,7 @@ Parts of mechanics that are in scope otherwise. Ask the maintainer first.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Spellcasting | Action | `ItemQueryItemMana` |
-| Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments`, `ItemQueryItemManaResponse` |
+| Spellcasting | Event | `MagicDispelEnchantment`, `MagicDispelMultipleEnchantments` |
 | Housing | Action | `AllegianceDoAllegianceHouseAction`, `HouseModifyAllegianceGuestPermission`, `HouseModifyAllegianceStoragePermission` |
 
 ## Out

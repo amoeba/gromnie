@@ -78,7 +78,7 @@ fn read_answers(received: &[Received]) -> Vec<Answer> {
         }
         Item(told(std::slice::from_ref(message)).remove(0))
     };
-    received.iter().map(one).collect()
+    without_practice(received).iter().map(one).collect()
 }
 
 fn use_on(source: u32, target: u32) -> Vec<u8> {
@@ -700,7 +700,9 @@ async fn an_npc_can_take_what_someone_crafts_with() {
         assert_eq!(test.has().await, has);
         assert_eq!(told(&ari.wake().await).len(), 3);
         let stats = test.store.inner.get_stats(test.ari).await.unwrap();
-        assert_eq!(stats.unwrap().total_experience, 1200);
+        // One is for making dough.
+        let crafts = u64::from(amount > 1);
+        assert_eq!(stats.unwrap().total_experience, 1200 + crafts);
     }
 }
 

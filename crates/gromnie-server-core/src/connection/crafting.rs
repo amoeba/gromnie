@@ -6,8 +6,6 @@
 //!
 //! Players can choose to see the chance first, if it can fail. That's from all 609
 //! such dialogs in the captures.
-//!
-//! TODO: Retail also gave experience for using the skill.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,6 +102,9 @@ impl Attempt {
         self.source.stack.amount >= source && self.target.stack.amount >= target
     }
 }
+
+/// A skill that someone used with success, and how hard that was.
+pub(super) type Practiced = (&'static SkillInfo, u32);
 
 /// Why nothing came of it.
 pub(super) enum Failure {
@@ -305,13 +306,16 @@ impl Connection {
             return Err(Failure::Failed);
         }
         let Some(risk) = &recipe.risk else {
-            return self.craft(attempt, &recipe.made).await;
+            return self.craft(attempt, &recipe.made, None).await;
         };
         let chance = |level| risk.chance(level);
         match self.decide(risk.skill, chance, is_confirmed).await? {
             Decision::Ask(chance) => Ok(self.ask(crafting, chance)),
-            Decision::Try(true) => self.craft(attempt, &recipe.made).await,
-            Decision::Try(false) => self.craft(attempt, &risk.failed).await,
+            Decision::Try(true) => {
+                let practiced = Some((risk.skill, risk.difficulty));
+                self.craft(attempt, &recipe.made, practiced).await
+            }
+            Decision::Try(false) => self.craft(attempt, &risk.failed, None).await,
         }
     }
 
@@ -429,6 +433,7 @@ impl Connection {
         &mut self,
         attempt: &Attempt,
         outcome: &Outcome,
+        practiced: Option<Practiced>,
     ) -> Result<Vec<Vec<u8>>, Failure> {
         let inventory = &attempt.inventory;
         let (character_id, _) = self.actor_identity();
@@ -445,7 +450,9 @@ impl Connection {
                 return Err(Failure::TooHeavy);
             }
         }
-        let mut outputs = self.store_craft("Craft", attempt, &mut exchange).await?;
+        let mut outputs = self
+            .store_craft("Craft", attempt, &mut exchange, practiced)
+            .await?;
         let (gone, left): (Vec<_>, Vec<_>) = exchange
             .taken
             .iter()
@@ -464,12 +471,14 @@ impl Connection {
         Ok(outputs)
     }
 
-    /// Change all of it at once. Returns what the client is told about its burden and coins.
+    /// Change all of it at once. Returns what the client is told about its burden and coins,
+    /// and about the experience if it worked.
     pub(super) async fn store_craft(
         &mut self,
         what: &str,
         attempt: &Attempt,
         exchange: &mut Exchange,
+        practiced: Option<Practiced>,
     ) -> Result<Vec<Vec<u8>>, Failure> {
         let (character_id, _) = self.actor_identity();
         // Another connection may play the character since the store was busy.
@@ -493,6 +502,9 @@ impl Connection {
         }
         if coins != old.coins() {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        }
+        if let Some((skill, difficulty)) = practiced {
+            outputs.extend(self.practice(skill, difficulty).await);
         }
         Ok(outputs)
     }

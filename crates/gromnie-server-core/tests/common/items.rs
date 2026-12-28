@@ -22,8 +22,8 @@ use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
     ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateObject, ItemUpdateStackSize,
     MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateInt,
-    QualitiesPrivateUpdateInt64, QualitiesUpdateBool, QualitiesUpdateDataId,
-    QualitiesUpdateInstanceId, QualitiesUpdateInt, QualitiesUpdateString,
+    QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill, QualitiesUpdateBool,
+    QualitiesUpdateDataId, QualitiesUpdateInstanceId, QualitiesUpdateInt, QualitiesUpdateString,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
@@ -215,6 +215,8 @@ pub enum Told {
     /// All experience, and what can still be spent.
     Experience(i64),
     Unspent(i64),
+    /// A skill, how much experience is in it, and how hard its last use was that counted.
+    Skill(u32, u32, u32),
     /// Text about reaching a level.
     Advanced(String),
     /// Text about something that a player made.
@@ -253,6 +255,31 @@ pub enum Told {
     /// Nobody agrees anymore, as the swap wasn't possible.
     NobodyAccepts,
     TradeIsDone,
+}
+
+/// The same without what's about using a skill: the player's experience, that of the skill,
+/// and that it's higher now. `practice.rs` has the tests for that.
+pub fn without_practice(received: &[Received]) -> Vec<Received> {
+    let is = |index: usize, message: S2CMessage| {
+        let found = received.get(index);
+        found.is_some_and(|(opcode, _)| *opcode == message as u32)
+    };
+    let mut rest = Vec::new();
+    let mut index = 0;
+    while index < received.len() {
+        if is(index + 2, S2CMessage::QualitiesPrivateUpdateSkill)
+            && is(index, S2CMessage::QualitiesPrivateUpdateInt64)
+        {
+            index += 3;
+            if is(index, S2CMessage::EffectsSoundEvent) {
+                index += 2;
+            }
+        } else {
+            rest.push(received[index].clone());
+            index += 1;
+        }
+    }
+    rest
 }
 
 pub fn told(received: &[Received]) -> Vec<Told> {
@@ -371,6 +398,13 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                 PropertyInt64::AvailableExperience => Told::Unspent(update.value),
                 other => panic!("{other:?}"),
             };
+        }
+        if is(S2CMessage::QualitiesPrivateUpdateSkill) {
+            let update: QualitiesPrivateUpdateSkill = read(payload);
+            let skill = update.value;
+            assert_eq!(skill.last_used_time, 0.0);
+            let difficulty = skill.resistance_of_last_check;
+            return Told::Skill(update.key as u32, skill.experience_spent, difficulty);
         }
         if is(S2CMessage::CommunicationTextboxString) {
             let text: CommunicationTextboxString = read(payload);

@@ -2,8 +2,6 @@
 //!
 //! The answers are as in four successes and a failure in a capture from Frostfell, of
 //! January 2017.
-//!
-//! TODO: Retail also gave experience for using the skill.
 
 use asheron_rs::enums::{
     ChatFragmentType, PropertyDataId, PropertyString, S2CMessage, WeenieError,
@@ -51,10 +49,11 @@ impl Connection {
         let improved = improved.map(|it| it.ok_or(Failure::Failed)).transpose()?;
         let exchange = inventory.tinker(source.id, target.id, improved.clone());
         let mut exchange = exchange.map_err(|_| Failure::Failed)?;
+        let practiced = works.then(|| (tinkering.skill, tinkering.difficulty()));
         let inscription = self.load_inscription(target.id).await;
         let scribe = inscription.map(|it| it.scribe);
         let mut outputs = self
-            .store_craft("Tinkering", attempt, &mut exchange)
+            .store_craft("Tinkering", attempt, &mut exchange, practiced)
             .await?;
 
         let improved = improved.map(|stack| Item {

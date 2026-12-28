@@ -219,7 +219,7 @@ impl State {
         let (here, state) = (living.monster.position, living.falls());
         self.show_fight(&here, None, &Fight::Died { monster: id, state });
         for (player, experience) in shares {
-            self.share_out(player, experience);
+            self.share_out(player, experience, true);
         }
         for session in self.sessions.values_mut() {
             if session.watched.take_if(|it| it.target == id).is_some() {
@@ -232,14 +232,18 @@ impl State {
     }
 
     /// A player earned this much experience with a monster. Their fellows get some of it, if
-    /// they share that and are near enough.
-    fn share_out(&mut self, earner: u32, experience: u64) {
+    /// they share that and are near enough. `with_earner` is whether this is also for the
+    /// player, or only for the others.
+    fn share_out(&mut self, earner: u32, experience: u64, with_earner: bool) {
         let session = self.sessions.get(&earner);
         let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
             return;
         };
         let here = *session.body.position();
         for (fellow, share) in self.fellowships.shares(earner) {
+            if fellow == earner && !with_earner {
+                continue;
+            }
             let session = self.sessions.get_mut(&fellow);
             let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
                 continue;
@@ -319,6 +323,23 @@ impl World {
 }
 
 impl Presence {
+    /// How much the character keeps of experience that it shares, from 0 to 1.
+    pub(crate) fn own_share(&self) -> f64 {
+        let Some(state) = self.world() else {
+            return 1.0;
+        };
+        let shares = state.fellowships.shares(self.character);
+        let own = shares.iter().find(|it| it.0 == self.character);
+        own.map_or(1.0, |it| it.1)
+    }
+
+    /// Give its fellows their shares of this experience, as with that for monsters.
+    pub(crate) fn share_with_fellows(&self, experience: u64) {
+        if let Some(mut state) = self.world() {
+            state.share_out(self.character, experience, false);
+        }
+    }
+
     /// Whether the character died, and that isn't stored yet.
     pub(crate) fn has_unstored_death(&self) -> bool {
         let state = self.world();
