@@ -24,6 +24,8 @@ pub(crate) struct Prepared {
     pub(crate) record: CorpseRecord,
     pub(crate) inventory: Inventory,
     pub(crate) lost: Lost,
+    /// How much all of that weighs.
+    pub(crate) contents: u32,
 }
 
 impl World {
@@ -73,10 +75,17 @@ impl World {
             until: now + LASTS.max(f64::from(level) * LASTS_PER_LEVEL),
         };
         store.add_corpse(&record).await?;
+        let lost = inventory.lose(&losses, corpse);
+        let theirs = lost.planned.changed.iter().filter(|it| it.theirs);
+        let burdens = theirs.filter_map(|it| {
+            let definition = definitions.get(&it.class)?;
+            Some(definition.burden.saturating_mul(it.amount))
+        });
         Ok(Some(Prepared {
             death,
             record,
-            lost: inventory.lose(&losses, corpse),
+            contents: burdens.fold(0, u32::saturating_add),
+            lost,
             inventory,
         }))
     }
@@ -96,7 +105,8 @@ impl World {
             return Ok(());
         };
         let moved = store.move_items(id, &corpse.lost.planned).await;
-        self.lay_out(&corpse.record, &corpse.death);
+        let contents = moved.as_ref().map_or(0, |_| corpse.contents);
+        self.lay_out(&corpse.record, &corpse.death, contents);
         moved.map(drop)
     }
 

@@ -1,6 +1,6 @@
 //! Giving items to other players. For NPCs, see `hand_ins`.
 
-use asheron_rs::enums::{CharacterOptions1, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{CharacterOptions1, Sound, WeenieError, WeenieErrorWithString};
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
 
 use super::Connection;
@@ -193,6 +193,7 @@ impl Connection {
         outputs.extend(self.build_new_totals(&[], std::slice::from_ref(&item)));
         let text = format!("{from} gives you {}.", item.stack.label());
         outputs.extend(self.build_textbox_string(&text));
+        outputs.extend(self.sound(Sound::ReceiveItem));
         outputs.extend(self.build_given_item(&item));
         outputs
     }

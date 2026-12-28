@@ -359,6 +359,7 @@ impl Presence {
         if state.opened.is_by(container, viewer) {
             state.opened.shows(container, viewer, is_empty);
             state.chest_opened(container);
+            state.corpses.has(container, &items);
             state.hang(container, items.first());
         }
         drop(state);
@@ -410,7 +411,10 @@ impl Presence {
     /// now.
     pub(crate) fn has_changed(&mut self, container: u32, items: Vec<Item>) {
         // Even if they closed it since then
-        self.world.lock().hang(container, items.first());
+        let mut state = self.world.lock();
+        state.hang(container, items.first());
+        state.corpses.has(container, &items);
+        drop(state);
         let contents = self.contents.as_mut();
         let Some(contents) = contents.filter(|it| it.container == container) else {
             return;

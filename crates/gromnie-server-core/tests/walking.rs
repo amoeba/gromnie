@@ -6,7 +6,7 @@
 mod common;
 
 use asheron_rs::enums::{
-    CombatMode, Command, GameAction, GameEvent, S2CMessage, SkillId, StanceMode, WeenieError,
+    CombatMode, Command, GameAction, GameEvent, S2CMessage, SkillId, Sound, StanceMode, WeenieError,
 };
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::{MoveToMovementParameters, MovementData, MovementDataType6};
@@ -211,6 +211,7 @@ async fn a_player_walks_up_to_an_item_and_then_picks_it_up() {
     let received = walk_to(&test, &mut ari, 3, 1.5).await;
     let taken = [
         Told::Burden(250),
+        Told::Hears(test.ari, Sound::PickUpItem),
         Told::Contains(apples, test.ari, 0),
         Told::Taken(apples),
         Told::ContainerIs(apples, test.ari),
@@ -230,12 +231,13 @@ async fn an_item_that_someone_else_took_meanwhile_is_not_picked_up() {
     walk_to(&test, &mut ari, 1, 10.0).await;
     ari.send(put(apples, test.ari, 0)).await;
     bob.pushed();
-    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 4);
+    assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 5);
     let received = walk_to(&test, &mut ari, 2, 9.0).await;
     let gone = Told::Refused(apples, WeenieError::IllegalInventoryTransaction);
     assert!(stops(&received, test.ari));
     let told = without_motions(received);
-    assert_eq!(told, [Told::Vanishes(apples), gone]);
+    let heard = Told::Hears(bo, Sound::PickUpItem);
+    assert_eq!(told, [heard, Told::Vanishes(apples), gone]);
     assert_eq!(test.has().await, []);
 }
 
@@ -386,7 +388,7 @@ async fn a_client_that_never_walks_can_use_what_is_within_5_meters() {
     tell(&mut ari, drop_item(apples)).await;
     walk_to(&test, &mut ari, 1, -4.9).await;
     ari.send(put(apples, test.ari, 0)).await;
-    assert_eq!(without_motions(ari.wake().await).len(), 4);
+    assert_eq!(without_motions(ari.wake().await).len(), 5);
     assert_eq!(test.has().await, [(apples, 5, 0)]);
 }
 

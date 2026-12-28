@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{CharacterOptions1, GameAction, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{CharacterOptions1, GameAction, Sound, WeenieError, WeenieErrorWithString};
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -93,6 +93,7 @@ async fn a_player_gives_a_whole_stack() {
         [
             Told::Burden(250),
             text("Ari gives you 5 Apples."),
+            Told::Hears(bo, Sound::ReceiveItem),
             Told::New(apples, bo, 5),
         ]
     );
@@ -109,6 +110,7 @@ async fn a_player_gives_a_whole_stack() {
         [
             Told::Coins(1500),
             text("Ari gives you 1,500 Pyreals."),
+            Told::Hears(bo, Sound::ReceiveItem),
             Told::New(coins, bo, 1500),
         ]
     );
@@ -118,7 +120,8 @@ async fn a_player_gives_a_whole_stack() {
     let has = inventory(&test, bo).await;
     let order: Vec<u32> = has.contents(0).map(|item| item.id).collect();
     assert_eq!(order, [coins, apples]);
-    assert_eq!(hears(&mut alice), []);
+    let heard = Told::Hears(bo, Sound::ReceiveItem);
+    assert_eq!(hears(&mut alice), [heard.clone(), heard]);
 
     // It isn't Ari's anymore, but Bo can give it back.
     let gone = WeenieError::IllegalInventoryTransaction;
@@ -127,7 +130,7 @@ async fn a_player_gives_a_whole_stack() {
         [Told::Refused(apples, gone)]
     );
     assert_eq!(tell(&mut bob, give(test.ari, apples, 5)).await.len(), 3);
-    assert_eq!(hears(&mut alice).len(), 3);
+    assert_eq!(hears(&mut alice).len(), 4);
     assert_eq!(test.has().await, [(apples, 5, 0)]);
 }
 
@@ -149,6 +152,7 @@ async fn a_player_gives_some_of_a_stack() {
         [
             Told::Burden(50),
             text("Ari gives you Apple."),
+            Told::Hears(bo, Sound::ReceiveItem),
             Told::New(new, bo, 1),
         ]
     );
@@ -166,11 +170,11 @@ async fn a_gift_can_be_used_and_stays() {
     tell(&mut alice, give(bo, sack, 1)).await;
     let given = hears(&mut bob);
     assert_eq!(
-        given[2..],
+        given[3..],
         [Told::New(sack, bo, 1), Told::Holds(sack, vec![])]
     );
     tell(&mut alice, give(bo, apples, 5)).await;
-    assert_eq!(hears(&mut bob).len(), 3);
+    assert_eq!(hears(&mut bob).len(), 4);
     let told = tell(&mut bob, put(apples, sack, 0)).await;
     assert_eq!(told[1], Told::Contains(apples, sack, 0));
     drop(bob);
@@ -435,13 +439,15 @@ async fn taken_and_given() -> (Test, Player, u32, Player, u32) {
 /// Otherwise the client would delete what Bo just got.
 #[tokio::test]
 async fn an_item_leaves_the_ground_before_it_is_given() {
-    let (_test, _alice, bo, mut bob, apples) = taken_and_given().await;
+    let (test, _alice, bo, mut bob, apples) = taken_and_given().await;
     assert_eq!(
         hears(&mut bob),
         [
+            Told::Hears(test.ari, Sound::PickUpItem),
             Told::Vanishes(apples),
             Told::Burden(250),
             text("Ari gives you 5 Apples."),
+            Told::Hears(bo, Sound::ReceiveItem),
             Told::New(apples, bo, 5),
         ]
     );
@@ -454,27 +460,29 @@ async fn an_item_leaves_the_ground_before_it_is_given_during_a_move() {
     let bread = test.give_to("Bo", BREAD, 4).await;
     let told = tell(&mut bob, drop_item(bread)).await;
     assert_eq!(
-        told[..4],
+        told[..5],
         [
             Told::Vanishes(apples),
             Told::Burden(250 + 4 * 35),
             text("Ari gives you 5 Apples."),
+            Told::Hears(bo, Sound::ReceiveItem),
             Told::New(apples, bo, 5),
         ]
     );
-    assert_eq!(hears(&mut bob), []);
+    assert_eq!(hears(&mut bob), [Told::Hears(test.ari, Sound::PickUpItem)]);
 }
 
 /// Bo drops the gift itself before they were told about it.
 #[tokio::test]
 async fn a_gift_can_be_dropped_at_once() {
-    let (_test, mut alice, bo, mut bob, apples) = taken_and_given().await;
+    let (test, mut alice, bo, mut bob, apples) = taken_and_given().await;
     assert_eq!(
         tell(&mut bob, drop_item(apples)).await,
         [
             Told::Vanishes(apples),
             Told::Burden(250),
             text("Ari gives you 5 Apples."),
+            Told::Hears(bo, Sound::ReceiveItem),
             Told::New(apples, bo, 5),
             Told::Burden(0),
             Told::ContainerIs(apples, 0),
@@ -482,8 +490,14 @@ async fn a_gift_can_be_dropped_at_once() {
             Told::Lies(apples, SPAWN),
         ]
     );
-    assert_eq!(hears(&mut bob), []);
-    assert_eq!(hears(&mut alice), [Told::Appears(apples, 5, SPAWN)]);
+    assert_eq!(hears(&mut bob), [Told::Hears(test.ari, Sound::PickUpItem)]);
+    assert_eq!(
+        hears(&mut alice),
+        [
+            Told::Hears(bo, Sound::ReceiveItem),
+            Told::Appears(apples, 5, SPAWN)
+        ]
+    );
 }
 
 /// How often the store is used until a gift that weighs something is stored.

@@ -39,6 +39,7 @@ impl Connection {
             record,
             inventory,
             lost,
+            contents,
         } = match self.world.prepare_corpse(&*self.store, id, now).await {
             Ok(Some(corpse)) => corpse,
             Ok(None) => return Vec::new(),
@@ -49,8 +50,10 @@ impl Connection {
         };
         let planned = &lost.planned;
         let changed = self.change_items(&locks, None, None, &inventory, planned);
+        let changed = changed.await;
+        let contents = changed.as_ref().map_or(0, |_| contents);
         let mut outputs = Vec::new();
-        if let Ok((totals, _)) = changed.await {
+        if let Ok((totals, _)) = changed {
             outputs.extend(totals);
             for item in &lost.whole {
                 let kind = ContainerProperties::None;
@@ -68,7 +71,7 @@ impl Connection {
             let text = format!("Your corpse is located at ({place}).");
             outputs.extend(self.build_textbox_string(&text));
         }
-        self.world.lay_out(&record, &death);
+        self.world.lay_out(&record, &death, contents);
         outputs
     }
 

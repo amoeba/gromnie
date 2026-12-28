@@ -152,6 +152,12 @@ fn corpse(received: &[Received]) -> u32 {
     corpse.object_id.0
 }
 
+/// The burden with which the only corpse appears.
+fn burden_of(received: &[Received]) -> i32 {
+    let appeared = &corpses(received)[0].weenie_description;
+    appeared.burden.unwrap().into()
+}
+
 const PLACE: &str = "Your corpse is located at (42.1N, 33.6E).";
 
 #[tokio::test]
@@ -294,6 +300,7 @@ async fn what_someone_wears_or_holds_can_be_lost_too() {
     let examined = examine(&mut ari, id).await;
     assert_eq!(examined.ints[&(PropertyInt::EncumbranceVal as u32)], weighs);
     assert!(weighs > 6000);
+    assert_eq!(burden_of(&received), weighs);
     // Of a stack, it's only one.
     let apples = left.iter().find(|it| it.id == apples).unwrap();
     assert!(apples.amount >= 4);
@@ -314,8 +321,10 @@ async fn beginners_lose_nothing_and_leave_no_corpse() {
 #[tokio::test]
 async fn a_corpse_is_still_there_after_a_restart() {
     let (test, mut ari) = ari(20).await;
-    test.give(PYREAL, 7).await;
-    let id = corpse(&die(&test, &mut ari).await);
+    test.give(DAGGER, 1).await;
+    let died = die(&test, &mut ari).await;
+    let id = corpse(&died);
+    assert!(burden_of(&died) > 6000);
     drop(ari);
     // Without waiting for anything else
     let server = Server::with_store(test.store.clone());
@@ -324,6 +333,7 @@ async fn a_corpse_is_still_there_after_a_restart() {
     ari.send(loaded()).await;
     let seen = pass(&server, &mut ari, 1).await;
     assert_eq!(corpse(&seen), id);
+    assert_eq!(burden_of(&seen), burden_of(&died));
     let opened = news(&ari.send(use_object(id)).await);
     assert!(matches!(&opened[0], Told::Holds(_, inside) if inside.len() == 1));
     ari.send(use_object(id)).await;
