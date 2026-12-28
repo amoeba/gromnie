@@ -23,7 +23,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | --- | --- | --- | --- | --- |
 | Experience for using a skill, harder than the last use that counted | The whole amount at once: 731 of 731 heals, 74 of 74 crafts, 73 of 73 tinkers | Less if it's under 15 minutes since then. That fits 34 of the 731 heals | `Entity/Proficiency.cs` | To come |
 | The same for any other use | Nothing for 2 minutes, then a share that grows evenly until 15 minutes: 431 of 439 heals, 61 of 65 crafts | Nothing until 15 minutes have passed, then all of it | `Entity/Proficiency.cs` | To come |
-| Difficulty of tinkering | The same factor of 10 for every material: 127 of 127 uses fit within 1 point | 10, 11, 12, 20 or 25, depending on the material, so the chances are lower | `Managers/RecipeManager.cs`, `GetMaterialMod` | To come |
+| Difficulty of tinkering | The same factor of 10 for every material: 127 of 127 uses fit within 1 point | 10, 11, 12, 20 or 25, depending on the material, so the chances are lower | `Managers/RecipeManager.cs`, `GetMaterialMod` | #450 |
 | Value of a bag of salvage | Item's value x skill / 967.5, which fits 672 single items. 967.5 is our fit, not a published number | Divides by 387, so bags are worth 2.5 times as much. The wiki page that it cites is about the time before 2013 | `WorldObjects/Player_Crafting.cs` | #424 |
 | Value of several items salvaged together | Added up before rounding: 131 of 131 | Each one is rounded | `WorldObjects/Player_Crafting.cs` | #424 |
 | An item that gives more units than fit in the bag | One bag of 100, and the rest is lost: 17 of 17 | The rest goes into another bag. A comment there says that this differs on purpose | `WorldObjects/Player_Crafting.cs` | #424 |
@@ -39,6 +39,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Stamina for a shot | The same whatever the accuracy, in about 1,600 shots | Less accuracy costs less | `WorldObjects/Player_Missile.cs` | #396 |
 | Damage with a fraction, when a player hits | Rounded up: 8,121 hits by one player all did 2 or 3. When monsters hit players, ACE's rounding fits | Rounded to the nearest number | `WorldObjects/Player_Combat.cs` | #308 |
 | How fast bare hands swing | As if the weapon's time were 0 | 40. A comment there marks it as a guess | `WorldObjects/WorldObject_Weapon.cs`, `defaultSpeed` | #308 |
+| Putting away only the shield in a fighting stance | Straight to the stance for the weapon alone, 13 times. 10 more times no new stance was seen, and never the one for bare hands. Without a weapon, no new stance: 333 of 333 | To the stance for bare hands first, and then to the one for what's left | `WorldObjects/Player_Inventory.cs`, `HandleActionPutItemInContainer`; `WorldObjects/Player_Combat.cs`, `HandleActionChangeCombatMode` | #445 |
 | Working off vitae when a gain gives back several percent | Each percent has the same price: 55 gains match exactly, 11 more are off by 1 | A new price for each | `WorldObjects/Player_Xp.cs`, `UpdateXpVitae` | #375 |
 | Pyreals lost at death | Half, rounded up, in 69 deaths | Half, rounded down | `WorldObjects/Player_Death.cs`, `GetNumCoinsDropped` | #367 |
 | Items lost to a monster at levels 11 to 20 | Always one: 37 of 37 deaths | None or one, at random | `WorldObjects/Player_Death.cs`, `GetNumItemsDropped` | #367 |

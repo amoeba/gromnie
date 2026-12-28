@@ -193,14 +193,16 @@ impl Presence {
         Ok(here.angle_to(&there))
     }
 
-    /// The lifestone doesn't protect those who cast spells. In ACE, that ends when they
-    /// start (`MagicState.OnCastStart`).
-    pub(crate) fn give_up_protection(&self) {
+    /// The character is about to cast a spell. It fails if they leave the stance for that
+    /// from now on. The lifestone doesn't protect those who cast spells: in ACE, that ends
+    /// when they start (`MagicState.OnCastStart`).
+    pub(crate) fn start_cast(&self) {
         let mut state = self.world();
         let session = state
             .as_mut()
             .and_then(|state| state.sessions.get_mut(&self.character));
         if let Some(session) = session {
+            session.left_magic = false;
             session.give_up_protection();
         }
     }
@@ -229,7 +231,11 @@ impl Presence {
     pub(crate) fn begin_cast(&self, now: f64, cast: &Cast) -> Result<Snapshot, Refusal> {
         let mut state = self.world().ok_or(WeenieError::ActionCancelled)?;
         let session = state.sessions.get(&self.character);
-        session.ok_or(WeenieError::ActionCancelled)?.check_magic()?;
+        let session = session.ok_or(WeenieError::ActionCancelled)?;
+        session.check_magic()?;
+        if session.left_magic {
+            return Err(WeenieError::YouAreUnpreparedToCastASpell.into());
+        }
         self.angle_to_target(&state, cast)?;
         let target = state.place_of(cast.target);
         let session = state.sessions.get_mut(&self.character);
@@ -259,8 +265,8 @@ impl Presence {
         if session.leaves_at.is_some() || session.is_falling() {
             return None;
         }
-        // They may have put the wand away.
-        let is_ready = session.body.state().motion.stance == Stance::Magic;
+        // They may have put the wand away, even if they took it again.
+        let is_ready = !session.left_magic && session.body.state().motion.stance == Stance::Magic;
         let has_mana = session.details.traits.vitals[MANA] >= cast.cost();
         let here = *session.body.position();
         state.spend(now, self.character, MANA, cast.cost());

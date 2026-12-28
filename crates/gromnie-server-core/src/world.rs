@@ -474,6 +474,8 @@ struct Session {
     /// What happened in fights since the last look.
     fights: Vec<fights::Fight>,
     nocking: archery::Nocking,
+    /// Whether the character left the stance for spells since it began to cast one.
+    left_magic: bool,
     /// What the character is doing to a monster.
     attack: Option<fights::Attack>,
     /// When its last swing ended.
@@ -837,6 +839,7 @@ impl World {
                 refuses_gifts: stats.refuses_gifts,
                 fights: Vec::new(),
                 nocking: archery::Nocking::default(),
+                left_magic: false,
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
                 mode_after_meal: None,

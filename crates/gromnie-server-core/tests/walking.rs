@@ -445,7 +445,8 @@ async fn another_fighting_stance_ends_the_walk() {
     let dagger = test.give(DAGGER, 1).await;
     let mut ari = test.play().await;
     let mode = GameAction::CombatChangeCombatMode;
-    ari.send(action(mode, &[CombatMode::MELEE.bits()])).await;
+    ari.send(action(mode.clone(), &[CombatMode::MELEE.bits()]))
+        .await;
     ari.send(use_it(npc.id)).await;
     let mut received = ari.send(wear(dagger, HAND)).await;
     received.extend(ari.pushed());
@@ -455,8 +456,11 @@ async fn another_fighting_stance_ends_the_walk() {
     assert_eq!(ari.conn.wakes_in(), None);
 
     // In peace, it doesn't matter.
+    ari.send(action(mode, &[CombatMode::NON_COMBAT.bits()]))
+        .await;
     ari.send(use_it(npc.id)).await;
     ari.send(put(dagger, test.ari, 0)).await;
+    ari.pushed();
     assert!(ari.conn.wakes_in().is_some());
 }
 

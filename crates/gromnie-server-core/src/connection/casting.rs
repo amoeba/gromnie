@@ -108,7 +108,7 @@ impl Connection {
         ));
         let mut outputs = self.end_errand();
         if let Some(presence) = &self.presence {
-            presence.give_up_protection();
+            presence.start_cast();
             if turning > 0.0 {
                 presence.turn_to(target);
             }
