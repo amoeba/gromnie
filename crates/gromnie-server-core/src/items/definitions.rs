@@ -94,6 +94,8 @@ pub struct Definition {
     pub attuned: Option<u8>,
     /// `BondedStatus`: whether someone keeps it when they die.
     pub bonded: Option<u8>,
+    /// 0 if no vendor buys it, whatever else they buy.
+    pub sellable: Option<u8>,
     /// What someone did who takes one that the world has: see `placements`.
     pub quest: Option<String>,
     /// The number of the contract that using it gives: see `contracts`.
@@ -185,7 +187,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 67] = [
+const COLUMNS: [(&str, Column); 68] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -215,6 +217,7 @@ const COLUMNS: [(&str, Column); 67] = [
     ("shade", Column::OptionalShade),
     ("attuned", Column::OptionalCapacity),
     ("bonded", Column::OptionalCapacity),
+    ("sellable", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
     ("contract", Column::OptionalNumber),
     ("unlocks", Column::OptionalText),
@@ -434,6 +437,7 @@ impl Definition {
             length(self.shade),
             number(self.attuned.map(Into::into)),
             number(self.bonded.map(Into::into)),
+            number(self.sellable.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), quote),
             number(self.contract),
             self.unlocks.as_deref().map_or("NULL".into(), quote),
@@ -496,7 +500,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 66] {
+pub(crate) fn temporary() -> [Definition; 73] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -527,6 +531,7 @@ pub(crate) fn temporary() -> [Definition; 66] {
         shade: None,
         attuned: None,
         bonded: None,
+        sellable: None,
         quest: None,
         contract: None,
         unlocks: None,
@@ -731,8 +736,8 @@ pub(crate) fn temporary() -> [Definition; 66] {
         usable: Some(Usable::SOURCE_UNUSABLE.bits()),
         ..food(class, name, None, icon, setup_id)
     };
-    // The captures have them attuned. That they're bonded too is from ACE World.
-    // TODO: retail's vendors didn't buy these, whatever else they bought.
+    // The captures have them attuned, and that no vendor buys them. That they're bonded too
+    // is from ACE World.
     let focus = |class, name: &str, icon, description: &str| Definition {
         kind: ItemType::MISC.bits(),
         behavior: (ObjectDescriptionFlag::INSCRIBABLE
@@ -749,6 +754,7 @@ pub(crate) fn temporary() -> [Definition; 66] {
         max_stack: 1,
         attuned: Some(AttunedStatus::Attuned as u8),
         bonded: Some(BondedStatus::Bonded as u8),
+        sellable: Some(0),
         description: Some(description.into()),
         ..food(class, name, None, icon, 0x0200_0151)
     };
@@ -1465,8 +1471,10 @@ pub(crate) fn temporary() -> [Definition; 66] {
             ContractId::Contract199FacilityHub,
             "At level 10, use the yellow gem in your pack to go to the Facilty Hub.",
         ),
-        // These are as an Apprentice Scrivener sold them in the captures. The texts are from
-        // the client's spells, like those of other scrolls.
+        // For a new spell, add its scroll here, and its class to what a scrivener sells, in
+        // `vendors`.
+        // The class, name, icon and spell are from what the scriveners near Holtburg sold in the
+        // captures. So are the texts, unless there's a note.
         scroll(
             1554,
             "Scroll of Harm Other",
@@ -1474,6 +1482,58 @@ pub(crate) fn temporary() -> [Definition; 66] {
             7,
             "Harm Other I",
             "Drains 4-6 points of the target's Health.",
+        ),
+        scroll(
+            1556,
+            "Scroll of Heal Self",
+            0x3543,
+            6,
+            "Heal Self I",
+            "Restores 10-25 points of the caster's Health.",
+        ),
+        // Nobody examined this one, but those of levels II to VI had the same text.
+        scroll(
+            1778,
+            "Scroll of Imperil Other",
+            0x3540,
+            25,
+            "Imperil Other I",
+            "Decreases the target's natural armor by 20 points.",
+        ),
+        scroll(
+            1859,
+            "Scroll of Drain Health Other I",
+            0x3546,
+            1237,
+            "Drain Health Other I",
+            "Drains 25% of the target's Health and gives 200% of it to the caster.",
+        ),
+        scroll(
+            1776,
+            "Scroll of Focus Self",
+            0x336A,
+            1421,
+            "Focus Self I",
+            "Increases the caster's Focus by 10 points.",
+        ),
+        // Nobody examined this one either. The text is that of levels II to VI, with the points
+        // of Willpower Other I. Retail wrote "Self" there.
+        scroll(
+            1837,
+            "Scroll of Willpower Self",
+            0x3377,
+            1445,
+            "Willpower Self I",
+            "Increases the caster's Self by 10 points.",
+        ),
+        // Nor this one. The text is that of Invulnerability Other I, with "caster".
+        scroll(
+            1585,
+            "Scroll of Invulnerability Self",
+            0x3373,
+            18,
+            "Invulnerability Self I",
+            "Increases the caster's Melee Defense skill by 10 points.",
         ),
         scroll(
             1588,
@@ -1514,6 +1574,14 @@ pub(crate) fn temporary() -> [Definition; 66] {
             1676,
             "Stamina to Mana Self I",
             "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana (maximum of 50).",
+        ),
+        scroll(
+            1641,
+            "Scroll of Shock Wave",
+            0x3590,
+            64,
+            "Shock Wave I",
+            "Shoots a shock wave at the target. The wave does 16-31 points of bludgeoning damage to the first thing it hits.",
         ),
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.

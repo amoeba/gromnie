@@ -168,6 +168,19 @@ pub(super) fn with_floats(
     }
 }
 
+/// The same with this bool too, if there are none yet.
+pub(super) fn with_bool(
+    answer: ItemSetAppraiseInfo,
+    key: PropertyBool,
+    value: bool,
+) -> ItemSetAppraiseInfo {
+    ItemSetAppraiseInfo {
+        flags: answer.flags | BOOL_PROPERTIES,
+        bool_properties: Some(table(BOOL_BUCKETS, [(key, value)])),
+        ..answer
+    }
+}
+
 /// An answer with only bools and texts.
 pub(super) fn with_bools<const N: usize>(
     target: u32,
