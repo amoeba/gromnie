@@ -427,6 +427,9 @@ impl Connection {
                 self.log("ACK received (client keep-alive)");
                 return outputs;
             }
+            if protocol::is_only_flow(datagram) {
+                return outputs;
+            }
             outputs.extend(self.handle_message(datagram, None).await);
             return outputs;
         };
