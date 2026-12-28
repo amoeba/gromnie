@@ -517,8 +517,23 @@ impl Session {
     /// How good the character is at evading melee attacks now. In the captures, those
     /// without stamina hardly ever did.
     pub(super) fn melee_defense(&self) -> u32 {
+        if self.is_exhausted() {
+            return 0;
+        }
         let skill = self.details.traits.melee_defense;
-        if self.is_exhausted() { 0 } else { skill }
+        (f64::from(skill) * self.weapon_defense()).round() as u32
+    }
+
+    /// What the weapon in the character's hand multiplies that by, which it only does in
+    /// a fighting stance, as in ACE.
+    fn weapon_defense(&self) -> f64 {
+        if !self.body.state().motion.stance.fights() {
+            return 1.0;
+        }
+        let held = self.held.iter();
+        let held = held.filter(|item| item.worn_in().and_then(hand).is_some());
+        held.map(|item| item.stack.melee_defense())
+            .fold(1.0, f64::max)
     }
 
     /// The same for arrows, as in ACE.
@@ -1337,6 +1352,8 @@ mod tests {
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
+    use crate::items::Own;
+    use crate::items::own::Values;
     use crate::monsters::{MonsterRecord, temporary};
     use crate::movement::Jump;
     use crate::store::MemoryStore;
@@ -1400,6 +1417,43 @@ mod tests {
 
     fn is_swing(fight: &Fight) -> bool {
         matches!(fight, Fight::Swing(_))
+    }
+
+    #[tokio::test]
+    async fn a_weapon_can_help_to_evade_melee_attacks_in_a_fight() {
+        let (world, player, _) = ready(|_| {}).await;
+        let change = |skill, stamina| {
+            let mut state = world.lock();
+            let traits = &mut state.sessions.get_mut(&1).unwrap().details.traits;
+            (traits.melee_defense, traits.missile_defense) = (skill, skill);
+            traits.vitals[STAMINA] = stamina;
+        };
+        let defense = || {
+            let session = &world.lock().sessions[&1];
+            (session.melee_defense(), session.missile_defense())
+        };
+        change(225, 10);
+        player.hold(&[held_dagger()]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(defense(), (225, 225));
+
+        let mut dagger = held_dagger();
+        let values = Values {
+            melee_defense: Some(2),
+            ..Values::default()
+        };
+        dagger.stack.own = Own::new(values);
+        player.hold(std::slice::from_ref(&dagger));
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(defense(), (230, 225), "229.5 is rounded");
+        change(225, 0);
+        assert_eq!(defense(), (0, 0));
+        change(u32::MAX, 10);
+        assert_eq!(defense().0, u32::MAX);
+
+        change(225, 10);
+        player.change_stance(0.0, CombatMode::NON_COMBAT);
+        assert_eq!(defense(), (225, 225), "at peace");
     }
 
     /// How many swings there are in 101 seconds if the host looks this often.
