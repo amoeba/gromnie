@@ -19,7 +19,7 @@ use crate::components;
 use crate::experience::CharacterStats;
 use crate::items::starting_items;
 use crate::name::format_character_name;
-use crate::options::{ClientOptions, SHOW_HELM};
+use crate::options::{ACCEPT_ALL_INVITATIONS, ClientOptions, SHOW_HELM};
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
@@ -402,6 +402,10 @@ impl Connection {
             .await;
             return match option {
                 SHOW_HELM => self.show_helm(on),
+                ACCEPT_ALL_INVITATIONS => {
+                    self.accept_all_invitations(on);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             };
         }
@@ -454,6 +458,7 @@ impl Connection {
         self.set_defeat_option(options).await;
         let kept = ClientOptions::new(first, options);
         self.save(|stats| stats.client_options = kept).await;
+        self.accept_all_invitations(kept.accepts_all_invitations());
         let mut outputs = self.show_helm(kept.shows_helm());
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);

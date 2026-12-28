@@ -8,14 +8,15 @@ use serde::{Deserialize, Serialize};
 type First = CharacterOptions1;
 type Second = CharacterOptions2;
 
+/// The number of the option to join every fellowship that someone invites the player to.
+pub(crate) const ACCEPT_ALL_INVITATIONS: u32 = 0x12;
 /// The number of the option to show the helmet.
 pub(crate) const SHOW_HELM: u32 = 0x2F;
 
 /// The options kept here, with the numbers that clients use to change a single one. Those
 /// are from ACE's `CharacterOption`.
 ///
-/// TODO: Some do something in ACE: accepting all invitations to fellowships, sharing
-/// loot, showing the cloak, and showing the ranks to others.
+/// TODO: Some do something in ACE: sharing loot, showing the cloak, and showing the ranks to others.
 const KEPT: [(u32, First, Second); 33] = [
     first(0x04, First::DISABLE_MOST_WEATHER_EFFECTS),
     second(0x05, Second::PERSISTENT_AT_DAY),
@@ -28,7 +29,7 @@ const KEPT: [(u32, First, Second); 33] = [
     first(0x0E, First::VIVID_TARGETING_INDICATOR),
     first(0x0F, First::FELLOWSHIP_SHARE_XP),
     first(0x11, First::FELLOWSHIP_SHARE_LOOT),
-    first(0x12, First::AUTO_ACCEPT_FELLOW_REQUEST),
+    first(ACCEPT_ALL_INVITATIONS, First::AUTO_ACCEPT_FELLOW_REQUEST),
     first(0x13, First::SIDE_BY_SIDE_VITALS),
     first(0x14, First::COORDINATES_ON_RADAR),
     first(0x15, First::SPELL_DURATION),
@@ -101,6 +102,11 @@ impl ClientOptions {
     /// Whether the player's helmet is part of their look.
     pub(crate) fn shows_helm(self) -> bool {
         self.sets().1.contains(Second::SHOW_HELM)
+    }
+
+    /// Whether the player joins a fellowship without being asked when someone invites them.
+    pub(crate) fn accepts_all_invitations(self) -> bool {
+        self.sets().0.contains(First::AUTO_ACCEPT_FELLOW_REQUEST)
     }
 
     /// With one option changed. `None` if it isn't kept here.

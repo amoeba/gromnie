@@ -1,6 +1,6 @@
 //! Fellowship game actions and events, as ACE encodes them.
 
-use asheron_rs::enums::{Channel, CharacterOptions1, FellowUpdateType, Sound};
+use asheron_rs::enums::{Channel, CharacterOptions1, FellowUpdateType, Sound, WeenieError};
 use asheron_rs::gameevents::{
     CommunicationChannelBroadcast, FellowshipDismiss, FellowshipQuit, FellowshipUpdateFellow,
 };
@@ -47,33 +47,30 @@ pub(super) fn to_client_options(stats: &CharacterStats) -> CharacterOptions1 {
 }
 
 /// What the inviter reads in the retail captures of January 2017. ACE has the first with a
-/// small f, and errors next to them, which weren't there in retail.
+/// small f, and an error next to it, which wasn't there in retail.
 fn describe_not_invited(reason: NotInvited, name: &str) -> String {
     match reason {
         NotInvited::Unwilling => format!("{name} is not accepting Fellowship requests."),
         NotInvited::OwnFellow => format!("{name} is already in your fellowship."),
         NotInvited::OthersFellow => format!("{name} is already a member of a Fellowship."),
+        NotInvited::Busy => format!("{name} is busy."),
     }
 }
 
 /// The WeenieError code for an error, or a text if there is none.
 fn error_code(error: Error) -> Result<u32, &'static str> {
     Ok(match error {
-        Error::TargetBusy => 0x041C,       // FellowshipRecruitBusy
-        Error::MustBeLeader => 0x041D,     // YouMustBeLeaderOfFellowship
-        Error::Full => 0x041E,             // YourFellowshipIsFull
-        Error::NameNotPermitted => 0x041F, // FellowshipNameIsNotPermitted
-        Error::Declined => 0x04DB,         // FellowshipDeclined
-        Error::TimedOut => 0x04DC,         // FellowshipTimeout
-        Error::NotInFellowship => 0x050F,  // YouDoNotBelongToAFellowship
+        Error::AlreadyInviting => WeenieError::YoureTooBusy as u32, // As in the captures
+        Error::MustBeLeader => 0x041D,                              // YouMustBeLeaderOfFellowship
+        Error::Full => 0x041E,                                      // YourFellowshipIsFull
+        Error::NameNotPermitted => 0x041F,                          // FellowshipNameIsNotPermitted
+        Error::TimedOut => 0x04DC,                                  // FellowshipTimeout
+        Error::NotInFellowship => 0x050F,                           // YouDoNotBelongToAFellowship
         Error::AlreadyInFellowship => return Err("You are already in a fellowship."),
         Error::TargetIsSelf => return Err("You can't do that to yourself."),
         Error::TargetUnavailable => return Err("That player isn't available."),
         Error::TargetNotFellow => return Err("That player isn't in your fellowship."),
         Error::MessageTooLong => return Err("That message is too long."),
-        Error::TooManyInvitations => {
-            return Err("You have too many fellowship invitations pending.");
-        }
     })
 }
 
@@ -165,6 +162,12 @@ impl Connection {
     pub(super) async fn set_invitation_option(&self, all: CharacterOptions1) {
         self.accept_invitations(!all.contains(CharacterOptions1::IGNORE_FELLOWSHIP_REQUESTS))
             .await;
+    }
+
+    pub(super) fn accept_all_invitations(&self, on: bool) {
+        if let Some(presence) = &self.presence {
+            presence.accept_at_once(on);
+        }
     }
 
     async fn accept_invitations(&self, on: bool) {
@@ -358,6 +361,20 @@ impl Connection {
             }
             Event::NotInvited(reason, name) => {
                 return self.build_textbox_string(&describe_not_invited(reason, &name));
+            }
+            // The next three are in the captures like this, without an error.
+            Event::Declined(name) => {
+                let text = format!("{name} has declined your offer of fellowship.");
+                return self.build_textbox_string(&text);
+            }
+            Event::Unanswered(name) => {
+                let text = format!("{name} did not respond to your offer of fellowship.");
+                return self.build_textbox_string(&text);
+            }
+            Event::TooLate(name) => {
+                let text =
+                    format!("You waited too long to confirm the fellowship offered by {name}.");
+                return self.build_textbox_string(&text);
             }
             Event::Error(error) => match error_code(error) {
                 Ok(code) => (EVENT_COMMUNICATION_WEENIE_ERROR, encode_weenie_error(code)),

@@ -268,6 +268,7 @@ impl Connection {
         // No more awaiting from here on, or cancelling would lose the event.
         let mut outputs = event.map(|news| self.build_news(news)).unwrap_or_default();
         outputs.extend(self.drain_mailbox());
+        self.tell_whether_occupied(); // Their death ends what they were doing.
         outputs
     }
 
@@ -332,7 +333,9 @@ impl Connection {
     /// afterwards.
     pub async fn handle_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
         // Whoever awaits this has it in their own future, and it's large.
-        Box::pin(self.answer_datagram(datagram)).await
+        let outputs = Box::pin(self.answer_datagram(datagram)).await;
+        self.tell_whether_occupied();
+        outputs
     }
 
     async fn answer_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
