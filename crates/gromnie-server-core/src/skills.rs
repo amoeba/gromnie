@@ -49,6 +49,8 @@ pub(crate) const HEALING: u32 = 21;
 pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
+pub(crate) const TWO_HANDED: u32 = SkillId::TwoHandedCombat as u32;
+const DUAL_WIELD: u32 = SkillId::DualWield as u32;
 pub(crate) const MELEE_DEFENSE: u32 = 6;
 const SHIELD: u32 = 48;
 pub(crate) const MAGIC_DEFENSE: u32 = 15;
@@ -563,10 +565,22 @@ impl CharacterStats {
     /// How good the character is with each kind of `ONE_HANDED`. Without training, only
     /// the attributes count.
     pub(crate) fn one_handed_skills(&self) -> [u32; ONE_HANDED.len()] {
-        ONE_HANDED.map(|id| {
-            let level = info(id).map(|skill| self.untrained_level(skill));
-            level.unwrap_or_default()
-        })
+        ONE_HANDED.map(|id| self.weapon_skill(id))
+    }
+
+    /// The same for weapons for two hands.
+    pub(crate) fn two_handed_skill(&self) -> u32 {
+        self.weapon_skill(TWO_HANDED)
+    }
+
+    /// The same for a second weapon in the left hand.
+    pub(crate) fn dual_wield(&self) -> u32 {
+        self.weapon_skill(DUAL_WIELD)
+    }
+
+    fn weapon_skill(&self, id: u32) -> u32 {
+        let level = info(id).map(|skill| self.untrained_level(skill));
+        level.unwrap_or_default()
     }
 
     /// How good the character is at evading melee attacks. Everyone can do that
@@ -680,6 +694,18 @@ mod tests {
         let traits = crate::examine::Traits::of(&stats);
         assert_eq!(traits.melee_attack(Some(45)), 40);
         assert_eq!(traits.melee_attack(None), 50, "the best one");
+        // Two Handed Combat, which bare hands don't use: the same as for Heavy Weapons
+        assert_eq!(traits.melee_attack(Some(41)), 40);
+        stats.skills.0.insert(TWO_HANDED, new_skill(SPECIALIZED));
+        let traits = crate::examine::Traits::of(&stats);
+        assert_eq!([44, 41].map(|id| traits.melee_attack(Some(id))), [40, 50]);
+        // The left hand is as good as the worse one of Dual Wield, which is 40, and the skill
+        // of the weapon. Dual Wield is (Coordination + Coordination) / 3.
+        let left = |traits: &crate::examine::Traits, id| traits.left_attack(Some(id));
+        assert_eq!([44, 46].map(|id| left(&traits, id)), [40, 40]);
+        stats.skills.0.insert(DUAL_WIELD, new_skill(SPECIALIZED));
+        let traits = crate::examine::Traits::of(&stats);
+        assert_eq!([44, 46].map(|id| left(&traits, id)), [40, 50]);
         for attribute in &mut stats.attributes {
             attribute.innate = u32::MAX;
         }

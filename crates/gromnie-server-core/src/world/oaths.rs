@@ -14,11 +14,11 @@ use std::ops::{Deref, DerefMut};
 
 use tokio::sync::MutexGuard;
 
-use super::{News, Presence, SpeechKind, State, World};
+use super::{News, Presence, Session, SpeechKind, State, World};
 use crate::allegiance::{Affected, Event, Options, Outbox, Plan, Profile};
 use crate::charter::{NO_AUTHORITY, Order, SENESCHAL};
 use crate::squelch;
-use crate::store::{CharacterKey, MemberRecord, Store, StoreError};
+use crate::store::{CharacterKey, MemberRecord, Oath, Store, StoreError};
 
 /// What the client has to know about its player's allegiance.
 #[derive(Debug, PartialEq)]
@@ -180,14 +180,14 @@ impl State {
     }
 
     /// The store has this oath now.
-    fn swear(&mut self, vassal: MemberRecord, patron: MemberRecord, now: f64) {
+    fn swear(&mut self, vassal: MemberRecord, patron: MemberRecord, oath: Oath) {
         let to_vassal = format!("{} has accepted your oath of Allegiance!", patron.name);
         let to_patron = format!("{} has sworn Allegiance to you.", vassal.name);
         self.deliver_allegiance(vec![
             (vassal.id, Event::Text(to_vassal)),
             (patron.id, Event::Text(to_patron)),
         ]);
-        let affected = self.allegiances.swear(vassal, patron, now);
+        let affected = self.allegiances.swear(vassal, patron, oath);
         self.tell_affected(&affected);
     }
 
@@ -299,7 +299,12 @@ impl State {
 
     /// Whether `vassal` can swear to `patron`, who are both here. Returns their
     /// records, or what to tell the vassal.
-    fn check_oath(&self, vassal: u32, patron: u32) -> Result<(MemberRecord, MemberRecord), String> {
+    fn check_oath(
+        &self,
+        now: f64,
+        vassal: u32,
+        patron: u32,
+    ) -> Result<(MemberRecord, MemberRecord), String> {
         let unavailable = || "That player isn't available.".to_string();
         let from = self.sessions.get(&vassal).ok_or_else(unavailable)?;
         let to = self.sessions.get(&patron).ok_or_else(unavailable)?;
@@ -308,11 +313,15 @@ impl State {
         if from.account == to.account {
             return Err("You can't swear allegiance to a character on your own account.".into());
         }
-        Ok((from.member.clone(), to.member.clone()))
+        let record = |session: &Session| MemberRecord {
+            merits: session.details.merits(Some(now)),
+            ..session.member.clone()
+        };
+        Ok((record(from), record(to)))
     }
 
     fn offer_oath(&mut self, now: f64, vassal: u32, patron: u32) -> Result<(), String> {
-        self.check_oath(vassal, patron)?;
+        self.check_oath(now, vassal, patron)?;
         let (Some(from), Some(to)) = (self.sessions.get(&vassal), self.sessions.get(&patron))
         else {
             return Ok(());
@@ -358,7 +367,7 @@ impl State {
             return None;
         }
         // A lot can have changed since the offer.
-        let allowed = self.check_oath(vassal, patron).and_then(|both| {
+        let allowed = self.check_oath(now, vassal, patron).and_then(|both| {
             let account = &both.0.account;
             self.allegiances.check_charter(vassal, account, patron)?;
             Ok(both)
@@ -427,14 +436,23 @@ impl Presence {
             return Ok(());
         };
         *known = false;
-        let stored = store.swear(vassal.id, patron.id, now).await;
-        if !matches!(stored, Ok(true)) {
+        let mut oath = Oath {
+            patron: patron.id,
+            sworn_at: now,
+            played_at: vassal.merits.played,
+            passes_up: vassal.level <= patron.level,
+            passed_up: 0,
+        };
+        let stored = store.swear(vassal.id, oath).await;
+        if let Ok(Some(passed_up)) = stored {
+            oath.passed_up = passed_up;
+        } else {
             let ids = [vassal.id, patron.id];
             let texts = ids.map(|id| (id, Event::Text(NOT_SAVED.into())));
             self.world.lock().deliver_allegiance(texts.into());
             return stored.map(|_| ());
         }
-        self.world.lock().swear(vassal, patron, now);
+        self.world.lock().swear(vassal, patron, oath);
         self.world.prune_charters(store).await?;
         *known = true;
         Ok(())
@@ -572,8 +590,9 @@ impl Presence {
     }
 
     /// What this character sees of its allegiance now.
-    pub(crate) fn standing(&self) -> Option<Standing> {
+    pub(crate) fn standing(&self, now: f64) -> Option<Standing> {
         let mut state = self.world()?;
+        state.refresh_merits(now, self.character);
         let session = state.sessions.get_mut(&self.character)?;
         session.has_allegiance_news = false;
         let mutes = session.allegiance_options.mute_chat;
@@ -595,18 +614,19 @@ impl Presence {
             return Ok(Err(TOO_OFTEN));
         }
         self.world.load_oaths(store).await?;
-        Ok(self.find(name))
+        Ok(self.find(now, name))
     }
 
-    fn find(&self, name: &str) -> Result<(u32, Profile), &'static str> {
+    fn find(&self, now: f64, name: &str) -> Result<(u32, Profile), &'static str> {
         const NOBODY: &str = "That player isn't in your allegiance.";
-        let state = self.world().ok_or(NOBODY)?;
+        let mut state = self.world().ok_or(NOBODY)?;
         if state.allegiances.level_of(self.character) < SENESCHAL {
             return Err(NO_AUTHORITY);
         }
         let monarch = state.allegiances.monarch_of(self.character);
         let found = monarch.and_then(|m| state.allegiances.find(m, name.trim()));
         let found = found.ok_or(NOBODY)?;
+        state.refresh_merits(now, found);
         let is_online = |id| state.sessions.contains_key(&id);
         let profile = state.allegiances.profile(found, is_online);
         Ok((found, profile.ok_or(NOBODY)?))
@@ -699,7 +719,14 @@ mod tests {
         let store = MemoryStore::new();
         let (id, vassal) = enter(&world, &store, "a").await;
         let (patron_id, patron) = enter(&world, &store, "b").await;
-        assert!(store.swear(id, patron_id, 0.0).await.unwrap());
+        let oath = Oath {
+            patron: patron_id,
+            sworn_at: 0.0,
+            played_at: 0,
+            passes_up: true,
+            passed_up: 0,
+        };
+        assert_eq!(store.swear(id, oath).await.unwrap(), Some(0));
         *world.turn().await = false;
         assert!(world.lock().doubts_oaths);
         let turn = world.oaths(&store).await.unwrap();
@@ -727,7 +754,7 @@ mod tests {
             .iter()
             .filter(|news| matches!(news, News::Allegiance(Event::Changed)));
         assert!(changes.count() <= 2, "one more for what was lost");
-        assert_eq!(patron.standing().unwrap().profile, None);
+        assert_eq!(patron.standing(0.0).unwrap().profile, None);
     }
 
     /// Everyone swears to and breaks with everyone, while logging in and out.

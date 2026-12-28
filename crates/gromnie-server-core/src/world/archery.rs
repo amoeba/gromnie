@@ -1,13 +1,14 @@
-//! Archers in their stance: they raise the bow, and put an arrow on it.
+//! Archers in their stance: they raise the bow, and put an arrow on it, or take the next one
+//! to throw.
 //!
 //! Nothing here runs by itself: `State::go_on_nocking` does what's due.
 
-use asheron_rs::enums::EquipMask;
+use asheron_rs::enums::{EquipMask, WeenieError};
 
 use super::fights::{Fight, is_due, since};
 use super::{Session, State};
 use crate::bolts::Ballistics;
-use crate::bows::{Launcher, ballistics};
+use crate::bows::{Launcher, ballistics, is_thrown};
 use crate::items::Item;
 use crate::skills::QUICKNESS;
 
@@ -21,8 +22,12 @@ pub(super) enum Nocking {
     Raising(f64, u16),
     /// They put the arrow on it until then.
     Reloading(f64),
-    /// One of the arrows with this ID is in their hand.
+    /// One of the arrows with this ID is in their hand, or this stack to throw is.
     Nocked(u32),
+    /// They threw one of this stack, and take the next one until then.
+    Taking(f64, u32),
+    /// They threw the last one, and notice that then.
+    Last(f64),
 }
 
 impl Session {
@@ -36,9 +41,13 @@ impl Session {
         self.worn_in(EquipMask::MISSILE_WEAPON)
     }
 
-    /// The arrows for that bow.
+    /// The arrows for that bow, or the same if it's something to throw.
     pub(super) fn arrows(&self) -> Option<&Item> {
-        let kind = self.bow()?.stack.definition.ammunition_type?;
+        let bow = self.bow()?;
+        if is_thrown(&bow.stack.definition) {
+            return Some(bow);
+        }
+        let kind = bow.stack.definition.ammunition_type?;
         let ammunition = self.worn_in(EquipMask::AMMUNITION)?;
         (ammunition.stack.definition.ammunition_type == Some(kind)).then_some(ammunition)
     }
@@ -65,6 +74,31 @@ impl Session {
         }
     }
 
+    /// The ID of the stack to throw that the character holds, while it's not in the hand.
+    pub(super) fn out_of_hand(&self) -> Option<u32> {
+        match self.nocking {
+            Nocking::Taking(_, stack) => Some(stack),
+            _ => None,
+        }
+    }
+
+    pub(super) fn threw_last(&self) -> bool {
+        matches!(self.nocking, Nocking::Last(_))
+    }
+
+    /// The character threw one of what it holds, of which this many are `left`. It has the
+    /// next one then, `at`.
+    pub(super) fn take_next_to_throw(&mut self, left: u16, at: f64) {
+        let stack = self.bow().filter(|_| left > 0).map(|stack| stack.id);
+        self.nocking = match stack {
+            Some(stack) => {
+                self.tell_own(Fight::HandEmptied(stack));
+                Nocking::Taking(at, stack)
+            }
+            None => Nocking::Last(at),
+        };
+    }
+
     /// Start to get an arrow ready, if the character is in the stance for that and
     /// didn't yet.
     pub(super) fn raise_bow(&mut self, now: f64) {
@@ -75,9 +109,19 @@ impl Session {
         }
     }
 
-    /// The arrow goes back to the others.
+    /// The arrow goes back to the others. What's thrown stays in the hand.
     pub(super) fn put_arrow_away(&mut self) {
-        let Nocking::Nocked(arrows) = std::mem::take(&mut self.nocking) else {
+        let holds = |stack| self.bow().is_some_and(|bow| bow.id == stack);
+        let arrows = match self.nocking {
+            Nocking::Nocked(arrows) if !holds(arrows) => Some(arrows),
+            Nocking::Taking(_, stack) if holds(stack) => {
+                self.tell_own(Fight::HandFilled(stack));
+                None
+            }
+            _ => None,
+        };
+        self.nocking = Nocking::Idle;
+        let Some(arrows) = arrows else {
             return;
         };
         // The arrows can be elsewhere by the time that the client hears of this, so it's
@@ -120,6 +164,13 @@ impl Session {
             let Some(time) = bow.filter(|_| body.jump.is_none() && !body.hidden) else {
                 return false;
             };
+            if launcher == Launcher::Thrown {
+                // It's in the hand already.
+                self.nocking = self
+                    .bow()
+                    .map_or(Nocking::Idle, |it| Nocking::Nocked(it.id));
+                return false;
+            }
             let quickness = self.details.traits.attributes[QUICKNESS];
             let (speed, seconds) = launcher.load(quickness, time);
             self.nocking = Nocking::Reloading(since(at, now) + seconds);
@@ -132,6 +183,20 @@ impl Session {
                     is_forced: false,
                 });
             }
+        }
+        match self.nocking {
+            Nocking::Taking(at, stack) if is_due(at, now) => {
+                self.nocking = Nocking::Nocked(stack);
+                self.stop_aiming();
+                self.tell_own(Fight::HandFilled(stack));
+                return true;
+            }
+            Nocking::Last(at) if is_due(at, now) => {
+                self.tell_own(Fight::Error(WeenieError::YouAreOutOfAmmunition));
+                self.calm_down();
+                return true;
+            }
+            _ => {}
         }
         if let Nocking::Reloading(at) = self.nocking
             && is_due(at, now)
@@ -162,7 +227,10 @@ impl State {
             }
             let is_busy = matches!(
                 session.nocking,
-                Nocking::Raising(..) | Nocking::Reloading(_)
+                Nocking::Raising(..)
+                    | Nocking::Reloading(_)
+                    | Nocking::Taking(..)
+                    | Nocking::Last(_)
             );
             if is_busy && session.go_on_nocking(now) {
                 nocked.push((*id, *session.body.announced(), *session.body.position()));

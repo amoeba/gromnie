@@ -102,6 +102,8 @@ pub(crate) struct Earned(Vec<Event>);
 #[derive(Clone, Debug, PartialEq)]
 enum Event {
     Experience(u64),
+    /// It got this much experience from its vassals.
+    Received(u64),
     /// It died, which ends its spells.
     Death {
         /// Player Killers Lite lose nothing to each other.
@@ -122,6 +124,23 @@ impl Earned {
         } else {
             self.0.push(Event::Experience(experience));
         }
+    }
+
+    pub(super) fn receive(&mut self, experience: u64) {
+        if let Some(Event::Received(before)) = self.0.last_mut() {
+            *before = before.saturating_add(experience);
+        } else {
+            self.0.push(Event::Received(experience));
+        }
+    }
+
+    /// How much experience the character earned itself, or shared with fellows.
+    pub(crate) fn own_experience(&self) -> u64 {
+        let own = self.0.iter().map(|event| match event {
+            Event::Experience(experience) => *experience,
+            _ => 0,
+        });
+        own.fold(0, u64::saturating_add)
     }
 
     pub(super) fn die(&mut self, is_weaker: bool, respite_until: Option<u32>) {
@@ -165,10 +184,15 @@ impl Earned {
     /// What it does to a character's stats. Returns whether that ended any spells.
     pub(crate) fn apply(&self, stats: &mut CharacterStats) -> bool {
         for event in &self.0 {
-            if let Event::Experience(experience) = event {
-                stats.gain_experience(*experience);
+            match event {
+                Event::Experience(experience) => {
+                    stats.gain_experience(*experience);
+                }
+                Event::Received(experience) => {
+                    stats.receive_experience(*experience);
+                }
+                Event::Death { .. } | Event::Kill(_) | Event::Slain(_) => event.weaken(stats),
             }
-            event.weaken(stats);
         }
         self.has_died() && stats.enchantments.purge()
     }
@@ -194,7 +218,7 @@ impl Event {
                 stats.respite_until = respite_until.or(stats.respite_until);
             }
             Self::Kill(at) => stats.killed_at = Some(*at),
-            Self::Experience(_) | Self::Slain(_) => {}
+            Self::Experience(_) | Self::Received(_) | Self::Slain(_) => {}
         }
     }
 }
@@ -251,9 +275,7 @@ impl State {
 
     /// The monster dies, and everyone who hurt it gets experience for their share. As
     /// in ACE, the shares of those who left are lost.
-    /// They share it with their fellows.
-    ///
-    /// TODO: Patrons get some too.
+    /// They share it with their fellows. Patrons get some of it once it's stored.
     fn kill(&mut self, now: f64, id: u32) {
         // It falls where clients have it.
         self.cling(id, now);

@@ -38,11 +38,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use serde::{Deserialize, Serialize};
+
 use crate::allegiance::{MAX_DEPTH, MAX_VASSALS};
 use crate::appearance::CharacterSetup;
 pub use crate::charter::Charter;
 use crate::contracts::{self, ContractRecord, Tracked};
 use crate::corpses::CorpseRecord;
+use crate::enchantments::Enchantments;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fixtures::{self, FixtureRecord};
 use crate::hand_ins::HandIn;
@@ -62,9 +65,11 @@ use crate::monsters::{self, MonsterRecord};
 use crate::movement::Position;
 use crate::npcs::{self, NpcRecord};
 use crate::ownership::{Access, OwnedHouse, Purchase, Rent, RentPayment, WAIT};
+use crate::passing_up::{Merits, Service};
 use crate::portals::{self, PortalRecord};
 use crate::recipes::{self, RecipeRecord};
 use crate::rooms::{AllRooms, Rooms};
+use crate::skills::Skills;
 use crate::spells::{self, SpellRecord};
 use crate::stamps::{self, Stamp, StampChange};
 
@@ -160,6 +165,68 @@ pub struct MemberRecord {
     pub gender: u32,
     /// `None` for the monarch.
     pub oath: Option<Oath>,
+    pub merits: Merits,
+    /// Experience from vassals that the character gets when it enters the world.
+    pub waiting: u32,
+}
+
+/// What `shard_sql::allegiance_members` selects, in this order.
+#[derive(Deserialize)]
+pub struct MemberRow {
+    pub id: u32,
+    pub account: String,
+    pub name: String,
+    pub heritage_group: u32,
+    pub gender: u32,
+    pub stats: Option<String>,
+    pub played: Option<u32>,
+    pub patron_id: Option<u32>,
+    pub sworn_at: Option<f64>,
+    pub played_at: Option<u32>,
+    pub passes_up: Option<u32>,
+    pub passed_up: Option<u32>,
+    pub waiting: Option<u32>,
+}
+
+/// The part of `CharacterStats` that matters in an allegiance.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct MemberStats {
+    level: Option<u32>,
+    skills: Option<Skills>,
+    enchantments: Option<Enchantments>,
+}
+
+impl MemberRow {
+    /// `read` parses the stats from JSON. If they can't be read, that must not hide
+    /// everyone else, so then it's as if the character were new.
+    pub fn into_record(self, read: impl Fn(&str) -> Option<MemberStats>) -> MemberRecord {
+        let row = self;
+        let stats = row.stats.as_deref().and_then(read).unwrap_or_default();
+        let stats = CharacterStats {
+            level: stats.level.unwrap_or(1),
+            skills: stats.skills.unwrap_or_default(),
+            enchantments: stats.enchantments.unwrap_or_default(),
+            ..CharacterStats::default()
+        };
+        MemberRecord {
+            id: row.id,
+            account: row.account,
+            name: row.name,
+            level: stats.level,
+            heritage_group: row.heritage_group,
+            gender: row.gender,
+            oath: row.patron_id.map(|patron| Oath {
+                patron,
+                sworn_at: row.sworn_at.unwrap_or_default(),
+                played_at: row.played_at.unwrap_or_default(),
+                passes_up: row.passes_up.is_some_and(|it| it != 0),
+                passed_up: row.passed_up.unwrap_or_default(),
+            }),
+            merits: Merits::of(&stats, row.played.unwrap_or_default()),
+            waiting: row.waiting.unwrap_or_default(),
+        }
+    }
 }
 
 /// An oath of allegiance.
@@ -169,6 +236,34 @@ pub struct Oath {
     pub patron: u32,
     /// When, in seconds.
     pub sworn_at: f64,
+    /// How many seconds the vassal had been played by then.
+    pub played_at: u32,
+    /// Whether the patron gets any of the vassal's experience.
+    pub passes_up: bool,
+    /// How much of it the vassal has generated for this patron. It's kept if the vassal
+    /// breaks the oath and swears to the same patron again.
+    pub passed_up: u32,
+}
+
+impl Oath {
+    /// How long ago that was, for a vassal that has been played for so many seconds.
+    pub(crate) fn service(&self, played: u32, now: f64) -> Service {
+        Service {
+            // An oath can't be from the future, but clocks can change.
+            sworn_for: (now - self.sworn_at).max(0.0),
+            played: played.saturating_sub(self.played_at).into(),
+        }
+    }
+}
+
+/// Experience that a vassal generated for its patron.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct PassedUp {
+    pub vassal: u32,
+    pub patron: u32,
+    pub generated: u64,
+    /// What the patron gets of that when it enters the world. 0 if it's there.
+    pub waits: u64,
 }
 
 /// Charters of allegiances, by monarch.
@@ -514,8 +609,9 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<MemberRecord>, StoreError>> + Send + '_>>;
 
-    /// Have the character `vassal` swear allegiance to `patron`. Returns
-    /// whether it did: not if either is deleted, both are of one account, the
+    /// Have the character `vassal` swear this oath of allegiance. Its `passed_up` doesn't
+    /// count: this returns what's stored about that from an earlier oath to the same patron.
+    /// Returns `None` if it didn't swear: if either is deleted, both are of one account, the
     /// vassal has a patron already, the patron has `MAX_VASSALS`, or the patron
     /// is below the vassal. The vassal's own followers come along, and there
     /// can't be more than `MAX_DEPTH` members between the monarch and the lowest
@@ -523,9 +619,33 @@ pub trait Store: Send + Sync + 'static {
     fn swear(
         &self,
         vassal: u32,
-        patron: u32,
-        sworn_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>>;
+        oath: Oath,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>>;
+
+    /// Add to what vassals passed up to their patrons and to what waits for these, all at
+    /// once. From then on, their oaths say that they do. The former doesn't count for
+    /// vassals that swore to another patron in the meantime.
+    fn pass_up<'a>(
+        &'a self,
+        passed: &'a [PassedUp],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    /// How much experience from vassals waits for a character.
+    fn waiting_experience(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>>;
+
+    /// Replace a character's stats with those that have the experience that waited, which
+    /// doesn't wait anymore then. Returns whether it did: not if the old stats or the
+    /// experience are different by now. Then nothing changes.
+    fn collect_experience<'a>(
+        &'a self,
+        character_id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// The charters of allegiances, by monarch. One that can't be read has to be
     /// `Charter::unreadable()`.
@@ -916,6 +1036,10 @@ pub struct MemoryStore {
     last_removed: Arc<Mutex<u32>>,
     /// By vassal. Lock the others first.
     oaths: Arc<Mutex<HashMap<u32, Oath>>>,
+    /// By vassal: the patron and the experience.
+    passed_up: Arc<Mutex<HashMap<u32, (u32, u32)>>>,
+    /// Experience, by character.
+    waiting: Arc<Mutex<HashMap<u32, u32>>>,
     /// By monarch. Lock the others first.
     charters: Arc<Mutex<HashMap<u32, Charter>>>,
     looks: Arc<Mutex<ImportedLooks>>,
@@ -1526,6 +1650,9 @@ impl Store for MemoryStore {
                 !removed.contains(vassal) && !removed.contains(&oath.patron)
             });
             charters.retain(|monarch, _| !removed.contains(monarch));
+            lock(&self.passed_up)?
+                .retain(|vassal, it| !removed.contains(vassal) && !removed.contains(&it.0));
+            lock(&self.waiting)?.retain(|character, _| !removed.contains(character));
             lock(&self.friends)?.retain(|character, _| !removed.contains(character));
             lock(&self.progress)?.retain(|character, _| !removed.contains(character));
             lock(&self.items)?.remove_owners(&removed);
@@ -1546,19 +1673,39 @@ impl Store for MemoryStore {
             let guard = lock(&self.inner)?;
             let stats = lock(&self.stats)?;
             let oaths = lock(&self.oaths)?;
+            let passed_up = lock(&self.passed_up)?;
+            let waiting = lock(&self.waiting)?;
+            let played = lock(&self.progress)?;
             let patrons: HashSet<u32> = oaths.values().map(|oath| oath.patron).collect();
             let characters = guard.values().flat_map(|s| &s.characters);
             let members =
                 characters.filter(|c| oaths.contains_key(&c.id) || patrons.contains(&c.id));
+            let oath_of = |id: u32| {
+                let oath = *oaths.get(&id)?;
+                let known = passed_up.get(&id).filter(|it| it.0 == oath.patron);
+                Some(Oath {
+                    passed_up: known.map_or(0, |it| it.1),
+                    ..oath
+                })
+            };
             Ok(members
-                .map(|character| MemberRecord {
-                    id: character.id,
-                    account: character.account.clone(),
-                    name: character.name.clone(),
-                    level: stats.get(&character.id).map_or(1, |stats| stats.level),
-                    heritage_group: character.heritage_group,
-                    gender: character.gender,
-                    oath: oaths.get(&character.id).copied(),
+                .map(|character| {
+                    let stats = stats.get(&character.id);
+                    let played = played.get(&character.id).map_or(0, |it| it.seconds);
+                    MemberRecord {
+                        id: character.id,
+                        account: character.account.clone(),
+                        name: character.name.clone(),
+                        level: stats.map_or(1, |stats| stats.level),
+                        heritage_group: character.heritage_group,
+                        gender: character.gender,
+                        oath: oath_of(character.id),
+                        waiting: waiting.get(&character.id).copied().unwrap_or(0),
+                        merits: stats.map_or_else(
+                            || Merits::of(&CharacterStats::default(), played),
+                            |stats| Merits::of(stats, played),
+                        ),
+                    }
                 })
                 .collect())
         })
@@ -1611,10 +1758,10 @@ impl Store for MemoryStore {
     fn swear(
         &self,
         vassal: u32,
-        patron: u32,
-        sworn_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        oath: Oath,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>> {
         Box::pin(async move {
+            let patron = oath.patron;
             let guard = lock(&self.inner)?;
             let mut oaths = lock(&self.oaths)?;
             let account = |id| {
@@ -1623,7 +1770,7 @@ impl Store for MemoryStore {
                 character.map(|c| &c.account)
             };
             let (Some(from), Some(to)) = (account(vassal), account(patron)) else {
-                return Ok(false);
+                return Ok(None);
             };
             let vassals = oaths.values().filter(|oath| oath.patron == patron).count();
             let (levels, followers) = levels_below(&oaths, vassal);
@@ -1632,10 +1779,75 @@ impl Store for MemoryStore {
                 && vassals < MAX_VASSALS
                 && !followers.contains(&patron)
                 && levels + levels_above(&oaths, patron) <= MAX_DEPTH;
-            if allowed {
-                oaths.insert(vassal, Oath { patron, sworn_at });
+            if !allowed {
+                return Ok(None);
             }
-            Ok(allowed)
+            oaths.insert(vassal, oath);
+            let mut passed_up = lock(&self.passed_up)?;
+            let service = passed_up.entry(vassal).or_insert((patron, 0));
+            if service.0 != patron {
+                *service = (patron, 0);
+            }
+            Ok(Some(service.1))
+        })
+    }
+
+    fn pass_up<'a>(
+        &'a self,
+        passed: &'a [PassedUp],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut oaths = lock(&self.oaths)?;
+            let mut all = lock(&self.passed_up)?;
+            let mut waiting = lock(&self.waiting)?;
+            for it in passed {
+                if it.waits > 0 {
+                    let waits = u32::try_from(it.waits).unwrap_or(u32::MAX);
+                    let entry = waiting.entry(it.patron).or_default();
+                    *entry = entry.saturating_add(waits);
+                }
+                let entry = all.entry(it.vassal).or_insert((it.patron, 0));
+                if entry.0 != it.patron {
+                    continue;
+                }
+                let generated = u32::try_from(it.generated).unwrap_or(u32::MAX);
+                entry.1 = entry.1.saturating_add(generated);
+                let oath = oaths.get_mut(&it.vassal);
+                if let Some(oath) = oath.filter(|oath| oath.patron == it.patron) {
+                    oath.passes_up = true;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn waiting_experience(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let waiting = lock(&self.waiting)?;
+            Ok(waiting.get(&character_id).copied().unwrap_or(0))
+        })
+    }
+
+    fn collect_experience<'a>(
+        &'a self,
+        character_id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut stats = lock(&self.stats)?;
+            let mut waiting = lock(&self.waiting)?;
+            let is_same = stats.get(&character_id) == Some(old)
+                && waiting.get(&character_id) == Some(&experience);
+            if is_same {
+                stats.insert(character_id, new.clone());
+                waiting.remove(&character_id);
+            }
+            Ok(is_same)
         })
     }
 

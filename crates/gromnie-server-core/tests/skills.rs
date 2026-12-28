@@ -33,7 +33,7 @@ use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Oath, PassedUp, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::world::World;
 
@@ -399,8 +399,26 @@ impl Store for TestStore {
         self.inner.allegiance_members()
     }
 
-    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
-        self.inner.swear(vassal, patron, now)
+    fn swear(&self, vassal: u32, oath: Oath) -> StoreFuture<'_, Option<u32>> {
+        self.inner.swear(vassal, oath)
+    }
+
+    fn waiting_experience(&self, id: u32) -> StoreFuture<'_, u32> {
+        self.inner.waiting_experience(id)
+    }
+
+    fn collect_experience<'a>(
+        &'a self,
+        id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.collect_experience(id, old, new, experience)
+    }
+
+    fn pass_up<'a>(&'a self, passed: &'a [PassedUp]) -> StoreFuture<'a, ()> {
+        self.inner.pass_up(passed)
     }
 
     fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {

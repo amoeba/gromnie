@@ -108,6 +108,8 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         qz: 0.41416,
         respawn: 60,
         home_radius: 0.0,
+        floor: 0,
+        tiles: Vec::new(),
     };
     let second = MonsterRecord {
         id: 0x7EDE_E201,

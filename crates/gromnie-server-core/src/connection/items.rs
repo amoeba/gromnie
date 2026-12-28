@@ -33,7 +33,9 @@ use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
-use crate::items::{ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Own, Spot, WORN, definitions, hand};
+use crate::items::{
+    ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Own, Spot, WORN, carried, definitions, hand,
+};
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
 use crate::protocol;
@@ -459,12 +461,6 @@ pub(super) fn reason(refusal: Refusal) -> WeenieError {
     }
 }
 
-/// What the player has, without what's on the ground or in something else.
-fn carried(items: &[Item]) -> Vec<Item> {
-    let carried = items.iter().filter(|item| item.is_carried());
-    carried.cloned().collect()
-}
-
 fn lying(items: &[Item]) -> Vec<Item> {
     let lying = items.iter().filter(|item| item.container == ON_GROUND);
     lying.cloned().collect()
@@ -665,6 +661,11 @@ impl Connection {
             {
                 let item = inventory.carried(request.item()).map_err(reason)?;
                 check_hook(&to, &contents, item)?;
+                // What's in a pack goes with it.
+                let is_offered = |item: &Item| self.is_traded(item.id);
+                if inventory.contents(item.id).any(is_offered) {
+                    return Err(WeenieError::TradeItemBeingTraded);
+                }
                 storage = to.room.map(|_| to.container);
                 inventory.reach_into(to.container, &contents, to.room);
             }
@@ -755,15 +756,15 @@ impl Connection {
                 let is_in = put.container_id.0;
                 let kind = item.map_or(ContainerProperties::None, container_type);
                 if (from_ground || from_container) && kind == ContainerProperties::Container {
-                    // Only empty ones can be there.
-                    outputs.extend(self.build_contents(id, &[]));
+                    let contents: Vec<Item> = inventory.contents(id).cloned().collect();
+                    outputs.extend(self.build_contents(id, &contents));
                 }
                 // Retail had another order for each.
                 if from_ground {
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_taken(id));
                     outputs.extend(self.build_item_container(id, is_in));
-                } else if to == ELSEWHERE {
+                } else if inventory.is_elsewhere(to) {
                     outputs.extend(self.build_item_position(id, is_in, position, kind));
                     outputs.extend(self.build_item_container(id, is_in));
                 } else {
@@ -1106,6 +1107,20 @@ impl Connection {
         }
     }
 
+    /// The player just threw one of this stack, and takes the next one.
+    pub(super) fn build_hand_emptied(&mut self, stack: u32) -> Vec<Vec<u8>> {
+        self.flow.out_of_hand = Some(stack);
+        self.build_item_taken(stack)
+    }
+
+    /// The player has the next one, unless the stack is elsewhere by now.
+    pub(super) fn build_hand_filled(&mut self, stack: u32) -> Vec<Vec<u8>> {
+        match self.flow.out_of_hand.take_if(|id| *id == stack) {
+            Some(_) => self.build_in_hand(stack, NOCKED),
+            None => Vec::new(),
+        }
+    }
+
     /// The player doesn't wear or hold an item anymore. Where it's now comes after
     /// this.
     pub(super) fn build_taken_off(&mut self, id: u32, slots: EquipMask) -> Vec<Vec<u8>> {
@@ -1115,6 +1130,7 @@ impl Connection {
             outputs.extend(self.build_item_taken(id));
         }
         outputs.extend(self.build_unnocked(id));
+        self.flow.out_of_hand.take_if(|stack| *stack == id);
         outputs
     }
 

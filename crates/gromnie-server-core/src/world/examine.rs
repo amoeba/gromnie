@@ -17,6 +17,7 @@ use crate::items::Stack;
 use crate::monsters::Monster;
 use crate::movement::Position;
 use crate::npcs::Npc;
+use crate::passing_up::Merits;
 use crate::portals::Portal;
 use crate::squelch;
 use crate::time_played::{MAX_STEP, format_birthday};
@@ -36,7 +37,7 @@ pub(super) struct Details {
     /// When the character was created, in seconds.
     created_at: Option<f64>,
     /// How many seconds it had been played, and when that was.
-    age: Option<(u32, f64)>,
+    pub(super) age: Option<(u32, f64)>,
 }
 
 impl Details {
@@ -53,6 +54,16 @@ impl Details {
     pub(super) fn age(&self, now: f64) -> Option<u32> {
         let (seconds, more) = self.exact_age(now)?;
         Some(seconds.saturating_add(more as u32))
+    }
+
+    /// What it has for passing up experience. Without a time, how long it has been played
+    /// is as it was stored last.
+    pub(super) fn merits(&self, now: Option<f64>) -> Merits {
+        let played = match now {
+            Some(now) => self.age(now),
+            None => self.age.map(|(seconds, _)| seconds),
+        };
+        Merits::of(&self.stats, played.unwrap_or(0))
     }
 
     /// How many seconds until the character has been played for `age` seconds.

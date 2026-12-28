@@ -21,6 +21,7 @@ const LIST: u32 = GameAction::HouseRequestFullGuestList as u32;
 const PUT: u32 = GameAction::InventoryPutItemInContainer as u32;
 const SPLIT: u32 = GameAction::InventoryStackableSplitToContainer as u32;
 const MERGE: u32 = GameAction::InventoryStackableMerge as u32;
+const OFFER: u32 = GameAction::TradeAddToTrade as u32;
 const CONTENTS: u32 = GameEvent::ItemOnViewContents as u32;
 const CLOSED: u32 = GameEvent::ItemStopViewingObjectContents as u32;
 const CONTAINS: u32 = GameEvent::ItemServerSaysContainId as u32;
@@ -224,17 +225,153 @@ async fn it_holds_26_items_and_a_pack() {
     let full = [WeenieError::BadContain as u32];
     let received = put(&mut ari, &settlement, items[26], CHEST).await;
     assert_eq!(failures(&received), full);
-    // TODO: retail also let packs in that weren't empty.
-    put(&mut ari, &settlement, items[26], packs[0]).await;
-    let not_empty = [WeenieError::TradeNonEmptyContainer as u32];
-    let received = put(&mut ari, &settlement, packs[0], CHEST).await;
-    assert_eq!(failures(&received), not_empty);
     let received = put(&mut ari, &settlement, packs[1], CHEST).await;
     assert_eq!(failures(&received).len(), 0);
-    take(&mut ari, &settlement, items[26]).await;
     let received = put(&mut ari, &settlement, packs[0], CHEST).await;
     assert_eq!(failures(&received), full);
-    assert_eq!(stored(&settlement, CHEST).await.len(), 27);
+    // What's in the pack doesn't count.
+    let received = put(&mut ari, &settlement, items[26], packs[1]).await;
+    assert_eq!(failures(&received).len(), 0);
+    assert_eq!(stored(&settlement, CHEST).await.len(), 28);
+}
+
+/// The lists of what's in containers: which one, and what's there.
+fn lists(received: &[Received]) -> Vec<(u32, Vec<u32>)> {
+    let lists = events(received, CONTENTS).into_iter();
+    let items = |it: &[u8]| {
+        (0..word(it, 4) as usize)
+            .map(|i| word(it, 8 + 8 * i))
+            .collect()
+    };
+    lists.map(|it| (word(&it, 0), items(&it))).collect()
+}
+
+/// In the captures, items moved into packs in containers 595 times and out of them 529
+/// times, and packs with something in them moved too. Whoever opened a container was told
+/// what's in its packs as well, 571 of 579 times.
+#[tokio::test]
+async fn packs_in_it_can_be_used_like_others() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let items = [(PACK, 1), (APPLE, 5), (BREAD, 3), (BREAD, 1)];
+    let [pack, apples, bread, crumb] = settlement.give("Ari", &items).await[..] else {
+        unreachable!()
+    };
+    go_to_chest(&mut ari, &settlement).await;
+    open(&mut ari, &settlement).await;
+    put(&mut ari, &settlement, pack, CHEST).await;
+    let received = put(&mut ari, &settlement, apples, pack).await;
+    assert_eq!(failures(&received), []);
+    assert_eq!(events(&received, CONTAINS), [words(&[apples, pack, 0, 0])]);
+    settlement.server.wait(1);
+    let received = ari.act(SPLIT, &[bread, pack, 1, 2]).await;
+    let created = all(&received, CREATE_OBJECT);
+    let inside = shown(&received, word(&created[0], 0));
+    assert_eq!(inside.weenie_description.container_id.unwrap().0, pack);
+    let loaf = inside.object_id.0;
+    settlement.server.wait(1);
+    ari.act(MERGE, &[crumb, loaf, 1]).await;
+    assert_eq!(stored(&settlement, ari.id).await, [(BREAD, 1)]);
+    let all_of_it = [(PACK, 1), (APPLE, 5), (BREAD, 3)];
+    assert_eq!(stored(&settlement, CHEST).await, all_of_it);
+
+    // Those who open it see all of that, also after a restart.
+    let settlement = settlement.restarted();
+    settlement.place(ari.id, FRONT).await;
+    let (mut ari, _) = settlement.enter("Ari", ari.id).await;
+    go_to_chest(&mut ari, &settlement).await;
+    settlement.server.wait(1);
+    let received = ari.act(USE, &[CHEST]).await;
+    let expected = [(CHEST, vec![pack]), (pack, vec![apples, loaf])];
+    assert_eq!(lists(&received), expected);
+    for (item, container) in [(pack, CHEST), (apples, pack), (loaf, pack)] {
+        let shown = shown(&received, item).weenie_description;
+        assert_eq!(shown.container_id.unwrap().0, container);
+    }
+    let weighs = shown(&received, pack).weenie_description.burden;
+    let received = take(&mut ari, &settlement, apples).await;
+    assert_eq!(
+        events(&received, CONTAINS),
+        [words(&[apples, ari.id, 0, 0])]
+    );
+
+    // The whole pack comes with what's in it, and goes back like that.
+    let received = take(&mut ari, &settlement, pack).await;
+    assert_eq!(failures(&received), []);
+    assert_eq!(lists(&received), [(pack, vec![loaf])]);
+    assert_eq!(stored(&settlement, CHEST).await, []);
+    assert_eq!(stored(&settlement, ari.id).await.len(), 4);
+    assert!(weighs > Some(0));
+    put(&mut ari, &settlement, apples, pack).await;
+    let received = put(&mut ari, &settlement, pack, CHEST).await;
+    assert_eq!(failures(&received), []);
+    assert_eq!(stored(&settlement, CHEST).await, all_of_it);
+    let received = take(&mut ari, &settlement, loaf).await;
+    assert_eq!(failures(&received), []);
+}
+
+/// Retail refused such packs twice, with the same error as the items themselves.
+#[tokio::test]
+async fn packs_with_attuned_items_stay_with_their_owner() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let items = settlement
+        .give("Ari", &[(PACK, 1), (PACK, 1), (LETTER, 1)])
+        .await;
+    go_to_chest(&mut ari, &settlement).await;
+    open(&mut ari, &settlement).await;
+    put(&mut ari, &settlement, items[1], CHEST).await;
+    let attuned = [WeenieError::AttunedItem as u32];
+    let received = put(&mut ari, &settlement, items[2], items[1]).await;
+    assert_eq!(failures(&received), attuned);
+    take(&mut ari, &settlement, items[1]).await;
+    put(&mut ari, &settlement, items[2], items[0]).await;
+    let received = put(&mut ari, &settlement, items[0], CHEST).await;
+    assert_eq!(failures(&received), attuned);
+    assert_eq!(stored(&settlement, CHEST).await, []);
+}
+
+/// The partner still sees them in the trade.
+#[tokio::test]
+async fn packs_with_offered_items_stay_with_their_owner() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    ari.act_on(ADD_GUEST, "Bo").await;
+    let items = [(PACK, 1), (APPLE, 5), (PACK, 1), (BREAD, 1)];
+    let [pack, apples, other, bread] = settlement.give("Ari", &items).await[..] else {
+        unreachable!()
+    };
+    go_to_chest(&mut ari, &settlement).await;
+    go_to_chest(&mut bo, &settlement).await;
+    put(&mut ari, &settlement, apples, pack).await;
+    put(&mut ari, &settlement, bread, other).await;
+    open(&mut ari, &settlement).await;
+    settlement.server.wait(1);
+    ari.act(GameAction::TradeOpenTradeNegotiations as u32, &[bo.id])
+        .await;
+    let offered = GameEvent::TradeAddToTrade as u32;
+    let received = ari.act(OFFER, &[apples, 0]).await;
+    assert_eq!(events(&received, offered).len(), 1);
+    assert_eq!(events(&bo.pushed(), offered).len(), 1);
+
+    let before = settlement.store.list_items(ari.id).await.unwrap();
+    let received = put(&mut ari, &settlement, pack, CHEST).await;
+    let refused = [WeenieError::TradeItemBeingTraded as u32];
+    assert_eq!(failures(&received), refused);
+    assert_eq!(settlement.store.list_items(ari.id).await.unwrap(), before);
+    assert_eq!(stored(&settlement, CHEST).await, []);
+    // It's still offered, so nothing happens if that's done again.
+    assert_eq!(all(&bo.pushed(), GAME_EVENT), Vec::<Vec<u8>>::new());
+    assert_eq!(ari.act(OFFER, &[apples, 0]).await.len(), 0);
+
+    // The player can still move it among their own, and store another pack.
+    let received = take(&mut ari, &settlement, pack).await;
+    assert_eq!(failures(&received), []);
+    let received = put(&mut ari, &settlement, other, CHEST).await;
+    assert_eq!(failures(&received), []);
+    let there = [(PACK, 1), (BREAD, 1)];
+    assert_eq!(stored(&settlement, CHEST).await, there);
 }
 
 #[tokio::test]

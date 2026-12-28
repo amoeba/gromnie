@@ -57,9 +57,9 @@ use gromnie_server_core::spells::{self, SpellRecord};
 use gromnie_server_core::stamps::{self, Stamp};
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, Charters,
-    FriendRecord, MemberRecord, OLD_ACCOUNTS, Oath, Played, Store, StoreError, WorldInfo,
-    auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema, vitals_text,
-    world_schema,
+    FriendRecord, MemberRecord, MemberRow, OLD_ACCOUNTS, Oath, PassedUp, Played, Store, StoreError,
+    WorldInfo, auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema,
+    vitals_text, world_schema,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
@@ -646,21 +646,22 @@ fn character(row: &rusqlite::Row) -> rusqlite::Result<CharacterRecord> {
 /// Read a member of an allegiance from its columns, in the order that
 /// `shard_sql::allegiance_members` selects them.
 fn member(row: &rusqlite::Row) -> rusqlite::Result<MemberRecord> {
-    let level: Option<u32> = row.get(3)?;
-    let patron: Option<u32> = row.get(6)?;
-    let sworn_at: Option<f64> = row.get(7)?;
-    Ok(MemberRecord {
+    let row = MemberRow {
         id: row.get(0)?,
         account: row.get(1)?,
         name: row.get(2)?,
-        level: level.unwrap_or(1),
-        heritage_group: row.get(4)?,
-        gender: row.get(5)?,
-        oath: patron.map(|patron| Oath {
-            patron,
-            sworn_at: sworn_at.unwrap_or_default(),
-        }),
-    })
+        heritage_group: row.get(3)?,
+        gender: row.get(4)?,
+        stats: row.get(5)?,
+        played: row.get(6)?,
+        patron_id: row.get(7)?,
+        sworn_at: row.get(8)?,
+        played_at: row.get(9)?,
+        passes_up: row.get(10)?,
+        passed_up: row.get(11)?,
+        waiting: row.get(12)?,
+    };
+    Ok(row.into_record(|stats| serde_json::from_str(stats).ok()))
 }
 
 impl Store for SqliteStore {
@@ -1326,11 +1327,86 @@ impl Store for SqliteStore {
     fn swear(
         &self,
         vassal: u32,
-        patron: u32,
-        sworn_at: f64,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + '_>> {
+        oath: Oath,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StoreError>> + Send + '_>> {
         Box::pin(async move {
-            self.change_character(&shard_sql::swear(SHARD), (vassal, patron, sworn_at))
+            let Oath {
+                patron, sworn_at, ..
+            } = oath;
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            let [swear, serve] = shard_sql::swear(SHARD);
+            let sworn = transaction.query_row(&swear, (vassal, patron, sworn_at), |_| Ok(()));
+            if sworn.optional().map_err(err)?.is_none() {
+                return Ok(None);
+            }
+            let params = (vassal, patron, sworn_at, oath.played_at, oath.passes_up);
+            let passed_up = transaction.query_row(&serve, params, |row| row.get(0));
+            let passed_up = passed_up.map_err(err)?;
+            transaction.commit().map_err(err)?;
+            Ok(Some(passed_up))
+        })
+    }
+
+    fn pass_up<'a>(
+        &'a self,
+        passed: &'a [PassedUp],
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let passed = serde_json::to_string(passed).map_err(err)?;
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            for sql in shard_sql::pass_up(SHARD) {
+                transaction.execute(&sql, [&passed]).map_err(err)?;
+            }
+            transaction.commit().map_err(err)
+        })
+    }
+
+    fn waiting_experience(
+        &self,
+        character_id: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let sql = shard_sql::waiting_experience(SHARD);
+            let waiting = conn.query_row(&sql, [character_id], |row| row.get(0));
+            Ok(waiting.optional().map_err(err)?.unwrap_or(0))
+        })
+    }
+
+    fn collect_experience<'a>(
+        &'a self,
+        character_id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let new = serde_json::to_string(new).map_err(err)?;
+            let mut conn = self.lock()?;
+            let transaction = conn.transaction().map_err(err)?;
+            let sql = "SELECT stats FROM shard.character_stats WHERE character_id = ?1";
+            let stored = transaction.query_row(sql, [character_id], |row| row.get(0));
+            let stored: Option<String> = stored.optional().map_err(err)?;
+            let Some(stored) = stored else {
+                return Ok(false);
+            };
+            // As in `replace_stats`
+            let parsed: CharacterStats = serde_json::from_str(&stored).map_err(err)?;
+            if parsed != *old {
+                return Ok(false);
+            }
+            let [collect, clean_up] = shard_sql::collect_experience(SHARD);
+            let params = (character_id, &new, experience, stored);
+            let collected = transaction.query_row(&collect, params, |_| Ok(()));
+            if collected.optional().map_err(err)?.is_none() {
+                return Ok(false);
+            }
+            let params = (character_id, &new, experience);
+            transaction.execute(&clean_up, params).map_err(err)?;
+            transaction.commit().map_err(err)?;
+            Ok(true)
         })
     }
 

@@ -48,6 +48,11 @@ async fn a_player_swears_with_the_patrons_consent() {
         rank,
         level: 1,
         online: true,
+        passes_up: parent != 0,
+        passed_up: 0,
+        waits: 0,
+        sworn_for: 0,
+        played: 0,
     };
     let listed = || {
         vec![
@@ -1015,4 +1020,27 @@ async fn ranks_from_a_failing_store_come_later() {
     let received = player.send(game_action(0x1F, &words(&[1]))).await;
     assert_eq!(update(&received).rank, 1);
     assert_eq!(ranks(&received), [1]);
+}
+
+#[tokio::test]
+async fn the_time_that_vassals_served_stays_when_they_leave() {
+    let store = Arc::new(MemoryStore::new());
+    let server = Server::with_store(store.clone());
+    let (mut players, ids) = crowd(&server, 2).await;
+    let [a, b] = &mut players[..] else {
+        unreachable!()
+    };
+    server.wait(10);
+    sworn(a, b, ids[1]).await;
+    server.wait(50);
+    let served = |profile: Profile| (profile.listed[1].online, profile.listed[1].played);
+    assert_eq!(served(b.profile().await), (true, 50));
+    a.log_off().await;
+    assert_eq!(served(b.profile().await), (false, 50));
+
+    // It's what is stored.
+    drop(players);
+    let server = Server::with_store(store);
+    let mut b = server.enter("b", ids[1]).await;
+    assert_eq!(served(b.profile().await), (false, 50));
 }

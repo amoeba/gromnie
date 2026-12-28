@@ -177,6 +177,9 @@ pub(crate) struct FlowState {
     /// The character's rank that the client was told, or 0 without an
     /// allegiance.
     pub(crate) allegiance_rank: u32,
+    /// When the account had last bought a house when the character entered the world, if it
+    /// ever did.
+    pub(crate) last_house_purchase: Option<u32>,
     /// Update sequence number of that rank.
     pub(crate) rank_sequence: u8,
     /// Whether the player still has to get the allegiance's message of the day.
@@ -221,6 +224,8 @@ pub(crate) struct FlowState {
     pub(crate) load: Load,
     /// The arrows that the client shows in the character's hand.
     pub(crate) nocked: Option<u32>,
+    /// The stack to throw that the player wears, but that isn't in their hand right now.
+    pub(crate) out_of_hand: Option<u32>,
     /// What the character wears and looks like.
     pub(crate) wardrobe: Wardrobe,
     /// Update sequence numbers of what all items weigh and are worth, by
@@ -264,6 +269,7 @@ impl FlowState {
             afk_sequence: 0,
             allegiance_room: 0,
             allegiance_rank: 0,
+            last_house_purchase: None,
             rank_sequence: 0,
             awaits_motd: false,
             toll: Toll::default(),
@@ -286,6 +292,7 @@ impl FlowState {
             item_sequences: HashMap::new(),
             load: Load::default(),
             nocked: None,
+            out_of_hand: None,
             wardrobe: Wardrobe::default(),
             item_totals: HashMap::new(),
             roster: Vec::new(),
@@ -307,6 +314,7 @@ impl FlowState {
         self.afk_sequence = 0;
         self.allegiance_room = 0;
         self.allegiance_rank = 0;
+        self.last_house_purchase = None;
         self.rank_sequence = 0;
         self.toll = Toll::default();
         self.vitae_ends_at = None;
@@ -316,6 +324,7 @@ impl FlowState {
         self.item_sequences.clear();
         self.load = Load::default();
         self.nocked = None;
+        self.out_of_hand = None;
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
         self.talks.clear();

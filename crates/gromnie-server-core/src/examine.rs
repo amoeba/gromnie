@@ -44,6 +44,10 @@ pub(crate) struct Traits {
     /// How good the character is at fighting with one hand: Heavy, Light and Finesse
     /// Weapons.
     pub(crate) one_handed: [u32; 3],
+    /// The same with weapons for two hands.
+    pub(crate) two_handed: u32,
+    /// The same for a second weapon in the left hand.
+    pub(crate) dual_wield: u32,
     /// How good it is at evading melee attacks.
     pub(crate) melee_defense: u32,
     /// The same for arrows.
@@ -63,9 +67,18 @@ impl Traits {
     /// hands. Those are as good as the best skill with weapons for one hand (ACE's
     /// `GetCurrentWeaponSkill` in `Player_Combat.cs`).
     pub(crate) fn melee_attack(&self, skill: Option<u32>) -> u32 {
+        if skill == Some(skills::TWO_HANDED) {
+            return self.two_handed;
+        }
         let index = skills::ONE_HANDED.iter().position(|id| Some(*id) == skill);
         let best = self.one_handed.iter().copied().max();
         index.map_or(best.unwrap_or_default(), |index| self.one_handed[index])
+    }
+
+    /// The same for the left hand, if there's a weapon in each. Only from ACE too: it's no
+    /// better than Dual Wield.
+    pub(crate) fn left_attack(&self, skill: Option<u32>) -> u32 {
+        self.melee_attack(skill).min(self.dual_wield)
     }
 
     pub(crate) fn of(stats: &CharacterStats) -> Self {
@@ -84,6 +97,8 @@ impl Traits {
             assess_person: skill(ASSESS_PERSON),
             deception: skill(DECEPTION),
             one_handed: stats.one_handed_skills(),
+            two_handed: stats.two_handed_skill(),
+            dual_wield: stats.dual_wield(),
             melee_defense: stats.melee_defense(),
             missile_defense: stats.missile_defense(),
             missile_weapons: stats.missile_weapons(),

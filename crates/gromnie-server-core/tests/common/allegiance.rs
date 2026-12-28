@@ -147,6 +147,14 @@ pub struct Member {
     pub rank: u16,
     pub level: u32,
     pub online: bool,
+    /// Whether the patron gets some of what they earn, and how much they passed up.
+    pub passes_up: bool,
+    pub passed_up: u32,
+    /// Experience from vassals that they get when they enter the world.
+    pub waits: u32,
+    /// How long ago they swore, and how much of that they were in the world, in seconds.
+    pub sworn_for: u32,
+    pub played: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -187,7 +195,7 @@ fn members_from(rank: u32, profile: AllegianceProfile) -> Profile {
     let rest = tree.records.into_iter();
     let rest = rest.map(|record| (record.tree_parent.0, record.allegiance_data));
     let member = |(parent, member): (u32, AllegianceData)| {
-        assert_eq!(member.flags & !1, 0xC);
+        assert_eq!(member.flags & !0x11, 0xC);
         assert_eq!((member.gender as u8, member.heritage as u8), (1, 1));
         Member {
             parent,
@@ -196,6 +204,11 @@ fn members_from(rank: u32, profile: AllegianceProfile) -> Profile {
             rank: member.rank,
             level: member.level.unwrap(),
             online: member.flags & 1 != 0,
+            passes_up: member.flags & 0x10 != 0,
+            passed_up: member.xp_tithed,
+            waits: member.xp_cached,
+            sworn_for: member.allegiance_age.unwrap(),
+            played: member.time_online.unwrap(),
         }
     };
     Profile {

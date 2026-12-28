@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use crate::allegiance::{self, Allegiances, Kin};
 use crate::appearance::Appearance;
 use crate::armor::Armor;
+use crate::combat::Hand;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, Outbox};
 use crate::fixtures::Fixture;
@@ -32,6 +33,7 @@ use crate::moderation::{Accounts, Role};
 use crate::monsters::Monster;
 use crate::movement::{Body, Position, Sequences, Snapshot, Visibility};
 use crate::npcs::Npc;
+use crate::passing_up::Merits;
 use crate::portals::Portal;
 use crate::regeneration::Regeneration;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
@@ -72,6 +74,7 @@ mod monster_magic;
 mod monsters;
 mod npcs;
 mod oaths;
+mod passing_up;
 pub(crate) mod permits;
 pub(crate) mod player_corpses;
 pub(crate) mod player_deaths;
@@ -483,6 +486,8 @@ struct Session {
     attack: Option<fights::Attack>,
     /// When its last swing ended.
     swung_at: f64,
+    /// The hand of the latest swing. With a weapon in each, they take turns.
+    hand: Hand,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
     /// While the character eats: the mode that its client is in, for after that.
@@ -817,6 +822,8 @@ impl World {
                     heritage_group: setup.heritage_group,
                     gender: setup.gender,
                     oath: None,
+                    merits: Merits::default(),
+                    waiting: 0,
                 },
                 allegiance_options: stats.allegiance,
                 account,
@@ -846,6 +853,7 @@ impl World {
                 left_magic: false,
                 attack: None,
                 swung_at: f64::NEG_INFINITY,
+                hand: Hand::Left,
                 mode_after_meal: None,
                 taken_vitals: None,
                 taken_place: None,
@@ -1061,6 +1069,8 @@ impl State {
             self.watch.leave(character, &session.friends);
             let outbox = self.fellowships.leave(character);
             self.deliver(outbox);
+            let merits = session.details.merits(None);
+            self.allegiances.set_merits(character, merits);
             self.leave_allegiance(character, &session.avatar.name);
             let places = [*session.body.announced(), *session.body.position()];
             self.tell_near(places, None);

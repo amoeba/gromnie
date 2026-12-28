@@ -19,9 +19,9 @@ pub(super) const RETRY_AFTER: f64 = 5.0;
 
 impl Connection {
     /// How long until there's something to store that happened in fights: experience, a kill
-    /// that counts for a quest, or a death, which ends all spells. That waits until the character is back, as retail
-    /// told players then. While `store_log_off` works, it can hold the character's lock, and
-    /// doesn't go on while this connection waits for that.
+    /// that counts for a quest, or a death, which ends all spells. That waits until the
+    /// character is back, as retail told players then. While `store_log_off` works, it can
+    /// hold the character's lock, and doesn't go on while this connection waits for that.
     pub(super) fn earned_in(&self, now: f64) -> Option<Duration> {
         let has_earned = self.presence.as_ref().is_some_and(|it| it.has_earned());
         let is_mine = has_earned && self.can_store_death() && !self.is_falling();
@@ -35,7 +35,7 @@ impl Connection {
         if self.earned_in(now) != Some(Duration::ZERO) {
             return Vec::new();
         }
-        let Some(_locks) = self.lock_items(None).await else {
+        let Some(locks) = self.lock_items(None).await else {
             return Vec::new();
         };
         let (id, _) = self.actor_identity();
@@ -50,6 +50,8 @@ impl Connection {
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
         };
+        drop(locks);
+        self.pass_up(id, earned.own_experience()).await;
         let mut outputs = self.settle_gain(&stats, before, gained);
         if is_purged {
             let content = MagicPurgeEnchantments {};
@@ -89,6 +91,15 @@ impl Connection {
             }
         }
         (texts, true)
+    }
+
+    /// A character earned experience, and that's stored. Its patron gets some of that.
+    pub(super) async fn pass_up(&self, id: u32, experience: u64) {
+        let now = (self.now_fn)();
+        let passed = self.world.pass_up(&*self.store, now, id, experience);
+        if let Err(err) = passed.await {
+            self.log(&format!("STORE_ERROR pass_up({id}): {err}"));
+        }
     }
 
     /// The character just got this much experience, and these stats are stored. `before` was
@@ -131,6 +142,7 @@ impl Connection {
             self.world.return_earned(id, earned);
             return;
         }
+        self.pass_up(id, earned.own_experience()).await;
         self.count_kills(id, earned.take_slain()).await;
     }
 }

@@ -68,24 +68,35 @@ pub(crate) const WORN: u32 = 2;
 
 /// As an item's container, while a move is planned: it's in something that isn't the
 /// character's, such as a corpse. In the store, such an item has the ID of that as its
-/// owner, and is in its main pack.
+/// owner, and is in its main pack. What's in a pack there has the ID of the pack here too.
 pub(crate) const ELSEWHERE: u32 = 3;
+
+/// The slot of weapons for two hands, in the captures and in ACE (`EquipMask.TwoHanded`).
+/// asheron-rs has no name for it.
+pub(crate) const BOTH_HANDS: EquipMask = EquipMask::from_bits_retain(0x0200_0000);
 
 /// Where a character holds what's in these slots, and how. `None` if it's worn,
 /// so that it only changes the character's looks, or if it's ammunition: see `NOCKED`.
-/// This is what retail servers sent. See `Item::hand` for the one weapon that's held
+/// This is what retail servers sent. See `Item::hand` for the missile weapons that are held
 /// differently.
-///
-/// TODO: thrown weapons, which aren't in the left hand like bows.
 pub(crate) fn hand(slots: EquipMask) -> Option<(ParentLocation, Placement)> {
     match slots {
-        EquipMask::MELEE_WEAPON | EquipMask::WAND => {
+        EquipMask::MELEE_WEAPON | BOTH_HANDS | EquipMask::WAND => {
             Some((ParentLocation::RightHand, Placement::RightHandCombat))
         }
         EquipMask::MISSILE_WEAPON => Some((ParentLocation::LeftHand, Placement::LeftHand)),
         EquipMask::SHIELD => Some((ParentLocation::Shield, Placement::Shield)),
         _ => None,
     }
+}
+
+/// Where a character holds a second weapon, which is in the slot for shields.
+const LEFT_WEAPON: (ParentLocation, Placement) =
+    (ParentLocation::LeftWeapon, Placement::RightHandCombat);
+
+/// Whether it's a weapon that takes one hand. Either will do.
+pub(crate) fn is_for_one_hand(definition: &Definition) -> bool {
+    definition.slots == Some(EquipMask::MELEE_WEAPON.bits())
 }
 
 /// Where an archer holds the next arrow while they're ready to shoot it.
@@ -97,8 +108,9 @@ fn needs_same_hand(slots: EquipMask, others: EquipMask) -> bool {
     let (Some(one), Some(other)) = (hand(slots), hand(others)) else {
         return false;
     };
-    // It takes both hands to shoot.
-    one == other || [slots, others].contains(&EquipMask::MISSILE_WEAPON)
+    // It also takes both hands to shoot.
+    let needs_both = |slots| [EquipMask::MISSILE_WEAPON, BOTH_HANDS].contains(&slots);
+    one == other || needs_both(slots) || needs_both(others)
 }
 
 /// An item to create, by its class.
@@ -304,20 +316,48 @@ impl Item {
 
     /// Where a character holds it, and how. `None` if it isn't in a hand, as for `hand`.
     pub(crate) fn hand(&self) -> Option<(ParentLocation, Placement)> {
+        if self.is_second_weapon() {
+            return Some(LEFT_WEAPON);
+        }
         match Launcher::of(&self.stack.definition) {
-            // This and its darts are both in the right hand in the captures.
-            Some(Launcher::Atlatl) if self.worn_in() == Some(EquipMask::MISSILE_WEAPON) => {
+            // An atlatl and its darts are both in the right hand in the captures, and so are
+            // things to throw.
+            Some(Launcher::Atlatl | Launcher::Thrown)
+                if self.worn_in() == Some(EquipMask::MISSILE_WEAPON) =>
+            {
                 Some(NOCKED)
             }
             _ => hand(self.worn_in()?),
         }
     }
 
+    /// Whether it's a weapon in the left hand.
+    pub(crate) fn is_second_weapon(&self) -> bool {
+        self.worn_in() == Some(EquipMask::SHIELD) && is_for_one_hand(&self.stack.definition)
+    }
+
     /// Whether the character who plans a move with it has it. Otherwise, it's on the
-    /// ground, or in something that isn't theirs.
+    /// ground, or in something that isn't theirs. This doesn't know about packs there: see
+    /// `carried`.
     pub(crate) fn is_carried(&self) -> bool {
         ![ON_GROUND, ELSEWHERE].contains(&self.container)
     }
+}
+
+/// Those that the character has, out of `items`: not what's on the ground, or in something
+/// that isn't theirs, or in a pack in that.
+pub(crate) fn carried(items: &[Item]) -> Vec<Item> {
+    let carried = items
+        .iter()
+        .filter(|item| item.is_carried() && !is_elsewhere(items, item.container));
+    carried.cloned().collect()
+}
+
+/// Whether what's in this container is `ELSEWHERE`, as the container is that or a pack that's
+/// there.
+fn is_elsewhere(items: &[Item], container: u32) -> bool {
+    let is_there = |item: &Item| item.id == container && item.container == ELSEWHERE;
+    container == ELSEWHERE || items.iter().any(is_there)
 }
 
 /// An item as it's stored. There may be no definition of it.

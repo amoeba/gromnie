@@ -21,14 +21,15 @@ use asheron_rs::enums::{
 use serde::Deserialize;
 
 use super::store::{quote, table};
-use super::{PATHWARDEN_KEY, PATHWARDEN_TOKEN};
+use super::{BOTH_HANDS, NewItem, PATHWARDEN_KEY, PATHWARDEN_TOKEN};
 use crate::bows::{
-    TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART, TRAINING_QUARREL,
-    TRAINING_SHORTBOW, YUMI,
+    THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
+    TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
 };
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
 use crate::salvage::{PINE_BAG, STEEL_BAG, UST};
+use crate::skills::{Skills, TWO_HANDED};
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -133,6 +134,8 @@ pub struct Definition {
     pub weapon_type: Option<u32>,
     /// `AttackType`: how it can attack, all of them together.
     pub attack_type: Option<u32>,
+    /// How many targets each strike can hit at most, if it's more than one.
+    pub cleaving: Option<u32>,
     /// What a bow multiplies the damage of its arrows by.
     pub damage_factor: Option<f32>,
     /// How fast it shoots them, in m/s.
@@ -157,7 +160,7 @@ pub struct Definition {
 /// In `Definition::behavior`: it takes the place of a pack, but nothing fits in it.
 pub(super) const REQUIRES_PACK_SLOT: u32 = ObjectDescriptionFlag::REQUIRES_PACK_SLOT.bits();
 
-/// How someone fights with a weapon for one hand.
+/// How someone fights with a weapon.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Weapon {
     pub(crate) damage: Damage,
@@ -166,10 +169,12 @@ pub(crate) struct Weapon {
     pub(crate) attacks: u32,
     pub(crate) skill: u32,
     pub(crate) time: u32,
+    /// How many targets each strike can hit.
+    pub(crate) targets: u32,
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 61] = [
+const COLUMNS: [(&str, Column); 62] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -219,6 +224,7 @@ const COLUMNS: [(&str, Column); 61] = [
     ("weapon_time", Column::OptionalNumber),
     ("weapon_type", Column::OptionalNumber),
     ("attack_type", Column::OptionalNumber),
+    ("cleaving", Column::OptionalNumber),
     ("damage_factor", Column::OptionalLength),
     ("missile_speed", Column::OptionalLength),
     ("ammunition_type", Column::OptionalShort),
@@ -308,8 +314,9 @@ impl Definition {
 
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
     ///
-    /// TODO: Weapons that can thrust with a single strike, or strike more than twice at a time, and those that use
-    /// Finesse Weapons, which coordination makes stronger instead of strength.
+    /// TODO: Weapons for two hands that thrust, such as spears. Weapons that can thrust with a
+    /// single strike, or strike more than twice at a time, and those that use Finesse Weapons,
+    /// which coordination makes stronger instead of strength.
     pub(crate) fn weapon(&self) -> Option<Weapon> {
         let kinds = [
             DamageType::SLASHING,
@@ -317,12 +324,18 @@ impl Definition {
             SLASHES_AND_PIERCES,
         ];
         let attacks = [SLASHES, STRIKES_TWICE];
-        let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons].map(|it| it as u32);
         let weapon = self.any_weapon()?;
-        let can_use = self.slots == Some(EquipMask::MELEE_WEAPON.bits())
-            && kinds.contains(&weapon.kind)
-            && attacks.contains(&weapon.attacks)
-            && skills.contains(&weapon.skill);
+        let slots = EquipMask::from_bits_retain(self.slots?);
+        let is_known = match slots {
+            EquipMask::MELEE_WEAPON => {
+                let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons];
+                attacks.contains(&weapon.attacks)
+                    && skills.map(|it| it as u32).contains(&weapon.skill)
+            }
+            BOTH_HANDS => weapon.attacks == SLASHES && weapon.skill == TWO_HANDED,
+            _ => false,
+        };
+        let can_use = is_known && kinds.contains(&weapon.kind);
         can_use.then_some(weapon)
     }
 
@@ -337,11 +350,12 @@ impl Definition {
             attacks: self.attack_type.unwrap_or_default(),
             skill: self.weapon_skill?,
             time: self.weapon_time?,
+            targets: self.cleaving.unwrap_or(1),
         })
     }
 
-    /// What it does when it's shot, and the kind of damage. `None` for anything else than
-    /// ammunition.
+    /// What it does when it's shot, and the kind of damage. `None` for anything but
+    /// ammunition and things to throw.
     pub(crate) fn missile_damage(&self) -> Option<(Damage, DamageType)> {
         let damage = Damage {
             most: self.damage? as f32,
@@ -349,7 +363,7 @@ impl Definition {
         };
         let kind = DamageType::from_bits(self.damage_type?)?;
         let is_ammunition = self.slots == Some(EquipMask::AMMUNITION.bits());
-        is_ammunition.then_some((damage, kind))
+        (is_ammunition || is_thrown(self)).then_some((damage, kind))
     }
 
     /// What more than one are called. Without a plural of their own, retail's server
@@ -415,6 +429,7 @@ impl Definition {
             number(self.weapon_time),
             number(self.weapon_type),
             number(self.attack_type),
+            number(self.cleaving),
             length(self.damage_factor),
             length(self.missile_speed),
             number(self.ammunition_type.map(Into::into)),
@@ -432,6 +447,16 @@ impl Definition {
     }
 }
 
+/// A weapon for two hands.
+const TRAINING_SPADONE: u32 = 41512;
+
+/// What a new character with these skills has for fighting with two hands, whatever its
+/// heritage, from ACE's `starterGear.json`.
+pub(crate) fn starting_weapon(skills: &Skills) -> Option<NewItem> {
+    let is_trained = skills.get(TWO_HANDED).is_some();
+    is_trained.then(|| NewItem::new(TRAINING_SPADONE, 1))
+}
+
 /// What Drudge Skulkers leave, see `monsters`.
 pub(crate) const CHAINMAIL_GIRTH: u32 = 415;
 pub(crate) const WAR_AXE: u32 = 31769;
@@ -439,7 +464,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 60] {
+pub(crate) fn temporary() -> [Definition; 62] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -490,6 +515,7 @@ pub(crate) fn temporary() -> [Definition; 60] {
         weapon_time: None,
         weapon_type: None,
         attack_type: None,
+        cleaving: None,
         damage_factor: None,
         missile_speed: None,
         ammunition_type: None,
@@ -828,6 +854,36 @@ pub(crate) fn temporary() -> [Definition; 60] {
                 EquipMask::MELEE_WEAPON,
                 0x15CC,
                 0x0200_012F,
+            )
+        },
+        // What new characters who fight with two hands start with.
+        // TODO: retail's also had a palette and textures.
+        Definition {
+            value: 340,
+            burden: 550,
+            damage: Some(8),
+            damage_variance: Some(0.6),
+            damage_type: Some(DamageType::SLASHING.bits()),
+            weapon_skill: Some(TWO_HANDED),
+            weapon_time: Some(50),
+            weapon_type: Some(WeaponType::TwoHanded as u32),
+            attack_type: Some(SLASHES),
+            cleaving: Some(2),
+            combat_use: Some(CombatUse::TwoHanded as u8),
+            hooks: Some(HookType::WALL.bits()),
+            use_text: Some(
+                "Use Oil of Rendering on this weapon to create an Academy Spadone.".into(),
+            ),
+            short_description: Some(
+                "A basic two handed spadone forged in the Strathelar Training Academy. This item can be used on an item hook.".into(),
+            ),
+            ..wearable(
+                TRAINING_SPADONE,
+                "Training Spadone",
+                ItemType::MELEE_WEAPON,
+                BOTH_HANDS,
+                0x6B80,
+                0x0200_130B,
             )
         },
         Definition {
@@ -1192,6 +1248,30 @@ pub(crate) fn temporary() -> [Definition; 60] {
                 0x0200_0BBA,
             )
         },
+        // All of this is from the captures, but its speed in the air is ACE's
+        // `DefaultProjectileSpeed`. In retail, it depended on who threw it, and nobody knows how.
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            value: 3,
+            burden: 6,
+            max_stack: 100,
+            damage: Some(8),
+            damage_variance: Some(0.25),
+            damage_type: Some(DamageType::PIERCING.bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
+            weapon_time: Some(10),
+            weapon_type: Some(WeaponType::Thrown as u32),
+            missile_speed: Some(20.0),
+            combat_use: Some(CombatUse::Missile as u8),
+            ..wearable(
+                THROWING_DAGGER,
+                "Throwing Dagger",
+                ItemType::MISSILE_WEAPON,
+                EquipMask::MISSILE_WEAPON,
+                0x10C6,
+                0x0200_012E,
+            )
+        },
         // A monster holds this. Its looks are from the captures, and the rest is from ACE World,
         // apart from the time: with 0, monsters reload as fast as in the captures, which isn't
         // so with ACE's 20. In retail, it was destroyed with whoever had it. So that no player
@@ -1545,7 +1625,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' pierce_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
     )
 }
 
@@ -1619,7 +1699,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_some_weapons_for_one_hand_can_be_used() {
+    fn only_some_weapons_can_be_used() {
         let find = |class| temporary().into_iter().find(|it| it.class == class);
         let axe = find(5027).unwrap();
         let expected = Weapon {
@@ -1631,6 +1711,7 @@ mod tests {
             attacks: 4, // Slash
             skill: 45,  // Light Weapons
             time: 60,
+            targets: 1,
         };
         assert_eq!(axe.weapon(), Some(expected));
         let dagger = find(314).unwrap();
@@ -1649,6 +1730,18 @@ mod tests {
         ];
         for change in changes {
             let mut other = axe.clone();
+            change(&mut other);
+            assert_eq!(other.weapon(), None);
+        }
+        let spadone = find(TRAINING_SPADONE).unwrap();
+        assert_eq!(spadone.weapon().unwrap().targets, 2);
+        let changes: [fn(&mut Definition); 3] = [
+            |it| it.weapon_skill = Some(45), // Light Weapons
+            |it| it.slots = Some(EquipMask::MELEE_WEAPON.bits()),
+            |it| it.attack_type = Some(2), // Thrust
+        ];
+        for change in changes {
+            let mut other = spadone.clone();
             change(&mut other);
             assert_eq!(other.weapon(), None);
         }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gromnie_server_core::monsters::{
     AttackRecord, DropRecord, HoldRecord, IdleRecord, KillQuestRecord, KnownSpellRecord,
-    MonsterRecord, all, temporary,
+    MonsterRecord, TileRecord, all, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
@@ -66,8 +66,8 @@ async fn the_operator_can_replace_and_move_monsters() {
             "UPDATE monster_definitions SET name = 'Bob''s Drudge', temporary = 0 WHERE class = {};
              UPDATE monster_definitions SET name = 'Not for long' WHERE class = {};
              UPDATE monster_placements SET x = 1, temporary = 0 WHERE id = {};
-             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz, respawn, home_radius)
-                 SELECT id + 7, class, cell, x, y, z, qw, qz, respawn, home_radius FROM monster_placements WHERE id = {};",
+             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz, respawn, home_radius, floor)
+                 SELECT id + 0x80, class, cell, x, y, z, qw, qz, respawn, home_radius, floor FROM monster_placements WHERE id = {};",
             first.class, second.class, second.id, first.id
         ))
         .unwrap();
@@ -78,7 +78,7 @@ async fn the_operator_can_replace_and_move_monsters() {
         ..first
     };
     let copy = MonsterRecord {
-        id: mine.id + 7,
+        id: mine.id + 0x80,
         ..mine.clone()
     };
     let moved = MonsterRecord { x: 1.0, ..second };
@@ -247,6 +247,37 @@ async fn the_operator_decides_which_quests_count_a_monster() {
     assert_eq!(monsters(&dir.open()).await, expected);
 }
 
+#[tokio::test]
+async fn the_operator_can_change_where_monsters_in_dungeons_go() {
+    let dir = TempDir::new("floors");
+    drop(dir.open());
+    let mut expected = all();
+    let count = expected.iter().rposition(|it| it.floor != 0).unwrap() + 1;
+    let last = expected[count - 1].clone();
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_floors SET north = -50.0, temporary = 0 WHERE floor = {0} AND cell = {1};
+             INSERT INTO monster_floors (floor, cell, west, south, east, north) VALUES (100, 0x01620200, 1.0, 2.0, 3.0, 4.5);
+             UPDATE monster_placements SET floor = 100, temporary = 0 WHERE id = {2};",
+            last.floor,
+            last.tiles[0].cell,
+            last.id - 1
+        ))
+        .unwrap();
+    drop(world);
+    expected[count - 1].tiles[0].north = -50.0;
+    expected[count - 2].floor = 100;
+    expected[count - 2].tiles = vec![TileRecord {
+        cell: 0x0162_0200,
+        west: 1.0,
+        south: 2.0,
+        east: 3.0,
+        north: 4.5,
+    }];
+    assert_eq!(monsters(&dir.open()).await, expected);
+}
+
 #[test]
 fn the_database_refuses_what_a_server_could_not_read() {
     let dir = TempDir::new("checks");
@@ -283,6 +314,9 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_idles SET command = 65536",
         "UPDATE monster_idles SET heading = -1.0",
         "UPDATE monster_idles SET x = 21.0",
+        "UPDATE monster_placements SET floor = -1",
+        "UPDATE monster_floors SET floor = 0",
+        "UPDATE monster_floors SET west = 'here'",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }

@@ -35,7 +35,7 @@ use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Oath, PassedUp, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::{Connection, protocol};
 
@@ -640,6 +640,15 @@ async fn new_archers_start_with_the_weapon_of_their_heritage() {
         assert_eq!(starting_gear(heritage as u32, &archer).await, gear);
     }
     assert_eq!(starting_gear(1, &[]).await, []);
+}
+
+/// As in ACE's `starterGear.json`: a Training Spadone, whatever the heritage.
+#[tokio::test]
+async fn those_who_fight_with_two_hands_start_with_a_weapon_for_that() {
+    for heritage in [HeritageGroup::Aluvian, HeritageGroup::Undead] {
+        let gear = starting_gear(heritage as u32, &[SkillId::TwoHandedCombat]).await;
+        assert_eq!(gear, [(41512, 1)]);
+    }
 }
 
 #[tokio::test]
@@ -1592,8 +1601,26 @@ impl Store for FlakyStore {
         self.inner.allegiance_members()
     }
 
-    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
-        self.inner.swear(vassal, patron, now)
+    fn swear(&self, vassal: u32, oath: Oath) -> StoreFuture<'_, Option<u32>> {
+        self.inner.swear(vassal, oath)
+    }
+
+    fn waiting_experience(&self, id: u32) -> StoreFuture<'_, u32> {
+        self.inner.waiting_experience(id)
+    }
+
+    fn collect_experience<'a>(
+        &'a self,
+        id: u32,
+        old: &'a CharacterStats,
+        new: &'a CharacterStats,
+        experience: u32,
+    ) -> StoreFuture<'a, bool> {
+        self.inner.collect_experience(id, old, new, experience)
+    }
+
+    fn pass_up<'a>(&'a self, passed: &'a [PassedUp]) -> StoreFuture<'a, ()> {
+        self.inner.pass_up(passed)
     }
 
     fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {

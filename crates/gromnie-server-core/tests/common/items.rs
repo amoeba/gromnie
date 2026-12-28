@@ -51,6 +51,8 @@ pub const DOUGH: u32 = 4760;
 pub const FLOUR: u32 = 4761;
 pub const DAGGER: u32 = 314;
 pub const BUCKLER: u32 = 44;
+/// Training Spadone, a weapon for two hands
+pub const SPADONE: u32 = 41512;
 pub const CAP: u32 = 118;
 pub const SHIRT: u32 = 130;
 pub const PANTS: u32 = 127;
@@ -655,6 +657,8 @@ pub fn inscribe(item: u32, text: &str) -> Vec<u8> {
 
 pub const HAND: EquipMask = EquipMask::MELEE_WEAPON;
 pub const SHIELD: EquipMask = EquipMask::SHIELD;
+/// The slot of weapons for two hands in the captures. asheron-rs has no name for it.
+pub const BOTH_HANDS: EquipMask = EquipMask::from_bits_retain(0x0200_0000);
 
 /// What the client is told when a player puts something on that they carried.
 pub fn worn(item: u32, by: u32, slots: EquipMask, hand: Option<ParentLocation>) -> Vec<Told> {

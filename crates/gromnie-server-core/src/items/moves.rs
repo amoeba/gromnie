@@ -15,8 +15,9 @@ use super::deals::PYREAL;
 use super::losses::Losses;
 use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
-    Spot, Stack, WORN, grouped, needs_same_hand,
+    Spot, Stack, WORN, grouped, hand, is_for_one_hand, needs_same_hand,
 };
+use crate::bows::is_thrown;
 use crate::chests::Capacity;
 use crate::stamps::StampChange;
 
@@ -27,17 +28,19 @@ const PAIRS: [EquipMask; 2] = [
 ];
 
 /// Whether this can be worn or held in exactly these slots. In the captures,
-/// clients asked for all of an item's slots, or for one side of a pair. Only ammunition
-/// can be a stack.
+/// clients asked for all of an item's slots, or for one side of a pair, or for the slot for
+/// shields for a second weapon. Only ammunition and things to throw can be a stack.
 fn fits(stack: &Stack, slots: EquipMask) -> bool {
     let Some(all) = stack.definition.slots.map(EquipMask::from_bits_retain) else {
         return false;
     };
     let is_there = match PAIRS.contains(&all) {
         true => all.contains(slots) && slots.bits().count_ones() == 1,
+        false if slots == EquipMask::SHIELD && is_for_one_hand(&stack.definition) => true,
         false => slots == all && !all.is_empty(),
     };
-    (stack.amount == 1 || slots == EquipMask::AMMUNITION) && is_there
+    let fits_whole = slots == EquipMask::AMMUNITION || is_thrown(&stack.definition);
+    (stack.amount == 1 || fits_whole) && is_there
 }
 
 /// How far apart items at the end of a pack are, in `ItemRecord::place`. The
@@ -290,9 +293,13 @@ impl Inventory {
     /// `contents`. Something can be put there if it has `room`: `ELSEWHERE` for `put` and
     /// `split`.
     pub fn reach_into(&mut self, id: u32, contents: &Self, room: Option<Capacity>) {
-        let inside = contents.contents(0).cloned();
+        // What's in a pack there stays in that.
+        let inside = contents.items.iter().cloned();
         self.items.extend(inside.map(|item| Item {
-            container: ELSEWHERE,
+            container: match item.container {
+                0 => ELSEWHERE,
+                pack => pack,
+            },
             ..item
         }));
         self.room = room;
@@ -332,9 +339,13 @@ impl Inventory {
     ) -> Option<(u32, Vec<Item>)> {
         let id = self.from.as_ref()?.id;
         let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
-        let stay = self.contents(ELSEWHERE).filter(is_same);
-        let stay = stay.map(|item| Item {
-            container: 0,
+        let there = self.items.iter();
+        let there = there.filter(|item| self.is_elsewhere(item.container));
+        let stay = there.filter(is_same).map(|item| Item {
+            container: match item.container {
+                ELSEWHERE => 0,
+                pack => pack,
+            },
             ..item.clone()
         });
         let mut items: Vec<Item> = stay.collect();
@@ -407,7 +418,14 @@ impl Inventory {
     /// The same, but not if it's on the ground or `ELSEWHERE`.
     pub(crate) fn carried(&self, id: u32) -> Result<&Item, Refusal> {
         let item = self.get(id)?;
-        item.is_carried().then_some(item).ok_or(Refusal::NotCarried)
+        let is_carried = item.is_carried() && !self.is_elsewhere(item.container);
+        is_carried.then_some(item).ok_or(Refusal::NotCarried)
+    }
+
+    /// Whether what's in this container isn't the character's: it's `ELSEWHERE`, or a pack
+    /// there.
+    pub(crate) fn is_elsewhere(&self, container: u32) -> bool {
+        super::is_elsewhere(&self.items, container)
     }
 
     /// The same, but only if the character can part with it.
@@ -422,14 +440,32 @@ impl Inventory {
     /// Whether the character can put this somewhere else. It doesn't matter for what's
     /// there already.
     fn check_put(&self, item: &Item, container: u32) -> Result<(), Refusal> {
-        if container == ELSEWHERE && item.container != ELSEWHERE {
+        let [from, to] = [item.container, container].map(|it| self.is_elsewhere(it));
+        if from == to {
+            return Ok(());
+        }
+        // Nobody would find what isn't known if its pack was somewhere else.
+        if self.hidden(item.id) > 0 {
+            return Err(Refusal::NotEmpty);
+        }
+        if to {
             self.loose(item.id)?;
-            self.check_empty(item.id)?;
+            let mut inside = self.contents(item.id);
+            inside.try_for_each(|item| self.loose(item.id).map(|_| ()))?;
         }
         Ok(())
     }
 
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
+        // A pack can move with what's in it.
+        let moved: Vec<_> = changed.iter().map(|it| (it.id, it.container)).collect();
+        let is_elsewhere = |container: u32| {
+            let moved = moved.iter().find(|(id, _)| *id == Some(container));
+            match moved {
+                Some((_, goes_to)) => *goes_to == ELSEWHERE,
+                None => self.is_elsewhere(container),
+            }
+        };
         // What's left there stays where it was.
         let stored = |item: ChangedItem| match item.container {
             ELSEWHERE => ChangedItem {
@@ -437,7 +473,10 @@ impl Inventory {
                 theirs: true,
                 ..item
             },
-            _ => item,
+            container => ChangedItem {
+                theirs: item.theirs || is_elsewhere(container),
+                ..item
+            },
         };
         Move {
             before: self.records.clone(),
@@ -449,9 +488,7 @@ impl Inventory {
     }
 
     /// Put an item in a pack, in front of the one at `position` there. The end
-    /// is fine too, and so is everything after it.
-    ///
-    /// TODO: undecided: a pack has to be empty to go `ELSEWHERE`, as in `drop`.
+    /// is fine too, and so is everything after it. What's in a pack comes along.
     pub fn put(&self, id: u32, container: u32, position: u32) -> Result<(Move, Position), Refusal> {
         let item = self.get(id)?.clone();
         self.check_put(&item, container)?;
@@ -464,14 +501,18 @@ impl Inventory {
                 ..(&item).into()
             });
         }
+        if self.is_elsewhere(item.container) != self.is_elsewhere(container) {
+            // It stays in there, but someone else has it.
+            changed.extend(self.contents(id).map(ChangedItem::from));
+        }
         Ok((self.plan(changed), position))
     }
 
     /// Move some of a stack to another one. Returns how many both have then.
     pub fn merge(&self, from: u32, to: u32, amount: u32) -> Result<(Move, [Item; 2]), Refusal> {
         let [mut from, mut to] = [self.get(from)?.clone(), self.get(to)?.clone()];
-        if to.container == ELSEWHERE && self.room.is_some() {
-            self.check_put(&from, ELSEWHERE)?;
+        if self.is_elsewhere(to.container) && self.room.is_some() {
+            self.check_put(&from, to.container)?;
         } else if from.id != to.id {
             self.carried(to.id)?;
         }
@@ -546,8 +587,6 @@ impl Inventory {
 
     /// Wear an item, or hold it in a hand. What's there has to go first, which
     /// the client asks for by itself.
-    ///
-    /// TODO: two-handed weapons, which leave no hand for a shield.
     pub fn wear(&self, id: u32, slots: EquipMask) -> Result<(Move, Item), Refusal> {
         let mut item = self.get(id)?.clone();
         if !fits(&item.stack, slots) {
@@ -568,6 +607,21 @@ impl Inventory {
                 (Some(new), Some(there)) => new & there != 0,
                 _ => {
                     let there = EquipMask::from_bits_retain(other.place);
+                    // What's in the left hand, and what else there is
+                    let (left, others, right) = match (slots, there) {
+                        (EquipMask::SHIELD, _) => (Some(&item), there, known),
+                        (_, EquipMask::SHIELD) => (known, slots, Some(&item)),
+                        _ => (None, there, None),
+                    };
+                    // As in ACE, a second weapon only goes with another one for one hand.
+                    if left.is_some_and(|it| is_for_one_hand(&it.stack.definition)) {
+                        return others != EquipMask::MELEE_WEAPON && hand(others).is_some();
+                    }
+                    // Things can be thrown past a shield.
+                    let is_missile = others == EquipMask::MISSILE_WEAPON;
+                    if is_missile && right.is_some_and(|it| is_thrown(&it.stack.definition)) {
+                        return false;
+                    }
                     needs_same_hand(slots, there) || there.intersects(slots)
                 }
             }
@@ -881,7 +935,10 @@ impl Inventory {
                 if is_pack { room.packs } else { room.items }
             }
             _ => {
-                let pack = self.carried(container).map_err(|_| Refusal::BadContainer)?;
+                let pack = self.get(container).map_err(|_| Refusal::BadContainer)?;
+                if self.room.is_none() && self.carried(container).is_err() {
+                    return Err(Refusal::BadContainer);
+                }
                 let capacity = pack.stack.capacity().filter(|_| !is_pack);
                 capacity.ok_or(Refusal::BadContainer)?
             }
@@ -922,6 +979,7 @@ impl Inventory {
         let theirs = self.from.as_ref().map(|from| &from.before[..]);
         let (records, container) = match container {
             ELSEWHERE => (theirs.unwrap_or_default(), 0),
+            _ if self.is_elsewhere(container) => (theirs.unwrap_or_default(), container),
             _ => (&self.records[..], container),
         };
         let hidden = records.iter().filter(|record| {
@@ -1207,6 +1265,7 @@ mod tests {
         let before = all(&items);
         let mut random = Random(11);
         let mut done = [0; 3];
+        let (mut most_nested, mut full_packs) = (0, 0);
         for _ in 0..5_000 {
             let (contents, _) = Inventory::new(items.list(CHEST), &by_class(temporary().into()));
             let mut inventory = has(&items);
@@ -1214,7 +1273,14 @@ mod tests {
             let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
             let mut any = || ids[random.below(ids.len() as u32) as usize];
             let (id, other) = (any(), any());
-            let to = [0, ELSEWHERE, ELSEWHERE, other][random.below(4) as usize];
+            let pack = inventory
+                .items()
+                .iter()
+                .filter(|it| it.stack.class() == SACK);
+            let packs: Vec<u32> = pack.map(|it| it.id).collect();
+            let pack = packs[random.below(packs.len() as u32) as usize];
+            let to = [0, ELSEWHERE, ELSEWHERE, pack, other][random.below(5) as usize];
+            let id = [id, id, id, pack][random.below(4) as usize];
             let kind = random.below(3);
             let position = random.below(5);
             let planned = match kind {
@@ -1233,17 +1299,38 @@ mod tests {
             let (_, there) = inventory.elsewhere_after(&planned, &moved.new_ids).unwrap();
             let mut there: Vec<_> = there
                 .iter()
-                .map(|it| (it.id, u32::from(it.stack.amount), it.place))
+                .map(|it| (it.id, u32::from(it.stack.amount), it.container, it.place))
                 .collect();
             there.sort_unstable();
-            let stored = items.list(CHEST).into_iter();
-            assert!(stored.clone().all(|it| it.container == 0));
-            let stored: Vec<_> = stored.map(|it| (it.id, it.amount, it.place)).collect();
-            assert_eq!(there, stored);
-            let packs = listed(&items, CHEST);
-            let packs = packs.iter().filter(|(class, _)| *class == SACK).count();
-            assert!(packs <= 1 && stored.len() - packs <= 4);
+            let stored = items.list(CHEST);
+            let known = |it: &ItemRecord| (it.id, it.amount, it.container, it.place);
+            assert_eq!(there, stored.iter().map(known).collect::<Vec<_>>());
+            // Everything is where it can be found, for both.
+            for owner in [OWNER, CHEST] {
+                let (_, wrong) = Inventory::new(items.list(owner), &by_class(temporary().into()));
+                assert_eq!(wrong, []);
+            }
+            let own = inventory.after(&planned, &moved.new_ids);
+            let own = crate::items::carried(&own).len();
+            assert_eq!(own, items.list(OWNER).len());
+            let main: Vec<_> = stored.iter().filter(|it| it.container == 0).collect();
+            let packs = main.iter().filter(|it| it.class == SACK).count();
+            assert!(packs <= 1 && main.len() - packs <= 4);
+            most_nested = most_nested.max(stored.len() - main.len());
+            let is_full = |id| inventory.contents(id).next().is_some();
+            let crosses = |it: &ChangedItem| {
+                let before = inventory.items().iter().find(|item| Some(item.id) == it.id);
+                before.is_some_and(|item| {
+                    is_full(item.id) && inventory.is_elsewhere(item.container) != it.theirs
+                })
+            };
+            let moves_full = planned.changed.iter().any(crosses);
+            full_packs += usize::from(moves_full);
         }
+        assert!(
+            most_nested > 2 && full_packs > 20,
+            "{most_nested} {full_packs}"
+        );
         assert!(done.iter().all(|done| *done > 50), "{done:?}");
     }
 

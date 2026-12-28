@@ -2,7 +2,10 @@
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::store::{AddCharacter, Charter, MemoryStore, Oath, Store};
+use gromnie_server_core::passing_up::Merits;
+use gromnie_server_core::store::{
+    AddCharacter, Charter, MemoryStore, Oath, PassedUp, Played, Store,
+};
 use gromnie_server_storage::SqliteStore;
 
 fn stores() -> [Box<dyn Store>; 2] {
@@ -30,8 +33,19 @@ async fn add_to(store: &dyn Store, account: &str, name: &str) -> u32 {
     id
 }
 
+fn oath_to(patron: u32) -> Oath {
+    Oath {
+        patron,
+        sworn_at: 5.5,
+        played_at: 40,
+        passes_up: false,
+        passed_up: 0,
+    }
+}
+
 async fn swear(store: &dyn Store, vassal: u32, patron: u32) -> bool {
-    store.swear(vassal, patron, 5.0).await.unwrap()
+    let sworn = store.swear(vassal, oath_to(patron)).await;
+    sworn.unwrap().is_some()
 }
 
 /// The vassals and patrons, in order.
@@ -51,20 +65,131 @@ async fn members_come_with_all_that_others_see() {
         let mut stats = CharacterStats::new();
         stats.level = 42;
         store.save_stats(ids[0], &stats).await.unwrap();
-        assert!(store.swear(ids[0], ids[1], 5.5).await.unwrap());
+        store
+            .save_played(ids[0], Played::for_seconds(70))
+            .await
+            .unwrap();
+        assert!(swear(&*store, ids[0], ids[1]).await);
 
         let mut members = store.allegiance_members().await.unwrap();
         members.sort_by_key(|member| member.id);
         assert_eq!(members.len(), 2, "the third isn't in an allegiance");
-        let oath = Oath {
-            patron: ids[1],
-            sworn_at: 5.5,
-        };
+        let oath = oath_to(ids[1]);
         for (member, level, oath) in [(&members[0], 42, Some(oath)), (&members[1], 1, None)] {
             assert_eq!((member.level, member.oath), (level, oath));
             assert_eq!((member.heritage_group, member.gender), (3, 2));
         }
         assert_eq!((members[0].id, &*members[0].name), (ids[0], "Char 0"));
+        assert_eq!(members[0].merits, Merits::of(&stats, 70));
+        assert_eq!(members[0].merits.loyalty, 5);
+        assert_eq!(members[1].merits, Merits::of(&CharacterStats::new(), 0));
+    }
+}
+
+/// How much a vassal passed up, and whether it does.
+async fn passed_up(store: &dyn Store, vassal: u32) -> (u32, bool) {
+    let members = store.allegiance_members().await.unwrap();
+    let oath = members.iter().find(|it| it.id == vassal).unwrap().oath;
+    let oath = oath.unwrap();
+    (oath.passed_up, oath.passes_up)
+}
+
+#[tokio::test]
+async fn experience_waits_until_its_patron_collects_it() {
+    for store in stores() {
+        let [a, b, c] = add(&*store, 3).await[..] else {
+            unreachable!()
+        };
+        let step = |vassal, patron, waits| PassedUp {
+            vassal,
+            patron,
+            generated: 2 * waits,
+            waits,
+        };
+        let waiting = async |id| {
+            let waits = store.waiting_experience(id).await.unwrap();
+            let members = store.allegiance_members().await.unwrap();
+            let member = members.iter().find(|it| it.id == id).unwrap();
+            assert_eq!(member.waiting, waits);
+            waits
+        };
+        assert!(swear(&*store, a, b).await);
+        assert!(swear(&*store, b, c).await);
+        assert_eq!(waiting(b).await, 0);
+        store
+            .pass_up(&[step(a, b, 100), step(b, c, 0)])
+            .await
+            .unwrap();
+        store.pass_up(&[step(a, b, 11)]).await.unwrap();
+        assert_eq!([waiting(b).await, waiting(c).await], [111, 0]);
+        assert_eq!(passed_up(&*store, a).await, (222, true));
+
+        let old = CharacterStats::new();
+        store.save_stats(b, &old).await.unwrap();
+        let mut new = old.clone();
+        new.gain_experience(111);
+        let stats = async || store.get_stats(b).await.unwrap().unwrap();
+        // Neither if there's another amount by now, nor with other stats.
+        let collected = store.collect_experience(b, &old, &new, 100).await;
+        assert!(!collected.unwrap());
+        let collected = store.collect_experience(b, &new, &new, 111).await;
+        assert!(!collected.unwrap());
+        assert_eq!((stats().await, waiting(b).await), (old.clone(), 111));
+        let collect = async || store.collect_experience(b, &old, &new, 111).await;
+        assert!(collect().await.unwrap());
+        assert_eq!((stats().await, waiting(b).await), (new.clone(), 0));
+        assert!(!collect().await.unwrap());
+
+        // As much as clients can show
+        let much = u64::from(u32::MAX) + 5;
+        store.pass_up(&[step(a, b, much)]).await.unwrap();
+        store.pass_up(&[step(a, b, 5)]).await.unwrap();
+        assert_eq!(waiting(b).await, u32::MAX);
+    }
+}
+
+/// In the captures, it started again for another patron, and went on for the same one.
+#[tokio::test]
+async fn what_vassals_pass_up_adds_up() {
+    for store in stores() {
+        let [a, b, c] = add(&*store, 3).await[..] else {
+            unreachable!()
+        };
+        let step = |vassal, patron, generated| PassedUp {
+            vassal,
+            patron,
+            generated,
+            waits: 0,
+        };
+        assert!(swear(&*store, a, b).await);
+        assert!(swear(&*store, b, c).await);
+        assert_eq!(passed_up(&*store, a).await, (0, false));
+        let steps = [step(a, b, 100), step(b, c, 7)];
+        store.pass_up(&steps).await.unwrap();
+        store.pass_up(&steps[..1]).await.unwrap();
+        assert_eq!(passed_up(&*store, a).await, (200, true));
+        assert_eq!(passed_up(&*store, b).await, (7, true));
+
+        // Only for the patron that they have.
+        store.pass_up(&[step(a, c, 100)]).await.unwrap();
+        assert_eq!(passed_up(&*store, a).await, (200, true));
+
+        let again = async |patron| store.swear(a, oath_to(patron)).await.unwrap();
+        assert_eq!(again(b).await, None, "sworn already");
+        store.break_oath(a, b).await.unwrap();
+        assert_eq!(again(b).await, Some(200));
+        assert_eq!(passed_up(&*store, a).await, (200, false));
+        store.break_oath(a, b).await.unwrap();
+        assert_eq!(again(c).await, Some(0));
+        assert_eq!(passed_up(&*store, a).await, (0, false));
+
+        // It fits in what clients get.
+        store
+            .pass_up(&[step(a, c, u64::from(u32::MAX) + 5)])
+            .await
+            .unwrap();
+        store.pass_up(&[step(a, c, 5)]).await.unwrap();
+        assert_eq!(passed_up(&*store, a).await, (u32::MAX, true));
     }
 }
 

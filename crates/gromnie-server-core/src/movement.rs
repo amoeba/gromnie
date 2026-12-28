@@ -496,10 +496,15 @@ pub(crate) enum Stance {
     /// With a weapon in one hand
     OneHanded,
     OneHandedAndShield,
+    /// With a weapon that takes both
+    TwoHanded,
+    /// With one in each hand, or only in the left one
+    TwoWeapons,
     /// With something to cast spells with
     Magic,
-    /// With something to shoot with, and ammunition for it
+    /// With something to shoot with, and ammunition for it, or with something to throw
     Missiles(Launcher),
+    ThrownAndShield,
 }
 
 impl Stance {
@@ -507,6 +512,7 @@ impl Stance {
     pub(crate) fn launcher(self) -> Option<Launcher> {
         match self {
             Self::Missiles(launcher) => Some(launcher),
+            Self::ThrownAndShield => Some(Launcher::Thrown),
             _ => None,
         }
     }
@@ -519,9 +525,13 @@ impl Stance {
     pub(crate) fn mode(self) -> CombatMode {
         match self {
             Self::Peace => CombatMode::NON_COMBAT,
-            Self::BareHands | Self::OneHanded | Self::OneHandedAndShield => CombatMode::MELEE,
+            Self::BareHands
+            | Self::OneHanded
+            | Self::OneHandedAndShield
+            | Self::TwoHanded
+            | Self::TwoWeapons => CombatMode::MELEE,
             Self::Magic => CombatMode::MAGIC,
-            Self::Missiles(_) => CombatMode::MISSLE,
+            Self::Missiles(_) | Self::ThrownAndShield => CombatMode::MISSLE,
         }
     }
 }

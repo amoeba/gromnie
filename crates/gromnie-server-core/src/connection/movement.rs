@@ -141,10 +141,14 @@ fn stance_mode(stance: Stance) -> StanceMode {
         Stance::BareHands => StanceMode::HandCombat,
         Stance::OneHanded => StanceMode::SwordCombat,
         Stance::OneHandedAndShield => StanceMode::SwordShieldCombat,
+        Stance::TwoHanded => StanceMode::TwoHandedSwordCombat,
+        Stance::TwoWeapons => StanceMode::DualWieldCombat,
         Stance::Magic => StanceMode::Magic,
         Stance::Missiles(Launcher::Bow) => StanceMode::BowCombat,
         Stance::Missiles(Launcher::Crossbow) => StanceMode::CrossbowCombat,
         Stance::Missiles(Launcher::Atlatl) => StanceMode::AtlatlCombat,
+        Stance::Missiles(Launcher::Thrown) => StanceMode::ThrownWeaponCombat,
+        Stance::ThrownAndShield => StanceMode::ThrownShieldCombat,
     }
 }
 
@@ -468,7 +472,7 @@ impl Connection {
             desired_heading: 0.0,
             turn_to_params: TurnToMovementParameters {
                 bitmember: match state.motion.stance {
-                    Stance::Missiles(_) => 0x1F09_EE0F,
+                    Stance::Missiles(_) | Stance::ThrownAndShield => 0x1F09_EE0F,
                     _ => 0x0041_EE0F,
                 },
                 animation_speed: 1.0,

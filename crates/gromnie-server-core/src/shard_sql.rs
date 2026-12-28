@@ -20,6 +20,11 @@ struct Tables {
     last_removed: String,
     /// Who swore allegiance to whom.
     oaths: String,
+    /// What each vassal did for the patron that it swore to last, even if that oath ended.
+    /// Older oaths have none until the vassal passes up experience.
+    service: String,
+    /// Experience from vassals for characters that weren't in the world.
+    waiting: String,
     /// What each monarch's allegiance decided, as JSON.
     charters: String,
     /// Whom each character has as a friend.
@@ -47,6 +52,8 @@ impl Tables {
             deletions: format!("{prefix}character_deletions"),
             last_removed: format!("{prefix}last_removed_character"),
             oaths: format!("{prefix}allegiance_oaths"),
+            service: format!("{prefix}allegiance_service"),
+            waiting: format!("{prefix}waiting_experience"),
             charters: format!("{prefix}allegiance_charters"),
             friends: format!("{prefix}character_friends"),
             progress: format!("{prefix}character_played"),
@@ -72,42 +79,92 @@ pub(crate) fn deletion_schema(prefix: Option<&str>) -> String {
 
 pub(crate) fn oath_schema(prefix: Option<&str>) -> String {
     let Tables {
-        oaths, charters, ..
+        oaths,
+        charters,
+        service,
+        waiting,
+        ..
     } = Tables::new(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {charters} (monarch_id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, charter TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {oaths} (vassal_id INTEGER PRIMARY KEY, patron_id INTEGER NOT NULL, sworn_at REAL NOT NULL); CREATE INDEX IF NOT EXISTS {oaths}_by_patron ON allegiance_oaths (patron_id);"
+        "CREATE TABLE IF NOT EXISTS {charters} (monarch_id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, charter TEXT NOT NULL); CREATE TABLE IF NOT EXISTS {oaths} (vassal_id INTEGER PRIMARY KEY, patron_id INTEGER NOT NULL, sworn_at REAL NOT NULL); CREATE TABLE IF NOT EXISTS {service} (vassal_id INTEGER PRIMARY KEY, patron_id INTEGER NOT NULL, played_at INTEGER NOT NULL, passes_up INTEGER NOT NULL, passed_up INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS {waiting} (character_id INTEGER PRIMARY KEY, experience INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS {oaths}_by_patron ON allegiance_oaths (patron_id);"
     )
 }
 
-/// Selects the fields of `MemberRecord`, in their order, with the oath as
-/// `patron_id` and `sworn_at`. Stats that can't be read must not hide everyone
-/// else, so the level is NULL then.
+/// Selects the fields of `MemberRow`, in their order.
 pub fn allegiance_members(prefix: Option<&str>) -> String {
     let Tables {
         characters,
         stats,
         oaths,
+        progress,
+        service,
+        waiting,
         ..
     } = Tables::new(prefix);
     format!(
-        "SELECT c.id, c.account, c.name, CASE WHEN json_valid(s.stats) THEN json_extract(s.stats, '$.level') END AS level, c.heritage_group, c.gender, o.patron_id, o.sworn_at FROM {characters} c LEFT JOIN {oaths} o ON o.vassal_id = c.id LEFT JOIN {stats} s ON s.character_id = c.id WHERE o.vassal_id IS NOT NULL OR c.id IN (SELECT patron_id FROM {oaths})"
+        "SELECT c.id, c.account, c.name, c.heritage_group, c.gender, CASE WHEN json_valid(s.stats) THEN json_object('level', json_extract(s.stats, '$.level'), 'skills', json_extract(s.stats, '$.skills'), 'enchantments', json_extract(s.stats, '$.enchantments')) END AS stats, p.seconds AS played, o.patron_id, o.sworn_at, v.played_at, v.passes_up, v.passed_up, w.experience AS waiting FROM {characters} c LEFT JOIN {oaths} o ON o.vassal_id = c.id LEFT JOIN {stats} s ON s.character_id = c.id LEFT JOIN {progress} p ON p.character_id = c.id LEFT JOIN {service} v ON v.vassal_id = c.id AND v.patron_id = o.patron_id LEFT JOIN {waiting} w ON w.character_id = c.id WHERE o.vassal_id IS NOT NULL OR c.id IN (SELECT patron_id FROM {oaths})"
     )
 }
 
-/// Parameters: vassal, patron, and the time. Returns the vassal's ID if it did
-/// something.
-pub fn swear(prefix: Option<&str>) -> String {
+/// Statements that have to run in one transaction. Parameter of each: a list of
+/// `PassedUp` as JSON.
+pub fn pass_up(prefix: Option<&str>) -> [String; 2] {
+    let Tables {
+        service, waiting, ..
+    } = Tables::new(prefix);
+    let most = u32::MAX;
+    let serve = format!(
+        "INSERT INTO {service} (vassal_id, patron_id, played_at, passes_up, passed_up) SELECT json_extract(value, '$.vassal'), json_extract(value, '$.patron'), 0, 1, MIN(json_extract(value, '$.generated'), {most}) FROM json_each(?1) WHERE TRUE ON CONFLICT (vassal_id) DO UPDATE SET passes_up = 1, passed_up = MIN(passed_up + excluded.passed_up, {most}) WHERE patron_id = excluded.patron_id"
+    );
+    let wait = format!(
+        "INSERT INTO {waiting} (character_id, experience) SELECT json_extract(value, '$.patron'), MIN(json_extract(value, '$.waits'), {most}) FROM json_each(?1) WHERE json_extract(value, '$.waits') > 0 ON CONFLICT (character_id) DO UPDATE SET experience = MIN(experience + excluded.experience, {most})"
+    );
+    [serve, wait]
+}
+
+/// Selects the `experience` that waits for a character. Parameter: its ID.
+pub fn waiting_experience(prefix: Option<&str>) -> String {
+    let waiting = Tables::new(prefix).waiting;
+    format!("SELECT experience FROM {waiting} WHERE character_id = ?1")
+}
+
+/// Statements that have to run in one transaction, in this order. Either both do something
+/// or neither does. Parameters: the character, its stats with the experience, and
+/// how much that is. The first also has the stats without it, and returns the character's
+/// ID if it did something.
+pub fn collect_experience(prefix: Option<&str>) -> [String; 2] {
+    let Tables { stats, waiting, .. } = Tables::new(prefix);
+    [
+        format!(
+            "UPDATE {stats} SET stats = ?2 WHERE character_id = ?1 AND stats = ?4 AND EXISTS (SELECT 1 FROM {waiting} WHERE character_id = ?1 AND experience = ?3) RETURNING character_id AS id"
+        ),
+        format!(
+            "DELETE FROM {waiting} WHERE character_id = ?1 AND experience = ?3 AND EXISTS (SELECT 1 FROM {stats} WHERE character_id = ?1 AND stats = ?2)"
+        ),
+    ]
+}
+
+/// Statements that have to run in one transaction, in this order. Parameters: vassal,
+/// patron, and the time. The first returns the vassal's ID if it did something. The second
+/// also has how long the vassal had been played by then and whether it passes up
+/// experience, and returns `passed_up`.
+pub fn swear(prefix: Option<&str>) -> [String; 2] {
     let Tables {
         characters,
         deletions,
         oaths,
+        service,
         ..
     } = Tables::new(prefix);
     // Each CTE has a member and all of those above or below, with their distance.
     // The limits are for databases that have a loop, which nothing here makes.
-    format!(
+    let swear = format!(
         "WITH RECURSIVE above (id, level) AS (SELECT ?2, 1 UNION ALL SELECT o.patron_id, level + 1 FROM above JOIN {oaths} o ON o.vassal_id = above.id WHERE level <= {MAX_DEPTH}),          below (id, level) AS (SELECT ?1, 1 UNION SELECT o.vassal_id, level + 1 FROM below JOIN {oaths} o ON o.patron_id = below.id WHERE level <= {MAX_DEPTH})          INSERT INTO {oaths} (vassal_id, patron_id, sworn_at) SELECT ?1, ?2, ?3          WHERE NOT EXISTS (SELECT 1 FROM {oaths} WHERE vassal_id = ?1)          AND (SELECT COUNT(*) FROM {oaths} WHERE patron_id = ?2) < {MAX_VASSALS}          AND EXISTS (SELECT 1 FROM {characters} v JOIN {characters} p ON p.account <> v.account WHERE v.id = ?1 AND p.id = ?2)          AND NOT EXISTS (SELECT 1 FROM {deletions} WHERE character_id IN (?1, ?2))          AND NOT EXISTS (SELECT 1 FROM above WHERE id = ?1)          AND (SELECT MAX(level) FROM above) + (SELECT MAX(level) FROM below) <= {MAX_DEPTH}          RETURNING vassal_id AS id"
-    )
+    );
+    let serve = format!(
+        "INSERT INTO {service} (vassal_id, patron_id, played_at, passes_up, passed_up) SELECT ?1, ?2, ?4, ?5, 0 WHERE EXISTS (SELECT 1 FROM {oaths} WHERE vassal_id = ?1 AND patron_id = ?2 AND sworn_at = ?3) ON CONFLICT (vassal_id) DO UPDATE SET passed_up = CASE WHEN patron_id = excluded.patron_id THEN passed_up ELSE 0 END, patron_id = excluded.patron_id, played_at = excluded.played_at, passes_up = excluded.passes_up RETURNING passed_up"
+    );
+    [swear, serve]
 }
 
 /// Selects monarchs and their charters.
@@ -255,13 +312,15 @@ pub fn removable_characters(prefix: Option<&str>) -> String {
 /// Statements that have to run in one transaction, in this order. Parameter of
 /// each: the time. Those who have a removed character as a friend keep it on
 /// their list until they remove it.
-pub fn remove_deleted(prefix: Option<&str>) -> [String; 14] {
+pub fn remove_deleted(prefix: Option<&str>) -> [String; 16] {
     let Tables {
         characters,
         stats,
         deletions,
         last_removed,
         oaths,
+        service,
+        waiting,
         charters,
         friends,
         progress,
@@ -277,6 +336,8 @@ pub fn remove_deleted(prefix: Option<&str>) -> [String; 14] {
             "INSERT INTO {last_removed} (only_row, id) SELECT 1, character_id FROM {deletions} WHERE delete_at <= ?1 ON CONFLICT (only_row) DO UPDATE SET id = MAX(id, excluded.id)"
         ),
         format!("DELETE FROM {oaths} WHERE vassal_id IN ({removed}) OR patron_id IN ({removed})"),
+        format!("DELETE FROM {service} WHERE vassal_id IN ({removed}) OR patron_id IN ({removed})"),
+        format!("DELETE FROM {waiting} WHERE character_id IN ({removed})"),
         format!("DELETE FROM {charters} WHERE monarch_id IN ({removed})"),
         format!(
             "UPDATE {charters} SET charter = json_set(charter, '$.approved', NULL) WHERE CASE WHEN json_valid(charter) THEN json_extract(charter, '$.approved.id') END IN ({removed})"

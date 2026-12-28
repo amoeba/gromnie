@@ -423,6 +423,7 @@ impl Connection {
         let (mut outputs, old) =
             self.settle_exchange("Hand-in", npc.id, &inventory, &mut exchange, moved);
         drop(locks); // What the NPC says takes time.
+        self.pass_up(character_id, experience(&steps)).await;
 
         // The client hears about the gifts when the NPC gives them.
         let given = &exchange.given;

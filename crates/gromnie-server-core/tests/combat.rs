@@ -28,18 +28,22 @@ use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateInt64,
 };
 use asheron_rs::types::{MovementData, MovementDataType0};
-use common::allegiance::{SET_OPTION, TEXT, events, words};
+use common::allegiance::{
+    Profile, SET_OPTION, TEXT, UPDATE, events, string, sworn, update, word, words,
+};
 use common::contracts::HIDEOUT_ITEM;
 use common::fellows::found_fellowship;
 use common::items::{
-    APPLE, BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, give, put, read, stand_at,
-    wanting, wear,
+    APPLE, BOTH_HANDS, BUCKLER, DAGGER, HAND, SHIELD, SPADONE, SPAWN, SPAWN_CELL, Test, give, put,
+    read, stand_at, wanting, wear,
 };
 use common::looks::{self, CHOICE, Choice};
 use common::*;
 use common::{trading, vendors};
-use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::appearance::CharacterSetup;
+use gromnie_server_core::experience::{CharacterStats, level_for};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::skills;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const MOTION: u32 = 0xF74C;
@@ -816,6 +820,300 @@ async fn a_dagger_strikes_twice_with_each_swing() {
     }
 }
 
+/// With a weapon in each hand, players in the captures took turns with them, the right one
+/// first. That went on after another click, and also at another target. They thrust with a
+/// third of the power bar, and slashed with half of it. Both hands were as fast as the weapon
+/// in the right one, also if that has another time.
+#[tokio::test]
+async fn weapons_in_both_hands_take_turns() {
+    use Command::{
+        DoubleSlashMed, DoubleThrustMed, OffhandDoubleSlashMed, OffhandDoubleThrustMed,
+        OffhandSlashMed,
+    };
+    let (thrust, slash) = (DamageType::PIERCING, DamageType::SLASHING);
+    let thrusts = [(DoubleThrustMed, 2), (OffhandDoubleThrustMed, 2)];
+    let slashes = [(DoubleSlashMed, 2), (OffhandDoubleSlashMed, 2)];
+    let with_axe = [(DoubleSlashMed, 2), (OffhandSlashMed, 1)];
+    for (left, power, expected, kind) in [
+        (DAGGER, 0.4, thrusts, thrust),
+        (DAGGER, 0.5, slashes, slash),
+        (AXE, 0.5, with_axe, slash),
+    ] {
+        let monster = dummy();
+        let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+        let test = Test::with_store(store).await;
+        let [right, left_id] = [test.give(DAGGER, 1).await, test.give(left, 1).await];
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(wear(right, HAND)).await;
+        ari.send(wear(left_id, SHIELD)).await;
+        let received = ari.send(change_mode(CombatMode::MELEE)).await;
+        assert!(modes(&received).is_empty(), "the client was right");
+        let motion = &free_motions(&received, test.ari)[0];
+        assert_eq!(motion.stance, StanceMode::DualWieldCombat);
+        ari.send(only_once()).await;
+
+        let mut most = [0; 2];
+        for round in 0..60 {
+            test.server.wait(5);
+            let mut received = ari
+                .send(attack(monster.id, AttackHeight::Medium, power))
+                .await;
+            received.extend(pass(&test.server, &mut ari, 5));
+            let swings = swings(&received, test.ari);
+            assert_eq!(swings.len(), 1);
+            let (command, strikes) = &expected[round % 2];
+            assert_eq!(swings[0].0, *command);
+            // Quickness 10, and the dagger's 20
+            let speed = 1.0 / (1.0 - 10.0 / 300.0 + 20.0 / 150.0);
+            assert!((swings[0].2 - speed).abs() < 1e-5, "{swings:?}");
+            let hits = events(&received, HIT);
+            assert_eq!(hits.len() + events(&received, MISS).len(), *strikes);
+            for hit in hits {
+                let hit: CombatHandleAttackerNotificationEvent = read(&hit);
+                assert_eq!(hit.type_, kind);
+                if !hit.critical {
+                    most[round % 2] = most[round % 2].max(hit.damage);
+                }
+            }
+        }
+        // The dagger does up to 4, and the axe up to 13.
+        assert!((1..=4).contains(&most[0]), "{most:?}");
+        let expected = if left == AXE { 5..=11 } else { 1..=4 };
+        assert!(expected.contains(&most[1]), "{most:?}");
+    }
+}
+
+/// The client can ask for the mode that it's in already. That changes neither the hand of a
+/// swing that has begun nor whose turn is next.
+#[tokio::test]
+async fn asking_for_the_same_mode_does_not_change_hands() {
+    use Command::{DoubleSlashMed, OffhandSlashMed};
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let [dagger, axe] = [test.give(DAGGER, 1).await, test.give(AXE, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(dagger, HAND)).await;
+    ari.send(wear(axe, SHIELD)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(only_once()).await;
+    let mut hits = 0;
+    for round in 0..60 {
+        test.server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        received.extend(ari.send(change_mode(CombatMode::MELEE)).await);
+        received.extend(pass(&test.server, &mut ari, 5));
+        let command = [DoubleSlashMed, OffhandSlashMed][round % 2].clone();
+        assert_eq!(swings(&received, test.ari)[0].0, command, "{round}");
+        for hit in events(&received, HIT).iter().filter(|_| round % 2 == 0) {
+            let hit: CombatHandleAttackerNotificationEvent = read(hit);
+            // The dagger's 4 at most, or 8 for a critical hit. The axe does at least 5.
+            let most = if hit.critical { 8 } else { 4 };
+            assert!(hit.damage <= most, "{}", hit.damage);
+            hits += 1;
+        }
+    }
+    assert!(hits > 0);
+}
+
+/// In the captures, the power bar filled in 0.8 of the time: 0.81 s for all of it, and 0.43 s
+/// for half.
+#[tokio::test]
+async fn the_power_bar_fills_faster_with_two_weapons() {
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let [right, left] = [test.give(AXE, 1).await, test.give(AXE, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(right, HAND)).await;
+    ari.send(wear(left, SHIELD)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    test.server.wait(5);
+    let mut received = ari
+        .send(attack(monster.id, AttackHeight::Medium, 1.0))
+        .await;
+    let seconds = 100;
+    for _ in 0..seconds {
+        received.extend(pass(&test.server, &mut ari, 1));
+    }
+    let speed = 1.0 / (1.0 - 10.0 / 300.0 + 60.0 / 150.0);
+    let expected = f64::from(seconds) / (1.2 / speed + 0.8);
+    let swings = swings(&received, test.ari).len() as f64;
+    assert!((swings - expected).abs() <= 2.0, "{swings} {expected}");
+}
+
+/// In the captures, clients weren't told another stance about 600 times when the weapon in
+/// the right hand went first, and the other one stayed. That the free hand punches is from
+/// ACE.
+#[tokio::test]
+async fn whoever_puts_one_of_two_weapons_away_goes_on_with_the_other() {
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let me = test.ari;
+    let [right, left] = [test.give(AXE, 1).await, test.give(AXE, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(right, HAND)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(only_once()).await;
+    for (change, stance) in [
+        (wear(left, SHIELD), Some(StanceMode::DualWieldCombat)),
+        (put(right, me, 0), None),
+        (wear(right, HAND), None),
+        (put(left, me, 0), Some(StanceMode::SwordCombat)),
+        (put(right, me, 0), Some(StanceMode::HandCombat)),
+        (wear(left, SHIELD), Some(StanceMode::DualWieldCombat)),
+    ] {
+        let mut received = ari.send(change).await;
+        received.extend(ari.pushed());
+        let stances = free_motions(&received, me).into_iter().map(|it| it.stance);
+        assert_eq!(stances.collect::<Vec<_>>(), Vec::from_iter(stance));
+    }
+    for command in [Command::PunchSlowMed, Command::OffhandSlashMed] {
+        test.server.wait(5);
+        let received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        assert_eq!(swings(&received, me)[0].0, command);
+        pass(&test.server, &mut ari, 5);
+    }
+}
+
+/// In the captures, every swing with a weapon for two hands struck twice, and swings with
+/// half of the power bar or more were slashes. Weapons that cleave hit up to one more target
+/// with each strike. That it's the nearest one in front, up to 2 m away, is from ACE.
+#[tokio::test]
+async fn a_weapon_for_two_hands_cleaves() {
+    let beside = |number: u32, name: &str, x: f32, y: f32| MonsterRecord {
+        id: dummy().id + number,
+        name: name.into(),
+        x: SPAWN[0] + x,
+        y: SPAWN[1] + y,
+        ..dummy()
+    };
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![
+        monster.clone(),
+        beside(1, "Behind", 0.0, -0.8),
+        beside(2, "Nearest", 0.9, 0.9),
+        beside(3, "Next", -1.2, 1.2),
+        beside(4, "Far", 0.0, 6.0),
+    ]);
+    let test = Test::with_store(store).await;
+    let spadone = test.give(SPADONE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(spadone, BOTH_HANDS)).await;
+    let received = ari.send(change_mode(CombatMode::MELEE)).await;
+    assert!(modes(&received).is_empty(), "the client was right");
+    let motion = &free_motions(&received, test.ari)[0];
+    assert_eq!(motion.stance, StanceMode::TwoHandedSwordCombat);
+    ari.send(only_once()).await;
+
+    let targets = [monster.name.as_str(), "Nearest"];
+    let mut hits = Vec::new();
+    for round in 0..40 {
+        let (power, command) = match round % 2 {
+            0 => (0.49, Command::BackhandMed),
+            _ => (0.5, Command::SlashMed),
+        };
+        // Without a pause for the power bar
+        test.server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, power))
+            .await;
+        received.extend(pass(&test.server, &mut ari, 5));
+        let swings = swings(&received, test.ari);
+        assert_eq!(swings.len(), 1);
+        assert_eq!(swings[0].0, command);
+        // Quickness 10, and the weapon's 50
+        let speed = 1.0 / (1.0 - 10.0 / 300.0 + 50.0 / 150.0);
+        assert!((swings[0].2 - speed).abs() < 1e-5, "{swings:?}");
+        let new = events(&received, HIT);
+        // Two strikes at two targets
+        assert_eq!(new.len() + events(&received, MISS).len(), 4);
+        for miss in events(&received, MISS) {
+            let miss: CombatHandleEvasionAttackerNotificationEvent = read(&miss);
+            assert!(targets.contains(&&*miss.defender_name), "{miss:?}");
+        }
+        let new = new.iter().map(|hit| read(hit));
+        hits.extend(new.collect::<Vec<CombatHandleAttackerNotificationEvent>>());
+    }
+    for name in targets {
+        assert!(hits.iter().any(|hit| hit.defender_name == name), "{name}");
+    }
+    for hit in &hits {
+        assert_eq!(hit.type_, DamageType::SLASHING);
+        assert!(targets.contains(&&*hit.defender_name), "{hit:?}");
+        // 3.2 to 8, or 16 for a critical hit. The power bar changes hardly anything, and the
+        // drudge's armor of 5 and its resistance of 0.86 take some.
+        let expected = if hit.critical { 13..=13 } else { 3..=7 };
+        assert!(expected.contains(&hit.damage), "{}", hit.damage);
+    }
+}
+
+/// In the captures, that was so 4,741 of 4,945 times. The client turns to the target during
+/// the swing, but may not have said so yet.
+#[tokio::test]
+async fn the_second_strike_still_hits_others_if_the_first_defeats_the_target() {
+    for _ in 0..40 {
+        let monster = MonsterRecord {
+            health: 1,
+            y: SPAWN[1] - 2.0,
+            ..dummy()
+        };
+        let other = MonsterRecord {
+            id: monster.id + 1,
+            name: "Other".into(),
+            x: SPAWN[0] + 1.0,
+            health: 1000,
+            ..monster.clone()
+        };
+        let behind = MonsterRecord {
+            id: monster.id + 2,
+            name: "Behind".into(),
+            y: SPAWN[1] + 1.0,
+            ..other.clone()
+        };
+        let store = MemoryStore::new().with_monsters(vec![monster.clone(), other, behind]);
+        let test = Test::with_store(store).await;
+        let spadone = test.give(SPADONE, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(stand_at(1, SPAWN)).await; // Facing north
+        ari.send(wear(spadone, BOTH_HANDS)).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.send(only_once()).await;
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        received.extend(pass(&test.server, &mut ari, 5));
+        assert_eq!(swings(&received, test.ari).len(), 1);
+        let missed = events(&received, MISS).into_iter().map(|miss| {
+            let miss: CombatHandleEvasionAttackerNotificationEvent = read(&miss);
+            miss.defender_name
+        });
+        let hit = events(&received, HIT).into_iter().map(|hit| {
+            let hit: CombatHandleAttackerNotificationEvent = read(&hit);
+            hit.defender_name
+        });
+        let reached: Vec<String> = missed.chain(hit).collect();
+        if reached.contains(&monster.name) {
+            continue; // The first strike missed.
+        }
+        assert_eq!(events(&received, KILLED).len(), 1);
+        assert_eq!(reached, ["Other", "Other"], "once with each strike");
+        return;
+    }
+    panic!("the first strike never hit");
+}
+
 /// Their stance is the one for bare hands, as in the captures.
 #[tokio::test]
 async fn players_can_fight_with_only_a_shield() {
@@ -1201,6 +1499,235 @@ async fn fellows_share_experience() {
         let told = if shares { vec![after[1]] } else { vec![] };
         assert_eq!(experience(&others), told);
     }
+}
+
+/// The numbers are those of the formulas in `passing_up`, for characters without anything
+/// but the ranks in Loyalty that everyone has. Bo trained Leadership too.
+#[tokio::test]
+async fn patrons_get_some_of_what_their_vassals_earn() {
+    let monster = MonsterRecord {
+        health: 5,
+        experience: 1_000_000,
+        ..dummy()
+    };
+    let store = Arc::new(MemoryStore::new().with_monsters(vec![monster.clone()]));
+    let server = Server::with_store(store.clone());
+    let (mut ari, id) = enter(&server, "ari").await;
+    let bo_id = server.add("bo", "bo").await;
+    let mut stats = CharacterStats::new();
+    stats.gain_experience(1000);
+    let leadership = skills::info(35).unwrap();
+    let price = leadership.training_cost;
+    let heritage = CharacterSetup::default().heritage_group;
+    stats.train_skill(leadership, price, heritage).unwrap();
+    stats.raise_skill(leadership, 1000).unwrap();
+    assert_eq!(stats.skill_level(leadership), Some(7));
+    store.save_stats(bo_id, &stats).await.unwrap();
+    let mut bo = server.enter("bo", bo_id).await;
+    let (mut cy, cy_id) = enter(&server, "cy").await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    sworn(&mut bo, &mut cy, cy_id).await;
+    let total = async |id| {
+        let stats = server.store.get_stats(id).await.unwrap().unwrap();
+        stats.total_experience
+    };
+    let everyone = async || [total(id).await, total(bo_id).await, total(cy_id).await];
+    assert_eq!(everyone().await, [1000; 3]);
+
+    let received = kill(&server, &mut ari, monster.id).await;
+    assert_eq!(experience(&received), [1_001_000]);
+    for (patron, total) in [(&mut bo, 256_050), (&mut cy, 1121)] {
+        patron.pushed();
+        assert_eq!(experience(&patron.woken().await), [total]);
+    }
+    let after = [1_001_000, 256_050, 1121];
+    assert_eq!(everyone().await, after);
+    assert!(ari.woken().await.is_empty());
+
+    // What a vassal generated shows in the panel, also after the world starts again.
+    let passed_up = |profile: Profile| {
+        let listed = profile.listed.into_iter();
+        let listed = listed.map(|it| (it.id, it.passes_up, it.passed_up));
+        listed.collect::<Vec<_>>()
+    };
+    let expected = [(cy_id, false, 0), (bo_id, true, 241), (id, true, 503_866)];
+    assert_eq!(passed_up(bo.profile().await), expected);
+    drop((ari, bo, cy));
+    let server = Server::with_store(store);
+    let mut bo = server.log_in("bo").await;
+    let received = bo.enter(bo_id).await;
+    assert_eq!(passed_up(update(&received)), expected);
+}
+
+/// Ari swore to Bo, who swore to Cy. Ari kills something while Bo isn't
+/// in the world. Returns the players, the IDs and what waits.
+async fn patron_away(server: &Server, monster: u32) -> ([Player; 3], [u32; 3], u32) {
+    let (mut ari, id) = enter(server, "ari").await;
+    let (mut bo, bo_id) = enter(server, "bo").await;
+    let (mut cy, cy_id) = enter(server, "cy").await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    sworn(&mut bo, &mut cy, cy_id).await;
+    bo.log_off().await;
+    kill(server, &mut ari, monster).await;
+    cy.pushed();
+    // What Bo passes up doesn't wait for them.
+    assert_eq!(experience(&cy.woken().await), [1119]);
+    ([ari, bo, cy], [id, bo_id, cy_id], 251_933)
+}
+
+fn waits(profile: Profile) -> Vec<u32> {
+    profile.listed.into_iter().map(|it| it.waits).collect()
+}
+
+fn worth_a_million() -> MonsterRecord {
+    MonsterRecord {
+        health: 5,
+        experience: 1_000_000,
+        ..dummy()
+    }
+}
+
+/// The order is from the captures, where all of it came before the client had loaded.
+#[tokio::test]
+async fn patrons_get_what_they_missed_when_they_come_back() {
+    let monster = worth_a_million();
+    let store = Arc::new(MemoryStore::new().with_monsters(vec![monster.clone()]));
+    let server = Server::with_store(store.clone());
+    let ([ari, bo, mut cy], [_, bo_id, cy_id], waited) = patron_away(&server, monster.id).await;
+    let stats = async || store.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats().await.total_experience, 1000);
+    assert_eq!(waits(cy.profile().await), [0, waited]);
+
+    // It also waits while the world starts again.
+    drop((ari, bo, cy));
+    let server = Server::with_store(store.clone());
+    let mut cy = server.enter("cy", cy_id).await;
+    assert_eq!(waits(cy.profile().await), [0, waited]);
+    let mut bo = server.log_in("bo").await;
+    let received = bo.enter(bo_id).await;
+    let total = 1000 + u64::from(waited);
+    assert_eq!(experience(&received), [1000, total as i64]);
+    let text = "Your Vassals have produced experience points for you. Taking your skills as a leader into account, you gain 251,933 xp.";
+    let told = |(opcode, payload): &Received| {
+        *opcode == TEXT && string(payload) == text && word(payload, payload.len() - 4) == 0
+    };
+    let told = received.iter().position(told).expect("no text about it");
+    let (before, after) = received.split_at(told);
+    assert_eq!(experience(before).len(), 2);
+    let level = level_for(total);
+    assert!(
+        texts(before)
+            .iter()
+            .any(|it| it.contains(&format!("level {level}")))
+    );
+    assert!(events(before, UPDATE).is_empty());
+    let profile = update(after);
+    assert_eq!(profile.listed[1].level, level);
+    assert_eq!(waits(profile), [0; 3]);
+
+    // Only once.
+    let now = stats().await;
+    assert_eq!((now.total_experience, now.level), (total, level));
+    assert_eq!(waits(cy.profile().await), [0; 2]);
+    bo.log_off().await;
+    let received = bo.enter(bo_id).await;
+    assert_eq!(experience(&received), [total as i64]);
+    assert!(!texts(&received).iter().any(|it| it == text));
+}
+
+#[tokio::test]
+async fn experience_from_vassals_waits_on_if_it_could_not_be_stored() {
+    let monster = worth_a_million();
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    let ([_ari, mut bo, mut cy], [_, bo_id, _], waited) = patron_away(&server, monster.id).await;
+    store.failing_saves.store(true, Ordering::Relaxed);
+    let received = bo.enter(bo_id).await;
+    assert_eq!(experience(&received), [1000]);
+    assert!(!texts(&received).iter().any(|it| it.contains("Vassals")));
+    assert_eq!(waits(cy.profile().await), [0, waited]);
+    store.failing_saves.store(false, Ordering::Relaxed);
+    bo.log_off().await;
+    let received = bo.enter(bo_id).await;
+    assert_eq!(experience(&received), [1000, 1000 + i64::from(waited)]);
+}
+
+/// The panel only shows what the patron will get.
+#[tokio::test]
+async fn experience_that_could_not_be_stored_does_not_wait() {
+    let monster = worth_a_million();
+    let mut store = FlakyStore::default();
+    store.inner = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let store = Arc::new(store);
+    let server = Server::with_store(store.clone());
+    store.failing_pass_up.store(true, Ordering::Relaxed);
+    let ([_ari, _bo, mut cy], [_, bo_id, _], _) = patron_away(&server, monster.id).await;
+    assert_eq!(store.waiting_experience(bo_id).await.unwrap(), 0);
+    assert_eq!(waits(cy.profile().await), [0; 2]);
+}
+
+/// In the captures, nobody who swore to someone of a lower level passed up anything. That
+/// this ends when the patron reaches that level is from ACE.
+#[tokio::test]
+async fn nobody_passes_up_experience_to_a_patron_below_their_level() {
+    let monster = MonsterRecord {
+        health: 5,
+        experience: 100_000,
+        ..dummy()
+    };
+    let server = server(std::slice::from_ref(&monster));
+    let id = server.add("ari", "ari").await;
+    let mut stats = CharacterStats::new();
+    stats.gain_experience(5000);
+    server.store.save_stats(id, &stats).await.unwrap();
+    let mut ari = server.enter("ari", id).await;
+    ari.send(loaded()).await;
+    let (mut bo, bo_id) = enter(&server, "bo").await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    let total = async |id| {
+        let stats = server.store.get_stats(id).await.unwrap().unwrap();
+        stats.total_experience
+    };
+    kill(&server, &mut ari, monster.id).await;
+    bo.woken().await;
+    assert_eq!(total(id).await, 105_000);
+    assert_eq!(total(bo_id).await, 1000);
+    assert!(!bo.profile().await.listed[1].passes_up);
+
+    // Bo gets there with a monster of their own.
+    pass(&server, &mut ari, 65);
+    kill(&server, &mut bo, monster.id).await;
+    pass(&server, &mut bo, 65);
+    ari.pushed();
+    assert_eq!(total(bo_id).await, 101_000);
+    assert_eq!(level_for(101_000), level_for(105_000));
+    assert!(bo.profile().await.listed[1].passes_up);
+    kill(&server, &mut ari, monster.id).await;
+    bo.woken().await;
+    assert_eq!(total(bo_id).await, 101_000 + 25_194);
+}
+
+/// Fellows share first. Then everyone's part goes up to their patron, as in ACE.
+#[tokio::test]
+async fn vassals_pass_up_their_share_of_a_fellowship() {
+    let monster = MonsterRecord {
+        health: 5,
+        ..dummy()
+    };
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, _) = enter(&server, "ari").await;
+    let (mut bo, bo_id) = enter(&server, "bo").await;
+    let (mut cy, cy_id) = enter(&server, "cy").await;
+    sworn(&mut bo, &mut cy, cy_id).await;
+    found_fellowship(&mut ari, &mut bo, bo_id, true).await;
+    kill(&server, &mut ari, monster.id).await;
+    bo.pushed();
+    assert_eq!(experience(&bo.woken().await), [1750]);
+    cy.pushed();
+    // Bo generates 378 of the 750, and Cy receives half.
+    assert_eq!(experience(&cy.woken().await), [1189]);
 }
 
 /// Someone who killed a monster, although the store fails since then.
