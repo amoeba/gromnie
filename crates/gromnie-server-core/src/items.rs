@@ -236,8 +236,10 @@ impl Stack {
     /// What it multiplies the Melee Defense of whoever fights with it by.
     pub(crate) fn melee_defense(&self) -> f64 {
         let own = self.own.as_ref();
-        let percent = own.and_then(|own| own.values().melee_defense);
-        (100.0 + f64::from(percent.unwrap_or_default())) / 100.0
+        let own = own.and_then(|own| own.values().melee_defense);
+        let percent = [self.definition.melee_defense, own];
+        let percent = percent.into_iter().flatten().map(f64::from).sum::<f64>();
+        (100.0 + percent) / 100.0
     }
 
     /// What it multiplies the Mana Conversion of whoever holds it by.

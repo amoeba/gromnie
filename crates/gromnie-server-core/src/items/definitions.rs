@@ -23,7 +23,11 @@ use serde::Deserialize;
 use super::starting::{
     ACIDIC_INFUSION, HEALING_TISSUE, LETTER_FROM_ALUVIA, LETTER_FROM_GHARUN, LETTER_FROM_THE_SHO,
     LETTER_FROM_VIAMONT, LETTER_TO_A_GEARKNIGHT, LETTER_TO_A_SHADOW, ROUND_SHIELD,
-    TRAINING_BATTLE_AXE, TRAINING_HAND_AXE, TRAINING_MACE, TRAINING_SPADONE, VIAMONT_TOAST,
+    TRAINING_BASTONE, TRAINING_BATTLE_AXE, TRAINING_BROAD_SWORD, TRAINING_BUDIAQ, TRAINING_CESTUS,
+    TRAINING_CLUB, TRAINING_DABUS, TRAINING_DAGGER, TRAINING_DIRK, TRAINING_HAND_AXE,
+    TRAINING_HANDWRAPS, TRAINING_KEN, TRAINING_KNIFE, TRAINING_KNUCKLES, TRAINING_MACE,
+    TRAINING_SHORT_SWORD, TRAINING_SPADONE, TRAINING_SPEAR, TRAINING_STAFF, TRAINING_STICK,
+    TRAINING_TRIDENT, TRAINING_TUNGI, VIAMONT_TOAST,
 };
 use super::store::{quote, table};
 use super::{BOTH_HANDS, MUDSLINGER_TOKEN, PATHWARDEN_KEY, PATHWARDEN_TOKEN, TASTY_PUDDING};
@@ -32,9 +36,11 @@ use crate::bows::{
     TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
 };
 use crate::chests::PATHWARDEN_LOCK;
-use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
+use crate::combat::{
+    Damage, PUNCHES, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE, THRUSTS, THRUSTS_AND_SLASHES,
+};
 use crate::salvage::{PINE_BAG, STEEL_BAG, UST};
-use crate::skills::TWO_HANDED;
+use crate::skills::{ONE_HANDED, TWO_HANDED};
 use crate::stamps;
 use crate::store::StoreError;
 
@@ -165,6 +171,9 @@ pub struct Definition {
     pub missile_speed: Option<f32>,
     /// `AmmoType`: what it shoots, or what it is if something else shoots it.
     pub ammunition_type: Option<u16>,
+    /// By how many percent it raises Melee Defense in the hand of whoever fights with it, before
+    /// anyone tinkers with it.
+    pub melee_defense: Option<u32>,
     /// How much better a wand makes its holder at Mana Conversion: 0.05 is 5%.
     pub mana_conversion: Option<f32>,
     /// How well it protects whoever wears it, if it's armor or a shield, and what that's
@@ -201,7 +210,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 70] = [
+const COLUMNS: [(&str, Column); 71] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -261,6 +270,7 @@ const COLUMNS: [(&str, Column); 70] = [
     ("damage_factor", Column::OptionalLength),
     ("missile_speed", Column::OptionalLength),
     ("ammunition_type", Column::OptionalShort),
+    ("melee_defense", Column::OptionalNumber),
     ("mana_conversion", Column::OptionalLength),
     ("armor", Column::OptionalNumber),
     ("armor_slashing", Column::OptionalLength),
@@ -360,28 +370,32 @@ impl Definition {
 
     /// How to fight with it. `None` if it isn't a weapon that anyone can use yet.
     ///
-    /// TODO: Weapons for two hands that thrust, such as spears. Weapons that can thrust with a
-    /// single strike, or strike more than twice at a time, and those that use Finesse Weapons,
-    /// which coordination makes stronger instead of strength.
+    /// TODO: Weapons for two hands that thrust, such as spears. Weapons that can strike more than
+    /// twice at a time, or both once and several times, and weapons for the fists that slash and
+    /// pierce.
     pub(crate) fn weapon(&self) -> Option<Weapon> {
         let kinds = [
             DamageType::SLASHING,
+            DamageType::PIERCING,
             DamageType::BLUDGEONING,
-            SLASHES_AND_PIERCES,
         ];
-        let attacks = [SLASHES, STRIKES_TWICE];
         let weapon = self.any_weapon()?;
+        let does_one = kinds.contains(&weapon.kind);
         let slots = EquipMask::from_bits_retain(self.slots?);
-        let is_known = match slots {
+        let can_use = match slots {
             EquipMask::MELEE_WEAPON => {
-                let skills = [SkillId::HeavyWeapons, SkillId::LightWeapons];
-                attacks.contains(&weapon.attacks)
-                    && skills.map(|it| it as u32).contains(&weapon.skill)
+                ONE_HANDED.contains(&weapon.skill)
+                    && match weapon.attacks {
+                        PUNCHES | THRUSTS | SLASHES => does_one,
+                        THRUSTS_AND_SLASHES | STRIKES_TWICE => {
+                            does_one || weapon.kind == SLASHES_AND_PIERCES
+                        }
+                        _ => false,
+                    }
             }
-            BOTH_HANDS => weapon.attacks == SLASHES && weapon.skill == TWO_HANDED,
+            BOTH_HANDS => weapon.attacks == SLASHES && weapon.skill == TWO_HANDED && does_one,
             _ => false,
         };
-        let can_use = is_known && kinds.contains(&weapon.kind);
         can_use.then_some(weapon)
     }
 
@@ -485,6 +499,7 @@ impl Definition {
             length(self.damage_factor),
             length(self.missile_speed),
             number(self.ammunition_type.map(Into::into)),
+            number(self.melee_defense),
             length(self.mana_conversion),
             number(self.armor),
             length(self.armor_slashing),
@@ -508,7 +523,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 140] {
+pub(crate) fn temporary() -> [Definition; 158] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -569,6 +584,7 @@ pub(crate) fn temporary() -> [Definition; 140] {
         damage_factor: None,
         missile_speed: None,
         ammunition_type: None,
+        melee_defense: None,
         mana_conversion: None,
         armor: None,
         armor_slashing: None,
@@ -795,31 +811,43 @@ pub(crate) fn temporary() -> [Definition; 140] {
             definition,
         )
     };
-    // What the smiths of the training academy made. All of this is from the captures, but the
-    // hand axe that someone examined there was enchanted: its damage and time are from ACE
-    // World.
+    // What the smiths of the training academy made. All of this is from the captures, but not
+    // everyone examined every kind: see where they are below.
     let training = |class, kind: &str, icon, setup_id, clothing_id, skill: SkillId, does| {
         let (damage, damage_type, weapon_time, weapon_type): (_, DamageType, _, WeaponType) = does;
+        let attacks = match weapon_type {
+            WeaponType::Unarmed => PUNCHES,
+            WeaponType::Spear => THRUSTS,
+            WeaponType::Dagger | WeaponType::Staff | WeaponType::Sword => THRUSTS_AND_SLASHES,
+            _ => SLASHES,
+        };
+        let is_put = match weapon_type {
+            WeaponType::Sword => "placed",
+            _ => "used",
+        };
+        let is_for_fists = attacks == PUNCHES;
         let name = format!("Training {kind}");
         let slots = EquipMask::MELEE_WEAPON;
         let weapon = wearable(class, &name, ItemType::MELEE_WEAPON, slots, icon, setup_id);
         Definition {
             value: 25,
             burden: 200,
+            scale: is_for_fists.then_some(0.8),
             damage: Some(damage),
             damage_variance: Some(0.5),
             damage_type: Some(damage_type.bits()),
             weapon_skill: Some(skill as u32),
             weapon_time: Some(weapon_time),
             weapon_type: Some(weapon_type as u32),
-            attack_type: Some(SLASHES),
+            attack_type: Some(attacks),
+            melee_defense: is_for_fists.then_some(5),
             combat_use: Some(CombatUse::Melee as u8),
             hooks: Some(HookType::WALL.bits()),
             use_text: Some(format!(
                 "Use Oil of Rendering on this weapon to create an Academy {kind}."
             )),
             short_description: Some(format!(
-                "A basic {} forged in the Strathelar Training Academy. This item can be used on an item hook.",
+                "A basic {} forged in the Strathelar Training Academy. This item can be {is_put} on an item hook.",
                 kind.to_lowercase()
             )),
             ..colored(clothing_id, 4, weapon)
@@ -1450,6 +1478,239 @@ pub(crate) fn temporary() -> [Definition; 140] {
                 0x1000_017D,
                 SkillId::LightWeapons,
                 (9, DamageType::SLASHING, 0, WeaponType::Axe),
+            )
+        },
+        Definition {
+            burden: 50,
+            ..training(
+                TRAINING_DIRK,
+                "Dirk",
+                0x2901,
+                0x0200_0E49,
+                0x1000_0415,
+                SkillId::HeavyWeapons,
+                (10, SLASHES_AND_PIERCES, 25, WeaponType::Dagger),
+            )
+        },
+        // Nobody examined this one in the captures, so its damage and time are from ACE World. In 6
+        // of 14 cases, it had another icon (0x16B1).
+        Definition {
+            burden: 100,
+            scale: Some(0.67),
+            palette_template: Some(22),
+            ..training(
+                TRAINING_STICK,
+                "Stick",
+                0x60EA,
+                0x0200_1449,
+                0x1000_0625,
+                SkillId::HeavyWeapons,
+                (10, DamageType::BLUDGEONING, 35, WeaponType::Staff),
+            )
+        },
+        Definition {
+            burden: 50,
+            ..training(
+                TRAINING_CESTUS,
+                "Cestus",
+                0x1A49,
+                0x0200_061D,
+                0x1000_0175,
+                SkillId::HeavyWeapons,
+                (8, DamageType::BLUDGEONING, 25, WeaponType::Unarmed),
+            )
+        },
+        training(
+            TRAINING_KEN,
+            "Ken",
+            0x1660,
+            0x0200_0147,
+            0x1000_013B,
+            SkillId::HeavyWeapons,
+            (10, SLASHES_AND_PIERCES, 35, WeaponType::Sword),
+        ),
+        // Only from ACE World.
+        Definition {
+            burden: 600,
+            ..training(
+                TRAINING_TRIDENT,
+                "Trident",
+                0x1D46,
+                0x0200_0144,
+                0x1000_0138,
+                SkillId::HeavyWeapons,
+                (10, DamageType::PIERCING, 35, WeaponType::Spear),
+            )
+        },
+        // Nobody examined this one in the captures, so what it does is from ACE World.
+        Definition {
+            burden: 50,
+            ..training(
+                TRAINING_DAGGER,
+                "Dagger",
+                0x15D4,
+                0x0200_012F,
+                0x1000_0147,
+                SkillId::LightWeapons,
+                (9, SLASHES_AND_PIERCES, 25, WeaponType::Dagger),
+            )
+        },
+        // Only from ACE World.
+        Definition {
+            burden: 400,
+            scale: Some(0.67),
+            ..training(
+                TRAINING_STAFF,
+                "Staff",
+                0x16B1,
+                0x0200_013D,
+                0x1000_0153,
+                SkillId::LightWeapons,
+                (9, DamageType::BLUDGEONING, 35, WeaponType::Staff),
+            )
+        },
+        // As the dagger.
+        Definition {
+            burden: 50,
+            palette_template: Some(21),
+            ..training(
+                TRAINING_KNUCKLES,
+                "Knuckles",
+                0x5CB2,
+                0x0200_13CA,
+                0x1000_060A,
+                SkillId::LightWeapons,
+                (7, DamageType::BLUDGEONING, 25, WeaponType::Unarmed),
+            )
+        },
+        Definition {
+            scale: Some(1.1),
+            ..training(
+                TRAINING_BROAD_SWORD,
+                "Broad Sword",
+                0x1660,
+                0x0200_0146,
+                0x1000_013A,
+                SkillId::LightWeapons,
+                (9, SLASHES_AND_PIERCES, 35, WeaponType::Sword),
+            )
+        },
+        Definition {
+            burden: 50,
+            ..training(
+                TRAINING_KNIFE,
+                "Knife",
+                0x161A,
+                0x0200_0139,
+                0x1000_014F,
+                SkillId::FinesseWeapons,
+                (9, SLASHES_AND_PIERCES, 25, WeaponType::Dagger),
+            )
+        },
+        Definition {
+            burden: 100,
+            scale: Some(0.67),
+            palette_template: Some(21),
+            ..training(
+                TRAINING_BASTONE,
+                "Bastone",
+                0x5CA8,
+                0x0200_13C5,
+                0x1000_0609,
+                SkillId::FinesseWeapons,
+                (9, DamageType::BLUDGEONING, 35, WeaponType::Staff),
+            )
+        },
+        Definition {
+            burden: 50,
+            palette_template: Some(21),
+            short_description: Some(
+                "Basic handwraps forged in the Strathelar Training Academy. This item can be used on an item hook.".into(),
+            ),
+            ..training(
+                TRAINING_HANDWRAPS,
+                "Handwraps",
+                0x7154,
+                0x0200_1B43,
+                0x1000_0820,
+                SkillId::FinesseWeapons,
+                (7, DamageType::BLUDGEONING, 25, WeaponType::Unarmed),
+            )
+        },
+        Definition {
+            scale: Some(1.1),
+            ..training(
+                TRAINING_SHORT_SWORD,
+                "Short Sword",
+                0x1674,
+                0x0200_0148,
+                0x1000_013C,
+                SkillId::FinesseWeapons,
+                (9, SLASHES_AND_PIERCES, 35, WeaponType::Sword),
+            )
+        },
+        // As the dagger.
+        training(
+            TRAINING_DABUS,
+            "Dabus",
+            0x15CA,
+            0x0200_013B,
+            0x1000_0151,
+            SkillId::FinesseWeapons,
+            (9, DamageType::BLUDGEONING, 25, WeaponType::Mace),
+        ),
+        // As the dagger.
+        Definition {
+            burden: 150,
+            ..training(
+                TRAINING_BUDIAQ,
+                "Budiaq",
+                0x1656,
+                0x0200_0144,
+                0x1000_0138,
+                SkillId::FinesseWeapons,
+                (9, DamageType::PIERCING, 25, WeaponType::Spear),
+            )
+        },
+        Definition {
+            scale: Some(1.2),
+            ..training(
+                TRAINING_TUNGI,
+                "Tungi",
+                0x1688,
+                0x0200_01FA,
+                0x1000_013E,
+                SkillId::FinesseWeapons,
+                (9, DamageType::SLASHING, 35, WeaponType::Axe),
+            )
+        },
+        // Only from ACE World, but for the skill: there it's one that the game no longer had. What
+        // the Oil of Rendering makes of it, an Academy Club, needs Light Weapons.
+        Definition {
+            value: 100,
+            burden: 350,
+            scale: Some(1.25),
+            ..training(
+                TRAINING_CLUB,
+                "Club",
+                0x15B7,
+                0x0200_012B,
+                0x1000_0131,
+                SkillId::LightWeapons,
+                (9, DamageType::BLUDGEONING, 40, WeaponType::Mace),
+            )
+        },
+        // The same goes for this one and the Academy Spear.
+        Definition {
+            burden: 600,
+            ..training(
+                TRAINING_SPEAR,
+                "Spear",
+                0x164D,
+                0x0200_0144,
+                0x1000_0138,
+                SkillId::LightWeapons,
+                (6, DamageType::PIERCING, 35, WeaponType::Spear),
             )
         },
         // TODO: retail's also had an inscription by the one who made it, "Crafted by
@@ -2569,10 +2830,10 @@ mod tests {
         let changes: [fn(&mut Definition); 8] = [
             |it| it.attack_type = None,
             |it| it.attack_type = Some(0x40), // TripleSlash
+            |it| it.attack_type = Some(0xA6), // Once or twice
             |it| it.damage = None,
-            |it| it.damage_type = Some(DamageType::PIERCING.bits()),
             |it| it.damage_type = Some((DamageType::SLASHING | DamageType::FIRE).bits()),
-            |it| it.weapon_skill = Some(46), // Finesse Weapons
+            |it| it.weapon_skill = Some(5), // Mace, which isn't a skill anymore
             |it| it.weapon_time = None,
             |it| it.slots = Some(EquipMask::SHIELD.bits()),
         ];

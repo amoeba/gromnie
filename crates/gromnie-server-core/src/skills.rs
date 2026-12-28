@@ -48,7 +48,8 @@ pub(crate) const DECEPTION: u32 = 20;
 pub(crate) const HEALING: u32 = 21;
 pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
-pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
+pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, FINESSE_WEAPONS];
+pub(crate) const FINESSE_WEAPONS: u32 = SkillId::FinesseWeapons as u32;
 pub(crate) const TWO_HANDED: u32 = SkillId::TwoHandedCombat as u32;
 const DUAL_WIELD: u32 = SkillId::DualWield as u32;
 pub(crate) const MELEE_DEFENSE: u32 = 6;

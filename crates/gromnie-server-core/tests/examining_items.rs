@@ -29,6 +29,9 @@ const GUIDE: u32 = 29328;
 const BOOK: u32 = 364;
 
 const TRAINING_WAND: u32 = 12748;
+/// The class IDs of the Training Cestus and the Training Handwraps.
+const CESTUS: u32 = 12742;
+const HANDWRAPS: u32 = 45557;
 /// The class ID of Hieromancer's Orb.
 const ORB: u32 = 9064;
 
@@ -270,12 +273,40 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         variance: 0.6_f32.into(),
         ..axe.clone()
     };
+    // As someone saw them in the captures
+    let cestus = WeaponProfile {
+        damage_type: DamageType::BLUDGEONING,
+        speed: 25,
+        skill: SkillId::HeavyWeapons,
+        damage: 8,
+        ..axe.clone()
+    };
+    let handwraps = WeaponProfile {
+        skill: SkillId::FinesseWeapons,
+        damage: 7,
+        ..cestus.clone()
+    };
+    let ken = WeaponProfile {
+        damage_type: DamageType::SLASHING | DamageType::PIERCING,
+        speed: 35,
+        damage: 10,
+        ..cestus.clone()
+    };
+    // Only from ACE World
+    let trident = WeaponProfile {
+        damage_type: DamageType::PIERCING,
+        ..ken.clone()
+    };
     // The axe has a description too. The other parts are numbers and the weapon.
     // 160 is `DoubleSlash` and `DoubleThrust`.
     for (class, flags, kind, attacks, weapon) in [
         (5027, 0x2D, 3, Some(4), axe),
         (DAGGER, 0x25, 6, Some(160), dagger),
         (SPADONE, 0x2D, 11, Some(4), spadone),
+        (CESTUS, 0x2D, 1, Some(1), cestus),
+        (HANDWRAPS, 0x2D, 1, Some(1), handwraps),
+        (12747, 0x2D, 2, Some(6), ken),
+        (12745, 0x2D, 5, Some(2), trident),
         (12741, 0x25, 8, None, bow),
         (12749, 0x25, 9, None, crossbow),
         (12746, 0x25, 10, None, atlatl),
@@ -292,7 +323,9 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         assert_eq!(ints.get(&PropertyInt::Cleaving).copied(), cleaves);
         let floats = info.float_properties.unwrap().table;
         assert_eq!(floats.len(), 1);
-        assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.0);
+        let is_for_fists = [CESTUS, HANDWRAPS].contains(&class);
+        let defense = if is_for_fists { 1.05 } else { 1.0 };
+        assert_eq!(floats[&PropertyFloat::WeaponDefense], defense);
     }
 }
 

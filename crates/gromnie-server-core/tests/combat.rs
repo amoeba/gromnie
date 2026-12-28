@@ -11,8 +11,8 @@ use std::task::{Context, Waker};
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, CurVitalId, DamageType, FellowUpdateType, GameAction,
-    GameEvent, MovementOption, PropertyDataId, PropertyInt, PropertyInt64, Sound, StanceMode,
-    WeenieError,
+    GameEvent, MovementOption, PropertyDataId, PropertyInt, PropertyInt64, SkillId, Sound,
+    StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -651,6 +651,151 @@ async fn players_fight_with_the_weapon_that_they_hold() {
             (swings as f64 - expected).abs() <= 2.0,
             "{swings} {expected}"
         );
+    }
+}
+
+/// Training weapons, see `starting` in the server.
+const STRENGTH: usize = 0;
+const COORDINATION: usize = 3;
+
+const DIRK: u32 = 12739;
+const CESTUS: u32 = 12742;
+const TRIDENT: u32 = 12745;
+/// It needs Finesse Weapons.
+const KNIFE: u32 = 45537;
+
+/// In the captures, weapons that thrust and slash did the first with less than a quarter of the
+/// power bar, swung backhand with up to three quarters, and slashed with more. Those that only
+/// thrust did nothing else. Weapons for the fists punched, weakly with less than half of the
+/// power bar, and never kicked. All that is the same with a shield.
+#[tokio::test]
+async fn how_players_swing_depends_on_the_weapon_and_the_power_bar() {
+    use Command::{AttackMed1, AttackMed2, BackhandMed, SlashMed, ThrustMed};
+    let (pierce, slash, blunt) = (
+        DamageType::PIERCING,
+        DamageType::SLASHING,
+        DamageType::BLUDGEONING,
+    );
+    let dirk = [
+        (0.24, ThrustMed, pierce),
+        (0.265, BackhandMed, slash),
+        (0.688, BackhandMed, slash),
+        (0.759, SlashMed, slash),
+    ];
+    let trident = [0.0, 0.3, 0.6, 1.0].map(|power| (power, ThrustMed, pierce));
+    let cestus = [
+        (0.0, AttackMed1, blunt),
+        (0.481, AttackMed1, blunt),
+        (0.5, AttackMed2, blunt),
+        (1.0, AttackMed2, blunt),
+    ];
+    let one_handed = [StanceMode::SwordCombat, StanceMode::SwordShieldCombat];
+    let fists = [StanceMode::HandCombat, StanceMode::HandCombat];
+    for (class, stances, expected) in [
+        (DIRK, &one_handed, dirk),
+        (TRIDENT, &one_handed, trident),
+        (CESTUS, &fists, cestus),
+    ] {
+        for (with_shield, stance) in [false, true].into_iter().zip(stances) {
+            let monster = dummy();
+            let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+            let test = Test::with_store(store).await;
+            let [weapon, shield] = [test.give(class, 1).await, test.give(BUCKLER, 1).await];
+            let mut ari = test.play().await;
+            ari.send(loaded()).await;
+            ari.send(wear(weapon, HAND)).await;
+            if with_shield {
+                ari.send(wear(shield, SHIELD)).await;
+            }
+            let received = ari.send(change_mode(CombatMode::MELEE)).await;
+            assert!(modes(&received).is_empty(), "the client was right");
+            assert_eq!(free_motions(&received, test.ari)[0].stance, *stance);
+            ari.send(only_once()).await;
+            for (power, command, kind) in expected.clone() {
+                let mut hits = 0;
+                for _ in 0..20 {
+                    test.server.wait(5);
+                    let attack = attack(monster.id, AttackHeight::Medium, power);
+                    let mut received = ari.send(attack).await;
+                    received.extend(pass(&test.server, &mut ari, 5));
+                    let swings = swings(&received, test.ari);
+                    assert_eq!(swings.len(), 1);
+                    assert_eq!(swings[0].0, command, "{class} {power}");
+                    for hit in events(&received, HIT) {
+                        let hit: CombatHandleAttackerNotificationEvent = read(&hit);
+                        assert_eq!(hit.type_, kind, "{class} {power}");
+                        hits += 1;
+                    }
+                }
+                assert!(hits > 0, "{class} {power}");
+            }
+        }
+    }
+}
+
+/// ACE's rule (`GetAttributeMod` in `WorldObjects/Creature_Combat.cs`).
+#[tokio::test]
+async fn what_makes_a_hit_harder_depends_on_the_skill() {
+    for (class, skill, attribute, more) in [
+        (DIRK, SkillId::HeavyWeapons, STRENGTH, true),
+        (DIRK, SkillId::HeavyWeapons, COORDINATION, false),
+        (KNIFE, SkillId::FinesseWeapons, COORDINATION, true),
+        (KNIFE, SkillId::FinesseWeapons, STRENGTH, false),
+    ] {
+        let monster = dummy();
+        let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+        let test = Test::with_store(store).await;
+        let mut stats = CharacterStats::new();
+        stats.attributes[attribute].innate = 1000;
+        let info = skills::info(skill as u32).unwrap();
+        stats.train_skill(info, info.training_cost, 1).unwrap();
+        test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+        let weapon = test.give(class, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(wear(weapon, HAND)).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        let received = pass(&test.server, &mut ari, 60);
+        let hits = events(&received, HIT);
+        assert!(!hits.is_empty(), "{class} {attribute}");
+        for hit in &hits {
+            let hit: CombatHandleAttackerNotificationEvent = read(hit);
+            // The most without it, a critical hit, is twice as much as 10. The least with it is
+            // more than 5 times as much as half of 9.
+            let is_more = hit.damage > 20;
+            assert_eq!(is_more, more, "{class} {attribute}: {}", hit.damage);
+        }
+    }
+}
+
+/// In the captures, both hands punched. New characters who fight with two weapons can have
+/// two of these.
+#[tokio::test]
+async fn both_fists_can_have_a_weapon() {
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let [right, left] = [test.give(CESTUS, 1).await, test.give(CESTUS, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(right, HAND)).await;
+    ari.send(wear(left, SHIELD)).await;
+    let received = ari.send(change_mode(CombatMode::MELEE)).await;
+    let stance = &free_motions(&received, test.ari)[0].stance;
+    assert_eq!(*stance, StanceMode::DualWieldCombat);
+    ari.send(only_once()).await;
+    for (power, command) in [
+        (0.299, Command::PunchFastMed),
+        (0.271, Command::OffhandPunchFastMed),
+        (0.5, Command::PunchSlowMed),
+        (0.947, Command::OffhandPunchSlowMed),
+    ] {
+        test.server.wait(5);
+        let attack = attack(monster.id, AttackHeight::Medium, power);
+        assert_eq!(swings(&ari.send(attack).await, test.ari)[0].0, command);
+        pass(&test.server, &mut ari, 5);
     }
 }
 

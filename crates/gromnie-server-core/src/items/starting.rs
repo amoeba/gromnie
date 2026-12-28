@@ -22,9 +22,27 @@ pub(crate) const HEALING_TISSUE: u32 = 43701;
 pub(crate) const ACIDIC_INFUSION: u32 = 43634;
 
 pub(crate) const ROUND_SHIELD: u32 = 93;
+pub(crate) const TRAINING_DIRK: u32 = 12739;
 pub(crate) const TRAINING_BATTLE_AXE: u32 = 12740;
+pub(crate) const TRAINING_CESTUS: u32 = 12742;
+pub(crate) const TRAINING_STICK: u32 = 12743;
 pub(crate) const TRAINING_MACE: u32 = 12744;
+pub(crate) const TRAINING_TRIDENT: u32 = 12745;
+pub(crate) const TRAINING_KEN: u32 = 12747;
+pub(crate) const TRAINING_TUNGI: u32 = 45533;
 pub(crate) const TRAINING_HAND_AXE: u32 = 45534;
+pub(crate) const TRAINING_KNIFE: u32 = 45537;
+pub(crate) const TRAINING_DAGGER: u32 = 45538;
+pub(crate) const TRAINING_DABUS: u32 = 45541;
+pub(crate) const TRAINING_CLUB: u32 = 45542;
+pub(crate) const TRAINING_BUDIAQ: u32 = 45545;
+pub(crate) const TRAINING_SPEAR: u32 = 45546;
+pub(crate) const TRAINING_BASTONE: u32 = 45549;
+pub(crate) const TRAINING_STAFF: u32 = 45550;
+pub(crate) const TRAINING_SHORT_SWORD: u32 = 45553;
+pub(crate) const TRAINING_BROAD_SWORD: u32 = 45554;
+pub(crate) const TRAINING_HANDWRAPS: u32 = 45557;
+pub(crate) const TRAINING_KNUCKLES: u32 = 45558;
 /// A weapon for two hands.
 pub(crate) const TRAINING_SPADONE: u32 = 41512;
 
@@ -46,9 +64,6 @@ const FLOUR: u32 = 4761;
 /// TODO: What the server doesn't support yet:
 /// - the Calling Stone, which was only for someone in the Training Academy
 /// - Blackmoor's Favor or Asheron's Benediction, which is a gem that casts a spell
-/// - training weapons that thrust or punch, or that need Finesse Weapons
-/// - the Training Club, which nobody had in the captures. ACE World has a skill for it that
-///   the game no longer had.
 /// - what Fletching, Alchemy, Lockpick, Summoning and Void Magic came with
 /// - the tools for the armor of Gearknights
 /// - what Olthoi spit with: Salivatory Goo and Saliva Invigorators
@@ -118,15 +133,33 @@ fn from_home(heritage: &HeritageGroup) -> &'static [u32] {
 
 /// The weapons for one hand that each heritage has, by skill. Those for shooting are in
 /// `bows`.
+///
+/// The new characters in the captures only had the Dirk, Knife, Cestus, Handwraps, Ken, Broad
+/// Sword, Mace, Battle Axe and Hand Axe. The others are from ACE's `starterGear.json`.
 fn weapons(heritage: &HeritageGroup) -> Vec<(SkillId, u32)> {
-    match heritage {
-        HeritageGroup::Lugian | HeritageGroup::Undead => vec![
-            (SkillId::HeavyWeapons, TRAINING_BATTLE_AXE),
-            (SkillId::LightWeapons, TRAINING_HAND_AXE),
-        ],
-        HeritageGroup::Gearknight => vec![(SkillId::HeavyWeapons, TRAINING_MACE)],
-        _ => Vec::new(),
-    }
+    let [heavy, light, finesse] = match heritage {
+        HeritageGroup::Aluvian => [TRAINING_DIRK, TRAINING_DAGGER, TRAINING_KNIFE],
+        HeritageGroup::Gharundim => [TRAINING_STICK, TRAINING_STAFF, TRAINING_BASTONE],
+        HeritageGroup::Sho | HeritageGroup::Shadowbound | HeritageGroup::Penumbraen => {
+            [TRAINING_CESTUS, TRAINING_KNUCKLES, TRAINING_HANDWRAPS]
+        }
+        HeritageGroup::Viamontian | HeritageGroup::Empyrean => {
+            [TRAINING_KEN, TRAINING_BROAD_SWORD, TRAINING_SHORT_SWORD]
+        }
+        HeritageGroup::Gearknight => [TRAINING_MACE, TRAINING_CLUB, TRAINING_DABUS],
+        HeritageGroup::Tumerok => [TRAINING_TRIDENT, TRAINING_SPEAR, TRAINING_BUDIAQ],
+        HeritageGroup::Lugian | HeritageGroup::Undead => {
+            [TRAINING_BATTLE_AXE, TRAINING_HAND_AXE, TRAINING_TUNGI]
+        }
+        HeritageGroup::Invalid | HeritageGroup::Olthoi | HeritageGroup::OlthoiAcid => {
+            return Vec::new();
+        }
+    };
+    vec![
+        (SkillId::HeavyWeapons, heavy),
+        (SkillId::LightWeapons, light),
+        (SkillId::FinesseWeapons, finesse),
+    ]
 }
 
 #[cfg(test)]
@@ -161,7 +194,8 @@ mod tests {
     /// Nobody can fight while they hold one that isn't supported.
     #[test]
     fn everyone_can_fight_with_their_weapon() {
-        for heritage in [HeritageGroup::Lugian, HeritageGroup::Gearknight] {
+        for heritage in 1..=13 {
+            let heritage = HeritageGroup::try_from(heritage).unwrap();
             for (skill, class) in weapons(&heritage) {
                 let definition = temporary().into_iter().find(|it| it.class == class);
                 let weapon = definition.unwrap().weapon().expect("nobody can use it");
