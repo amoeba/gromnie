@@ -13,8 +13,8 @@ use asheron_rs::enums::{
 use asheron_rs::messages::s2c::{ItemCreateObject, QualitiesPrivateUpdateInt};
 use common::examining::{appraise, examine};
 use common::items::{
-    APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, put, read, special,
-    stand_at, told, wear,
+    APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, TRINKET, TRINKET_SLOT, Test, Told, action,
+    put, read, special, stand_at, told, wear,
 };
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -377,10 +377,6 @@ async fn whoever_is_killed_while_logging_off_loses_items_too() {
 /// Its owner isn't in the world anymore when the corpse gets it.
 #[tokio::test]
 async fn an_item_that_is_lost_late_has_used_its_mana() {
-    /// Pathwarden Trinket
-    const TRINKET: u32 = 41513;
-    /// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
-    const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
     let (test, ari) = ari(40).await;
     drop(ari);
     let mut stats = CharacterStats::new();

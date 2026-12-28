@@ -13,24 +13,13 @@ use asheron_rs::enums::{
 use asheron_rs::gameevents::ItemQueryItemManaResponse;
 use asheron_rs::messages::s2c::{CommunicationTextboxString, EffectsSoundEvent};
 use common::allegiance::events;
-use common::examining::examine;
+use common::examining::{examine, mana_of};
 use common::items::*;
 use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::NewItem;
 use gromnie_server_core::items::own::Values;
-
-/// Pathwarden Helm and Trinket
-const HELM: u32 = 33607;
-const TRINKET: u32 = 41513;
-/// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
-const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
-
-async fn mana_of(player: &mut Player, item: u32) -> i32 {
-    let seen = examine(player, item).await;
-    seen.ints[&(PropertyInt::ItemCurMana as u32)]
-}
 
 fn helm(mana: u32) -> NewItem {
     let values = Values {

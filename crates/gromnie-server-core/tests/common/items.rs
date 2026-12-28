@@ -56,6 +56,12 @@ pub const CAP: u32 = 118;
 pub const SHIRT: u32 = 130;
 pub const PANTS: u32 = 127;
 
+/// Pathwarden Helm and Trinket
+pub const HELM: u32 = 33607;
+pub const TRINKET: u32 = 41513;
+/// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
+pub const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
+
 pub const COOKING: u32 = SkillId::Cooking as u32;
 
 /// One with these values of its own.
