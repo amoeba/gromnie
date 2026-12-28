@@ -8,6 +8,7 @@
 //! applies a deal as it does a move, completely or not at all, and only if the
 //! character still has exactly what it was planned with.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use asheron_rs::enums::EquipMask;
@@ -29,10 +30,30 @@ pub enum NoDeal {
     TooExpensive,
     /// Too much for the main pack.
     NoRoom,
-    /// The vendor doesn't buy that.
-    Unwanted,
     /// There's something in that pack.
     NotEmpty,
+}
+
+/// Why a vendor doesn't take an item that a player wants to sell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unsold {
+    /// No vendor buys it.
+    NotForSale,
+    /// This vendor doesn't buy it, or it's worth nothing.
+    Unwanted,
+    /// It can't be spent now: see `Inventory::keep`.
+    Kept,
+    /// There's something in that pack.
+    NotEmpty,
+}
+
+/// What becomes of a sale. The vendor takes what it can, whatever else is offered.
+#[derive(Debug, PartialEq)]
+pub struct Sale {
+    /// One for each item that the vendor doesn't take, in the player's order.
+    pub unsold: Vec<Unsold>,
+    /// The rest. It's a `BadRequest` if there's nothing left.
+    pub exchange: Result<Exchange, NoDeal>,
 }
 
 /// What a vendor buys, and for how much.
@@ -155,49 +176,71 @@ impl Inventory {
         self.exchange(self.pay(total)?, wanted)
     }
 
-    /// Sell this many of each of these items, by their IDs, for `coins`. All of
-    /// them, or none if there's something wrong with one.
+    /// Sell this many of each of these items, by their IDs, for `coins`.
+    ///
+    /// The vendor takes everything but what it can't buy, as in retail. Captures don't show
+    /// what happens to entries that make no sense, such as what the player doesn't have, so
+    /// they're left out without a word, as in ACE (`VerifySellItems`). Neither do they show
+    /// which reason counts if there are several.
     ///
     /// TODO: undecided: retail refused some sales by players who carried too much.
     /// The three in the captures don't show from which burden on.
-    pub fn sell(
-        &self,
-        terms: &Terms,
-        wanted: &[(u32, u32)],
-        coins: &Arc<Definition>,
-    ) -> Result<Exchange, NoDeal> {
-        if wanted.is_empty() || coins.class != PYREAL {
-            return Err(NoDeal::BadRequest);
-        }
-        let mut total: u32 = 0;
+    pub fn sell(&self, terms: &Terms, wanted: &[(u32, u32)], coins: &Arc<Definition>) -> Sale {
+        let mut total: Option<u32> = Some(0);
         let mut sold: Vec<Item> = Vec::new();
+        let mut unsold = Vec::new();
+        let mut seen = HashSet::new();
         for &(id, amount) in wanted {
-            let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
+            let Ok(item) = self.carried(id) else {
+                continue;
+            };
             let left = u32::from(item.stack.amount).checked_sub(amount);
             let left = left.and_then(|left| u16::try_from(left).ok());
-            let left = left.ok_or(NoDeal::BadRequest)?;
-            if amount == 0 || sold.iter().any(|other| other.id == id) {
-                return Err(NoDeal::BadRequest);
+            let Some(left) = left.filter(|_| amount > 0 && seen.insert(id)) else {
+                continue;
+            };
+            match self.payout_for(terms, item, amount) {
+                Ok(payout) => {
+                    total = total.and_then(|total| total.checked_add(payout));
+                    let mut item = item.clone();
+                    item.stack.amount = left;
+                    sold.push(item);
+                }
+                Err(reason) => unsold.push(reason),
             }
-            let definition = &item.stack.definition;
-            let value = item.stack.unit_value();
-            let is_wanted = definition.class != PYREAL
-                && definition.sellable != Some(0)
-                && definition.kind & terms.kinds != 0
-                && (terms.min_value..=terms.max_value).contains(&value);
-            if !is_wanted {
-                return Err(NoDeal::Unwanted);
-            }
-            // Also what nobody sees now
-            if self.records.iter().any(|record| record.container == id) {
-                return Err(NoDeal::NotEmpty);
-            }
-            let payout = payout(value, amount, terms.rate).ok_or(NoDeal::Unwanted)?;
-            total = total.checked_add(payout).ok_or(NoDeal::NoRoom)?;
-            item.stack.amount = left;
-            sold.push(item);
         }
-        self.exchange(sold, &[(coins.clone(), total)])
+        let exchange = match total {
+            _ if sold.is_empty() || coins.class != PYREAL => Err(NoDeal::BadRequest),
+            None => Err(NoDeal::NoRoom),
+            Some(total) => self.exchange(sold, &[(coins.clone(), total)]),
+        };
+        Sale { unsold, exchange }
+    }
+
+    /// What a vendor pays for this many of an item.
+    fn payout_for(&self, terms: &Terms, item: &Item, amount: u32) -> Result<u32, Unsold> {
+        let definition = &item.stack.definition;
+        if definition.sellable == Some(0) {
+            return Err(Unsold::NotForSale);
+        }
+        let value = item.stack.unit_value();
+        let is_wanted = definition.class != PYREAL
+            && definition.kind & terms.kinds != 0
+            && (terms.min_value..=terms.max_value).contains(&value);
+        let payout = payout(value, amount, terms.rate).filter(|_| is_wanted);
+        let payout = payout.ok_or(Unsold::Unwanted)?;
+        if self.kept.contains(&item.id) {
+            return Err(Unsold::Kept);
+        }
+        // Also what nobody sees now
+        if self
+            .records
+            .iter()
+            .any(|record| record.container == item.id)
+        {
+            return Err(Unsold::NotEmpty);
+        }
+        Ok(payout)
     }
 
     /// Hand one of a stack to an NPC, if there's an ID, and get these from the NPC. Each
@@ -739,7 +782,7 @@ mod tests {
                 ..terms(1.0)
             };
             let sale = inventory.sell(&terms, &[(1, 1)], &definition(PYREAL));
-            sale.unwrap().given[0].stack.amount
+            sale.exchange.unwrap().given[0].stack.amount
         };
         let usual = definition(44).value;
         assert_eq!(coins(None), usual as u16);
@@ -805,8 +848,22 @@ mod tests {
         }
     }
 
-    fn sell(items: &Items, terms: Terms, wanted: &[(u32, u32)]) -> Result<Exchange, NoDeal> {
+    fn offer(items: &Items, terms: Terms, wanted: &[(u32, u32)]) -> Sale {
         has(items).sell(&terms, wanted, &definition(PYREAL))
+    }
+
+    /// The same, if the vendor takes everything.
+    fn sell(items: &Items, terms: Terms, wanted: &[(u32, u32)]) -> Result<Exchange, NoDeal> {
+        let sale = offer(items, terms, wanted);
+        assert_eq!(sale.unsold, []);
+        sale.exchange
+    }
+
+    /// If it takes nothing.
+    fn unsold(items: &Items, terms: Terms, wanted: &[(u32, u32)]) -> Vec<Unsold> {
+        let sale = offer(items, terms, wanted);
+        assert_eq!(sale.exchange, Err(NoDeal::BadRequest));
+        sale.unsold
     }
 
     /// The first is what retail players got.
@@ -862,19 +919,20 @@ mod tests {
         let (planned, _) = has(&items).put(bread, full, 0).unwrap();
         items.change(OWNER, &planned).unwrap().unwrap();
         for (wanted, reason) in [
-            (vec![], NoDeal::BadRequest),
-            (vec![(apples, 0)], NoDeal::BadRequest),
-            (vec![(apples, 6)], NoDeal::BadRequest),
-            (vec![(apples, 65_537)], NoDeal::BadRequest),
-            (vec![(12_345, 1)], NoDeal::BadRequest),
-            // Not twice, not even in parts
-            (vec![(apples, 2), (apples, 2)], NoDeal::BadRequest),
-            (vec![(coins, 1)], NoDeal::Unwanted),
-            (vec![(full, 1)], NoDeal::NotEmpty),
-            // Not even with what's in it
-            (vec![(bread, 2), (full, 1)], NoDeal::NotEmpty),
+            (vec![], vec![]),
+            (vec![(apples, 0)], vec![]),
+            (vec![(apples, 6)], vec![]),
+            (vec![(apples, 65_537)], vec![]),
+            (vec![(12_345, 1)], vec![]),
+            (vec![(coins, 1)], vec![Unsold::Unwanted]),
+            (vec![(full, 1)], vec![Unsold::NotEmpty]),
+            // Only one answer for each item
+            (
+                vec![(full, 1), (coins, 1), (full, 1)],
+                vec![Unsold::NotEmpty, Unsold::Unwanted],
+            ),
         ] {
-            assert_eq!(sell(&items, terms(0.9), &wanted), Err(reason), "{wanted:?}");
+            assert_eq!(unsold(&items, terms(0.9), &wanted), reason, "{wanted:?}");
         }
         for other in [
             Terms {
@@ -890,14 +948,47 @@ mod tests {
                 ..terms(0.9)
             },
         ] {
-            assert_eq!(sell(&items, other, &[(sack, 1)]), Err(NoDeal::Unwanted));
+            assert_eq!(unsold(&items, other, &[(sack, 1)]), [Unsold::Unwanted]);
         }
-        assert_eq!(
-            sell(&items, terms(1.1), &[(sack, 1)]),
-            Err(NoDeal::Unwanted)
-        );
+        assert_eq!(unsold(&items, terms(1.1), &[(sack, 1)]), [Unsold::Unwanted]);
         // What's in a pack can be sold too.
         assert!(sell(&items, terms(0.9), &[(bread, 2), (sack, 1)]).is_ok());
+    }
+
+    #[test]
+    fn a_vendor_takes_everything_that_it_can() {
+        const FOCUS: u32 = 15271;
+        let mut items = with(&[(APPLE, 5), (FOCUS, 1), (SACK, 1), (BREAD, 2), (SACK, 1)]);
+        let ids: Vec<u32> = has(&items).items().iter().map(|item| item.id).collect();
+        let [apples, focus, full, bread, offered] = ids[..] else {
+            panic!("{ids:?}")
+        };
+        let (planned, _) = has(&items).put(bread, full, 0).unwrap();
+        items.change(OWNER, &planned).unwrap().unwrap();
+        let mut inventory = has(&items);
+        inventory.keep(vec![offered]);
+        let wanted = [
+            (full, 1),
+            // What's in that pack still counts for it.
+            (bread, 2),
+            (focus, 1),
+            (12_345, 1),
+            (offered, 1),
+            (apples, 2),
+            // Not twice, not even in parts
+            (apples, 2),
+        ];
+        let sale = inventory.sell(&terms(0.9), &wanted, &definition(PYREAL));
+        let reasons = [Unsold::NotEmpty, Unsold::NotForSale, Unsold::Kept];
+        assert_eq!(sale.unsold, reasons);
+        let taken: Vec<_> = sale
+            .exchange
+            .unwrap()
+            .taken
+            .iter()
+            .map(|item| (item.id, item.stack.amount))
+            .collect();
+        assert_eq!(taken, [(bread, 0), (apples, 3)]);
     }
 
     /// It could hold something that nobody sees now.
@@ -920,7 +1011,7 @@ mod tests {
         };
         let (inventory, _) = Inventory::new(vec![sack, hidden], &by_class(temporary().into()));
         let sale = inventory.sell(&terms(0.9), &[(1, 1)], &definition(PYREAL));
-        assert_eq!(sale, Err(NoDeal::NotEmpty));
+        assert_eq!(sale.unsold, [Unsold::NotEmpty]);
     }
 
     #[test]
@@ -1026,6 +1117,7 @@ mod tests {
         };
         let sale = inventory
             .sell(&terms, &[(1, 1)], &definition(PYREAL))
+            .exchange
             .unwrap();
         let coins = sale.given.iter().map(|item| item.stack.amount);
         assert_eq!(coins.collect::<Vec<_>>(), [25_000, 25_000, 10_000]);

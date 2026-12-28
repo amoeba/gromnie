@@ -90,12 +90,21 @@ pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> Stri
     let kinds: Vec<u32> = received.iter().map(event).collect();
     let failed = GameEvent::CharacterServerSaysAttemptFailed as u32;
     assert_eq!(kinds, [REASON, failed, USED]);
-    assert_eq!(
-        told(&received[1..2]),
-        [Told::Refused(test.ari, WeenieError::None)]
-    );
+    assert!(matches!(
+        told(&received[1..2])[..],
+        [Told::Refused(_, WeenieError::None)]
+    ));
     assert_eq!(test.has().await, before);
-    let reason = &received[0].1[12..];
-    let length = usize::from(u16::from_le_bytes([reason[0], reason[1]]));
-    String::from_utf8(reason[2..2 + length].to_vec()).unwrap()
+    texts(&received).remove(0)
+}
+
+/// The reasons in what the client was told.
+pub fn texts(received: &[Received]) -> Vec<String> {
+    let reasons = received.iter().filter(|message| event(message) == REASON);
+    let text = |(_, payload): &Received| {
+        let reason = &payload[12..];
+        let length = usize::from(u16::from_le_bytes([reason[0], reason[1]]));
+        String::from_utf8(reason[2..2 + length].to_vec()).unwrap()
+    };
+    reasons.map(text).collect()
 }

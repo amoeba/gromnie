@@ -200,3 +200,50 @@ async fn a_shop_opens_once_the_player_has_walked_there() {
     assert_eq!(events(&received, SHOP).len(), 1);
     assert_eq!(events(&received, USED).len(), 1);
 }
+
+/// The client closes the window if there are more than 3 m between the two, who are both
+/// 0.679 m wide. In the real client, it stayed open at 4.32 m, and not from 4.38 m on.
+#[tokio::test]
+async fn a_shop_only_opens_where_the_client_keeps_it_open() {
+    let vendor = NpcRecord {
+        x: 84.0,
+        y: 12.6,
+        ..vendor()
+    };
+    let (server, mut ari) = enter(vec![vendor.clone()]).await;
+    for (number, meters, opens) in [(1, 4.34, true), (2, 4.38, false), (3, 4.45, false)] {
+        server.wait(5);
+        let place = [84.0, 12.6 - meters, 94.005];
+        ari.send(stand_at(number, place)).await;
+        let received = use_object(&mut ari, vendor.id).await;
+        assert_eq!(
+            events(&received, SHOP).len(),
+            usize::from(opens),
+            "{meters}"
+        );
+        assert_eq!(opcodes(&received).contains(&MOTION), !opens, "{meters}");
+        ari.pushed();
+    }
+    server.wait(1);
+    let received = ari.send(stand_at(4, [84.0, 8.25, 94.005])).await;
+    assert_eq!(events(&received, SHOP).len(), 1);
+}
+
+/// It would close at once.
+#[tokio::test]
+async fn a_shop_stays_closed_for_whoever_cannot_get_there() {
+    let vendor = NpcRecord {
+        x: 84.0,
+        y: 12.6,
+        ..vendor()
+    };
+    let (server, mut ari) = enter(vec![vendor.clone()]).await;
+    ari.send(stand_at(1, [84.0, 7.8, 94.005])).await;
+    let received = use_object(&mut ari, vendor.id).await;
+    assert_eq!(opcodes(&received), [MOTION]);
+    server.wait(2);
+    let received = ari.woken().await;
+    for (kind, times) in [(SHOP, 0), (TOLD, 0), (USED, 1)] {
+        assert_eq!(events(&received, kind).len(), times);
+    }
+}

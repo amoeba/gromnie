@@ -174,7 +174,7 @@ async fn a_player_walks_up_to_an_npc_and_then_uses_it() {
 
 #[tokio::test]
 async fn nobody_walks_to_an_npc_that_is_near() {
-    let npc = npc(4.4);
+    let npc = npc(4.3);
     let (test, mut ari) = ready(vec![npc.clone()]).await;
     let received = ari.send(use_it(npc.id)).await;
     assert!(motions(&received, test.ari).is_empty());

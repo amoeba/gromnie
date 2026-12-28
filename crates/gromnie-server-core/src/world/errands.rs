@@ -120,6 +120,7 @@ impl Presence {
     fn can_do_from(&self, state: &State, here: &Position, goal: Goal, at: &Position) -> bool {
         let session = state.sessions.get(&self.character);
         let container = match goal {
+            Goal::Use(id) if self.closes_from_afar(here, id) => return false,
             Goal::Use(id) => self.container_in_sight(state, here, id),
             _ => None,
         };
@@ -129,6 +130,13 @@ impl Presence {
             }
             None => here.can_reach(at),
         }
+    }
+
+    /// Whether this is a vendor whose shop the client is sure to close if the player is any
+    /// further away than `way_to_use` says.
+    fn closes_from_afar(&self, here: &Position, id: u32) -> bool {
+        let npc = self.npc_in_sight(here, id);
+        npc.is_some_and(|npc| npc.shop.is_some() && npc.width().is_some())
     }
 
     /// Where a player is whom this one could deal with.
@@ -158,7 +166,24 @@ impl Presence {
             return Some((fixture.position, Manner::Use(radius), beside(from_center)));
         }
         let npc = self.npc_in_sight(here, id)?;
-        Some((npc.position, Manner::Use(NPC_RADIUS), beside(NPC_RADIUS)))
+        // The client closes a shop once there's more than this between the edges of the two
+        // figures, which it checks about once a second (`gmVendorUI::OpenVendor` and
+        // `CPlayerSystem::CalculateObjectRangeChecks` of the client from September 2013, in
+        // Mag-nus/acclient-AI-RE). ACE measures it like that too (`GetCylinderDistance`).
+        //
+        // In the retail captures, players who were told to walk to a vendor stood more than
+        // 3 m from its center, 109 of 110 times, and all 396 who weren't stood nearer. The
+        // client is done at once if they're near enough already. TODO: do that too, see
+        // `containers`.
+        let own = state
+            .sessions
+            .get(&self.character)?
+            .avatar
+            .appearance
+            .width();
+        let widths = npc.width().map_or(TOUCHING, |width| width + own);
+        let reach = f64::from(NPC_RADIUS) + widths;
+        Some((npc.position, Manner::Use(NPC_RADIUS), reach))
     }
 
     /// `None` if the goal is gone.

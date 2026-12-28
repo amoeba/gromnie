@@ -14,7 +14,7 @@ use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1, ObjectId, PackableList
 
 use super::Connection;
 use super::items::{Load, Place, container_type, describe, total_burden};
-use crate::items::deals::{Exchange, NoDeal, PYREAL};
+use crate::items::deals::{Exchange, NoDeal, PYREAL, Unsold};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
 use crate::items::store::Moved;
@@ -29,9 +29,31 @@ const CANNOT_SELL: &str = "You can't sell that.";
 
 /// Why a player can't buy or sell something.
 enum Refused {
-    Because(&'static str),
+    /// The texts that the player reads
+    Because(Vec<&'static str>),
     /// It makes no sense, or something went wrong that's in the log.
     Impossible,
+}
+
+impl Refused {
+    fn because(reason: &'static str) -> Self {
+        Self::Because(vec![reason])
+    }
+}
+
+/// What the player reads about an item that a vendor doesn't take.
+///
+/// The first two are retail's. In the captures, items that say when examined that they can't
+/// be sold got the first one: 49 of 49. The second one was for what isn't among the
+/// vendor's kinds, or has no value: 20 of 20. They don't show the other two cases, nor
+/// a value that's too low or too high for the vendor.
+fn describe_unsold(reason: Unsold) -> &'static str {
+    match reason {
+        Unsold::NotForSale => "This item cannot be sold.",
+        Unsold::Unwanted => "The item is unsellable.",
+        Unsold::Kept => "You can't sell what you offer in a trade.",
+        Unsold::NotEmpty => "You can't sell a pack that isn't empty.",
+    }
 }
 
 type Items = PackableList<ItemProfile>;
@@ -131,6 +153,13 @@ impl Connection {
                 action_data.len()
             ));
         }
+        // Retail named the vendor in all 119 refused sales in the captures. No purchase was
+        // refused there, and ACE names the player.
+        let (about, _) = self.actor_identity();
+        let about = match &request {
+            Some((ObjectId(vendor), _)) if !is_purchase => *vendor,
+            _ => about,
+        };
         let done = if !self.is_falling() && self.flow.item_moves.allow((self.now_fn)(), "") {
             match request {
                 Some((ObjectId(vendor), items)) if is_purchase => self.buy(vendor, &items).await,
@@ -138,13 +167,14 @@ impl Connection {
                 None => Err(Refused::Impossible),
             }
         } else {
-            Err(Refused::Because("You're too busy. Try again in a moment."))
+            Err(Refused::because("You're too busy. Try again in a moment."))
         };
         done.unwrap_or_else(|refused| {
-            self.refuse_deal(match refused {
-                Refused::Because(reason) => reason,
-                Refused::Impossible => impossible,
-            })
+            let reasons = match refused {
+                Refused::Because(reasons) => reasons,
+                Refused::Impossible => vec![impossible],
+            };
+            self.refuse_deal(about, &reasons)
         })
     }
 
@@ -153,7 +183,7 @@ impl Connection {
         let found = self.presence.as_ref().and_then(|p| p.use_object(id));
         match found {
             Some(Used::Npc(npc)) if npc.shop.is_some() => Ok(npc),
-            Some(Used::TooFar) => Err(Refused::Because("You're too far away.")),
+            Some(Used::TooFar) => Err(Refused::because("You're too far away.")),
             _ => Err(Refused::Impossible),
         }
     }
@@ -176,9 +206,9 @@ impl Connection {
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
         let purchase = inventory.buy(shop.sell_rate, &wanted);
         let mut purchase = purchase.map_err(|reason| match reason {
-            NoDeal::TooExpensive => Refused::Because("You don't have enough pyreals."),
+            NoDeal::TooExpensive => Refused::because("You don't have enough pyreals."),
             NoDeal::NoRoom => {
-                Refused::Because("You don't have enough room in your main pack to buy that.")
+                Refused::because("You don't have enough room in your main pack to buy that.")
             }
             _ => Refused::Impossible,
         })?;
@@ -186,7 +216,7 @@ impl Connection {
         let max_burden = self.max_burden(character_id).await;
         if total_burden(after.iter()) > max_burden.map_err(|_| Refused::Impossible)? {
             // As in ACE
-            return Err(Refused::Because("You are too encumbered to buy that!"));
+            return Err(Refused::because("You are too encumbered to buy that!"));
         }
         let stored = self.store_deal(vendor, &inventory, &mut purchase).await;
         let (mut outputs, old) = stored?;
@@ -214,11 +244,6 @@ impl Connection {
         let npc = self.vendor(vendor)?;
         let shop = npc.shop.as_ref().ok_or(Refused::Impossible)?;
         let wanted = wanted(items).ok_or(Refused::Impossible)?;
-        if wanted.iter().any(|(id, _)| self.is_traded(*id)) {
-            return Err(Refused::Because(
-                "You can't sell what you offer in a trade.",
-            ));
-        }
 
         let (character_id, _) = self.actor_identity();
         let coins = match self.store.item_definitions(&[PYREAL]).await {
@@ -230,25 +255,33 @@ impl Connection {
         };
         let coins = coins.ok_or(Refused::Impossible)?;
         let inventory = self.load_items(character_id).await;
-        let inventory = inventory.ok_or(Refused::Impossible)?;
+        let mut inventory = inventory.ok_or(Refused::Impossible)?;
+        let ids = inventory.items().iter().map(|item| item.id);
+        inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
         let sale = inventory.sell(&shop.terms(), &wanted, &coins);
-        let mut sale = sale.map_err(|reason| match reason {
-            NoDeal::Unwanted => Refused::Because("This vendor doesn't buy that."),
-            NoDeal::NotEmpty => Refused::Because("You can't sell a pack that isn't empty."),
-            // As in ACE
-            NoDeal::NoRoom => {
-                Refused::Because("You do not have enough free pack space to sell that!")
+        let mut reasons: Vec<_> = sale.unsold.into_iter().map(describe_unsold).collect();
+        let mut sale = match sale.exchange {
+            Ok(exchange) => exchange,
+            Err(NoDeal::NoRoom) => {
+                // As in ACE
+                reasons.push("You do not have enough free pack space to sell that!");
+                return Err(Refused::Because(reasons));
             }
-            _ => Refused::Impossible,
-        })?;
+            Err(_) if !reasons.is_empty() => return Err(Refused::Because(reasons)),
+            Err(_) => return Err(Refused::Impossible),
+        };
         let stored = self.store_deal(vendor, &inventory, &mut sale).await;
-        let (mut outputs, old) = stored?;
+        let (stored, old) = stored?;
+        // Retail sent these before anything else, also when the rest was sold: 20 of 20.
+        let mut outputs = self.build_reasons(&reasons);
+        outputs.extend(stored);
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
-        for item in &sale.taken {
+        // Retail began with the last one: 424 of 427 times.
+        for item in sale.taken.iter().rev() {
             if item.stack.amount > 0 {
                 outputs.extend(self.build_stack_size(item));
                 continue;
@@ -338,16 +371,25 @@ impl Connection {
         outputs
     }
 
-    /// When retail servers refused a sale, they sent the same three messages, also
-    /// without an error.
-    fn refuse_deal(&mut self, message: &str) -> Vec<Vec<u8>> {
+    /// The player reads each of these.
+    fn build_reasons(&mut self, reasons: &[&str]) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
-        let reason = protocol::encode_message(&CommunicationTransientString {
-            message: message.into(),
-        });
-        let event = GameEvent::CommunicationTransientString as u32;
-        let mut outputs = self.build_ordered_game_event(character_id, event, &reason);
-        outputs.extend(self.build_item_refusal(character_id, WeenieError::None));
+        let mut outputs = Vec::new();
+        for reason in reasons {
+            let reason = protocol::encode_message(&CommunicationTransientString {
+                message: (*reason).into(),
+            });
+            let event = GameEvent::CommunicationTransientString as u32;
+            outputs.extend(self.build_ordered_game_event(character_id, event, &reason));
+        }
+        outputs
+    }
+
+    /// When retail servers refused a sale, they sent the same messages, also
+    /// without an error.
+    fn refuse_deal(&mut self, about: u32, reasons: &[&str]) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_reasons(reasons);
+        outputs.extend(self.build_item_refusal(about, WeenieError::None));
         outputs.extend(self.build_use_done(WeenieError::None));
         outputs
     }
