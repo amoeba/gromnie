@@ -482,7 +482,7 @@ mod tests {
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::monsters::{MonsterRecord, temporary};
-    use crate::skills::{CREATION_SKILLS, ENDURANCE, MELEE_DEFENSE, QUICKNESS, Skills};
+    use crate::skills::{CREATION_SKILLS, ENDURANCE, MELEE_DEFENSE, QUICKNESS, STRENGTH, Skills};
     use crate::store::{MemoryStore, Played};
     use crate::world::{Presence, Sighting, World};
 
@@ -709,6 +709,34 @@ mod tests {
         let (kind, volume) = wounds[0].unwrap();
         assert_eq!(kind, DamageType::PIERCING);
         assert!((f64::from(volume) - (0.5 + hits[0].1 / 2.0)).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn how_loud_players_cry_out_does_not_depend_on_their_resistance() {
+        let world = world(|monster| {
+            monster.attacks.truncate(1);
+            // 30% of their health
+            monster.attacks[0].damage = 315.0;
+            monster.attacks[0].variance = 0.0;
+            monster.strength = 10;
+        });
+        let world = world.await;
+        let mut player = play(&world, 0.0, 1);
+        // That leaves half of any damage.
+        world.lock().change_stats(0.0, 1, |stats| {
+            stats.attributes[STRENGTH].innate = 490;
+        });
+        let seen = pass(&world, &mut player, 0.0, 10.0, 0.2);
+        let hit = seen.iter().position(|fight| match fight {
+            Fight::Hurt { is_critical, .. } => !is_critical,
+            _ => false,
+        });
+        let [Fight::Hurt { damage, .. }, Fight::Struck { wound, .. }, ..] = &seen[hit.unwrap()..]
+        else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(*damage, 158);
+        assert_eq!(wound.as_ref().unwrap().1, 0.65);
     }
 
     #[tokio::test]

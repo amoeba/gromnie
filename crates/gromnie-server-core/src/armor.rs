@@ -80,7 +80,7 @@ impl Armor {
 /// What a hit there sounds like, with these on.
 ///
 /// In retail captures of January 2017, that fits ACE World's types of what people wore: see
-/// the pull request. ACE itself always plays the first one.
+/// #516. ACE itself always plays the first one.
 pub(crate) fn hit_sound<'a>(
     worn: impl Iterator<Item = &'a Armor>,
     location: &DamageLocation,

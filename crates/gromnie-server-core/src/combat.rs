@@ -66,11 +66,12 @@ pub(crate) fn natural_resistance(strength: u32, endurance: u32) -> f32 {
     (1.0 - (both - 200.0) / 600.0).clamp(0.5, 1.0)
 }
 
-/// The damage of a hit before it's rounded, from the damage of the weapon, the power
-/// bar (0 to 1), the attacker's strength or coordination as a factor, and the target's armor
-/// and resistance there
+/// The damage of a hit before the target's resistance and before it's rounded, from the
+/// damage of the weapon, the power bar (0 to 1), the attacker's strength or coordination as a
+/// factor, the target's armor there, and what its shield leaves
 /// (`Entity/DamageEvent.cs`, `DoCalculateDamage`). A critical hit does twice the
-/// most that the weapon can do.
+/// most that the weapon can do. Callers apply the resistance, because how loud the target
+/// cries out doesn't depend on it.
 pub(crate) fn whole_damage(
     weapon: Damage,
     roll: f32,
@@ -78,7 +79,7 @@ pub(crate) fn whole_damage(
     power: f32,
     attribute: f32,
     armor: f32,
-    resistance: f32,
+    shield: f32,
 ) -> f32 {
     let least = weapon.most * (1.0 - weapon.variance);
     let base = if critical {
@@ -88,7 +89,7 @@ pub(crate) fn whole_damage(
     };
     let power = power.clamp(0.0, 1.0) + 0.5;
     let whole = base * power * attribute;
-    whole * armor_factor(armor) * resistance.max(0.0)
+    whole * armor_factor(armor) * shield
 }
 
 /// The points of health that a hit by a player takes.
@@ -101,8 +102,7 @@ pub(crate) fn points_by_player(damage: f32) -> u32 {
     damage.ceil() as u32
 }
 
-/// The damage of a hit by a monster on a player before it's rounded. The effect
-/// that players see depends on that. Monsters always use half of the power bar
+/// The same for a hit by a monster on a player. Monsters always use half of the power bar
 /// (`WorldObjects/Monster_Melee.cs`, `GetCombatManeuver`).
 pub(crate) fn monster_damage(
     weapon: Damage,
@@ -110,7 +110,7 @@ pub(crate) fn monster_damage(
     critical: bool,
     strength: u32,
     armor: f32,
-    resistance: f32,
+    shield: f32,
 ) -> f32 {
     whole_damage(
         weapon,
@@ -119,7 +119,7 @@ pub(crate) fn monster_damage(
         0.5,
         strength_factor(strength),
         armor,
-        resistance,
+        shield,
     )
 }
 
@@ -586,9 +586,9 @@ mod tests {
         power: f32,
         attribute: f32,
         armor: f32,
-        resistance: f32,
+        shield: f32,
     ) -> u32 {
-        let whole = whole_damage(weapon, roll, critical, power, attribute, armor, resistance);
+        let whole = whole_damage(weapon, roll, critical, power, attribute, armor, shield);
         points_by_player(whole)
     }
 

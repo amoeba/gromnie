@@ -2081,8 +2081,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_heavy_hit_makes_a_wound() {
-        for (health, expected) in [(5, true), (1000, false)] {
-            let (world, mut player, id) = ready(|monster| monster.health = health).await;
+        // Whether the monster resists the hit doesn't matter.
+        for (health, resistance, expected) in [(5, 1.0, true), (1000, 1.0, false), (5, 0.0, true)] {
+            let changed = ready(|monster| {
+                monster.health = health;
+                monster.bludgeon_resistance = resistance;
+            });
+            let (world, mut player, id) = changed.await;
             player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
             world.expire(0.5);
             let seen = fights(&mut player, 0.5);
