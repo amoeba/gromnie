@@ -8,13 +8,15 @@ use std::sync::Arc;
 
 use super::containers::Container;
 use super::homes::Homes;
-use super::{State, World};
+use super::{Presence, State, World};
+use crate::emotes::Pose;
 use crate::fixtures::{Fixture, Kind};
 use crate::hooks::{Hook, LIMIT};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack};
 use crate::looks::clothing::Clothing;
+use crate::movement::Snapshot;
 use crate::store::{Store, StoreError};
 
 /// What hangs on a hook now, if anything.
@@ -246,5 +248,27 @@ impl World {
         let found = load_clothing(store, vec![id]).await?;
         self.lock().hooks.clothing.extend(found);
         Ok(())
+    }
+}
+
+impl Presence {
+    /// Reach for a hook, which everyone near sees, until `end_pose`. Returns how the
+    /// character moves, for its own client, and whether it reaches up. `None` if it can't
+    /// now, as while it jumps.
+    pub(crate) fn reach_for_hook(&self, now: f64, id: u32) -> Option<(Snapshot, bool)> {
+        let mut state = self.world()?;
+        let hook = state.hooks.placed.get(&id)?.fixture.position;
+        let session = state.sessions.get_mut(&self.character)?;
+        let body = session.body.state();
+        let is_gone = body.hidden || session.leaves_at.is_some() || session.is_falling();
+        if is_gone || body.jump.is_some() {
+            return None;
+        }
+        session.give_up();
+        let height = f64::from(hook.origin[2] - session.body.position().origin[2]);
+        let pose = Pose::reaching(height);
+        let body = session.body.pose(pose);
+        state.announce(self.character, now);
+        Some((body, pose != Pose::reaching(0.0)))
     }
 }

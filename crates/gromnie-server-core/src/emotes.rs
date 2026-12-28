@@ -124,6 +124,15 @@ const CASTING: [Command; 10] = [
     Command::MagicRecoilMissile,
 ];
 
+/// How high something is that characters reached far up for, in meters above their feet.
+///
+/// This is from the retail captures of January 2017, where players hung 102 things up and
+/// took 574 off. Those who took something tall from the floor didn't always bend down all the
+/// way: there are two more motions for that, which nothing here is tall enough for.
+const FAR_UP: f64 = 1.7;
+/// The same for reaching up a bit. The lowest was at 1.29 m.
+const UP: f64 = 1.29;
+
 /// A command that's in one of the lists.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pose(&'static Command);
@@ -148,6 +157,16 @@ impl Pose {
 
     /// Reading a scroll. That's the server's doing, so no client can ask for it.
     pub(crate) const READING: Self = Self(&Command::Reading);
+
+    /// Reaching for something this many meters above one's feet. That's the server's doing
+    /// too.
+    pub(crate) fn reaching(height: f64) -> Self {
+        Self(match height {
+            FAR_UP.. => &Command::Pickup20,
+            UP.. => &Command::Pickup15,
+            _ => &Command::Pickup,
+        })
+    }
 
     /// The gesture for a spell. That's the server's doing too.
     pub(crate) fn casting(number: u32) -> Option<Self> {
@@ -449,6 +468,24 @@ mod tests {
             0x4300_0012,
         ] {
             assert_eq!(Pose::from_motion_id(id), None, "{id:#x}");
+        }
+    }
+
+    /// Heights of hooks above the feet of those who used them, from the same captures, and
+    /// the numbers of the motions.
+    #[test]
+    fn characters_reach_as_high_as_they_have_to() {
+        for (height, number) in [
+            (0.04, 0x18),
+            (0.15, 0x18),
+            (1.29, 0x138),
+            (1.67, 0x138),
+            (1.72, 0x139),
+            (2.44, 0x139),
+            (4.5, 0x139),
+        ] {
+            let command = Pose::reaching(height).command();
+            assert_eq!(command as u32, number, "{height}");
         }
     }
 
