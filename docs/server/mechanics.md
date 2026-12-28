@@ -391,18 +391,22 @@ Hearing others goes by distance, as before. For a server on Cloudflare, see
 The Pathwarden armor, robe and trinket have the spells that they had in retail. Examining such an
 item shows its spells, its spellcraft, how much Arcane Lore
 someone needs for it, how much mana it has left and how fast its spells use that. Each item
-has its own mana. When a player selects one, the client asks how much of its mana is left,
-and shows that. All numbers are from retail captures of January 2017. The robe also protects a
+has its own mana. When a player selects one, the client asks how much of its mana is left, and
+shows that. While the item's spells use mana, the server tells it again every 5 seconds. All numbers are from retail captures of January 2017. The robe also protects a
 little, as in retail.
 
 When a player puts such an item on, that uses one point of its mana, and its spells work for as
-long as the character wears it, also after logging in again. With too little Arcane Lore or no
+long as the character wears it and it has mana, also after logging in again. That uses one
+more point every 30 seconds, or every 25 for the trinket, but none while the player is away.
+So the armor's mana lasts for more than 8 hours, and the trinket's for more than 41. Two minutes
+before the end, the player reads "Your Pathwarden Helm is low on Mana.", and then that it's out
+of mana, with a sound. The spells end then. With too little Arcane Lore or no
 mana left, the character wears the item anyway, but the client says why its magic doesn't work.
 
 So far, only the spell that works on the item itself does something: Impenetrability II, which
 all of the armor and the robe have, adds 50 to the item's armor level in fights. While it works,
 examining the item shows the higher level in green, and lists the spell as active. The other
-spells don't do anything yet, and wearing an item doesn't use up more mana.
+spells don't do anything yet. Nothing fills up mana again so far.
 
 ## In, but not built yet
 
@@ -419,7 +423,7 @@ parts need the maintainer first.
 | PvP | Player Killers and Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |
 | Advanced crafting | Tinkering with other materials than steel and pine, and imbues, with the chance shown first. **Later:** all of that which needs materials from random loot, so Weapon and Magic Item Tinkering and imbues (see the [roadmap](roadmap.md#loot)). Skill checks, failures and the dialog work already, see Basic crafting above, and so do Salvaging and Tinkering with steel and pine. A single item can also have its own value, armor level, damage, melee defense, material and workmanship already. Players see these when they examine it, and they count in fights, for vendors and when someone dies. Drudge Skulkers leave two of them, see Corpses of monsters. Their War Axe also gives 2% melee defense, as a captured one did: whoever fights with it has a Melee Defense that's 2% higher. That it multiplies the skill, and only in a fighting stance, is from ACE. In the captures, players mostly evaded more often with a weapon that gives more, but they don't show by how much. Items that come in stacks can't have any. There are no recipes for Alchemy or Fletching: ACE World has none for which players could get both ingredients here | Augmentations, foolproof bags, dyes, tailoring, lockpicking |
 | Quests that count kills | A contract that asks for a number of monsters of one kind, and shows how far the player got. NPCs can do that already, see [Mukkirs for the Royal Guard](#mukkirs-for-the-royal-guard) | |
-| Spells on items | An item protects or strengthens whoever wears or holds it, for as long as its mana lasts, such as the Pathwarden armor. These are the spells that the item had in retail, also if players can't cast them here. The Great Mana Charge from the Pathwarden chest fills up the mana again, as in retail: the maintainer's decision of 2026-12-27. Examining these items and Impenetrability work already, see [above](#spells-on-items). **Later:** items with random spells, which are part of magic loot (see the [roadmap](roadmap.md#loot)) | Mana stones, which drain other items: the maintainer left them out for now on 2026-12-27 |
+| Spells on items | An item protects or strengthens whoever wears or holds it, for as long as its mana lasts, such as the Pathwarden armor. These are the spells that the item had in retail, also if players can't cast them here. The Great Mana Charge from the Pathwarden chest fills up the mana again, as in retail: the maintainer's decision of 2026-12-27. Examining these items, using up their mana and Impenetrability work already, see [above](#spells-on-items). **Later:** items with random spells, which are part of magic loot (see the [roadmap](roadmap.md#loot)) | Mana stones, which drain other items: the maintainer left them out for now on 2026-12-27 |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns, all other contracts |
 | Housing | What the [hooks](#houses) in the cottages of Evensong Settlement still lack. Everything else about these works already | Villas, mansions, apartments, access for allegiances |
 

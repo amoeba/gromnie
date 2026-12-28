@@ -91,7 +91,8 @@ chance first uses the same messages as the one to accept gifts, and
 Carrying items. Tinkering also uses all messages of Basic crafting, and
 `QualitiesUpdateString` and `ItemUpdateObject` from Signs, doors and houses. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Spells on items also use
-these two, `CommunicationWeenieError` and the messages of Wearing and holding items. Items that give a
+these two, `CommunicationWeenieError`, `CommunicationTextboxString`, `EffectsSoundEvent` and the
+messages of Wearing and holding items. Items that give a
 contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
 uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and

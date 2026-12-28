@@ -102,3 +102,9 @@ pub async fn examine(player: &mut Player, item: u32) -> Seen {
 
 pub const VALUE: PropertyInt = PropertyInt::Value;
 pub const BURDEN: PropertyInt = PropertyInt::EncumbranceVal;
+
+/// How much mana the player sees that an item has left.
+pub async fn mana_of(player: &mut Player, item: u32) -> i32 {
+    let seen = examine(player, item).await;
+    seen.ints[&(PropertyInt::ItemCurMana as u32)]
+}

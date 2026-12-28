@@ -12,8 +12,11 @@ use asheron_rs::gameevents::{
     CombatHandleDefenderNotificationEvent, CommunicationWeenieError, ItemSetAppraiseInfo,
 };
 use common::allegiance::events;
-use common::examining::{appraise, event, examine};
-use common::items::{BUCKLER, HAND, SHIELD, SPAWN, Test, Told, action, read, special, told, wear};
+use common::examining::{appraise, event, mana_of};
+use common::items::{
+    BUCKLER, HAND, HELM, SHIELD, SPAWN, TRINKET, TRINKET_SLOT, Test, Told, action, read, special,
+    told, wear,
+};
 use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -25,11 +28,6 @@ use gromnie_server_core::store::MemoryStore;
 /// Pathwarden Plate Leggings and Sollerets
 const LEGGINGS: u32 = 33601;
 const SOLLERETS: u32 = 33605;
-/// Pathwarden Helm and Trinket
-const HELM: u32 = 33607;
-const TRINKET: u32 = 41513;
-/// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
-const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
 /// Brogord's Axe
 const AXE: u32 = 5027;
 
@@ -170,13 +168,15 @@ async fn armor_protects_as_well_as_its_own_level_says() {
 /// Impenetrability II only adds its 50 while the item has mana. Putting it on uses one.
 #[tokio::test]
 async fn impenetrability_needs_mana() {
-    for (mana, expected, left) in [(0, 12, 0), (1, 12, 0), (2, 9, 1)] {
+    for (mana, expected, left) in [(0, 12, 0), (1, 12, 0), (50, 9, 49)] {
         let values = Values {
             mana: Some(mana),
             ..Values::default()
         };
         let worn = vec![(special(SOLLERETS, values), EquipMask::FEET)];
         let mut fight = Fight::with(1.0, WEAK, worn).await;
+        let (sollerets, ..) = fight.test.has().await[0];
+        assert_eq!(mana_of(&mut fight.ari, sollerets).await, left);
         let hits = fight.hits();
         let feet = hits.iter().filter(|hit| hit.0 == DamageLocation::Foot);
         let feet: Vec<u32> = feet.map(|hit| hit.1).collect();
@@ -184,14 +184,7 @@ async fn impenetrability_needs_mana() {
             !feet.is_empty() && feet.iter().all(|damage| *damage == expected),
             "{mana}: {feet:?}"
         );
-        let (sollerets, ..) = fight.test.has().await[0];
-        assert_eq!(mana_of(&mut fight.ari, sollerets).await, left);
     }
-}
-
-async fn mana_of(player: &mut Player, item: u32) -> i32 {
-    let seen = examine(player, item).await;
-    seen.ints[&(PropertyInt::ItemCurMana as u32)]
 }
 
 /// All of this is what retail sent about the helm.

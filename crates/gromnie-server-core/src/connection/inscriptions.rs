@@ -15,6 +15,7 @@ use super::examine::{
     ARMOR_HIGHLIGHT, ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties,
     with_bool, with_floats,
 };
+use super::item_spells::WatchedMana;
 use super::items::parse;
 use super::spells::layered;
 use crate::armor::Armor;
@@ -63,7 +64,7 @@ pub(super) struct ItemSheet {
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
     /// What those do to the item itself, if they work now.
-    pub(super) working: ItemSpells,
+    pub(super) working: Option<ItemSpells>,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
@@ -181,7 +182,8 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::BoostValue, int(kit.bonus)));
     }
     if let Some(armor) = &sheet.armor {
-        let level = armor.level.saturating_add(sheet.working.armor);
+        let more = sheet.working.as_ref().map_or(0, |working| working.armor);
+        let level = armor.level.saturating_add(more);
         ints.push((PropertyInt::ArmorLevel, int(level)));
     }
     if let Some(magic) = &sheet.magic {
@@ -256,14 +258,11 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
     if let Some(spells) = spells.filter(|spells| !spells.is_empty()) {
         // Those that work on the item now come again.
-        let working = sheet
-            .working
-            .spells
-            .into_iter()
-            .map(|spell| LayeredSpellId {
-                layer: WORKS,
-                ..layered(spell)
-            });
+        let working = sheet.working.iter().flat_map(|it| &it.spells);
+        let working = working.map(|spell| LayeredSpellId {
+            layer: WORKS,
+            ..layered(*spell)
+        });
         let list: Vec<_> = spells.into_iter().map(layered).chain(working).collect();
         info.flags |= SPELL_BOOK;
         info.spell_book = Some(PackableList {
@@ -284,7 +283,7 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
             prot_nether: 1.0, // For all armor in the captures
             prot_lightning: lightning,
         });
-        if sheet.working.armor > 0 {
+        if sheet.working.is_some_and(|working| working.armor > 0) {
             let better = ArmorHighlightMask::ARMOR_LEVEL;
             info.flags |= ARMOR_HIGHLIGHT;
             info.armor_highlight = Some(better);
@@ -314,7 +313,10 @@ impl Connection {
     /// in it. `None` if they neither see nor carry it, so nobody can find out that
     /// it exists. Everything that shows items to players has to be in here.
     async fn find_item(&self, id: u32) -> Option<(Stack, u32)> {
-        let in_sight = self.presence.as_ref().and_then(|p| p.item_in_sight(id));
+        let in_sight = self
+            .presence
+            .as_ref()
+            .and_then(|p| p.item_in_sight(id, (self.now_fn)()));
         if let Some(stack) = in_sight {
             // Only empty packs can lie on the ground or be for sale.
             let burden = stack.burden();
@@ -334,21 +336,34 @@ impl Connection {
     /// Tell the client how much mana an item has left. Retail said that it couldn't about
     /// items without mana, and about what isn't there.
     ///
-    /// TODO: Retail said it again every 5 seconds, until the client asked about nothing or
-    /// about something else.
+    /// Retail said it again every 5 seconds, until the client asked about nothing or about
+    /// something else. This only does so while the item's spells use mana, as nothing changes
+    /// for others.
     pub(super) async fn handle_query_item_mana(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
         let Some(id) = protocol::parse_query_item_mana(data) else {
             self.log(&format!("UNPARSEABLE_QUERY_MANA size={}", data.len()));
             return Vec::new();
         };
+        self.watched_mana = None;
         let now = (self.now_fn)();
         let may_ask = |it: &Presence| it.may_examine(now) == Some(true);
         // The client asks about 0 when nothing is selected.
         if id == 0 || !self.presence.as_ref().is_some_and(may_ask) {
             return Vec::new();
         }
+        let watched = self.watched_mana.insert(WatchedMana::new(id));
+        let presence = self.presence.as_ref();
+        if let Some(mana) = presence.and_then(|it| it.mana_left(now, id)) {
+            watched.repeat(now);
+            return self.build_item_mana(id, Some(mana));
+        }
         let found = self.find_item(id).await;
         let mana = found.and_then(|(stack, _)| stack.mana());
+        self.build_item_mana(id, mana)
+    }
+
+    /// How much mana an item has left, and how much a new one has. `None` if it has none.
+    pub(super) fn build_item_mana(&mut self, id: u32, mana: Option<(u32, u32)>) -> Vec<Vec<u8>> {
         let answer = ItemQueryItemManaResponse {
             object_id: ObjectId(id),
             mana: mana.map_or(0.0, |(left, max)| left as f32 / max.max(1) as f32),
@@ -395,7 +410,7 @@ impl Connection {
             short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
             magic: Magic::of(stack),
-            working: working.unwrap_or_default(),
+            working,
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
                 weapon,

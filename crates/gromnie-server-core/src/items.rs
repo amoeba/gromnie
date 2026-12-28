@@ -16,6 +16,7 @@ pub mod deals;
 pub mod definitions;
 pub mod inscriptions;
 pub(crate) mod losses;
+mod mana;
 pub mod moves;
 pub mod own;
 pub mod placements;
@@ -27,6 +28,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{EquipMask, HeritageGroup, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
+pub(crate) use mana::Mana;
 pub use moves::Move;
 pub use own::Own;
 use own::Values;
@@ -264,16 +266,39 @@ impl Stack {
         Some((left.unwrap_or(max).min(max), max))
     }
 
-    /// The same item after its spells used this much of its mana, or all that's left. `None`
-    /// if it doesn't have any.
-    pub(crate) fn after_using_mana(&self, mana: u32) -> Option<Self> {
+    /// Its mana as its spells use it up. `None` if they don't work now.
+    pub(crate) fn mana_in_use(&self) -> Option<Mana> {
+        let since = self.own.as_ref()?.values().since?;
         let (left, _) = self.mana()?;
+        let rate = self.definition.mana_rate.unwrap_or(0.0);
+        Some(Mana::new(left, since, rate))
+    }
+
+    /// The same item with this much mana, which its spells use up if it's known since when.
+    /// `None` if it can't have any.
+    pub(crate) fn with_mana(&self, mana: u32, since: Option<u32>) -> Option<Self> {
+        self.mana()?;
         let own = self.own.as_ref().map(|own| own.values().clone());
         let own = Own::new(Values {
-            mana: Some(left.saturating_sub(mana)),
+            mana: Some(mana),
+            since,
             ..own.unwrap_or_default()
         })?;
         Self::with_own(&self.definition, self.amount.into(), self.uses, Some(own))
+    }
+
+    /// The same item with the mana that it still has when its owner has been played for `age`
+    /// seconds.
+    pub(crate) fn counted(&self, age: u32) -> Option<Self> {
+        let (left, since) = self.mana_in_use()?.at(age).points_and_since();
+        self.with_mana(left, Some(since))
+    }
+
+    /// Whether this is still what `before` was, apart from the mana that its spells used.
+    pub(crate) fn is_still(&self, before: &Self) -> bool {
+        let since = self.mana_in_use().map(|mana| mana.points_and_since().1);
+        let counted = since.and_then(|since| before.counted(since));
+        self == counted.as_ref().unwrap_or(before)
     }
 
     /// How many items were salvaged for it, if it's a bag of salvage.
@@ -495,6 +520,27 @@ mod tests {
             let stack = Stack::new(definition.clone(), amount);
             assert_eq!(stack.is_some(), valid, "{} {amount}", definition.name);
         }
+    }
+
+    #[test]
+    fn an_item_that_uses_mana_is_still_the_same() {
+        let helm = temporary().into_iter().find(|it| it.class == 33607);
+        let new = Stack::new(helm.unwrap(), 1).unwrap();
+        let worn = new.with_mana(10, Some(100)).unwrap();
+        // It uses one every 30 seconds.
+        let later = worn.counted(170).unwrap();
+        assert_eq!(later.mana().unwrap().0, 8);
+        assert!(worn.is_still(&worn) && later.is_still(&worn));
+        assert!(new.is_still(&new) && !worn.is_still(&new) && !new.is_still(&worn));
+        let refilled = worn.with_mana(20, Some(160)).unwrap();
+        assert!(!refilled.is_still(&worn));
+
+        // Without a rate, there's always as much left.
+        let mut definition = worn.definition.as_ref().clone();
+        definition.mana_rate = None;
+        let steady = Stack::new(definition, 1).unwrap();
+        let steady = steady.with_mana(10, Some(100)).unwrap();
+        assert_eq!(steady.counted(u32::MAX).unwrap().mana().unwrap().0, 10);
     }
 
     /// Definitions can be anything, and adding up must not fail.

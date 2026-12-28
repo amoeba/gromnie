@@ -93,7 +93,7 @@ pub(crate) mod waits;
 pub(crate) use examine::Examined;
 pub(crate) use fixtures::Door;
 pub(crate) use friends::Friend;
-pub(crate) use item_spells::ItemSpells;
+pub(crate) use item_spells::{ItemSpells, ManaNews};
 pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
 pub(crate) use portals::Passage;

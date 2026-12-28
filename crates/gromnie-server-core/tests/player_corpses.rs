@@ -13,8 +13,8 @@ use asheron_rs::enums::{
 use asheron_rs::messages::s2c::{ItemCreateObject, QualitiesPrivateUpdateInt};
 use common::examining::{appraise, examine};
 use common::items::{
-    APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, Test, Told, action, put, read, special,
-    stand_at, told, wear,
+    APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, TRINKET, TRINKET_SLOT, Test, Told, action,
+    put, read, special, stand_at, told, wear,
 };
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -372,6 +372,39 @@ async fn whoever_is_killed_while_logging_off_loses_items_too() {
     let lost = test.store.inner.list_items(corpse.id).await.unwrap();
     assert_eq!(lost[0].amount, 4);
     assert_eq!(test.has().await[0].1, 3);
+}
+
+/// Its owner isn't in the world anymore when the corpse gets it.
+#[tokio::test]
+async fn an_item_that_is_lost_late_has_used_its_mana() {
+    let (test, ari) = ari(40).await;
+    drop(ari);
+    let mut stats = CharacterStats::new();
+    stats.level = 40;
+    stats.attributes[4].innate = 100; // Focus, for Arcane Lore
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let trinket = test.fill(&[NewItem::new(TRINKET, 1)]).await[0];
+    let mut ari = test.play().await;
+    ari.send(wear(trinket, TRINKET_SLOT)).await;
+    test.server.wait(100);
+    ari.send(loaded()).await;
+    ari.send(stand_at(1, DEATHBED)).await;
+    ari.conn.close().await;
+    drop(ari);
+    for _ in 0..10 {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+    }
+    let store = &*test.server.store;
+    let cleared = test.server.world.clear_ground(store, test.server.now());
+    cleared.await.unwrap();
+    let [corpse] = &test.store.inner.corpses().await.unwrap()[..] else {
+        panic!("there's no corpse");
+    };
+    let lost = test.store.inner.list_items(corpse.id).await.unwrap();
+    assert_eq!(lost[0].id, trinket);
+    // One when it was put on, and one every 25 seconds
+    assert_eq!(lost[0].own, Some("mana=5995".into()));
 }
 
 #[tokio::test]

@@ -25,6 +25,9 @@ pub struct Values {
     pub items: Option<u32>,
     /// How much mana is left for its spells. Without this, it still has all of it.
     pub mana: Option<u32>,
+    /// How many seconds its owner had been played when it had that much. Only what someone
+    /// wears has this, if its spells work: then they use mana.
+    pub since: Option<u32>,
     /// How often it was tinkered.
     pub tinkers: Option<u32>,
     /// The name of the player who did it last.
@@ -35,7 +38,7 @@ const TINKERER: &str = "tinkerer";
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 9] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 10] {
         [
             ("value", &mut self.value),
             ("armor", &mut self.armor),
@@ -45,6 +48,7 @@ impl Values {
             ("workmanship", &mut self.workmanship),
             ("items", &mut self.items),
             ("mana", &mut self.mana),
+            ("since", &mut self.since),
             ("tinkers", &mut self.tinkers),
         ]
     }
@@ -101,6 +105,19 @@ impl Own {
             text: text.clone(),
             values: Values::parse(text)?,
         })
+    }
+
+    /// The same for an item that nobody wears anymore. `None` if there's nothing else.
+    pub(crate) fn taken_off(text: &Arc<str>) -> Option<Arc<str>> {
+        let own = Self::parse(text).filter(|own| own.values.since.is_some());
+        let Some(own) = own else {
+            return Some(text.clone());
+        };
+        let own = Self::new(Values {
+            since: None,
+            ..own.values
+        })?;
+        Some(own.text)
     }
 
     pub(crate) fn text(&self) -> &Arc<str> {

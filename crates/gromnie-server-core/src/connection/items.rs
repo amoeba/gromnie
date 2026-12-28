@@ -497,7 +497,11 @@ impl Connection {
                 return None;
             }
         };
-        let (inventory, wrong) = Inventory::new(records, &definitions);
+        let (mut inventory, wrong) = Inventory::new(records, &definitions);
+        // Nobody else uses mana, and nothing is taken off then.
+        if let Some(age) = self.world.age_of(character_id, (self.now_fn)()) {
+            inventory.count_mana(age);
+        }
         for record in wrong {
             self.log(&format!("UNKNOWN_ITEM of {character_id}: {record:?}"));
         }
@@ -791,11 +795,14 @@ impl Connection {
                     outputs.extend(self.build_item_taken(id));
                 }
                 if let Some((PutOn { works, .. }, spells)) = put_on {
-                    match (works, &self.presence) {
-                        (Ok(()), Some(presence)) => presence.begin_item_spells(id, spells),
-                        (Ok(()), None) => {}
+                    match works {
+                        Ok(()) => {
+                            if let Some(spells) = spells {
+                                self.begin_item_spells(id, spells);
+                            }
+                        }
                         // The character wears it anyway.
-                        (Err(error), _) => outputs.extend(self.build_error(error)),
+                        Err(error) => outputs.extend(self.build_error(error)),
                     }
                 }
                 let hand = after.iter().find(|item| item.id == id);
@@ -846,17 +853,22 @@ impl Connection {
         character_id: u32,
         inventory: &Inventory,
         id: u32,
-    ) -> Result<Option<(PutOn, ItemSpells)>, WeenieError> {
+    ) -> Result<Option<(PutOn, Option<ItemSpells>)>, WeenieError> {
         let mut items = inventory.items().iter();
         let item = items.find(|item| item.id == id && item.worn_in().is_none());
         let Some(item) = item.filter(|item| item.stack.mana().is_some()) else {
             return Ok(None);
         };
         let stats = self.load_stats(character_id).await?;
-        let Some(put_on) = PutOn::new(&item.stack, &stats) else {
+        let age = self
+            .presence
+            .as_ref()
+            .and_then(|it| it.age((self.now_fn)()));
+        let age = age.ok_or(WeenieError::ActionCancelled)?;
+        let Some(put_on) = PutOn::new(&item.stack, &stats, age) else {
             return Ok(None);
         };
-        let spells = self.item_spells(&item.stack).await.map_err(|err| {
+        let spells = self.item_spells(&put_on.stack).await.map_err(|err| {
             self.log(&format!("STORE_ERROR spells: {err}"));
             WeenieError::ActionCancelled
         })?;

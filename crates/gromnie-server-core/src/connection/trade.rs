@@ -280,7 +280,7 @@ impl Connection {
         // They're locked, so this can only be if something else went wrong.
         let is_there = |has: &Inventory, offered: &Item| {
             let item = has.carried(offered.id);
-            item.is_ok_and(|item| item.stack == offered.stack)
+            item.is_ok_and(|item| item.stack.is_still(&offered.stack))
         };
         if !swap.gives.iter().all(|item| is_there(&own, item))
             || !swap.gets.iter().all(|item| is_there(&theirs, item))
