@@ -233,6 +233,7 @@ impl Connection {
         if let Some(presence) = &self.presence {
             presence.share_with_fellows(practice.extra().into());
         }
+        self.pass_up(character, gained).await;
         let mut outputs = self.settle_gain(&stats, before, gained);
         outputs.extend(self.build_private_update_skill(&stats, skill));
         if practice.ranks > 0 {

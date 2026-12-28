@@ -112,6 +112,7 @@ pub mod npcs;
 pub mod options;
 pub mod ownership;
 mod packet_keys;
+pub mod passing_up;
 pub mod passwords;
 pub mod portals;
 pub mod protocol;

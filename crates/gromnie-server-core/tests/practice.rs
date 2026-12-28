@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{GameAction, MaterialType, S2CMessage, SkillId, Sound};
 use asheron_rs::messages::s2c::QualitiesPrivateUpdateSkill;
+use common::allegiance::sworn;
 use common::fellows::found_fellowship;
 use common::items::*;
 use common::*;
@@ -299,6 +300,30 @@ async fn fellows_share_only_the_tenth() {
         let after = [total(test.ari).await, total(bo_id).await];
         assert_eq!(after, [before[0] + 180 + own, before[1] + others]);
     }
+}
+
+/// A patron gets some of all experience from using skills. Both have 5 ranks in Loyalty, and
+/// Bo has no Leadership.
+#[tokio::test]
+async fn patrons_get_some_of_it() {
+    let test = Test::new().await;
+    let stats = trained(1000, &[TINKERING]);
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let ids = test.fill(&[bag(), girth(7, 0)]).await;
+    let bo_id = test.server.add("bob", "Bo").await;
+    test.store.inner.save_stats(bo_id, &stats).await.unwrap();
+    let mut bo = test.server.enter("bob", bo_id).await;
+    let mut ari = test.play().await;
+    bo.pushed();
+    sworn(&mut ari, &mut bo, bo_id).await;
+    use_on(&mut ari, ids[0], ids[1]).await;
+    bo.wake().await;
+    let after = test.store.inner.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(
+        test.stats().await.total_experience,
+        stats.total_experience + 198
+    );
+    assert_eq!(after.total_experience, stats.total_experience + 50);
 }
 
 #[tokio::test]

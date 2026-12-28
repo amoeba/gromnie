@@ -35,7 +35,7 @@ use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::stamps::Stamp;
 use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
-    MemberRecord, MemoryStore, Played, Store, StoreError, WorldInfo,
+    MemberRecord, MemoryStore, Oath, PassedUp, Played, Store, StoreError, WorldInfo,
 };
 use gromnie_server_core::{Connection, protocol};
 
@@ -1571,8 +1571,12 @@ impl Store for FlakyStore {
         self.inner.allegiance_members()
     }
 
-    fn swear(&self, vassal: u32, patron: u32, now: f64) -> StoreFuture<'_, bool> {
-        self.inner.swear(vassal, patron, now)
+    fn swear(&self, vassal: u32, oath: Oath) -> StoreFuture<'_, Option<u32>> {
+        self.inner.swear(vassal, oath)
+    }
+
+    fn pass_up<'a>(&'a self, passed: &'a [PassedUp]) -> StoreFuture<'a, ()> {
+        self.inner.pass_up(passed)
     }
 
     fn allegiance_charters(&self) -> StoreFuture<'_, Vec<(u32, Charter)>> {

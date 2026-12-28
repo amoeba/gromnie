@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::charter::{Approved, CASTELLAN, Charter, MONARCH, NO_AUTHORITY, Order, SPEAKER};
 use crate::examine::{self, Bond, Place};
-use crate::store::{CharacterRecord, MemberRecord, Oath};
+use crate::passing_up::{self, Merits, Service};
+use crate::store::{CharacterRecord, MemberRecord, Oath, PassedUp};
 
 /// How many vassals a patron can have, as in retail.
 pub(crate) const MAX_VASSALS: usize = 11;
@@ -225,6 +226,10 @@ impl Allegiances {
         self.members.retain(|id, _| reached.contains(id));
         self.members
             .retain(|_, m| m.patron().is_some() || !m.vassals.is_empty());
+        let members: Vec<u32> = self.members.keys().copied().collect();
+        for member in members {
+            self.catch_up(member);
+        }
     }
 
     /// Update what's known about a member, if it's one.
@@ -233,6 +238,94 @@ impl Allegiances {
             member.record.name = name.to_string();
             member.record.level = level;
         }
+        self.catch_up(id);
+    }
+
+    /// Vassals of a higher level than their patron's don't pass up experience until the
+    /// patron reaches that. In ACE, that's `AllegianceNode.OnLevelUp`.
+    fn catch_up(&mut self, patron: u32) {
+        let Some(patron) = self.members.get(&patron) else {
+            return;
+        };
+        let level = patron.record.level;
+        for vassal in patron.vassals.clone() {
+            if let Some(vassal) = self.members.get_mut(&vassal)
+                && vassal.record.level <= level
+                && let Some(oath) = &mut vassal.record.oath
+            {
+                oath.passes_up = true;
+            }
+        }
+    }
+
+    /// Update what's known about passing up experience, if it's a member.
+    pub(crate) fn set_merits(&mut self, id: u32, merits: Merits) {
+        if let Some(member) = self.members.get_mut(&id) {
+            member.record.merits = merits;
+        }
+    }
+
+    /// Everyone whose merits count when this member earns something.
+    pub(crate) fn involved(&self, id: u32) -> Vec<u32> {
+        let line: Vec<u32> = self.line(id).collect();
+        let above = line.iter().skip(1).filter_map(|id| self.members.get(id));
+        let vassals = above.flat_map(|patron| patron.vassals.iter().copied());
+        line.iter().copied().chain(vassals).collect()
+    }
+
+    fn service(&self, vassal: u32, now: f64) -> Service {
+        let record = self.members.get(&vassal).map(|member| &member.record);
+        let service = record.and_then(|record| Some((record.oath?, record.merits.played)));
+        let service = service.map(|(oath, played)| oath.service(played, now));
+        service.unwrap_or_default()
+    }
+
+    /// This member earned experience. Returns what everyone from there up generates for
+    /// their patron, and what the patron gets of that.
+    pub(crate) fn pass_up(
+        &mut self,
+        now: f64,
+        earner: u32,
+        experience: u64,
+    ) -> Vec<(PassedUp, u64)> {
+        let first = self.pass_to_patron(now, earner, experience, false);
+        std::iter::successors(first, |(step, received)| {
+            self.pass_to_patron(now, step.patron, *received, true)
+        })
+        .collect()
+    }
+
+    /// One step of that. `is_received` is whether the experience came from the member's own
+    /// vassals.
+    fn pass_to_patron(
+        &mut self,
+        now: f64,
+        vassal: u32,
+        experience: u64,
+        is_received: bool,
+    ) -> Option<(PassedUp, u64)> {
+        let service = self.service(vassal, now);
+        let record = &self.members.get(&vassal)?.record;
+        let loyalty = record.merits.loyalty;
+        let patron = record.oath.filter(|oath| oath.passes_up)?.patron;
+        let generated = passing_up::generated(experience, is_received, loyalty, service);
+        if generated == 0 {
+            return None;
+        }
+        let Member {
+            record, vassals, ..
+        } = self.members.get(&patron)?;
+        let services: Vec<Service> = vassals.iter().map(|id| self.service(*id, now)).collect();
+        let received = passing_up::received(generated, record.merits.leadership, &services);
+        let oath = self.members.get_mut(&vassal)?.record.oath.as_mut()?;
+        let more = u32::try_from(generated).unwrap_or(u32::MAX);
+        oath.passed_up = oath.passed_up.saturating_add(more);
+        let step = PassedUp {
+            vassal,
+            patron,
+            generated,
+        };
+        Some((step, received))
     }
 
     /// `member` and all of its followers, from the top down.
@@ -392,6 +485,16 @@ impl Allegiances {
         })
     }
 
+    /// Everyone who's listed in the `profile` of this member.
+    pub(crate) fn seen_by(&self, id: u32) -> Vec<u32> {
+        let Some(member) = self.members.get(&id) else {
+            return Vec::new();
+        };
+        let above = [Some(member.monarch), member.patron(), Some(id)];
+        let above = above.into_iter().flatten();
+        above.chain(member.vassals.iter().copied()).collect()
+    }
+
     /// What others see of this member's place. `None` for someone without an
     /// allegiance.
     pub(crate) fn bond(&self, id: u32) -> Option<Bond> {
@@ -452,17 +555,14 @@ impl Allegiances {
         &mut self,
         vassal: MemberRecord,
         patron: MemberRecord,
-        now: f64,
+        oath: Oath,
     ) -> Affected {
         let (vassal_id, patron_id) = (vassal.id, patron.id);
         let member = self
             .members
             .entry(vassal_id)
             .or_insert_with(|| Member::new(vassal));
-        member.record.oath = Some(Oath {
-            patron: patron_id,
-            sworn_at: now,
-        });
+        member.record.oath = Some(oath);
         let patron = self
             .members
             .entry(patron_id)
@@ -974,10 +1074,18 @@ mod tests {
             level: 1,
             heritage_group: 1,
             gender: 1,
-            oath: patron.map(|patron| Oath {
-                patron,
-                sworn_at: f64::from(id),
-            }),
+            oath: patron.map(|patron| oath(id, patron)),
+            merits: Merits::default(),
+        }
+    }
+
+    fn oath(vassal: u32, patron: u32) -> Oath {
+        Oath {
+            patron,
+            sworn_at: f64::from(vassal),
+            played_at: 0,
+            passes_up: true,
+            passed_up: 0,
         }
     }
 
@@ -995,8 +1103,8 @@ mod tests {
 
     fn swear(allegiances: &mut Allegiances, vassal: u32, patron: u32) -> Result<(), String> {
         allegiances.check_oath(vassal, patron, "They")?;
-        let now = f64::from(vassal);
-        allegiances.swear(record(vassal, None), record(patron, None), now);
+        let oath = oath(vassal, patron);
+        allegiances.swear(record(vassal, None), record(patron, None), oath);
         Ok(())
     }
 
