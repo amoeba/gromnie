@@ -147,7 +147,9 @@ see an item whose `own_values` make no sense, but keep it.
 In `item_definitions`, `spells` has the numbers of an item's spells, with spaces between
 them: `1482 1328`. `spellcraft` and `difficulty` are how strong they are and how much Arcane
 Lore they need, `max_mana` is how much mana a new item has, and `mana_rate` how much of it
-they use each second. Players only see all that so far.
+they use each second. When a player puts the item on, those spells work that make its armor
+better: such a spell has to be in `spells`, with 28 (`ArmorLevel`) as its `stat_key`. Players
+only see the others so far.
 
 Bags of salvage also have `items`, which is how many items went into them. Their
 `workmanship` is then that of all these items together, and the column `uses` has the
@@ -349,7 +351,7 @@ Player Killer Lite if the caster is one too. 5 changes one of the caster's skill
 damage of any weapon that they hold, but not of bare hands, and 6 a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
 say what changes, and `category` which spells are of the same sort: they're the numbers that
 clients get, as in ACE. For a skill, `stat_key` is its number, for an attribute 1 to 6 (Strength, Endurance, Quickness, Coordination, Focus and Self), and for the damage of weapons it's
-360 (`WeaponAuraDamage`). Of several spells of a `category`, only the one with the most `power` works. `vital` and `from_vital` are 2 for health, 4 for stamina and 6 for mana. With an `effect` of 0, nobody can cast the spell. The other columns
+360 (`WeaponAuraDamage`). Of several spells of a `category`, only the one with the most `power` works. `vital` and `from_vital` are 2 for health, 4 for stamina and 6 for mana. With an `effect` of 0, nobody can cast the spell, but items can have it: then `stat`, `stat_key` and `points` say what it does. The other columns
 only matter for the rest: what it costs (`mana`), how hard it is (`power`), its `range` in
 meters and how much farther that is for each point of skill (`range_per_skill`), the `words`, `gesture` and `script` that everyone near hears and sees, the seconds
 until it works (`lands`) and until the next one (`recovers`), and how much it does (`least`,

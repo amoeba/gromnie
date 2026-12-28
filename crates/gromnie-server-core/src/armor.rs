@@ -60,10 +60,10 @@ impl Armor {
             .collect()
     }
 
-    /// Its level against this kind of damage.
-    pub(crate) fn against(&self, kind: DamageType) -> f32 {
+    /// Its level against this kind of damage. Its spells add `more` to it first, as in ACE.
+    pub(crate) fn against(&self, kind: DamageType, more: u32) -> f32 {
         let index = KINDS.iter().position(|it| *it == kind);
-        self.level as f32 * index.map_or(1.0, |index| self.factors[index])
+        self.level.saturating_add(more) as f32 * index.map_or(1.0, |index| self.factors[index])
     }
 
     /// Whether it protects this part of the body. Shields aren't for one part.

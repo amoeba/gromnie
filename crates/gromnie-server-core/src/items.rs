@@ -29,6 +29,7 @@ pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
 pub use moves::Move;
 pub use own::Own;
+use own::Values;
 
 use crate::bows::Launcher;
 pub use crate::movement::Position;
@@ -261,6 +262,18 @@ impl Stack {
         let max = self.definition.max_mana?;
         let left = self.own.as_ref().and_then(|own| own.values().mana);
         Some((left.unwrap_or(max).min(max), max))
+    }
+
+    /// The same item after its spells used this much of its mana, or all that's left. `None`
+    /// if it doesn't have any.
+    pub(crate) fn after_using_mana(&self, mana: u32) -> Option<Self> {
+        let (left, _) = self.mana()?;
+        let own = self.own.as_ref().map(|own| own.values().clone());
+        let own = Own::new(Values {
+            mana: Some(left.saturating_sub(mana)),
+            ..own.unwrap_or_default()
+        })?;
+        Self::with_own(&self.definition, self.amount.into(), self.uses, Some(own))
     }
 
     /// How many items were salvaged for it, if it's a bag of salvage.

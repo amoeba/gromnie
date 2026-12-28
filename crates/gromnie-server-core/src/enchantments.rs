@@ -53,10 +53,19 @@ impl Change {
 
     /// The same for the damage of the character's weapon.
     pub(crate) fn is_of_weapon(&self) -> bool {
+        self.is_of_number(PropertyInt::WeaponAuraDamage)
+    }
+
+    /// The same for the armor of the item that has the spell.
+    pub(crate) fn is_of_item_armor(&self) -> bool {
+        self.is_of_number(PropertyInt::ArmorLevel)
+    }
+
+    fn is_of_number(&self, key: PropertyInt) -> bool {
         const NUMBER: EnchantmentTypeFlags = EnchantmentTypeFlags::INT
             .union(EnchantmentTypeFlags::SINGLE_STAT)
             .union(EnchantmentTypeFlags::ADDITIVE);
-        self.kind().contains(NUMBER) && self.key == PropertyInt::WeaponAuraDamage as u32
+        self.kind().contains(NUMBER) && self.key == key as u32
     }
 
     pub(crate) fn kind(&self) -> EnchantmentTypeFlags {

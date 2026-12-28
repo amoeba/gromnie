@@ -66,6 +66,7 @@ pub(crate) mod holding;
 pub(crate) mod homes;
 pub(crate) mod hooks;
 mod idling;
+mod item_spells;
 mod killers;
 mod lifestones;
 pub(crate) mod meals;
@@ -92,6 +93,7 @@ pub(crate) mod waits;
 pub(crate) use examine::Examined;
 pub(crate) use fixtures::Door;
 pub(crate) use friends::Friend;
+pub(crate) use item_spells::ItemSpells;
 pub(crate) use npcs::Used;
 pub(crate) use oaths::Standing;
 pub(crate) use portals::Passage;
@@ -503,6 +505,8 @@ struct Session {
     held: Vec<Item>,
     /// The armor and the shield that it wears, by the ID of the item.
     armor: BTreeMap<u32, Armor>,
+    /// Those of the items that it wears whose spells work, by the ID of the item.
+    item_spells: BTreeMap<u32, ItemSpells>,
     ignores_trades: bool,
     /// Whether others can let the player loot their corpses, and who does.
     accepts_permits: bool,
@@ -866,6 +870,7 @@ impl World {
                 watched: None,
                 held: Vec::new(),
                 armor: BTreeMap::new(),
+                item_spells: BTreeMap::new(),
                 ignores_trades: stats.ignores_trades,
                 shows_chance: stats.shows_chance,
                 has_allegiance_news: false,

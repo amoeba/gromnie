@@ -23,6 +23,7 @@ use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
+use crate::armor::Armor;
 use crate::bolts::HUMAN;
 use crate::bows::Launcher;
 use crate::combat::{
@@ -599,13 +600,18 @@ impl Session {
         kind: DamageType,
         from: &Position,
     ) -> (f32, f32) {
-        let armor = self.armor.values().filter(|armor| armor.covers(location));
-        let armor = armor.map(|armor| armor.against(kind)).sum();
+        let against = |(id, armor): (&u32, &Armor)| {
+            let more = self.item_spells.get(id).map_or(0, |spells| spells.armor);
+            armor.against(kind, more)
+        };
+        let armor = self.armor.iter().filter(|(_, it)| it.covers(location));
+        let armor = armor.map(against).sum();
         let state = self.body.state();
         let [_, is_in_front] = self.body.position().side_of(from);
         let uses_shield = state.motion.stance.fights() && is_in_front;
-        let shield = self.armor.values().filter(|it| it.is_shield && uses_shield);
-        let shield: f32 = shield.map(|shield| shield.against(kind)).sum();
+        let shield = self.armor.iter();
+        let shield = shield.filter(|(_, it)| it.is_shield && uses_shield);
+        let shield: f32 = shield.map(against).sum();
         let shield = shield.min(self.details.traits.shield_limit);
         (armor, armor_factor(shield) * self.natural_resistance())
     }

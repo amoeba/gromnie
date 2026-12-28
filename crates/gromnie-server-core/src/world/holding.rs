@@ -77,9 +77,9 @@ impl State {
     /// A swap took these items from someone, who may have held or worn some of them.
     pub(super) fn take_off(&mut self, player: u32, gave: &[Item]) {
         if let Some(session) = self.sessions.get_mut(&player) {
-            session
-                .armor
-                .retain(|id, _| gave.iter().all(|item| item.id != *id));
+            let is_left = |id: &u32| gave.iter().all(|item| item.id != *id);
+            session.armor.retain(|id, _| is_left(id));
+            session.item_spells.retain(|id, _| is_left(id));
         }
         self.change_held(player, |session| {
             let is_left = |held: &&Item| gave.iter().all(|item| item.id != held.id);
@@ -124,7 +124,7 @@ impl State {
 
 impl Presence {
     /// The character has these items now, of which others see those in its hands. What it
-    /// wears protects it.
+    /// wears protects it. The spells of what it doesn't wear anymore end.
     pub(crate) fn hold(&self, items: &[Item]) {
         let Some(mut state) = self.world() else {
             return;
@@ -139,6 +139,11 @@ impl Presence {
         };
         let left: Vec<Item> = items.iter().filter(|it| !taken(it.id)).cloned().collect();
         session.armor = Armor::worn(left.iter());
+        let is_worn = |id: u32| {
+            let mut items = left.iter();
+            items.any(|item| item.id == id && item.worn_in().is_some())
+        };
+        session.item_spells.retain(|id, _| is_worn(*id));
         let held = for_fights(&left).cloned().collect();
         state.change_held(self.character, |_| held);
     }
