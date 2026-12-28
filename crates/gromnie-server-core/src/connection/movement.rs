@@ -141,6 +141,7 @@ fn stance_mode(stance: Stance) -> StanceMode {
         Stance::BareHands => StanceMode::HandCombat,
         Stance::OneHanded => StanceMode::SwordCombat,
         Stance::OneHandedAndShield => StanceMode::SwordShieldCombat,
+        Stance::TwoHanded => StanceMode::TwoHandedSwordCombat,
         Stance::Magic => StanceMode::Magic,
         Stance::Missiles(Launcher::Bow) => StanceMode::BowCombat,
         Stance::Missiles(Launcher::Crossbow) => StanceMode::CrossbowCombat,

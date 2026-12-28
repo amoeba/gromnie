@@ -32,8 +32,8 @@ use common::allegiance::{Profile, SET_OPTION, TEXT, events, sworn, update, words
 use common::contracts::HIDEOUT_ITEM;
 use common::fellows::found_fellowship;
 use common::items::{
-    APPLE, BUCKLER, DAGGER, HAND, SHIELD, SPAWN, SPAWN_CELL, Test, give, put, read, stand_at,
-    wanting, wear,
+    APPLE, BOTH_HANDS, BUCKLER, DAGGER, HAND, SHIELD, SPADONE, SPAWN, SPAWN_CELL, Test, give, put,
+    read, stand_at, wanting, wear,
 };
 use common::looks::{self, CHOICE, Choice};
 use common::*;
@@ -816,6 +816,135 @@ async fn a_dagger_strikes_twice_with_each_swing() {
             assert!(expected.contains(&hit.damage), "{}", hit.damage);
         }
     }
+}
+
+/// In the captures, every swing with a weapon for two hands struck twice, and swings with
+/// half of the power bar or more were slashes. Weapons that cleave hit up to one more target
+/// with each strike. That it's the nearest one in front, up to 2 m away, is from ACE.
+#[tokio::test]
+async fn a_weapon_for_two_hands_cleaves() {
+    let beside = |number: u32, name: &str, x: f32, y: f32| MonsterRecord {
+        id: dummy().id + number,
+        name: name.into(),
+        x: SPAWN[0] + x,
+        y: SPAWN[1] + y,
+        ..dummy()
+    };
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![
+        monster.clone(),
+        beside(1, "Behind", 0.0, -0.8),
+        beside(2, "Nearest", 0.9, 0.9),
+        beside(3, "Next", -1.2, 1.2),
+        beside(4, "Far", 0.0, 6.0),
+    ]);
+    let test = Test::with_store(store).await;
+    let spadone = test.give(SPADONE, 1).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(spadone, BOTH_HANDS)).await;
+    let received = ari.send(change_mode(CombatMode::MELEE)).await;
+    assert!(modes(&received).is_empty(), "the client was right");
+    let motion = &free_motions(&received, test.ari)[0];
+    assert_eq!(motion.stance, StanceMode::TwoHandedSwordCombat);
+    ari.send(only_once()).await;
+
+    let targets = [monster.name.as_str(), "Nearest"];
+    let mut hits = Vec::new();
+    for round in 0..40 {
+        let (power, command) = match round % 2 {
+            0 => (0.49, Command::BackhandMed),
+            _ => (0.5, Command::SlashMed),
+        };
+        // Without a pause for the power bar
+        test.server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, power))
+            .await;
+        received.extend(pass(&test.server, &mut ari, 5));
+        let swings = swings(&received, test.ari);
+        assert_eq!(swings.len(), 1);
+        assert_eq!(swings[0].0, command);
+        // Quickness 10, and the weapon's 50
+        let speed = 1.0 / (1.0 - 10.0 / 300.0 + 50.0 / 150.0);
+        assert!((swings[0].2 - speed).abs() < 1e-5, "{swings:?}");
+        let new = events(&received, HIT);
+        // Two strikes at two targets
+        assert_eq!(new.len() + events(&received, MISS).len(), 4);
+        for miss in events(&received, MISS) {
+            let miss: CombatHandleEvasionAttackerNotificationEvent = read(&miss);
+            assert!(targets.contains(&&*miss.defender_name), "{miss:?}");
+        }
+        let new = new.iter().map(|hit| read(hit));
+        hits.extend(new.collect::<Vec<CombatHandleAttackerNotificationEvent>>());
+    }
+    for name in targets {
+        assert!(hits.iter().any(|hit| hit.defender_name == name), "{name}");
+    }
+    for hit in &hits {
+        assert_eq!(hit.type_, DamageType::SLASHING);
+        assert!(targets.contains(&&*hit.defender_name), "{hit:?}");
+        // 3.2 to 8, or 16 for a critical hit. The power bar changes hardly anything, and the
+        // drudge's armor of 5 and its resistance of 0.86 take some.
+        let expected = if hit.critical { 13..=13 } else { 3..=7 };
+        assert!(expected.contains(&hit.damage), "{}", hit.damage);
+    }
+}
+
+/// In the captures, that was so 4,741 of 4,945 times. The client turns to the target during
+/// the swing, but may not have said so yet.
+#[tokio::test]
+async fn the_second_strike_still_hits_others_if_the_first_defeats_the_target() {
+    for _ in 0..40 {
+        let monster = MonsterRecord {
+            health: 1,
+            y: SPAWN[1] - 2.0,
+            ..dummy()
+        };
+        let other = MonsterRecord {
+            id: monster.id + 1,
+            name: "Other".into(),
+            x: SPAWN[0] + 1.0,
+            health: 1000,
+            ..monster.clone()
+        };
+        let behind = MonsterRecord {
+            id: monster.id + 2,
+            name: "Behind".into(),
+            y: SPAWN[1] + 1.0,
+            ..other.clone()
+        };
+        let store = MemoryStore::new().with_monsters(vec![monster.clone(), other, behind]);
+        let test = Test::with_store(store).await;
+        let spadone = test.give(SPADONE, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(stand_at(1, SPAWN)).await; // Facing north
+        ari.send(wear(spadone, BOTH_HANDS)).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.send(only_once()).await;
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        received.extend(pass(&test.server, &mut ari, 5));
+        assert_eq!(swings(&received, test.ari).len(), 1);
+        let missed = events(&received, MISS).into_iter().map(|miss| {
+            let miss: CombatHandleEvasionAttackerNotificationEvent = read(&miss);
+            miss.defender_name
+        });
+        let hit = events(&received, HIT).into_iter().map(|hit| {
+            let hit: CombatHandleAttackerNotificationEvent = read(&hit);
+            hit.defender_name
+        });
+        let reached: Vec<String> = missed.chain(hit).collect();
+        if reached.contains(&monster.name) {
+            continue; // The first strike missed.
+        }
+        assert_eq!(events(&received, KILLED).len(), 1);
+        assert_eq!(reached, ["Other", "Other"], "once with each strike");
+        return;
+    }
+    panic!("the first strike never hit");
 }
 
 /// Their stance is the one for bare hands, as in the captures.

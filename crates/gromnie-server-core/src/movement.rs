@@ -496,6 +496,8 @@ pub(crate) enum Stance {
     /// With a weapon in one hand
     OneHanded,
     OneHandedAndShield,
+    /// With a weapon that takes both
+    TwoHanded,
     /// With something to cast spells with
     Magic,
     /// With something to shoot with, and ammunition for it, or with something to throw
@@ -521,7 +523,9 @@ impl Stance {
     pub(crate) fn mode(self) -> CombatMode {
         match self {
             Self::Peace => CombatMode::NON_COMBAT,
-            Self::BareHands | Self::OneHanded | Self::OneHandedAndShield => CombatMode::MELEE,
+            Self::BareHands | Self::OneHanded | Self::OneHandedAndShield | Self::TwoHanded => {
+                CombatMode::MELEE
+            }
             Self::Magic => CombatMode::MAGIC,
             Self::Missiles(_) | Self::ThrownAndShield => CombatMode::MISSLE,
         }

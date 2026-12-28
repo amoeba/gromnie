@@ -37,6 +37,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Stamina for a swing | With the whole power bar, 2 with one weapon (burden 161 to 412) and 3 with a shield too (720 to 1,140). With a third of the bar or less, always 1 | Goes by a table of burdens, which doesn't fit | `Entity/StaminaTable.cs` | #382 |
 | Endurance makes swings cheaper | 0.969 times at 100, 0.722 times at 200 (60,000 swings) | 0.896 and 0.688 times | `WorldObjects/Player_Combat.cs`, `GetStaminaMod` | #382 |
 | Stamina for a shot | The same whatever the accuracy, in about 1,600 shots | Less accuracy costs less | `WorldObjects/Player_Missile.cs` | #396 |
+| Backhands with a weapon for two hands | With less than half of the power bar: 13,180 of 13,210 swings with 40% to 50%, and only 55 of 31,200 with 50% to 60% | With less than 33% | `WorldObjects/Player_Melee.cs`, `GetSwingAnimation` | #465 |
 | Where Blood Shreths and Hunter Shreths hit players | Always at medium height, in 324 of 324 hits, though they made high, medium and low attacks about equally often | At the height of the attack | `Entity/DamageEvent.cs`, `GetBodyPart` | #460 |
 | Damage with a fraction, when a player hits | Rounded up: 8,121 hits by one player all did 2 or 3. When monsters hit players, ACE's rounding fits | Rounded to the nearest number | `WorldObjects/Player_Combat.cs` | #308 |
 | How fast bare hands swing | As if the weapon's time were 0 | 40. A comment there marks it as a guess | `WorldObjects/WorldObject_Weapon.cs`, `defaultSpeed` | #308 |
