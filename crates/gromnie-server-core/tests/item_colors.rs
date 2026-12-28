@@ -11,7 +11,7 @@ use asheron_rs::messages::s2c::ItemCreateObject;
 use asheron_rs::types::ObjDesc;
 use common::items::*;
 use common::*;
-use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::clothing::{Clothing, Color, Dye};
 use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::store::MemoryStore;
 
@@ -31,11 +31,12 @@ fn tables() -> Tables {
         textures: vec![(8, 0x0500_0294, 0x0500_0294)],
         parts: vec![(7, 0x0100_0863), (8, 0x0100_0864)],
     };
-    let dye = |palette| {
-        vec![Dye {
+    let dye = |palette| Color {
+        icon: 0,
+        dyes: vec![Dye {
             palettes: vec![palette],
             ranges: vec![(0, 0)],
-        }]
+        }],
     };
     let bow = Clothing {
         fits: [(0x0200_0129, changes)].into(),

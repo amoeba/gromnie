@@ -10,7 +10,7 @@ use asheron_rs::gameevents::CharacterStartBarber;
 use asheron_rs::types::DataId;
 
 use super::tables::{Changes, HairStyle, LookTable, pick};
-use super::{Garment, Hue, Looks};
+use super::{Hue, Looks};
 use crate::appearance::CharacterSetup;
 
 /// The setup of a body, and what replaces it for a player who doesn't want its
@@ -146,8 +146,8 @@ impl LookTable {
         })
     }
 
-    /// `looks`, or the first of everything if nobody can choose those, in the
-    /// same clothes. `None` if there's nothing to choose from.
+    /// `looks`, or the first of everything if nobody can choose those. `None` if
+    /// there's nothing to choose from.
     pub(crate) fn valid_looks(
         &self,
         looks: Option<&Looks>,
@@ -157,14 +157,6 @@ impl LookTable {
         if let Some(looks) = looks.filter(|looks| is_valid(looks)) {
             return Some(looks.clone());
         }
-        let clothes = |garment: fn(&Looks) -> &Garment| {
-            let nothing = Garment {
-                style: u32::MAX,
-                palette_template: 0,
-                hue: None,
-            };
-            looks.map_or(nothing, |looks| garment(looks).clone())
-        };
         let shades = self.hair_colors.first()?;
         let first = Looks {
             eyes: 0,
@@ -175,10 +167,6 @@ impl LookTable {
             eye_color: 0,
             skin_hue: Some(Hue::of_place(0, self.skins.len())),
             hair_hue: Some(Hue::of_place(0, shades.len())),
-            hat: clothes(|looks| &looks.hat),
-            shirt: clothes(|looks| &looks.shirt),
-            trousers: clothes(|looks| &looks.trousers),
-            shoes: clothes(|looks| &looks.shoes),
             without_effect: false,
         };
         is_valid(&first).then_some(first)

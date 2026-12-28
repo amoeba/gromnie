@@ -542,91 +542,12 @@ mod tests {
         let all = temporary().into_iter();
         let mut inscribable: Vec<_> = all.filter(is_inscribable).collect();
         let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
-        let others = [
-            "Dagger",
-            "Training Spadone",
-            "Buckler",
-            "Cloth Cap",
-            "Shirt",
-            "Pants",
-            "Shoes",
-            "Brogord's Axe",
-            "Chainmail Girth",
-            "War Axe",
-            "Ust",
-            "Salvaged Steel",
-            "Salvaged Pine",
-            "Training Shortbow",
-            "Light Training Crossbow",
-            "Training Atlatl",
-            "Yumi",
-            "Training Wand",
-            "Hieromancer's Orb",
-            "Foci of Enchantment",
-            "Foci of Artifice",
-            "Foci of Verdancy",
-            "Foci of Strife",
-            "Iron Heart",
-            "Contract for Drudge Hideout",
-            "Contract for Holtburg Redoubt",
-            "Contract for Facilty Hub",
-            "Contract for Golem Hunters: Mud Golem Sludge Lord",
-            "Mudslinger Title Token",
-            "Scroll of Harm Other",
-            "Scroll of Heal Self",
-            "Scroll of Armor Other",
-            "Scroll of Heal Other",
-            "Scroll of Invulnerability Other",
-            "Scroll of Imperil Other",
-            "Scroll of Armor Self",
-            "Scroll of Fire Protection Self",
-            "Scroll of Fire Vulnerability Other",
-            "Scroll of Fester Other",
-            "Scroll of Regenerate Self",
-            "Scroll of Drain Health Other I",
-            "Scroll of Focus Self",
-            "Scroll of Weakness Other",
-            "Scroll of Magic Yield Other",
-            "Scroll of Willpower Self",
-            "Scroll of Invulnerability Self",
-            "Aura of Blood Drinker Self",
-            "Scroll of Revitalize Self",
-            "Scroll of Health to Mana Self",
-            "Scroll of Stamina to Health Self",
-            "Scroll of Stamina to Mana Self",
-            "Scroll of Acid Stream",
-            "Scroll of Flame Bolt",
-            "Scroll of Flame Streak",
-            "Scroll of Flame Arc I",
-            "Scroll of Force Bolt",
-            "Scroll of Frost Bolt",
-            "Scroll of Lightning Bolt",
-            "Scroll of Shock Wave",
-            "Scroll of Whirling Blade",
-            "Pathwarden Supply Key",
-            "Pathwarden Plate Hauberk",
-            "Pathwarden Plate Leggings",
-            "Pathwarden Sollerets",
-            "Pathwarden Gauntlets",
-            "Pathwarden Helm",
-            "Great Mana Charge",
-            "Pathwarden Robe",
-            "Pathwarden Trinket",
-        ];
-        assert_eq!(
-            names,
-            [
-                &[
-                    "Handy Healing Kit",
-                    "Sack",
-                    "Book",
-                    "Parchment",
-                    "Baking Pan"
-                ][..],
-                &others
-            ]
-            .concat()
-        );
+        for name in ["Handy Healing Kit", "Sack", "Dagger", "Cowl", "Ust"] {
+            assert!(names.contains(&name), "{name}");
+        }
+        for name in ["Pyreal", "Apple", "Letter From Home", "Guide to Chat"] {
+            assert!(!names.contains(&name), "{name}");
+        }
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));
     }

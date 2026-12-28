@@ -1,6 +1,6 @@
 //! What characters can look like, in SQLite.
 
-use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::clothing::{Clothing, Color, Dye};
 use gromnie_server_core::looks::notice;
 use gromnie_server_core::looks::tables::{Changes, Eyes, HairStyle, LookTable, Tables};
 use gromnie_server_core::store::Store;
@@ -29,10 +29,10 @@ fn table(base_palette: u32) -> LookTable {
         }],
         noses: vec![changes.clone()],
         mouths: vec![changes],
-        hats: vec![8],
-        shirts: vec![9, 10],
-        trousers: vec![11],
-        shoes: vec![12],
+        hat_classes: vec![8],
+        shirt_classes: vec![9, 10],
+        trousers_classes: vec![11],
+        shoes_classes: vec![12],
         clothing_colors: vec![2, 93],
     }
 }
@@ -48,7 +48,14 @@ fn clothing(model: u32) -> Clothing {
     };
     Clothing {
         fits: [(0x0200_0001, changes)].into(),
-        colors: [(93, vec![dye])].into(),
+        colors: [(
+            93,
+            Color {
+                icon: 0,
+                dyes: vec![dye],
+            },
+        )]
+        .into(),
     }
 }
 

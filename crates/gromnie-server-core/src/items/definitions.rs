@@ -20,10 +20,13 @@ use asheron_rs::enums::{
 };
 use serde::Deserialize;
 
-use super::store::{quote, table};
-use super::{
-    BOTH_HANDS, MUDSLINGER_TOKEN, NewItem, PATHWARDEN_KEY, PATHWARDEN_TOKEN, TASTY_PUDDING,
+use super::starting::{
+    ACIDIC_INFUSION, HEALING_TISSUE, LETTER_FROM_ALUVIA, LETTER_FROM_GHARUN, LETTER_FROM_THE_SHO,
+    LETTER_FROM_VIAMONT, LETTER_TO_A_GEARKNIGHT, LETTER_TO_A_SHADOW, ROUND_SHIELD,
+    TRAINING_BATTLE_AXE, TRAINING_HAND_AXE, TRAINING_MACE, TRAINING_SPADONE, VIAMONT_TOAST,
 };
+use super::store::{quote, table};
+use super::{BOTH_HANDS, MUDSLINGER_TOKEN, PATHWARDEN_KEY, PATHWARDEN_TOKEN, TASTY_PUDDING};
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
     TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
@@ -31,13 +34,17 @@ use crate::bows::{
 use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{Damage, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE};
 use crate::salvage::{PINE_BAG, STEEL_BAG, UST};
-use crate::skills::{Skills, TWO_HANDED};
+use crate::skills::TWO_HANDED;
 use crate::stamps;
 use crate::store::StoreError;
 
 /// Where trinkets are worn. asheron-rs has no name for it; it's `TrinketOne` in
 /// ACE's `EquipMask.cs`.
 const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x400_0000);
+
+/// A part of what some trousers cover. asheron-rs has no name for it; it's `Unknown` in ACE's
+/// `CoverageMask.cs`. The captures had it for all breeches and for Viamontian Leggings.
+const MORE_COVERAGE: CoverageMask = CoverageMask::from_bits_retain(0x1);
 
 /// A kind of item: a row of `item_definitions`, with a field for each column
 /// except `temporary`. The numbers are as the client gets them.
@@ -494,16 +501,6 @@ impl Definition {
     }
 }
 
-/// A weapon for two hands.
-const TRAINING_SPADONE: u32 = 41512;
-
-/// What a new character with these skills has for fighting with two hands, whatever its
-/// heritage, from ACE's `starterGear.json`.
-pub(crate) fn starting_weapon(skills: &Skills) -> Option<NewItem> {
-    let is_trained = skills.get(TWO_HANDED).is_some();
-    is_trained.then(|| NewItem::new(TRAINING_SPADONE, 1))
-}
-
 /// What Drudge Skulkers leave, see `monsters`.
 pub(crate) const CHAINMAIL_GIRTH: u32 = 415;
 pub(crate) const WAR_AXE: u32 = 31769;
@@ -511,7 +508,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 95] {
+pub(crate) fn temporary() -> [Definition; 140] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -651,9 +648,9 @@ pub(crate) fn temporary() -> [Definition; 95] {
         }
     };
     // The file is the one that character creation has for this class, in the
-    // client's data. Retail's items had many colors and shades: each has one that
-    // goes with its icon, and that somebody's item had.
-    // TODO: an item should have its own.
+    // client's data. Retail's items had many colors and shades: each has one here that
+    // goes with its icon, and that somebody's item had. What a new character chose is
+    // among the item's own values.
     let clothing = |clothing_id, palette_template, shade, definition| Definition {
         clothing_id: Some(clothing_id),
         palette_template: Some(palette_template),
@@ -670,6 +667,164 @@ pub(crate) fn temporary() -> [Definition; 95] {
             slots: Some(slots.bits()),
             ..food(class, name, None, icon, setup_id)
         };
+    // What new characters can choose to wear, besides what's written out below.
+    let garment = |name: (u32, &str), kind, slots, coverage: CoverageMask, worth, look, color| {
+        let (class, name) = name;
+        let (value, burden) = worth;
+        let (setup_id, clothing_id) = look;
+        let (icon, palette_template, shade) = color;
+        let definition = wearable(class, name, kind, slots, icon, setup_id);
+        let definition = Definition {
+            value,
+            burden,
+            coverage: Some(coverage.bits()),
+            ..definition
+        };
+        clothing(clothing_id, palette_template, shade, definition)
+    };
+    // As with the shirt, the captures had no coverage of the abdomen for these.
+    let shirt = |class, name, worth, look, color| {
+        let sleeves = EquipMask::UPPER_ARMS_UNDERWEAR | EquipMask::LOWER_ARMS_UNDERWEAR;
+        let coverage = CoverageMask::CHEST_UNDERWEAR
+            | CoverageMask::UPPER_ARMS_UNDERWEAR
+            | CoverageMask::LOWER_ARMS_UNDERWEAR;
+        let slots = EquipMask::CHEST_UNDERWEAR | EquipMask::ABDOMEN_UNDERWEAR | sleeves;
+        let name = (class, name);
+        garment(
+            name,
+            ItemType::CLOTHING,
+            slots,
+            coverage,
+            worth,
+            look,
+            color,
+        )
+    };
+    let tunic = |class, name, clothing_id, color| {
+        let slots = EquipMask::CHEST_UNDERWEAR
+            | EquipMask::ABDOMEN_UNDERWEAR
+            | EquipMask::UPPER_ARMS_UNDERWEAR;
+        let coverage = CoverageMask::CHEST_UNDERWEAR | CoverageMask::UPPER_ARMS_UNDERWEAR;
+        let (name, look) = ((class, name), (0x0200_01C3, clothing_id));
+        garment(
+            name,
+            ItemType::CLOTHING,
+            slots,
+            coverage,
+            (12, 57),
+            look,
+            color,
+        )
+    };
+    let vest = |class, name, clothing_id, color| {
+        let slots = EquipMask::CHEST_UNDERWEAR | EquipMask::ABDOMEN_UNDERWEAR;
+        let coverage = CoverageMask::CHEST_UNDERWEAR;
+        let (name, look) = ((class, name), (0x0200_01A6, clothing_id));
+        garment(
+            name,
+            ItemType::CLOTHING,
+            slots,
+            coverage,
+            (10, 38),
+            look,
+            color,
+        )
+    };
+    let pants = |class, name, clothing_id, color| {
+        let slots = EquipMask::ABDOMEN_UNDERWEAR
+            | EquipMask::UPPER_LEGS_UNDERWEAR
+            | EquipMask::LOWER_LEGS_UNDERWEAR;
+        let coverage = CoverageMask::ABDOMEN_UNDERWEAR
+            | CoverageMask::UPPER_LEGS_UNDERWEAR
+            | CoverageMask::LOWER_LEGS_UNDERWEAR;
+        let (name, look) = ((class, name), (0x0200_00DD, clothing_id));
+        garment(
+            name,
+            ItemType::CLOTHING,
+            slots,
+            coverage,
+            (30, 135),
+            look,
+            color,
+        )
+    };
+    let short_pants = |class, name, coverage, worth, look, color| {
+        let slots = EquipMask::ABDOMEN_UNDERWEAR | EquipMask::UPPER_LEGS_UNDERWEAR;
+        let name = (class, name);
+        garment(
+            name,
+            ItemType::CLOTHING,
+            slots,
+            coverage,
+            worth,
+            look,
+            color,
+        )
+    };
+    let breeches = |class, name, clothing_id, color| {
+        let coverage =
+            CoverageMask::ABDOMEN_UNDERWEAR | CoverageMask::UPPER_LEGS_UNDERWEAR | MORE_COVERAGE;
+        let look = (0x0200_0210, clothing_id);
+        short_pants(class, name, coverage, (20, 90), look, color)
+    };
+    let cloth = |level, definition| {
+        protecting(
+            level,
+            [1.2, 0.8, 1.0, 0.5, 0.5, 0.3, 0.8],
+            ArmorType::Cloth,
+            definition,
+        )
+    };
+    let hat = |class, name, value, look, color| {
+        let (kind, slots) = (ItemType::CLOTHING, EquipMask::HEAD);
+        let (name, worth) = ((class, name), (value, 23));
+        let hat = garment(name, kind, slots, CoverageMask::HEAD, worth, look, color);
+        Definition {
+            hooks: Some(HookType::WALL.bits()),
+            ..cloth(20, hat)
+        }
+    };
+    let shoes = |name, kind, slots, worth, look, color| {
+        garment(name, kind, slots, CoverageMask::FEET, worth, look, color)
+    };
+    let leather = |level, made_of, definition| {
+        protecting(
+            level,
+            [1.0, 0.8, 1.0, 0.5, 0.5, 0.3, 0.6],
+            made_of,
+            definition,
+        )
+    };
+    // What the smiths of the training academy made. All of this is from the captures, but the
+    // hand axe that someone examined there was enchanted: its damage and time are from ACE
+    // World.
+    let training = |class, kind: &str, icon, setup_id, clothing_id, skill: SkillId, does| {
+        let (damage, damage_type, weapon_time, weapon_type): (_, DamageType, _, WeaponType) = does;
+        let name = format!("Training {kind}");
+        let slots = EquipMask::MELEE_WEAPON;
+        let weapon = wearable(class, &name, ItemType::MELEE_WEAPON, slots, icon, setup_id);
+        Definition {
+            value: 25,
+            burden: 200,
+            damage: Some(damage),
+            damage_variance: Some(0.5),
+            damage_type: Some(damage_type.bits()),
+            weapon_skill: Some(skill as u32),
+            weapon_time: Some(weapon_time),
+            weapon_type: Some(weapon_type as u32),
+            attack_type: Some(SLASHES),
+            combat_use: Some(CombatUse::Melee as u8),
+            hooks: Some(HookType::WALL.bits()),
+            use_text: Some(format!(
+                "Use Oil of Rendering on this weapon to create an Academy {kind}."
+            )),
+            short_description: Some(format!(
+                "A basic {} forged in the Strathelar Training Academy. This item can be used on an item hook.",
+                kind.to_lowercase()
+            )),
+            ..colored(clothing_id, 4, weapon)
+        }
+    };
     let book = |class, name: &str, icon, setup_id, max_pages| Definition {
         kind: ItemType::WRITABLE.bits(),
         behavior: (ObjectDescriptionFlag::INSCRIBABLE
@@ -680,6 +835,14 @@ pub(crate) fn temporary() -> [Definition; 95] {
         max_stack: 1,
         max_pages: Some(max_pages),
         ..food(class, name, None, icon, setup_id)
+    };
+    let letter = |class| Definition {
+        behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::BOOK).bits(),
+        value: 10,
+        burden: 5,
+        bonded: Some(BondedStatus::Bonded as u8),
+        description: Some("Double-click this note to read it.".into()),
+        ..book(class, "Letter From Home", 0x106F, 0x0200_0155, 1)
     };
     let kept = |description: &str, definition| Definition {
         attuned: Some(AttunedStatus::Attuned as u8),
@@ -1014,7 +1177,8 @@ pub(crate) fn temporary() -> [Definition; 95] {
                 ),
             )
         },
-        clothing(
+        // The cap's armor, and that of the shoes, is from the captures.
+        cloth(20, clothing(
             0x1000_0009,
             18,
             0.4,
@@ -1032,7 +1196,7 @@ pub(crate) fn temporary() -> [Definition; 95] {
                     0x0200_00D3,
                 )
             },
-        ),
+        )),
         clothing(
             0x1000_0001,
             8,
@@ -1085,7 +1249,7 @@ pub(crate) fn temporary() -> [Definition; 95] {
                 )
             },
         ),
-        clothing(
+        cloth(20, clothing(
             0x1000_001F,
             4,
             0.6,
@@ -1102,7 +1266,192 @@ pub(crate) fn temporary() -> [Definition; 95] {
                     0x0200_00DE,
                 )
             },
+        )),
+        // The rest of what new characters can choose, with the names and values that the
+        // captures had.
+        hat(119, "Cowl", 1010, (0x0200_0268, 0x1000_000A), (0x1703, 2, 0.3)),
+        hat(128, "Qafiya", 1020, (0x0200_00DC, 0x1000_001C), (0x1228, 9, 0.0)),
+        hat(135, "Turban", 1008, (0x0200_01A7, 0x1000_0020), (0x1715, 14, 0.7)),
+        hat(5894, "Fez", 1010, (0x0200_070B, 0x1000_0192), (0x1B71, 88, 0.8)),
+        hat(5901, "Kasa", 1010, (0x0200_070C, 0x1000_0199), (0x1B7B, 4, 0.85)),
+        hat(31236, "Beret", 5, (0x0200_131B, 0x1000_05AC), (0x4A41, 2, 0.4)),
+        shirt(2587, "Loose Shirt", (15, 75), (0x0200_00D4, 0x1000_00FA), (0x0FF1, 9, 0.0)),
+        shirt(2588, "Flared Shirt", (15, 75), (0x0200_00D4, 0x1000_00FB), (0x0FF1, 9, 0.0)),
+        shirt(2589, "Smock", (15, 75), (0x0200_00D4, 0x1000_00FC), (0x0FED, 2, 0.1)),
+        shirt(2590, "Baggy Shirt", (15, 75), (0x0200_00D4, 0x1000_00FD), (0x0FEF, 4, 0.55)),
+        shirt(2591, "Puffy Shirt", (15, 75), (0x0200_00D4, 0x1000_00FE), (0x0FF3, 14, 0.95)),
+        shirt(31239, "Poet's Shirt", (30, 75), (0x0200_01A6, 0x1000_05AD), (0x4A84, 2, 0.55)),
+        tunic(134, "Tunic", 0x1000_0003, (0x0FF0, 8, 0.8)),
+        tunic(2592, "Puffy Tunic", 0x1000_0100, (0x0FED, 1, 0.55)),
+        tunic(2593, "Loose Tunic", 0x1000_0101, (0x0FF1, 9, 0.1)),
+        tunic(2594, "Flared Tunic", 0x1000_0102, (0x0FF0, 8, 0.2)),
+        tunic(2595, "Baggy Tunic", 0x1000_0103, (0x0FF0, 8, 0.65)),
+        vest(124, "Jerkin", 0x1000_001D, (0x0FEF, 4, 0.3)),
+        vest(2596, "Doublet", 0x1000_00FF, (0x0FF2, 3, 0.3)),
+        pants(2597, "Flared Pants", 0x1000_00F2, (0x0FE8, 9, 0.0)),
+        pants(2598, "Baggy Pants", 0x1000_00F3, (0x0FEA, 16, 1.0)),
+        pants(2599, "Trousers", 0x1000_00F4, (0x0FE7, 8, 0.45)),
+        pants(2600, "Pantaloons", 0x1000_00F5, (0x0FEA, 14, 0.1)),
+        pants(2601, "Loose Pants", 0x1000_00F6, (0x0FE8, 9, 0.0)),
+        breeches(2602, "Loose Breeches", 0x1000_00F7, (0x0FE6, 4, 0.8)),
+        breeches(2603, "Baggy Breeches", 0x1000_00F8, (0x0FE8, 9, 0.0)),
+        breeches(2604, "Wide Breeches", 0x1000_00F9, (0x0FF5, 2, 0.75)),
+        short_pants(
+            31238,
+            "Viamontian Leggings",
+            CoverageMask::UPPER_LEGS_UNDERWEAR | MORE_COVERAGE,
+            (30, 135),
+            (0x0200_00DD, 0x1000_05AE),
+            (0x4A69, 10, 0.3),
         ),
+        leather(130, ArmorType::Leather, shoes(
+            (115, "Leather Boots"),
+            ItemType::ARMOR,
+            EquipMask::LOWER_LEGS_UNDERWEAR | EquipMask::FEET,
+            (1100, 420),
+            (0x0200_00D0, 0x1000_0007),
+            (0x16E1, 2, 0.3),
+        )),
+        cloth(20, shoes(
+            (133, "Slippers"),
+            ItemType::CLOTHING,
+            EquipMask::FEET,
+            (1040, 90),
+            (0x0200_00DE, 0x1000_001F),
+            (0x170A, 2, 0.8),
+        )),
+        leather(10, ArmorType::Cloth, shoes(
+            (31237, "Loafers"),
+            ItemType::CLOTHING,
+            EquipMask::FEET,
+            (40, 90),
+            (0x0200_131C, 0x1000_05B0),
+            (0x4AAF, 10, 0.3),
+        )),
+        leather(20, ArmorType::StuddedLeather, shoes(
+            (31249, "Viamontian Laced Boots"),
+            ItemType::CLOTHING,
+            EquipMask::LOWER_LEGS_UNDERWEAR | EquipMask::FEET,
+            (50, 420),
+            (0x0200_131D, 0x1000_05AF),
+            (0x4AC5, 2, 0.0),
+        )),
+        // The rest of what new characters start with, see `starting`.
+        // Only Olthoi have the first two. What they do is from ACE World.
+        Definition {
+            kind: ItemType::MISC.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE
+                | ObjectDescriptionFlag::ATTACKABLE
+                | ObjectDescriptionFlag::HEALER)
+                .bits(),
+            usable: Some(
+                (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_REMOTE).bits(),
+            ),
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_underlay: Some(0x5B0C),
+            sounds: None,
+            effects: None,
+            value: 1,
+            burden: 5,
+            max_stack: 1,
+            max_uses: Some(100),
+            healing_bonus: Some(70),
+            healing_factor: Some(2.5),
+            attuned: Some(AttunedStatus::Attuned as u8),
+            bonded: Some(BondedStatus::Bonded as u8),
+            description: Some("Use this item to recover your Health.".into()),
+            ..food(HEALING_TISSUE, "Olthoi Fibrous Healing Tissue", None, 0x6EB6, 0x0200_02FA)
+        },
+        Definition {
+            value: 1,
+            burden: 50,
+            attuned: Some(AttunedStatus::Attuned as u8),
+            bonded: Some(BondedStatus::Bonded as u8),
+            use_text: Some("Use this item to drink it.".into()),
+            ..drink(restoring(
+                CurVitalId::CurrentHealth,
+                100,
+                colored(
+                    0x1000_0168,
+                    14,
+                    Definition {
+                        kind: ItemType::MISC.bits(),
+                        ..food(ACIDIC_INFUSION, "Acidic Infusion", None, 0x6EA9, 0x0200_00AB)
+                    },
+                ),
+            ))
+        },
+        restoring(
+            CurVitalId::CurrentStamina,
+            9,
+            Definition {
+                value: 22,
+                burden: 75,
+                ..food(VIAMONT_TOAST, "Viamont Toast", Some("Pieces of Viamont Toast"), 0x1A57, 0x0200_0176)
+            },
+        ),
+        letter(LETTER_FROM_ALUVIA),
+        letter(LETTER_FROM_GHARUN),
+        letter(LETTER_FROM_THE_SHO),
+        letter(LETTER_FROM_VIAMONT),
+        letter(LETTER_TO_A_SHADOW),
+        letter(LETTER_TO_A_GEARKNIGHT),
+        Definition {
+            value: 1300,
+            burden: 690,
+            combat_use: Some(CombatUse::Shield as u8),
+            hooks: Some(HookType::WALL.bits()),
+            ..protecting(
+                20,
+                [1.0, 0.8, 1.2, 0.6, 0.6, 1.0, 0.6],
+                ArmorType::Leather,
+                colored(
+                    0x1000_015E,
+                    4,
+                    wearable(
+                        ROUND_SHIELD,
+                        "Round Shield",
+                        ItemType::ARMOR,
+                        EquipMask::SHIELD,
+                        0x142D,
+                        0x0200_0162,
+                    ),
+                ),
+            )
+        },
+        Definition {
+            scale: Some(1.2),
+            ..training(
+                TRAINING_BATTLE_AXE,
+                "Battle Axe",
+                0x1642,
+                0x0200_0125,
+                0x1000_0143,
+                SkillId::HeavyWeapons,
+                (10, DamageType::SLASHING, 35, WeaponType::Axe),
+            )
+        },
+        training(
+            TRAINING_MACE,
+            "Mace",
+            0x1624,
+            0x0200_013A,
+            0x1000_0150,
+            SkillId::HeavyWeapons,
+            (10, DamageType::BLUDGEONING, 45, WeaponType::Mace),
+        ),
+        Definition {
+            scale: Some(1.2),
+            ..training(
+                TRAINING_HAND_AXE,
+                "Hand Axe",
+                0x1B11,
+                0x0200_0127,
+                0x1000_017D,
+                SkillId::LightWeapons,
+                (9, DamageType::SLASHING, 0, WeaponType::Axe),
+            )
+        },
         // TODO: retail's also had an inscription by the one who made it, "Crafted by
         // my own hand in the third year of our exile.".
         Definition {

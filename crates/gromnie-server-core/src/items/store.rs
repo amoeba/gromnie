@@ -13,7 +13,7 @@ use super::inscriptions::Inscription;
 use super::moves::{ChangedItem, Recipient};
 use super::{
     FIRST_ITEM_ID, GROUND, GiveItem, GroundRow, ItemRecord, LAST_ITEM_ID, MAX_PACK_ITEMS,
-    MAX_SIDE_PACKS, Move, NewItem, ON_GROUND, Stack, definitions,
+    MAX_SIDE_PACKS, Move, NewItem, ON_GROUND, Stack, WORN, definitions,
 };
 use crate::contracts::Tracked;
 use crate::stamps::{Stamp, StampChange};
@@ -123,20 +123,30 @@ pub fn give_item(shard: &str, world: &str) -> String {
 
 /// Gives a new character their first items. This has to run in the transaction
 /// that adds them, and only if it did. Parameters: account, name, and the items
-/// from `new_items`. None of those has values of its own.
+/// from `new_items`.
 pub fn add_starting_items(prefix: Option<&str>) -> String {
     let [items, characters] = ["items", "characters"].map(|name| table(prefix, name));
     // CROSS JOIN keeps the order of the items.
     format!(
-        "INSERT INTO {items} (class, amount, owner) SELECT json_extract(n.value, '$[0]'), json_extract(n.value, '$[1]'), c.id FROM json_each(?3) n CROSS JOIN {characters} c WHERE c.account = ?1 AND c.name = ?2"
+        "INSERT INTO {items} (class, amount, container, place, own_values, owner) SELECT json_extract(n.value, '$[0]'), json_extract(n.value, '$[1]'), json_extract(n.value, '$[2]'), json_extract(n.value, '$[3]'), json_extract(n.value, '$[4]'), c.id FROM json_each(?3) n CROSS JOIN {characters} c WHERE c.account = ?1 AND c.name = ?2"
     )
+}
+
+/// The container of a new item, and its place there: the last one in the main pack, unless
+/// someone wears it.
+fn first_place(item: &NewItem) -> (u32, u32) {
+    let worn = item.worn_in.map(|slots| (WORN, slots.bits()));
+    worn.unwrap_or((0, u32::MAX))
 }
 
 /// As JSON, for `add_starting_items`.
 pub fn new_items(items: &[NewItem]) -> String {
-    let items = items
-        .iter()
-        .map(|item| format!("[{},{}]", item.class, item.amount));
+    let items = items.iter().map(|item| {
+        let (container, place) = first_place(item);
+        let own = item.own.as_ref();
+        let own = own.map_or("null".into(), |own| json_text(own.text()));
+        format!("[{},{},{container},{place},{own}]", item.class, item.amount)
+    });
     format!("[{}]", items.collect::<Vec<_>>().join(","))
 }
 
@@ -459,19 +469,19 @@ impl Items {
         Ok(ids)
     }
 
-    /// Create all of `items`, or none. Returns their IDs. As in `add_starting_items`, none
-    /// of them has values of its own.
+    /// Create all of `items`, or none. Returns their IDs.
     pub(crate) fn add(&mut self, owner: u32, items: &[NewItem]) -> Result<Vec<u32>, StoreError> {
         let ids = self.next_ids(items.len())?;
         for (&id, item) in ids.iter().zip(items) {
+            let (container, place) = first_place(item);
             let record = ItemRecord {
                 id,
                 class: item.class,
                 amount: item.amount.into(),
-                container: 0,
-                place: u32::MAX,
+                container,
+                place,
                 uses: None,
-                own: None,
+                own: item.own.as_ref().map(|own| own.text().clone()),
             };
             self.items.insert(id, (owner, record));
         }

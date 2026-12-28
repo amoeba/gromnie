@@ -535,10 +535,6 @@ async fn the_looks_chosen_at_creation_are_stored() {
         "hair_style": 6,
         "skin_hue": hue(0),
         "hair_hue": hue(1),
-        "hat": {"style": u32::MAX, "palette_template": 8, "hue": hue(2)},
-        "shirt": {"style": 9, "palette_template": 10, "hue": hue(3)},
-        "trousers": {"style": 11, "palette_template": 12, "hue": hue(4)},
-        "shoes": {"style": 13, "palette_template": 14, "hue": hue(5)},
         "without_effect": false,
     });
     assert_eq!(stored, [expected.clone(), expected]);
@@ -552,11 +548,6 @@ async fn hostile_looks_leave_the_character_and_account_usable() {
     for part in ["skin_hue", "hair_hue"] {
         assert_eq!(created.get(part), Some(&serde_json::Value::Null), "{part}");
     }
-    for part in ["hat", "shirt", "trousers"] {
-        let hue = created[part].get("hue");
-        assert_eq!(hue, Some(&serde_json::Value::Null), "{part}");
-    }
-    assert_eq!(created["shoes"]["hue"], 0.5f64.to_bits());
     assert_eq!(created["eyes"], u32::MAX);
 
     for (account, who) in [

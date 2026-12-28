@@ -66,7 +66,9 @@ enum Command {
     /// server can be running.
     ///
     /// Without this, everyone has the plain body of their heritage and gender.
-    /// Players look the way they chose the next time they enter the world.
+    /// Players have the face, hair, eyes and skin that they chose the next time they enter the
+    /// world. They only get the clothes that they chose if this was done before they created
+    /// the character.
     ImportLooks {
         /// The client_portal.dat in the client's folder. It's only read
         client_portal: PathBuf,
@@ -141,7 +143,8 @@ fn import_looks(client_portal: &Path, sql: Option<&Path>) -> Result<String, Stri
         store
             .and_then(|store| store.set_look_tables(&looks))
             .map_err(|err| format!("couldn't store the looks: {err}"))?;
-        return Ok("players look the way they chose the next time they enter the world".into());
+        return Ok("players have the face, hair, eyes and skin that they chose the next time they enter the world. Only characters created from now on get the clothes that they chose"
+            .into());
     };
     let statements = look_tables_as_sql(&looks).map_err(|err| err.to_string())?;
     write_sql(sql, [statements])

@@ -4,6 +4,10 @@
 
 use serde::Deserialize;
 
+use super::starting::{
+    LETTER_FROM_ALUVIA, LETTER_FROM_GHARUN, LETTER_FROM_THE_SHO, LETTER_FROM_VIAMONT,
+    LETTER_TO_A_GEARKNIGHT, LETTER_TO_A_SHADOW,
+};
 use super::store::{quote, table};
 use crate::moderation::store::Value;
 
@@ -53,9 +57,53 @@ const LETTER: [&str; 1] = [
 ];
 
 /// The books with temporary pages: their class, the author and the pages.
-const TEMPORARY: [(u32, &str, &[&str]); 2] = [
+const TEMPORARY: [(u32, &str, &[&str]); 8] = [
     (GUIDE_TO_CHAT, GUIDE_AUTHOR, &GUIDE),
     (LETTER_TO_RYNDYA, LETTER_AUTHOR, &LETTER),
+    // What new characters have, also from captures. Only the one to Umbraen and Penumbraen is
+    // from ACE World, as nobody read that one there.
+    (
+        LETTER_FROM_ALUVIA,
+        "",
+        &[
+            "The situation in Aluvia grows worse by the day. Our armies do what they can to hold our western border, but the armies of Viamont persist. We have both taken heavy losses, but their ranks seem to grow ever larger while ours grow noticeably weaker. I fear the days of our realm grow short.\n\nI know not what lies beyond the portal you have chosen to take. Perhaps a life of joy and peace; perhaps not. Whatever lies out there, I wish you luck. This old world is too full of death and pain. You deserve better than that.\n",
+        ],
+    ),
+    (
+        LETTER_FROM_GHARUN,
+        "",
+        &[
+            "This war takes its toll. Roulea is no more. Aluvia's fall is but a matter of time. Our own desert realm exists entirely at the whim of the Viamontian King. He knows full well that our defense is but a show. Should he choose to press his attack, I fear that the Malika's glorious army will fall like wheat to the scythe.\n\nI know not what lies beyond the portal you have chosen to take. Perhaps a life of joy and peace; perhaps not. Whatever lies out there, I wish you luck. This old world is too full of death and pain. You deserve better than that.\n",
+        ],
+    ),
+    (
+        LETTER_FROM_THE_SHO,
+        "",
+        &[
+            "The realm of Gharu'n grows ever smaller. As the Viamontians eradicate those hardened desert peoples, our own islands become endangered. What will happen to us when the Viamontians have killed all there is to kill? Will they be content to let us live? Or will they turn on us next?\n\nI know not what lies beyond the portal you have chosen to take. Perhaps a life of joy and peace; perhaps not. Whatever lies out there, I wish you luck. This old world is too full of death and pain. You deserve better than that.\n",
+        ],
+    ),
+    (
+        LETTER_FROM_VIAMONT,
+        "",
+        &[
+            "The last vestiges of the rebellion are all but eradicated. The Duke's influence lasted much longer than he could have imagined. His followers did their part to distract the King from his various campaigns. But now that he has defeated them, our King once again turns his gaze to the Bloodless lands of Ispar.\n\nI know not what lies beyond the portal you have chosen to take, but I am certain you will attain the glory which you seek. You have done all you can here on Ispar. The world before you stands not a chance.\n",
+        ],
+    ),
+    (
+        LETTER_TO_A_SHADOW,
+        "Isin Dule",
+        &[
+            "By embracing Shadow now that we have mingled our energies with the Lightbringer's Magics and Life Stones, you have become something more than just Shadows.\n\nThe Umbrean and Penumbraen are the greatest evolution of ourselves as a people. Take the gifts you have been given, this new life, evolved from your last one, and use it to its fullest. Welcome to the Shadow Kingdom.\n\nBeware your older, more mindless cousins. They have fallen too far into the chaos, and will see you as they see all things outside of themselves. They are lost to us.\n",
+        ],
+    ),
+    (
+        LETTER_TO_A_GEARKNIGHT,
+        "Primus Atamarr",
+        &[
+            "You have been selected for a very important task.  Of those of our people who were willing to see the truth in this world, you had the rare gifts necessary to excel outside the structure of the Houses.  Use those gifts, and the skills I have added to your core, to interact and join with the diverse peoples of this world.  Only through integration and alliance can we thrive here, where we are cut off from our world by the insane Iron Blade Primus.  Remember the honor of our people, and make them proud to call you both friend and ally.\n",
+        ],
+    ),
 ];
 
 /// The temporary pages of a book, in order.

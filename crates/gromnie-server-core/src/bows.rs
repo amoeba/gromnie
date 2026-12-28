@@ -200,11 +200,7 @@ pub(crate) fn effective_skill(skill: u32, accuracy: f32) -> u32 {
 /// What a new character of this heritage has for shooting, from ACE's `starterGear.json`. In
 /// the captures, 75 characters of nine heritages had one of these weapons, and always this
 /// one. None was Umbraen (`Shadowbound`) or Penumbraen, so theirs is only from ACE.
-pub(crate) fn starting(heritage: u32, skills: &Skills) -> Vec<NewItem> {
-    let heritage = u8::try_from(heritage).ok();
-    let Some(heritage) = heritage.and_then(|it| HeritageGroup::try_from(it).ok()) else {
-        return Vec::new();
-    };
+pub(crate) fn starting(heritage: &HeritageGroup, skills: &Skills) -> Vec<NewItem> {
     let (weapon, ammunition) = match heritage {
         HeritageGroup::Aluvian | HeritageGroup::Sho | HeritageGroup::Empyrean => {
             (TRAINING_SHORTBOW, TRAINING_ARROW)

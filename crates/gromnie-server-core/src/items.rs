@@ -20,12 +20,13 @@ pub(crate) mod mana;
 pub mod moves;
 pub mod own;
 pub mod placements;
+pub(crate) mod starting;
 pub mod store;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{EquipMask, HeritageGroup, ItemType, ParentLocation, Placement};
+use asheron_rs::enums::{EquipMask, ItemType, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
 pub(crate) use mana::Mana;
@@ -123,6 +124,9 @@ pub struct NewItem {
     pub amount: u16,
     /// `Stack::own`
     pub own: Option<Own>,
+    /// The slots that a new character wears it in. It's in the main pack without this, and
+    /// always for everyone else.
+    pub worn_in: Option<EquipMask>,
 }
 
 impl NewItem {
@@ -132,6 +136,7 @@ impl NewItem {
             class,
             amount,
             own: None,
+            worn_in: None,
         }
     }
 }
@@ -142,25 +147,6 @@ pub(crate) const PATHWARDEN_KEY: u32 = 33608;
 /// What Aun Akuarea gives.
 pub(crate) const MUDSLINGER_TOKEN: u32 = 27273;
 pub(crate) const TASTY_PUDDING: u32 = 27260;
-
-/// What new characters have. Only Olthoi go without the last: in the captures,
-/// all 111 others whose first login is there had a token, and none of 19 Olthoi.
-///
-/// TODO: Retail gave each profession its own starting items.
-static STARTING_ITEMS: [NewItem; 4] = [
-    NewItem::new(258, 5),   // Apple
-    NewItem::new(259, 5),   // Bread
-    NewItem::new(273, 100), // Pyreal
-    NewItem::new(PATHWARDEN_TOKEN, 1),
-];
-
-pub(crate) fn starting_items(heritage: u32) -> &'static [NewItem] {
-    let olthoi = [HeritageGroup::Olthoi, HeritageGroup::OlthoiAcid];
-    match olthoi.into_iter().any(|kind| kind as u32 == heritage) {
-        true => &STARTING_ITEMS[..3],
-        false => &STARTING_ITEMS,
-    }
-}
 
 /// An item, or a stack of the same.
 #[derive(Clone, Debug, PartialEq)]
@@ -580,26 +566,5 @@ mod tests {
         };
         let stack = Stack::new(heavy, 2).unwrap();
         assert_eq!([stack.value(), stack.burden()], [u32::MAX; 2]);
-    }
-
-    #[test]
-    fn characters_start_with_stacks_that_fit() {
-        for item in starting_items(HeritageGroup::Aluvian as u32) {
-            let definition = temporary().into_iter().find(|d| d.class == item.class);
-            let stack = Stack::new(definition.unwrap(), item.amount.into());
-            assert!(stack.is_some(), "{item:?}");
-        }
-    }
-
-    #[test]
-    fn only_olthoi_start_without_a_token() {
-        let has_token = |heritage: HeritageGroup| {
-            let items = starting_items(heritage as u32);
-            items.iter().any(|item| item.class == PATHWARDEN_TOKEN)
-        };
-        assert!(has_token(HeritageGroup::Aluvian));
-        assert!(has_token(HeritageGroup::Undead));
-        assert!(!has_token(HeritageGroup::Olthoi));
-        assert!(!has_token(HeritageGroup::OlthoiAcid));
     }
 }

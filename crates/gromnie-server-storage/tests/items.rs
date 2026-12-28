@@ -265,6 +265,41 @@ async fn only_the_first_character_with_a_name_is_given_items() {
 
 const STARTING: [NewItem; 2] = [NewItem::new(PYREAL, 100), NewItem::new(APPLE, 5)];
 
+/// The clothes that players choose at creation are worn, and have their own color.
+#[tokio::test]
+async fn a_character_can_start_with_clothes_on() {
+    let slots = EquipMask::CHEST_UNDERWEAR | EquipMask::ABDOMEN_UNDERWEAR;
+    let color = Values {
+        palette: Some(14),
+        shade: Some(0.25),
+        icon: Some(0x0FEA),
+        ..Values::default()
+    };
+    let shirt = NewItem {
+        own: Own::new(color),
+        worn_in: Some(slots),
+        ..NewItem::new(SHIRT, 1)
+    };
+    for store in stores() {
+        let items = [shirt.clone(), NewItem::new(APPLE, 5)];
+        let created = create(&*store, "ari", "Ari", &items).await.unwrap();
+        let AddCharacter::Added(ari) = created else {
+            panic!("{created:?}");
+        };
+        let mut has = store.list_items(ari).await.unwrap();
+        has.sort_by_key(|item| item.id);
+        let [shirt, apples] = &has[..] else {
+            panic!("{has:?}");
+        };
+        assert_eq!((shirt.class, shirt.container), (SHIRT, 2));
+        assert_eq!(shirt.place, slots.bits());
+        let own = shirt.own.as_deref();
+        assert_eq!(own, Some("palette=14;icon=4074;shade=0.25"));
+        assert_eq!((apples.container, apples.place), (0, u32::MAX));
+        assert_eq!(apples.own, None);
+    }
+}
+
 #[tokio::test]
 async fn a_character_starts_with_items_only_if_it_is_new() {
     for store in stores() {
@@ -326,7 +361,10 @@ async fn all_stores_have_the_same_definitions() {
     let apple = definition(&store, APPLE).await;
     assert_eq!(store.find_definition("aPPle").unwrap(), apple);
     assert_eq!(store.find_definition("App").unwrap(), None);
-    assert_eq!(store.definition_names(2).unwrap(), ["Buckler", "Cloth Cap"]);
+    assert_eq!(
+        store.definition_names(2).unwrap(),
+        ["Buckler", "Round Shield"]
+    );
 }
 
 /// Real data can replace the temporary definitions, and what players have stays
@@ -1396,6 +1434,9 @@ async fn players_with_full_packs_can_trade() {
         mana: max,
         since: max,
         tinkers: max,
+        palette: max,
+        icon: max,
+        shade: Some(f32::MIN_POSITIVE),
         // Each of these takes more room in JSON
         tinkerer: Some("\"\\\u{1}".repeat(11).into()),
     };

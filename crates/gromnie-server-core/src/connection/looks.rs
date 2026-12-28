@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::Connection;
 use crate::appearance::{Appearance, CharacterSetup};
 use crate::experience::CharacterStats;
-use crate::items::Item;
-use crate::looks::Looks;
+use crate::items::{Item, NewItem};
+use crate::looks::ChosenClothes;
 use crate::looks::clothing::{Worn, worn_clothes};
 use crate::looks::tables::{Look, LookTable};
 use crate::looks::wardrobe::Wardrobe;
@@ -26,10 +26,10 @@ impl Connection {
         self.flow.wardrobe = Wardrobe::default();
         self.flow.wardrobe.hides_helm = !stats.client_options.shows_helm();
         let table = match &looks {
-            Some(looks) => {
+            Some(_) => {
                 let table = self.load_look_table(setup).await?;
-                if let Some(table) = &table {
-                    self.load_clothing(looks, table, &clothes).await?;
+                if table.is_some() {
+                    self.load_clothing(&clothes).await?;
                 }
                 table
             }
@@ -60,30 +60,38 @@ impl Connection {
         })
     }
 
-    /// Load what `clothes` look like, along with the clothes in `looks`, unless
-    /// that's known. It's an error if the store failed.
-    pub(super) async fn load_clothing(
-        &mut self,
-        looks: &Looks,
-        table: &LookTable,
-        clothes: &[Worn],
-    ) -> Result<(), ()> {
-        let missing = self.flow.wardrobe.missing(looks, table, clothes);
-        self.load_missing(missing).await
-    }
-
-    /// The character is about to have these `items`. Load what the clothes among
-    /// them that it wears look like. If the store fails, it can't wear them.
-    pub(super) async fn prepare_clothes(&mut self, items: &[Item]) -> Result<(), ()> {
-        let wardrobe = &self.flow.wardrobe;
-        let (Some(looks), Some(table)) = (&wardrobe.looks, &wardrobe.table) else {
-            return Ok(());
+    /// The clothes that a new character wears, in the colors that the player chose. It goes
+    /// without those that nobody can choose. It's an error if the store failed.
+    pub(super) async fn new_clothes(
+        &self,
+        setup: CharacterSetup,
+        chosen: &ChosenClothes,
+    ) -> Result<Vec<NewItem>, ()> {
+        let Some(table) = self.load_look_table(setup).await? else {
+            self.log("No clothes for the new character: this server has no looks");
+            return Ok(Vec::new());
         };
-        let missing = wardrobe.missing(looks, table, &worn_clothes(items));
-        self.load_missing(missing).await
+        let clothes = table.clothes(chosen);
+        let classes: Vec<u32> = clothes.iter().map(|it| it.class).collect();
+        let definitions = self.store.item_definitions(&classes).await;
+        let definitions = definitions.map_err(|err| {
+            self.log(&format!("STORE_ERROR item_definitions: {err}"));
+        })?;
+        let ids = definitions.iter().filter_map(|it| it.clothing_id).collect();
+        let looks = self.store.clothing(ids).await.map_err(|err| {
+            self.log(&format!("STORE_ERROR clothing: {err}"));
+        })?;
+        let items = clothes.iter().filter_map(|garment| {
+            let definition = definitions.iter().find(|it| it.class == garment.class)?;
+            garment.item(definition, &looks)
+        });
+        Ok(items.collect())
     }
 
-    async fn load_missing(&mut self, missing: Vec<u32>) -> Result<(), ()> {
+    /// Load what `clothes` look like, unless that's known. It's an error if the store
+    /// failed.
+    pub(super) async fn load_clothing(&mut self, clothes: &[Worn]) -> Result<(), ()> {
+        let missing = self.flow.wardrobe.missing(clothes);
         if missing.is_empty() {
             return Ok(());
         }
@@ -92,6 +100,16 @@ impl Connection {
         })?;
         self.flow.wardrobe.add(&missing, found);
         Ok(())
+    }
+
+    /// The character is about to have these `items`. Load what the clothes among
+    /// them that it wears look like. If the store fails, it can't wear them.
+    pub(super) async fn prepare_clothes(&mut self, items: &[Item]) -> Result<(), ()> {
+        let wardrobe = &self.flow.wardrobe;
+        if wardrobe.looks.is_none() || wardrobe.table.is_none() {
+            return Ok(());
+        }
+        self.load_clothing(&worn_clothes(items)).await
     }
 
     /// A swap took this. Whoever tells the client also has to show the new look.

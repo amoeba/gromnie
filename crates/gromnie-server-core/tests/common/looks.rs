@@ -6,7 +6,7 @@ use std::sync::Arc;
 use asheron_rs::messages::s2c::{ItemCreateObject, ItemObjDescEvent};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::ObjDesc;
-use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::clothing::{Clothing, Color, Dye};
 use gromnie_server_core::looks::tables::{Changes, Eyes, HairStyle, LookTable, Tables};
 
 use super::*;
@@ -149,32 +149,42 @@ pub fn table() -> LookTable {
             texture(0x0500_0040, 0x0500_0700),
             texture(0x0500_0040, 0x0500_0701),
         ],
-        hats: vec![HAT],
-        shirts: vec![0x1000_0099, SHIRT],
-        trousers: vec![TROUSERS],
-        shoes: vec![SHOES],
+        hat_classes: vec![COWL],
+        shirt_classes: vec![FLARED_SHIRT, LOOSE_SHIRT],
+        trousers_classes: vec![BAGGY_PANTS],
+        shoes_classes: vec![SHOES],
         clothing_colors: vec![2, 93],
     }
 }
 
 pub const CHEST: u8 = 9;
 pub const LEG: u8 = 1;
-pub const HAT: u32 = 0x1000_0002;
-pub const SHIRT: u32 = 0x1000_0003;
-pub const TROUSERS: u32 = 0x1000_0004;
-pub const SHOES: u32 = 0x1000_0005;
+
+/// The classes of what new characters can choose to wear, and the files that say what
+/// those look like. The one of the Flared Shirt isn't imported.
+pub const COWL: u32 = 119;
+pub const FLARED_SHIRT: u32 = 2588;
+pub const LOOSE_SHIRT: u32 = 2587;
+pub const BAGGY_PANTS: u32 = 2598;
+pub const SHOES: u32 = 132;
+pub const COWL_LOOK: u32 = 0x1000_000A;
+pub const LOOSE_SHIRT_LOOK: u32 = 0x1000_00FA;
+pub const BAGGY_PANTS_LOOK: u32 = 0x1000_00F3;
+pub const SHOES_LOOK: u32 = 0x1000_001F;
 
 /// The models of what the temporary items look like when they're worn.
 pub const CAP_MODEL: u32 = 0x901;
 pub const SHIRT_MODEL: u32 = 0x902;
 
-/// Replaces a part, and a texture on it. It has two shades of each color.
+/// Replaces a part, and a texture on it. It has two shades of each color. The icon has the
+/// number of the first, but starts with 0x06.
 pub fn garment(setup_id: u32, part: u8, model: u32, range: (u8, u8)) -> Clothing {
-    let dye = |first| {
-        vec![Dye {
+    let dye = |first| Color {
+        icon: first + 0x0200_0000,
+        dyes: vec![Dye {
             palettes: vec![first, first + 1],
             ranges: vec![range],
-        }]
+        }],
     };
     let changes = Changes {
         textures: vec![(part, 0x0500_0010, model + 0x0400_0000)],
@@ -197,11 +207,23 @@ pub fn tables() -> Tables {
     Tables {
         looks: [((UNDEAD, MALE), table())].into(),
         clothing: [
-            (HAT, garment(SKELETON_SETUP, HEAD, 0x0100_0801, (72, 8))),
+            (
+                COWL_LOOK,
+                garment(SKELETON_SETUP, HEAD, 0x0100_0801, (72, 8)),
+            ),
             // These fit the skeleton too, but don't say so.
-            (SHIRT, garment(UNDEAD_SETUP, CHEST, 0x0100_0802, (40, 24))),
-            (TROUSERS, garment(UNDEAD_SETUP, LEG, 0x0100_0803, (64, 8))),
-            (SHOES, garment(UNDEAD_SETUP, LEG, 0x0100_0804, (80, 12))),
+            (
+                LOOSE_SHIRT_LOOK,
+                garment(UNDEAD_SETUP, CHEST, 0x0100_0802, (40, 24)),
+            ),
+            (
+                BAGGY_PANTS_LOOK,
+                garment(UNDEAD_SETUP, LEG, 0x0100_0803, (64, 8)),
+            ),
+            (
+                SHOES_LOOK,
+                garment(UNDEAD_SETUP, LEG, 0x0100_0804, (80, 12)),
+            ),
             // The tables of the temporary items
             (
                 0x1000_0009,

@@ -257,7 +257,7 @@ mod tests {
     use super::*;
     use crate::fixtures::temporary;
     use crate::items::definitions;
-    use crate::looks::clothing::{Clothing, Dye};
+    use crate::looks::clothing::{Clothing, Color, Dye};
     use crate::looks::tables::Changes;
 
     /// Hooks of Evensong Settlement in the retail captures, without the opcode: on a wall,
@@ -364,7 +364,14 @@ mod tests {
         };
         let clothing = Clothing {
             fits: [(0x0200_00D3, changes)].into(),
-            colors: [(16, vec![dye])].into(),
+            colors: [(
+                16,
+                Color {
+                    icon: 0,
+                    dyes: vec![dye],
+                },
+            )]
+            .into(),
         };
         let look = clothing.describe(&cap);
         let hung = hung(cap);
@@ -398,7 +405,14 @@ mod tests {
         buckler.palette_template = Some(61);
         let clothing = Clothing {
             fits: [(0x0200_0162, changes)].into(),
-            colors: [(61, vec![dye])].into(),
+            colors: [(
+                61,
+                Color {
+                    icon: 0,
+                    dyes: vec![dye],
+                },
+            )]
+            .into(),
         };
         let look = clothing.describe(&buckler);
         let hung = hung(buckler);

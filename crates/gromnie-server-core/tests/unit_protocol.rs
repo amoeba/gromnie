@@ -256,7 +256,7 @@ fn parse_char_gen_result_reads_the_layout_of_protocol_xml() {
     // Coordination comes before quickness in the message.
     assert_eq!(parsed.attributes, [11, 12, 14, 13, 15, 16]);
     assert_eq!(parsed.skills, classes, "0 is for numbers without a skill");
-    let shoes = parsed.looks.unwrap().shoes;
+    let shoes = parsed.looks.unwrap().1.shoes;
     assert_eq!((shoes.style, shoes.palette_template), (13, 14));
     assert_eq!(shoes.hue.unwrap().get(), 0.5);
 }

@@ -131,6 +131,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
+| Healing kits of new characters who specialized Healing | 2 Handy Healing Kits, and 1 for those who only trained it | Always 1 (`starterGear.json`) | #530 |
+| Scarabs and tapers of new characters | 5 and 25, however many schools of magic they know | As many again for each school | #530 |
+| Food of new characters | An apple for Sho, a Viamont Toast for Viamontian, two loaves of bread for Gearknights, none for Lugian and Undead, and bread for the others | Bread for everyone | #530 |
 | Look of the Training Spadone | A palette of its own (0x04001D6C): 38 of 38 | Only a base palette | #520 |
 | Look of the Pathwarden Token | Other textures and another part than its model has: 309 of 309 | Plain | #520 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
