@@ -357,9 +357,10 @@ bar. Changes to these apply to the next character that's created.
 
 `effect` says what casting the spell does: 1 gives the caster points of `vital`, 7 moves them there from the caster's `from_vital`, 2 takes health from the
 target, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
-in `crates/gromnie-server-core/src/bolts.rs`. The target of 2, 3 and 4 is a monster, or a
-Player Killer Lite if the caster is one too. 5 changes one of the caster's skills or attributes, or the
-damage of any weapon that they hold, but not of bare hands, and 6 a monster's armor, by `points` for as many seconds as `lasts` says. `stat` and `stat_key`
+in `crates/gromnie-server-core/src/bolts.rs`. The target of 2, 3, 4 and 6 is a monster, or
+another player if both are Player Killers, or both Player Killers Lite. 5 changes one of the caster's skills or attributes, or the
+damage of any weapon that they hold, but not of bare hands, their armor, what one kind of damage does to them, or how fast their health comes back, by `points` for as many seconds as `lasts` says.
+6 changes one of the last three for the target, or their Strength or Magic Defense. 8 does the same as 1, and 9 the same as 5, for any player whom the caster may help, or the caster. `stat` and `stat_key`
 say what changes, and `category` which spells are of the same sort: they're the numbers that
 clients get, as in ACE. For a skill, `stat_key` is its number, for an attribute 1 to 6 (Strength, Endurance, Quickness, Coordination, Focus and Self), and for the damage of weapons it's
 360 (`WeaponAuraDamage`). Of several spells of a `category`, only the one with the most `power` works. `vital` and `from_vital` are 2 for health, 4 for stamina and 6 for mana. With an `effect` of 0, nobody can cast the spell, but items can have it: then `stat`, `stat_key` and `points` say what it does. The other columns
