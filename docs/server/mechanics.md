@@ -322,7 +322,8 @@ Players can own the 8 cottages of Evensong Settlement:
   take them out, and split and merge stacks across it. The same goes for what's in the
   pack there, and a pack can go in and out with its contents. What's in the chest stays
   there, also after a restart, until the house has a new owner. Attuned items can't go in,
-  nor can a pack with one.
+  nor can a pack with one. Examining the chest says whose it is, and how much it weighs
+  with everything in it.
 - **Who can use the chest:** the characters of the owner's account, and the guests who the
   owner lets. The owner can give and take that right by name, or for all guests at
   once. Someone who isn't a guest yet becomes one that way, as in ACE. An open house
@@ -376,9 +377,9 @@ What's still missing about the hooks:
 
 What's still missing about the chest:
 
-- Whoever examines it doesn't see how much its contents weigh.
 - The client isn't told when a player loses the right to use it while they look into it.
-  It still shows the contents until they close it, but they can't move anything.
+  It still shows the contents until they close it, but they can't move anything. How retail
+  told it isn't known: it's not in the captures, and ACE doesn't do it either.
 
 ### Looks
 

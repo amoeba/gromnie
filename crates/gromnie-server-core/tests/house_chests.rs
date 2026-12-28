@@ -4,7 +4,9 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{Command, GameAction, GameEvent, PropertyString, Sound, WeenieError};
+use asheron_rs::enums::{
+    Command, GameAction, GameEvent, PropertyInt, PropertyString, Sound, WeenieError,
+};
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use common::allegiance::{events, texts, word, words};
 use common::houses::*;
@@ -552,4 +554,42 @@ async fn examining_it_says_whose_it_is() {
     let info: ItemSetAppraiseInfo = read(&events(&received, EXAMINED)[0]);
     let texts = info.string_properties.unwrap().table;
     assert_eq!(texts[&PropertyString::Use], "Use this item to close it.");
+}
+
+#[tokio::test]
+async fn examining_it_says_how_much_it_weighs_with_its_contents() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let give = [(APPLE, 5), (PACK, 1), (BREAD, 3)];
+    let [apples, pack, bread] = settlement.give("Ari", &give).await[..] else {
+        unreachable!()
+    };
+    go_to_chest(&mut ari, &settlement).await;
+    open(&mut ari, &settlement).await;
+    assert_eq!(weight(&mut ari).await, 6000);
+    put(&mut ari, &settlement, apples, CHEST).await;
+    let with_apples = weight(&mut ari).await;
+    let burden = |class| {
+        let store = &settlement.store;
+        async move { store.item_definitions(&[class]).await.unwrap()[0].burden }
+    };
+    let apples = 5 * burden(APPLE).await;
+    assert_eq!(with_apples, 6000 + apples);
+    // What's in a pack counts, too.
+    put(&mut ari, &settlement, bread, pack).await;
+    put(&mut ari, &settlement, pack, CHEST).await;
+    let pack = burden(PACK).await + 3 * burden(BREAD).await;
+    // Whoever may not use it can see that as well.
+    let mut bo = settlement.visitor("Bo", FRONT).await;
+    go_to_chest(&mut bo, &settlement).await;
+    for visitor in [&mut ari, &mut bo] {
+        assert_eq!(weight(visitor).await, 6000 + apples + pack);
+    }
+}
+
+async fn weight(visitor: &mut Visitor) -> u32 {
+    let received = visitor.act(EXAMINE, &[CHEST]).await;
+    let info: ItemSetAppraiseInfo = read(&events(&received, EXAMINED)[0]);
+    let numbers = info.int_properties.unwrap().table;
+    numbers[&PropertyInt::EncumbranceVal].try_into().unwrap()
 }
