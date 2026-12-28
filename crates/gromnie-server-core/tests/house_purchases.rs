@@ -14,7 +14,7 @@ use asheron_rs::messages::s2c::{
     CommunicationTextboxString, ItemCreateObject, MovementSetObjectMovement,
 };
 use asheron_rs::types::MovementData;
-use common::allegiance::{events, texts, word, words};
+use common::allegiance::{PLAYER_DESCRIPTION, events, texts, word, words};
 use common::houses::*;
 use common::items::read;
 use common::*;
@@ -274,6 +274,38 @@ async fn the_next_house_has_to_wait() {
     assert_eq!(errors(&received), [error]);
     settlement.server.wait(60);
     assert!(bought(&ari.buy(CRYSTAL, &items).await));
+}
+
+/// The client works out from this when the account can buy another house. In the captures, it
+/// stayed after the house was given up, and all characters of the account had it, although
+/// some only got it right after their description.
+#[tokio::test]
+async fn players_are_told_when_they_last_bought_a_house() {
+    let time_in = |received: &[Received]| {
+        let description = &events(received, PLAYER_DESCRIPTION)[0];
+        let count = usize::from(u16::from_le_bytes([description[8], description[9]]));
+        let mut ints = description[12..].chunks(8).take(count);
+        let key = PropertyInt::HousePurchaseTimestamp as u32;
+        ints.find(|int| word(int, 0) == key).map(|int| word(int, 4))
+    };
+    let settlement = Settlement::new();
+    let other = settlement.add("Ari", "Ari Two", 1, ROAD).await;
+    let mut ari = settlement.owner("Ari").await;
+    let bought_at = settlement.server.now() as u32;
+    ari.player.log_off().await;
+    let (mut ari, received) = settlement.enter("Ari", ari.id).await;
+    assert_eq!(time_in(&received), Some(bought_at));
+
+    ari.act(ABANDON, &[]).await;
+    ari.player.log_off().await;
+    for id in [ari.id, other] {
+        let (mut player, received) = settlement.enter("Ari", id).await;
+        assert_eq!(time_in(&received), Some(bought_at));
+        player.player.log_off().await;
+    }
+    let bo = settlement.add("Bo", "Bo", 1, ROAD).await;
+    let (_, received) = settlement.enter("Bo", bo).await;
+    assert_eq!(time_in(&received), None);
 }
 
 #[tokio::test]

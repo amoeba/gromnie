@@ -82,14 +82,14 @@ pub(super) fn push_u16(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-/// `now` is in milliseconds.
+/// `others` are numbers that aren't in the stats. `now` is in milliseconds.
 pub(crate) fn encode_login_player_description(
     name: &str,
     stats: &CharacterStats,
     age: u32,
     setup: CharacterSetup,
-    allegiance_rank: u32,
     items: &Inventory,
+    others: Vec<(PropertyInt, i32)>,
     now: u64,
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
@@ -111,8 +111,6 @@ pub(crate) fn encode_login_player_description(
             PropertyInt::PlayerKillerStatus as u32,
             KillerStatus::of(stats, age).number(),
         ),
-        // Retail sends it even if it's 0.
-        (PropertyInt::AllegianceRank as u32, allegiance_rank as i32),
         (
             PropertyInt::EncumbranceVal as u32,
             total_burden(items.items().iter()),
@@ -123,6 +121,7 @@ pub(crate) fn encode_login_player_description(
         let deaths = vitae::properties(&stats.deaths).into_iter();
         int_props.extend(deaths.map(|(key, value)| (key as u32, value)));
     }
+    int_props.extend(others.into_iter().map(|(key, value)| (key as u32, value)));
     let int64_props: [(u32, i64); 2] = [
         (
             PropertyInt64::TotalExperience as u32,
@@ -398,13 +397,22 @@ impl Connection {
         items: &Inventory,
     ) -> Vec<Vec<u8>> {
         self.flow.toll = Toll::of(stats);
+        // Retail sent the rank even if it's 0.
+        let mut others = vec![(
+            PropertyInt::AllegianceRank,
+            self.flow.allegiance_rank as i32,
+        )];
+        if let Some(time) = self.flow.last_house_purchase {
+            let time = i32::try_from(time).unwrap_or(i32::MAX);
+            others.push((PropertyInt::HousePurchaseTimestamp, time));
+        }
         let payload = encode_login_player_description(
             name,
             stats,
             age,
             setup,
-            self.flow.allegiance_rank,
             items,
+            others,
             self.milliseconds(),
         );
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
