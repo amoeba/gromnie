@@ -151,8 +151,8 @@ impl Connection {
         }
     }
 
-    /// The same as `is_busy`, but not for crafting, eating, healing and `/die`. This also keeps the character
-    /// from recalling and from getting ready to fight, as in ACE.
+    /// The same as `is_busy`, but not for crafting, eating, healing and `/die`. This also
+    /// keeps the character from recalling and from getting ready to fight, as in ACE.
     pub(super) fn is_occupied(&self) -> bool {
         self.has_lasting_task() || self.is_falling()
     }
