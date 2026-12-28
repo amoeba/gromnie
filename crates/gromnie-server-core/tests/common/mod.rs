@@ -1084,7 +1084,7 @@ impl Player {
 /// What comes of `future`. Panics if it waits for more than 5 seconds, such as for something
 /// that `FlakyStore::start` paused.
 pub fn finish_soon<T>(future: impl Future<Output = T>) -> T {
-    let mut future = std::pin::pin!(future);
+    let mut future = std::pin::pin!(tokio::task::unconstrained(future));
     let mut context = Context::from_waker(Waker::noop());
     for _ in 0..5000 {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
