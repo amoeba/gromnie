@@ -20,7 +20,6 @@ use super::Connection;
 use super::errands::Task;
 use crate::appearance::body_for;
 use crate::fixtures::Kind;
-use crate::looks::tables::plain_description;
 use crate::movement::{INSTANCE_SEQUENCE, Position};
 use crate::npcs::Npc;
 use crate::protocol;
@@ -77,8 +76,6 @@ pub(super) struct Creature<'a> {
     pub(super) radar_color: Option<RadarColor>,
 }
 
-/// TODO: They're all bare, because their definitions don't say anything about
-/// looks and clothes yet.
 fn describe(npc: &Npc) -> ItemCreateObject {
     let body = body_for(npc.setup.heritage_group, npc.setup.gender);
     let mut state = PhysicsState::REPORT_COLLISION
@@ -102,7 +99,7 @@ fn describe(npc: &Npc) -> ItemCreateObject {
         class: npc.class,
         name: &npc.name,
         icon: ICON,
-        looks: plain_description(),
+        looks: npc.looks.description(),
         setup: npc.setup.setup_id,
         motions: body.motion_table_id,
         sounds: body.sound_table_id,
