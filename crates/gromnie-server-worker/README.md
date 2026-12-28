@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Scroll of Heal Self (1556), Scroll of Imperil Other (1778), Scroll of Drain Health Other I (1859), Scroll of Invulnerability Self (1585), Aura of Blood Drinker Self (1588) and Scroll of Shock Wave (1641), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -179,6 +179,11 @@ and `npc_placements` where they stand. The server reads both once, when the firs
 player enters, so changes need a restart. Those that are there are temporary: a
 restart puts them back, unless you set `temporary` to 0 on the rows you change.
 `crates/gromnie-server-core/src/npcs.rs` says what the columns mean.
+
+`npc_palettes`, `npc_textures` and `npc_parts` have an NPC's colors, textures and parts
+of the body, by its class. An NPC without any rows there looks like the bare body of its
+heritage and gender. `crates/gromnie-server-core/src/npc_looks.rs` says what the columns
+mean.
 
 An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 `vendor_goods`, by the class of the item. `buy_rate` is how much of an item's value

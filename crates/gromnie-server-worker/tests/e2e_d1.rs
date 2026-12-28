@@ -1507,9 +1507,7 @@ async fn worker_d1_shows_the_npcs_and_monsters() {
 
     let (worker, port) = start("near");
     let (client, mut events, _) = enter(port, "ari", "Ari").await;
-    // The scriveners are too far away.
     let npcs = npcs::temporary().map(|npc| (npc.id, npc.name));
-    let npcs = &npcs[..5];
     let monsters = monsters::all().into_iter();
     let monsters = monsters.map(|monster| (monster.id, monster.name));
     let mut expected = npcs.to_vec();
