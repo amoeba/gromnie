@@ -7,6 +7,9 @@
 //! Several spells of the same category can be there at once, but only one of them works:
 //! the strongest, and of those the newest (ACE's `GetEnchantmentsTopLayer` in
 //! `PropertiesEnchantmentRegistryExtensions.cs`). When it ends, the next one works again.
+//!
+//! Spells of items work for as long as someone wears these, see `connection::item_spells`.
+//! They follow from what the character wears, so the store doesn't have them.
 
 use std::collections::BTreeMap;
 
@@ -111,6 +114,14 @@ impl Enchantment {
             change: spell.change(),
         }
     }
+
+    /// A spell of an item that someone wears. It has no end of its own.
+    pub(crate) fn worn(spell: &SpellRecord, item: u32) -> Self {
+        Self {
+            until: None,
+            ..Self::cast(spell, item, 0)
+        }
+    }
 }
 
 /// How a new spell gets along with the others of its category, as players read it.
@@ -118,7 +129,7 @@ impl Enchantment {
 pub(crate) enum Standing {
     /// There's no other.
     Alone,
-    /// The same one from the same caster begins again.
+    /// The same one works already.
     Refreshes,
     /// It works now instead of this spell.
     Surpasses(u16),
@@ -134,6 +145,10 @@ pub struct Enchantments {
     vitae: u8,
     #[serde(default)]
     spells: Vec<Enchantment>,
+    /// The spells of what the character wears, whose casters are the items. Only the world
+    /// knows them.
+    #[serde(skip)]
+    worn: Vec<Enchantment>,
 }
 
 impl Enchantments {
@@ -146,8 +161,18 @@ impl Enchantments {
         self.vitae = percent.min(100);
     }
 
-    pub(crate) fn spells(&self) -> &[Enchantment] {
-        &self.spells
+    /// Also those of items.
+    pub(crate) fn spells(&self) -> impl Iterator<Item = &Enchantment> {
+        self.spells.iter().chain(&self.worn)
+    }
+
+    pub(crate) fn worn(&self) -> &[Enchantment] {
+        &self.worn
+    }
+
+    /// Replace the spells of items by these.
+    pub(crate) fn set_worn(&mut self, worn: Vec<Enchantment>) {
+        self.worn = worn;
     }
 
     /// Begin a spell. Returns it with its layer, and how it gets along with the others.
@@ -159,18 +184,46 @@ impl Enchantments {
         let is_same = |it: &Enchantment| it.spell == new.spell && it.caster == new.caster;
         let old = self.spells.iter().position(is_same);
         let old = old.map(|index| self.spells.remove(index));
-        let same = self.spells.iter().filter(|it| it.spell == new.spell);
-        let top = same.map(|it| it.layer).max().unwrap_or(0);
-        new.layer = old.as_ref().map_or(top.saturating_add(1), |old| old.layer);
-        let strongest = self.working(|it| it.category == new.category).next();
-        let standing = match strongest {
-            Some(other) if other.power > new.power => Standing::SurpassedBy(other.spell),
-            _ if old.is_some() => Standing::Refreshes,
-            Some(other) => Standing::Surpasses(other.spell),
-            None => Standing::Alone,
+        let next = self.next_layer(new.spell);
+        new.layer = old.as_ref().map_or(next, |old| old.layer);
+        let standing = match self.standing(&new) {
+            Standing::Alone | Standing::Surpasses(_) if old.is_some() => Standing::Refreshes,
+            standing => standing,
         };
         self.spells.push(new.clone());
         (new, standing)
+    }
+
+    /// Begin a spell of an item that the character puts on. Returns the same as `add`.
+    pub(crate) fn wear(&mut self, mut new: Enchantment) -> (Enchantment, Standing) {
+        new.layer = self.next_layer(new.spell);
+        let standing = self.standing(&new);
+        self.worn.push(new.clone());
+        (new, standing)
+    }
+
+    /// End the spells of items for which this is false. Returns them.
+    pub(crate) fn keep_worn(&mut self, works: impl Fn(u32) -> bool) -> Vec<Enchantment> {
+        self.worn.extract_if(.., |it| !works(it.caster)).collect()
+    }
+
+    /// How a spell that isn't there yet gets along with the others. In the captures, the same
+    /// spell from someone or something else was refreshed too, 7,197 of 7,203 times, although
+    /// it got a layer of its own.
+    fn standing(&self, new: &Enchantment) -> Standing {
+        match self.working(|it| it.category == new.category).next() {
+            Some(other) if other.power > new.power => Standing::SurpassedBy(other.spell),
+            Some(other) if other.spell == new.spell => Standing::Refreshes,
+            Some(other) => Standing::Surpasses(other.spell),
+            None => Standing::Alone,
+        }
+    }
+
+    /// The layer for another spell with this number.
+    fn next_layer(&self, spell: u16) -> u16 {
+        let same = self.spells().filter(|it| it.spell == spell);
+        let top = same.map(|it| it.layer).max().unwrap_or(0);
+        top.saturating_add(1)
     }
 
     /// Take away the spells that ran out by the time that the character has been played
@@ -186,7 +239,8 @@ impl Enchantments {
     }
 
     /// The character dies, which ends all spells that would have ended some time, but
-    /// leaves the vitae. Returns whether there were any.
+    /// leaves the vitae and the spells of items. Retail's client did the same by itself, and
+    /// in the captures, those of items weren't sent again until someone put these on again. Returns whether there were any.
     pub(crate) fn purge(&mut self) -> bool {
         let ended = self.spells.extract_if(.., |it| it.until.is_some());
         ended.count() > 0
@@ -225,7 +279,7 @@ impl Enchantments {
     fn working(&self, is_one: impl Fn(&Enchantment) -> bool) -> impl Iterator<Item = &Enchantment> {
         let mut working = BTreeMap::new();
         // The newest come last.
-        for it in self.spells.iter().filter(|it| is_one(it)) {
+        for it in self.spells().filter(|it| is_one(it)) {
             let best = working.entry(it.category).or_insert(it);
             if it.power >= best.power {
                 *best = it;
@@ -303,11 +357,55 @@ mod tests {
         let mut add = |caster| enchantments.add(cast(&focus(10, 10), caster, 0));
         assert_eq!((add(1).0.layer, add(2).0.layer), (1, 2));
         let (third, standing) = add(3);
-        assert_eq!((third.layer, standing), (3, Standing::Surpasses(10)));
+        assert_eq!((third.layer, standing), (3, Standing::Refreshes));
         let (again, standing) = add(1);
         assert_eq!((again.layer, standing), (1, Standing::Refreshes));
-        assert_eq!(enchantments.spells().len(), 3);
+        assert_eq!(enchantments.spells().count(), 3);
         assert_eq!(enchantments.attribute(4, 100), 110);
+    }
+
+    #[test]
+    fn spells_of_items_get_along_with_the_others() {
+        const FOCUS: usize = 4;
+        const HELM: u32 = 0x8000_0001;
+        const ROBE: u32 = 0x8000_0002;
+        let worn = |id, power, item| Enchantment::worn(&focus(id, power), item);
+        let mut enchantments = Enchantments::default();
+        enchantments.add(cast(&focus(10, 10), 1, 0));
+        let (helm, standing) = enchantments.wear(worn(20, 20, HELM));
+        assert_eq!((helm.layer, standing), (1, Standing::Surpasses(10)));
+        let (robe, standing) = enchantments.wear(worn(20, 20, ROBE));
+        assert_eq!((robe.layer, standing), (2, Standing::Refreshes));
+        assert_eq!(enchantments.attribute(FOCUS, 100), 120);
+        // The other way round
+        let (_, standing) = enchantments.add(cast(&focus(10, 10), 1, 0));
+        assert_eq!(standing, Standing::SurpassedBy(20));
+        let (own, standing) = enchantments.add(cast(&focus(30, 30), 1, 0));
+        assert_eq!((own.layer, standing), (1, Standing::Surpasses(20)));
+        let (_, standing) = enchantments.wear(worn(5, 5, ROBE));
+        assert_eq!(standing, Standing::SurpassedBy(30));
+
+        assert!(enchantments.purge());
+        assert_eq!(
+            enchantments.attribute(FOCUS, 100),
+            120,
+            "not those of items"
+        );
+        let ended = enchantments.keep_worn(|item| item == HELM);
+        let ended: Vec<_> = ended.iter().map(|it| (it.spell, it.layer)).collect();
+        assert_eq!(ended, [(20, 2), (5, 1)]);
+        assert_eq!(enchantments.attribute(FOCUS, 100), 120);
+        assert_eq!(enchantments.keep_worn(|_| false), [helm]);
+        assert_eq!(enchantments, Enchantments::default());
+    }
+
+    #[test]
+    fn spells_of_items_are_not_stored() {
+        let mut enchantments = Enchantments::default();
+        enchantments.wear(Enchantment::worn(&focus(10, 10), 0x8000_0001));
+        let stored = serde_json::to_string(&enchantments).unwrap();
+        let stored: Enchantments = serde_json::from_str(&stored).unwrap();
+        assert_eq!(stored, Enchantments::default());
     }
 
     #[test]
@@ -403,6 +501,9 @@ mod tests {
         assert!(!enchantments.purge());
         enchantments.add(cast(&invulnerability(), 1, 0));
         assert!(enchantments.purge());
-        assert_eq!((enchantments.spells(), enchantments.vitae()), (&[][..], 5));
+        assert_eq!(
+            (enchantments.spells().count(), enchantments.vitae()),
+            (0, 5)
+        );
     }
 }

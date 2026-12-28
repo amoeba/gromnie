@@ -339,7 +339,7 @@ impl Spellbook {
 /// items have.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 25] {
+pub fn temporary() -> [SpellRecord; 31] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -372,6 +372,12 @@ pub fn temporary() -> [SpellRecord; 25] {
         (1664, "Stamina to Health Self I", Life, Trained),
         (1676, "Stamina to Mana Self I", Life, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
+        (1328, "Strength Self II", Creature, Trained),
+        (1350, "Endurance Self II", Creature, Trained),
+        (1374, "Coordination Self II", Creature, Trained),
+        (1398, "Quickness Self II", Creature, Trained),
+        (1422, "Focus Self II", Creature, Trained),
+        (1446, "Willpower Self II", Creature, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -401,7 +407,8 @@ pub fn temporary() -> [SpellRecord; 25] {
 /// another have those of Heal Self I, which fits 668 casts: 0.37 or 0.38, then 1.15 to 1.24.
 ///
 /// For a spell that only items have, it's what the spell changes. In the captures, the armor of
-/// items with Impenetrability II was 50 better while it worked.
+/// items with Impenetrability II was 50 better while it worked, and clients were told that each
+/// attribute was 15 better.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{Bolt, DrainHealth, EnchantSelf, Harm, Imperil, MoveOwn, RestoreSelf};
@@ -448,7 +455,37 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 10.0,
             ..spell
         };
+    let of_items = |attribute: AttributeId, category: SpellCategory, spell| SpellRecord {
+        power: 50,
+        category: category as u16,
+        stat: (EnchantmentTypeFlags::ATTRIBUTE
+            | EnchantmentTypeFlags::SINGLE_STAT
+            | EnchantmentTypeFlags::ADDITIVE
+            | EnchantmentTypeFlags::BENEFICIAL)
+            .bits(),
+        stat_key: attribute as u32,
+        points: 15.0,
+        ..spell
+    };
     match spell.id {
+        1328 => of_items(AttributeId::Strength, SpellCategory::StrengthRaising, spell),
+        1350 => of_items(
+            AttributeId::Endurance,
+            SpellCategory::EnduranceRaising,
+            spell,
+        ),
+        1374 => of_items(
+            AttributeId::Coordination,
+            SpellCategory::CoordinationRaising,
+            spell,
+        ),
+        1398 => of_items(
+            AttributeId::Quickness,
+            SpellCategory::QuicknessRaising,
+            spell,
+        ),
+        1422 => of_items(AttributeId::Focus, SpellCategory::FocusRaising, spell),
+        1446 => of_items(AttributeId::Self_, SpellCategory::SelfRaising, spell),
         6 => SpellRecord {
             mana: 15,
             script: HEALTH_UP,

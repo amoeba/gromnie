@@ -2,14 +2,18 @@
 //!
 //! What's here is from retail captures of January 2017, unless it says otherwise.
 //!
-//! TODO: Spells that work on whoever wears the item.
+//! TODO: Spells that change something else than an attribute of whoever wears the item, such as
+//! the trinket's, which gives more experience.
 
 use std::time::Duration;
 
-use asheron_rs::enums::{ChatFragmentType, SkillId, Sound, WeenieError};
+use asheron_rs::enums::{ChatFragmentType, GameEvent, SkillId, Sound, WeenieError};
+use asheron_rs::gameevents::{MagicDispelEnchantment, MagicUpdateEnchantment};
 
 use super::Connection;
+use super::enchantments::{layered, to_client};
 use super::waking::time_left;
+use crate::enchantments::Enchantment;
 use crate::experience::CharacterStats;
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack};
@@ -84,6 +88,7 @@ impl Connection {
     /// The spells of an item that someone wears. `None` if they don't work.
     pub(super) async fn item_spells(
         &self,
+        item: u32,
         stack: &Stack,
     ) -> Result<Option<ItemSpells>, StoreError> {
         let (Some(mana), Some((_, max_mana))) = (stack.mana_in_use(), stack.mana()) else {
@@ -93,14 +98,19 @@ impl Connection {
             name: stack.definition.name.clone(),
             armor: 0,
             spells: Vec::new(),
+            on_wearer: Vec::new(),
             mana,
             max_mana,
             knows_low: false,
         };
         for id in stack.definition.spells() {
-            let spell = self.world.spell(&*self.store, id).await?;
-            let change = spell.map(|spell| spell.change());
-            if let Some(change) = change.filter(|it| it.is_of_item_armor()) {
+            let Some(spell) = self.world.spell(&*self.store, id).await? else {
+                continue;
+            };
+            let change = spell.change();
+            if change.is_of_attribute() {
+                found.on_wearer.push(Enchantment::worn(&spell, item));
+            } else if change.is_of_item_armor() {
                 // No item has two of these, of which only the stronger one would work.
                 let points = u32::try_from(change.points).unwrap_or(0);
                 found.armor = found.armor.max(points);
@@ -124,7 +134,7 @@ impl Connection {
             if item.stack.mana().is_none_or(|(mana, _)| mana == 0) {
                 continue;
             }
-            match self.item_spells(&item.stack).await {
+            match self.item_spells(item.id, &item.stack).await {
                 Ok(spells) => working.extend(spells.map(|spells| (item.id, spells))),
                 Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
             }
@@ -148,7 +158,7 @@ impl Connection {
             return Vec::new();
         }
         let news = self.presence.as_ref().map(|it| it.take_mana_news(now));
-        let mut outputs = Vec::new();
+        let mut outputs = self.end_worn_spells();
         for ManaNews { item, name, is_out } in news.unwrap_or_default() {
             let state = if is_out { "out of" } else { "low on" };
             let text = format!("Your {name} is {state} Mana.");
@@ -203,14 +213,61 @@ impl Connection {
         })
     }
 
-    /// The spells of an item that the character just put on work from now on.
-    pub(super) fn begin_item_spells(&mut self, id: u32, spells: ItemSpells) {
+    /// The spells of an item that the character just put on work from now on. Returns what the
+    /// client is told about those that work on the character.
+    pub(super) async fn begin_item_spells(&mut self, id: u32, spells: ItemSpells) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let (name, on_wearer) = (spells.name.clone(), spells.on_wearer.clone());
+        let mut begun = Vec::new();
         if let Some(presence) = &self.presence {
             presence.begin_item_spells(id, spells);
+            begun = presence.enchant_wearer(now, on_wearer);
         }
         let watched = self.watched_mana.as_mut().filter(|it| it.item == id);
         if let Some(watched) = watched {
-            watched.repeat((self.now_fn)());
+            watched.repeat(now);
+        }
+        let mut outputs = Vec::new();
+        for (enchantment, standing) in begun {
+            let content = MagicUpdateEnchantment {
+                enchantment: to_client(&enchantment, 0),
+            };
+            outputs.extend(self.build_event(GameEvent::MagicUpdateEnchantment, &content));
+            match self.world.spell(&*self.store, enchantment.spell).await {
+                Ok(Some(spell)) => {
+                    let suffix = self.describe_standing(&spell, standing).await;
+                    let text = format!("{name} cast {} on you{suffix}", spell.name);
+                    outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
+                }
+                // The operator can have removed it since.
+                Ok(None) => {}
+                Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
+            }
+        }
+        outputs
+    }
+
+    /// End the spells of items that the character doesn't wear anymore, or that have no mana
+    /// left. Retail told the client before anything else about that, and the player nothing.
+    pub(super) fn end_worn_spells(&mut self) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let ended = self.presence.as_ref().map(|it| it.end_worn_spells(now));
+        let mut outputs = Vec::new();
+        for spell in ended.unwrap_or_default() {
+            let content = MagicDispelEnchantment {
+                spell_id: layered(spell.spell, spell.layer),
+            };
+            outputs.extend(self.build_event(GameEvent::MagicDispelEnchantment, &content));
+        }
+        outputs
+    }
+
+    /// Add the spells of what the character wears to stats from the store, which doesn't know
+    /// them.
+    pub(super) fn add_worn_spells(&self, character_id: u32, stats: &mut CharacterStats) {
+        let (own, _) = self.actor_identity();
+        if let Some(presence) = self.presence.as_ref().filter(|_| character_id == own) {
+            stats.enchantments.set_worn(presence.worn_spells());
         }
     }
 }

@@ -99,7 +99,10 @@ impl Presence {
             let earned = state.earned.get(&self.character);
             let earned = earned.cloned().unwrap_or_default();
             state.change_stats(now, self.character, |known| {
+                let worn = known.enchantments.worn().to_vec();
                 *known = stats.clone();
+                // The store never knows about these.
+                known.enchantments.set_worn(worn);
                 // The store doesn't know about these yet.
                 earned.weaken(known);
             });

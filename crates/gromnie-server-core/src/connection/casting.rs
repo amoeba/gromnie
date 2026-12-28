@@ -307,7 +307,11 @@ impl Connection {
     }
 
     /// How the text about a spell that lasts goes on, because of others of its category.
-    async fn describe_standing(&mut self, spell: &SpellRecord, standing: Standing) -> String {
+    pub(super) async fn describe_standing(
+        &mut self,
+        spell: &SpellRecord,
+        standing: Standing,
+    ) -> String {
         let (words, other) = match standing {
             Standing::Alone => return String::new(),
             Standing::Refreshes => return refreshing(&spell.name),

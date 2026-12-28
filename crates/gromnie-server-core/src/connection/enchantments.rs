@@ -99,7 +99,7 @@ impl Connection {
     }
 }
 
-fn layered(spell: u16, layer: u16) -> LayeredSpellId {
+pub(super) fn layered(spell: u16, layer: u16) -> LayeredSpellId {
     LayeredSpellId {
         id: SpellId(spell),
         layer,
@@ -107,7 +107,7 @@ fn layered(spell: u16, layer: u16) -> LayeredSpellId {
 }
 
 /// For a character that has been played for `age` seconds.
-fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
+pub(super) fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
     let Change { key, points, .. } = enchantment.change;
     let duration = f64::from(enchantment.duration);
     // Retail sent these for a spell without an end.
@@ -171,7 +171,7 @@ pub(super) fn vitae_to_client(percent: u8) -> EnchantmentData {
 
 /// All of them, for Login_PlayerDescription. `None` if there aren't any.
 pub(super) fn registry(enchantments: &Enchantments, age: u32) -> Option<EnchantmentRegistry> {
-    let list = enchantments.spells().iter();
+    let list = enchantments.spells();
     let list: Vec<_> = list.map(|it| to_client(it, age)).collect();
     let vitae = (enchantments.vitae() > 0).then(|| vitae_to_client(enchantments.vitae()));
     // asheron-rs calls the lists those of life and creature spells, but in the 2013

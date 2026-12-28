@@ -1,6 +1,9 @@
 //! The items whose spells work, as someone wears them, and the mana that this takes.
 
+use std::collections::BTreeSet;
+
 use super::{Presence, World};
+use crate::enchantments::{Enchantment, Standing};
 use crate::items::Mana;
 
 /// An item whose spells work.
@@ -12,6 +15,8 @@ pub(crate) struct ItemSpells {
     pub(crate) armor: u32,
     /// The numbers of those that do something to the item itself.
     pub(crate) spells: Vec<u16>,
+    /// Those that work on whoever wears it.
+    pub(crate) on_wearer: Vec<Enchantment>,
     pub(crate) mana: Mana,
     /// How much a new one has.
     pub(crate) max_mana: u32,
@@ -45,13 +50,60 @@ impl World {
 
 impl Presence {
     /// The spells of an item that the character wears work from now on, until it takes the
-    /// item off or the mana is gone.
+    /// item off or the mana is gone. `enchant_wearer` begins those that work on the character.
     pub(crate) fn begin_item_spells(&self, id: u32, spells: ItemSpells) {
         let mut state = self.world();
         let sessions = state.as_mut().map(|state| &mut state.sessions);
         if let Some(session) = sessions.and_then(|it| it.get_mut(&self.character)) {
             session.item_spells.insert(id, spells);
         }
+    }
+
+    /// Spells of an item that the character wears begin to work on it. Returns them with their
+    /// layers, and how they get along with the others.
+    pub(crate) fn enchant_wearer(
+        &self,
+        now: f64,
+        spells: Vec<Enchantment>,
+    ) -> Vec<(Enchantment, Standing)> {
+        let mut begun = Vec::new();
+        if let Some(mut state) = self.world() {
+            state.change_stats(now, self.character, |stats| {
+                let new = spells.into_iter().map(|it| stats.enchantments.wear(it));
+                begun.extend(new);
+            });
+        }
+        begun
+    }
+
+    /// End the spells on the character whose items it doesn't wear anymore, or which have no
+    /// mana left. Returns them.
+    pub(crate) fn end_worn_spells(&self, now: f64) -> Vec<Enchantment> {
+        let mut ended = Vec::new();
+        let Some(mut state) = self.world() else {
+            return ended;
+        };
+        let Some(session) = state.sessions.get(&self.character) else {
+            return ended;
+        };
+        let working: BTreeSet<u32> = session.item_spells.keys().copied().collect();
+        let mut worn = session.details.stats.enchantments.worn().iter();
+        if worn.all(|it| working.contains(&it.caster)) {
+            return ended;
+        }
+        state.change_stats(now, self.character, |stats| {
+            ended = stats.enchantments.keep_worn(|item| working.contains(&item));
+        });
+        ended
+    }
+
+    /// The spells of items that work on the character.
+    pub(crate) fn worn_spells(&self) -> Vec<Enchantment> {
+        let state = self.world();
+        let session = state
+            .as_ref()
+            .and_then(|it| it.sessions.get(&self.character));
+        session.map_or_else(Vec::new, |it| it.details.stats.enchantments.worn().to_vec())
     }
 
     /// The spells of an item, if the character wears it, or if someone in sight has it in

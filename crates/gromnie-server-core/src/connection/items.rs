@@ -798,7 +798,7 @@ impl Connection {
                     match works {
                         Ok(()) => {
                             if let Some(spells) = spells {
-                                self.begin_item_spells(id, spells);
+                                outputs.extend(self.begin_item_spells(id, spells).await);
                             }
                         }
                         // The character wears it anyway.
@@ -868,7 +868,7 @@ impl Connection {
         let Some(put_on) = PutOn::new(&item.stack, &stats, age) else {
             return Ok(None);
         };
-        let spells = self.item_spells(&put_on.stack).await.map_err(|err| {
+        let spells = self.item_spells(id, &put_on.stack).await.map_err(|err| {
             self.log(&format!("STORE_ERROR spells: {err}"));
             WeenieError::ActionCancelled
         })?;
@@ -952,7 +952,11 @@ impl Connection {
         character_id: u32,
     ) -> Result<CharacterStats, WeenieError> {
         match self.store.get_stats(character_id).await {
-            Ok(stats) => Ok(stats.unwrap_or_else(CharacterStats::new)),
+            Ok(stats) => {
+                let mut stats = stats.unwrap_or_else(CharacterStats::new);
+                self.add_worn_spells(character_id, &mut stats);
+                Ok(stats)
+            }
             Err(err) => {
                 self.log(&format!("STORE_ERROR get_stats({character_id}): {err}"));
                 Err(WeenieError::ActionCancelled)
@@ -1015,6 +1019,7 @@ impl Connection {
         if coins != old.coins() {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
+        outputs.extend(self.end_worn_spells());
         Ok((outputs, moved))
     }
 
