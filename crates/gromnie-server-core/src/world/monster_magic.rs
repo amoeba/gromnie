@@ -211,15 +211,17 @@ impl State {
 mod tests {
     use std::f32::consts::FRAC_1_SQRT_2;
 
-    use asheron_rs::enums::DamageType;
+    use asheron_rs::enums::{AttackHeight, DamageType};
 
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::combat::Damage;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::monsters::{MonsterRecord, temporary};
     use crate::movement::Position;
     use crate::store::{MemoryStore, Played};
+    use crate::world::fights::Attempt;
     use crate::world::player_deaths::Blow;
     use crate::world::{Presence, Sighting, World};
 
@@ -460,7 +462,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_golem_loses_stamina_when_it_swings() {
+    async fn a_golem_loses_stamina_when_it_swings_and_when_someone_attacks_it() {
         let world = world(1.0, |golem| golem.spells.clear()).await;
         let mut player = play(&world);
         let mut now = 0.0;
@@ -468,6 +470,26 @@ mod tests {
             now += 0.1;
         }
         assert_eq!(has(&world, |it| it.stamina), 120);
+        let mut state = world.lock();
+        // It doesn't matter whether this hits.
+        let attempt = Attempt {
+            by: 1,
+            target: golem_id(),
+            height: AttackHeight::Medium,
+            skill: 0,
+            is_missile: false,
+            weapon: Damage {
+                most: 1.0,
+                variance: 0.0,
+            },
+            kind: DamageType::BLUDGEONING,
+            power: 0.5,
+            attribute: 1.0,
+            from: Position::HOLTBURG,
+        };
+        state.try_to_hit(now, attempt);
+        drop(state);
+        assert_eq!(has(&world, |it| it.stamina), 119);
     }
 
     /// Once, a player read in the captures that they had lost 3 points of stamina.

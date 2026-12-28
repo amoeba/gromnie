@@ -379,6 +379,8 @@ mod tests {
         let world = world().await;
         let mut player = enter(&world, 1);
         let now = wait_for(&world, &mut player, 0.0, is_shot);
+        // The shot cost it some of its 70 stamina.
+        assert_eq!(world.lock().monsters.get(CHILD).unwrap().stamina, 68);
         world.lock().hurt_monster(now, 1, CHILD, 1000);
         let seen = pass(&world, &mut player, now, now + 10.0);
         assert!(!seen.iter().any(|(_, it)| is_hit(it) || is_shot(it)));
