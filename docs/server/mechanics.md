@@ -153,9 +153,10 @@ This is the example of a quest that counts kills:
 
 A kill counts for everyone who hurt the monster and has the quest. It also counts for
 their fellows who have it and are within 75 m, or 25 m indoors, whether or not they share
-experience. Nobody gets more than one for the same monster. Those rules are ACE's, and the
-captures fit them as far as they show who hurt what. If the store fails, a kill is counted
-later.
+experience. Nobody gets more than one for the same monster. That everyone who hurt it counts,
+and their fellows too, matches the captures by the monster's name and the time only, as they
+don't say which monster a kill was counted for. How near fellows have to be, and that they
+need the quest themselves, is from ACE. If the store fails, a kill is counted later.
 
 What the Royal Guard asks for and the texts after each kill are from the captures. Nobody
 there came back to him, so the rest of what he says, the reward and the 20 hours are from
