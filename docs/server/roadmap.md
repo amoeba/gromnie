@@ -87,7 +87,7 @@ mostly because random loot is for later, or because they touch something else th
 
 | # | Phase | Size | Needs | Decision |
 | --- | --- | --- | --- | --- |
-| 1 | Drops with a chance: done (#PRNUM) | Small, 1 PR | #410 | |
+| 1 | Drops with a chance: done (#555) | Small, 1 PR | #410 | |
 | 2 | Sharing loot in a fellowship: done (#517) | Small, 1 PR | | |
 | 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
@@ -98,7 +98,7 @@ mostly because random loot is for later, or because they touch something else th
 
 #### 1. Drops with a chance
 
-Done in #PRNUM. How often there are pyreals is from the captures, and most chances of trophies are ACE
+Done in #555. How often there are pyreals is from the captures, and most chances of trophies are ACE
 World's. Counted at the first look into each corpse, on all nine servers:
 
 | Monster | Corpses | With pyreals | Trophies, and ACE World's chance |
