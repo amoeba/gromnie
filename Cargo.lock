@@ -1191,6 +1191,9 @@ name = "fastrand"
 version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
+dependencies = [
+ "getrandom 0.3.4",
+]
 
 [[package]]
 name = "fdeflate"
@@ -1249,6 +1252,18 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "nanorand",
+ "spin",
+]
+
+[[package]]
+name = "flume"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
+dependencies = [
+ "fastrand",
+ "futures-core",
+ "futures-sink",
  "spin",
 ]
 
@@ -1733,7 +1748,7 @@ name = "gromnie-web"
 version = "0.3.0"
 dependencies = [
  "event-listener",
- "flume",
+ "flume 0.12.0",
  "futures",
  "futures-util",
  "gloo-timers",
@@ -6139,7 +6154,7 @@ source = "git+https://github.com/MercuryWorkshop/epoxy-tls?rev=0c11678d72a636c3a
 dependencies = [
  "async-trait",
  "bytes",
- "flume",
+ "flume 0.11.1",
  "futures",
  "getrandom 0.3.4",
  "num_enum",
