@@ -497,14 +497,50 @@ pub(crate) fn hit_location(height: &AttackHeight, roll: f64) -> DamageLocation {
 /// left front, right back and right front.
 const SPLATTER: i32 = 0x5B;
 
+/// The same for sparks, `SparkLowLeftBack`.
+const SPARK: i32 = 0x67;
+
+/// How fast sparks play.
+pub(crate) const SPARK_SPEED: f32 = 0.5;
+
+/// How fast blood plays, from what a hit does, what's left of the target's health, and the most
+/// that it can have. `None` if it does nothing: then there are sparks instead.
+///
+/// In retail captures of January 2017, that fits 99% of the hits on players, and 97% of the
+/// first hits on monsters. A player's blood played at 1 at most.
+pub(crate) fn blood(damage: u32, left: u32, max: u32) -> Option<f32> {
+    let speed = 6.0 * f64::from(damage) / (f64::from(max.max(1)) + 2.0 * f64::from(left));
+    (damage > 0).then_some(speed.min(1.0) as f32)
+}
+
+/// From which share of the target's health a hit makes it cry out. Its resistance doesn't
+/// matter for that, but its armor does.
+const WOUND: f64 = 0.2;
+
+/// How loud the target cries out, if it does, from what a hit would do without the target's
+/// resistance, and the most health that it can have. That fits nearly all hits in the captures.
+pub(crate) fn cry(unresisted: u32, max: u32) -> Option<f32> {
+    let share = f64::from(unresisted) / f64::from(max.max(1));
+    (share >= WOUND).then_some((0.5 + share / 2.0).min(1.0) as f32)
+}
+
 /// The script for blood where something was hit from this side.
-pub(crate) fn splatter(height: &AttackHeight, [is_right, is_front]: [bool; 2]) -> i32 {
+pub(crate) fn splatter(height: &AttackHeight, side: [bool; 2]) -> i32 {
+    SPLATTER + quarter(height, side)
+}
+
+/// The same for sparks.
+pub(crate) fn spark(height: &AttackHeight, side: [bool; 2]) -> i32 {
+    SPARK + quarter(height, side)
+}
+
+fn quarter(height: &AttackHeight, [is_right, is_front]: [bool; 2]) -> i32 {
     let height = match height {
         AttackHeight::Low => 0,
         AttackHeight::Medium => 4,
         AttackHeight::High => 8,
     };
-    SPLATTER + height + i32::from(is_right) * 2 + i32::from(is_front)
+    height + i32::from(is_right) * 2 + i32::from(is_front)
 }
 
 /// One of `from`, or `None` if it's empty.
@@ -515,6 +551,33 @@ pub(crate) fn pick<T>(from: &[T], roll: f64) -> Option<&T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All of these are hits from retail captures, but for the last two of each.
+    #[test]
+    fn blood_and_cries_depend_on_what_a_hit_does() {
+        // The first two hits on a Tusker Redeemer with 250 health, which did 14 each
+        for (damage, left, expected) in [
+            (14, 225, Some(0.12)),
+            (14, 211, Some(0.125)),
+            (125, 0, Some(1.0)),
+            (0, 250, None),
+        ] {
+            let blood = blood(damage, left, 250);
+            assert_eq!(blood.is_some(), expected.is_some(), "{damage} {left}");
+            let [blood, expected] = [blood, expected].map(Option::unwrap_or_default);
+            assert!((blood - expected).abs() < 1e-4, "{blood} {expected}");
+        }
+        // Male Tuskers with 100 health, which didn't resist
+        for (damage, expected) in [
+            (31, Some(0.655)),
+            (47, Some(0.735)),
+            (20, Some(0.6)),
+            (19, None),
+            (300, Some(1.0)),
+        ] {
+            assert_eq!(cry(damage, 100), expected, "{damage}");
+        }
+    }
 
     fn damage(
         weapon: Damage,

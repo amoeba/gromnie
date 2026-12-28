@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use asheron_rs::enums::{CoverageMask, DamageLocation, DamageType, EquipMask};
+use asheron_rs::enums::{ArmorType, CoverageMask, DamageLocation, DamageType, EquipMask, Sound};
 
 use crate::items::{Definition, Item};
 
@@ -31,6 +31,7 @@ pub(crate) struct Armor {
     pub(crate) factors: [f32; KINDS.len()],
     covers: CoverageMask,
     pub(crate) is_shield: bool,
+    made_of: ArmorType,
 }
 
 impl Armor {
@@ -50,6 +51,10 @@ impl Armor {
             factors: factors.map(|factor| factor.unwrap_or(1.0)),
             covers: CoverageMask::from_bits_retain(definition.coverage.unwrap_or(0)),
             is_shield: definition.slots == Some(EquipMask::SHIELD.bits()),
+            made_of: definition
+                .armor_type
+                .and_then(|number| ArmorType::try_from(number).ok())
+                .unwrap_or(ArmorType::None),
         })
     }
 
@@ -72,6 +77,24 @@ impl Armor {
     }
 }
 
+/// What a hit there sounds like, with these on.
+///
+/// In retail captures of January 2017, that fits ACE World's types of what people wore: see
+/// the pull request. ACE itself always plays the first one.
+pub(crate) fn hit_sound<'a>(
+    worn: impl Iterator<Item = &'a Armor>,
+    location: &DamageLocation,
+) -> Sound {
+    // Nothing that exists here can be worn over other armor. TODO: which one counts then
+    let mut there = worn.filter(|armor| armor.covers(location));
+    match there.next().map(|armor| &armor.made_of) {
+        Some(ArmorType::Leather | ArmorType::StuddedLeather) => Sound::HitLeather1,
+        Some(ArmorType::Scalemail | ArmorType::Chainmail) => Sound::HitChain1,
+        Some(ArmorType::Metal) => Sound::HitPlate1,
+        Some(ArmorType::None | ArmorType::Cloth) | None => Sound::HitFlesh1,
+    }
+}
+
 /// What covers this part of the body (`Entity/BodyPart.cs`, `GetCoverageMask`).
 fn part(location: &DamageLocation) -> CoverageMask {
     match location {
@@ -84,5 +107,41 @@ fn part(location: &DamageLocation) -> CoverageMask {
         DamageLocation::UpperLeg => CoverageMask::UPPER_LEGS | CoverageMask::UPPER_LEGS_UNDERWEAR,
         DamageLocation::LowerLeg => CoverageMask::LOWER_LEGS | CoverageMask::LOWER_LEGS_UNDERWEAR,
         DamageLocation::Foot => CoverageMask::FEET,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hits_sound_like_what_the_armor_is_made_of() {
+        let armor = |made_of: u32| Armor {
+            level: 100,
+            factors: [1.0; KINDS.len()],
+            covers: CoverageMask::HEAD,
+            is_shield: false,
+            made_of: ArmorType::try_from(made_of).unwrap(),
+        };
+        let sound = |armor: &Armor, location| hit_sound([armor].into_iter(), &location) as u32;
+        // The numbers are those of the captures, and the types are ACE World's.
+        for (made_of, expected) in [
+            (0, 0x30),
+            (1, 0x30),
+            (2, 0x31),
+            (4, 0x31),
+            (8, 0x32),
+            (16, 0x32),
+            (32, 0x33),
+        ] {
+            let armor = armor(made_of);
+            assert_eq!(sound(&armor, DamageLocation::Head), expected, "{made_of}");
+            assert_eq!(sound(&armor, DamageLocation::Chest), 0x30, "it's not there");
+        }
+        let shield = Armor {
+            is_shield: true,
+            ..armor(32)
+        };
+        assert_eq!(sound(&shield, DamageLocation::Head), 0x30);
     }
 }

@@ -16,14 +16,14 @@ use super::State;
 use super::chases::{GETTING_READY, Walk, Whereabouts};
 use super::clinging::Cling;
 use super::examine::roll;
-use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
+use super::fights::{Fight, MAX_WAITING, Strike, is_due, since};
 use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
 use crate::bows::Launcher;
 use crate::combat::{
-    CRITICAL_CHANCE, UNARMED_TIME, hit_chance, hit_location, monster_damage, pick, points,
-    swing_speed,
+    CRITICAL_CHANCE, UNARMED_TIME, blood, cry, hit_chance, hit_location, monster_damage, pick,
+    points, swing_speed,
 };
 use crate::monsters::Attack;
 use crate::movement::{Forward, Position, Snapshot, Stance};
@@ -66,9 +66,9 @@ pub(super) enum Stage {
 
 /// A hit on a player.
 pub(super) struct Hit {
-    /// How much health it takes, and the same before it was rounded.
+    /// How much health it takes, and how much it would without the player's resistance
     pub(super) damage: u32,
-    pub(super) whole: f32,
+    pub(super) unresisted: u32,
     pub(super) height: AttackHeight,
     /// The part of the body that it lands on.
     pub(super) location: DamageLocation,
@@ -378,7 +378,8 @@ impl State {
         let attacker = monster.name.clone();
         let defense = session.melee_defense();
         let location = hit_location(&attack.target_height, roll());
-        let (armor, resistance) = session.protection(&location, attack.kind, &monster.position);
+        let [armor, shield, resistance] =
+            session.protection(&location, attack.kind, &monster.position);
         self.tire_target(now, target, MELEE_DEFENSE);
         if roll() >= hit_chance(skill, defense) {
             self.tell_evaded(target, attacker);
@@ -391,7 +392,7 @@ impl State {
             is_critical,
             strength,
             armor,
-            resistance,
+            shield,
         );
         let blow = Blow {
             by: id,
@@ -400,8 +401,8 @@ impl State {
             is_critical,
         };
         let hit = Hit {
-            damage: points(whole),
-            whole,
+            damage: points(whole * resistance.max(0.0)),
+            unresisted: points(whole),
             height: attack.target_height.clone(),
             location,
             from: monster.position,
@@ -428,8 +429,10 @@ impl State {
         let has_room = session.fights.len() < MAX_WAITING;
         let there = *session.body.position();
         let name = session.avatar.name.clone();
-        let max = f64::from(session.health().1.max(1));
-        let share = f64::from(hit.damage) / max;
+        let max = session.health().1;
+        let share = f64::from(hit.damage) / f64::from(max.max(1));
+        let sound = session.hit_sound(&hit.location);
+        let left = session.health().0.saturating_sub(hit.damage);
         let (kind, damage, is_critical) = (blow.kind, hit.damage, blow.is_critical);
         let hurt = self.hurt_player(now, target, damage, blow);
         if !hurt.is_fatal {
@@ -459,9 +462,11 @@ impl State {
             target,
             height: hit.height,
             side: there.side_of(&hit.from),
-            // The captures have this for every hit on a player, and never more than 1.
-            blood: (2.0 * f64::from(hit.whole) / max).min(1.0) as f32,
-            wound: (share >= WOUND && !hurt.is_fatal).then_some(kind),
+            sound,
+            blood: blood(hit.damage, left, max),
+            wound: cry(hit.unresisted, max)
+                .filter(|_| !hurt.is_fatal)
+                .map(|volume| (kind, volume)),
         };
         self.show_fight(&there, None, &struck);
     }
@@ -694,14 +699,16 @@ mod tests {
         });
         let hits: Vec<(u32, f64)> = hits.collect();
         assert!(!hits.is_empty());
-        assert!(hits.iter().all(|(_, share)| *share >= WOUND));
+        assert!(hits.iter().all(|(_, share)| *share >= 0.2));
         let wounds = seen.iter().filter_map(|fight| match fight {
             Fight::Struck { wound, .. } => Some(*wound),
             _ => None,
         });
-        let wounds: Vec<Option<DamageType>> = wounds.collect();
+        let wounds: Vec<Option<(DamageType, f32)>> = wounds.collect();
         // Later ones can kill them.
-        assert_eq!(wounds[0], Some(DamageType::PIERCING));
+        let (kind, volume) = wounds[0].unwrap();
+        assert_eq!(kind, DamageType::PIERCING);
+        assert!((f64::from(volume) - (0.5 + hits[0].1 / 2.0)).abs() < 1e-6);
     }
 
     #[tokio::test]
@@ -718,7 +725,7 @@ mod tests {
             Fight::Struck { blood, .. } => Some(blood),
             _ => None,
         });
-        assert_eq!(blood.collect::<Vec<_>>(), [1.0]);
+        assert_eq!(blood.collect::<Vec<_>>(), [Some(1.0)]);
     }
 
     #[tokio::test]

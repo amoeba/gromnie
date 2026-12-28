@@ -21,7 +21,7 @@ use asheron_rs::types::ObjectId;
 
 use super::Connection;
 use super::items::parse;
-use crate::combat::splatter;
+use crate::combat::{SPARK_SPEED, spark, splatter};
 use crate::experience::CharacterStats;
 use crate::protocol::encode_message;
 use crate::world::fights::Fight;
@@ -31,9 +31,8 @@ use crate::world::player_deaths::Fall;
 /// CharacterOption.
 const REPEAT_ATTACKS: u32 = 0x00;
 
-/// How loud a hit is, and the wound that it makes.
+/// How loud a hit is.
 const HIT_VOLUME: f32 = 0.5;
-const WOUND_VOLUME: f32 = 1.0;
 
 /// ACE's `PlayScript.ShieldUpBlue`, which asheron-rs has no name for. The captures have
 /// it too, whenever the lifestone protected a player.
@@ -371,15 +370,20 @@ impl Connection {
                 target,
                 height,
                 side,
+                sound,
                 blood,
                 wound,
             } => {
-                let mut outputs = self.build_sound_of(target, Sound::HitFlesh1, HIT_VOLUME);
-                outputs.extend(self.build_script(target, splatter(&height, side), blood));
-                if let Some(kind) = wound {
-                    let sound = wound_sound(&kind);
-                    outputs.extend(self.build_sound_of(target, sound, WOUND_VOLUME));
+                // In the order of the retail captures
+                let mut outputs = self.build_sound_of(target, sound, HIT_VOLUME);
+                if let Some((kind, volume)) = wound {
+                    outputs.extend(self.build_sound_of(target, wound_sound(&kind), volume));
                 }
+                let (script, speed) = match blood {
+                    Some(speed) => (splatter(&height, side), speed),
+                    None => (spark(&height, side), SPARK_SPEED),
+                };
+                outputs.extend(self.build_script(target, script, speed));
                 outputs
             }
         }
@@ -438,5 +442,7 @@ mod tests {
         assert_eq!(splatter(&AttackHeight::Low, [false, false]), 0x5B);
         assert_eq!(splatter(&AttackHeight::Medium, [true, false]), 0x61);
         assert_eq!(splatter(&AttackHeight::High, [true, true]), 0x66);
+        assert_eq!(spark(&AttackHeight::Low, [false, false]), 0x67);
+        assert_eq!(spark(&AttackHeight::High, [true, true]), 0x72);
     }
 }

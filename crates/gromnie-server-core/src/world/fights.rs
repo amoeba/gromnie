@@ -23,13 +23,14 @@ use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
-use crate::armor::Armor;
+use crate::armor::{Armor, hit_sound};
 use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, Hand, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME, armor_factor,
-    free_defense_chance, hit_chance, hit_location, natural_resistance, points, points_by_player,
-    stamina_cost, strength_factor, swing, swing_damage, swing_speed, whole_damage,
+    blood, cry, free_defense_chance, hit_chance, hit_location, natural_resistance, points,
+    points_by_player, stamina_cost, strength_factor, swing, swing_damage, swing_speed,
+    whole_damage,
 };
 use crate::deaths::describe_kill;
 use crate::enchantments::Enchantment;
@@ -50,9 +51,6 @@ const LONGEST: f64 = 12.0;
 /// doesn't depend on how often a host calls `World::expire`, but after a longer
 /// pause, nobody catches up on swings.
 const CATCH_UP: f64 = 1.0;
-/// The share of someone's health from which a hit makes the sound of a wound. In
-/// the captures from WintersEbb, that was so for nearly all hits from there up.
-pub(super) const WOUND: f64 = 0.2;
 
 /// How much space there can be between an attacker and someone else whom a strike at the
 /// target also hits (`CleaveCylRange` in ACE's `Creature_Melee.cs`).
@@ -258,10 +256,12 @@ pub(crate) enum Fight {
         height: AttackHeight,
         /// Whether the attacker is to its right, and whether they're in front of it.
         side: [bool; 2],
-        /// How fast the effect plays.
-        blood: f32,
-        /// The kind of damage, if the hit makes a wound.
-        wound: Option<DamageType>,
+        /// What it sounds like.
+        sound: Sound,
+        /// How fast the blood plays. Without any, there are sparks.
+        blood: Option<f32>,
+        /// The kind of damage, and how loud the target cries out, if it does.
+        wound: Option<(DamageType, f32)>,
     },
     /// How much health what the player selected has, from 0 to 1.
     Health {
@@ -602,7 +602,7 @@ impl Session {
     }
 
     /// What protects the character where a hit lands: the level of its armor there, and
-    /// what everything else leaves of the damage. Its shield only counts against what's
+    /// what its shield and its resistance leave of the damage. Its shield only counts against what's
     /// in front, and in a fighting stance (ACE's `GetShieldMod` in
     /// `Creature_Combat.cs`).
     pub(super) fn protection(
@@ -610,7 +610,7 @@ impl Session {
         location: &DamageLocation,
         kind: DamageType,
         from: &Position,
-    ) -> (f32, f32) {
+    ) -> [f32; 3] {
         let against = |(id, armor): (&u32, &Armor)| {
             let more = self.item_spells.get(id).map_or(0, |spells| spells.armor);
             armor.against(kind, more)
@@ -624,10 +624,16 @@ impl Session {
         let shield = shield.filter(|(_, it)| it.is_shield && uses_shield);
         let shield: f32 = shield.map(against).sum();
         let shield = shield.min(self.details.traits.shield_limit);
-        (
+        [
             armor + self.details.stats.enchantments.armor(),
-            armor_factor(shield) * self.resistance(kind),
-        )
+            armor_factor(shield),
+            self.resistance(kind),
+        ]
+    }
+
+    /// What a hit there sounds like.
+    pub(super) fn hit_sound(&self, location: &DamageLocation) -> Sound {
+        hit_sound(self.armor.values(), location)
     }
 
     /// What's left of any damage of this kind. As in ACE, spells on attributes don't matter
@@ -1263,9 +1269,10 @@ impl State {
         let is_critical = roll() < f64::from(CRITICAL_CHANCE);
         let location = hit_location(&height, roll());
         let player = self.sessions.get(&target);
-        let (armor, resistance) = player.map_or((hit.armor, hit.resistance), |player| {
-            player.protection(&location, kind, &here)
-        });
+        let [armor, shield, resistance] = player
+            .map_or([hit.armor, 1.0, hit.resistance], |player| {
+                player.protection(&location, kind, &here)
+            });
         let is_monsters = !self.sessions.contains_key(&id);
         let whole = whole_damage(
             attempt.weapon,
@@ -1274,13 +1281,14 @@ impl State {
             attempt.power,
             attempt.attribute,
             armor,
-            resistance,
+            shield,
         );
-        let damage = if is_monsters {
-            points(whole)
+        let round = if is_monsters {
+            points
         } else {
-            points_by_player(whole)
+            points_by_player
         };
+        let (damage, unresisted) = (round(whole * resistance.max(0.0)), round(whole));
         let share = f64::from(damage) / f64::from(hit.max_health.max(1));
         if self.sessions.contains_key(&target) {
             let blow = Blow {
@@ -1291,7 +1299,7 @@ impl State {
             };
             let hit = Hit {
                 damage,
-                whole: if is_monsters { whole } else { damage as f32 },
+                unresisted,
                 height,
                 location,
                 from: here,
@@ -1299,14 +1307,17 @@ impl State {
             self.strike_player(now, target, &blow, hit);
             return;
         }
+        let hurt = self.hurt_monster(now, id, target, damage);
+        let left = self.monsters.health(target).map_or(0, |health| health.0);
         let struck = Fight::Struck {
             target,
             height,
             side: hit.place.side_of(&here),
-            blood: 1.0,
-            wound: (share >= WOUND).then_some(kind),
+            // TODO: a few monsters wore armor, and hits on them sounded like it.
+            sound: Sound::HitFlesh1,
+            blood: blood(damage, left, hit.max_health),
+            wound: cry(unresisted, hit.max_health).map(|volume| (kind, volume)),
         };
-        let hurt = self.hurt_monster(now, id, target, damage);
         if let Some(session) = self.sessions.get_mut(&id) {
             session.tell_own(if hurt.is_fatal {
                 Fight::Killed(describe_kill(&hit.name, kind, is_critical, roll()))
@@ -2181,15 +2192,15 @@ mod tests {
             session.protection(&head, kind, session.body.position())
         };
         state.change_stats(0.0, 1, |stats| stats.attributes[STRENGTH].innate = 10);
-        assert_eq!(protection(&state, fire), (0.0, 1.0));
+        assert_eq!(protection(&state, fire), [0.0, 1.0, 1.0]);
         state.change_stats(0.0, 1, |stats| {
             for id in [24, 20] {
                 let new = Enchantment::cast(&spell(id), 1, 0);
                 stats.enchantments.add(new);
             }
         });
-        assert_eq!(protection(&state, fire), (20.0, 0.91));
-        assert_eq!(protection(&state, DamageType::COLD), (20.0, 1.0));
+        assert_eq!(protection(&state, fire), [20.0, 1.0, 0.91]);
+        assert_eq!(protection(&state, DamageType::COLD), [20.0, 1.0, 1.0]);
         // Bolts ask for this.
         assert_eq!(state.target(0.0, 1, fire).unwrap().resistance, 0.91);
     }

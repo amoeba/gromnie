@@ -6,11 +6,12 @@ mod common;
 
 use asheron_rs::enums::{
     ArmorHighlightMask, AttackHeight, CombatMode, DamageLocation, DamageType, EquipMask,
-    GameAction, GameEvent, PropertyInt, WeenieError,
+    GameAction, GameEvent, PropertyInt, S2CMessage, Sound, WeenieError,
 };
 use asheron_rs::gameevents::{
     CombatHandleDefenderNotificationEvent, CommunicationWeenieError, ItemSetAppraiseInfo,
 };
+use asheron_rs::messages::s2c::{EffectsPlayScriptType, EffectsSoundEvent};
 use common::allegiance::events;
 use common::examining::{appraise, event, mana_of};
 use common::items::{
@@ -69,6 +70,15 @@ impl Fight {
 
     async fn with(north: f32, attributes: [u32; 4], worn: Vec<(NewItem, EquipMask)>) -> Self {
         let store = MemoryStore::new().with_monsters(vec![fighter(north)]);
+        Self::against(store, attributes, worn).await
+    }
+
+    /// The same against the monsters in this store.
+    async fn against(
+        store: MemoryStore,
+        attributes: [u32; 4],
+        worn: Vec<(NewItem, EquipMask)>,
+    ) -> Self {
         let test = Test::with_store(store).await;
         let mut stats = CharacterStats::new();
         for (stat, innate) in stats.attributes.iter_mut().zip(attributes) {
@@ -124,6 +134,53 @@ impl Fight {
     }
 }
 
+/// What everyone hears and sees at a hit.
+struct Look {
+    /// How loud they are, too
+    sounds: Vec<(Sound, f32)>,
+    script: i32,
+    speed: f32,
+}
+
+/// That for each hit that lands on `location`.
+fn looks(fight: &mut Fight, location: &DamageLocation) -> Vec<Look> {
+    let mut looks = Vec::new();
+    for _ in 0..200 {
+        fight.test.server.wait(1);
+        fight.test.server.world.expire(fight.test.server.now());
+        let received = fight.ari.pushed();
+        let hits = events(
+            &received,
+            GameEvent::CombatHandleDefenderNotificationEvent as u32,
+        );
+        let [hit] = &hits[..] else {
+            continue;
+        };
+        let hit: CombatHandleDefenderNotificationEvent = read(hit);
+        if hit.location != *location {
+            continue;
+        }
+        let of = |kind: S2CMessage| {
+            let kind = kind as u32;
+            received.iter().filter(move |it| it.0 == kind)
+        };
+        let sounds = of(S2CMessage::EffectsSoundEvent).map(|(_, payload)| {
+            let sound: EffectsSoundEvent = read(payload);
+            (sound.sound_type, sound.volume)
+        });
+        let effects = of(S2CMessage::EffectsPlayScriptType);
+        let effects: Vec<EffectsPlayScriptType> = effects.map(|it| read(&it.1)).collect();
+        assert_eq!(effects.len(), 1);
+        looks.push(Look {
+            sounds: sounds.collect(),
+            script: effects[0].script_type,
+            speed: effects[0].speed,
+        });
+    }
+    assert!(!looks.is_empty());
+    looks
+}
+
 const WEAK: [u32; 4] = [10, 10, 10, 10];
 
 #[tokio::test]
@@ -162,6 +219,35 @@ async fn armor_protects_as_well_as_its_own_level_says() {
             !feet.is_empty() && feet.iter().all(|damage| *damage == expected),
             "{armor}: {feet:?}"
         );
+    }
+}
+
+/// In the captures, all the Pathwarden armor sounded like that.
+#[tokio::test]
+async fn hits_sound_like_the_armor_that_they_land_on() {
+    let legs = EquipMask::UPPER_LEGS | EquipMask::LOWER_LEGS;
+    let mut fight = Fight::new(1.0, WEAK, &[(LEGGINGS, legs)]).await;
+    for (location, expected) in [
+        (DamageLocation::LowerLeg, Sound::HitPlate1),
+        (DamageLocation::Foot, Sound::HitFlesh1),
+    ] {
+        for Look { sounds, .. } in looks(&mut fight, &location) {
+            assert_eq!(sounds, [(expected.clone(), 0.5)], "{location:?}");
+        }
+    }
+}
+
+/// In the captures, that was so for 20,468 of 20,626 hits on players that did nothing.
+#[tokio::test]
+async fn hits_that_do_nothing_give_sparks_instead_of_blood() {
+    let mut weak = fighter(1.0);
+    weak.attacks[0].damage = 0.1;
+    let store = MemoryStore::new().with_monsters(vec![weak]);
+    let mut fight = Fight::against(store, WEAK, Vec::new()).await;
+    for look in looks(&mut fight, &DamageLocation::Foot) {
+        assert_eq!(look.sounds, [(Sound::HitFlesh1, 0.5)]);
+        // SparkLowLeftFront in ACE
+        assert_eq!((look.script, look.speed), (0x68, 0.5));
     }
 }
 
