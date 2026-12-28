@@ -395,7 +395,8 @@ more of those, import it again.
 The server can be running: players look the way they chose the next time they
 enter the world. Until then, and for characters whose choices don't exist,
 everyone has the plain body of their heritage and gender. Clothes that don't
-exist are left out. For a server on
+exist are left out. Clothes that already hang on hooks only look right once the
+server has started again. For a server on
 Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
 
