@@ -7,8 +7,10 @@ use asheron_rs::enums::{EquipMask, ParentLocation, Placement};
 use super::fights::Fight;
 use super::{Presence, Session, Sighting, State};
 use crate::armor::Armor;
+use crate::bows::Launcher;
 use crate::items::{Item, NOCKED, Stack, hand};
 use crate::movement::Position;
+use crate::skills::QUICKNESS;
 
 /// An item in someone's hand.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +27,20 @@ pub(crate) struct Held {
 /// they hold them.
 pub(super) type SeenHeld = BTreeMap<u32, EquipMask>;
 
+/// Someone is in the stance for what they hold next, but doesn't hold it yet.
+#[derive(Debug)]
+pub(super) struct Changing {
+    /// What they still have in their hands.
+    held: Vec<Item>,
+    /// They can't attack until then.
+    pub(super) until: f64,
+}
+
+/// Which items these are, and where. Fewer arrows are still the same ones.
+fn places(items: &[Item]) -> HashSet<(u32, u32)> {
+    items.iter().map(|item| (item.id, item.place)).collect()
+}
+
 /// What someone fights with: what's in their hands, and ammunition.
 fn for_fights(items: &[Item]) -> impl Iterator<Item = &Item> {
     let is_for_fights = |slots| hand(slots).is_some() || slots == EquipMask::AMMUNITION;
@@ -39,7 +55,7 @@ fn in_hands(
 ) -> impl Iterator<Item = (&Item, EquipMask, (ParentLocation, Placement))> {
     let nocked = session.nocked();
     let out_of_hand = session.out_of_hand();
-    let held = session.held.iter();
+    let held = session.still_held().iter();
     let held = held.filter(move |item| Some(item.id) != out_of_hand);
     held.filter_map(move |item| {
         let slots = item.worn_in()?;
@@ -78,6 +94,46 @@ fn held_by(
     }
 }
 
+impl Session {
+    /// What the character has in its hands now.
+    fn still_held(&self) -> &[Item] {
+        let changing = self.changing.as_ref();
+        changing.map_or(&self.held, |changing| &changing.held)
+    }
+
+    /// The stance for these instead of what the character holds, how long it takes to stand like
+    /// that, and how long until these are in its hands. `None` if it isn't ready to fight, or if
+    /// the stance stays the same.
+    ///
+    /// In the retail captures of January 2017, 334 of 398 such changes fit that within 0.15
+    /// seconds, and most of the others are late because of something else.
+    fn time_to_hold(&mut self, held: &[Item]) -> Option<(f64, f64)> {
+        let old = self.body.state().motion.stance;
+        if !old.fights() || self.changing.is_some() || self.is_falling() || self.threw_last() {
+            return None;
+        }
+        let before = std::mem::replace(&mut self.held, held.to_vec());
+        let new = self.stance_with_held();
+        let bow = self.bow().and_then(|bow| bow.stack.definition.weapon_time);
+        self.held = before;
+        if new == old {
+            return None;
+        }
+        let stands_in = old.raising_time() + new.raising_time();
+        let loads_in = match new.launcher() {
+            // They get the first arrow ready before the bow is in their hand, which isn't so
+            // with an atlatl.
+            Some(launcher @ (Launcher::Bow | Launcher::Crossbow)) => {
+                let quickness = self.details.traits.attributes[QUICKNESS];
+                let (_, seconds) = launcher.load(quickness, bow.unwrap_or(0));
+                seconds + launcher.standing_time()
+            }
+            _ => 0.0,
+        };
+        Some((stands_in, stands_in + loads_in))
+    }
+}
+
 impl State {
     /// A swap took these items from someone, who may have held or worn some of them.
     pub(super) fn take_off(&mut self, player: u32, gave: &[Item]) {
@@ -85,6 +141,9 @@ impl State {
             let is_left = |id: &u32| gave.iter().all(|item| item.id != *id);
             session.armor.retain(|id, _| is_left(id));
             session.item_spells.retain(|id, _| is_left(id));
+            if let Some(changing) = &mut session.changing {
+                changing.held.retain(|item| is_left(&item.id));
+            }
         }
         self.change_held(player, |session| {
             let is_left = |held: &&Item| gave.iter().all(|item| item.id != held.id);
@@ -98,11 +157,6 @@ impl State {
         };
         let held = held(session);
         if session.held != held {
-            // Fewer arrows are still the same ones.
-            let places = |items: &[Item]| -> HashSet<_> {
-                let places = items.iter().map(|item| (item.id, item.place));
-                places.collect()
-            };
             let is_other = places(&session.held) != places(&held);
             session.held = held;
             let mut approaches = false;
@@ -121,9 +175,33 @@ impl State {
                     is_forced: false,
                 });
             }
+            self.show_hands(player);
+        }
+    }
+
+    /// Have everyone near look at what someone holds.
+    fn show_hands(&mut self, player: u32) {
+        if let Some(session) = self.sessions.get(&player) {
             let places = [*session.body.announced(), *session.body.position()];
             self.tell_near(places, Some(player));
         }
+    }
+
+    /// Someone has these `items` while they change what they hold, and `held` of them in their
+    /// hands now.
+    fn go_on_changing(&mut self, player: u32, items: &[Item], held: Vec<Item>) {
+        let Some(session) = self.sessions.get_mut(&player) else {
+            return;
+        };
+        if let Some(changing) = &mut session.changing {
+            changing.held = held;
+        }
+        // Something can be gone since.
+        self.change_held(player, |session| {
+            let is_left = |held: &&Item| items.iter().any(|item| item.id == held.id);
+            session.held.iter().filter(is_left).cloned().collect()
+        });
+        self.show_hands(player);
     }
 }
 
@@ -149,26 +227,74 @@ impl Presence {
             items.any(|item| item.id == id && item.worn_in().is_some())
         };
         session.item_spells.retain(|id, _| is_worn(*id));
-        let held = for_fights(&left).cloned().collect();
+        let held: Vec<Item> = for_fights(&left).cloned().collect();
+        if session.changing.is_some() {
+            if places(&held) != places(&session.held) {
+                state.go_on_changing(self.character, &left, held);
+                return;
+            }
+            session.changing = None;
+            state.show_hands(self.character);
+        }
         state.change_held(self.character, |_| held);
+    }
+
+    /// Get in the stance for holding what's in the character's hands with these `items`.
+    /// Returns how many seconds later it has them there, which `hold` tells. `None` if there's
+    /// nothing to wait for.
+    pub(crate) fn change_hands(&self, now: f64, items: &[Item]) -> Option<f64> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        let held: Vec<Item> = for_fights(items).cloned().collect();
+        let (stands_in, holds_in) = session.time_to_hold(&held)?;
+        let before = session.held.clone();
+        state.change_held(self.character, |_| held);
+        let session = state.sessions.get_mut(&self.character)?;
+        session.changing = Some(Changing {
+            held: before,
+            until: now + holds_in,
+        });
+        session.raise_bow_until(now + stands_in);
+        Some(holds_in)
+    }
+
+    /// The character doesn't change what it holds after all, if it hasn't yet.
+    pub(crate) fn keep_hands(&self) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let session = state.sessions.get_mut(&self.character);
+        if let Some(changing) = session.and_then(|session| session.changing.take()) {
+            state.change_held(self.character, |_| changing.held);
+        }
+    }
+
+    /// Whether this is in the character's hands, or ammunition that it wears.
+    pub(crate) fn holds(&self, id: u32) -> bool {
+        let state = self.world();
+        let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
+        session.is_some_and(|session| session.still_held().iter().any(|item| item.id == id))
     }
 
     /// The same, but only for what it doesn't hold anymore. Do this before anyone
     /// can see where that is now: a client has one place for an item.
     pub(crate) fn let_go(&self, items: &[Item]) {
-        self.change_held(|session| {
-            // Fewer arrows are still the same ones.
-            let stays = |held: &&Item| {
-                let mut items = items.iter();
-                items.any(|item| item.id == held.id && item.worn_in() == held.worn_in())
-            };
-            session.held.iter().filter(stays).cloned().collect()
-        });
-    }
-
-    fn change_held(&self, held: impl FnOnce(&Session) -> Vec<Item>) {
-        if let Some(mut state) = self.world() {
-            state.change_held(self.character, held);
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let Some(session) = state.sessions.get(&self.character) else {
+            return;
+        };
+        // Fewer arrows are still the same ones.
+        let stays = |held: &&Item| {
+            let mut items = items.iter();
+            items.any(|item| item.id == held.id && item.worn_in() == held.worn_in())
+        };
+        let held = session.still_held().iter().filter(stays).cloned().collect();
+        if session.changing.is_some() {
+            state.go_on_changing(self.character, items, held);
+        } else {
+            state.change_held(self.character, |_| held);
         }
     }
 
@@ -187,7 +313,7 @@ impl Presence {
             let session = sessions.get(holder)?;
             let is_there =
                 session.token == seen.token && here.can_see(session.body.position(), true);
-            let mut held = session.held.iter().filter(|_| is_there);
+            let mut held = session.still_held().iter().filter(|_| is_there);
             Some((session, &held.find(|item| item.id == id)?.stack))
         })
     }
@@ -208,7 +334,7 @@ impl Presence {
         let Some(own) = state.sessions.get(&self.character) else {
             return 0.0;
         };
-        let holder = if own.held.iter().any(|item| item.id == id) {
+        let holder = if own.still_held().iter().any(|item| item.id == id) {
             Some(own)
         } else {
             let held = self.held_in_sight(&state.sessions, own.body.position(), id);

@@ -186,6 +186,11 @@ ACE's `NetworkSession` uses one current `NetworkBundle` per queue:
   PacketSequence.CurrentValue`). Confirmed in `login.pcap` pkt11, which ACKs
   the client's DDDOnEndDDD echo at the same server sequence as the preceding
   DDDOnEndDDD packet.
+- Clients keep their packets until the server acknowledges them. Retail servers
+  did that every 2.0 seconds with the number of the newest packet, however many
+  had come, and repeated it if there weren't any. ACE has the same interval.
+  Retail added it to another packet if it was just sending one. gromnie-server
+  always sends it on its own.
 - Clients may set `ACK_SEQUENCE` alongside `BLOB_FRAGMENTS`; the parser must
   handle the optional ACK field before fragments (`asheron-rs` handles this).
 
@@ -234,8 +239,8 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
 - The server sends lost packets again when the client asks for them, but it
   doesn't say yet which ones it doesn't have anymore (`REJECT_RETRANSMIT`). It
   also doesn't ask for lost packets of the client.
-- ACE's timed bundle flushing (minimum time between bundles, 2-second ACK
-  cadence, 20-second TimeSync cadence) is simplified to request-driven
+- ACE's timed bundle flushing (minimum time between bundles, 20-second
+  TimeSync cadence) is simplified to request-driven
   immediate sends.
 - Client behavior for queues other than 0x02-0x05, 0x09 and 0x0A is inferred
   from ACE, not verified against retail captures.

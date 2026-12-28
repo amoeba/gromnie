@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::acknowledgments::Acknowledgments;
 use super::hand_ins::Talk;
 use super::items::Load;
 use super::skills::SkillUpdates;
@@ -155,6 +156,8 @@ pub(crate) struct FlowState {
     pub(crate) client_keys: Option<PacketKeys>,
     /// The packets that the client may still ask for.
     pub(crate) sent: SentPackets,
+    /// When to tell the client which of its packets arrived.
+    pub(crate) acknowledgments: Acknowledgments,
     pub(crate) credentials: Option<Credentials>,
     /// What to tell the client once it's connected, instead of letting it in.
     pub(crate) mistake: Option<Mistake>,
@@ -260,6 +263,7 @@ impl FlowState {
             isaac: None,
             client_keys: None,
             sent: SentPackets::new(),
+            acknowledgments: Acknowledgments::new(),
             credentials: None,
             mistake: None,
             last_heard: 0.0,
