@@ -95,18 +95,28 @@ async fn lost_and_reordered_packets_do_not_lock_a_player_out() {
     let server = Server::new();
     let mut player = player(&server).await;
     let sent: Vec<_> = (0..250).map(|_| player.sealer.seal(&talk("Hi"))).collect();
-    // Clients with a lot to send start with the newest.
+    let mut arrived = 0;
     for (i, datagram) in sent.iter().enumerate().rev() {
         if i % 3 != 0 {
-            assert!(player.deliver(datagram).await, "{i}");
+            player.deliver(datagram).await;
+            assert!(player.conn.trusts_sender(), "{i}");
+            arrived += 1;
         }
     }
     for _ in 0..1000 {
         player.sealer.seal(&talk("Lost"));
     }
-    assert!(player.talks().await);
+    player.send(talk("Hi")).await;
+    assert!(player.conn.trusts_sender());
+    // The server stops waiting for the others at some point.
+    server.wait(120);
+    let heard = opcodes(&player.woken().await);
+    let heard = heard.iter().filter(|opcode| **opcode == HEAR_SPEECH);
+    assert_eq!(heard.count(), arrived + 1);
     // Sent again after all of that, with the flag that says so.
-    assert!(player.deliver(&sent[0]).await);
+    player.deliver(&sent[0]).await;
+    assert!(player.conn.trusts_sender());
+    assert!(player.talks().await);
 }
 
 #[tokio::test]
@@ -357,12 +367,14 @@ async fn plain_pings_are_fine_but_do_not_count() {
     assert!(player.talks().await);
 }
 
-/// The server would take skipped numbers for lost packets, and only so many.
+/// The server would take skipped numbers for lost packets, and wait for them.
 #[tokio::test]
 async fn packets_that_cannot_be_sent_do_not_use_up_keys() {
     let server = Server::new();
     let mut player = player(&server).await;
-    let before = sequence(&player.sealer.seal(&talk("Hi")));
+    let first = player.sealer.seal(&talk("Hi"));
+    assert!(player.deliver(&first).await);
+    let before = sequence(&first);
     let too_long = talk(&"x".repeat(1024));
     let mut wrong_size = talk("Hi");
     wrong_size.push(0);

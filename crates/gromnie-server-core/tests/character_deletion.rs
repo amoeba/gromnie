@@ -365,7 +365,11 @@ async fn malformed_and_early_requests_do_nothing() {
     new.send(login_request("one")).await;
     assert_eq!(new.delete(0).await, []);
     new.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
-    assert_eq!(new.delete(0).await, []);
+    // The server dropped the two before, and now waits for them to be sent again.
+    server.wait(1);
+    new.delete(0).await;
+    server.wait(120);
+    new.woken().await;
     new.send(message(ENTER_WORLD_REQUEST, &[])).await;
     assert_eq!(error(&new.delete(0).await), COULD_NOT_DELETE);
     assert_eq!(server.store.list_characters("one").await.unwrap(), before);

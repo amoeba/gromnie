@@ -1,4 +1,4 @@
-//! Packets that get lost on the way to the client, which asks for them again.
+//! Packets that get lost on the way, which the client and the server ask for again.
 
 #[allow(dead_code)]
 mod common;
@@ -9,12 +9,14 @@ use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
 use common::*;
 use gromnie_server_core::client_packets::PacketSealer;
+use gromnie_server_core::moderation::Role;
 use std::io::Cursor;
 
 const RESENT: u32 = PacketHeaderFlags::RETRANSMISSION.bits();
 const ENCRYPTED: u32 = PacketHeaderFlags::ENCRYPTED_CHECKSUM.bits();
 const FRAGMENTS: u32 = PacketHeaderFlags::BLOB_FRAGMENTS.bits();
 const REQUEST: u32 = PacketHeaderFlags::REQUEST_RETRANSMIT.bits();
+const REJECT: u32 = PacketHeaderFlags::REJECT_RETRANSMIT.bits();
 const ACK: u32 = PacketHeaderFlags::ACK_SEQUENCE.bits();
 const TIME_SYNC: u32 = PacketHeaderFlags::TIME_SYNC.bits();
 const ECHO_REQUEST: u32 = PacketHeaderFlags::ECHO_REQUEST.bits();
@@ -300,6 +302,309 @@ async fn packets_of_the_login_are_sent_again() {
     }
 }
 
+/// The packets that the server asks the client for.
+fn asked_for(datagrams: &[Vec<u8>]) -> Vec<u32> {
+    let [datagram] = datagrams else {
+        panic!("{datagrams:?}");
+    };
+    let mut rest = Cursor::new(datagram);
+    let packet = S2CPacket::read(&mut rest).unwrap();
+    assert_eq!(rest.position(), datagram.len() as u64);
+    assert_eq!(packet.flags, PacketHeaderFlags::REQUEST_RETRANSMIT);
+    assert_eq!(key(datagram), 0, "retail servers sent these without a key");
+    packet.retransmit_sequences.unwrap().list
+}
+
+/// The flag isn't part of what the key is for, so clients can add it.
+fn again(sealed: &[u8]) -> Vec<u8> {
+    let mut again = sealed.to_vec();
+    let payload = |datagram: &[u8]| {
+        let mut header = datagram[..20].to_vec();
+        header[8..12].copy_from_slice(&0xBADD_70DD_u32.to_le_bytes());
+        u32_at(datagram, 8).wrapping_sub(checksum(&header))
+    };
+    let key_and_payload = payload(sealed);
+    again[4] |= RESENT as u8;
+    let sum = u32_at(&again, 8).wrapping_add(key_and_payload.wrapping_sub(payload(&again)));
+    again[8..12].copy_from_slice(&sum.to_le_bytes());
+    again
+}
+
+impl Player {
+    fn seal_talk(&mut self, text: &str) -> Vec<u8> {
+        self.sealer.seal(&talk(text))
+    }
+
+    async fn deliver(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
+        self.conn.handle_datagram(datagram).await
+    }
+
+    /// The texts of what the player said, in the order that the server took them in.
+    async fn hear(&mut self, datagram: &[u8]) -> Vec<String> {
+        let heard = self.deliver(datagram).await;
+        said(&heard)
+    }
+}
+
+/// The lines in what the server sent, which all look like "Line 12".
+fn said(datagrams: &[Vec<u8>]) -> Vec<String> {
+    let all = datagrams.concat();
+    let starts = all.windows(5).enumerate();
+    let starts = starts.filter(|(_, window)| window == b"Line ");
+    starts
+        .map(|(at, _)| {
+            let digits = all[at + 5..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit());
+            digits.map(|digit| char::from(*digit)).collect()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_server_asks_for_lost_packets() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let sealed: Vec<_> = (0..4)
+        .map(|i| player.seal_talk(&format!("Line {i}")))
+        .collect();
+    assert_eq!(player.hear(&sealed[0]).await, ["0"]);
+    assert_eq!(player.conn.wakes_in(), None);
+
+    // The second one is lost, so the others wait.
+    assert_eq!(player.hear(&sealed[2]).await, [""; 0]);
+    assert_eq!(player.hear(&sealed[3]).await, [""; 0]);
+    for wait in [200, 600, 600] {
+        let left = player.conn.wakes_in().unwrap().as_millis();
+        assert!((wait - 1..=wait).contains(&left), "{left}");
+        server.wait_millis(wait as u64);
+        assert_eq!(asked_for(&player.conn.wake().await), [sequence(&sealed[1])]);
+    }
+
+    let lost = again(&sealed[1]);
+    assert_eq!(player.hear(&lost).await, ["1", "2", "3"]);
+    assert_eq!(player.conn.wakes_in(), None);
+    // Nothing is handled twice.
+    for datagram in [&lost, &sealed[1], &sealed[2]] {
+        assert_eq!(player.deliver(datagram).await, [[0u8; 0]; 0]);
+    }
+}
+
+#[tokio::test]
+async fn a_packet_that_was_overtaken_is_not_asked_for() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let [first, second] = ["Line 1", "Line 2"].map(|text| player.seal_talk(text));
+    assert_eq!(player.hear(&second).await, [""; 0]);
+    server.wait_millis(100);
+    assert_eq!(player.conn.wake().await, [[0u8; 0]; 0]);
+    assert_eq!(player.hear(&first).await, ["1", "2"]);
+    assert_eq!(player.conn.wakes_in(), None);
+}
+
+/// The client forgets its packets then. Retail servers asked for 3,912 packets in the
+/// captures of four of them, and never acknowledged others while they waited.
+#[tokio::test]
+async fn nothing_is_acknowledged_while_a_packet_is_missing() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let [lost, next] = ["Line 1", "Line 2"].map(|text| player.seal_talk(text));
+    server.wait(2);
+    assert_eq!(player.conn.acknowledge().len(), 1);
+    player.deliver(&next).await;
+    assert_eq!(player.conn.acknowledges_in(), None);
+    server.wait(3);
+    assert!(player.conn.acknowledge().is_empty());
+
+    player.deliver(&again(&lost)).await;
+    assert_eq!(
+        player.conn.acknowledges_in(),
+        Some(std::time::Duration::ZERO)
+    );
+    let answer = player.conn.acknowledge();
+    assert_eq!(u32_at(&answer[0], 20), sequence(&next));
+}
+
+/// Pings, acknowledgments and requests don't have to wait, as they'd be of no use later.
+#[tokio::test]
+async fn only_messages_wait_for_a_lost_packet() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let missed = sequence(&player.answer_to_talk().await);
+    player.seal_talk("Line 1");
+    let ping = [&1.0f64.to_le_bytes()[..], &1.0f32.to_le_bytes()].concat();
+    let answers = player
+        .exchange(&packet(TIME_SYNC | ECHO_REQUEST, &ping))
+        .await;
+    assert_eq!(answers.len(), 1);
+    let again = player.exchange(&request(&[missed])).await;
+    assert_eq!(sequences(&again), [missed]);
+}
+
+/// Retail clients reject requests for packets that have nothing left to say.
+#[tokio::test]
+async fn the_server_goes_on_without_what_the_client_rejects() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let [lost, next] = ["Line 1", "Line 2"].map(|text| player.seal_talk(text));
+    player.deliver(&next).await;
+    let rejection = packet(REJECT, &list(&[sequence(&lost)]));
+
+    // Anyone could have sent this.
+    assert_eq!(player.hear(&plain(&rejection)).await, [""; 0]);
+    assert_eq!(said(&player.exchange(&rejection).await), ["2"]);
+    assert_eq!(player.conn.wakes_in(), None);
+    // The messages after it were already handled.
+    assert_eq!(player.hear(&again(&lost)).await, [""; 0]);
+    assert!(!player.log().contains("UNHANDLED"), "{}", player.log());
+}
+
+/// The retail client sends nothing while it loads the world, which took 15 seconds when
+/// this was tried with it. What got lost before that comes afterwards.
+#[tokio::test]
+async fn a_client_can_take_its_time_to_send_something_again() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let [lost, next] = ["Line 1", "Line 2"].map(|text| player.seal_talk(text));
+    player.deliver(&next).await;
+    server.wait(60);
+    assert_eq!(asked_for(&player.conn.wake().await), [sequence(&lost)]);
+    assert_eq!(player.hear(&again(&lost)).await, ["1", "2"]);
+}
+
+/// What's lost can't be sent again then, but the rest arrived.
+#[tokio::test]
+async fn a_client_that_leaves_has_said_all_that_arrived() {
+    const DISCONNECT: u32 = PacketHeaderFlags::DISCONNECT.bits();
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let [_, next] = ["Line 1", "Line 2"].map(|text| player.seal_talk(text));
+    player.deliver(&next).await;
+    let answers = player.exchange(&packet(DISCONNECT, &[])).await;
+    assert_eq!(said(&answers), ["2"]);
+    assert!(player.conn.is_over());
+}
+
+/// The same when a session ends in another way.
+#[tokio::test]
+async fn whatever_ends_a_session_nothing_that_arrived_is_lost() {
+    const DISCONNECT: u32 = PacketHeaderFlags::DISCONNECT.bits();
+    for ending in [
+        "plain goodbye",
+        "timeout",
+        "new login",
+        "boot",
+        "boot at the end",
+    ] {
+        let store = std::sync::Arc::new(FlakyStore::default());
+        let server = Server::with_store(store.clone());
+        let mut player = player(&server).await;
+        let near = server.add("two", "Bo").await;
+        assert!(store.inner.set_role("two", Role::Moderator).unwrap());
+        let mut near = server.enter("two", near).await;
+        near.pushed();
+        let [_, next] = ["Line 1", "Line 2"].map(|text| player.seal_talk(text));
+        player.deliver(&next).await;
+        match ending {
+            "plain goodbye" => {
+                player.deliver(&plain(&packet(DISCONNECT, &[]))).await;
+                assert!(near.pushed().is_empty(), "the client may still be there");
+                server.wait(30);
+                assert!(player.conn.is_over());
+                player.conn.close().await;
+            }
+            "timeout" => player.conn.close().await,
+            "new login" => {
+                server.wait(6);
+                player.log_in().await;
+            }
+            _ => {
+                near.send(talk("@boot Ari")).await;
+                // The connection can also end before it sees that.
+                if ending == "boot" {
+                    player.pushed();
+                    assert!(player.conn.is_over());
+                }
+                player.conn.close().await;
+            }
+        }
+        let heard = opcodes(&near.pushed());
+        let heard = heard.contains(&HEAR_SPEECH);
+        assert_eq!(heard, !ending.starts_with("boot"), "{ending}");
+    }
+}
+
+/// The player can be back in the meantime, with another connection.
+#[tokio::test]
+async fn nobody_enters_the_world_after_they_are_gone() {
+    const DISCONNECT: u32 = PacketHeaderFlags::DISCONNECT.bits();
+    for ending in ["timeout", "goodbye", "given up", "still there"] {
+        let server = Server::new();
+        let id = server.add("one", "Ari").await;
+        let mut old = server.log_in("one").await;
+        old.send(message(ENTER_WORLD_REQUEST, &[])).await;
+        let data = [&id.to_le_bytes()[..], &string_bytes("one")].concat();
+        let [_, enter] = [talk("Hi"), message(ENTER_WORLD, &data)].map(|it| old.sealer.seal(&it));
+        assert!(old.deliver(&enter).await.is_empty());
+
+        let mut new = server.enter("one", id).await;
+        new.pushed();
+        match ending {
+            "timeout" => old.conn.close().await,
+            "goodbye" => {
+                old.exchange(&packet(DISCONNECT, &[])).await;
+            }
+            "given up" => {
+                server.wait(120);
+                assert!(!entered(&old.woken().await));
+            }
+            _ => {
+                server.wait(118);
+                old.exchange(&packet(ACK, &[0; 4])).await;
+                server.wait(2);
+                assert!(entered(&old.woken().await));
+            }
+        }
+        let is_there = opcodes(&new.send(talk("Hi")).await).contains(&HEAR_SPEECH);
+        assert_eq!(is_there, ending != "still there", "{ending}");
+    }
+}
+
+#[tokio::test]
+async fn the_server_does_not_wait_forever() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let [_, next] = ["Line 1", "Line 2"].map(|text| player.seal_talk(text));
+    player.deliver(&next).await;
+    server.wait_millis(119_900);
+    assert_eq!(asked_for(&player.conn.wake().await).len(), 1);
+    server.wait_millis(100);
+    assert_eq!(said(&player.conn.wake().await), ["2"]);
+    assert_eq!(player.conn.wakes_in(), None);
+}
+
+/// Without the first packet, the client can't log in.
+#[tokio::test]
+async fn a_lost_packet_of_the_login_is_asked_for() {
+    let server = Server::new();
+    let id = server.add("one", "Ari").await;
+    let mut player = server.connect("one");
+    player.log_in().await;
+    player.send(packet(0x0008_0000, &1u64.to_le_bytes())).await;
+    let first = player.sealer.seal(&message(0xF7E6, &[]));
+    assert!(
+        player
+            .send(message(ENTER_WORLD_REQUEST, &[]))
+            .await
+            .is_empty()
+    );
+    server.wait(1);
+    assert_eq!(asked_for(&player.conn.wake().await), [sequence(&first)]);
+    assert!(player.deliver(&again(&first)).await.len() > 1);
+    let data = [&id.to_le_bytes()[..], &string_bytes("one")].concat();
+    assert!(!player.send(message(ENTER_WORLD, &data)).await.is_empty());
+}
+
 /// Always the same numbers, so that a failure can be repeated.
 struct Random(u64);
 
@@ -320,7 +625,8 @@ struct Receiver {
     /// Those that are missing, with their keys.
     missing: std::collections::BTreeMap<u32, u32>,
     asked_at: f64,
-    received: Vec<Vec<u8>>,
+    /// By number
+    received: std::collections::BTreeMap<u32, Vec<u8>>,
 }
 
 impl Receiver {
@@ -337,7 +643,7 @@ impl Receiver {
             return;
         };
         assert_eq!(key(datagram), expected, "key of {sequence}");
-        self.received.push(datagram[20..].to_vec());
+        self.received.insert(sequence, datagram[20..].to_vec());
     }
 
     fn ask(&mut self, now: f64) -> Option<Vec<u8>> {
@@ -353,8 +659,32 @@ impl Receiver {
     }
 }
 
+/// A connection that loses a fifth of the packets, and doubles and reorders others.
+#[derive(Default)]
+struct Network(Vec<Vec<u8>>);
+
+impl Network {
+    fn send(&mut self, datagram: Vec<u8>, random: &mut Random) {
+        let copies = [0, 1, 1, 1, 2][random.below(5) as usize];
+        self.0.extend(vec![datagram; copies]);
+    }
+
+    /// A quarter of them take longer, and the rest arrives in any order.
+    fn deliver(&mut self, random: &mut Random) -> Vec<Vec<u8>> {
+        let late = self.0.len() / 4;
+        let mut arrived = Vec::new();
+        while self.0.len() > late {
+            let next = random.below(self.0.len() as u64) as usize;
+            arrived.push(self.0.swap_remove(next));
+        }
+        arrived
+    }
+}
+
+/// Both sides get everything once and in order, although it's sent over a bad connection.
 #[tokio::test]
 async fn everything_arrives_in_the_end_over_a_bad_connection() {
+    const LINES: usize = 100;
     for seed in 1..=10 {
         let server = Server::new();
         let id = server.add("one", "Ari").await;
@@ -367,58 +697,76 @@ async fn everything_arrives_in_the_end_over_a_bad_connection() {
             highest: 1,
             missing: Default::default(),
             asked_at: 0.0,
-            received: Vec::new(),
+            received: Default::default(),
         };
         let enter = [&id.to_le_bytes()[..], &string_bytes("one")].concat();
         let mut steps = vec![
-            packet(0x0008_0000, &1u64.to_le_bytes()),
             message(0xF7E6, &[]),
             message(ENTER_WORLD_REQUEST, &[]),
             message(ENTER_WORLD, &enter),
         ];
-        steps.extend((0..100).map(|i| talk(&format!("Line {i}"))));
-
-        let mut sent = Vec::new();
+        steps.extend((0..LINES).map(|i| talk(&format!("Line {i}"))));
         let mut steps = steps.into_iter();
-        let mut on_the_way: Vec<Vec<u8>> = Vec::new();
+
+        let mut to_client = Network::default();
+        let mut to_server = Network::default();
+        let connected = packet(0x0008_0000, &1u64.to_le_bytes());
+        for answer in player.exchange(&connected).await {
+            to_client.send(answer, &mut random);
+        }
+        // By number, to send them again
+        let mut client_sent = std::collections::BTreeMap::new();
+        let mut said_lines = Vec::new();
         for round in 0.. {
-            assert!(round < 5000, "seed {seed}: {:?}", receiver.missing);
+            assert!(round < 5000, "seed {seed}: {said_lines:?}");
             server.wait_millis(200);
-            let step = steps.next();
-            let is_last = step.is_none();
-            let step = step.unwrap_or_else(|| {
-                packet(TIME_SYNC | ECHO_REQUEST, &[0; 12]) // Sent every few seconds
-            });
-            let asked = receiver.ask(server.now());
-            for datagram in [Some(step), asked].into_iter().flatten() {
-                for answer in player.exchange(&datagram).await {
-                    if flags(&answer) & (RESENT | ENCRYPTED) == ENCRYPTED {
-                        sent.push(answer[20..].to_vec());
-                    }
-                    let copies = [0, 1, 1, 1, 2][random.below(5) as usize];
-                    on_the_way.extend(vec![answer; copies]);
+            let ping = || packet(TIME_SYNC | ECHO_REQUEST, &[0; 12]); // Sent every few seconds
+            let step = steps.next().unwrap_or_else(ping);
+            for datagram in [Some(step), receiver.ask(server.now())]
+                .into_iter()
+                .flatten()
+            {
+                let sealed = player.sealer.seal(&datagram);
+                client_sent.insert(sequence(&sealed), sealed.clone());
+                to_server.send(sealed, &mut random);
+            }
+            for datagram in to_server.deliver(&mut random) {
+                for answer in player.deliver(&datagram).await {
+                    to_client.send(answer, &mut random);
                 }
             }
-            // A quarter of them take longer, and the rest arrives in any order.
-            let late = on_the_way.len() / 4;
-            while on_the_way.len() > late {
-                let next = random.below(on_the_way.len() as u64) as usize;
-                receiver.receive(&on_the_way.swap_remove(next));
+            if player.conn.wakes_in().is_some_and(|left| left.is_zero()) {
+                for push in player.conn.wake().await {
+                    to_client.send(push, &mut random);
+                }
             }
-            if is_last && receiver.received.len() >= 110 && receiver.missing.is_empty() {
+            for answer in player.conn.acknowledge() {
+                to_client.send(answer, &mut random);
+            }
+            for datagram in to_client.deliver(&mut random) {
+                if flags(&datagram) == ACK {
+                    // The client keeps the one that's named, and forgets those before it.
+                    client_sent = client_sent.split_off(&u32_at(&datagram, 20));
+                }
+                if flags(&datagram) == REQUEST {
+                    for lost in asked_for(&[datagram]) {
+                        to_server.send(again(&client_sent[&lost]), &mut random);
+                    }
+                } else {
+                    receiver.receive(&datagram);
+                }
+            }
+            // What's before the first one that's still missing
+            let complete = receiver.missing.keys().next().copied().unwrap_or(u32::MAX);
+            let complete = receiver.received.range(..complete);
+            let complete: Vec<_> = complete.map(|(_, body)| body.clone()).collect();
+            said_lines = said(&complete);
+            if said_lines.len() >= LINES && steps.len() == 0 {
                 break;
             }
         }
-        on_the_way
-            .iter()
-            .for_each(|datagram| receiver.receive(datagram));
-        // The newest ones can still be lost, as nothing came after them.
-        let mut left = sent.clone();
-        for received in &receiver.received {
-            let at = left.iter().position(|sent| sent == received);
-            left.remove(at.expect("it was sent, and arrived once"));
-        }
-        assert_eq!(sent.len() - left.len(), receiver.received.len());
-        assert!(left.len() < 10, "seed {seed}");
+        let expected: Vec<_> = (0..LINES).map(|i| i.to_string()).collect();
+        assert_eq!(said_lines, expected, "seed {seed}");
+        assert!(!player.log().contains("UNHANDLED"), "{}", player.log());
     }
 }

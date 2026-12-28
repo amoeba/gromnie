@@ -15,8 +15,9 @@ use crate::protocol::{ClientPacket, ParsedLoginRequest, parse_connect_response, 
 /// send something encrypted every few seconds.
 const GOODBYE_SECONDS: f64 = 30.0;
 
-/// How long a client has to be silent before it can start over. Those of retail
-/// sent something at least every 5 seconds 99.98% of the time.
+/// How long a client has to be silent before it can start over, or can't enter the
+/// world with a message that waited. Those of retail sent something at least every 5
+/// seconds 99.98% of the time.
 const SILENT_SECONDS: f64 = 5.0;
 
 pub(super) enum Admission {
@@ -132,11 +133,15 @@ impl Connection {
         let Some(credentials) = self.flow.credentials.as_ref().filter(|_| same) else {
             return Admission::Answered(Vec::new());
         };
-        let silence = (self.now_fn)() - self.flow.last_heard;
-        if credentials.reply.is_empty() && silence >= SILENT_SECONDS {
+        if credentials.reply.is_empty() && self.is_silent() {
             return Admission::Again(packet);
         }
         Admission::Answered(credentials.reply.clone())
+    }
+
+    /// Whether nothing came from the client for so long that it's probably gone.
+    pub(super) fn is_silent(&self) -> bool {
+        (self.now_fn)() - self.flow.last_heard >= SILENT_SECONDS
     }
 
     /// Whether this is the connection for `login`, even if it was refused.

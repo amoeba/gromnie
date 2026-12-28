@@ -1,6 +1,6 @@
 //! What takes a character some time: an NPC goes on talking after a pause, a craft is
 //! done after a clap, food after it's eaten, a heal
-//! after its motion, and someone who doesn't get to where
+//! after its motion, a lost packet of the client is asked for again, and someone who doesn't get to where
 //! they walk stops. A host waits for that, as there are no timers here.
 
 use std::time::Duration;
@@ -53,7 +53,8 @@ impl Connection {
             .chain(shot)
             .chain(view);
         let corpse = self.has_to_leave_corpse().then_some(Duration::ZERO);
-        talks.chain(actions).chain(corpse).min()
+        let lost = self.flow.received.time_left(now);
+        talks.chain(actions).chain(corpse).chain(lost).min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to
@@ -69,19 +70,20 @@ impl Connection {
     /// How long until the client should hear which of its packets arrived. A host should
     /// call `acknowledge` then.
     pub fn acknowledges_in(&self) -> Option<Duration> {
-        if self.is_leaving() {
+        if self.is_leaving() || self.flow.received.misses_any() {
             return None;
         }
         self.flow.acknowledgments.time_left((self.now_fn)())
     }
 
     /// Tell the client which of its packets arrived, if it's time for that. Returns the
-    /// datagram to send. The client keeps its packets until then.
+    /// datagram to send. The client keeps its packets until then, so this waits while one is
+    /// missing.
     ///
     /// Retail servers added this to another packet if they were just sending one. On its
     /// own, it was like here.
     pub fn acknowledge(&mut self) -> Vec<Vec<u8>> {
-        if self.is_leaving() {
+        if self.is_leaving() || self.flow.received.misses_any() {
             return Vec::new();
         }
         let now = (self.now_fn)();
@@ -91,6 +93,8 @@ impl Connection {
 
     async fn do_next(&mut self) -> Vec<Vec<u8>> {
         let mut outputs = self.finish_started_page().await;
+        outputs.extend(self.ask_for_lost_packets());
+        outputs.extend(self.handle_held().await);
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
         outputs.extend(self.end_enchantments().await);

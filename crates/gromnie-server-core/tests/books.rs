@@ -1021,6 +1021,40 @@ async fn a_late_page_does_not_block_what_the_player_does_next() {
     }
 }
 
+/// What the player did next can still wait for a lost packet then.
+#[tokio::test]
+async fn a_late_page_does_not_block_the_end_of_a_session() {
+    /// Far more often than any of this waits for the store.
+    const POLLS: usize = 100;
+    let mut has_paused = false;
+    for uses in 0.. {
+        let test = Test::new().await;
+        let book = test.give(BOOK, 1).await;
+        let flour = test.give(FLOUR, 1).await;
+        let mut ari = test.play().await;
+        let pages = use_up_pages(&test, &mut ari, book).await;
+        let [_, next] = [talk("Hi"), drop_item(flour)].map(|it| ari.sealer.seal(&it));
+        ari.conn.handle_datagram(&next).await;
+        test.server.wait(5);
+        keep_current(&test);
+        let pushed = match test.store.pause_after(uses, async { ari.pushed() }) {
+            Err(pushed) => pushed,
+            Ok(_) => panic!("the host waits for it"),
+        };
+        if told(&pushed).contains(&Told::Added(book, pages as u32, true)) {
+            assert!(has_paused, "it never waits for the store");
+            break;
+        }
+        has_paused = true;
+        let mut end: Later<_> = Box::pin(ari.conn.close());
+        let done = (0..POLLS).any(|_| poll_once(&mut end).is_some());
+        assert!(done, "stuck after {uses} uses");
+        assert_eq!(texts(&test, book).await.len(), pages + 1);
+        let items = test.store.inner.list_items(test.ari).await.unwrap();
+        assert!(items.iter().all(|item| item.id != flour), "it's still here");
+    }
+}
+
 #[tokio::test]
 async fn a_page_cannot_be_added_while_the_database_fails() {
     let test = Test::new().await;
