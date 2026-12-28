@@ -334,9 +334,9 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. The last eight aren't among them: seven have
-/// to be learned from their scrolls, and nobody can cast Impenetrability II, which only
-/// items have.
+/// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
+/// they have to be learned from their scrolls, or nobody can cast them, as only items have
+/// them. The latter are those of level II.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
 pub fn temporary() -> [SpellRecord; 33] {
