@@ -53,10 +53,14 @@ fn lord() -> MonsterRecord {
 }
 
 async fn world() -> (Test, NpcRecord, Player) {
+    world_with(vec![lord()]).await
+}
+
+async fn world_with(lords: Vec<MonsterRecord>) -> (Test, NpcRecord, Player) {
     let aun = near("Aun Akuarea");
     let store = MemoryStore::new()
         .with_npcs(vec![aun.clone()])
-        .with_monsters(vec![lord()]);
+        .with_monsters(lords);
     let test = Test::with_store(store).await;
     let mut ari = test.play().await;
     let loaded = GameAction::CharacterLoginCompleteNotification;
@@ -67,11 +71,15 @@ async fn world() -> (Test, NpcRecord, Player) {
 /// Kill the Sludge Lord once. Returns what the player hears about contracts and reads about
 /// how many that were, in this order.
 async fn slay(test: &Test, player: &mut Player) -> Vec<Told> {
+    slay_one(test, player, lord().id).await
+}
+
+async fn slay_one(test: &Test, player: &mut Player, id: u32) -> Vec<Told> {
     let mode = [CombatMode::MELEE.bits()];
     player
         .send(action(GameAction::CombatChangeCombatMode, &mode))
         .await;
-    let attack = [lord().id, AttackHeight::Medium as u32, 0.0f32.to_bits()];
+    let attack = [id, AttackHeight::Medium as u32, 0.0f32.to_bits()];
     let attack = action(GameAction::CombatTargetedMeleeAttack, &attack);
     let mut received = player.send(attack).await;
     let mut left = 60;
@@ -120,6 +128,23 @@ async fn times(test: &Test, quest: &str) -> Option<u32> {
 
 fn says(aun: &NpcRecord, line: &str) -> Told {
     Told::Says(aun.id, line.into())
+}
+
+/// The operator can have two monsters count for one quest, of which only one begins it.
+#[tokio::test]
+async fn a_kill_that_begins_a_quest_makes_others_count_right_away() {
+    let mut silent = lord();
+    silent.quests.retain(|it| it.quest == TOTAL);
+    let mut other = silent.clone();
+    other.id += 1;
+    other.quests[0].silent = 0;
+    let id = other.id;
+    let (test, _, mut ari) = world_with(vec![silent, other]).await;
+    assert_eq!(slay_one(&test, &mut ari, id).await, []);
+    assert_eq!(times(&test, TOTAL).await, None);
+    assert_eq!(slay(&test, &mut ari).await, []);
+    let read = "You have killed 2 Mud Golem Sludge Lords! You must kill 10 to complete your task.";
+    assert_eq!(slay_one(&test, &mut ari, id).await, [text(read)]);
 }
 
 /// Nobody has to ask for it: retail counted from the first kill on, without a word. The

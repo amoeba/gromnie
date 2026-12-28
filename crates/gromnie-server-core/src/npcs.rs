@@ -139,8 +139,9 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// The last three are in a building south of Holtburg. All about them is from the captures,
 /// where each appeared 1,400 times.
 ///
-/// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His level, his
-/// health and what he's called are ACE's. He's neither of a heritage nor of a gender there.
+/// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
+/// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
+/// there.
 pub fn temporary() -> [NpcRecord; 10] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,

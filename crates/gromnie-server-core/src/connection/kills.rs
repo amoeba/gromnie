@@ -69,6 +69,9 @@ impl Connection {
                 for talk in &mut self.flow.talks {
                     talk.forget_quest(&quest.name);
                 }
+                if let Some(presence) = &self.presence {
+                    presence.add_quest(quest.name.clone());
+                }
                 outputs.extend(self.build_stamped(quest.name.clone(), kills));
                 if let Some(text) = quest.describe(kills) {
                     outputs.extend(self.build_textbox_string(&text));
