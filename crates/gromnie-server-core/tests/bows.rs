@@ -18,6 +18,10 @@ use common::*;
 
 const BOW: u32 = 12741;
 const ARROW: u32 = 31717;
+const CROSSBOW: u32 = 12749;
+const QUARREL: u32 = 31716;
+const ATLATL: u32 = 12746;
+const DART: u32 = 31715;
 const BOW_SLOT: EquipMask = EquipMask::MISSILE_WEAPON;
 const ARROW_SLOT: EquipMask = EquipMask::AMMUNITION;
 
@@ -161,6 +165,45 @@ async fn a_bow_is_in_the_left_hand_and_arrows_are_in_no_hand() {
     let told = tell(&mut ari, put(arrows, me, 0)).await;
     assert_eq!(told[..2], taken_off(arrows, false));
     assert_eq!(told[2], Told::ContainerIs(arrows, me));
+}
+
+/// Those who held an atlatl in the captures had it in the right hand, as well as the dart.
+#[tokio::test]
+async fn everyone_sees_how_a_crossbow_and_an_atlatl_are_held() {
+    let left = (ParentLocation::LeftHand, Placement::LeftHand);
+    let right = (ParentLocation::RightHand, Placement::RightHandCombat);
+    for (weapon, ammunition, (hand, placement), stance) in [
+        (CROSSBOW, QUARREL, left, StanceMode::CrossbowCombat),
+        (ATLATL, DART, right, StanceMode::AtlatlCombat),
+    ] {
+        let test = Test::new().await;
+        let me = test.ari;
+        let weapon = test.give(weapon, 1).await;
+        let arrows = test.give(ARROW, 5).await;
+        let ammunition = test.give(ammunition, 5).await;
+        let bo = test.server.add("bob", "Bo").await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        let mut bo = test.server.enter("bob", bo).await;
+        bo.send(loaded()).await;
+        let holds = [Shown::Holds(weapon, hand, placement)];
+        let received = ari.send(wear(weapon, BOW_SLOT)).await;
+        assert_eq!(shown(&received, me), holds);
+        assert_eq!(shown(&bo.pushed(), me), holds);
+
+        // Arrows don't fit.
+        ari.send(wear(arrows, ARROW_SLOT)).await;
+        let received = ari.send(change_mode(CombatMode::MISSLE)).await;
+        assert_eq!(shown(&received, me), [stands(StanceMode::NonCombat)]);
+        ari.send(put(arrows, me, 0)).await;
+        ari.send(wear(ammunition, ARROW_SLOT)).await;
+        let received = ari.send(change_mode(CombatMode::MISSLE)).await;
+        assert_eq!(shown(&received, me), [stands(stance)]);
+        bo.pushed();
+        for shown in pass(&test, 2.0, [&mut ari, &mut bo], me) {
+            assert_eq!(shown.last(), Some(&nocked(ammunition)));
+        }
+    }
 }
 
 /// The client looks for arrows that go with the bow.

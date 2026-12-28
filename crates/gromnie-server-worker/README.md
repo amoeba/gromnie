@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), the scrolls Scroll of Harm Other (1554) and Aura of Blood Drinker Self (1588), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -234,8 +234,8 @@ The bolt leaves after `lands` seconds, and the monster goes on after `lasts`. `w
 how good it is at that. `monster_textures` has the textures that a monster has instead of
 those of its setup: on this `part` of the body, `new` takes the place of `old`. The IDs are
 without the 0x05000000 that they start with.
-`monster_holds` has what a monster has in its hands, by the class of the `item`: a bow, and
-arrows for it. It shoots with those instead of its attacks, and never leaves them in its
+`monster_holds` has what a monster has in its hands, by the class of the `item`: a bow (no
+crossbow or atlatl), and arrows for it. It shoots with those instead of its attacks, and never leaves them in its
 corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its coordination,
 and `home_radius` is how far away a player can get before it gives them up, as it never
 leaves its place.

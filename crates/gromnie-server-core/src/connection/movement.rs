@@ -10,6 +10,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::world_entry::{push_u16, write_u32s};
+use crate::bows::Launcher;
 use crate::emotes::{
     BY_PLAYER, attune_command, clap_command, heal_other_command, heal_self_command, log_out_command,
 };
@@ -141,7 +142,9 @@ fn stance_mode(stance: Stance) -> StanceMode {
         Stance::OneHanded => StanceMode::SwordCombat,
         Stance::OneHandedAndShield => StanceMode::SwordShieldCombat,
         Stance::Magic => StanceMode::Magic,
-        Stance::Bow => StanceMode::BowCombat,
+        Stance::Missiles(Launcher::Bow) => StanceMode::BowCombat,
+        Stance::Missiles(Launcher::Crossbow) => StanceMode::CrossbowCombat,
+        Stance::Missiles(Launcher::Atlatl) => StanceMode::AtlatlCombat,
     }
 }
 
@@ -465,7 +468,7 @@ impl Connection {
             desired_heading: 0.0,
             turn_to_params: TurnToMovementParameters {
                 bitmember: match state.motion.stance {
-                    Stance::Bow => 0x1F09_EE0F,
+                    Stance::Missiles(_) => 0x1F09_EE0F,
                     _ => 0x0041_EE0F,
                 },
                 animation_speed: 1.0,

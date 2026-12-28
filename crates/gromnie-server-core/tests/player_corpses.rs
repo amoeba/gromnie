@@ -467,6 +467,32 @@ async fn others_can_loot_one_corpse_if_its_owner_lets_them() {
     assert!(!opens(&server, &mut bo, second).await);
 }
 
+/// Bo is refused again at the corpse, and both read why.
+#[tokio::test]
+async fn a_permission_can_be_taken_back_before_it_is_used() {
+    let (test, mut ari) = ari(20).await;
+    test.give(PYREAL, 7).await;
+    let id = corpse(&die(&test, &mut ari).await);
+    drop(ari);
+    let (server, [mut ari, mut bo, _cid]) = looters(&test).await;
+    ari.send(permit("Bo")).await;
+    bo.pushed();
+
+    // The number is the one that the retail client sent for `/permit remove` in Wine, as
+    // the captures of January 2017 have none.
+    let revoke = game_action(0x021A, &[2, 0, b'B', b'o']);
+    let told_ari = told(&ari.send(revoke).await);
+    let text = "Bo's permission to loot your corpse has been revoked.";
+    assert_eq!(told_ari, [Told::Text(text.into())]);
+    let text = "Ari has revoked permission to loot one of his or her corpses.";
+    assert_eq!(told(&bo.pushed()), [Told::Text(text.into())]);
+    assert!(!opens(&server, &mut bo, id).await);
+
+    // Ari can give another one.
+    ari.send(permit("Bo")).await;
+    assert!(opens(&server, &mut bo, id).await);
+}
+
 #[tokio::test]
 async fn a_permission_to_loot_a_corpse_lasts_an_hour() {
     let (test, mut ari) = ari(20).await;

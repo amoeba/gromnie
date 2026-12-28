@@ -40,7 +40,7 @@ fn in_hands(
     session.held.iter().filter_map(move |item| {
         let slots = item.worn_in()?;
         let nocked = (nocked == Some(item.id)).then_some(NOCKED);
-        Some((item, slots, hand(slots).or(nocked)?))
+        Some((item, slots, item.hand().or(nocked)?))
     })
 }
 

@@ -210,15 +210,17 @@ pub(crate) fn swing(
         match stance {
             Stance::OneHanded => return double_slash(height),
             Stance::OneHandedAndShield => return double_thrust(height),
-            Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow => {}
+            Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Missiles(_) => {}
         }
     }
     let is_weak = power < WEAK;
     let (command, lands, lasts) = match stance {
-        Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow if power > KICK => {
+        Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Missiles(_) if power > KICK => {
             kick(height)
         }
-        Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Bow => punch(height, is_weak),
+        Stance::Peace | Stance::BareHands | Stance::Magic | Stance::Missiles(_) => {
+            punch(height, is_weak)
+        }
         Stance::OneHanded => slash(height, is_weak),
         Stance::OneHandedAndShield => (slash(height, is_weak).0, 0.472, 1.611),
     };

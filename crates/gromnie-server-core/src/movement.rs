@@ -16,7 +16,7 @@ use asheron_rs::enums::{CombatMode, HoldKey};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::RawMotionState;
 
-use crate::bows::Aim;
+use crate::bows::{Aim, Launcher};
 use crate::emotes::{Gesture, Gestures, Pose};
 use crate::experience::CharacterStats;
 use crate::skills;
@@ -498,11 +498,19 @@ pub(crate) enum Stance {
     OneHandedAndShield,
     /// With something to cast spells with
     Magic,
-    /// With a bow, and arrows for it
-    Bow,
+    /// With something to shoot with, and ammunition for it
+    Missiles(Launcher),
 }
 
 impl Stance {
+    /// What someone in this stance shoots with.
+    pub(crate) fn launcher(self) -> Option<Launcher> {
+        match self {
+            Self::Missiles(launcher) => Some(launcher),
+            _ => None,
+        }
+    }
+
     pub(crate) fn fights(self) -> bool {
         self != Self::Peace
     }
@@ -513,7 +521,7 @@ impl Stance {
             Self::Peace => CombatMode::NON_COMBAT,
             Self::BareHands | Self::OneHanded | Self::OneHandedAndShield => CombatMode::MELEE,
             Self::Magic => CombatMode::MAGIC,
-            Self::Bow => CombatMode::MISSLE,
+            Self::Missiles(_) => CombatMode::MISSLE,
         }
     }
 }

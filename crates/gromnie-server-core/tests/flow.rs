@@ -616,15 +616,26 @@ async fn new_mages_start_with_what_their_spells_need() {
     assert_eq!(gear, expected);
 }
 
-/// As in ACE's `starterGear.json`.
+/// As in ACE's `starterGear.json`. In the captures, 75 characters of nine heritages had a
+/// training weapon, and always this one. None was Umbraen (`Shadowbound`) or Penumbraen.
 #[tokio::test]
-async fn new_archers_start_with_a_bow_if_their_heritage_uses_it() {
+async fn new_archers_start_with_the_weapon_of_their_heritage() {
     let bow = vec![(12741, 1), (31717, 250)];
+    let crossbow = vec![(12749, 1), (31716, 250)];
+    let atlatl = vec![(12746, 1), (31715, 250)];
     let archer = [SkillId::MissleWeapons];
     for (heritage, gear) in [
         (HeritageGroup::Aluvian, bow.clone()),
-        (HeritageGroup::Sho, bow),
-        (HeritageGroup::Gharundim, Vec::new()),
+        (HeritageGroup::Sho, bow.clone()),
+        (HeritageGroup::Empyrean, bow),
+        (HeritageGroup::Viamontian, crossbow.clone()),
+        (HeritageGroup::Shadowbound, crossbow.clone()),
+        (HeritageGroup::Gearknight, crossbow.clone()),
+        (HeritageGroup::Penumbraen, crossbow),
+        (HeritageGroup::Gharundim, atlatl.clone()),
+        (HeritageGroup::Tumerok, atlatl.clone()),
+        (HeritageGroup::Lugian, atlatl.clone()),
+        (HeritageGroup::Undead, atlatl),
     ] {
         assert_eq!(starting_gear(heritage as u32, &archer).await, gear);
     }

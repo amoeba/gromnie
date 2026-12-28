@@ -20,7 +20,7 @@ use super::fights::{Fight, MAX_WAITING, Strike, WOUND, is_due, since};
 use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
-use crate::bows::RAISING_TIME;
+use crate::bows::Launcher;
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED_TIME, hit_chance, hit_location, monster_damage, pick, points,
     swing_speed,
@@ -85,7 +85,7 @@ impl Living {
         let mut state = Snapshot::at(self.monster.position);
         if self.is_roused {
             state.motion.stance = match self.archer {
-                Some(_) => Stance::Bow,
+                Some(_) => Stance::Missiles(Launcher::Bow),
                 None => Stance::BareHands,
             };
         }
@@ -293,7 +293,7 @@ impl State {
         self.wait(id, now + GETTING_READY, attacker);
         if let Some(living) = self.monsters.get_mut(id) {
             if living.archer.is_some() {
-                let until = now + RAISING_TIME;
+                let until = now + Launcher::Bow.raising_time();
                 let last = attacker;
                 living.stage = Some(Stage::Waiting { until, last });
             }
