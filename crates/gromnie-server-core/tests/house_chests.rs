@@ -21,6 +21,7 @@ const LIST: u32 = GameAction::HouseRequestFullGuestList as u32;
 const PUT: u32 = GameAction::InventoryPutItemInContainer as u32;
 const SPLIT: u32 = GameAction::InventoryStackableSplitToContainer as u32;
 const MERGE: u32 = GameAction::InventoryStackableMerge as u32;
+const OFFER: u32 = GameAction::TradeAddToTrade as u32;
 const CONTENTS: u32 = GameEvent::ItemOnViewContents as u32;
 const CLOSED: u32 = GameEvent::ItemStopViewingObjectContents as u32;
 const CONTAINS: u32 = GameEvent::ItemServerSaysContainId as u32;
@@ -328,6 +329,49 @@ async fn packs_with_attuned_items_stay_with_their_owner() {
     let received = put(&mut ari, &settlement, items[0], CHEST).await;
     assert_eq!(failures(&received), attuned);
     assert_eq!(stored(&settlement, CHEST).await, []);
+}
+
+/// The partner still sees them in the trade.
+#[tokio::test]
+async fn packs_with_offered_items_stay_with_their_owner() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    ari.act_on(ADD_GUEST, "Bo").await;
+    let items = [(PACK, 1), (APPLE, 5), (PACK, 1), (BREAD, 1)];
+    let [pack, apples, other, bread] = settlement.give("Ari", &items).await[..] else {
+        unreachable!()
+    };
+    go_to_chest(&mut ari, &settlement).await;
+    go_to_chest(&mut bo, &settlement).await;
+    put(&mut ari, &settlement, apples, pack).await;
+    put(&mut ari, &settlement, bread, other).await;
+    open(&mut ari, &settlement).await;
+    settlement.server.wait(1);
+    ari.act(GameAction::TradeOpenTradeNegotiations as u32, &[bo.id])
+        .await;
+    let offered = GameEvent::TradeAddToTrade as u32;
+    let received = ari.act(OFFER, &[apples, 0]).await;
+    assert_eq!(events(&received, offered).len(), 1);
+    assert_eq!(events(&bo.pushed(), offered).len(), 1);
+
+    let before = settlement.store.list_items(ari.id).await.unwrap();
+    let received = put(&mut ari, &settlement, pack, CHEST).await;
+    let refused = [WeenieError::TradeItemBeingTraded as u32];
+    assert_eq!(failures(&received), refused);
+    assert_eq!(settlement.store.list_items(ari.id).await.unwrap(), before);
+    assert_eq!(stored(&settlement, CHEST).await, []);
+    // It's still offered, so nothing happens if that's done again.
+    assert_eq!(all(&bo.pushed(), GAME_EVENT), Vec::<Vec<u8>>::new());
+    assert_eq!(ari.act(OFFER, &[apples, 0]).await.len(), 0);
+
+    // The player can still move it among their own, and store another pack.
+    let received = take(&mut ari, &settlement, pack).await;
+    assert_eq!(failures(&received), []);
+    let received = put(&mut ari, &settlement, other, CHEST).await;
+    assert_eq!(failures(&received), []);
+    let there = [(PACK, 1), (BREAD, 1)];
+    assert_eq!(stored(&settlement, CHEST).await, there);
 }
 
 #[tokio::test]

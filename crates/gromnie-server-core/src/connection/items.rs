@@ -661,6 +661,11 @@ impl Connection {
             {
                 let item = inventory.carried(request.item()).map_err(reason)?;
                 check_hook(&to, &contents, item)?;
+                // What's in a pack goes with it.
+                let is_offered = |item: &Item| self.is_traded(item.id);
+                if inventory.contents(item.id).any(is_offered) {
+                    return Err(WeenieError::TradeItemBeingTraded);
+                }
                 storage = to.room.map(|_| to.container);
                 inventory.reach_into(to.container, &contents, to.room);
             }
