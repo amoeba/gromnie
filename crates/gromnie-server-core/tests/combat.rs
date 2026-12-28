@@ -820,6 +820,171 @@ async fn a_dagger_strikes_twice_with_each_swing() {
     }
 }
 
+/// With a weapon in each hand, players in the captures took turns with them, the right one
+/// first. That went on after another click, and also at another target. They thrust with a
+/// third of the power bar, and slashed with half of it. Both hands were as fast as the weapon
+/// in the right one, also if that has another time.
+#[tokio::test]
+async fn weapons_in_both_hands_take_turns() {
+    use Command::{
+        DoubleSlashMed, DoubleThrustMed, OffhandDoubleSlashMed, OffhandDoubleThrustMed,
+        OffhandSlashMed,
+    };
+    let (thrust, slash) = (DamageType::PIERCING, DamageType::SLASHING);
+    let thrusts = [(DoubleThrustMed, 2), (OffhandDoubleThrustMed, 2)];
+    let slashes = [(DoubleSlashMed, 2), (OffhandDoubleSlashMed, 2)];
+    let with_axe = [(DoubleSlashMed, 2), (OffhandSlashMed, 1)];
+    for (left, power, expected, kind) in [
+        (DAGGER, 0.4, thrusts, thrust),
+        (DAGGER, 0.5, slashes, slash),
+        (AXE, 0.5, with_axe, slash),
+    ] {
+        let monster = dummy();
+        let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+        let test = Test::with_store(store).await;
+        let [right, left_id] = [test.give(DAGGER, 1).await, test.give(left, 1).await];
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(wear(right, HAND)).await;
+        ari.send(wear(left_id, SHIELD)).await;
+        let received = ari.send(change_mode(CombatMode::MELEE)).await;
+        assert!(modes(&received).is_empty(), "the client was right");
+        let motion = &free_motions(&received, test.ari)[0];
+        assert_eq!(motion.stance, StanceMode::DualWieldCombat);
+        ari.send(only_once()).await;
+
+        let mut most = [0; 2];
+        for round in 0..60 {
+            test.server.wait(5);
+            let mut received = ari
+                .send(attack(monster.id, AttackHeight::Medium, power))
+                .await;
+            received.extend(pass(&test.server, &mut ari, 5));
+            let swings = swings(&received, test.ari);
+            assert_eq!(swings.len(), 1);
+            let (command, strikes) = &expected[round % 2];
+            assert_eq!(swings[0].0, *command);
+            // Quickness 10, and the dagger's 20
+            let speed = 1.0 / (1.0 - 10.0 / 300.0 + 20.0 / 150.0);
+            assert!((swings[0].2 - speed).abs() < 1e-5, "{swings:?}");
+            let hits = events(&received, HIT);
+            assert_eq!(hits.len() + events(&received, MISS).len(), *strikes);
+            for hit in hits {
+                let hit: CombatHandleAttackerNotificationEvent = read(&hit);
+                assert_eq!(hit.type_, kind);
+                if !hit.critical {
+                    most[round % 2] = most[round % 2].max(hit.damage);
+                }
+            }
+        }
+        // The dagger does up to 4, and the axe up to 13.
+        assert!((1..=4).contains(&most[0]), "{most:?}");
+        let expected = if left == AXE { 5..=11 } else { 1..=4 };
+        assert!(expected.contains(&most[1]), "{most:?}");
+    }
+}
+
+/// The client can ask for the mode that it's in already. That changes neither the hand of a
+/// swing that has begun nor whose turn is next.
+#[tokio::test]
+async fn asking_for_the_same_mode_does_not_change_hands() {
+    use Command::{DoubleSlashMed, OffhandSlashMed};
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let [dagger, axe] = [test.give(DAGGER, 1).await, test.give(AXE, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(dagger, HAND)).await;
+    ari.send(wear(axe, SHIELD)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(only_once()).await;
+    let mut hits = 0;
+    for round in 0..60 {
+        test.server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        received.extend(ari.send(change_mode(CombatMode::MELEE)).await);
+        received.extend(pass(&test.server, &mut ari, 5));
+        let command = [DoubleSlashMed, OffhandSlashMed][round % 2].clone();
+        assert_eq!(swings(&received, test.ari)[0].0, command, "{round}");
+        for hit in events(&received, HIT).iter().filter(|_| round % 2 == 0) {
+            let hit: CombatHandleAttackerNotificationEvent = read(hit);
+            // The dagger's 4 at most, or 8 for a critical hit. The axe does at least 5.
+            let most = if hit.critical { 8 } else { 4 };
+            assert!(hit.damage <= most, "{}", hit.damage);
+            hits += 1;
+        }
+    }
+    assert!(hits > 0);
+}
+
+/// In the captures, the power bar filled in 0.8 of the time: 0.81 s for all of it, and 0.43 s
+/// for half.
+#[tokio::test]
+async fn the_power_bar_fills_faster_with_two_weapons() {
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let [right, left] = [test.give(AXE, 1).await, test.give(AXE, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(right, HAND)).await;
+    ari.send(wear(left, SHIELD)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    test.server.wait(5);
+    let mut received = ari
+        .send(attack(monster.id, AttackHeight::Medium, 1.0))
+        .await;
+    let seconds = 100;
+    for _ in 0..seconds {
+        received.extend(pass(&test.server, &mut ari, 1));
+    }
+    let speed = 1.0 / (1.0 - 10.0 / 300.0 + 60.0 / 150.0);
+    let expected = f64::from(seconds) / (1.2 / speed + 0.8);
+    let swings = swings(&received, test.ari).len() as f64;
+    assert!((swings - expected).abs() <= 2.0, "{swings} {expected}");
+}
+
+/// In the captures, clients weren't told another stance about 600 times when the weapon in
+/// the right hand went first, and the other one stayed. That the free hand punches is from
+/// ACE.
+#[tokio::test]
+async fn whoever_puts_one_of_two_weapons_away_goes_on_with_the_other() {
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let me = test.ari;
+    let [right, left] = [test.give(AXE, 1).await, test.give(AXE, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(right, HAND)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(only_once()).await;
+    for (change, stance) in [
+        (wear(left, SHIELD), Some(StanceMode::DualWieldCombat)),
+        (put(right, me, 0), None),
+        (wear(right, HAND), None),
+        (put(left, me, 0), Some(StanceMode::SwordCombat)),
+        (put(right, me, 0), Some(StanceMode::HandCombat)),
+        (wear(left, SHIELD), Some(StanceMode::DualWieldCombat)),
+    ] {
+        let mut received = ari.send(change).await;
+        received.extend(ari.pushed());
+        let stances = free_motions(&received, me).into_iter().map(|it| it.stance);
+        assert_eq!(stances.collect::<Vec<_>>(), Vec::from_iter(stance));
+    }
+    for command in [Command::PunchSlowMed, Command::OffhandSlashMed] {
+        test.server.wait(5);
+        let received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        assert_eq!(swings(&received, me)[0].0, command);
+        pass(&test.server, &mut ari, 5);
+    }
+}
+
 /// In the captures, every swing with a weapon for two hands struck twice, and swings with
 /// half of the power bar or more were slashes. Weapons that cleave hit up to one more target
 /// with each strike. That it's the nearest one in front, up to 2 m away, is from ACE.

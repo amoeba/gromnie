@@ -46,6 +46,8 @@ pub(crate) struct Traits {
     pub(crate) one_handed: [u32; 3],
     /// The same with weapons for two hands.
     pub(crate) two_handed: u32,
+    /// The same for a second weapon in the left hand.
+    pub(crate) dual_wield: u32,
     /// How good it is at evading melee attacks.
     pub(crate) melee_defense: u32,
     /// The same for arrows.
@@ -73,6 +75,12 @@ impl Traits {
         index.map_or(best.unwrap_or_default(), |index| self.one_handed[index])
     }
 
+    /// The same for the left hand, if there's a weapon in each. Only from ACE too: it's no
+    /// better than Dual Wield.
+    pub(crate) fn left_attack(&self, skill: Option<u32>) -> u32 {
+        self.melee_attack(skill).min(self.dual_wield)
+    }
+
     pub(crate) fn of(stats: &CharacterStats) -> Self {
         // Neither of these skills has attributes that add to it, so it's 0 for
         // someone who hasn't trained it.
@@ -90,6 +98,7 @@ impl Traits {
             deception: skill(DECEPTION),
             one_handed: stats.one_handed_skills(),
             two_handed: stats.two_handed_skill(),
+            dual_wield: stats.dual_wield(),
             melee_defense: stats.melee_defense(),
             missile_defense: stats.missile_defense(),
             missile_weapons: stats.missile_weapons(),

@@ -50,6 +50,7 @@ pub(crate) const RUN: u32 = 24;
 /// Heavy, Light and Finesse Weapons.
 pub(crate) const ONE_HANDED: [u32; 3] = [44, 45, 46];
 pub(crate) const TWO_HANDED: u32 = SkillId::TwoHandedCombat as u32;
+const DUAL_WIELD: u32 = SkillId::DualWield as u32;
 pub(crate) const MELEE_DEFENSE: u32 = 6;
 const SHIELD: u32 = 48;
 pub(crate) const MAGIC_DEFENSE: u32 = 15;
@@ -572,6 +573,11 @@ impl CharacterStats {
         self.weapon_skill(TWO_HANDED)
     }
 
+    /// The same for a second weapon in the left hand.
+    pub(crate) fn dual_wield(&self) -> u32 {
+        self.weapon_skill(DUAL_WIELD)
+    }
+
     fn weapon_skill(&self, id: u32) -> u32 {
         let level = info(id).map(|skill| self.untrained_level(skill));
         level.unwrap_or_default()
@@ -693,6 +699,13 @@ mod tests {
         stats.skills.0.insert(TWO_HANDED, new_skill(SPECIALIZED));
         let traits = crate::examine::Traits::of(&stats);
         assert_eq!([44, 41].map(|id| traits.melee_attack(Some(id))), [40, 50]);
+        // The left hand is as good as the worse one of Dual Wield, which is 40, and the skill
+        // of the weapon. Dual Wield is (Coordination + Coordination) / 3.
+        let left = |traits: &crate::examine::Traits, id| traits.left_attack(Some(id));
+        assert_eq!([44, 46].map(|id| left(&traits, id)), [40, 40]);
+        stats.skills.0.insert(DUAL_WIELD, new_skill(SPECIALIZED));
+        let traits = crate::examine::Traits::of(&stats);
+        assert_eq!([44, 46].map(|id| left(&traits, id)), [40, 50]);
         for attribute in &mut stats.attributes {
             attribute.innate = u32::MAX;
         }

@@ -15,7 +15,7 @@ use super::deals::PYREAL;
 use super::losses::Losses;
 use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
-    Spot, Stack, WORN, grouped, needs_same_hand,
+    Spot, Stack, WORN, grouped, hand, is_for_one_hand, needs_same_hand,
 };
 use crate::bows::is_thrown;
 use crate::chests::Capacity;
@@ -28,14 +28,15 @@ const PAIRS: [EquipMask; 2] = [
 ];
 
 /// Whether this can be worn or held in exactly these slots. In the captures,
-/// clients asked for all of an item's slots, or for one side of a pair. Only ammunition and
-/// things to throw can be a stack.
+/// clients asked for all of an item's slots, or for one side of a pair, or for the slot for
+/// shields for a second weapon. Only ammunition and things to throw can be a stack.
 fn fits(stack: &Stack, slots: EquipMask) -> bool {
     let Some(all) = stack.definition.slots.map(EquipMask::from_bits_retain) else {
         return false;
     };
     let is_there = match PAIRS.contains(&all) {
         true => all.contains(slots) && slots.bits().count_ones() == 1,
+        false if slots == EquipMask::SHIELD && is_for_one_hand(&stack.definition) => true,
         false => slots == all && !all.is_empty(),
     };
     let fits_whole = slots == EquipMask::AMMUNITION || is_thrown(&stack.definition);
@@ -568,13 +569,19 @@ impl Inventory {
                 (Some(new), Some(there)) => new & there != 0,
                 _ => {
                     let there = EquipMask::from_bits_retain(other.place);
-                    // Things can be thrown past a shield.
-                    let thrown = match (slots, there) {
-                        (EquipMask::SHIELD, EquipMask::MISSILE_WEAPON) => known,
-                        (EquipMask::MISSILE_WEAPON, EquipMask::SHIELD) => Some(&item),
-                        _ => None,
+                    // What's in the left hand, and what else there is
+                    let (left, others, right) = match (slots, there) {
+                        (EquipMask::SHIELD, _) => (Some(&item), there, known),
+                        (_, EquipMask::SHIELD) => (known, slots, Some(&item)),
+                        _ => (None, there, None),
                     };
-                    if thrown.is_some_and(|it| is_thrown(&it.stack.definition)) {
+                    // As in ACE, a second weapon only goes with another one for one hand.
+                    if left.is_some_and(|it| is_for_one_hand(&it.stack.definition)) {
+                        return others != EquipMask::MELEE_WEAPON && hand(others).is_some();
+                    }
+                    // Things can be thrown past a shield.
+                    let is_missile = others == EquipMask::MISSILE_WEAPON;
+                    if is_missile && right.is_some_and(|it| is_thrown(&it.stack.definition)) {
                         return false;
                     }
                     needs_same_hand(slots, there) || there.intersects(slots)
