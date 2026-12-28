@@ -1,19 +1,15 @@
 name: CI
 
+# Doesn't run on pull requests: they're tested locally before they're merged. To run
+# it on a branch, such as one of Dependabot's: `gh workflow run ci.yml --ref <branch>`.
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
-
-# A new commit on a pull request cancels the runs for older ones. Every other
-# run is in a group of its own, so it always finishes.
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always

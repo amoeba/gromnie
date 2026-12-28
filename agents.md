@@ -35,6 +35,17 @@ the changes and commit again:
 git add -u && git commit --amend --no-edit
 ```
 
+### Before a pull request merges
+
+CI doesn't run on pull requests, only on main after the merge. So
+run the tests that the change touches yourself, or all of them with `scripts/test.sh`.
+The hooks and tests don't build for wasm32, which this does:
+
+```bash
+cargo build -p gromnie-web --target wasm32-unknown-unknown
+cargo check -p gromnie-server-worker --target wasm32-unknown-unknown
+```
+
 ### Manual fallback
 
 If prek is unavailable, run the checks manually:

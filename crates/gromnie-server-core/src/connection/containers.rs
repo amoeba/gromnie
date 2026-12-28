@@ -135,10 +135,17 @@ impl Connection {
         )))
     }
 
-    /// The list of what's in it, and then each of that.
+    /// The list of what's in it, and in each pack there, and then all of that.
     fn build_inside(&mut self, id: u32, contents: &Inventory) -> Vec<Vec<u8>> {
-        let items: Vec<_> = contents.contents(0).cloned().collect();
+        let mut items: Vec<_> = contents.contents(0).cloned().collect();
         let mut outputs = self.build_contents(id, &items);
+        let packs = items.iter().filter(|it| it.stack.capacity().is_some());
+        let packs: Vec<u32> = packs.map(|it| it.id).collect();
+        for pack in packs {
+            let inside: Vec<_> = contents.contents(pack).cloned().collect();
+            outputs.extend(self.build_contents(pack, &inside));
+            items.extend(inside);
+        }
         if let Some(presence) = &mut self.presence {
             presence.look_into(id, items.clone());
         }

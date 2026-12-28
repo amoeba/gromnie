@@ -374,7 +374,7 @@ async fn what_hangs_there_goes_with_the_house() {
 /// A hook has no width, but looks like what's on it, and the server doesn't know how wide
 /// that is. The client stops walking 10 m away from it, however wide it is.
 #[tokio::test]
-async fn a_hook_with_something_on_it_is_in_reach_from_further_away() {
+async fn players_walk_up_to_hooks_until_the_client_keeps_them_open() {
     let settlement = Settlement::with_hooks();
     let mut ari = settlement.owner("Ari").await;
     let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
@@ -390,6 +390,11 @@ async fn a_hook_with_something_on_it_is_in_reach_from_further_away() {
     assert_eq!(events(&received, CONTENTS), [words(&[WALL, 0])]);
     put(&mut ari, &settlement, dagger, WALL).await;
     assert_eq!(open(&mut ari, &settlement, WALL).await, None, "closed");
+    // The client would close it again right away, unless the item is wide enough.
     ari.walk(&settlement, hook.cell, away(10.9)).await;
-    assert_eq!(open(&mut ari, &settlement, WALL).await, Some(vec![dagger]));
+    assert_eq!(open(&mut ari, &settlement, WALL).await, None);
+    // It stops there if it is.
+    let received = ari.player.wake().await;
+    let opened = [WALL, 1, dagger, 0];
+    assert_eq!(events(&received, CONTENTS), [words(&opened)]);
 }

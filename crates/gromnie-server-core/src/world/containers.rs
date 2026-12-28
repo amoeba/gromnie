@@ -41,9 +41,23 @@ impl Container {
     /// In the retail captures, players never opened one from further away without a walk.
     /// They were even told to walk when their center was further than the use radius from
     /// the container's, which was over right away. TODO: do that too: they turn to it then.
+    ///
+    /// If nobody knows how wide the container is, this is the most that it can be.
     fn reach(&self, width: f64) -> f64 {
         let widths = self.width.map_or(TOUCHING, |own| own + width);
         f64::from(self.radius) + widths
+    }
+
+    /// The same, but near enough for the client to keep it open, however wide it is. From
+    /// further away, players are walked up to it.
+    fn sure_reach(&self, width: f64) -> f64 {
+        f64::from(self.radius) + self.width.unwrap_or(0.0) + width
+    }
+
+    /// Whether the client could keep it open if this player stops walking here. It closes one
+    /// that isn't in reach, but only the client knows that if nobody knows how wide it is.
+    pub(super) fn may_stay_open(&self, here: &Position, width: f64) -> bool {
+        self.width.is_none() && here.is_within(self.reach(width), &self.position)
     }
 
     /// Whether someone here is near enough for what's in it. That's further than to open it:
@@ -255,7 +269,7 @@ impl Presence {
     ) -> Option<(Position, Manner, f64)> {
         let container = self.container_in_sight(state, here, id)?;
         let session = state.sessions.get(&self.character)?;
-        let reach = container.reach(session.avatar.appearance.width());
+        let reach = container.sure_reach(session.avatar.appearance.width());
         Some((container.position, Manner::Use(container.radius), reach))
     }
 
