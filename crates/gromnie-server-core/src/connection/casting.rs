@@ -17,6 +17,7 @@ use super::waking::time_left;
 use crate::components::{self, COMPONENTS};
 use crate::enchantments::Standing;
 use crate::experience::CharacterStats;
+use crate::items::Stack;
 use crate::items::moves::Inventory;
 use crate::mana_conversion;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
@@ -95,9 +96,15 @@ impl Connection {
         let fizzles = roll() >= spell.chance(skill);
         // As in retail, what counts is how much it takes this time, not without the skill.
         let thrift = skill_level(&stats, MANA_CONVERSION);
-        let thrift = thrift.map(|skill| with_wand(skill, &items));
+        let wand = wand(&items);
+        let thrift = thrift.map(|skill| with_wand(skill, wand));
         let cost = mana_conversion::cost((spell.mana, spell.power), fizzles, thrift, roll);
+        let bolt = spell.bolt();
+        let boost = wand
+            .zip(bolt)
+            .map(|(wand, bolt)| wand.spell_damage(bolt.kind));
         let cast = Cast {
+            boost: boost.unwrap_or(1.0),
             fizzles,
             mana: cost.mana,
             effect,
@@ -443,12 +450,16 @@ fn skill_level(stats: &CharacterStats, id: u32) -> Option<u32> {
     skills::info(id).and_then(|skill| stats.skill_level(skill))
 }
 
-/// Mana Conversion with what the wand in the hand adds. That fits the captures best. Rounding
-/// is as in ACE.
-fn with_wand(skill: u32, items: &Inventory) -> u32 {
+/// The wand in the hand.
+fn wand(items: &Inventory) -> Option<&Stack> {
     let mut items = items.items().iter();
     let wand = items.find(|item| item.worn_in() == Some(EquipMask::WAND));
-    let bonus = wand.map_or(1.0, |wand| wand.stack.mana_conversion());
+    wand.map(|wand| &wand.stack)
+}
+
+/// Mana Conversion with what the wand adds. That fits the captures best. Rounding is as in ACE.
+fn with_wand(skill: u32, wand: Option<&Stack>) -> u32 {
+    let bonus = wand.map_or(1.0, Stack::mana_conversion);
     (f64::from(skill) * bonus).round() as u32
 }
 

@@ -34,6 +34,7 @@ const CESTUS: u32 = 12742;
 const HANDWRAPS: u32 = 45557;
 /// The class ID of Hieromancer's Orb.
 const ORB: u32 = 9064;
+const SEARING_ORB: u32 = 27881;
 
 /// The first of the IDs that the vendors' goods get, in the order of the
 /// vendors.
@@ -373,6 +374,32 @@ async fn examining_a_wand_shows_what_it_adds_to_skills() {
     .into();
     // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI
     expected.spells = vec![1450, 1426, 634];
+    assert_eq!(examine(&mut ari, orb).await, expected);
+}
+
+/// Retail sent the same two properties about other wands. The client makes a text of them,
+/// also with what it does to players.
+#[tokio::test]
+async fn examining_a_wand_shows_what_it_adds_to_war_spells() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    let orb = test.give(SEARING_ORB, 1).await;
+    let numbers = [
+        (VALUE, 200),
+        (BURDEN, 50),
+        (PropertyInt::DamageType, 0x20), // Acid
+    ];
+    let mut expected = Seen::new(&numbers, &[]);
+    expected.flags |= 0x4;
+    expected.floats = [
+        (PropertyFloat::WeaponDefense as u32, 1.0),
+        (PropertyFloat::ManaConversionMod as u32, 0.0),
+        (
+            PropertyFloat::ElementalDamageMod as u32,
+            f64::from(1.02_f32),
+        ),
+    ]
+    .into();
     assert_eq!(examine(&mut ari, orb).await, expected);
 }
 

@@ -148,6 +148,7 @@ impl State {
                     spell: spell.spell.clone(),
                     bolt,
                     skill,
+                    boost: 1.0,
                 };
                 self.launch(now, &here, Load::Bolt(throw));
             } else {

@@ -65,6 +65,15 @@ pub(super) struct Throw {
     pub(super) bolt: &'static Bolt,
     /// How good they are in the spell's school.
     pub(super) skill: u32,
+    /// What their wand multiplies the damage by: see `against_players`.
+    pub(super) boost: f32,
+}
+
+/// What a wand multiplies the damage to players by: it only adds half as much. Retail's last
+/// client says so when someone examines a wand (`sub_5CA000` in its decompiled code), and it's
+/// the same in ACE (`GetCasterElementalDamageModifier` in `WorldObject_Weapon.cs`).
+fn against_players(boost: f32) -> f32 {
+    1.0 + (boost - 1.0) / 2.0
 }
 
 /// What someone sends on its way.
@@ -251,9 +260,13 @@ impl State {
             (true, false) => throw.spell.most,
             (true, true) => throw.spell.least,
         };
-        let damage = throw
-            .spell
-            .damage(roll(), extra, throw.skill, hit.resistance);
+        let boost = if is_player {
+            against_players(throw.boost)
+        } else {
+            throw.boost
+        };
+        let factor = boost * hit.resistance;
+        let damage = throw.spell.damage(roll(), extra, throw.skill, factor);
         // Whatever the spell was, the effect was in the middle, at this speed.
         let blood = Fight::Effect {
             on: target,
@@ -352,6 +365,7 @@ mod tests {
             spell,
             bolt,
             skill: 1_000_000,
+            boost: 1.0,
         };
         let here = *state.sessions[&1].body.position();
         state.launch(0.0, &here, Load::Bolt(throw)).unwrap();

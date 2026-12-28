@@ -350,7 +350,7 @@ async fn all_stores_have_the_same_definitions() {
         assert_eq!(definition(&*store, 1).await, None);
         for class in [
             SACK, APPLE, 259, PYREAL, GUIDE, 364, 365, 314, 44, 118, 130, 127, 132, 5027, 9064,
-            LETTER, 12742, 12745, 45557,
+            27881, LETTER, 12742, 12745, 45557,
         ] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
