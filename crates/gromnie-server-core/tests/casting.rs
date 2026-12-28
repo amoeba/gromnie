@@ -1638,11 +1638,11 @@ async fn strike(mage: &mut Mage, spell: u32, target: u32) -> u32 {
             assert!(mage.ari.conn.wakes_in().is_some(), "{told:?}");
             told.extend(answers(&mage.ari.wake().await));
         }
-        let texts = told.iter().filter_map(|it| match it {
+        let text = told.iter().rev().find_map(|it| match it {
             Says(MAGIC, text) => Some(text),
             _ => None,
         });
-        let text = texts.last().unwrap();
+        let text = text.unwrap();
         if !text.starts_with("Critical hit! ") {
             let (_, points) = text.split_once(" for ").unwrap();
             return number(points, "", &points[points.find(' ').unwrap()..]);
