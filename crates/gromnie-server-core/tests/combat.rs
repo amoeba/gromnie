@@ -889,6 +889,48 @@ async fn a_weapon_for_two_hands_cleaves() {
     }
 }
 
+/// In the captures, that was so 4,741 of 4,945 times.
+#[tokio::test]
+async fn the_second_strike_still_hits_others_if_the_first_defeats_the_target() {
+    for _ in 0..40 {
+        let monster = MonsterRecord {
+            health: 1,
+            ..dummy()
+        };
+        let other = MonsterRecord {
+            id: monster.id + 1,
+            name: "Other".into(),
+            x: SPAWN[0] + 1.0,
+            ..dummy()
+        };
+        let store = MemoryStore::new().with_monsters(vec![monster.clone(), other]);
+        let test = Test::with_store(store).await;
+        let spadone = test.give(SPADONE, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        ari.send(wear(spadone, BOTH_HANDS)).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        ari.send(only_once()).await;
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        received.extend(pass(&test.server, &mut ari, 5));
+        assert_eq!(swings(&received, test.ari).len(), 1);
+        let missed = events(&received, MISS).into_iter().any(|miss| {
+            let miss: CombatHandleEvasionAttackerNotificationEvent = read(&miss);
+            miss.defender_name == monster.name
+        });
+        if missed {
+            continue;
+        }
+        assert_eq!(events(&received, KILLED).len(), 1);
+        let others = events(&received, HIT).len() + events(&received, MISS).len();
+        assert_eq!(others, 2, "one for each strike");
+        return;
+    }
+    panic!("the first strike never hit");
+}
+
 /// Their stance is the one for bare hands, as in the captures.
 #[tokio::test]
 async fn players_can_fight_with_only_a_shield() {

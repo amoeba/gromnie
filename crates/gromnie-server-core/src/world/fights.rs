@@ -898,9 +898,14 @@ impl State {
                 Stage::Approaching => self.swing(id, now, now),
                 Stage::Swinging([Some(at), next], end) if is_due(at, now) => {
                     self.land(id, now);
-                    // A second strike would only say again why the first did nothing.
                     let target = self.attack_of(id).map(|attack| attack.order.target);
-                    let goes_on = target.is_some_and(|it| self.may_attack(id, it).is_ok());
+                    let goes_on = target.is_some_and(|it| match self.may_attack(id, it) {
+                        Ok(()) => true,
+                        // Weapons that cleave still hit others then, as in the captures.
+                        Err(Refusal::Impossible) => self.others_hit_by(id) > 0,
+                        // A second strike would only say again why the first did nothing.
+                        Err(Refusal::Mismatch(_)) => false,
+                    });
                     if let Some(attack) = self.attack_of(id) {
                         attack.stage = Stage::Swinging([next.filter(|_| goes_on), None], end);
                     }
@@ -1057,9 +1062,6 @@ impl State {
         // Spells add to weapons only, and before the variance (ACE's `BaseDamageMod.cs`).
         // TODO: Weapons that no spell can change (`ResistMagic`). There are none yet.
         let bonus = traits.weapon_damage;
-        let more = weapon
-            .as_ref()
-            .map_or(0, |weapon| weapon.targets.saturating_sub(1));
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
             let most = (weapon.damage.most + bonus).max(0.0);
             (
@@ -1082,7 +1084,7 @@ impl State {
             attribute: strength_factor(strength),
             from: here,
         };
-        let others = self.others_in_front(id, target, more as usize);
+        let others = self.others_in_front(id, target, self.others_hit_by(id));
         self.try_to_hit(now, attempt.clone());
         for target in others {
             self.try_to_hit(
@@ -1095,18 +1097,23 @@ impl State {
         }
     }
 
+    /// How many others than the target each strike of a player can hit.
+    fn others_hit_by(&self, id: u32) -> usize {
+        let weapon = self.sessions.get(&id).and_then(Session::weapon);
+        weapon.map_or(0, |weapon| weapon.targets.saturating_sub(1) as usize)
+    }
+
     /// Whom else a strike at `target` hits with a weapon that cleaves: the nearest ones in
     /// front of the attacker, up to `count` (ACE's `GetCleaveTarget` in
     /// `Creature_Melee.cs`).
     fn others_in_front(&self, by: u32, target: u32, count: usize) -> Vec<u32> {
-        let (Some(session), Some(there)) = (self.sessions.get(&by), self.place_of(target)) else {
+        let Some(session) = self.sessions.get(&by).filter(|_| count > 0) else {
             return Vec::new();
         };
-        if count == 0 {
-            return Vec::new();
-        }
-        // The client turns to the target during a swing.
-        let here = session.body.position().facing(&there);
+        // The client turns to the target during a swing. If that's gone, nobody turns anymore.
+        let here = *session.body.position();
+        let there = self.place_of(target);
+        let here = there.map_or(here, |there| here.facing(&there));
         let reach = CLEAVING_RANGE + session.avatar.appearance.width();
         let players = self.sessions.iter();
         let players = players.map(|(id, it)| (*id, it.avatar.appearance.width()));
@@ -1501,7 +1508,7 @@ mod tests {
         assert!(hit(monster, 0).is_empty(), "other weapons");
         world.lock().monsters.remove(monster);
         assert_eq!(hit(2, 5), [3]);
-        assert!(hit(monster, 5).is_empty(), "it's gone");
+        assert_eq!(hit(monster, 5), [2, 3], "also if the target is gone");
     }
 
     #[tokio::test]

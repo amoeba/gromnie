@@ -483,6 +483,30 @@ async fn the_chest_only_opens_where_the_client_keeps_it_open() {
     assert_eq!(events(&received, contents).len(), 1);
 }
 
+/// In the captures, whoever didn't get to a chest or a corpse read that, and it stayed closed.
+/// Here, the client would close it, which costs the key.
+#[tokio::test]
+async fn whoever_cannot_get_to_the_chest_keeps_the_key() {
+    let test = with_chest(4.0).await;
+    let key = test.give(KEY, 1).await;
+    let mut ari = test.play().await;
+    let stuck = [Told::Mistake(WeenieError::CantGetThere), DONE];
+    let [x, y, z] = SPAWN;
+    // A wall is in the way: the key and the chest are both out of reach.
+    for (step, message) in [(1, use_key(key, CHEST)), (3, use_chest())] {
+        ari.send(message).await;
+        ari.send(stand_at(step, [x, y + 1.0, z])).await;
+        assert_eq!(ari.conn.wakes_in().unwrap().as_secs(), 2);
+        let mut received = ari.wake().await;
+        assert!(opcodes(&received).contains(&MOTION), "it stops walking");
+        received.retain(|(opcode, _)| *opcode != MOTION);
+        assert_eq!(told(&received), stuck);
+        assert_eq!(ari.conn.wakes_in(), None);
+        assert_eq!(test.classes().await, [KEY]);
+        ari.send(stand_at(step + 1, [x, y, z])).await;
+    }
+}
+
 #[tokio::test]
 async fn nobody_walks_to_a_chest_that_is_near() {
     let test = with_chest(2.1).await;

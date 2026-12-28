@@ -132,23 +132,38 @@ pub(super) enum Decision {
 impl Connection {
     /// Whether the character does something that has to be over before anything like it.
     pub(super) fn is_busy(&self) -> bool {
+        self.has_task() || self.is_falling() || self.is_dying()
+    }
+
+    /// Whether anything is under way that this connection finishes, apart from walking.
+    fn has_task(&self) -> bool {
         self.crafting.is_some()
             || self.meal.is_some()
             || self.healing.is_some()
-            || self.is_occupied()
-            || self.is_dying()
+            || self.has_lasting_task()
     }
 
-    /// The same, but not for crafting, eating and healing. This also keeps the character
-    /// from recalling and from getting ready to fight, as in ACE.
+    /// Let the world know whether the character is doing something, for others who invite it.
+    pub(super) fn tell_of_task(&mut self) {
+        let has_task = self.has_task();
+        if let Some(presence) = &mut self.presence {
+            presence.set_has_task(has_task);
+        }
+    }
+
+    /// The same as `is_busy`, but not for crafting, eating, healing and `/die`. This also
+    /// keeps the character from recalling and from getting ready to fight, as in ACE.
     pub(super) fn is_occupied(&self) -> bool {
+        self.has_lasting_task() || self.is_falling()
+    }
+
+    fn has_lasting_task(&self) -> bool {
         self.turning.is_some()
             || self.reading.is_some()
             || self.attuning.is_some()
             || self.praying.is_some()
             || self.recalling.is_some()
             || self.casting.is_some()
-            || self.is_falling()
     }
 
     /// End everything that takes the character some time, as it died. Nothing has been used
