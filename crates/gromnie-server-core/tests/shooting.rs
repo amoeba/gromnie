@@ -913,6 +913,54 @@ async fn a_monster_goes_after_whoever_shoots_at_it_from_afar() {
     }
 }
 
+/// An arrow from 20 m away wakes a drudge. That calls the other one of its kind within the 10 m
+/// from which that one notices players. The rat isn't one, and the last drudge is only close to
+/// the one that was called.
+#[tokio::test]
+async fn a_monster_that_is_shot_at_calls_others_of_its_kind() {
+    let [drudge, rat, ..] = temporary();
+    let first = dummy(20.0);
+    let place = |number: u32, east: f32, north: f32, kind: u32| MonsterRecord {
+        id: first.id + number,
+        x: first.x + east,
+        y: first.y + north,
+        kind,
+        missile_defense: 100_000,
+        attacks: drudge.attacks.clone(),
+        awareness: 10.0,
+        home_radius: 24.0,
+        ..first.clone()
+    };
+    let monsters = [
+        place(0, 0.0, 0.0, drudge.kind),
+        place(1, 6.0, -2.0, drudge.kind),
+        place(2, -6.0, -2.0, rat.kind),
+        place(3, 11.0, -2.0, drudge.kind),
+    ];
+    let mut archer = Archer::new(&monsters, 5).await;
+    let me = archer.me;
+    let runs = |seen: &[Seen]| {
+        monsters
+            .each_ref()
+            .map(|it| seen.contains(&Runs(it.id, me)))
+    };
+    let before = archer.pass(5.0).await;
+    assert_eq!(runs(&before), [false; 4], "{before:?}");
+    archer.send(shoot(first.id, 1.0)).await;
+    let aimed = archer.pass(0.5).await;
+    archer
+        .send(action(GameAction::CombatCancelAttack, &[]))
+        .await;
+    // They come within 10 m of the others only later.
+    let seen = [aimed, archer.pass(3.5).await].concat();
+    assert_eq!(runs(&seen), [true, true, false, false], "{seen:?}");
+    let ready = |id| Stands(id, StanceMode::HandCombat);
+    let ready = monsters
+        .each_ref()
+        .map(|it| seen.iter().position(|seen| *seen == ready(it.id)));
+    assert!(ready[0] < ready[1], "{ready:?}");
+}
+
 /// The store doesn't take the arrow, so there's none to shoot.
 #[tokio::test]
 async fn no_arrow_flies_that_is_not_paid_for() {

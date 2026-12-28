@@ -42,6 +42,7 @@ use crate::throttle::Throttle;
 use crate::time_played::Clock;
 
 mod archery;
+mod calling;
 pub(crate) mod casting;
 pub(crate) mod character_locks;
 pub(crate) mod chases;

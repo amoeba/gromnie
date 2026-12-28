@@ -156,6 +156,19 @@ impl Living {
         Bearing { state, course }
     }
 
+    /// Whether it does nothing, or only passes the time.
+    pub(super) fn is_calm(&self) -> bool {
+        match &self.stage {
+            None => true,
+            Some(Stage::Walking(walk)) => walk.course.passes_time(),
+            _ => false,
+        }
+    }
+
+    fn goes_home(&self) -> bool {
+        matches!(&self.stage, Some(Stage::Walking(walk)) if matches!(walk.course, Course::Home(_)))
+    }
+
     /// Whether it would fight this player at all.
     pub(super) fn may_fight(&self, player: u32) -> bool {
         let attacks = !self.monster.attacks.is_empty() || self.archer.is_some();
@@ -330,20 +343,12 @@ impl State {
             return;
         };
         living.provoked_by.insert(by);
-        let goes_home = match &living.stage {
-            None => false,
-            Some(Stage::Walking(walk)) => match walk.course {
-                Course::After { .. } => return,
-                Course::Home(_) => true,
-                Course::Stroll(_) | Course::Crossing { .. } => false,
-            },
-            _ => return,
-        };
-        // It sees by itself who's in reach.
-        if self.in_reach_of(id).contains(&by) {
+        let was_calm = living.is_calm();
+        if !was_calm && !living.goes_home() {
             return;
         }
-        if self.chased(id, by).is_none() {
+        // It sees by itself who's in reach.
+        if !self.in_reach_of(id).contains(&by) && !self.go_after(id, by, now) {
             // It does nothing about them, so it forgets them, unless that's all that it
             // fights for.
             if let Some(living) = self.monsters.get_mut(id)
@@ -353,9 +358,23 @@ impl State {
             }
             return;
         }
+        if was_calm {
+            self.call_others(id, by, now);
+        }
+    }
+
+    /// A monster that's calm or on its way home goes after this player, even if it doesn't
+    /// notice them. Returns whether it can.
+    pub(super) fn go_after(&mut self, id: u32, player: u32, now: f64) -> bool {
+        if self.chased(id, player).is_none() {
+            return false;
+        }
+        let Some(living) = self.monsters.get_mut(id) else {
+            return false;
+        };
+        let goes_home = living.goes_home();
         // Clients had it walk on since the host looked last.
-        if let Some(living) = self.monsters.get_mut(id)
-            && let Some(Stage::Walking(walk)) = &living.stage
+        if let Some(Stage::Walking(walk)) = &living.stage
             && walk.ends_at.is_none()
         {
             let space = if goes_home { 0.0 } else { walk.space };
@@ -363,10 +382,11 @@ impl State {
             living.walk_on(&there, space, now);
         }
         if goes_home {
-            self.fight_someone(id, Some(by), now, now);
+            self.fight_someone(id, Some(player), now, now);
         } else {
-            self.get_ready(id, Some(by), now);
+            self.get_ready(id, Some(player), now);
         }
+        true
     }
 
     /// Go a few steps toward this point.
