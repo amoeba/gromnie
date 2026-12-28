@@ -1273,6 +1273,73 @@ async fn spells_can_fizzle() {
     assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
 }
 
+/// Someone like the wizard, who also trained Mana Conversion.
+fn thrifty() -> CharacterStats {
+    let mut stats = wizard();
+    stats.gain_experience(1_000_000);
+    let mana_conversion = skills::info(SkillId::ManaConversion as u32).unwrap();
+    let price = mana_conversion.training_cost;
+    stats.train_skill(mana_conversion, price, 1).unwrap();
+    stats
+}
+
+/// Mana after a spell on the character itself, and whether the character got better at
+/// Mana Conversion as it began. `None` if there wasn't enough mana.
+async fn spend(mage: &mut Mage) -> Option<(u32, bool)> {
+    let begun = mage.cast(HEAL_SELF, mage.me).await;
+    if begun[0] == Error(WeenieError::YouDontHaveEnoughManaToCast) {
+        return None;
+    }
+    let practiced = Other(S2CMessage::QualitiesPrivateUpdateSkill as u32);
+    let words = begun.iter().position(|it| matches!(it, Words(..)));
+    let practiced = begun[..words.unwrap()].contains(&practiced);
+    let told = answers(&mage.ari.wake().await);
+    let mana = told.iter().find_map(|it| match it {
+        Vital(CurVitalId::CurrentMana, mana) => Some(*mana),
+        _ => None,
+    });
+    mage.ari.wake().await;
+    Some((mana.unwrap(), practiced))
+}
+
+/// In the captures, that made most spells much cheaper, and gave experience at once.
+#[tokio::test]
+async fn mana_conversion_makes_spells_cheaper() {
+    let store = MemoryStore::new().with_spells(spells(|spell| {
+        spell.loss = 0.0;
+        spell.mana = 50;
+    }));
+    let mut mage = Mage::with(thrifty(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let (mana, practiced) = spend(&mut mage).await.unwrap();
+    assert!((1..50).contains(&mana), "{mana}");
+    assert!(practiced);
+    let stats = mage.test.store.inner.get_stats(mage.me).await.unwrap();
+    let stats = stats.unwrap();
+    let skill = stats.skills.get(SkillId::ManaConversion as u32).unwrap();
+    // Half of 50 more than the spell's power of 1.
+    assert_eq!(skill.experience_spent, 25);
+}
+
+/// What counts is what the spell costs this time, not what it costs without the skill.
+#[tokio::test]
+async fn mana_conversion_allows_spells_that_cost_more_than_there_is() {
+    let store = MemoryStore::new().with_spells(spells(|spell| {
+        spell.loss = 0.0;
+        spell.mana = 1000;
+    }));
+    let mut mage = Mage::with(thrifty(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    // That's so in 1 of 5 casts.
+    for _ in 0..200 {
+        if let Some((mana, _)) = spend(&mut mage).await {
+            assert!(mana < 50);
+            return;
+        }
+    }
+    panic!("it was always too expensive");
+}
+
 #[tokio::test]
 async fn monsters_can_resist() {
     let mut monster = dummy();
