@@ -9,7 +9,7 @@ use std::time::Duration;
 use asheron_rs::enums::{
     EquipMask, GameAction, PropertyFloat, PropertyInt, PropertyString, WeenieError,
 };
-use common::examining::{examine, mana_of};
+use common::examining::{examine, mana_of, query, share};
 use common::items::*;
 use common::trading::{offer, open};
 use common::*;
@@ -134,6 +134,23 @@ async fn filled_items_go_on_using_mana() {
     let mut ari = test.play().await;
     test.server.wait(30);
     assert!(mana_of(&mut ari, helm).await < 999);
+}
+
+/// The client shows that as a bar, and doesn't ask again by itself.
+#[tokio::test]
+async fn clients_hear_how_much_mana_the_selected_item_has_now() {
+    let (test, mut ari, charge, armor) = ari(&[(HELM, 500), (GAUNTLETS, 0)]).await;
+    let [helm, gauntlets] = armor[..] else {
+        panic!("{armor:?}");
+    };
+    ari.send(wear(gauntlets, EquipMask::HANDS)).await;
+    ari.send(query(gauntlets)).await;
+    let received = ari.send(use_on(charge, test.ari)).await;
+    assert_eq!(share(&received), [(gauntlets, 1.0)]);
+
+    let charge = test.give(CHARGE, 1).await;
+    ari.send(query(gauntlets)).await;
+    assert_eq!(share(&ari.send(use_on(charge, helm)).await), []);
 }
 
 /// If it had none left, the player has to put it on again.

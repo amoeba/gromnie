@@ -11,8 +11,8 @@ use asheron_rs::enums::{ChatFragmentType, SkillId, Sound, WeenieError};
 use super::Connection;
 use super::waking::time_left;
 use crate::experience::CharacterStats;
-use crate::items::Stack;
 use crate::items::moves::Inventory;
+use crate::items::{Item, Stack};
 use crate::skills;
 use crate::store::StoreError;
 use crate::world::{ItemSpells, ManaNews};
@@ -191,6 +191,16 @@ impl Connection {
         };
         watched.repeat(now);
         self.build_item_mana(item, Some(mana))
+    }
+
+    /// Tell the client how much mana the item has that the player selected, if it's one of these,
+    /// whose mana changed. Retail did that within 5 seconds, for any item with mana.
+    pub(super) fn build_watched_mana(&mut self, changed: &[Item]) -> Vec<Vec<u8>> {
+        let watched = self.watched_mana.as_ref();
+        let item = watched.and_then(|it| changed.iter().find(|item| item.id == it.item));
+        item.map_or_else(Vec::new, |item| {
+            self.build_item_mana(item.id, item.stack.mana())
+        })
     }
 
     /// The spells of an item that the character just put on work from now on.

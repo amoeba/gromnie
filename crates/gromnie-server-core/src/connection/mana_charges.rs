@@ -157,6 +157,7 @@ impl Connection {
         outputs.extend(self.build_use_done(WeenieError::None));
         let used: Vec<Item> = exchange.taken.into_iter().take(1).collect();
         outputs.extend(self.build_used_up(&used));
+        outputs.extend(self.build_watched_mana(&filled));
         Ok(outputs)
     }
 }
