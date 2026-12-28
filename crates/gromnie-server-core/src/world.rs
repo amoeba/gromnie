@@ -2093,7 +2093,8 @@ mod tests {
                 target,
                 height: asheron_rs::enums::AttackHeight::High,
                 side: [true, true],
-                blood: 1.0,
+                sound: asheron_rs::enums::Sound::HitFlesh1,
+                blood: Some(1.0),
                 wound: None,
             };
             let fights = &mut state.sessions.get_mut(&1).unwrap().fights;

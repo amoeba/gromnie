@@ -14,9 +14,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AmmoType, AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask, CurVitalId,
-    DamageType, EquipMask, HookType, IconHighlight, ItemType, ObjectDescriptionFlag, SkillId,
-    Sound, Usable, WeaponType,
+    AmmoType, ArmorType, AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask,
+    CurVitalId, DamageType, EquipMask, HookType, IconHighlight, ItemType, ObjectDescriptionFlag,
+    SkillId, Sound, Usable, WeaponType,
 };
 use serde::Deserialize;
 
@@ -168,6 +168,8 @@ pub struct Definition {
     pub armor_fire: Option<f32>,
     pub armor_acid: Option<f32>,
     pub armor_lightning: Option<f32>,
+    /// `ArmorType`: what it's made of, which hits on it sound like.
+    pub armor_type: Option<u32>,
     /// `HookType`: which hooks it can hang on, all of them together. The client checks
     /// that, too.
     pub hooks: Option<u16>,
@@ -190,7 +192,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 68] = [
+const COLUMNS: [(&str, Column); 69] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -258,6 +260,7 @@ const COLUMNS: [(&str, Column); 68] = [
     ("armor_fire", Column::OptionalLength),
     ("armor_acid", Column::OptionalLength),
     ("armor_lightning", Column::OptionalLength),
+    ("armor_type", Column::OptionalNumber),
     ("hooks", Column::OptionalShort),
 ];
 
@@ -480,6 +483,7 @@ impl Definition {
             length(self.armor_fire),
             length(self.armor_acid),
             length(self.armor_lightning),
+            number(self.armor_type),
             number(self.hooks.map(Into::into)),
         ];
         values.join(", ")
@@ -572,6 +576,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
         armor_fire: None,
         armor_acid: None,
         armor_lightning: None,
+        armor_type: None,
         hooks: None,
     };
     let restoring = |vital: CurVitalId, restores, definition| Definition {
@@ -623,8 +628,9 @@ pub(crate) fn temporary() -> [Definition; 94] {
         bonded: Some(BondedStatus::Bonded as u8),
         ..definition
     };
-    // Both numbers are what examining them showed.
-    let protecting = |level, factors: [f32; 7], definition| {
+    // Both numbers are what examining them showed. What it's made of is from the sounds of
+    // hits on it, or from ACE World for the shield, which has none.
+    let protecting = |level, factors: [f32; 7], made_of: ArmorType, definition| {
         let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] = factors.map(Some);
         Definition {
             armor: Some(level),
@@ -635,6 +641,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             armor_fire: fire,
             armor_acid: acid,
             armor_lightning: lightning,
+            armor_type: Some(made_of as u32),
             ..definition
         }
     };
@@ -706,6 +713,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             ..protecting(
                 120,
                 [1.3, 1.0, 1.0, 0.4, 0.4, 0.6, 0.4],
+                ArmorType::Metal,
                 wearable(class, &name, ItemType::ARMOR, slots, icon, setup_id),
             )
         };
@@ -986,6 +994,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
             ..protecting(
                 10,
                 [1.0, 0.8, 1.2, 0.6, 0.6, 1.0, 0.6],
+                ArmorType::Leather,
                 colored(
                     0x1000_015F,
                     8,
@@ -1143,6 +1152,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
                 ..protecting(
                     100,
                     [1.2, 1.0, 0.8, 0.6, 0.6, 0.5, 0.4],
+                    ArmorType::Chainmail,
                     wearable(
                         CHAINMAIL_GIRTH,
                         "Chainmail Girth",
@@ -1997,6 +2007,8 @@ pub(crate) fn temporary() -> [Definition; 94] {
                 protecting(
                     50,
                     [1.0, 1.0, 1.0, 0.4, 0.4, 0.6, 0.4],
+                    // ACE World says cloth, but it sounded like metal.
+                    ArmorType::Metal,
                     clothing(
                         0x1000_018E,
                         4,

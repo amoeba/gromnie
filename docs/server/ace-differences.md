@@ -44,6 +44,10 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Thrusts with a weapon in each hand, if the weapons can also slash | With a third of the power bar: 982 of 983 swings of the right hand with 0.333. All with half of it or more were slashes, and the only one in between, with 0.41, a thrust | With less than 33% | `WorldObjects/WorldObject_Weapon.cs`, `ThrustThreshold` | #470 |
 | Where Blood Shreths and Hunter Shreths hit players | Always at medium height, in 324 of 324 hits, though they made high, medium and low attacks about equally often | At the height of the attack | `Entity/DamageEvent.cs`, `GetBodyPart` | #460 |
 | Damage with a fraction, when a player hits | Rounded up: 8,121 hits by one player all did 2 or 3. When monsters hit players, ACE's rounding fits | Rounded to the nearest number | `WorldObjects/Player_Combat.cs` | #308 |
+| Sound of a hit on armor | That of leather, chain or metal, as the `ArmorType` of what's worn there says in ACE World. That fits about 200,000 hits on players, and hardly any don't | Always `HitFlesh1`. A comment there has the start of it | `WorldObjects/Player_Combat.cs`, `GetHitSound` | #516 |
+| Hits on players that do nothing | Sparks instead of blood, in 20,468 of 20,626 hits | Blood | `WorldObjects/Player_Combat.cs`, `TakeDamage` | #516 |
+| How strong the blood is | 6 x damage / (most health + 2 x health left), at most 1. That fits 38,692 of 39,000 hits on players, and 97% of the first hits on monsters | Always 1 | `WorldObjects/Player_Combat.cs`, `TakeDamage` | #516 |
+| When someone cries out | When a hit would take 20% of their health without their resistance, and louder the more it is: 0.5 + half of that share. For players and monsters | When a hit takes 10% of a player's health, or 25% of a monster's, and always at full volume | `WorldObjects/Player_Combat.cs`, `TakeDamage`; `WorldObjects/Monster_Combat.cs`, `EmitSplatter` | #516 |
 | How fast bare hands swing | As if the weapon's time were 0 | 40. A comment there marks it as a guess | `WorldObjects/WorldObject_Weapon.cs`, `defaultSpeed` | #308 |
 | Putting away only the shield in a fighting stance | Straight to the stance for the weapon alone, 13 times. 10 more times no new stance was seen, and never the one for bare hands. Without a weapon, no new stance: 333 of 333 | To the stance for bare hands first, and then to the one for what's left | `WorldObjects/Player_Inventory.cs`, `HandleActionPutItemInContainer`; `WorldObjects/Player_Combat.cs`, `HandleActionChangeCombatMode` | #445 |
 | Working off vitae when a gain gives back several percent | Each percent has the same price: 55 gains match exactly, 11 more are off by 1 | A new price for each | `WorldObjects/Player_Xp.cs`, `UpdateXpVitae` | #375 |
@@ -118,6 +122,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Damage modifier of the Light Training Crossbow and the Training Atlatl | 0.8, in 10 and 13 examinations on 5 servers | 1.0 | #455 |
 | Burden of the Light Training Crossbow and the Training Atlatl | 300 and 100, in the same examinations | 850 and 400 | #455 |
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
+| What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |
 | Look of the Training Spadone | A palette of its own (0x04001D6C): 38 of 38 | Only a base palette | #PRNUM |
 | Look of the Pathwarden Token | Other textures and another part than its model has: 309 of 309 | Plain | #PRNUM |

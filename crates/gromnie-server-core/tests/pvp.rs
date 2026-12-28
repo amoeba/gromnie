@@ -483,15 +483,15 @@ async fn killers_fight_each_other() {
     assert_eq!(missed[0].defender_name, "Bo");
     assert_eq!(evaded[0].attacker_name, "Ari");
 
-    // In the captures, blood plays twice as fast as the share of the health that a hit
-    // took, and both see it.
+    // In the captures, blood plays faster the less health is left, and both see it.
     for told in [&by_ari, &by_bo] {
         let scripts = told.iter().filter(|(opcode, _)| *opcode == SCRIPT);
         let scripts: Vec<EffectsPlayScriptType> = scripts.map(|it| read(&it.1)).collect();
         assert_eq!(scripts.len(), hits.len() + 1);
         for (script, hit) in scripts.iter().zip(&hits) {
             assert_eq!(script.object_id.0, bo_id);
-            assert!((f64::from(script.speed) - 2.0 * hit.damage_percent).abs() < 1e-6);
+            let range = 2.0 * hit.damage_percent..=(6.0 * hit.damage_percent).min(1.0);
+            assert!(range.contains(&script.speed.into()), "{script:?} {hit:?}");
         }
     }
 
