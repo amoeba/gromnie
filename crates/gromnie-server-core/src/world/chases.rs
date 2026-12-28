@@ -340,7 +340,17 @@ impl State {
             _ => return,
         };
         // It sees by itself who's in reach.
-        if self.chased(id, by).is_none() || self.in_reach_of(id).contains(&by) {
+        if self.in_reach_of(id).contains(&by) {
+            return;
+        }
+        if self.chased(id, by).is_none() {
+            // It does nothing about them, so it forgets them, unless that's all that it
+            // fights for.
+            if let Some(living) = self.monsters.get_mut(id)
+                && !living.monster.is_peaceful
+            {
+                living.provoked_by.remove(&by);
+            }
             return;
         }
         // Clients had it walk on since the host looked last.
@@ -873,6 +883,23 @@ mod tests {
         assert_eq!(state.noticed_by(id), [1]);
         // It still can't go there.
         assert_eq!(state.chased(id, 1), None);
+    }
+
+    /// It did nothing about the attack, so it doesn't strike them through a wall later either.
+    #[tokio::test]
+    async fn a_monster_in_a_dungeon_forgets_an_attacker_whom_it_cannot_get_to() {
+        let (world, id, _player) = dungeon([14.0, 0.0, 0.0]).await;
+        let state = &mut *world.lock();
+        state.provoke(id, 1, 0.0);
+        let living = state.monsters.get_mut(id).unwrap();
+        assert!(living.stage.is_none());
+        // A step away from the player, who is still beyond its floor
+        Arc::make_mut(&mut living.monster).position.origin[0] = 7.9;
+        let body = &mut state.sessions.get_mut(&1).unwrap().body;
+        let near = Position::new(0x0107_0101, [8.5, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]).unwrap();
+        body.teleport(1.0, near);
+        body.finish_loading();
+        assert!(state.in_reach_of(id).is_empty());
     }
 
     /// Someone in the air is still on the floor that they jumped from.

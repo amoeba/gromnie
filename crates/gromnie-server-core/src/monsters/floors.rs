@@ -1,7 +1,7 @@
 //! The pieces of floor that monsters in dungeons keep to.
 //!
 //! The server doesn't know where walls are. So each piece is a rectangle of flat floor without
-//! anything in it, and every straight way inside of one stays clear of walls. A piece can lie
+//! any walls in it, and every straight way inside of one stays clear of them. A piece can lie
 //! in several rooms, as clients have to know which one a monster is in: it has a tile for each.
 
 use serde::Deserialize;

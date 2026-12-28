@@ -22,7 +22,10 @@
 //!
 //! In retail, they ran after players from room to room, up to 71 m from home. TODO: Here,
 //! each only leaves its home for players on the same piece of open floor, as the server
-//! doesn't know about walls. Those pieces are from the rooms' geometry in client_cell_1.dat.
+//! doesn't know about walls. Those pieces are from client_cell_1.dat, without the two big rocks
+//! in the halls. Some have a pillar about a meter wide in the middle, or barrels next to the
+//! walls. The server has monsters go straight through those, but clients work out by
+//! themselves how something moves past an obstacle.
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType};
 use std::f32::consts::FRAC_1_SQRT_2;
@@ -32,17 +35,16 @@ use super::{AttackRecord, IdleRecord, MonsterRecord, TileRecord, numbered};
 /// Where one lives: the room, `x`, `y`, `qw`, `qz` and the number of its floor in `floors`.
 type Home = (u32, [f32; 2], [f32; 2], u32);
 
-/// The numbers of the two floors where several live.
+/// The number of the floor where several live.
 const LOW_HALL: u32 = 1;
-const HALL: u32 = 2;
 
 const HOMES: [Home; 18] = [
     (0x105, [5.00341, -128.463], [0.658445, -0.752629], LOW_HALL),
     (0x103, [6.73905, -124.984], [0.807861, -0.589373], LOW_HALL),
     (0x105, [6.73625, -133.61], [0.640697, -0.767794], LOW_HALL),
     (0x105, [7.38642, -129.013], [0.74939, -0.662129], LOW_HALL),
-    (0x125, [8.92736, -94.8985], [0.948635, -0.316372], HALL),
-    (0x125, [8.02951, -92.3908], [0.19894, -0.980012], HALL),
+    (0x125, [8.92736, -94.8985], [0.948635, -0.316372], 15),
+    (0x125, [8.02951, -92.3908], [0.19894, -0.980012], 2),
     (0x133, [29.1937, -127.549], [0.848914, -0.528531], 3),
     (0x15C, [59.1802, -141.048], [0.964586, -0.263767], 4),
     (
@@ -85,18 +87,23 @@ const CAVE: u32 = 0x0162_0000;
 fn floor(number: u32) -> Vec<TileRecord> {
     let tiles: &[(u32, [f32; 4])] = match number {
         LOW_HALL => &[
-            (0x100, [0.0, -125.0, 5.0, -120.0]),
-            (0x101, [0.0, -135.0, 5.0, -125.0]),
-            (0x102, [0.0, -140.0, 5.0, -135.0]),
+            (0x100, [4.15, -125.0, 5.0, -120.0]),
+            (0x101, [4.15, -135.0, 5.0, -125.0]),
+            (0x102, [4.15, -140.0, 5.0, -135.0]),
             (0x103, [5.0, -125.0, 10.0, -120.0]),
             (0x105, [5.0, -135.0, 10.0, -125.0]),
             (0x106, [5.0, -140.0, 10.0, -135.0]),
         ],
-        HALL => &[
-            (0x11E, [0.0, -95.0, 5.0, -90.0]),
-            (0x11F, [0.0, -100.0, 5.0, -95.0]),
-            (0x125, [5.0, -95.0, 15.0, -90.0]),
-            (0x126, [5.0, -100.0, 15.0, -95.0]),
+        // The hall on the middle floor. A rock lies to the south of the first part, and the
+        // second one is what's to the east of that.
+        2 => &[
+            (0x11E, [0.0, -94.93, 5.0, -90.0]),
+            (0x125, [5.0, -94.93, 15.0, -90.0]),
+            (0x12B, [15.0, -94.93, 20.0, -90.0]),
+        ],
+        15 => &[
+            (0x125, [8.9, -95.0, 15.0, -90.0]),
+            (0x126, [8.9, -100.0, 15.0, -95.0]),
             (0x12B, [15.0, -95.0, 20.0, -90.0]),
             (0x12C, [15.0, -100.0, 20.0, -95.0]),
         ],

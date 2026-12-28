@@ -117,15 +117,17 @@ they fight is from ACE World. They come back after two minutes: in the captures,
 from one and a half to two and a half.
 
 The server doesn't know where walls are. So each of them has a rectangle of flat, open
-floor around its home, worked out from the client's data: a hall, a room, or a piece of a
-corridor. That can lie in several rooms.
+floor around its home, worked out from the client's data: most of a hall, a room, or a piece
+of a corridor. That can lie in several rooms.
 
 - It runs after players who are on its floor, if it notices them, and clients are told which
   room it's in on the way.
 - It leaves players alone who aren't on it, such as behind a wall or on another floor,
   even if they're close. If they attack it, it strikes back at them while they're within
   4 m, also through a wall, but doesn't come after them. So players can shoot at it from
-  outside, and it does nothing about that.
+  outside, and it does nothing about that, and forgets them.
+- Pillars and barrels that stand on a floor don't count: the server has monsters go straight
+  through them, but clients work out by themselves how something moves past an obstacle.
 - Whoever leaves its floor gets away, and it goes home. In retail, shreths ran after players
   from room to room, up to 71 m from their home.
 
