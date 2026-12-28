@@ -257,7 +257,7 @@ impl Presence {
     /// and still sees: on the ground, in someone's hand, offered in a trade, in the
     /// container that they look into, or what a vendor sells. Everyone in sight of a vendor can open its window, so it
     /// doesn't matter whether they did.
-    pub(crate) fn item_in_sight(&self, id: u32) -> Option<Stack> {
+    pub(crate) fn item_in_sight(&self, id: u32, now: f64) -> Option<Stack> {
         let state = self.world()?;
         let here = *state.sessions.get(&self.character)?.body.position();
         let lying = state.ground.in_sight(&here, &self.seen_items, id);
@@ -266,7 +266,7 @@ impl Presence {
                 let held = self.held_in_sight(&state.sessions, &here, id);
                 held.map(|(_, stack)| stack.clone())
             })
-            .or_else(|| state.shown_item(self.character, id))
+            .or_else(|| state.shown_item(self.character, id, now))
             .or_else(|| Some(self.item_inside(&state, id)?.stack.clone()))
             .or_else(|| self.good_in_sight(&here, id))
     }

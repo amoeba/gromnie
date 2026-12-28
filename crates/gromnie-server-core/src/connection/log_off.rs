@@ -117,6 +117,7 @@ impl Connection {
         self.errand = None;
         self.recalling = None;
         self.turning = None;
+        self.watched_mana = None;
         self.fragments = FragmentAssembler::default();
         self.flow.forget_character();
         if self.flow.phase == Phase::Ready {
@@ -141,6 +142,7 @@ impl Connection {
         self.errand = None;
         self.recalling = None;
         self.turning = None;
+        self.watched_mana = None;
         self.count_time();
         let played = self.take_played();
         let now = (self.now_fn)();

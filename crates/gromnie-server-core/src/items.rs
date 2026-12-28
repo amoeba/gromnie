@@ -289,7 +289,7 @@ impl Stack {
 
     /// The same item with the mana that it still has when its owner has been played for `age`
     /// seconds.
-    fn counted(&self, age: u32) -> Option<Self> {
+    pub(crate) fn counted(&self, age: u32) -> Option<Self> {
         let (left, since) = self.mana_in_use()?.at(age).points_and_since();
         self.with_mana(left, Some(since))
     }

@@ -210,7 +210,10 @@ async fn a_worn_item_can_be_traded_while_it_uses_mana() {
         panic!("{started:?}");
     };
     ari.send(offer(trinket)).await;
+    bob.pushed();
+    assert_eq!(mana_of(&mut bob, trinket).await, 5998);
     test.server.wait(50);
+    assert_eq!(mana_of(&mut bob, trinket).await, 5996);
     ari.send(accept(*stamp, &[trinket], &[])).await;
     bob.send(accept(*stamp, &[], &[trinket])).await;
     assert_eq!(test.has().await, []);
@@ -234,4 +237,35 @@ async fn items_go_on_working_with_less_arcane_lore() {
     let mut ari = test.play().await;
     ari.send(query(trinket)).await;
     assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(5)));
+}
+
+/// The player can have selected it before its spells work.
+#[tokio::test]
+async fn clients_hear_of_the_mana_of_what_was_just_put_on() {
+    let test = Test::new().await;
+    let helm = test.fill(&[helm(500)]).await[0];
+    let mut ari = test.play().await;
+    assert_eq!(share(&ari.send(query(helm)).await), [(helm, 0.5)]);
+    assert_eq!(ari.conn.wakes_in(), None);
+    for _ in 0..2 {
+        test.server.wait(60);
+        ari.send(wear(helm, EquipMask::HEAD)).await;
+        assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(5)));
+        assert_eq!(share(&ari.wake().await).len(), 1);
+        ari.send(take_off(&test, helm)).await;
+        ari.wake().await;
+        assert_eq!(ari.conn.wakes_in(), None);
+    }
+}
+
+#[tokio::test]
+async fn clients_hear_nothing_of_mana_after_logging_off() {
+    let test = Test::new().await;
+    let helm = test.fill(&[helm(500)]).await[0];
+    let mut ari = test.play().await;
+    ari.send(wear(helm, EquipMask::HEAD)).await;
+    ari.send(query(helm)).await;
+    ari.start_log_off().await;
+    test.server.wait(5);
+    assert_eq!(share(&ari.woken().await), []);
 }

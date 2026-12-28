@@ -308,7 +308,10 @@ impl Connection {
     /// in it. `None` if they neither see nor carry it, so nobody can find out that
     /// it exists. Everything that shows items to players has to be in here.
     async fn find_item(&self, id: u32) -> Option<(Stack, u32)> {
-        let in_sight = self.presence.as_ref().and_then(|p| p.item_in_sight(id));
+        let in_sight = self
+            .presence
+            .as_ref()
+            .and_then(|p| p.item_in_sight(id, (self.now_fn)()));
         if let Some(stack) = in_sight {
             // Only empty packs can lie on the ground or be for sale.
             let burden = stack.burden();
@@ -343,9 +346,10 @@ impl Connection {
         if id == 0 || !self.presence.as_ref().is_some_and(may_ask) {
             return Vec::new();
         }
+        let watched = self.watched_mana.insert(WatchedMana::new(id));
         let presence = self.presence.as_ref();
         if let Some(mana) = presence.and_then(|it| it.mana_left(now, id)) {
-            self.watched_mana = Some(WatchedMana::new(id, now));
+            watched.repeat(now);
             return self.build_item_mana(id, Some(mana));
         }
         let found = self.find_item(id).await;

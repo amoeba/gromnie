@@ -22,16 +22,20 @@ const START: u32 = 1;
 /// How often retail told a client again how much mana an item has left, in seconds.
 const REPEAT: f64 = 5.0;
 
-/// The item whose mana the player looks at, and when the client hears of it again.
+/// The item whose mana the player looks at, and when the client hears of it again. `None` if
+/// its spells use none now.
 pub(super) struct WatchedMana {
     item: u32,
-    next: f64,
+    next: Option<f64>,
 }
 
 impl WatchedMana {
-    pub(super) fn new(item: u32, now: f64) -> Self {
-        let next = now + REPEAT;
-        Self { item, next }
+    pub(super) fn new(item: u32) -> Self {
+        Self { item, next: None }
+    }
+
+    pub(super) fn repeat(&mut self, now: f64) {
+        self.next = Some(now + REPEAT);
     }
 }
 
@@ -154,8 +158,9 @@ impl Connection {
             }
             outputs.extend(self.build_sound(Sound::ItemManaDepleted));
             // The bar that the player looks at is empty now, and stays that way.
-            let watched = self.watched_mana.take_if(|it| it.item == item);
-            if watched.is_some() {
+            let watched = self.watched_mana.as_mut().filter(|it| it.item == item);
+            if let Some(watched) = watched {
+                watched.next = None;
                 outputs.extend(self.build_item_mana(item, Some((0, 1))));
             }
         }
@@ -166,7 +171,7 @@ impl Connection {
     /// selected.
     pub(super) fn repeats_mana_in(&self, now: f64) -> Option<Duration> {
         let watched = self.watched_mana.as_ref()?;
-        Some(time_left(watched.next, now, REPEAT))
+        Some(time_left(watched.next?, now, REPEAT))
     }
 
     /// Tell the client again, if the item's spells still use mana.
@@ -175,14 +180,27 @@ impl Connection {
         if self.repeats_mana_in(now) != Some(Duration::ZERO) {
             return Vec::new();
         }
-        let Some(watched) = self.watched_mana.take() else {
+        let Some(watched) = &mut self.watched_mana else {
             return Vec::new();
         };
+        watched.next = None;
+        let item = watched.item;
         let presence = self.presence.as_ref();
-        let Some(mana) = presence.and_then(|it| it.mana_left(now, watched.item)) else {
+        let Some(mana) = presence.and_then(|it| it.mana_left(now, item)) else {
             return Vec::new();
         };
-        self.watched_mana = Some(WatchedMana::new(watched.item, now));
-        self.build_item_mana(watched.item, Some(mana))
+        watched.repeat(now);
+        self.build_item_mana(item, Some(mana))
+    }
+
+    /// The spells of an item that the character just put on work from now on.
+    pub(super) fn begin_item_spells(&mut self, id: u32, spells: ItemSpells) {
+        if let Some(presence) = &self.presence {
+            presence.begin_item_spells(id, spells);
+        }
+        let watched = self.watched_mana.as_mut().filter(|it| it.item == id);
+        if let Some(watched) = watched {
+            watched.repeat((self.now_fn)());
+        }
     }
 }

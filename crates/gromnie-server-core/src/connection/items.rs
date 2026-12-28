@@ -795,15 +795,14 @@ impl Connection {
                     outputs.extend(self.build_item_taken(id));
                 }
                 if let Some((PutOn { works, .. }, spells)) = put_on {
-                    match (works, &self.presence) {
-                        (Ok(()), Some(presence)) => {
+                    match works {
+                        Ok(()) => {
                             if let Some(spells) = spells {
-                                presence.begin_item_spells(id, spells);
+                                self.begin_item_spells(id, spells);
                             }
                         }
-                        (Ok(()), None) => {}
                         // The character wears it anyway.
-                        (Err(error), _) => outputs.extend(self.build_error(error)),
+                        Err(error) => outputs.extend(self.build_error(error)),
                     }
                 }
                 let hand = after.iter().find(|item| item.id == id);
