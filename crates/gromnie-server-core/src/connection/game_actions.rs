@@ -17,6 +17,7 @@ use super::world_entry::{
 use crate::bows;
 use crate::components;
 use crate::experience::CharacterStats;
+use crate::items::definitions::starting_weapon;
 use crate::items::starting_items;
 use crate::name::format_character_name;
 use crate::options::{ClientOptions, SHOW_HELM};
@@ -690,7 +691,8 @@ impl Connection {
             let everyones = starting_items(parsed.heritage_group);
             let mages = components::starting(&stats.skills);
             let archers = bows::starting(parsed.heritage_group, &stats.skills);
-            let items = [everyones, &mages, &archers].concat();
+            let fighters = Vec::from_iter(starting_weapon(&stats.skills));
+            let items = [everyones, &mages, &archers, &fighters].concat();
             self.remove_deleted().await; // They could have the name.
             let created =
                 self.store

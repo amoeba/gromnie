@@ -44,6 +44,8 @@ pub(crate) struct Traits {
     /// How good the character is at fighting with one hand: Heavy, Light and Finesse
     /// Weapons.
     pub(crate) one_handed: [u32; 3],
+    /// The same with weapons for two hands.
+    pub(crate) two_handed: u32,
     /// How good it is at evading melee attacks.
     pub(crate) melee_defense: u32,
     /// The same for arrows.
@@ -63,6 +65,9 @@ impl Traits {
     /// hands. Those are as good as the best skill with weapons for one hand (ACE's
     /// `GetCurrentWeaponSkill` in `Player_Combat.cs`).
     pub(crate) fn melee_attack(&self, skill: Option<u32>) -> u32 {
+        if skill == Some(skills::TWO_HANDED) {
+            return self.two_handed;
+        }
         let index = skills::ONE_HANDED.iter().position(|id| Some(*id) == skill);
         let best = self.one_handed.iter().copied().max();
         index.map_or(best.unwrap_or_default(), |index| self.one_handed[index])
@@ -84,6 +89,7 @@ impl Traits {
             assess_person: skill(ASSESS_PERSON),
             deception: skill(DECEPTION),
             one_handed: stats.one_handed_skills(),
+            two_handed: stats.two_handed_skill(),
             melee_defense: stats.melee_defense(),
             missile_defense: stats.missile_defense(),
             missile_weapons: stats.missile_weapons(),

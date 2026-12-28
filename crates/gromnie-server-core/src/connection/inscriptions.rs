@@ -88,6 +88,7 @@ impl WeaponSheet {
             skill,
             time,
             attacks: _,
+            targets: _,
         } = &self.weapon;
         Some(WeaponProfile {
             damage_type: *kind,
@@ -154,6 +155,10 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let attacks = weapon.map_or(0, |weapon| weapon.weapon.attacks);
     if attacks != 0 {
         ints.push((PropertyInt::AttackType, int(attacks)));
+    }
+    let targets = weapon.map_or(1, |weapon| weapon.weapon.targets);
+    if targets != 1 {
+        ints.push((PropertyInt::Cleaving, int(targets)));
     }
     if let Some(workmanship) = sheet.workmanship {
         ints.push((PropertyInt::ItemWorkmanship, int(workmanship)));
@@ -387,6 +392,7 @@ mod tests {
         let names: Vec<_> = inscribable.iter().map(|d| &*d.name).collect();
         let others = [
             "Dagger",
+            "Training Spadone",
             "Buckler",
             "Cloth Cap",
             "Shirt",

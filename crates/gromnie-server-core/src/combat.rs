@@ -176,6 +176,10 @@ pub(crate) const STRIKES_TWICE: u32 =
 /// Below this much of the power bar, swings are weak ones (`ThrustThreshold` in ACE's
 /// `WorldObjects/WorldObject_Weapon.cs`).
 const WEAK: f32 = 0.33;
+/// The same with a weapon for two hands. ACE has the same limit for all, but in the captures,
+/// 31,150 of 31,200 such swings with 0.5 to 0.6 were strong, and 13,180 of 13,210 with 0.4 to
+/// 0.5 weak.
+const WEAK_WITH_TWO_HANDS: f32 = 0.5;
 /// Above this much of the power bar, bare hands become kicks (`KickThreshold` in ACE's
 /// `WorldObjects/Player_Melee.cs`). In the captures, someone kicked with 0.751, and nobody
 /// did with 0.734.
@@ -212,6 +216,7 @@ pub(crate) fn swing(
             Stance::OneHandedAndShield => return double_thrust(height),
             Stance::Peace
             | Stance::BareHands
+            | Stance::TwoHanded
             | Stance::Magic
             | Stance::Missiles(_)
             | Stance::ThrownAndShield => {}
@@ -233,6 +238,7 @@ pub(crate) fn swing(
         | Stance::Magic
         | Stance::Missiles(_)
         | Stance::ThrownAndShield => punch(height, is_weak),
+        Stance::TwoHanded => return slash_with_both(height, power < WEAK_WITH_TWO_HANDS),
         Stance::OneHanded => slash(height, is_weak),
         Stance::OneHandedAndShield => (slash(height, is_weak).0, 0.472, 1.611),
     };
@@ -288,6 +294,20 @@ fn double_slash(height: &AttackHeight) -> Swing {
         lands,
         lands_again: Some(again),
         lasts,
+    }
+}
+
+/// Always strikes twice, whatever the weapon.
+fn slash_with_both(height: &AttackHeight, is_weak: bool) -> Swing {
+    let (lands, again) = match height {
+        AttackHeight::High => (0.375, 1.083),
+        AttackHeight::Medium | AttackHeight::Low => (0.458, 1.0),
+    };
+    Swing {
+        command: slash(height, is_weak).0,
+        lands,
+        lands_again: Some(again),
+        lasts: 1.875,
     }
 }
 
@@ -438,6 +458,35 @@ mod tests {
             assert_eq!(kind(stance), damage);
             let blunt = swing_damage(DamageType::BLUDGEONING, SLASHES, stance);
             assert_eq!(blunt, DamageType::BLUDGEONING);
+        }
+    }
+
+    /// The times are those of the client's files.
+    #[test]
+    fn swings_with_both_hands_strike_twice() {
+        use AttackHeight::{High, Low, Medium};
+        let swings = |power| {
+            [High, Medium, Low].map(|height| {
+                let swing = swing(Stance::TwoHanded, Some(SLASHES), &height, power);
+                let again = swing.lands_again.unwrap_or_default();
+                (swing.command as u16, swing.lands, again, swing.lasts)
+            })
+        };
+        let times = [
+            (0.375, 1.083, 1.875),
+            (0.458, 1.0, 1.875),
+            (0.458, 1.0, 1.875),
+        ];
+        for (power, commands) in [
+            (0.0, [0x5E, 0x5F, 0x60]),
+            (0.49, [0x5E, 0x5F, 0x60]),
+            (0.5, [0x5B, 0x5C, 0x5D]),
+            (1.0, [0x5B, 0x5C, 0x5D]),
+        ] {
+            for ((swing, command), time) in swings(power).into_iter().zip(commands).zip(times) {
+                let (lands, again, lasts) = time;
+                assert_eq!(swing, (command, lands, again, lasts));
+            }
         }
     }
 

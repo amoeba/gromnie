@@ -34,7 +34,7 @@ use crate::deaths::describe_kill;
 use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
-use crate::skills::{ENDURANCE, MELEE_DEFENSE, MISSILE_DEFENSE, QUICKNESS, STRENGTH};
+use crate::skills::{ENDURANCE, MELEE_DEFENSE, MISSILE_DEFENSE, QUICKNESS, STRENGTH, TWO_HANDED};
 use crate::vitae::Toll;
 
 /// How much of others' fights can wait for a player. They miss the rest.
@@ -49,6 +49,10 @@ const CATCH_UP: f64 = 1.0;
 /// The share of someone's health from which a hit makes the sound of a wound. In
 /// the captures from WintersEbb, that was so for nearly all hits from there up.
 pub(super) const WOUND: f64 = 0.2;
+
+/// How much space there can be between an attacker and someone else whom a strike at the
+/// target also hits (`CleaveCylRange` in ACE's `Creature_Melee.cs`).
+const CLEAVING_RANGE: f64 = 2.0;
 
 /// How often a player hears about the health of what they selected. In
 /// the captures and in ACE (`HandleTargetVitals` in `Player_Vitals.cs`), it was
@@ -397,6 +401,7 @@ pub(super) struct Order {
 }
 
 /// An attack by a player that hits or not now, or an arrow of a monster.
+#[derive(Clone)]
 pub(super) struct Attempt {
     pub(super) by: u32,
     pub(super) target: u32,
@@ -497,6 +502,7 @@ impl Session {
         let mut hands = self.held.iter().filter_map(Item::worn_in);
         let has_free_fist = hands.all(|slots| slots == EquipMask::SHIELD || hand(slots).is_none());
         match (self.weapon(), has_shield) {
+            (Some(weapon), _) if weapon.skill == TWO_HANDED => Stance::TwoHanded,
             (Some(_), false) => Stance::OneHanded,
             (Some(_), true) => Stance::OneHandedAndShield,
             // Also with only a shield: in the captures, that's the same stance.
@@ -1051,6 +1057,9 @@ impl State {
         // Spells add to weapons only, and before the variance (ACE's `BaseDamageMod.cs`).
         // TODO: Weapons that no spell can change (`ResistMagic`). There are none yet.
         let bonus = traits.weapon_damage;
+        let more = weapon
+            .as_ref()
+            .map_or(0, |weapon| weapon.targets.saturating_sub(1));
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
             let most = (weapon.damage.most + bonus).max(0.0);
             (
@@ -1073,7 +1082,45 @@ impl State {
             attribute: strength_factor(strength),
             from: here,
         };
-        self.try_to_hit(now, attempt);
+        let others = self.others_in_front(id, target, more as usize);
+        self.try_to_hit(now, attempt.clone());
+        for target in others {
+            self.try_to_hit(
+                now,
+                Attempt {
+                    target,
+                    ..attempt.clone()
+                },
+            );
+        }
+    }
+
+    /// Whom else a strike at `target` hits with a weapon that cleaves: the nearest ones in
+    /// front of the attacker, up to `count` (ACE's `GetCleaveTarget` in
+    /// `Creature_Melee.cs`).
+    fn others_in_front(&self, by: u32, target: u32, count: usize) -> Vec<u32> {
+        let (Some(session), Some(there)) = (self.sessions.get(&by), self.place_of(target)) else {
+            return Vec::new();
+        };
+        if count == 0 {
+            return Vec::new();
+        }
+        // The client turns to the target during a swing.
+        let here = session.body.position().facing(&there);
+        let reach = CLEAVING_RANGE + session.avatar.appearance.width();
+        let players = self.sessions.iter();
+        let players = players.map(|(id, it)| (*id, it.avatar.appearance.width()));
+        let everyone = players.chain(self.monsters.radii());
+        let others = everyone.filter_map(|(id, radius)| {
+            let there = self.place_of(id).filter(|_| id != target)?;
+            let is_hit = here.is_within(reach + radius, &there)
+                && here.side_of(&there)[1]
+                && self.may_attack(by, id).is_ok();
+            is_hit.then(|| (here.distance(&there), id))
+        });
+        let mut others: Vec<(f64, u32)> = others.collect();
+        others.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        others.into_iter().take(count).map(|(_, id)| id).collect()
     }
 
     /// See whether an attack hits, and what that does. Nothing, if the target or the
@@ -1431,6 +1478,30 @@ mod tests {
 
     fn is_swing(fight: &Fight) -> bool {
         matches!(fight, Fight::Swing(_))
+    }
+
+    #[tokio::test]
+    async fn cleaving_only_hits_whom_the_attacker_may_attack() {
+        let (world, _player, monster) = ready(|_| {}).await;
+        // At the same place as the player, which counts as in front
+        let _others = [enter(&world, 2), enter(&world, 3)];
+        let set = |id, status| set_status(&world, id, status);
+        let hit = |target, count| world.lock().others_in_front(1, target, count);
+        assert!(hit(monster, 5).is_empty(), "nobody is a killer");
+        set(1, KillerStatus::Killer);
+        set(3, KillerStatus::Killer);
+        assert_eq!(hit(monster, 5), [3]);
+        assert_eq!(
+            hit(3, 5),
+            [monster],
+            "not the target again, nor the attacker"
+        );
+        set(2, KillerStatus::Killer);
+        assert_eq!(hit(monster, 1), [2]);
+        assert!(hit(monster, 0).is_empty(), "other weapons");
+        world.lock().monsters.remove(monster);
+        assert_eq!(hit(2, 5), [3]);
+        assert!(hit(monster, 5).is_empty(), "it's gone");
     }
 
     #[tokio::test]
