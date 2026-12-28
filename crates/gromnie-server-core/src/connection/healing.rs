@@ -4,8 +4,7 @@
 //! for about 25,000 uses in the captures. What isn't in those is from ACE (`Healer.cs` at
 //! 5929bee4). How much a heal gives is in `crate::healing`.
 //!
-//! TODO: Retail also had kits for stamina and mana, and heals counted as practice for the
-//! skill.
+//! TODO: Retail also had kits for stamina and mana.
 
 use std::time::Duration;
 
@@ -14,7 +13,7 @@ use asheron_rs::enums::{PropertyInt, WeenieError, WeenieErrorWithString};
 use super::Connection;
 use super::errands::Task;
 use super::waking::time_left;
-use crate::healing::{EXPERT_CHANCE, Healer, Kit, limit};
+use crate::healing::{EXPERT_CHANCE, Healer, Kit, difficulty, limit};
 use crate::items::{Item, is_item_id};
 use crate::movement::Position;
 use crate::skills::{self, Advancement, HEALING};
@@ -256,6 +255,10 @@ impl Connection {
         }
         // How much there is of both vitals now.
         outputs.extend(self.drain_mailbox());
+        if works && let Some(skill) = skills::info(HEALING) {
+            let difficulty = difficulty(treated.missing, helper.fights);
+            outputs.extend(self.practice(skill, difficulty).await);
+        }
         for kit in &exchange.taken {
             outputs.extend(match kit.stack.amount {
                 0 => self.build_item_gone(kit.id),

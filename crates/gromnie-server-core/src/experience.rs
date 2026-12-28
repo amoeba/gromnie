@@ -420,13 +420,18 @@ impl CharacterStats {
     /// character levelled up.
     pub fn gain_experience(&mut self, amount: u64) -> bool {
         self.recover(amount);
-        let gained = amount.min(MAX_EXPERIENCE.saturating_sub(self.total_experience));
+        let gained = amount.min(self.experience_left());
         self.total_experience += gained;
         self.available_experience = self.available_experience.saturating_add(gained);
         let reached = level_for(self.total_experience);
         let leveled = reached > self.level;
         self.level = self.level.max(reached);
         leveled
+    }
+
+    /// How much more experience the character can get.
+    pub(crate) fn experience_left(&self) -> u64 {
+        MAX_EXPERIENCE.saturating_sub(self.total_experience)
     }
 
     /// The level, if it's higher than the experience gives, such as one from an

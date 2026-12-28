@@ -82,6 +82,7 @@ pub(super) fn push_u16(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
+/// `now` is in milliseconds.
 pub(crate) fn encode_login_player_description(
     name: &str,
     stats: &CharacterStats,
@@ -89,6 +90,7 @@ pub(crate) fn encode_login_player_description(
     setup: CharacterSetup,
     allegiance_rank: u32,
     items: &Inventory,
+    now: u64,
 ) -> Vec<u8> {
     let total_credits = skills::total_credits(setup.heritage_group, stats.level);
     // Base qualities: property flags + weenie type + property hash tables.
@@ -193,7 +195,7 @@ pub(crate) fn encode_login_player_description(
         );
     }
 
-    write_skill_table(&mut out, stats);
+    write_skill_table(&mut out, stats, now);
     if let Some(spellbook) = spellbook {
         out.extend(spellbook);
     }
@@ -403,6 +405,7 @@ impl Connection {
             setup,
             self.flow.allegiance_rank,
             items,
+            self.milliseconds(),
         );
         self.build_ordered_game_event(character_id, EVENT_LOGIN_PLAYER_DESCRIPTION, &payload)
     }

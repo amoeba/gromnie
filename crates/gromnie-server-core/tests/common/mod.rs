@@ -4,6 +4,7 @@
 pub mod allegiance;
 pub mod contracts;
 pub mod examining;
+pub mod fellows;
 pub mod houses;
 pub mod items;
 pub mod looks;
@@ -154,6 +155,8 @@ pub struct FlakyStore {
     pub hanging_stats: AtomicBool,
     /// Only for replacing stats.
     pub failing_saves: AtomicBool,
+    /// Only for changed stats
+    pub failing_stats: AtomicBool,
     /// Whether to wait before storing time played.
     pub hanging: AtomicBool,
     /// Only for reading who swore allegiance to whom.
@@ -341,6 +344,9 @@ impl Store for FlakyStore {
         old: Option<&'a CharacterStats>,
         new: &'a CharacterStats,
     ) -> StoreFuture<'a, bool> {
+        if self.failing_stats.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
         let result = self.unless_failing(self.inner.replace_stats(id, old, new));
         Box::pin(async move {
             std::future::poll_fn(|_| match self.hanging_stats.load(Ordering::Relaxed) {

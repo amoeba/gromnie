@@ -2540,6 +2540,23 @@ async fn worker_d1_salvages_and_tinkers_items() {
     let sql = "SELECT own_values FROM items WHERE class = 415";
     let own: String = shard.query_row(sql, [], |row| row.get(0)).unwrap();
     assert_eq!(own, "armor=150;workmanship=1;tinkers=1;tinkerer=Ari");
+    let sql = "SELECT json_extract(stats, '$.skills.29.experience_spent'), json_extract(stats, '$.skills.29.last_use.difficulty') FROM character_stats WHERE character_id = ?1";
+    let practice = || {
+        let read = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+        shard.query_row(sql, [owner], read).unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // 10 * (5 + 2 * 1 - 7 * 2 / 5)
+    while practice() != (Some(42), Some(42)) {
+        assert!(Instant::now() < deadline, "{:?}", practice());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    drop((shard, worker));
+
+    // The client is told at login: the experience, no innate points, and the difficulty.
+    let (worker, udp) = start("salvage-again");
+    let client = SkillClient::connect_as(udp, "ari");
+    client.enter_with("ari", owner, &words(&[42, 0, 42]));
     drop(worker);
     let _ = std::fs::remove_dir_all(&persist);
 }

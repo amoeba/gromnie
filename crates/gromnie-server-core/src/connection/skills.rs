@@ -70,8 +70,8 @@ impl Limit {
     }
 }
 
-/// Write a skill as it is on the wire, after its number.
-fn write_skill(out: &mut Vec<u8>, stats: &CharacterStats, id: u32) {
+/// Write a skill as it is on the wire, after its number. `now` is in milliseconds.
+fn write_skill(out: &mut Vec<u8>, stats: &CharacterStats, id: u32, now: u64) {
     let stat = stats.skills.get(id);
     push_u16(out, stat.map_or(0, |stat| stat.ranks()));
     // According to ACE, the client otherwise takes the innate points for
@@ -80,13 +80,21 @@ fn write_skill(out: &mut Vec<u8>, stats: &CharacterStats, id: u32) {
     let class = stat.map_or(UNTRAINED_CLASS, |stat| stat.class());
     let experience = stat.map_or(0, |stat| stat.experience_spent);
     let innate = stat.map_or(0, |stat| stat.innate_points());
-    // The last one is how hard the last use was.
-    write_u32s(out, &[class, experience, innate, 0]);
-    out.extend_from_slice(&0f64.to_le_bytes()); // When it was last used
+    // How hard the last use was that counted
+    let last_use = stat.and_then(|stat| stat.last_use);
+    let difficulty = last_use.map_or(0, |last| last.difficulty);
+    write_u32s(out, &[class, experience, innate, difficulty]);
+    // How many seconds ago that was. In the captures, that's 0 right after a use, and more at
+    // login and when someone raises a skill. With it, 153 of 155 first uses after a login gave
+    // as much as `CharacterStats::practice` does.
+    //
+    // TODO: for skills that were never used, retail sent years.
+    let passed = last_use.map_or(0.0, |last| last.seconds_before(now));
+    out.extend_from_slice(&passed.to_le_bytes());
 }
 
 /// The hash table with every skill in Login_PlayerDescription.
-pub(super) fn write_skill_table(out: &mut Vec<u8>, stats: &CharacterStats) {
+pub(super) fn write_skill_table(out: &mut Vec<u8>, stats: &CharacterStats, now: u64) {
     // Hash tables go out bucket by bucket, like ACE's.
     const BUCKETS: u32 = 32;
     let mut ids = SKILLS.map(|skill| skill.id);
@@ -95,7 +103,7 @@ pub(super) fn write_skill_table(out: &mut Vec<u8>, stats: &CharacterStats) {
     push_u16(out, BUCKETS as u16);
     for id in ids {
         write_u32s(out, &[id]);
-        write_skill(out, stats, id);
+        write_skill(out, stats, id, now);
     }
 }
 
@@ -191,12 +199,44 @@ impl Connection {
             stats.available_experience as i64,
         );
         outputs.extend(self.build_private_update_skill(&stats, skill));
-        let level = stats.base_skill_level(skill);
-        if let (Ok(1..), Some(level)) = (result, level) {
-            let stat = stats.skills.get(skill.id);
-            let is_at_maximum = stat.is_some_and(|stat| stat.is_at_maximum());
-            let what = format!("{} skill", skill.name);
-            outputs.extend(self.build_raised(&what, level, is_at_maximum));
+        if let Ok(1..) = result {
+            outputs.extend(self.build_raised_skill(&stats, skill));
+        }
+        outputs
+    }
+
+    fn build_raised_skill(&mut self, stats: &CharacterStats, skill: &SkillInfo) -> Vec<Vec<u8>> {
+        let Some(level) = stats.base_skill_level(skill) else {
+            return Vec::new();
+        };
+        let stat = stats.skills.get(skill.id);
+        let is_at_maximum = stat.is_some_and(|stat| stat.is_at_maximum());
+        self.build_raised(&format!("{} skill", skill.name), level, is_at_maximum)
+    }
+
+    /// The character used a skill with success, which gives experience. Call this with the
+    /// character's lock. Returns what the client is told, in the order of the captures. If
+    /// the store fails, only the experience is lost.
+    pub(super) async fn practice(&mut self, skill: &SkillInfo, difficulty: u32) -> Vec<Vec<u8>> {
+        let (character, _) = self.actor_identity();
+        let now = self.milliseconds();
+        let share = self.presence.as_ref().map_or(1.0, |it| it.own_share());
+        let change = |stats: &mut CharacterStats| {
+            let before = (stats.granted_level(), stats.total_experience);
+            let practice = stats.practice(skill, difficulty, now, share)?;
+            Some((before.0, stats.total_experience - before.1, practice))
+        };
+        let practiced = self.update_stats(character, change).await;
+        let Some((stats, Some((before, gained, practice)))) = practiced else {
+            return Vec::new();
+        };
+        if let Some(presence) = &self.presence {
+            presence.share_with_fellows(practice.extra().into());
+        }
+        let mut outputs = self.settle_gain(&stats, before, gained);
+        outputs.extend(self.build_private_update_skill(&stats, skill));
+        if practice.ranks > 0 {
+            outputs.extend(self.build_raised_skill(&stats, skill));
         }
         outputs
     }
@@ -208,16 +248,21 @@ impl Connection {
         self.build_textbox_string("Your training couldn't be saved. Try again.")
     }
 
+    pub(super) fn milliseconds(&self) -> u64 {
+        ((self.now_fn)() * 1000.0) as u64
+    }
+
     fn build_private_update_skill(
         &mut self,
         stats: &CharacterStats,
         skill: &SkillInfo,
     ) -> Vec<Vec<u8>> {
         let mut payload = Vec::new();
+        let now = self.milliseconds();
         let sequences = &mut self.flow.skill_updates.skills;
         payload.push(next_sequence(sequences.get_mut(skill.id as usize)));
         write_u32s(&mut payload, &[skill.id]);
-        write_skill(&mut payload, stats, skill.id);
+        write_skill(&mut payload, stats, skill.id, now);
         self.build_ui_message(OPCODE_QUALITIES_PRIVATE_UPDATE_SKILL, &payload)
     }
 
@@ -257,5 +302,22 @@ mod tests {
     #[test]
     fn every_skill_has_an_update_number() {
         assert!(SKILLS.iter().all(|s| (s.id as usize) < CREATION_SKILLS));
+    }
+
+    #[test]
+    fn a_skill_is_sent_with_its_last_use() {
+        let mut stats = CharacterStats::new();
+        let run = skills::info(skills::RUN).unwrap();
+        let read = |stats: &CharacterStats| {
+            let mut out = Vec::new();
+            write_skill(&mut out, stats, run.id, 9500);
+            assert_eq!(out.len(), 28);
+            let difficulty = u32::from_le_bytes(out[16..20].try_into().unwrap());
+            let passed = f64::from_le_bytes(out[20..].try_into().unwrap());
+            (difficulty, passed)
+        };
+        assert_eq!(read(&stats), (0, 0.0));
+        stats.practice(run, 77, 7000, 1.0).unwrap();
+        assert_eq!(read(&stats), (77, 2.5));
     }
 }

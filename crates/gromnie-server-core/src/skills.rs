@@ -24,6 +24,13 @@ pub const CREATION_SKILLS: usize = 55;
 /// 5 ranks. It isn't in the data files: this is what ACE gives.
 const CREATION_EXPERIENCE: u32 = 526;
 
+// How much experience it gives to use a skill, if that isn't harder than the last time: in
+// this many milliseconds nothing, and then more and more until it's all of it again. Fitted
+// to retail captures from January 2017: 437 of 439 heals, and all of 65 crafts and 152
+// locks. ACE gives nothing for 15 minutes, which fits only 55, 14 and 31 of them.
+const REST: u64 = 120_000;
+const RECOVERY: u64 = 780_000;
+
 /// Specialized skills start this many points higher, also according to ACE.
 const SPECIALIZED_POINTS: u32 = 10;
 
@@ -232,6 +239,54 @@ pub enum Advancement {
 pub struct SkillStat {
     pub advancement: Advancement,
     pub experience_spent: u32,
+    /// The last use that gave experience, or would have if there was any more to get.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_use: Option<LastUse>,
+}
+
+/// When a skill was used, and how hard that was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LastUse {
+    pub(crate) difficulty: u32,
+    /// In milliseconds
+    at: u64,
+}
+
+impl LastUse {
+    /// How long ago it was at this time, in seconds. If the clock was set back, that's 0.
+    pub(crate) fn seconds_before(&self, now: u64) -> f64 {
+        now.saturating_sub(self.at) as f64 / 1000.0
+    }
+
+    /// How much experience it gives to use the skill again at this time.
+    fn again(&self, difficulty: u32, now: u64) -> u32 {
+        // Hosts' clocks can be set back. Then nobody knows how long it was.
+        let passed = now.checked_sub(self.at).unwrap_or(u64::MAX);
+        if difficulty > self.difficulty {
+            return difficulty;
+        }
+        let counts = passed.saturating_sub(REST).min(RECOVERY);
+        // Rounded to the nearest
+        let amount = (u64::from(difficulty) * counts + RECOVERY / 2) / RECOVERY;
+        amount.try_into().unwrap_or(difficulty)
+    }
+}
+
+/// What came of using a skill, in experience.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Practice {
+    /// How much went into the skill.
+    pub(crate) amount: u32,
+    /// How many ranks that gained.
+    pub(crate) ranks: u16,
+}
+
+impl Practice {
+    /// How much more there is that isn't bound to the skill, for the character and its
+    /// fellows: a tenth, rounded to the nearest, and halves up.
+    pub(crate) fn extra(&self) -> u32 {
+        self.amount.saturating_add(5) / 10
+    }
 }
 
 impl SkillStat {
@@ -302,6 +357,7 @@ fn new_skill(class: u32) -> SkillStat {
     SkillStat {
         advancement,
         experience_spent,
+        last_use: None,
     }
 }
 
@@ -412,6 +468,7 @@ impl CharacterStats {
         let trained = SkillStat {
             advancement: Advancement::Trained,
             experience_spent: 0,
+            last_use: None,
         };
         self.skills.0.insert(skill.id, trained);
         Ok(())
@@ -431,6 +488,46 @@ impl CharacterStats {
             amount,
         )?;
         Ok(stat.ranks() - ranks)
+    }
+
+    /// The character used a skill with success, at this time in milliseconds. That gives as
+    /// much experience as it was hard, at once if it's harder than the last use that counted.
+    /// `share` is how much of the extra experience the character keeps, from 0 to 1.
+    ///
+    /// Returns `None` if this doesn't count. Someone who can't get any more experience, in
+    /// the skill or at all, gets none, but it still counts as the last use.
+    pub(crate) fn practice(
+        &mut self,
+        skill: &SkillInfo,
+        difficulty: u32,
+        now: u64,
+        share: f64,
+    ) -> Option<Practice> {
+        let left = self.experience_left();
+        let stat = self.skills.0.get_mut(&skill.id)?;
+        let amount = match &stat.last_use {
+            Some(last) => last.again(difficulty, now),
+            None => difficulty,
+        };
+        if amount == 0 {
+            return None;
+        }
+        stat.last_use = Some(LastUse {
+            difficulty,
+            at: now,
+        });
+        let left = u32::try_from(left).unwrap_or(u32::MAX);
+        let amount = amount.min(stat.experience_left()).min(left);
+        let before = stat.ranks();
+        stat.experience_spent += amount;
+        let practice = Practice {
+            amount,
+            ranks: stat.ranks() - before,
+        };
+        let kept = (f64::from(practice.extra()) * share).round() as u64;
+        self.gain_experience(u64::from(amount) + kept);
+        self.available_experience = self.available_experience.saturating_sub(amount.into());
+        Some(practice)
     }
 
     /// How good the character is at a skill that it has trained.
@@ -548,6 +645,7 @@ mod tests {
     fn ranks_follow_from_experience() {
         let ranks = |advancement, experience_spent| {
             let stat = SkillStat {
+                last_use: None,
                 advancement,
                 experience_spent,
             };
@@ -600,6 +698,7 @@ mod tests {
             (Advancement::Specialized, 110.0),
         ] {
             let stat = SkillStat {
+                last_use: None,
                 advancement,
                 experience_spent: 0,
             };
@@ -629,5 +728,124 @@ mod tests {
         assert_eq!(total_credits(OLTHOI_SOLDIER, 1), 68);
         // The retail client shows this for the other kind of Olthoi.
         assert_eq!(total_credits(13, 1), 52);
+    }
+
+    /// Differences between the experience in a skill before and after uses, and how many
+    /// seconds they came after the last one that counted.
+    fn practiced(uses: &[(u32, u64)]) -> Vec<Option<u32>> {
+        let mut stats = CharacterStats::new();
+        let skill = info(HEALING).unwrap();
+        stats.skills.0.insert(HEALING, new_skill(TRAINED));
+        let mut now = 1_000_000;
+        let one = |(difficulty, pause): &(u32, u64)| {
+            let practice = stats.practice(skill, *difficulty, now + pause * 1000, 1.0)?;
+            now += pause * 1000;
+            Some(practice.amount)
+        };
+        uses.iter().map(one).collect()
+    }
+
+    #[test]
+    fn harder_uses_count_at_once() {
+        let uses = [(50, 0), (51, 0), (400, 1), (401, 1000)];
+        assert_eq!(practiced(&uses), uses.map(|it| Some(it.0)));
+    }
+
+    #[test]
+    fn others_count_more_and_more_after_two_minutes() {
+        let first = (100, 0);
+        for (difficulty, pause, amount) in [
+            (100, 0, None),
+            (100, 120, None),
+            // Half a point is rounded up
+            (100, 123, None),
+            (100, 124, Some(1)),
+            (100, 510, Some(50)),
+            (60, 510, Some(30)),
+            (100, 899, Some(100)),
+            (100, 100_000, Some(100)),
+            (1, 509, None),
+            (1, 510, Some(1)),
+            (0, 900, None),
+        ] {
+            let practiced = practiced(&[first, (difficulty, pause)]);
+            assert_eq!(practiced, [Some(100), amount], "{difficulty} {pause}");
+        }
+        // The easier one is the last now.
+        let uses = [first, (60, 510), (61, 0)];
+        assert_eq!(practiced(&uses), [Some(100), Some(30), Some(61)]);
+        // Uses that don't count don't start the time again.
+        let uses = [first, (100, 100), (100, 510)];
+        assert_eq!(practiced(&uses), [Some(100), None, Some(50)]);
+    }
+
+    #[test]
+    fn clocks_that_were_set_back_do_not_stop_it() {
+        let mut stats = CharacterStats::new();
+        let skill = info(HEALING).unwrap();
+        stats.skills.0.insert(HEALING, new_skill(TRAINED));
+        for now in [5_000_000, 1000] {
+            let practice = stats.practice(skill, 10, now, 1.0);
+            assert_eq!(practice.unwrap().amount, 10);
+        }
+    }
+
+    #[test]
+    fn a_tenth_more_is_for_the_character_and_its_fellows() {
+        // Halves are rounded up, and the share is of what's rounded.
+        for (difficulty, share, kept) in [
+            (4, 1.0, 0),
+            (5, 1.0, 1),
+            (15, 1.0, 2),
+            (25, 1.0, 3),
+            (180, 0.75, 14),
+            (15, 0.6, 1),
+        ] {
+            let mut stats = CharacterStats::new();
+            let skill = info(HEALING).unwrap();
+            stats.skills.0.insert(HEALING, new_skill(TRAINED));
+            let practice = stats.practice(skill, difficulty, 0, share).unwrap();
+            assert_eq!(practice.amount, difficulty);
+            assert_eq!(stats.available_experience, kept);
+            assert_eq!(stats.total_experience, u64::from(difficulty) + kept);
+        }
+    }
+
+    #[test]
+    fn nothing_is_gained_beyond_the_highest_rank_or_level() {
+        let skill = info(HEALING).unwrap();
+        let mut stats = CharacterStats::new();
+        assert_eq!(stats.practice(skill, 10, 0, 1.0), None, "untrained");
+
+        stats.skills.0.insert(HEALING, new_skill(TRAINED));
+        let most = *TRAINED_EXPERIENCE.last().unwrap();
+        stats.skills.0.get_mut(&HEALING).unwrap().experience_spent = most - 3;
+        let practice = stats.practice(skill, 10, 0, 1.0).unwrap();
+        assert_eq!((practice.amount, practice.ranks), (3, 1));
+        assert_eq!(stats.skills.get(HEALING).unwrap().experience_spent, most);
+        // It's still the last use.
+        let before = stats.total_experience;
+        let practice = stats.practice(skill, 50, 0, 1.0);
+        assert_eq!(practice, Some(Practice::default()));
+        assert_eq!(stats.total_experience, before);
+        let last = stats.skills.get(HEALING).unwrap().last_use;
+        assert_eq!(last.unwrap().difficulty, 50);
+
+        let mut stats = CharacterStats::new();
+        stats.skills.0.insert(HEALING, new_skill(TRAINED));
+        stats.gain_experience(u64::MAX);
+        let before = stats.clone();
+        let practice = stats.practice(skill, 10, 0, 1.0);
+        assert_eq!(practice, Some(Practice::default()));
+        assert_eq!(stats.total_experience, before.total_experience);
+        assert_eq!(stats.available_experience, before.available_experience);
+    }
+
+    #[test]
+    fn skills_without_a_last_use_are_stored_as_before() {
+        let old = r#"{"advancement":"trained","experience_spent":526}"#;
+        let stat: SkillStat = serde_json::from_str(old).unwrap();
+        assert_eq!(stat, new_skill(TRAINED));
+        assert_eq!(serde_json::to_string(&stat).unwrap(), old);
     }
 }
