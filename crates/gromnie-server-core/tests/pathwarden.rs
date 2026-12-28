@@ -378,7 +378,6 @@ async fn whoever_leaves_the_world_closes_the_chest() {
     assert_eq!(tell(&mut bo, use_chest()).await, locked());
 }
 
-/// ACE says these. None of them is in the captures.
 /// In the captures, clients closed a container with another use once its player was too far
 /// away, and retail closed it at once. Nobody walks back to it. If the client doesn't say so,
 /// it stays open for as long as the player sees it.
@@ -405,6 +404,7 @@ async fn whoever_walked_away_can_still_close_the_chest() {
     assert_eq!(tell(&mut bo, use_chest()).await, locked());
 }
 
+/// ACE says these. None of them is in the captures.
 #[tokio::test]
 async fn keys_are_only_for_the_right_lock() {
     let test = with_chest(0.5).await;
