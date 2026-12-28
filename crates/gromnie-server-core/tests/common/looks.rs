@@ -44,6 +44,8 @@ pub struct Choice {
     pub town: u32,
     /// The skills that it trains, and how far, as in `SkillAdvancementClass`.
     pub skills: &'static [(u32, u32)],
+    /// Strength, endurance, coordination, quickness, focus and self, as in the message.
+    pub attributes: [u32; 6],
 }
 
 pub const CHOICE: Choice = Choice {
@@ -61,6 +63,7 @@ pub const CHOICE: Choice = Choice {
     clothing_hues: [0.0; 4],
     town: 0,
     skills: &[],
+    attributes: [10; 6],
 };
 
 pub const NAKED: [[u32; 2]; 4] = [[u32::MAX, 0]; 4];
@@ -85,7 +88,9 @@ impl Choice {
         for hue in self.clothing_hues {
             data.extend(hue.to_le_bytes());
         }
-        data.extend([0; 9 * 4]); // Template, attributes and so on
+        data.extend([0; 4]); // Template
+        data.extend(self.attributes.map(u32::to_le_bytes).concat());
+        data.extend([0; 2 * 4]); // Slot and class
         data.extend(55u32.to_le_bytes());
         let mut skills = [0; 55];
         for (id, class) in self.skills {

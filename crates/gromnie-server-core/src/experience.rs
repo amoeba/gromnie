@@ -26,7 +26,9 @@
 //! rules.
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
+use asheron_rs::enums::HeritageGroup;
 use serde::{Deserialize, Serialize};
 
 use crate::allegiance;
@@ -46,9 +48,24 @@ pub const ATTRIBUTES_COUNT: usize = 6;
 pub const VITALS_COUNT: usize = 3;
 pub const MAX_LEVEL: u32 = LEVEL_EXPERIENCE.len() as u32;
 
-/// Innate starting values: every attribute starts at 10, every vital at 50.
+/// What `CharacterStats::new` starts from: every attribute at 10, every vital at 50. Those who
+/// are created in the client have what `CharacterStats::starting` says instead.
 pub const INNATE_ATTRIBUTE_POINTS: u32 = 10;
 pub const INNATE_VITAL_POINTS: u32 = 50;
+
+/// How many points new characters can spend on attributes, and how many an attribute can have
+/// of them. ACE has the same (`ValidateAttributeCredits` in `PlayerFactory.cs`). In the
+/// captures, nobody spent more, and almost everybody all of them.
+const STARTING_POINTS: u32 = 330;
+const STARTING_ATTRIBUTE: RangeInclusive<u32> = 10..=100;
+
+/// The attributes and innate vitals of an Olthoi soldier and an Olthoi that spits acid, as in
+/// the captures and in ACE World (weenies 43480 and 43481).
+const OLTHOI_SOLDIER: Innate = ([350, 350, 300, 350, 200, 200], [325, 325, 0]);
+const OLTHOI_SPITTER: Innate = ([200, 200, 300, 250, 400, 400], [400, 400, 400]);
+
+/// The attributes, in the order of `CharacterStats::attributes`, and the vitals.
+type Innate = ([u32; ATTRIBUTES_COUNT], [u32; VITALS_COUNT]);
 
 /// Experience granted the first time a character enters the world. Apart from that,
 /// NPCs give some (see `npc_emotes`), and so do monsters that die (see
@@ -360,6 +377,35 @@ impl CharacterStats {
             vital.current = INNATE_VITAL_POINTS;
         }
         stats
+    }
+
+    /// A fresh character of this heritage with the attributes that it chose, in the order of
+    /// `attributes`. Its vitals are full. As in the captures, they only come from attributes,
+    /// except for Olthoi, who can't choose anything. `None` if the client doesn't offer these
+    /// attributes.
+    pub(crate) fn starting(heritage: u32, chosen: [u32; ATTRIBUTES_COUNT]) -> Option<Self> {
+        let is = |group: HeritageGroup| heritage == group as u32;
+        let (attributes, vitals) = if is(HeritageGroup::Olthoi) {
+            OLTHOI_SOLDIER
+        } else if is(HeritageGroup::OlthoiAcid) {
+            OLTHOI_SPITTER
+        } else {
+            let are_fine = chosen.iter().all(|it| STARTING_ATTRIBUTE.contains(it))
+                && chosen.iter().sum::<u32>() <= STARTING_POINTS;
+            if !are_fine {
+                return None;
+            }
+            (chosen, [0; VITALS_COUNT])
+        };
+        let mut stats = Self::new();
+        for (attribute, innate) in stats.attributes.iter_mut().zip(attributes) {
+            attribute.innate = innate;
+        }
+        for (vital, innate) in stats.vitals.iter_mut().zip(vitals) {
+            vital.innate = innate;
+        }
+        stats.set_vitals([u32::MAX; VITALS_COUNT]);
+        Some(stats)
     }
 
     /// Grant the experience for entering the world, once per character: having
