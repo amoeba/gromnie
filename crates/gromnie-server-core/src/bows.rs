@@ -93,11 +93,13 @@ impl Launcher {
         }
     }
 
-    pub(crate) fn sound(self) -> Sound {
+    /// What everyone near hears when it's shot. In the captures, there was none for all 155
+    /// shots with atlatls. ACE sends `ThrownWeaponRelease1`.
+    pub(crate) fn sound(self) -> Option<Sound> {
         match self {
-            Self::Bow => Sound::BowRelease,
-            Self::Crossbow => Sound::CrossbowRelease,
-            Self::Atlatl => Sound::ThrownWeaponRelease1,
+            Self::Bow => Some(Sound::BowRelease),
+            Self::Crossbow => Some(Sound::CrossbowRelease),
+            Self::Atlatl => None,
         }
     }
 

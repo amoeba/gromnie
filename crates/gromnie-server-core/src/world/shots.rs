@@ -298,11 +298,10 @@ impl Presence {
             attack.stage = Stage::Swinging([None; 2], is_ready_at + launcher.standing_time());
         }
         let here = *session.body.position();
-        let release = Fight::Sound {
-            by: self.character,
-            sound: launcher.sound(),
-        };
-        state.show_fight(&here, None, &release);
+        if let Some(sound) = launcher.sound() {
+            let by = self.character;
+            state.show_fight(&here, None, &Fight::Sound { by, sound });
+        }
         let flying = shot.and_then(|shot| state.launch(now, &here, Load::Arrow(shot)));
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return;

@@ -399,7 +399,7 @@ async fn a_crossbow_shoots_quarrels() {
 }
 
 /// Throwing a dart takes 0.4 s, however high it goes. In the captures, the motion of the
-/// next one came then.
+/// next one came then, and no sound.
 #[tokio::test]
 async fn an_atlatl_throws_darts() {
     let dummy = dummy(5.0);
@@ -410,11 +410,8 @@ async fn an_atlatl_throws_darts() {
     assert_eq!(aims[0], Does(me, Command::AimLevel));
     assert_eq!(archer.pass(0.39).await, []);
     let shot = archer.pass(0.02).await;
-    let release = [
-        Does(me, Command::Reload),
-        Sound(me, Sound::ThrownWeaponRelease1, 1.0),
-    ];
-    assert_eq!(shot[..2], release);
+    assert_eq!(shot[0], Does(me, Command::Reload));
+    assert!(!shot.iter().any(|it| matches!(it, Sound(..))), "{shot:?}");
     assert!(shot.contains(&Left(darts, 249)), "{shot:?}");
 
     // With quickness 10 and the atlatl's time of 20: 0.667 s at 0.906 times the speed

@@ -195,8 +195,9 @@ impl State {
         let shot = Shot::by_monster(&living.monster, target, height, &archer.bow);
         let here = living.monster.position;
         self.reload(id, Some(target), at);
-        let sound = Launcher::Bow.sound();
-        self.show_fight(&here, None, &Fight::Sound { by: id, sound });
+        if let Some(sound) = Launcher::Bow.sound() {
+            self.show_fight(&here, None, &Fight::Sound { by: id, sound });
+        }
         self.launch(now, &here, Load::Arrow(shot));
         self.tell_near([here; 2], None);
     }
