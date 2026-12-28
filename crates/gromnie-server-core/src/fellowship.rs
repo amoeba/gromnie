@@ -391,35 +391,30 @@ impl Fellowships {
 
     /// Change what others see of a character.
     pub(crate) fn change(&mut self, now: f64, mut fellow: Fellow) -> Outbox {
-        let (id, level) = (fellow.id, fellow.level);
+        let (id, vitals) = (fellow.id, (fellow.max_vitals, fellow.vitals));
         let old = self.online.get(&id);
         fellow.shares_loot = old.is_some_and(|old| old.shares_loot);
-        let vitals = (fellow.max_vitals, fellow.vitals);
-        let Some(old) = self.online.insert(id, fellow) else {
-            return self.tell_vitals(now);
-        };
-        if (old.max_vitals, old.vitals) != vitals {
+        let old = self.online.insert(id, fellow);
+        if old.is_some_and(|old| (old.max_vitals, old.vitals) != vitals) {
             self.changed_vitals.insert(id);
         }
-        let mut outbox = if old.level < level {
-            self.tell_level(id)
-        } else {
-            Outbox::new()
-        };
-        outbox.extend(self.tell_vitals(now));
-        outbox
+        self.tell_vitals(now)
     }
 
-    /// Tell everyone in the character's fellowship about its new level, whether or not their
-    /// panels are open. Someone who gains several at once is told about once. The captures
-    /// have both.
-    fn tell_level(&self, character: u32) -> Outbox {
+    /// Tell everyone in the character's fellowship that it reached this level, whether or not
+    /// their panels are open. Someone who gains several at once is told about once. The
+    /// captures have both. The character can have a higher level already that it hasn't been
+    /// told about.
+    pub(crate) fn tell_level(&self, character: u32, level: u32) -> Outbox {
         let id = self.membership.get(&character);
         let fellowship = id.and_then(|id| self.fellowships.get(id));
         let (Some(fellowship), Some(fellow)) = (fellowship, self.online.get(&character)) else {
             return Outbox::new();
         };
-        let fellow = Arc::new(fellow.clone());
+        let fellow = Arc::new(Fellow {
+            level,
+            ..fellow.clone()
+        });
         let members = fellowship.members.iter();
         members
             .map(|member| (*member, Event::Level(fellow.clone())))
@@ -1252,10 +1247,9 @@ mod tests {
             ..fellow(id)
         };
         let expected = |member| (member, Event::Level(Arc::new(at(2, 33))));
-        assert_eq!(f.change(NOW, at(2, 33)), [1, 2, 3].map(expected));
-        // Nothing changed, or nobody's there to be told.
-        assert_eq!(f.change(NOW, at(2, 33)), []);
-        assert_eq!(f.change(NOW, at(4, 9)), []);
+        assert_eq!(f.change(NOW, at(2, 34)), [], "whoever it is hears it first");
+        assert_eq!(f.tell_level(2, 33), [1, 2, 3].map(expected));
+        assert_eq!(f.tell_level(4, 9), [], "nobody's there to be told");
         // They still share as before, as in a capture.
         assert_eq!(f.snapshot(1).unwrap().sharing, Sharing::ByLevel);
     }

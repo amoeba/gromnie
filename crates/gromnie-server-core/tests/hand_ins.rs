@@ -11,10 +11,12 @@ use asheron_rs::enums::{
     EmoteType, EquipMask, GameEvent, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::MagicDispelEnchantment;
-use common::allegiance::{events, sworn};
+use common::allegiance::{events, sworn, texts};
+use common::fellows::found_fellowship;
 use common::items::*;
 use common::trading::{offer, open};
 use common::*;
+use gromnie_server_core::experience::level_for;
 use gromnie_server_core::npc_emotes::EmoteRecord;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::store::Store;
@@ -218,6 +220,32 @@ async fn patrons_get_some_of_the_experience() {
     bo.wake().await;
     let stats = test.store.inner.get_stats(bo_id).await.unwrap().unwrap();
     assert_eq!(stats.total_experience, 1051);
+}
+
+/// Fellows don't hear about a new level before the player does.
+#[tokio::test]
+async fn fellows_hear_about_a_level_when_the_npc_gives_the_experience() {
+    let test = Test::with_npcs(vec![flinrala()]).await;
+    let axe = test.give(AXE, 1).await;
+    let mut ari = test.play().await;
+    let bo_id = test.server.add("bo", "bo").await;
+    let mut bo = test.server.enter("bo", bo_id).await;
+    found_fellowship(&mut ari, &mut bo, bo_id, true).await;
+    ari.pushed();
+    let update = GameEvent::FellowshipUpdateFellow as u32;
+    ari.send(give(flinrala().id, axe, 1)).await;
+    assert_eq!(test.experience().await, 16_000);
+    for received in [ari.pushed(), bo.pushed()] {
+        assert!(events(&received, update).is_empty());
+    }
+
+    test.after(1, &mut ari).await;
+    assert!(texts(&bo.pushed()).is_empty());
+    test.after(1, &mut ari).await;
+    let seen = bo.pushed();
+    let level = level_for(16_000);
+    assert_eq!(texts(&seen), [format!("Ari is now level {level}!")]);
+    assert_eq!(events(&seen, update).len(), 1);
 }
 
 /// Retail cut off the rest: 200 gives 207.99. The text has the whole amount, and patrons get
