@@ -314,3 +314,45 @@ async fn a_kill_that_was_not_counted_yet_counts_once_the_player_leaves() {
     enter(&mut ari).await;
     assert_eq!(slay(&test, &mut ari).await, [so_far(2)]);
 }
+
+/// Their last swing kills it. They hear about it before the character is gone, as retail's
+/// clients did of experience.
+#[tokio::test]
+async fn a_kill_counts_while_the_player_logs_off() {
+    let (test, guard) = world().await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    test.hears(&mut ari, &guard, &[(0.0, request(&guard))])
+        .await;
+    let start = test.stats().await.total_experience;
+    let mode = [CombatMode::MELEE.bits()];
+    ari.send(action(GameAction::CombatChangeCombatMode, &mode))
+        .await;
+    // It can miss.
+    for _ in 0..60 {
+        let attack = [mukkir().id, AttackHeight::Medium as u32, 0.0f32.to_bits()];
+        let attack = action(GameAction::CombatTargetedMeleeAttack, &attack);
+        // The swing begins at once.
+        let before = ari.send(attack).await;
+        assert!(events(&before, KILLED).is_empty());
+        ari.start_log_off().await;
+        // Hosts store at once how long it was played.
+        ari.pushed();
+        let received = pass(&test, &mut ari, 6).await;
+        let place = |opcode: u32| received.iter().position(|it| it.0 == opcode);
+        let gone = place(S2CMessage::LoginLogOffCharacter as u32).unwrap();
+        if !events(&received, KILLED).is_empty() {
+            assert_eq!(counts(&received[..gone]), [so_far(1)]);
+            let told = place(S2CMessage::QualitiesPrivateUpdateInt64 as u32);
+            assert!(told.is_some_and(|told| told < gone));
+            assert_eq!(test.times(test.ari, COUNTER).await, Some(1));
+            assert!(test.stats().await.total_experience > start);
+            return;
+        }
+        ari.enter(test.ari).await;
+        enter(&mut ari).await;
+        ari.send(action(GameAction::CombatChangeCombatMode, &mode))
+            .await;
+    }
+    panic!("it lives");
+}

@@ -404,6 +404,10 @@ struct State {
     /// they were played since, and where they were. It counts when the character
     /// comes back.
     unsaved: HashMap<u32, Played>,
+    /// For how many seconds in the world the lifestone still protects characters who left.
+    protected: HashMap<u32, f64>,
+    /// When the world went on last, for those who don't know what time it is.
+    went_on_at: f64,
     /// Experience from fights that isn't stored, by character. It's stored as soon as
     /// the character's connection gets to it, even if that's the next one.
     earned: HashMap<u32, deaths::Earned>,
@@ -589,6 +593,8 @@ impl Default for World {
                 held: HashMap::new(),
                 watch: friends::Watch::default(),
                 unsaved: HashMap::new(),
+                protected: HashMap::new(),
+                went_on_at: f64::NEG_INFINITY,
                 earned: HashMap::new(),
                 kept_current_at: f64::NEG_INFINITY,
             }),
@@ -795,7 +801,7 @@ impl World {
         let mut clock = replaced
             .map(|session| std::mem::take(&mut session.clock))
             .unwrap_or_default();
-        state.leave(character);
+        state.leave(now, character);
         let unsaved = state.unsaved.remove(&character).unwrap_or_default();
         clock.put_back(unsaved.seconds);
         // The session before it can have moved after its place was stored.
@@ -816,6 +822,7 @@ impl World {
         let mut body = Body::enter(now, town, place);
         body.set_lifestone(unsaved.lifestone.or(stored.lifestone));
         body.run_rate = stats.run_rate();
+        let life = state.life_after_leaving(now, character);
         state.last_token += 1;
         let token = state.last_token;
         state.sessions.insert(
@@ -891,7 +898,7 @@ impl World {
                 fought_at: None,
                 passed_portal_at: None,
                 displaced: None,
-                life: Default::default(),
+                life,
                 is_beaten: false,
                 harm: Default::default(),
                 attackers: BTreeMap::new(),
@@ -1050,7 +1057,7 @@ impl State {
         let mut gone: Vec<u32> = self.sessions.iter().filter_map(due).collect();
         gone.sort_unstable();
         for character in gone {
-            self.leave(character);
+            self.leave(now, character);
         }
     }
 
@@ -1072,9 +1079,12 @@ impl State {
         }
     }
 
-    fn leave(&mut self, character: u32) {
+    fn leave(&mut self, now: f64, character: u32) {
         self.end_trade(character);
         if let Some(mut session) = self.sessions.remove(&character) {
+            // Someone who logged off can have been due to go long before this.
+            let left_at = session.leaves_at.map_or(now, |at| at.min(now));
+            self.keep_protection(left_at, character, session.life);
             let (place, vitals) = (session.taken_place, session.taken_vitals);
             let mut progress = session.take_played();
             if session.leaves_at.is_some() {
@@ -1179,9 +1189,9 @@ impl Presence {
     }
 
     /// Leave the world at once, even while logging off.
-    pub(crate) fn leave(self) {
+    pub(crate) fn leave(self, now: f64) {
         if let Some(mut state) = self.world() {
-            state.leave(self.character);
+            state.leave(now, self.character);
         }
     }
 
@@ -1725,7 +1735,8 @@ impl Drop for Presence {
             let session = state.sessions.get(&self.character);
             // Others see someone who logs off for a while longer.
             if session.is_some_and(|session| session.leaves_at.is_none()) {
-                state.leave(self.character);
+                let now = state.went_on_at;
+                state.leave(now, self.character);
             }
         }
     }

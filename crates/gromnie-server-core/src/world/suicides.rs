@@ -149,8 +149,8 @@ mod tests {
             };
             world.lock().hurt_player(0.0, 1, damage, &blow);
         }
-        bo.leave();
-        cy.leave();
+        bo.leave(0.0);
+        cy.leave(0.0);
         ari.start_dying(0.0).unwrap();
         for second in 1..=17 {
             world.expire(f64::from(second));

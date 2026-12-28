@@ -275,7 +275,7 @@ async fn deaths_add_up() {
     let mut stats = stats(&test).await;
     assert_eq!(stats.enchantments.vitae(), 10);
 
-    // The lifestone doesn't protect those who come back later, so they die at once.
+    // The lifestone still protects them when they come back, so they die after that.
     stats.enchantments.set_vitae(1);
     stats.deaths.level = 1;
     ari.log_off().await;

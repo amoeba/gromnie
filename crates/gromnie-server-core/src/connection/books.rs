@@ -431,7 +431,7 @@ impl Connection {
     /// Write on a page. The client sends this when the player turns away from a
     /// page of their own, mostly without any change.
     ///
-    /// TODO: Players who are gagged can still write.
+    /// Players who are gagged can still write, as in ACE (`Player_Book.cs` doesn't ask).
     pub(super) async fn handle_write_page(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(write) = parse::<WritingBookModifyPage>(action_data) else {
             return self.log_unparseable_change(action_data);
