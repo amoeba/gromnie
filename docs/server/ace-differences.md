@@ -23,7 +23,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | --- | --- | --- | --- | --- |
 | Experience for using a skill, harder than the last use that counted | The whole amount at once: 731 of 731 heals, 74 of 74 crafts, 73 of 73 tinkers | Less if it's under 15 minutes since then. That fits 34 of the 731 heals | `Entity/Proficiency.cs` | To come |
 | The same for any other use | Nothing for 2 minutes, then a share that grows evenly until 15 minutes: 431 of 439 heals, 61 of 65 crafts | Nothing until 15 minutes have passed, then all of it | `Entity/Proficiency.cs` | To come |
-| Difficulty of tinkering | The same factor of 10 for every material: 127 of 127 uses fit within 1 point | 10, 11, 12, 20 or 25, depending on the material, so the chances are lower | `Managers/RecipeManager.cs`, `GetMaterialMod` | To come |
+| Difficulty of tinkering | The same factor of 10 for every material: 127 of 127 uses fit within 1 point | 10, 11, 12, 20 or 25, depending on the material, so the chances are lower | `Managers/RecipeManager.cs`, `GetMaterialMod` | #450 |
 | Value of a bag of salvage | Item's value x skill / 967.5, which fits 672 single items. 967.5 is our fit, not a published number | Divides by 387, so bags are worth 2.5 times as much. The wiki page that it cites is about the time before 2013 | `WorldObjects/Player_Crafting.cs` | #424 |
 | Value of several items salvaged together | Added up before rounding: 131 of 131 | Each one is rounded | `WorldObjects/Player_Crafting.cs` | #424 |
 | An item that gives more units than fit in the bag | One bag of 100, and the rest is lost: 17 of 17 | The rest goes into another bag. A comment there says that this differs on purpose | `WorldObjects/Player_Crafting.cs` | #424 |
