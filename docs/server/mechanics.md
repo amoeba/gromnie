@@ -318,14 +318,15 @@ Hearing others goes by distance, as before. For a server on Cloudflare, see
 
 ## In, but not built yet
 
-The maintainer approved these on 2026-12-26, and quests that count kills and spells on
-items on 2026-12-27. Each is meant to work as in retail, but with one or two real examples
-instead of everything that retail had. When a pull request delivers a part, it moves
-that part to the table above. The undecided parts need the maintainer first.
+The maintainer approved these on 2026-12-26, and on 2026-12-27 quests that count kills,
+spells on items, weapons for two hands and one weapon in each hand. Each is meant to work
+as in retail, but with one or two real examples instead of everything that retail had.
+When a pull request delivers a part, it moves that part to the table above. The undecided
+parts need the maintainer first.
 
 | Mechanic | What's in | Undecided |
 | --- | --- | --- |
-| Combat | Players fight monsters with melee weapons, bows, crossbows and thrown weapons. Bows work already, see above. Resistances, and the stances, sounds and blood of these fights. Bare hands, armor and shields, a first weapon, monsters that fight back, stamina that melee attacks cost, and passive regeneration of health, stamina and mana over time work already, see above. Shots always reach their target after the time that they'd take, as there's no physics. Monsters that cast and monsters that shoot work already too, see above, with one example of each: the maintainer approved both on 2026-12-27 | |
+| Combat | Players fight monsters with melee weapons, bows, crossbows and thrown weapons. Weapons for two hands, and one weapon in each hand, with one example of each. Bows work already, see above. Resistances, and the stances, sounds and blood of these fights. Bare hands, armor and shields, a first weapon, monsters that fight back, stamina that melee attacks cost, and passive regeneration of health, stamina and mana over time work already, see above. Shots always reach their target after the time that they'd take, as there's no physics. Monsters that cast and monsters that shoot work already too, see above, with one example of each: the maintainer approved both on 2026-12-27 | |
 | Spellcasting | More than the seven spells that work already, see above: spells of level I of War Magic, Life Magic and Creature Enchantment, and the gestures and effects of these | Higher levels, Item Enchantment other than Aura of Blood Drinker Self I, Void Magic, dispels, portal magic, items that cast a spell when they're used |
 | PvP | Player Killers and Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |
 | Advanced crafting | Tinkering with other materials than steel and pine, and imbues, with the chance shown first. **Later:** all of that which needs materials from random loot, so Weapon and Magic Item Tinkering and imbues (see the [roadmap](roadmap.md#loot)). Skill checks, failures and the dialog work already, see Basic crafting above, and so do Salvaging and Tinkering with steel and pine. A single item can also have its own value, armor level, damage, melee defense, material and workmanship already. Players see these when they examine it, and they count in fights, for vendors and when someone dies. Drudge Skulkers leave two of them, see Corpses of monsters. Their War Axe also gives 2% melee defense, as a captured one did: whoever fights with it has a Melee Defense that's 2% higher. That it multiplies the skill, and only in a fighting stance, is from ACE. In the captures, players mostly evaded more often with a weapon that gives more, but they don't show by how much. Items that come in stacks can't have any. There are no recipes for Alchemy or Fletching: ACE World has none for which players could get both ingredients here | Augmentations, foolproof bags, dyes, tailoring, lockpicking |
