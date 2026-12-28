@@ -254,6 +254,11 @@ impl Stack {
         (100.0 + f64::from(percent.unwrap_or_default())) / 100.0
     }
 
+    /// What it multiplies the Mana Conversion of whoever holds it by.
+    pub(crate) fn mana_conversion(&self) -> f64 {
+        1.0 + f64::from(self.definition.mana_conversion.unwrap_or(0.0))
+    }
+
     /// What players see, which is the average in a bag of salvage.
     pub(crate) fn average_workmanship(&self) -> Option<f32> {
         let average = salvage::average(self.own.as_ref()?.values());

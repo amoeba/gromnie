@@ -158,6 +158,8 @@ pub struct Definition {
     pub missile_speed: Option<f32>,
     /// `AmmoType`: what it shoots, or what it is if something else shoots it.
     pub ammunition_type: Option<u16>,
+    /// How much better a wand makes its holder at Mana Conversion: 0.05 is 5%.
+    pub mana_conversion: Option<f32>,
     /// How well it protects whoever wears it, if it's armor or a shield, and what that's
     /// multiplied by for each kind of damage: see `armor`.
     pub armor: Option<u32>,
@@ -192,7 +194,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 69] = [
+const COLUMNS: [(&str, Column); 70] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -252,6 +254,7 @@ const COLUMNS: [(&str, Column); 69] = [
     ("damage_factor", Column::OptionalLength),
     ("missile_speed", Column::OptionalLength),
     ("ammunition_type", Column::OptionalShort),
+    ("mana_conversion", Column::OptionalLength),
     ("armor", Column::OptionalNumber),
     ("armor_slashing", Column::OptionalLength),
     ("armor_piercing", Column::OptionalLength),
@@ -475,6 +478,7 @@ impl Definition {
             length(self.damage_factor),
             length(self.missile_speed),
             number(self.ammunition_type.map(Into::into)),
+            length(self.mana_conversion),
             number(self.armor),
             length(self.armor_slashing),
             length(self.armor_piercing),
@@ -507,7 +511,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 94] {
+pub(crate) fn temporary() -> [Definition; 95] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -568,6 +572,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
         damage_factor: None,
         missile_speed: None,
         ammunition_type: None,
+        mana_conversion: None,
         armor: None,
         armor_slashing: None,
         armor_piercing: None,
@@ -1445,6 +1450,11 @@ pub(crate) fn temporary() -> [Definition; 94] {
             value: 25,
             burden: 50,
             clothing_id: Some(0x1000_0442),
+            hooks: Some(HookType::WALL.bits()),
+            use_text: Some("Use Oil of Rendering on this weapon to create an Academy Wand.".into()),
+            short_description: Some(
+                "A basic wand forged in the Strathelar Training Academy. This item can be used on an item hook.".into(),
+            ),
             ..wearable(
                 12748,
                 "Training Wand",
@@ -1452,6 +1462,36 @@ pub(crate) fn temporary() -> [Definition; 94] {
                 EquipMask::WAND,
                 0x2A3C,
                 0x0200_0ED7,
+            )
+        },
+        // From ACE World, and the same as in the captures.
+        // TODO: Its spells need a War Magic of 200 (`ItemSkillLevelLimit`).
+        Definition {
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            value: 1000,
+            burden: 50,
+            hooks: Some(HookType::WALL.bits()),
+            // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI
+            spells: Some("1450 1426 634".into()),
+            spellcraft: Some(225),
+            max_mana: Some(1500),
+            mana_rate: Some(0.05),
+            mana_conversion: Some(0.05),
+            description: Some(
+                "An orb of the type carried by the Yalaini Order of Hieromancers, as an emblem of their station.".into(),
+            ),
+            ..colored(
+                0x1000_029B,
+                61,
+                wearable(
+                    9064,
+                    "Hieromancer's Orb",
+                    ItemType::CASTER,
+                    EquipMask::WAND,
+                    0x1F87,
+                    0x0200_09E5,
+                ),
             )
         },
         Definition {

@@ -28,6 +28,10 @@ const GUIDE: u32 = 29328;
 /// The class ID of a Book, which players can write in.
 const BOOK: u32 = 364;
 
+const TRAINING_WAND: u32 = 12748;
+/// The class ID of Hieromancer's Orb.
+const ORB: u32 = 9064;
+
 /// The first of the IDs that the vendors' goods get, in the order of the
 /// vendors.
 const GOODS: u32 = 0x7F00_0000;
@@ -290,6 +294,53 @@ async fn examining_a_weapon_shows_how_it_hurts() {
         assert_eq!(floats.len(), 1);
         assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.0);
     }
+}
+
+/// Retail sent this about both.
+#[tokio::test]
+async fn examining_a_wand_shows_what_it_adds_to_skills() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    let wand = test.give(TRAINING_WAND, 1).await;
+    let texts = [
+        (
+            PropertyString::Use,
+            "Use Oil of Rendering on this weapon to create an Academy Wand.",
+        ),
+        (
+            PropertyString::ShortDesc,
+            "A basic wand forged in the Strathelar Training Academy. This item can be used on an item hook.",
+        ),
+    ];
+    let mut expected = Seen::new(&[(VALUE, 25), (BURDEN, 50)], &texts);
+    expected.flags |= 0x4;
+    expected.floats = [
+        (PropertyFloat::WeaponDefense as u32, 1.0),
+        (PropertyFloat::ManaConversionMod as u32, 0.0),
+    ]
+    .into();
+    assert_eq!(examine(&mut ari, wand).await, expected);
+
+    let orb = test.give(ORB, 1).await;
+    let numbers = [
+        (VALUE, 1000),
+        (BURDEN, 50),
+        (PropertyInt::ItemSpellcraft, 225),
+        (PropertyInt::ItemCurMana, 1500),
+        (PropertyInt::ItemMaxMana, 1500),
+    ];
+    let text = "An orb of the type carried by the Yalaini Order of Hieromancers, as an emblem of their station.";
+    let mut expected = Seen::new(&numbers, &[(PropertyString::LongDesc, text)]);
+    expected.flags |= 0x14;
+    expected.floats = [
+        (PropertyFloat::ManaRate as u32, f64::from(-0.05_f32)),
+        (PropertyFloat::WeaponDefense as u32, 1.0),
+        (PropertyFloat::ManaConversionMod as u32, f64::from(0.05_f32)),
+    ]
+    .into();
+    // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI
+    expected.spells = vec![1450, 1426, 634];
+    assert_eq!(examine(&mut ari, orb).await, expected);
 }
 
 /// Pathwarden Gauntlets and Robe
