@@ -2711,9 +2711,10 @@ async fn worker_d1_counts_kills() {
     let place = "cell = 0xA9B40019, x = 84.0, z = 94.005, temporary = 0";
     world
         .execute_batch(&format!(
-            "UPDATE npc_placements SET {place}, y = 9.1 WHERE id = {};
-             UPDATE monster_placements SET {place}, y = 8.1 WHERE id = {};
-             UPDATE monster_definitions SET health = 1, melee_defense = 0, temporary = 0 WHERE class = {};",
+            "UPDATE npc_placements SET {place}, y = 9.1 WHERE id = {0};
+             UPDATE monster_placements SET {place}, y = 8.1 WHERE id = {1};
+             UPDATE monster_definitions SET health = 1, melee_defense = 0, temporary = 0 WHERE class = {2};
+             UPDATE monster_attacks SET damage = 0, temporary = 0 WHERE class = {2};",
             guard.id, mukkir.id, mukkir.class
         ))
         .unwrap();
@@ -2755,6 +2756,8 @@ async fn worker_d1_counts_kills() {
     client.wait_for(b"The Royal Guard grants you the");
     let done = "KillTaskSmallFledglingMukkirCompleted0806 1";
     assert_eq!(stamps(), Some(done.into()));
+    // At first, all 20 hours would be left.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     client.send(0xF7B1, &words(&[0, use_event, guard.id]));
     client.wait_for(b"You may complete this quest again in 19h 59m");
     drop((client, worker));
