@@ -510,6 +510,77 @@ mod tests {
         assert!(archer.next_shot(SHOT + 0.1).is_some());
     }
 
+    /// The client was told that a shot began, and waits until it hears that it's over.
+    #[test]
+    fn a_shot_at_whoever_dies_is_over_before_the_next_one_begins() {
+        let (world, mut archer, _target) = aiming();
+        let near = enter(&world, 3);
+        let here = *world.lock().sessions[&1].body.position();
+        {
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&3).unwrap();
+            session.avatar.killer_status = KillerStatus::Lite;
+            state.teleport(READY, 3, here.ahead(5.0, 0.0));
+        }
+        near.finish_loading(READY);
+        archer.draw_arrow(SHOT);
+        archer.release(SHOT, Some(7));
+        let mut open = false;
+        let mut switched = false;
+        for step in 1..200 {
+            let now = SHOT + f64::from(step) / 20.0;
+            world.expire(now);
+            for fight in fights(&mut archer, now) {
+                match fight {
+                    Fight::Began => {
+                        assert!(!open, "the last one isn't over");
+                        open = true;
+                    }
+                    Fight::Done(_) => open = false,
+                    _ => {}
+                }
+            }
+            if !switched && archer.next_shot(now).is_some() {
+                assert!(open);
+                archer.attack(now, CombatMode::MISSLE, 3, AttackHeight::Medium, 0.0);
+                kill(&world, 2);
+                switched = true;
+            }
+            if archer.draw_arrow(now).is_some() {
+                archer.release(now, Some(6));
+            }
+        }
+        assert!(switched);
+    }
+
+    #[test]
+    fn logging_off_ends_a_shot() {
+        let cancelled = Fight::Done(Some(WeenieError::ActionCancelled));
+        let is_done = |it: &Fight| matches!(it, Fight::Done(_));
+        // The arrow is still on the bow.
+        let (world, mut archer, _target) = aiming();
+        archer.look(READY);
+        archer.log_off(READY).unwrap();
+        let seen = fights(&mut archer, READY);
+        assert!(seen.contains(&cancelled), "{seen:?}");
+        assert_eq!(archer.draw_arrow(SHOT), None);
+        world.expire(LATER);
+        assert!(!fights(&mut archer, LATER).iter().any(is_done));
+
+        // It has left.
+        let (world, mut archer, _target) = aiming();
+        archer.draw_arrow(SHOT);
+        archer.release(SHOT, Some(7));
+        archer.look(SHOT);
+        archer.log_off(SHOT).unwrap();
+        assert!(!fights(&mut archer, SHOT).iter().any(is_done));
+        let end = SHOT + 4.8;
+        world.expire(end);
+        let seen = fights(&mut archer, end);
+        let done: Vec<_> = seen.iter().filter(|it| is_done(it)).collect();
+        assert_eq!(done, [&Fight::Done(None)], "{seen:?}");
+    }
+
     /// While the store takes its time
     #[test]
     fn whoever_dies_before_the_arrow_flies_does_not_shoot() {

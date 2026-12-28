@@ -458,6 +458,8 @@ pub(super) struct Attack {
     /// What to do after the next pause.
     pub(super) next: Option<Order>,
     pub(super) stage: Stage,
+    /// The stance that the last swing began in. Whoever logs off meanwhile stands at peace.
+    pub(super) stance: Stance,
     /// Whether the player already swung.
     pub(super) is_repeated: bool,
     pub(super) is_cancelled: bool,
@@ -556,11 +558,17 @@ impl Session {
         self.body.state().motion.stance == Stance::TwoWeapons
     }
 
+    /// The stance of the swing that the character makes now.
+    fn swinging_stance(&self) -> Stance {
+        let now = self.body.state().motion.stance;
+        self.attack.as_ref().map_or(now, |attack| attack.stance)
+    }
+
     /// The hand that the character swings with now.
     fn swinging_hand(&self) -> Hand {
-        match self.has_two_weapons() {
-            true => self.hand,
-            false => Hand::Right,
+        match self.swinging_stance() {
+            Stance::TwoWeapons => self.hand,
+            _ => Hand::Right,
         }
     }
 
@@ -735,8 +743,14 @@ impl Session {
         let Some(attack) = &mut self.attack else {
             return false;
         };
+        let has_begun = attack.stage.has_begun();
         attack.stage = Stage::Waiting(at.max(full));
         attack.order = next;
+        if has_begun {
+            // The client hears that each one is over before the next one begins. In the
+            // captures, it did 950,000 times, and 874 times it didn't, or that was lost.
+            self.tell_own(Fight::Done(None));
+        }
         true
     }
 
@@ -763,6 +777,23 @@ impl Session {
                 attack.next = None;
             }
             _ => self.give_up(),
+        }
+    }
+
+    /// Stop attacking to log off. The client has to hear that an attack is over, or it
+    /// doesn't let any of its characters use items until it's restarted
+    /// (`HandleCommenceAttackEvent` and `HandleAttackDoneEvent` in CombatSystem.c of the
+    /// client from September 2013, in Mag-nus/acclient-AI-RE at 6d74cf5).
+    ///
+    /// In 9 of 9 captures, a swing that had begun went on until its usual end, and the client
+    /// heard then that it was over. In 3 of them, it hit after the player had asked to log
+    /// off. In 8 of 8 between two swings, the client heard nothing. The captures have no
+    /// shots like that, so an arrow that's still on the bow stays there.
+    pub(super) fn leave_fight(&mut self) {
+        match self.attack.as_ref().map(|attack| attack.stage) {
+            Some(Stage::Swinging(..)) => self.stop_attacking(),
+            Some(stage) if stage.has_begun() => self.give_up(),
+            _ => self.attack = None,
         }
     }
 
@@ -802,6 +833,7 @@ impl Session {
         if let Some(mut attack) = self.attack.take() {
             let again = repeats.then(|| attack.order.clone());
             let target = attack.order.target;
+            let stance = attack.stance;
             let next = attack.next.take();
             let next = next.filter(|next| !is_over || next.target != target);
             let next = next.or(again);
@@ -809,6 +841,7 @@ impl Session {
                 stage: Stage::Waiting(at + self.refill(order.power)),
                 order,
                 next: None,
+                stance,
                 is_repeated: true,
                 is_cancelled: false,
             });
@@ -1071,6 +1104,7 @@ impl State {
         let power = attack.order.power;
         let hits = [Some(swing.lands), swing.lands_again].map(|it| it.map(after));
         attack.stage = Stage::Swinging(hits, after(swing.lasts));
+        attack.stance = state.motion.stance;
         session.hand = hand;
         if attack.is_repeated {
             session.tell_own(Fight::Began);
@@ -1141,7 +1175,7 @@ impl State {
             return;
         };
         let here = *session.body.position();
-        let stance = session.body.state().motion.stance;
+        let stance = session.swinging_stance();
         let kind_of = |weapon: &Weapon| swing_damage(weapon.kind, weapon.attacks, stance, power);
         // In the captures, the exhausted hit as with an empty power bar.
         let hit_power = if session.is_exhausted() { 0.0 } else { power };
@@ -1503,6 +1537,7 @@ impl Presence {
                     next: None,
                     // Nor does a swing count from before they asked for it.
                     stage: Stage::Waiting(full.max(now).max(holds_at)),
+                    stance: body.motion.stance,
                     is_repeated: false,
                     is_cancelled: false,
                 });
@@ -1533,6 +1568,7 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::combat::{SLASHES_AND_PIERCES, THRUSTS_AND_SLASHES};
     use crate::enchantments::Enchantment;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
@@ -2263,7 +2299,74 @@ mod tests {
         player.attack(0.2, CombatMode::MELEE, id, AttackHeight::High, 1.0);
         player.change_stance(0.2, CombatMode::MELEE);
         world.expire(2.0);
-        assert_eq!(fights(&mut player, 2.0), cancelled);
+        world.expire(4.9);
+        let seen = fights(&mut player, 4.9);
+        assert_eq!(count(&seen, is_swing), 0, "{seen:?}");
+        let is_done = |it: &Fight| matches!(it, Fight::Done(_));
+        assert_eq!(count(&seen, is_done), 1, "{seen:?}");
+    }
+
+    /// As in all 9 captures of someone who logged off during a swing. In 3 of them, the hit
+    /// landed after that.
+    #[tokio::test]
+    async fn a_swing_goes_on_while_logging_off() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
+        fights(&mut player, 0.0);
+        player.log_off(0.1).unwrap();
+        assert_eq!(fights(&mut player, 0.1), []);
+        let steps = (2..49).map(|step| f64::from(step) / 10.0);
+        let seen = steps.flat_map(|now| {
+            world.expire(now);
+            fights(&mut player, now)
+        });
+        let seen: Vec<_> = seen
+            .filter(|it| matches!(it, Fight::Hit { .. } | Fight::Done(_)))
+            .collect();
+        assert!(
+            matches!(seen[..], [Fight::Hit { .. }, Fight::Done(None)]),
+            "{seen:?}"
+        );
+    }
+
+    /// Whoever logs off stands at peace at once, but their swing began before.
+    #[tokio::test]
+    async fn logging_off_does_not_change_a_swing_that_began() {
+        let mut dagger = held_dagger();
+        let weapon = Arc::make_mut(&mut dagger.stack.definition);
+        weapon.attack_type = Some(THRUSTS_AND_SLASHES);
+        weapon.damage_type = Some(SLASHES_AND_PIERCES.bits());
+        for leaves in [false, true] {
+            let (world, mut player, id) = ready(|_| {}).await;
+            player.hold(std::slice::from_ref(&dagger));
+            player.change_stance(0.0, CombatMode::MELEE);
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.1);
+            if leaves {
+                player.log_off(0.1).unwrap();
+            }
+            world.expire(1.5);
+            let seen = fights(&mut player, 1.5);
+            let kind = seen.iter().find_map(|it| match it {
+                Fight::Hit { kind, .. } => Some(*kind),
+                _ => None,
+            });
+            assert_eq!(kind, Some(DamageType::PIERCING), "{leaves} {seen:?}");
+        }
+    }
+
+    /// Retail's clients heard nothing more then, in 8 of 8 captures.
+    #[tokio::test]
+    async fn logging_off_between_swings_ends_the_fight_silently() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
+        let mut steps = (1..40).map(|step| f64::from(step) / 10.0);
+        let pause = steps.find(|now| {
+            world.expire(*now);
+            fights(&mut player, *now).contains(&Fight::Done(None))
+        });
+        player.log_off(pause.unwrap()).unwrap();
+        world.expire(4.9);
+        assert_eq!(fights(&mut player, 4.9), []);
     }
 
     #[tokio::test]

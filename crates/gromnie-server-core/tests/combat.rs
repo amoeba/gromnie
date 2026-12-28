@@ -564,6 +564,61 @@ async fn without_auto_repeat_a_player_swings_once() {
     assert_eq!(done(&received), [0]);
 }
 
+/// The client doesn't let any of its characters use items otherwise, until it restarts.
+#[tokio::test]
+async fn clients_hear_that_an_attack_is_over_before_they_choose_a_character() {
+    let monster = dummy();
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(attack(monster.id, AttackHeight::High, 0.2)).await;
+    let mut waited = 0;
+    while events(&pass(&server, &mut ari, 1), BEGAN).is_empty() {
+        waited += 1;
+        assert!(waited < 20);
+    }
+    let mut received = ari.start_log_off().await;
+    received.extend(pass(&server, &mut ari, 5));
+    assert_eq!(done(&received), [0]);
+    let swung = events(&received, HIT).len() + events(&received, MISS).len();
+    assert!(swung <= 1);
+    assert!(
+        swings(&received, id)
+            .iter()
+            .all(|it| it.0 == Command::LogOut)
+    );
+    let place = |opcode| received.iter().position(|it| it.0 == opcode);
+    let over = received
+        .iter()
+        .position(|it| !events(std::slice::from_ref(it), DONE).is_empty());
+    assert!(place(LOG_OFF).is_some() && over < place(LOG_OFF));
+}
+
+/// Someone else plays the character now, so its attack is over for this client.
+#[tokio::test]
+async fn a_replaced_client_hears_that_its_attack_is_over() {
+    for hears_of_it in [true, false] {
+        let monster = dummy();
+        let server = server(std::slice::from_ref(&monster));
+        let (mut old, id) = enter(&server, "ari").await;
+        old.send(change_mode(CombatMode::MELEE)).await;
+        old.send(attack(monster.id, AttackHeight::High, 0.2)).await;
+        let mut waited = 0;
+        while events(&pass(&server, &mut old, 1), BEGAN).is_empty() {
+            waited += 1;
+            assert!(waited < 20);
+        }
+        let _new = server.enter("ari", id).await;
+        let mut received = Vec::new();
+        if hears_of_it {
+            received.extend(old.pushed());
+            assert_eq!(done(&received), [WeenieError::ActionCancelled as u32]);
+        }
+        received.extend(old.log_off().await);
+        assert_eq!(done(&received), [WeenieError::ActionCancelled as u32]);
+    }
+}
+
 /// Without this property, the client never attacks, and doesn't say why
 /// (`PlayerInReadyPosition` in CombatSystem.c of the client from September 2013, in
 /// Mag-nus/acclient-AI-RE at 6d74cf5).

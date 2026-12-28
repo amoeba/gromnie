@@ -148,6 +148,8 @@ pub struct Connection {
     /// While the character uses a lifestone.
     attuning: Option<lifestones::Attuning>,
     praying: Option<altars::Praying>,
+    /// The client was told that an attack began, but not yet that it's over.
+    is_attacking: bool,
     /// What to do once the character has walked there.
     errand: Option<errands::Errand>,
     /// The number of the last dialog about that.
@@ -197,6 +199,7 @@ impl Connection {
             casting: None,
             attuning: None,
             praying: None,
+            is_attacking: false,
             errand: None,
             last_question: 0,
             meal: None,
