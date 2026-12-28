@@ -3,23 +3,26 @@
 //! The store has it, like what's in chests. The world reads it once, and then again
 //! whenever someone opens a hook or changes what's there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::State;
 use super::containers::Container;
 use super::homes::Homes;
+use super::{State, World};
 use crate::fixtures::{Fixture, Kind};
 use crate::hooks::{Hook, LIMIT};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack};
+use crate::looks::clothing::Clothing;
 use crate::store::{Store, StoreError};
 
 /// What hangs on a hook now, if anything.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hung {
     pub(crate) item: Option<Arc<Item>>,
+    /// What that looks like, if it's clothing. `None` if the operator didn't import it.
+    pub(crate) clothing: Option<Arc<Clothing>>,
     /// How often that changed. Clients only follow what has a higher number than the
     /// last.
     pub(crate) changes: u16,
@@ -41,9 +44,30 @@ struct Placed {
     hung: Hung,
 }
 
-/// All hooks, by ID.
 #[derive(Default)]
-pub(super) struct Hooks(BTreeMap<u32, Placed>);
+pub(super) struct Hooks {
+    /// All of them, by ID.
+    placed: BTreeMap<u32, Placed>,
+    /// Of what hung there since the start.
+    clothing: BTreeMap<u32, Arc<Clothing>>,
+}
+
+/// Which clothing an item is, if it can hang on a hook.
+fn clothing_of(item: &Item) -> Option<u32> {
+    let definition = &item.stack.definition;
+    definition.hooks.and(definition.clothing_id)
+}
+
+async fn load_clothing(
+    store: &dyn Store,
+    ids: Vec<u32>,
+) -> Result<BTreeMap<u32, Arc<Clothing>>, StoreError> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let found = store.clothing(ids).await?.into_iter();
+    Ok(found.map(|(id, it)| (id, Arc::new(it))).collect())
+}
 
 /// The IDs of the hooks at houses that somebody owns. What's on others is lost: the next
 /// purchase removes it.
@@ -76,7 +100,7 @@ impl Hooks {
             false => store.item_definitions(&classes).await?,
         };
         let definitions = by_class(definitions);
-        let mut hooks = BTreeMap::new();
+        let mut placed = BTreeMap::new();
         for fixture in fixtures.values() {
             let Kind::Hook(hook) = fixture.kind else {
                 continue;
@@ -86,31 +110,40 @@ impl Hooks {
             // Whoever opens the hook logs what's wrong with it.
             let (inventory, _) = Inventory::new(here, &definitions);
             let item = inventory.contents(0).next().cloned().map(Arc::new);
-            let placed = Placed {
+            let hung = Hung {
+                item,
+                ..Hung::default()
+            };
+            let hook = Placed {
                 fixture: fixture.clone(),
                 hook,
-                hung: Hung {
-                    item,
-                    ..Hung::default()
-                },
+                hung,
             };
-            hooks.insert(fixture.id, placed);
+            placed.insert(fixture.id, hook);
         }
-        Ok(Self(hooks))
+        let items = placed.values().filter_map(|it| it.hung.item.as_deref());
+        let clothes: BTreeSet<u32> = items.filter_map(clothing_of).collect();
+        let clothing = load_clothing(store, clothes.into_iter().collect()).await?;
+        let mut hooks = Self { placed, clothing };
+        for hook in hooks.placed.values_mut() {
+            let id = hook.hung.item.as_deref().and_then(clothing_of);
+            hook.hung.clothing = id.and_then(|id| hooks.clothing.get(&id).cloned());
+        }
+        Ok(hooks)
     }
 
     /// This doesn't know what's hidden: see `State::hung`.
     pub(super) fn get(&self, id: u32) -> Hung {
-        let placed = self.0.get(&id);
+        let placed = self.placed.get(&id);
         placed.map(|it| it.hung.clone()).unwrap_or_default()
     }
 
     pub(super) fn hook(&self, id: u32) -> Option<Hook> {
-        Some(self.0.get(&id)?.hook)
+        Some(self.placed.get(&id)?.hook)
     }
 
     pub(super) fn container(&self, id: u32) -> Option<Container> {
-        let placed = self.0.get(&id)?;
+        let placed = self.placed.get(&id)?;
         let name = match placed.hung.stack() {
             Some(stack) => stack.definition.name.clone(),
             None => placed.fixture.name.clone(),
@@ -127,7 +160,7 @@ impl Hooks {
     /// How many more items the hooks of this one's house can have.
     pub(super) fn left(&self, id: u32) -> usize {
         let house = self.hook(id).and_then(|hook| hook.house);
-        let hooks = self.0.values().filter(|it| it.hook.house == house);
+        let hooks = self.placed.values().filter(|it| it.hook.house == house);
         let used = hooks.filter(|it| it.hung.item.is_some()).count();
         LIMIT.saturating_sub(used)
     }
@@ -155,7 +188,7 @@ impl State {
 
     /// The empty hooks of this house are hidden now, or aren't anymore.
     pub(super) fn turn_hooks(&mut self, house: u32) {
-        let hooks = self.hooks.0.values_mut();
+        let hooks = self.hooks.placed.values_mut();
         let empty = hooks.filter(|it| it.hook.house == Some(house) && it.hung.item.is_none());
         let places = empty.map(|it| {
             it.hung.turns = it.hung.turns.wrapping_add(1);
@@ -171,12 +204,14 @@ impl State {
     pub(super) fn hang(&mut self, id: u32, item: Option<&Item>) {
         let house = self.hooks.hook(id).and_then(|hook| hook.house);
         let item = item.filter(|_| self.homes.get(house).home.is_some());
-        let Some(placed) = self.hooks.0.get_mut(&id) else {
+        let Some(placed) = self.hooks.placed.get_mut(&id) else {
             return;
         };
         if placed.hung.item.as_deref() == item {
             return;
         }
+        let clothing = item.and_then(clothing_of);
+        placed.hung.clothing = clothing.and_then(|id| self.hooks.clothing.get(&id).cloned());
         placed.hung.item = item.cloned().map(Arc::new);
         placed.hung.changes = placed.hung.changes.wrapping_add(1);
         let place = placed.fixture.position;
@@ -185,11 +220,31 @@ impl State {
 
     /// Someone else owns this house now, or nobody does. What hung there is lost.
     pub(super) fn clear_hooks(&mut self, house: u32) {
-        let hooks = self.hooks.0.iter();
+        let hooks = self.hooks.placed.iter();
         let hooks = hooks.filter(|(_, it)| it.hook.house == Some(house));
         let hooks: Vec<u32> = hooks.map(|(id, _)| *id).collect();
         for id in hooks {
             self.hang(id, None);
         }
+    }
+}
+
+impl World {
+    /// Find out what this looks like on a hook, before it hangs there. It's an error if the
+    /// store failed.
+    pub(crate) async fn prepare_to_hang(
+        &self,
+        store: &dyn Store,
+        item: &Item,
+    ) -> Result<(), StoreError> {
+        let Some(id) = clothing_of(item) else {
+            return Ok(());
+        };
+        if self.lock().hooks.clothing.contains_key(&id) {
+            return Ok(());
+        }
+        let found = load_clothing(store, vec![id]).await?;
+        self.lock().hooks.clothing.extend(found);
+        Ok(())
     }
 }

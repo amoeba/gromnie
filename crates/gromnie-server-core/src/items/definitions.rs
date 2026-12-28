@@ -984,6 +984,7 @@ pub(crate) fn temporary() -> [Definition; 94] {
                 value: 1010,
                 burden: 23,
                 coverage: Some(CoverageMask::HEAD.bits()),
+                hooks: Some(HookType::WALL.bits()),
                 ..wearable(
                     118,
                     "Cloth Cap",
@@ -1860,15 +1861,18 @@ pub(crate) fn temporary() -> [Definition; 94] {
             (0x0FCD, 0x0200_00D8, 0x1000_0011),
         ),
         // Focus Self II and Willpower Self II
-        pathwarden_armor(
-            33607,
-            "Helm",
-            "1482 1422 1446",
-            EquipMask::HEAD,
-            CoverageMask::HEAD,
-            600,
-            (0x0FCF, 0x0200_00DA, 0x1000_002C),
-        ),
+        Definition {
+            hooks: Some(HookType::WALL.bits()),
+            ..pathwarden_armor(
+                33607,
+                "Helm",
+                "1482 1422 1446",
+                EquipMask::HEAD,
+                CoverageMask::HEAD,
+                600,
+                (0x0FCF, 0x0200_00DA, 0x1000_002C),
+            )
+        },
         // How much mana it gives, and what players read about it, are from the captures.
         Definition {
             kind: ItemType::MANA_STONE.bits(),

@@ -9,11 +9,13 @@ use std::collections::BTreeMap;
 
 use asheron_rs::dat::{ClothingTable, PaletteSet};
 use asheron_rs::enums::CoverageMask;
+use asheron_rs::types::ObjDesc;
 use serde::{Deserialize, Serialize};
 
 use super::Hue;
 use super::tables::{Changes, Description};
 use crate::items::Item;
+use crate::items::definitions::Definition;
 
 /// Clothing by ID, which starts with 0x10.
 pub type ClothingTables = BTreeMap<u32, Clothing>;
@@ -50,6 +52,17 @@ pub(crate) struct Worn {
 }
 
 impl Worn {
+    /// `None` if it isn't clothing.
+    fn of(definition: &Definition) -> Option<Self> {
+        let shade = f64::from(definition.shade.unwrap_or(0.0));
+        Some(Self {
+            coverage: CoverageMask::from_bits_retain(definition.coverage?),
+            clothing_id: definition.clothing_id?,
+            palette_template: definition.palette_template.unwrap_or(0),
+            hue: Hue::from_bits(shade.to_bits())?,
+        })
+    }
+
     /// Whether it goes on the head and nowhere else. Hoods that belong to something bigger
     /// don't count, as in ACE (`Creature.CalculateObjDesc`).
     pub(crate) fn is_helm(&self) -> bool {
@@ -61,16 +74,7 @@ impl Worn {
 /// whatever order the items are in.
 pub(crate) fn worn_clothes(items: &[Item]) -> Vec<Worn> {
     let worn = items.iter().filter(|item| item.worn_in().is_some());
-    let clothes = worn.filter_map(|item| {
-        let definition = &item.stack.definition;
-        let shade = f64::from(definition.shade.unwrap_or(0.0));
-        Some(Worn {
-            coverage: CoverageMask::from_bits_retain(definition.coverage?),
-            clothing_id: definition.clothing_id?,
-            palette_template: definition.palette_template.unwrap_or(0),
-            hue: Hue::from_bits(shade.to_bits())?,
-        })
-    });
+    let clothes = worn.filter_map(|item| Worn::of(&item.stack.definition));
     let mut clothes: Vec<_> = clothes.collect();
     clothes.sort_by_key(|worn| (worn.coverage.bits(), worn.clothing_id));
     clothes
@@ -89,7 +93,21 @@ pub(crate) fn dress(outfit: Vec<Worn>, clothes: &[Worn]) -> Vec<Worn> {
     worn
 }
 
+/// The palette of clothes that nobody wears. Every Cloth Cap had this one in the retail
+/// captures, and every Pathwarden Helm.
+const BASE_PALETTE: u32 = 0x0400_007E;
+
 impl Clothing {
+    /// What an item with this clothing looks like by itself. The clothing has something for
+    /// its own setup then, as it has for those of players. `None` if it doesn't.
+    pub(crate) fn describe(&self, item: &Definition) -> Option<ObjDesc> {
+        let worn = Worn::of(item)?;
+        self.fits.get(&item.setup_id)?;
+        let mut description = Description::default();
+        self.put_on(&worn, [item.setup_id; 2], &mut description);
+        description.with_palette(BASE_PALETTE)
+    }
+
     /// `palette_set` reads one by its ID.
     pub(super) fn from_data_file(
         table: &ClothingTable,

@@ -4,17 +4,22 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use asheron_rs::enums::{
     GameAction, GameEvent, HookType, ObjectDescriptionFlag, PhysicsState, PropertyBool,
     PropertyInt, PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::{ItemCreateObject, ItemUpdateObject, QualitiesUpdateBool};
+use asheron_rs::types::ObjDesc;
 use common::allegiance::{events, texts, word, words};
 use common::houses::*;
 use common::items::read;
 use common::*;
 use gromnie_server_core::fixtures::temporary;
+use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::store::Store;
 
 const PUT: u32 = GameAction::InventoryPutItemInContainer as u32;
@@ -40,6 +45,8 @@ const HEALING: u32 = 377;
 const APPLE: u32 = 258;
 /// Attuned
 const LETTER: u32 = 30492;
+const CAP: u32 = 118;
+const HELM: u32 = 33607;
 
 async fn go_in(visitor: &mut Visitor, settlement: &Settlement) -> Vec<Received> {
     let mut received = visitor.pushed();
@@ -202,6 +209,93 @@ async fn an_owner_hangs_something_up_and_takes_it_off() {
     }
 }
 
+/// What the client's data files have about the cap by itself, instead of on someone's head:
+/// a texture, a model, and the palettes of its color.
+fn cap() -> Tables {
+    let changes = Changes {
+        textures: vec![(0, 0x0500_0CA3, 0x0500_0EC9)],
+        parts: vec![(0, 0x0100_0481)],
+    };
+    let dye = Dye {
+        palettes: vec![0x0400_05AF, 0x0400_05AE, 0x0400_05B4, 0x0400_05B0],
+        ranges: vec![(250, 6)],
+    };
+    let cap = Clothing {
+        fits: [(0x0200_00D3, changes)].into(),
+        colors: [(18, vec![dye])].into(),
+    };
+    Tables {
+        clothing: [(0x1000_0009, cap)].into(),
+        ..Tables::default()
+    }
+}
+
+/// The palettes, textures and models of what's on a hook.
+fn colors(desc: &ObjDesc) -> (Option<u32>, Vec<u32>, usize, usize) {
+    let palettes = desc.subpalettes.iter().map(|it| it.palette.0);
+    let palette = desc.palette.as_ref().map(|it| it.0);
+    (
+        palette,
+        palettes.collect(),
+        desc.tm_changes.len(),
+        desc.ap_changes.len(),
+    )
+}
+
+#[tokio::test]
+async fn clothes_hang_there_in_their_colors() {
+    let settlement = Settlement::with_hooks();
+    settlement.store.inner.set_look_tables(cap()).unwrap();
+    let mut ari = settlement.owner("Ari").await;
+    let items = settlement.give("Ari", &[(CAP, 1), (CAP, 1)]).await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    settle(&mut bo, &settlement).await;
+    go_in(&mut ari, &settlement).await;
+
+    let received = hang(&mut ari, &settlement, items[0], WALL).await;
+    let cap = (Some(0x7E), vec![0x5AE], 1, 1);
+    for received in [received, settle(&mut bo, &settlement).await] {
+        let hook = update(&received, WALL).unwrap();
+        assert_eq!(hook.weenie_desc.name, "Cloth Cap");
+        assert_eq!(colors(&hook.object_desc), cap);
+    }
+    // Without it, the hook looks as before.
+    let own = ari.id;
+    let received = put(&mut ari, &settlement, items[0], own).await;
+    let hook = update(&received, WALL).unwrap();
+    assert_eq!(colors(&hook.object_desc), (None, vec![], 0, 0));
+
+    // It also has them after a restart.
+    open(&mut ari, &settlement, WALL).await; // Close it
+    hang(&mut ari, &settlement, items[1], WALL).await;
+    let settlement = settlement.restarted();
+    let id = settlement.add("Cy", "Cy", 20, ROAD).await;
+    let (mut cy, mut received) = settlement.enter("Cy", id).await;
+    received.extend(settle(&mut cy, &settlement).await);
+    let hook = shown(&received, WALL);
+    assert_eq!(hook.weenie_description.name, "Cloth Cap");
+    assert_eq!(colors(&hook.object_description), cap);
+}
+
+#[tokio::test]
+async fn nothing_moves_if_the_store_cannot_tell_how_it_looks() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let cap = settlement.give("Ari", &[(CAP, 1)]).await[0];
+    go_in(&mut ari, &settlement).await;
+    let failing = &settlement.store.failing_clothing;
+    failing.store(true, Ordering::Relaxed);
+    let received = hang(&mut ari, &settlement, cap, WALL).await;
+    let cancelled = WeenieError::ActionCancelled as u32;
+    assert_eq!(failures(&received), [cancelled]);
+    assert_eq!(stored(&settlement, WALL).await, []);
+    failing.store(false, Ordering::Relaxed);
+    let received = put(&mut ari, &settlement, cap, WALL).await;
+    // Nobody imported any looks.
+    let hook = update(&received, WALL).unwrap();
+    assert_eq!(colors(&hook.object_desc), (None, vec![], 0, 0));
+}
+
 #[tokio::test]
 async fn what_hangs_there_is_still_there_after_a_restart() {
     let settlement = Settlement::with_hooks();
@@ -276,6 +370,7 @@ async fn only_what_fits_goes_on_a_hook() {
         (APPLE, 1),
         (LETTER, 1),
         (BUCKLER, 1),
+        (HELM, 1),
     ];
     let items = settlement.give("Ari", &give).await;
     go_in(&mut ari, &settlement).await;
@@ -289,6 +384,7 @@ async fn only_what_fits_goes_on_a_hook() {
         (1, CEILING, wrong),
         (2, WALL, wrong),
         (3, WALL, attuned),
+        (5, WALL, attuned),
     ] {
         let received = hang(&mut ari, &settlement, items[item], hook).await;
         assert_eq!(failures(&received), why, "{item} on {hook:X}");

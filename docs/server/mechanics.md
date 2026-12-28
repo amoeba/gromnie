@@ -330,10 +330,12 @@ Players can own the 8 cottages of Evensong Settlement:
   anything anymore.
 - **Hooks:** each cottage has 50, on its walls, floors and ceilings and in its yard, where
   retail had them. The owner's account can use one to hang an item on it, which everyone
-  sees, and to take it off again. Guests can't, whatever else they may use. Daggers and
-  Bucklers go on walls, and potions of healing, stamina and mana also on floors and in the
-  yard, a whole stack on each. Examining a hook says whose it is and what's on it. What's on them stays there, also after a restart, until
-  someone else owns the house.
+  sees, and to take it off again. Guests can't, whatever else they may use. Daggers,
+  Bucklers and Cloth Caps go on walls, and potions of healing, stamina and mana also on
+  floors and in the yard, a whole stack on each. Caps have their real colors and texture
+  there, if the operator [imported looks](#looks). Examining a hook says whose it is and
+  what's on it. What's on them stays there, also after a restart, until someone else owns
+  the house.
 - **Hiding hooks:** `@house hooks off` hides the empty hooks of the owner's house from
   everyone, and `@house hooks on` shows them again. While they're hidden, the owner can't
   use the others either. No more than 25 hooks of a cottage can be in use. Once they are,
@@ -362,9 +364,13 @@ What's still missing about the hooks:
 
 - Items that do something when they're used on a hook, such as those that cast a spell, and
   books that others can write in. Retail had limits for how many of these a house can have.
-- Something to hang on ceilings: players can see those hooks, but no item fits.
-- Armor, clothes and most other things that retail let players hang up.
-- The colors and textures of items: they hang there in the plain colors of their model.
+- Something to hang on ceilings: players can see those hooks, but none of the items that
+  exist here fits. Retail had chandeliers and mistletoe for them, for example.
+- Most other things that retail let players hang up. Of the armor and clothes that exist
+  here, only the cap and the Pathwarden Helm fit on hooks in retail's data, and the helm is
+  attuned, so it can't hang there either.
+- The colors and textures of items that aren't clothes: they hang there in the plain colors
+  of their model.
 - The time that a character takes to reach for a hook.
 - Hooks on roofs, which these cottages don't have.
 
@@ -383,13 +389,14 @@ come with. Import it from your own client:
 gromnie-server import-looks "path/to/client_portal.dat"
 ```
 
-This also has what armor and other clothes look like on players. After an update that adds
+This also has what armor and other clothes look like on players and on hooks. After an update that adds
 more of those, import it again.
 
 The server can be running: players look the way they chose the next time they
 enter the world. Until then, and for characters whose choices don't exist,
 everyone has the plain body of their heritage and gender. Clothes that don't
-exist are left out. For a server on
+exist are left out. Clothes that already hang on hooks only look right once the
+server has started again. For a server on
 Cloudflare, see
 [its README](../../crates/gromnie-server-worker/README.md#what-players-look-like).
 

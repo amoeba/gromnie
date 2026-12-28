@@ -667,6 +667,9 @@ impl Connection {
             {
                 let item = inventory.carried(request.item()).map_err(reason)?;
                 check_hook(&to, &contents, item)?;
+                if to.hook.is_some() {
+                    self.prepare_to_hang(item).await?;
+                }
                 // What's in a pack goes with it.
                 let is_offered = |item: &Item| self.is_traded(item.id);
                 if inventory.contents(item.id).any(is_offered) {
@@ -1613,8 +1616,10 @@ mod tests {
                 container: 0,
                 place: 0,
             };
-            weenie.header &= !HOOK_TYPE;
-            weenie.hook_type = None;
+            if class == 4616 {
+                weenie.header &= !HOOK_TYPE;
+                weenie.hook_type = None;
+            }
             let mut ours = describe(&item, Place::In(weenie.container_id.unwrap().0), 0);
             retail.object_description = ours.object_description.clone();
             // Each server counts how often it created and moved an object.
