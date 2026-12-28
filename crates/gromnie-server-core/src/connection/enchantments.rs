@@ -131,7 +131,7 @@ fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
         stat_mod: StatMod {
             type_: enchantment.change.kind(),
             key,
-            value: points as f32,
+            value: points,
         },
         equipment_set: Some(EquipmentSet::None),
     }
@@ -171,22 +171,35 @@ pub(super) fn vitae_to_client(percent: u8) -> EnchantmentData {
 
 /// All of them, for Login_PlayerDescription. `None` if there aren't any.
 pub(super) fn registry(enchantments: &Enchantments, age: u32) -> Option<EnchantmentRegistry> {
-    let list = enchantments.spells().iter();
-    let list: Vec<_> = list.map(|it| to_client(it, age)).collect();
+    let (factors, points): (Vec<_>, Vec<_>) = enchantments
+        .spells()
+        .iter()
+        .map(|it| to_client(it, age))
+        .partition(|it| {
+            let kind = it.stat_mod.type_;
+            kind.contains(EnchantmentTypeFlags::MULTIPLICATIVE)
+        });
     let vitae = (enchantments.vitae() > 0).then(|| vitae_to_client(enchantments.vitae()));
     // asheron-rs calls the lists those of life and creature spells, but in the 2013
     // client and in ACE's `EnchantmentMask`, the first is for enchantments that multiply
-    // and the second for those that add something. All of ours add something.
+    // and the second for those that add something.
     let mut flags = EnchantmentRegistryFlags::empty();
-    flags.set(EnchantmentRegistryFlags::CREATURE_SPELLS, !list.is_empty());
+    flags.set(EnchantmentRegistryFlags::LIFE_SPELLS, !factors.is_empty());
+    flags.set(
+        EnchantmentRegistryFlags::CREATURE_SPELLS,
+        !points.is_empty(),
+    );
     flags.set(EnchantmentRegistryFlags::VITAE, vitae.is_some());
-    (!flags.is_empty()).then(|| EnchantmentRegistry {
-        flags,
-        life_spells: None,
-        creature_spells: (!list.is_empty()).then_some(PackableList {
+    let list = |list: Vec<EnchantmentData>| {
+        (!list.is_empty()).then_some(PackableList {
             count: list.len() as u32,
             list,
-        }),
+        })
+    };
+    (!flags.is_empty()).then(|| EnchantmentRegistry {
+        flags,
+        life_spells: list(factors),
+        creature_spells: list(points),
         vitae,
         cooldowns: None,
     })

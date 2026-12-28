@@ -10,8 +10,8 @@ use std::sync::atomic::Ordering;
 use asheron_rs::enums::{
     AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command, CurVitalId,
     EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent,
-    ItemType, MovementOption, PhysicsState, PropertyInt, S2CMessage, SkillId, Sound, SpellCategory,
-    StanceMode, WeaponHighlightMask, WeenieError, WeenieErrorWithString,
+    ItemType, MovementOption, PhysicsState, PropertyFloat, PropertyInt, S2CMessage, SkillId, Sound,
+    SpellCategory, StanceMode, WeaponHighlightMask, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -25,7 +25,7 @@ use asheron_rs::messages::s2c::{
     QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, SpellId};
+use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, PackableList, SpellId};
 use common::allegiance::events;
 use common::examining::appraise;
 use common::items::*;
@@ -59,6 +59,11 @@ const DRAIN_HEALTH: u32 = 1237;
 const SHOCK_WAVE: u32 = 64;
 const INVULNERABILITY: u32 = 18;
 const IMPERIL: u32 = 25;
+const ARMOR: u32 = 24;
+const FIRE_PROTECTION: u32 = 20;
+const FIRE_VULNERABILITY: u32 = 21;
+const REGENERATION: u32 = 165;
+const FESTER: u32 = 171;
 const BLOOD_DRINKER: u32 = 35;
 const FOCUS: u32 = 1421;
 const WILLPOWER: u32 = 1445;
@@ -263,6 +268,24 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             AttributeId::Self_ as u32,
             10.0,
         ),
+        ARMOR => (
+            SpellCategory::ArmorRaising,
+            EnchantmentTypeFlags::BODY_ARMOR_VALUE,
+            0,
+            20.0,
+        ),
+        FIRE_PROTECTION => (
+            SpellCategory::FireProtection,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::ResistFire as u32,
+            0.91,
+        ),
+        REGENERATION => (
+            SpellCategory::HealthAccelerating,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::HealthRate as u32,
+            1.1,
+        ),
         other => panic!("{other}"),
     };
     assert_eq!(enchantment.id.layer, 1);
@@ -273,10 +296,16 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
     let degrades = (enchantment.degrade_modifier, enchantment.degrade_limit);
     assert_eq!(degrades, (0.0, -666.0));
     let change = &enchantment.stat_mod;
-    let kind = kind
-        | EnchantmentTypeFlags::SINGLE_STAT
-        | EnchantmentTypeFlags::ADDITIVE
-        | EnchantmentTypeFlags::BENEFICIAL;
+    let how = match kind {
+        EnchantmentTypeFlags::BODY_ARMOR_VALUE => {
+            EnchantmentTypeFlags::MULTIPLE_STAT | EnchantmentTypeFlags::ADDITIVE
+        }
+        EnchantmentTypeFlags::FLOAT => {
+            EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::MULTIPLICATIVE
+        }
+        _ => EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::ADDITIVE,
+    };
+    let kind = kind | how | EnchantmentTypeFlags::BENEFICIAL;
     assert_eq!(change.type_, kind);
     assert_eq!((change.key, change.value), (key, value));
     Enchanted(spell, enchantment.duration, -enchantment.start_time)
@@ -340,6 +369,11 @@ fn wizard() -> CharacterStats {
         STAMINA_TO_MANA,
         HEALTH_TO_MANA,
         STAMINA_TO_HEALTH,
+        ARMOR,
+        FIRE_PROTECTION,
+        FIRE_VULNERABILITY,
+        REGENERATION,
+        FESTER,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -1512,13 +1546,19 @@ async fn nobody_can_harm_other_players() {
     assert_eq!(mage.wait(0.86).await, [Done(WeenieError::None)]);
 }
 
-/// It doesn't weaken their armor yet.
+/// They don't work on players yet.
 #[tokio::test]
-async fn players_are_no_targets_for_imperil() {
+async fn players_are_no_targets_for_spells_that_weaken() {
     let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
-    let text = "Imperil Other I cannot be cast on Bo.".into();
-    let refused = [Status(text), Done(WeenieError::None)];
-    assert_eq!(mage.cast(IMPERIL, id).await, refused);
+    for (spell, name) in [
+        (IMPERIL, "Imperil Other I"),
+        (FIRE_VULNERABILITY, "Fire Vulnerability Other I"),
+        (FESTER, "Fester Other I"),
+    ] {
+        let text = format!("{name} cannot be cast on Bo.");
+        let refused = [Status(text), Done(WeenieError::None)];
+        assert_eq!(mage.cast(spell, id).await, refused);
+    }
     assert_eq!(answers(&bo.pushed()), []);
 }
 
@@ -2053,6 +2093,79 @@ async fn spells_raise_attributes_and_what_depends_on_them() {
     }
 }
 
+#[tokio::test]
+async fn spells_protect_and_heal_the_caster_for_half_an_hour() {
+    let pray = Command::MagicPray;
+    let heart = Command::MagicSelfHeart;
+    for (spell, name, words, gesture, script, mana, [lands, recovers]) in [
+        (
+            ARMOR,
+            "Armor Self I",
+            "Helkas Quasith",
+            pray.clone(),
+            0x37,
+            35,
+            [0.37, 1.47],
+        ),
+        (
+            FIRE_PROTECTION,
+            "Fire Protection Self I",
+            "Helkas Quatak",
+            pray,
+            0x2B,
+            35,
+            [0.37, 1.47],
+        ),
+        (
+            REGENERATION,
+            "Regeneration Self I",
+            "Boquar Zhapaj",
+            heart,
+            0x25,
+            30,
+            [0.37, 1.21],
+        ),
+    ] {
+        let mut mage = Mage::ready(wizard(), &[]).await;
+        let me = mage.me;
+        let begins = [Words(me, words.into()), Gesture(me, gesture)];
+        assert_eq!(mage.cast(spell, me).await, begins);
+        let expected = [
+            Vital(CurVitalId::CurrentMana, mana),
+            Enchanted(spell, 1800.0, 0.0),
+            Says(MAGIC, format!("You cast {name} on yourself")),
+            Effect(me, script, 0.0),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.wait(lands).await, expected);
+        assert_eq!(mage.wait(recovers).await, [Done(WeenieError::None)]);
+    }
+}
+
+/// The client gets those that multiply something in a list of their own.
+#[tokio::test]
+async fn both_kinds_of_enchantments_are_kept_across_logins() {
+    let mut mage = Mage::ready(wizard(), &[]).await;
+    for spell in [ARMOR, FIRE_PROTECTION] {
+        mage.cast(spell, mage.me).await;
+        mage.ari.wake().await;
+        mage.ari.wake().await;
+    }
+    mage.ari.log_off().await;
+    let entered = mage.ari.enter(mage.me).await;
+    let registry = registry(&entered).unwrap();
+    // asheron-rs has other names for them: see `connection::enchantments`.
+    let both = EnchantmentRegistryFlags::LIFE_SPELLS | EnchantmentRegistryFlags::CREATURE_SPELLS;
+    assert_eq!(registry.flags, both);
+    let ids = |list: Option<PackableList<Enchantment>>| -> Vec<u32> {
+        let list = list.unwrap().list;
+        list.iter().for_each(|it| drop(enchanted(it)));
+        list.iter().map(|it| it.id.id.0.into()).collect()
+    };
+    assert_eq!(ids(registry.life_spells), [FIRE_PROTECTION]);
+    assert_eq!(ids(registry.creature_spells), [ARMOR]);
+}
+
 /// What the client shows in its chat.
 fn texts(received: &[Received]) -> Vec<String> {
     let is_text = |opcode| opcode == S2CMessage::CommunicationTextboxString as u32;
@@ -2301,28 +2414,88 @@ async fn nothing_lasts_if_it_cannot_be_stored() {
 }
 
 #[tokio::test]
-async fn imperil_other_weakens_a_monster() {
-    let monster = dummy();
-    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
-    let me = mage.me;
-    let words = Words(me, "Cruath Quasith".into());
-    let begins = [words, Gesture(me, Command::MagicClap)];
-    let text = "You cast Imperil Other I on Drudge Skulker";
-    let again = format!("{text}, refreshing Imperil Other I");
-    for (mana, text) in [(40, text), (30, &again)] {
-        assert_eq!(mage.cast(IMPERIL, monster.id).await, begins);
-        let expected = [
-            Vital(CurVitalId::CurrentMana, mana),
-            Says(MAGIC, text.into()),
-            Stands(me, StanceMode::Magic),
-            Effect(monster.id, 0x38, 0.0),
-        ];
-        assert_eq!(mage.wait(0.94).await, expected);
-        assert_eq!(mage.wait(0.61).await, [Done(WeenieError::None)]);
+async fn spells_weaken_a_monster() {
+    let clap = Command::MagicClap;
+    for (spell, name, words, gesture, script, [lands, recovers]) in [
+        (
+            IMPERIL,
+            "Imperil Other I",
+            "Cruath Quasith",
+            clap.clone(),
+            0x38,
+            [0.94, 0.61],
+        ),
+        (
+            FIRE_VULNERABILITY,
+            "Fire Vulnerability Other I",
+            "Cruath Quatak",
+            clap,
+            0x2C,
+            [0.94, 0.61],
+        ),
+        (
+            FESTER,
+            "Fester Other I",
+            "Yanoi Zhapaj",
+            Command::MagicHarm,
+            0x26,
+            [0.49, 1.25],
+        ),
+    ] {
+        let monster = dummy();
+        let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+        let me = mage.me;
+        let begins = [Words(me, words.into()), Gesture(me, gesture)];
+        let text = format!("You cast {name} on Drudge Skulker");
+        let again = format!("{text}, refreshing {name}");
+        for (mana, text) in [(40, text), (30, again)] {
+            assert_eq!(mage.cast(spell, monster.id).await, begins);
+            let expected = [
+                Vital(CurVitalId::CurrentMana, mana),
+                Says(MAGIC, text),
+                Stands(me, StanceMode::Magic),
+                Effect(monster.id, script, 0.0),
+            ];
+            assert_eq!(mage.wait(lands).await, expected);
+            assert_eq!(mage.wait(recovers).await, [Done(WeenieError::None)]);
+        }
+        let refused = mage.cast(spell, me).await;
+        let text = format!("{name} cannot be cast on Ari.");
+        assert_eq!(refused, [Status(text), Done(WeenieError::None)]);
     }
-    let refused = mage.cast(IMPERIL, me).await;
-    let text = "Imperil Other I cannot be cast on Ari.";
-    assert_eq!(refused, [Status(text.into()), Done(WeenieError::None)]);
+}
+
+/// As in the captures of Magic Yield Other I, there's no difference to those on the caster.
+#[tokio::test]
+async fn casters_read_which_spell_of_a_category_works_on_a_monster() {
+    // Fester Other I is a better Imperil Other I now.
+    let better = |spell: &mut SpellRecord| {
+        spell.loss = 0.0;
+        spell.mana = 5;
+        if u32::from(spell.id) == FESTER {
+            spell.category = SpellCategory::ArmorLowering as u16;
+            spell.power = 50;
+        }
+    };
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let store = store.with_spells(spells(better));
+    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let imperil = "You cast Imperil Other I on Drudge Skulker";
+    let fester = "You cast Fester Other I on Drudge Skulker";
+    for (spell, text) in [
+        (IMPERIL, imperil.to_string()),
+        (FESTER, format!("{fester}, surpassing Imperil Other I")),
+        (
+            IMPERIL,
+            format!("{imperil}, but it is surpassed by Fester Other I"),
+        ),
+    ] {
+        mage.cast(spell, monster.id).await;
+        assert_eq!(texts(&mage.ari.wake().await), [text]);
+        mage.ari.wake().await;
+    }
 }
 
 #[tokio::test]

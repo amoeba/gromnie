@@ -456,7 +456,9 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         ),
         (
             0x7A9B_3009,
-            vec![15270, 1554, 1556, 1778, 1785, 1859, 1862, 1872, 1874],
+            vec![
+                15270, 1550, 1554, 1556, 1778, 1785, 1577, 1578, 1857, 1658, 1859, 1862, 1872, 1874,
+            ],
         ),
         (0x7A9B_300A, vec![15268, 1776, 1837, 1585]),
     ];
@@ -506,7 +508,7 @@ async fn someone_buys_a_scroll_and_learns_its_spell() {
     let test = Test::with_npcs(vec![seller.clone()]).await;
     test.give(PYREAL, 60).await;
     let mut ari = play(&test).await;
-    let heal_self = 0x7F00_0002; // The third thing that he sells
+    let heal_self = 0x7F00_0003; // The fourth thing that he sells
     ari.send(buy_from(seller.id, &[(heal_self, 1)])).await;
     let has = test.has().await;
     let (scroll, coins) = (has[1], has[0]);
