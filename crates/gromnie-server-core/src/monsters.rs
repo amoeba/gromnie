@@ -908,6 +908,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         value: Some(583),
         damage: Some(16),
         melee_defense: Some(2),
+        attack: Some(4),
         material: Some(MaterialType::Pine as u32),
         workmanship: Some(5),
         ..Values::default()

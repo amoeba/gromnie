@@ -1428,6 +1428,7 @@ async fn players_with_full_packs_can_trade() {
         armor: max,
         damage: max,
         melee_defense: max,
+        attack: max,
         material: max,
         workmanship: max,
         items: None,

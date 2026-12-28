@@ -139,6 +139,8 @@ pub(super) struct WeaponSheet {
     bonus: f32,
     /// `Stack::melee_defense`
     melee_defense: f64,
+    /// `Stack::attack`
+    attack: f64,
 }
 
 impl WeaponSheet {
@@ -161,8 +163,7 @@ impl WeaponSheet {
             modifier: self.factor.into(),
             length: 0.0, // For all weapons in the captures
             max_velocity: self.missile_speed.into(),
-            // TODO: Weapons that make it easier or harder to hit.
-            offsense: 1.0,
+            offsense: self.attack,
             max_velocity_estimated: 0,
         })
     }
@@ -465,6 +466,7 @@ impl Connection {
                 missile_speed: stack.definition.missile_speed.unwrap_or(0.0),
                 bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
                 melee_defense: stack.melee_defense(),
+                attack: stack.attack(),
             }),
             wand: WandSheet::of(stack),
             workmanship,

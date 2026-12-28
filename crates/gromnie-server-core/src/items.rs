@@ -242,6 +242,12 @@ impl Stack {
         (100.0 + percent) / 100.0
     }
 
+    /// What it multiplies the skill by that they attack with.
+    pub(crate) fn attack(&self) -> f64 {
+        let own = self.own.as_ref().and_then(|own| own.values().attack);
+        (100.0 + f64::from(own.unwrap_or_default())) / 100.0
+    }
+
     /// What it multiplies the Mana Conversion of whoever holds it by.
     pub(crate) fn mana_conversion(&self) -> f64 {
         1.0 + f64::from(self.definition.mana_conversion.unwrap_or(0.0))

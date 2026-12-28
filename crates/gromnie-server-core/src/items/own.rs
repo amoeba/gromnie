@@ -18,6 +18,8 @@ pub struct Values {
     pub damage: Option<u32>,
     /// By how many percent it raises Melee Defense in the hand of whoever fights with it.
     pub melee_defense: Option<u32>,
+    /// The same for the skill that they attack with, if it's no bow or the like.
+    pub attack: Option<u32>,
     /// `MaterialType`
     pub material: Option<u32>,
     /// For a bag of salvage, that of all items in it together.
@@ -45,12 +47,13 @@ const SHADE: &str = "shade";
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 12] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 13] {
         [
             ("value", &mut self.value),
             ("armor", &mut self.armor),
             ("damage", &mut self.damage),
             ("melee_defense", &mut self.melee_defense),
+            ("attack", &mut self.attack),
             ("material", &mut self.material),
             ("workmanship", &mut self.workmanship),
             ("items", &mut self.items),
@@ -183,6 +186,7 @@ mod tests {
     fn values_are_read_as_they_were_written() {
         let values = Values {
             armor: Some(150),
+            attack: Some(4),
             mana: Some(0),
             tinkers: Some(1),
             palette: Some(14),
@@ -193,7 +197,7 @@ mod tests {
         let own = Own::new(values.clone()).unwrap();
         assert_eq!(
             &**own.text(),
-            "armor=150;mana=0;tinkers=1;palette=14;shade=0.2611469;tinkerer=Ari Al'Dun"
+            "armor=150;attack=4;mana=0;tinkers=1;palette=14;shade=0.2611469;tinkerer=Ari Al'Dun"
         );
         assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
     }
