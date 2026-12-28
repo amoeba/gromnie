@@ -117,14 +117,13 @@ impl Presence {
         })
     }
 
-    /// Whether it's a container that the client closes again if the player isn't as near as
-    /// the client was told to go. Nobody knows that of a hook, as it depends on what's on it.
+    /// Whether it's a container, which the client closes again if the player isn't as near as
+    /// the client was told to go.
     fn closes_from_afar(&self, state: &State, here: &Position, goal: Goal) -> bool {
         let Goal::Use(id) = goal else {
             return false;
         };
-        let container = self.container_in_sight(state, here, id);
-        container.is_some_and(|it| it.width.is_some())
+        self.container_in_sight(state, here, id).is_some()
     }
 
     /// Where a player is whom this one could deal with.
