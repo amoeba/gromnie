@@ -277,3 +277,24 @@ async fn a_kill_still_counts_after_the_store_failed_and_after_coming_back() {
     enter(&mut ari).await;
     assert_eq!(slay(&test, &mut ari).await, [so_far(2)]);
 }
+
+/// The store fails first, so that the kill isn't counted yet when they leave.
+#[tokio::test]
+async fn a_kill_that_was_not_counted_yet_counts_once_the_player_leaves() {
+    let (test, guard) = world().await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    test.hears(&mut ari, &guard, &[(0.0, request(&guard))])
+        .await;
+    test.store.failing_counts.store(true, Ordering::Relaxed);
+    assert_eq!(slay(&test, &mut ari).await, [""; 0]);
+    test.store.failing_counts.store(false, Ordering::Relaxed);
+    assert_eq!(test.times(test.ari, COUNTER).await, Some(0));
+
+    ari.log_off().await;
+    assert_eq!(test.times(test.ari, COUNTER).await, Some(1));
+
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    assert_eq!(slay(&test, &mut ari).await, [so_far(2)]);
+}
