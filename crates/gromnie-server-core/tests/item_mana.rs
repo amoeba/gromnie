@@ -15,6 +15,7 @@ use asheron_rs::messages::s2c::{CommunicationTextboxString, EffectsSoundEvent};
 use common::allegiance::events;
 use common::examining::examine;
 use common::items::*;
+use common::trading::{accept, offer, open};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::NewItem;
@@ -50,11 +51,7 @@ fn query(item: u32) -> Vec<u8> {
 
 #[tokio::test]
 async fn items_use_mana_while_they_are_worn() {
-    let test = Test::new().await;
-    let mut stats = CharacterStats::new();
-    stats.attributes[4].innate = 100; // Focus, for Arcane Lore
-    let store = &test.server.store;
-    store.save_stats(test.ari, &stats).await.unwrap();
+    let test = with_focus().await;
     // Everything is a multiple of 5 seconds, so the trinket needs 25 for a point, not 20.4.
     for (class, slots, max, every) in [
         (HELM, EquipMask::HEAD, 1000, 30),
@@ -186,4 +183,55 @@ async fn clients_hear_again_how_much_mana_is_left() {
     ari.send(take_off(&test, worn)).await;
     assert_eq!(share(&ari.wake().await), []);
     assert_eq!(ari.conn.wakes_in(), None);
+}
+
+/// Ari, whose Focus is enough for the trinket's Arcane Lore.
+async fn with_focus() -> Test {
+    let test = Test::new().await;
+    let mut stats = CharacterStats::new();
+    stats.attributes[4].innate = 100;
+    let store = &test.server.store;
+    store.save_stats(test.ari, &stats).await.unwrap();
+    test
+}
+
+/// It has less mana by the time that both agree, but it's still what was offered.
+#[tokio::test]
+async fn a_worn_item_can_be_traded_while_it_uses_mana() {
+    let test = with_focus().await;
+    let bo = test.server.add("bob", "Bo").await;
+    let trinket = test.fill(&[NewItem::new(TRINKET, 1)]).await[0];
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.send(wear(trinket, TRINKET_SLOT)).await;
+    test.server.wait(30);
+    let started = tell(&mut ari, open(bo)).await;
+    let Some(Told::TradeStarts(_, _, stamp)) = started.last() else {
+        panic!("{started:?}");
+    };
+    ari.send(offer(trinket)).await;
+    test.server.wait(50);
+    ari.send(accept(*stamp, &[trinket], &[])).await;
+    bob.send(accept(*stamp, &[], &[trinket])).await;
+    assert_eq!(test.has().await, []);
+    let items = test.server.store.list_items(bo).await.unwrap();
+    assert_eq!(items[0].own, Some("mana=5996".into()));
+}
+
+/// Arcane Lore only matters when someone puts an item on.
+#[tokio::test]
+async fn items_go_on_working_with_less_arcane_lore() {
+    let test = with_focus().await;
+    let trinket = test.fill(&[NewItem::new(TRINKET, 1)]).await[0];
+    let mut ari = test.play().await;
+    ari.send(wear(trinket, TRINKET_SLOT)).await;
+    ari.log_off().await;
+    let store = &test.server.store;
+    store
+        .save_stats(test.ari, &CharacterStats::new())
+        .await
+        .unwrap();
+    let mut ari = test.play().await;
+    ari.send(query(trinket)).await;
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(5)));
 }

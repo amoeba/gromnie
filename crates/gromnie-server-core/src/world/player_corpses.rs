@@ -48,7 +48,8 @@ impl World {
         classes.dedup();
         let definitions = by_class(store.item_definitions(&classes).await?);
         let (mut inventory, _) = Inventory::new(records, &definitions);
-        if let Some(age) = self.age_of(id, now) {
+        // They can have left the world since.
+        if let Some(age) = death.age {
             inventory.count_mana(age);
         }
         let losses = losses(level, death.looter.is_some(), inventory.items(), roll);

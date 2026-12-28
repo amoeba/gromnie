@@ -374,6 +374,43 @@ async fn whoever_is_killed_while_logging_off_loses_items_too() {
     assert_eq!(test.has().await[0].1, 3);
 }
 
+/// Its owner isn't in the world anymore when the corpse gets it.
+#[tokio::test]
+async fn an_item_that_is_lost_late_has_used_its_mana() {
+    /// Pathwarden Trinket
+    const TRINKET: u32 = 41513;
+    /// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
+    const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
+    let (test, ari) = ari(40).await;
+    drop(ari);
+    let mut stats = CharacterStats::new();
+    stats.level = 40;
+    stats.attributes[4].innate = 100; // Focus, for Arcane Lore
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let trinket = test.fill(&[NewItem::new(TRINKET, 1)]).await[0];
+    let mut ari = test.play().await;
+    ari.send(wear(trinket, TRINKET_SLOT)).await;
+    test.server.wait(100);
+    ari.send(loaded()).await;
+    ari.send(stand_at(1, DEATHBED)).await;
+    ari.conn.close().await;
+    drop(ari);
+    for _ in 0..10 {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+    }
+    let store = &*test.server.store;
+    let cleared = test.server.world.clear_ground(store, test.server.now());
+    cleared.await.unwrap();
+    let [corpse] = &test.store.inner.corpses().await.unwrap()[..] else {
+        panic!("there's no corpse");
+    };
+    let lost = test.store.inner.list_items(corpse.id).await.unwrap();
+    assert_eq!(lost[0].id, trinket);
+    // One when it was put on, and one every 25 seconds
+    assert_eq!(lost[0].own, Some("mana=5995".into()));
+}
+
 #[tokio::test]
 async fn nobody_loses_anything_while_the_store_fails() {
     // Before the items were moved, or after that

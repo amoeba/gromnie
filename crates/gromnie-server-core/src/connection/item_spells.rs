@@ -107,18 +107,17 @@ impl Connection {
     }
 
     /// The items whose spells work for a character that comes back with these on. That uses
-    /// no mana.
+    /// no mana, and Arcane Lore doesn't matter anymore, as in ACE.
     pub(super) async fn working_items(
         &self,
         items: &Inventory,
-        stats: &CharacterStats,
         age: u32,
     ) -> Vec<(u32, ItemSpells)> {
         let mut items = items.clone();
         items.count_mana(age);
         let mut working = Vec::new();
         for item in items.items().iter().filter(|item| item.worn_in().is_some()) {
-            if !matches!(check(&item.stack, stats), Some(Ok(()))) {
+            if item.stack.mana().is_none_or(|(mana, _)| mana == 0) {
                 continue;
             }
             match self.item_spells(&item.stack).await {
