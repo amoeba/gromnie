@@ -119,7 +119,8 @@ impl Connection {
         power: f32,
     ) -> Vec<Vec<u8>> {
         // As in ACE (`HandleActionTargetedMeleeAttack`, and the same for missiles)
-        if self.healing.is_some() || self.praying.is_some() || self.is_dying() {
+        let is_busy = self.healing.is_some() || self.praying.is_some() || self.casting.is_some();
+        if is_busy || self.is_dying() {
             let mut outputs = self.build_error(WeenieError::YoureTooBusy);
             outputs.extend(self.build_fight(Fight::Done(None)));
             return outputs;

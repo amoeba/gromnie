@@ -244,6 +244,7 @@ impl Presence {
             name: session.avatar.name.clone(),
             text: cast.spell.words.clone(),
         };
+        session.left_magic = false;
         let body = session.body.pose(cast.pose);
         state.show_fight(&here, Some(self.character), &words);
         state.announce(self.character, now);
@@ -259,8 +260,8 @@ impl Presence {
         if session.leaves_at.is_some() || session.is_falling() {
             return None;
         }
-        // They may have put the wand away.
-        let is_ready = session.body.state().motion.stance == Stance::Magic;
+        // They may have put the wand away, even if they took it again.
+        let is_ready = !session.left_magic && session.body.state().motion.stance == Stance::Magic;
         let has_mana = session.details.traits.vitals[MANA] >= cast.cost();
         let here = *session.body.position();
         state.spend(now, self.character, MANA, cast.cost());

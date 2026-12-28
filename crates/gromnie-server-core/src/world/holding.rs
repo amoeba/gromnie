@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use asheron_rs::enums::{EquipMask, ParentLocation, Placement};
 
+use super::fights::Fight;
 use super::{Presence, Session, Sighting, State};
 use crate::armor::Armor;
 use crate::items::{Item, NOCKED, Stack, hand};
@@ -95,10 +96,20 @@ impl State {
             };
             let is_other = places(&session.held) != places(&held);
             session.held = held;
+            let mut approaches = false;
             if is_other && session.body.state().motion.stance.fights() {
+                approaches = session.is_approaching();
                 session.give_up();
             }
             session.fight_with_what_is_held();
+            // Another stance ends the walk by itself.
+            if approaches && session.body.walks_on() {
+                let state = session.body.halt();
+                session.tell_own(Fight::Stance {
+                    state,
+                    is_forced: false,
+                });
+            }
             let places = [*session.body.announced(), *session.body.position()];
             self.tell_near(places, Some(player));
         }
