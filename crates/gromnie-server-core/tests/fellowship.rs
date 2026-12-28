@@ -1398,7 +1398,7 @@ async fn fellows_read_whose_kills_they_can_loot() {
     };
     assert_eq!(seen[1..], shared("leader"));
     let seen = leader.pushed();
-    assert_eq!(joined(&seen), second.id);
+    assert_eq!(joined(&seen[..1]), second.id);
     assert_eq!(seen[1..], shared("second"));
     assert_eq!(joined(&third.pushed()), second.id);
 
