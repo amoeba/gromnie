@@ -166,7 +166,7 @@ async fn the_operator_can_change_what_monsters_cast_hold_and_look_like() {
     world
         .execute_batch(&format!(
             "UPDATE monster_definitions SET war_magic = 70, temporary = 0 WHERE class = {1};
-             UPDATE monster_spells SET chance = 0.5, temporary = 0 WHERE class = {1};
+             UPDATE monster_spells SET chance = 0.5, temporary = 0 WHERE class = {1} AND spell = 58;
              INSERT INTO monster_spells (class, spell, chance, lands, lasts) VALUES ({0}, 27, 1.0, 0.25, 0.5);
              UPDATE monster_textures SET new = 7, temporary = 0 WHERE class = {1} AND part = 0 AND old = 0x18BA;
              INSERT INTO monster_holds (class, item) VALUES ({0}, 31717), ({0}, 12741);",

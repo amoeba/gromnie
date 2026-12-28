@@ -334,12 +334,12 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. The last six aren't among them: five have
+/// Item Enchantment and Void Magic had some too. The last eight aren't among them: seven have
 /// to be learned from their scrolls, and nobody can cast Impenetrability II, which only
 /// items have.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 31] {
+pub fn temporary() -> [SpellRecord; 33] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -371,6 +371,8 @@ pub fn temporary() -> [SpellRecord; 31] {
         (1278, "Health to Mana Self I", Life, Trained),
         (1664, "Stamina to Health Self I", Life, Trained),
         (1676, "Stamina to Mana Self I", Life, Trained),
+        (1796, "Flame Streak I", War, Trained),
+        (2739, "Flame Arc I", War, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
         (1328, "Strength Self II", Creature, Trained),
         (1350, "Endurance Self II", Creature, Trained),
@@ -398,7 +400,8 @@ pub fn temporary() -> [SpellRecord; 31] {
 /// words' parts from the components (0x0E00000F). What the spells do is from ACE World
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
-/// else followed at once. Those of Shock Wave I are from 76 bolts of level I, those of
+/// else followed at once. Those of the bolts are from 76 of level I, which nobody cast as a
+/// streak or an arc in the captures, those of
 /// Invulnerability Self I, Focus Self I and Willpower Self I from 30 other spells of level I
 /// on the caster, and those of
 /// Imperil Other I from about 200 spells with the same gesture. Aura of Blood Drinker Self I
@@ -432,6 +435,21 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         share: 0.5,
         returns: 0.9,
         ..on_vitals(MoveOwn, words, to, spell)
+    };
+    let throwing = |bolt, words: &str, spell| SpellRecord {
+        effect: Bolt as u32,
+        mana: 5,
+        power: 1,
+        range: 30.0,
+        range_per_skill: 0.7,
+        words: words.into(),
+        gesture: Command::MagicRecoilMissile as u32,
+        lands: 0.61,
+        recovers: 1.02,
+        least: 16,
+        most: 31,
+        bolt,
+        ..spell
     };
     let on_attribute =
         |attribute: AttributeId, category: SpellCategory, words: &str, script, spell| SpellRecord {
@@ -624,21 +642,32 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 50.0,
             ..spell
         },
-        64 => SpellRecord {
-            effect: Bolt as u32,
-            mana: 5,
+        27 => throwing(1499, "Zojak Quaguz", spell),
+        28 => SpellRecord {
             loss: 0.01,
-            power: 1,
-            range: 30.0,
-            range_per_skill: 0.7,
-            words: "Zojak Quareth".into(),
-            gesture: Command::MagicRecoilMissile as u32,
-            lands: 0.61,
-            recovers: 1.02,
-            least: 16,
-            most: 31,
-            bolt: bolts::SHOCK_WAVE,
-            ..spell
+            ..throwing(1503, "Zojak Quapaj", spell)
+        },
+        58 => SpellRecord {
+            loss: 0.01,
+            ..throwing(1633, "Zojak Quafeth", spell)
+        },
+        64 => SpellRecord {
+            loss: 0.01,
+            ..throwing(1634, "Zojak Quareth", spell)
+        },
+        75 => throwing(1635, "Zojak Quasith", spell),
+        86 => throwing(1667, "Zojak Quazael", spell),
+        92 => SpellRecord {
+            loss: 0.01,
+            ..throwing(1636, "Zojak Quati", spell)
+        },
+        1796 => SpellRecord {
+            mana: 10,
+            ..throwing(7263, "Jevak Quaguz", spell)
+        },
+        2739 => SpellRecord {
+            most: 30,
+            ..throwing(20974, "Zojak Quaguz", spell)
         },
         1237 => SpellRecord {
             effect: DrainHealth as u32,

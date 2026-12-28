@@ -501,7 +501,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 73] {
+pub(crate) fn temporary() -> [Definition; 81] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1576,6 +1576,63 @@ pub(crate) fn temporary() -> [Definition; 73] {
             "Stamina to Mana Self I",
             "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana (maximum of 50).",
         ),
+        // The texts of these are those of the client's spells.
+        scroll(
+            1638,
+            "Scroll of Acid Stream",
+            0x35A2,
+            58,
+            "Acid Stream I",
+            "Shoots a stream of acid at the target. The stream does 16-31 points of acid damage to the first thing it hits.",
+        ),
+        scroll(
+            1569,
+            "Scroll of Flame Bolt",
+            0x359E,
+            27,
+            "Flame Bolt I",
+            "Shoots a bolt of flame at the target.  The bolt does 16-31 points of fire damage to the first thing it hits.",
+        ),
+        scroll(
+            8920,
+            "Scroll of Flame Streak",
+            0x359E,
+            1796,
+            "Flame Streak I",
+            "Sends a bolt of flame streaking towards the target.  The bolt does 16-31 points of fire damage to the first thing it hits.",
+        ),
+        scroll(
+            21302,
+            "Scroll of Flame Arc I",
+            0x359E,
+            2739,
+            "Flame Arc I",
+            "Shoots a bolt of flame at the target.  The bolt does 16-30 points of fire damage to the first thing it hits.",
+        ),
+        scroll(
+            1639,
+            "Scroll of Force Bolt",
+            0x359B,
+            86,
+            "Force Bolt I",
+            "Shoots a bolt of force at the target. The bolt does 16-31 points of piercing damage to the first thing it hits.",
+        ),
+        scroll(
+            1573,
+            "Scroll of Frost Bolt",
+            0x3598,
+            28,
+            "Frost Bolt I",
+            "Shoots a bolt of frost at the target. The bolt does 16-31 points of cold damage to the first thing it hits.",
+        ),
+        scroll(
+            1640,
+            "Scroll of Lightning Bolt",
+            0x3595,
+            75,
+            "Lightning Bolt I",
+            "Shoots a bolt of lighting at the target. The bolt does 16-31 points of electrical damage to the first thing it hits.",
+        ),
         scroll(
             1641,
             "Scroll of Shock Wave",
@@ -1583,6 +1640,14 @@ pub(crate) fn temporary() -> [Definition; 73] {
             64,
             "Shock Wave I",
             "Shoots a shock wave at the target. The wave does 16-31 points of bludgeoning damage to the first thing it hits.",
+        ),
+        scroll(
+            1642,
+            "Scroll of Whirling Blade",
+            0x35A4,
+            92,
+            "Whirling Blade I",
+            "Shoots a magical blade at the target. The bolt does 16-31 points of slashing damage to the first thing it hits.",
         ),
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.

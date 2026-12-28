@@ -184,6 +184,18 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Stamina to Mana Self I",
             "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana (maximum of 50).",
         ),
+        (
+            8920,
+            1796,
+            "Flame Streak I",
+            "Sends a bolt of flame streaking towards the target.  The bolt does 16-31 points of fire damage to the first thing it hits.",
+        ),
+        (
+            21302,
+            2739,
+            "Flame Arc I",
+            "Shoots a bolt of flame at the target.  The bolt does 16-30 points of fire damage to the first thing it hits.",
+        ),
     ] {
         let test = Test::new().await;
         let scroll = test.give(class, 1).await;
@@ -436,7 +448,12 @@ fn scrivener(id: u32) -> NpcRecord {
 #[tokio::test]
 async fn scriveners_sell_the_scrolls_of_their_schools() {
     let wares = [
-        (0x7A9B_3008, vec![15269, 15271, 1588, 1641]),
+        (
+            0x7A9B_3008,
+            vec![
+                15269, 15271, 1588, 1638, 1569, 8920, 21302, 1639, 1573, 1640, 1641, 1642,
+            ],
+        ),
         (
             0x7A9B_3009,
             vec![15270, 1554, 1556, 1778, 1785, 1859, 1862, 1872, 1874],

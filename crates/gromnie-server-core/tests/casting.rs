@@ -66,8 +66,16 @@ const REVITALIZE: u32 = 1177;
 const HEALTH_TO_MANA: u32 = 1278;
 const STAMINA_TO_HEALTH: u32 = 1664;
 const STAMINA_TO_MANA: u32 = 1676;
-/// Flame Bolt I, which nobody can cast yet.
 const FLAME_BOLT: u32 = 27;
+const FROST_BOLT: u32 = 28;
+const ACID_STREAM: u32 = 58;
+const LIGHTNING_BOLT: u32 = 75;
+const FORCE_BOLT: u32 = 86;
+const WHIRLING_BLADE: u32 = 92;
+const FLAME_STREAK: u32 = 1796;
+const FLAME_ARC: u32 = 2739;
+/// Heal Other I, which nobody can cast yet.
+const HEAL_OTHER: u32 = 5;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
 
 const PEACE: StanceMode = StanceMode::NonCombat;
@@ -159,8 +167,9 @@ fn answer((opcode, payload): &Received) -> Answer {
     if is(S2CMessage::ItemSetState) {
         let state: ItemSetState = read(payload);
         if state.new_state.contains(PhysicsState::MISSLE) {
-            // What retail sent for these.
-            assert_eq!(state.new_state.bits(), 0x0012_8374);
+            // What retail sent for these. Only some align with their path, or fall.
+            let differs = PhysicsState::ALIGN_PATH | PhysicsState::GRAVITY;
+            assert_eq!((state.new_state | differs).bits(), 0x0012_8774);
             return Bursts(state.object_id.0);
         }
     }
@@ -312,7 +321,15 @@ fn wizard() -> CharacterStats {
     let price = item_magic.training_cost;
     stats.train_skill(item_magic, price, 1).unwrap();
     let others = [
+        HEAL_OTHER,
         FLAME_BOLT,
+        FROST_BOLT,
+        ACID_STREAM,
+        LIGHTNING_BOLT,
+        FORCE_BOLT,
+        WHIRLING_BLADE,
+        FLAME_STREAK,
+        FLAME_ARC,
         SHOCK_WAVE,
         INVULNERABILITY,
         IMPERIL,
@@ -1233,16 +1250,16 @@ async fn some_spells_cannot_be_cast() {
     assert_eq!(mage.cast(HARM_OTHER, 0x7000_0001).await, nothing);
     // This one isn't in the spellbook.
     let unknown = [Done(WeenieError::MagicInvalidSpellType)];
-    assert_eq!(mage.cast(58, monster.id).await, unknown);
+    assert_eq!(mage.cast(8, monster.id).await, unknown);
     assert_eq!(mage.cast(0xFFFF, monster.id).await, unknown);
     // This is in it as layer 0.
     assert_eq!(mage.cast(1 << 16 | HARM_OTHER, monster.id).await, unknown);
-    let text = "Flame Bolt I spell not implemented, yet!".into();
+    let text = "Heal Other I spell not implemented, yet!".into();
     let later = [
         Says(ChatFragmentType::System, text),
         Done(WeenieError::MagicInvalidSpellType),
     ];
-    assert_eq!(mage.cast(FLAME_BOLT, monster.id).await, later);
+    assert_eq!(mage.cast(HEAL_OTHER, monster.id).await, later);
 
     let wrong = |spell: &str, name: &str| {
         let text = format!("{spell} cannot be cast on {name}.");
@@ -1670,6 +1687,218 @@ async fn a_shock_wave_flies_to_its_target() {
     assert!(mage.pass(1).contains(&Gone(wave)));
     assert!(answers(&bo.pushed()).contains(&Gone(wave)));
     assert_ne!(mage.launch(monster.id).await, wave);
+}
+
+/// A spell that throws something, and what retail sent for it.
+struct Thrown {
+    spell: u32,
+    words: &'static str,
+    /// The class of the object, its setup, its sounds and its effects.
+    looks: [u32; 4],
+    object: &'static str,
+    scale: Option<f32>,
+    /// The state of the object while it flies, and once it hit something
+    states: [u32; 2],
+    /// How the caster reads about little damage
+    hits: &'static str,
+}
+
+const THROWN: [Thrown; 8] = [
+    Thrown {
+        spell: FLAME_BOLT,
+        words: "Zojak Quaguz",
+        looks: [1499, 0x0200_040D, 0x2000_0037, 0x3400_0005],
+        object: "Flame Bolt",
+        scale: None,
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "singe Drudge Skulker for | points with Flame Bolt I.",
+    },
+    Thrown {
+        spell: FROST_BOLT,
+        words: "Zojak Quapaj",
+        looks: [1503, 0x0200_03F4, 0x2000_0036, 0x3400_0006],
+        object: "Frost Bolt",
+        scale: Some(0.4),
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "numb Drudge Skulker for | points with Frost Bolt I.",
+    },
+    Thrown {
+        spell: ACID_STREAM,
+        words: "Zojak Quafeth",
+        looks: [1633, 0x0200_03F6, 0x2000_0039, 0x3400_000B],
+        object: "Acid Stream",
+        scale: Some(0.5),
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "blister Drudge Skulker for | points with Acid Stream I.",
+    },
+    Thrown {
+        spell: LIGHTNING_BOLT,
+        words: "Zojak Quasith",
+        looks: [1635, 0x0200_03F0, 0x2000_0038, 0x3400_0007],
+        object: "Lightning Bolt",
+        scale: None,
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "spark Drudge Skulker for | points with Lightning Bolt I.",
+    },
+    Thrown {
+        spell: FORCE_BOLT,
+        words: "Zojak Quazael",
+        looks: [1667, 0x0200_03F3, 0x2000_003B, 0x3400_0009],
+        object: "Force Bolt",
+        scale: Some(0.4),
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "nick Drudge Skulker for | points with Force Bolt I.",
+    },
+    Thrown {
+        spell: WHIRLING_BLADE,
+        words: "Zojak Quati",
+        looks: [1636, 0x0200_03FC, 0x2000_003C, 0x3400_0008],
+        object: "Whirling Blade",
+        scale: Some(0.5),
+        states: [0x0002_8A48, 0x0012_8274],
+        hits: "scratch Drudge Skulker for | points with Whirling Blade I.",
+    },
+    Thrown {
+        spell: FLAME_STREAK,
+        words: "Jevak Quaguz",
+        looks: [7263, 0x0200_040D, 0x2000_0037, 0x3400_0005],
+        object: "Flame Bolt",
+        scale: None,
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "singe Drudge Skulker for | points with Flame Streak I.",
+    },
+    Thrown {
+        spell: FLAME_ARC,
+        words: "Zojak Quaguz",
+        looks: [20974, 0x0200_040D, 0x2000_0037, 0x3400_0005],
+        object: "Flame Bolt",
+        scale: None,
+        states: [0x0002_8F48, 0x0012_8774],
+        hits: "singe Drudge Skulker for | points with Flame Arc I.",
+    },
+];
+
+#[tokio::test]
+async fn every_bolt_looks_like_retails_and_hurts() {
+    let monster = MonsterRecord {
+        health: 10_000, // So that any damage is little
+        ..far_dummy()
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    for thrown in THROWN {
+        let begins = mage.cast(thrown.spell, monster.id).await;
+        let words = Words(mage.me, thrown.words.into());
+        let gesture = Gesture(mage.me, Command::MagicRecoilMissile);
+        assert_eq!(begins, [words, gesture]);
+        let received = mage.ari.wake().await;
+        let is = |message: S2CMessage| move |it: &&Received| it.0 == message.clone() as u32;
+        let (_, payload) = received
+            .iter()
+            .find(is(S2CMessage::ItemCreateObject))
+            .unwrap();
+        let object: ItemCreateObject = read(payload);
+        let body = object.physics_description;
+        let about = object.weenie_description;
+        assert_eq!(about.name, thrown.object);
+        assert_eq!(about.spell_id, Some(SpellId(thrown.spell as u16)));
+        let looks = [
+            about.weenie_class_id.0,
+            body.setup_id.unwrap().0,
+            body.sound_id.unwrap().0,
+            body.physics_script_id.unwrap().0,
+        ];
+        assert_eq!(looks, thrown.looks, "{}", thrown.object);
+        assert_eq!(body.scale, thrown.scale);
+        // Only blades turn over: twice a second.
+        let omega = body.omega.map(|it| [it.x, it.y, it.z]);
+        let spin = [4.0 * std::f32::consts::PI, 0.0, 0.0];
+        assert_eq!(omega, (thrown.spell == WHIRLING_BLADE).then_some(spin));
+        let mut flags = 0xFB05;
+        flags |= if thrown.scale.is_some() { 0x80 } else { 0 };
+        flags |= if omega.is_some() { 0x10 } else { 0 };
+        assert_eq!((body.flags, body.state.bits()), (flags, thrown.states[0]));
+
+        let mut received = Vec::new();
+        while !answers(&received).iter().any(|it| matches!(it, Says(..))) {
+            received = mage.ari.wake().await;
+        }
+        let (_, payload) = received.iter().find(is(S2CMessage::ItemSetState)).unwrap();
+        let burst: ItemSetState = read(payload);
+        assert_eq!(burst.new_state.bits(), thrown.states[1]);
+        let told = answers(&received);
+        let Some(Says(MAGIC, text)) = told.iter().find(|it| matches!(it, Says(..))) else {
+            panic!("{told:?}");
+        };
+        let hit = text.strip_prefix("Critical hit! You ");
+        let hit = hit.or_else(|| text.strip_prefix("You ")).unwrap();
+        let (before, after) = thrown.hits.split_once('|').unwrap();
+        assert!(number(hit, before, after) > 0);
+        mage.pass(6);
+        mage.ari.wake().await;
+        mage.ari.pushed();
+    }
+}
+
+/// How fast something flies that's thrown at someone 12 m away, and how high it starts.
+async fn start_of(spell: u32) -> [f32; 2] {
+    let monster = far_dummy();
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    mage.cast(spell, monster.id).await;
+    let received = mage.ari.wake().await;
+    let is_object = |(opcode, _): &&Received| *opcode == S2CMessage::ItemCreateObject as u32;
+    let (_, payload) = received.iter().find(is_object).unwrap();
+    let body = read::<ItemCreateObject>(payload).physics_description;
+    let start = body.position.unwrap().frame.origin;
+    let speed = body.velocity.unwrap();
+    [speed.y.hypot(speed.z), start.z - SPAWN[2]]
+}
+
+#[tokio::test]
+async fn streaks_are_faster_and_arcs_start_higher() {
+    let [bolt, bolt_height] = start_of(FLAME_BOLT).await;
+    let [streak, streak_height] = start_of(FLAME_STREAK).await;
+    assert!((streak / bolt - 3.0).abs() < 0.001, "{streak} {bolt}");
+    assert_eq!(streak_height, bolt_height);
+    // From the caster's full height.
+    let [arc, arc_height] = start_of(FLAME_ARC).await;
+    assert!((arc / bolt - 40.0 / 15.0).abs() < 0.001, "{arc} {bolt}");
+    assert!((arc_height - 1.835).abs() < 0.001, "{arc_height}");
+}
+
+#[tokio::test]
+async fn monsters_have_a_resistance_for_each_kind_of_damage() {
+    let monster = MonsterRecord {
+        fire_resistance: 0.0,
+        cold_resistance: 1.0,
+        acid_resistance: 2.0,
+        electric_resistance: 4.0,
+        ..far_dummy()
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let mut lost = Vec::new();
+    for spell in [FLAME_BOLT, FROST_BOLT, ACID_STREAM, LIGHTNING_BOLT] {
+        mage.cast(spell, monster.id).await;
+        let text = loop {
+            let told = answers(&mage.ari.wake().await);
+            let text = told.into_iter().find_map(|it| match it {
+                Says(MAGIC, text) => Some(text),
+                _ => None,
+            });
+            if let Some(text) = text {
+                break text;
+            }
+        };
+        let mut words = text.split(' ').skip_while(|word| *word != "for");
+        lost.push(words.nth(1).unwrap().parse::<u32>().unwrap());
+        mage.pass(6);
+        mage.ari.wake().await;
+        mage.ari.pushed();
+    }
+    // The skill adds 33, and a critical hit 15.5. The least is 16, and the most 31.
+    assert_eq!(lost[0], 0);
+    assert!((48..=80).contains(&lost[1]), "{lost:?}");
+    assert!((96..=160).contains(&lost[2]), "{lost:?}");
+    assert!((192..=320).contains(&lost[3]), "{lost:?}");
 }
 
 #[tokio::test]

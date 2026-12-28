@@ -12,7 +12,7 @@ use super::fights::{Fight, MAX_WAITING, is_due};
 use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
-use crate::bolts::{BOLT, Ballistics, Bolt, Build, HUMAN, Path, path};
+use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, path};
 use crate::combat::splatter;
 use crate::items::{Definition, LAST_ITEM_ID};
 use crate::movement::Position;
@@ -102,7 +102,7 @@ impl Load {
 
     fn ballistics(&self) -> Ballistics {
         match self {
-            Self::Bolt(_) => BOLT,
+            Self::Bolt(throw) => throw.bolt.flight,
             Self::Arrow(shot) => shot.ballistics,
         }
     }
@@ -179,7 +179,7 @@ impl State {
                     self.tell_watchers(&flight, &Fight::BurntOut(id));
                 }
                 (Load::Bolt(throw), Stage::Flies(_)) => {
-                    self.tell_watchers(&flight, &Fight::Burst(id));
+                    self.tell_watchers(&flight, &Fight::Burst(id, throw.bolt));
                     self.hit(now, throw, &flight.from);
                     self.flights.all.push(Flight {
                         stage: Stage::Burst(now + BURNT_OUT),
@@ -258,16 +258,14 @@ impl State {
             kind,
             is_critical,
         };
-        let verb = Bolt::verb(damage, hit.max_health);
+        let [own, theirs] = throw.bolt.verbs(damage, hit.max_health);
         let critical = if is_critical { "Critical hit! " } else { "" };
         let rest = format!("for {damage} points with {}.", throw.spell.name);
         let (_, kill) = self.strike_with_magic(now, target, damage, &blow, |_| {
-            // "bashes", but "grazes"
-            let ending = if verb.ends_with("sh") { "es" } else { "s" };
-            format!("{critical}{caster} {verb}{ending} you {rest}")
+            format!("{critical}{caster} {theirs} you {rest}")
         });
         let news = kill.map_or_else(
-            || Fight::Magic(format!("{critical}You {verb} {name} {rest}")),
+            || Fight::Magic(format!("{critical}You {own} {name} {rest}")),
             Fight::Killed,
         );
         self.tell_caster(by, news);

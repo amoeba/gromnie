@@ -14,7 +14,7 @@ use asheron_rs::types::{ObjectId, PhysicsDesc, SpellId, Vector3};
 
 use super::Connection;
 use super::items::{ANIMATION_FRAME, Place, SPELL, describe as describe_item};
-use super::npcs::{Creature, EFFECT_TABLE, POSITION, SETUP, SOUND_TABLE, describe_creature};
+use super::npcs::{Creature, EFFECT_TABLE, POSITION, SCALE, SETUP, SOUND_TABLE, describe_creature};
 use crate::bolts::{Bolt, Path};
 use crate::bows::is_thrown;
 use crate::items::{Definition, Item, ON_GROUND, Stack};
@@ -41,17 +41,21 @@ const PROJECTILE_COLLISION: u32 = 0x5A;
 const INTENSITY: f32 = 0.0;
 
 /// How fast something thrown turns over in the air, in radians per second: twice around. So
-/// did all 237 Throwing Daggers that flew in the captures.
+/// did all 237 Throwing Daggers that flew in the captures, and all Whirling Blades.
 ///
 /// TODO: Other things turned only once a second.
 const SPIN: f32 = 4.0 * PI;
 
 /// What a bolt is from start to end.
-const STATE: PhysicsState = PhysicsState::MISSLE
-    .union(PhysicsState::ALIGN_PATH)
-    .union(PhysicsState::PATH_CLIPPED)
-    .union(PhysicsState::INELASTIC)
-    .union(PhysicsState::SCRIPTED_COLLISION);
+fn state(bolt: &Bolt) -> PhysicsState {
+    let mut state = PhysicsState::MISSLE
+        | PhysicsState::PATH_CLIPPED
+        | PhysicsState::INELASTIC
+        | PhysicsState::SCRIPTED_COLLISION;
+    state.set(PhysicsState::ALIGN_PATH, !bolt.spins());
+    state.set(PhysicsState::GRAVITY, bolt.flight.gravity > 0.0);
+    state
+}
 
 fn describe(flying: &Flying) -> ItemCreateObject {
     match &flying.missile {
@@ -72,11 +76,11 @@ fn describe_bolt(flying: &Flying, bolt: &Bolt, spell: u16) -> ItemCreateObject {
         motions: 0,
         sounds: bolt.sounds,
         effects: Some(bolt.effects),
-        scale: None,
+        scale: bolt.scale,
         position: &path.start,
         motions_before: 0,
         positions_before: 0,
-        state: STATE | PhysicsState::REPORT_COLLISION | PhysicsState::LIGHTING_ON,
+        state: state(bolt) | PhysicsState::REPORT_COLLISION | PhysicsState::LIGHTING_ON,
         behavior: ObjectDescriptionFlag::STUCK
             | ObjectDescriptionFlag::ATTACKABLE
             | ObjectDescriptionFlag::UI_HIDDEN,
@@ -87,7 +91,8 @@ fn describe_bolt(flying: &Flying, bolt: &Bolt, spell: u16) -> ItemCreateObject {
     });
     // It's no creature.
     let body = &mut object.physics_description;
-    body.flags = SETUP
+    body.flags = (body.flags & SCALE)
+        | SETUP
         | VELOCITY
         | FRICTION
         | ELASTICITY
@@ -98,6 +103,9 @@ fn describe_bolt(flying: &Flying, bolt: &Bolt, spell: u16) -> ItemCreateObject {
         | POSITION;
     body.motion_id = None;
     set_in_motion(body, path);
+    if bolt.spins() {
+        turn_over(body);
+    }
     body.default_script = Some(PROJECTILE_COLLISION);
     body.default_script_intensity = Some(1.0);
     let about = &mut object.weenie_description;
@@ -137,16 +145,20 @@ fn describe_arrow(flying: &Flying, arrow: &Arc<Definition>) -> ItemCreateObject 
         | PhysicsState::GRAVITY
         | PhysicsState::INELASTIC;
     if is_thrown(arrow) {
-        body.flags |= OMEGA;
         body.state.remove(PhysicsState::ALIGN_PATH);
-        body.omega = Some(Vector3 {
-            x: SPIN,
-            y: 0.0,
-            z: 0.0,
-        });
+        turn_over(body);
     }
     set_in_motion(body, path);
     object
+}
+
+fn turn_over(body: &mut PhysicsDesc) {
+    body.flags |= OMEGA;
+    body.omega = Some(Vector3 {
+        x: SPIN,
+        y: 0.0,
+        z: 0.0,
+    });
 }
 
 fn set_in_motion(body: &mut PhysicsDesc, path: &Path) {
@@ -164,10 +176,10 @@ impl Connection {
         outputs
     }
 
-    pub(super) fn build_burst(&mut self, bolt: u32) -> Vec<Vec<u8>> {
+    pub(super) fn build_burst(&mut self, id: u32, bolt: &Bolt) -> Vec<Vec<u8>> {
         let payload = encode_message(&ItemSetState {
-            object_id: ObjectId(bolt),
-            new_state: STATE
+            object_id: ObjectId(id),
+            new_state: state(bolt)
                 | PhysicsState::ETHEREAL
                 | PhysicsState::IGNORE_COLLISION
                 | PhysicsState::NO_DRAW
@@ -176,7 +188,7 @@ impl Connection {
             object_state_sequence: 1,
         });
         let mut outputs = self.build_object_message(OPCODE_ITEM_SET_STATE, &payload);
-        outputs.extend(self.build_script(bolt, EXPLODE, INTENSITY));
+        outputs.extend(self.build_script(id, EXPLODE, INTENSITY));
         outputs
     }
 
