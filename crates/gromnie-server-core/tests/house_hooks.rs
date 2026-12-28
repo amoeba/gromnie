@@ -22,6 +22,7 @@ use common::*;
 use gromnie_server_core::fixtures::temporary;
 use gromnie_server_core::looks::clothing::{Clothing, Dye};
 use gromnie_server_core::looks::tables::{Changes, Tables};
+use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::store::Store;
 
 const PUT: u32 = GameAction::InventoryPutItemInContainer as u32;
@@ -382,6 +383,51 @@ async fn characters_go_on_reaching_when_they_get_ready_to_fight() {
     let received = reach(&mut ari, Vec::new()).await;
     assert_eq!(motions(&received, ari.id), [None]);
     assert_eq!(stored(&settlement, WALL).await, [(DAGGER, 1)]);
+}
+
+#[tokio::test]
+async fn the_dead_do_not_finish_reaching() {
+    // Whether the client hears about the death before the time is up
+    for hears in [true, false] {
+        let [x, y, z] = INSIDE.1;
+        let monster = MonsterRecord {
+            cell: INSIDE.0,
+            x: x + 1.0,
+            y,
+            z,
+            ..killer()
+        };
+        let settlement = Settlement::with(|store| {
+            store
+                .with_fixtures(temporary())
+                .with_monsters(vec![monster])
+        });
+        let mut ari = settlement.owner("Ari").await;
+        let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
+        ari.act(LOADED, &[]).await;
+        ari.walk(&settlement, INSIDE.0, INSIDE.1).await;
+        assert_eq!(open(&mut ari, &settlement, WALL).await, Some(vec![]));
+        let mut received = ari.act(PUT, &[dagger, WALL, 0]).await;
+        assert_eq!(motions(&received, ari.id), [Some(Command::Pickup20)]);
+        for _ in 0..10 {
+            settlement.server.wait(1);
+            settlement.server.world.expire(settlement.server.now());
+            if hears {
+                received.extend(ari.pushed());
+            }
+        }
+        for _ in 0..5 {
+            received.extend(ari.player.woken().await);
+        }
+        let died = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+        assert_eq!(events(&received, died).len(), 1);
+        let cancelled = [WeenieError::ActionCancelled as u32];
+        assert_eq!(failures(&received), cancelled, "{hears}");
+        // They leave it in their corpse.
+        let contains = events(&received, CONTAINS);
+        assert!(contains.iter().all(|it| word(it, 4) != WALL), "{hears}");
+        assert_eq!(stored(&settlement, WALL).await, []);
+    }
 }
 
 #[tokio::test]
