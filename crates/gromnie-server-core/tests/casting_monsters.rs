@@ -41,6 +41,9 @@ fn casting(name: &str, spell: u16, away: f32) -> MonsterRecord {
         x: SPAWN[0],
         y: SPAWN[1] + away,
         z: SPAWN[2],
+        // It looks south, at those who enter.
+        qw: 0.0,
+        qz: 1.0,
         war_magic: 1000,
         ..golem
     }
@@ -53,6 +56,8 @@ enum Seen {
     Stands(StanceMode),
     Swings,
     Runs,
+    /// It turns to this player.
+    Turns(u32),
     /// Something flies from here, this fast.
     Flies(u32, [f32; 3], [f32; 3]),
     /// The last is how strong it is.
@@ -84,6 +89,12 @@ fn seen(received: &[Received], monster: &MonsterRecord) -> Vec<Seen> {
                         }
                     }
                     MovementData::Type6(_) => Runs,
+                    MovementData::Type8(turn) => {
+                        assert_eq!(turn.stance, StanceMode::HandCombat);
+                        assert_eq!(turn.turn_to_params.bitmember, 0x0041_EE0F);
+                        assert_eq!(turn.turn_to_params.animation_speed, 1.0);
+                        Turns(turn.target_id.0)
+                    }
                     other => panic!("{other:?}"),
                 })
             }
@@ -228,6 +239,36 @@ async fn a_golem_throws_a_shock_wave_at_a_player_whom_it_notices() {
     let more = fight.until(|it| *it == Gone(wave));
     assert!(more.iter().any(is_cast), "{more:?}");
     assert!(!more.contains(&Runs), "{more:?}");
+}
+
+/// In the captures, golems turned as fast as in their animation.
+#[tokio::test]
+async fn a_golem_turns_to_the_player_before_it_casts() {
+    let golem = MonsterRecord {
+        qw: 1.0,
+        qz: 0.0,
+        ..golem(10.0)
+    };
+    let mut fight = Fight::with(golem).await;
+    let turns = Turns(fight.me);
+    let begins = fight.until(|it| *it == turns);
+    assert_eq!(begins, [Stands(StanceMode::HandCombat), turns]);
+    let mut ticks = 1;
+    let cast = loop {
+        let seen = fight.tick();
+        if !seen.is_empty() {
+            break seen;
+        }
+        ticks += 1;
+    };
+    assert!(is_cast(&cast[0]), "{cast:?}");
+    // Half a turn at 3 radians per second
+    assert!((10..=11).contains(&ticks), "{ticks}");
+    // It looks at the player now.
+    let more = fight.until(|it| matches!(it, Stands(_)));
+    assert!(more.iter().any(|it| matches!(it, Flies(..))), "{more:?}");
+    let next = fight.until(is_cast);
+    assert!(!next.iter().any(|it| matches!(it, Turns(_))), "{next:?}");
 }
 
 #[tokio::test]
