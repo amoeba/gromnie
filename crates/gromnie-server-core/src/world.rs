@@ -28,6 +28,7 @@ use crate::fellowship::{Action, Event, Fellow, Fellowships, MAX_MESSAGE_LENGTH, 
 use crate::fixtures::Fixture;
 use crate::items::Item;
 use crate::killers::KillerStatus;
+use crate::looks::clothing::worn_clothes;
 use crate::looks::tables::Look;
 use crate::moderation::{Accounts, Role};
 use crate::monsters::Monster;
@@ -1650,9 +1651,8 @@ impl Presence {
     pub(crate) fn restyle(&self, now: f64, look: Arc<Look>) -> Option<u16> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
-        let mut gave = session.deliveries.iter().flat_map(|news| news.changes().0);
-        if gave.any(|item| item.worn_in().is_some() && item.stack.definition.clothing_id.is_some())
-        {
+        let mut gave = session.deliveries.iter().map(|news| news.changes().0);
+        if gave.any(|items| !worn_clothes(items).is_empty()) {
             return None;
         }
         session.avatar.appearance.look = Some(look);
