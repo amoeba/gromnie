@@ -84,14 +84,10 @@ impl Connection {
         let Some(table) = table else {
             return self.say_at_barber(NO_BARBER);
         };
-        let looks = self.flow.wardrobe.looks.as_ref();
-        if let Some(looks) = table.valid_looks(looks, setup) {
-            // The barber changes no clothes, so these are also those of the new look.
-            let clothes = self.flow.wardrobe.clothes.clone();
-            let loaded = self.load_clothing(&looks, &table, &clothes);
-            if loaded.await.is_err() {
-                return self.say_at_barber(NOT_SAVED);
-            }
+        // The operator may have imported looks after the character entered.
+        let clothes = self.flow.wardrobe.clothes.clone();
+        if self.load_clothing(&clothes).await.is_err() {
+            return self.say_at_barber(NOT_SAVED);
         }
         // `train` doesn't change anything for someone who's replaced meanwhile.
         let restyled = self.train(id, |stats| {

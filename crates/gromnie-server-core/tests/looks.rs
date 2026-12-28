@@ -127,30 +127,6 @@ async fn players_wear_the_clothes_that_they_chose() {
     assert_eq!(look(&watcher.pushed(), id).0, own);
 }
 
-#[tokio::test]
-async fn clothes_that_nobody_can_choose_arent_shown() {
-    let (server, _) = server();
-    let shirt = |style, color, hue| Choice {
-        clothes: [NAKED[0], [style, color], [0, 2], NAKED[3]],
-        clothing_hues: [0.0, hue, 0.0, 0.0],
-        ..CHOICE
-    };
-    // There's no such shirt or color, no hue, and a shirt that isn't imported.
-    let wrong = [
-        shirt(2, 2, 0.5),
-        shirt(1, 3, 0.5),
-        shirt(1, 2, f64::NAN),
-        shirt(1, 2, -1.0),
-        shirt(0, 2, 0.5),
-    ];
-    for (index, choice) in wrong.into_iter().enumerate() {
-        let name = format!("Wrong{}", char::from(b'a' + index as u8));
-        let (look, _) = own_look(&server, &name, choice).await;
-        let (parts, ..) = shown(&look);
-        assert_eq!(parts, [(HEAD, 0x401), (LEG, 0x803)], "{index}");
-    }
-}
-
 /// As if the store couldn't load the character itself.
 #[tokio::test]
 async fn nobody_enters_with_a_look_that_fails_to_load() {
@@ -176,28 +152,11 @@ async fn nobody_enters_with_a_look_that_fails_to_load() {
 }
 
 #[tokio::test]
-async fn the_same_clothes_can_be_worn_in_two_places() {
-    let (server, store) = server();
-    let mut tables = tables();
-    for table in tables.looks.values_mut() {
-        table.shirts = vec![HAT];
-    }
-    store.inner.set_look_tables(tables).unwrap();
-    let choice = Choice {
-        clothes: [[0, 2], [0, 93], NAKED[2], NAKED[3]],
-        ..CHOICE
-    };
-    let (look, _) = own_look(&server, "Bones", choice).await;
-    let (_, palettes, _) = shown(&look);
-    assert_eq!(palettes[0], (0x8010, 72, 8), "the color of the later one");
-}
-
-#[tokio::test]
 async fn clothes_that_dont_fit_arent_shown() {
     let (server, store) = server();
     let mut tables = tables();
     let hat = garment(0x0200_0001, HEAD, 0x0100_0801, (72, 8));
-    tables.clothing.insert(HAT, hat);
+    tables.clothing.insert(COWL_LOOK, hat);
     store.inner.set_look_tables(tables).unwrap();
     let (look, _) = own_look(&server, "Bones", DRESSED).await;
     let (parts, palettes, textures) = shown(&look);

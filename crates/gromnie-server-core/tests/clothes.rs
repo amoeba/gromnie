@@ -12,8 +12,8 @@ use common::items::{
     APPLE, CAP, DAGGER, PANTS, SHIRT, Told, action, drop_item, give, put, shirt, tell, told, wear,
 };
 use common::looks::{
-    CAP_MODEL, CHEST, CHOICE, Choice, DRESSED, HEAD, LEG, OBJ_DESC_EVENT, SHIRT_MODEL, changed,
-    create, look, server, shown, tables,
+    CAP_MODEL, CHEST, CHOICE, COWL, Choice, DRESSED, HEAD, LEG, NAKED, OBJ_DESC_EVENT, SHIRT_MODEL,
+    changed, create, look, server, shown, tables,
 };
 use common::trading::{accept, offer, open};
 use common::vendors::{sell, vendor};
@@ -22,6 +22,13 @@ use gromnie_server_core::recipes::RecipeRecord;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const HAIR: (u8, u32) = (HEAD, 0x401);
+
+/// Only with the shoes of `DRESSED`, so there's room for other clothes.
+const SHOD: Choice = Choice {
+    clothes: [NAKED[0], NAKED[1], NAKED[2], DRESSED.clothes[3]],
+    ..DRESSED
+};
+const SHOE: (u8, u32) = (LEG, 0x804);
 
 struct Dressing {
     server: Server,
@@ -74,19 +81,16 @@ impl Dressing {
     }
 }
 
-/// What the player chose at creation comes back when they take it off.
 #[tokio::test]
 async fn everyone_sees_the_clothes_that_a_player_puts_on() {
-    let mut test = Dressing::new(DRESSED).await;
+    let mut test = Dressing::new(SHOD).await;
     let me = test.id;
     let [cap, shirt_id] = [test.give(CAP).await, test.give(SHIRT).await];
-    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
 
     let (parts, first) = test.change(wear(shirt_id, shirt())).await;
-    let with_shirt = [(CHEST, SHIRT_MODEL), chosen[1], chosen[2]];
-    assert_eq!(parts, with_shirt);
+    assert_eq!(parts, [HAIR, (CHEST, SHIRT_MODEL), SHOE]);
     let (parts, second) = test.change(wear(cap, EquipMask::HEAD)).await;
-    let with_both = [with_shirt[0], (HEAD, CAP_MODEL), chosen[2]];
+    let with_both = [(CHEST, SHIRT_MODEL), (HEAD, CAP_MODEL), SHOE];
     assert_eq!((&parts[..], second), (&with_both[..], first + 1));
     // The same again changes nothing.
     test.keep(wear(cap, EquipMask::HEAD)).await;
@@ -107,9 +111,9 @@ async fn everyone_sees_the_clothes_that_a_player_puts_on() {
     player.pushed();
     test.player = player;
     let (parts, _) = test.change(put(shirt_id, me, 0)).await;
-    assert_eq!(parts, [chosen[0], with_both[1], chosen[2]]);
+    assert_eq!(parts, with_both[1..]);
     let (parts, _) = test.change(put(cap, me, 0)).await;
-    assert_eq!(parts, chosen);
+    assert_eq!(parts, [HAIR, SHOE]);
 }
 
 /// The option to show the helmet, `ShowYourHelmOrHeadGear` in ACE's `CharacterOption`.
@@ -139,6 +143,9 @@ async fn players_can_hide_their_helmets() {
     let bare = [HAIR, chest, leg];
     // The hat that they chose at creation counts, too.
     assert_eq!(test.change(show_helm(false)).await.0, bare);
+    let items = test.store.inner.list_items(me).await.unwrap();
+    let cowl = items.iter().find(|item| item.class == COWL).unwrap().id;
+    assert_eq!(test.change(put(cowl, me, 0)).await.0, bare);
     assert_eq!(test.change(wear(cap, EquipMask::HEAD)).await.0, bare);
     test.keep(show_helm(false)).await;
     let capped = [chest, (HEAD, CAP_MODEL), leg];
@@ -229,7 +236,7 @@ async fn only_worn_clothes_change_a_look() {
 /// Nothing changes if the server can't load what something looks like.
 #[tokio::test]
 async fn clothes_that_fail_to_load_cant_be_put_on() {
-    let mut test = Dressing::new(DRESSED).await;
+    let mut test = Dressing::new(SHOD).await;
     let cap = test.give(CAP).await;
     let on = || wear(cap, EquipMask::HEAD);
     let before = test.store.inner.list_items(test.id).await.unwrap();
@@ -245,21 +252,19 @@ async fn clothes_that_fail_to_load_cant_be_put_on() {
     assert!(!told.contains(&Told::Refused(dagger, WeenieError::ActionCancelled)));
     test.watcher.pushed();
     test.store.failing_clothing.store(false, Ordering::Relaxed);
-    let with_cap = [(CHEST, 0x802), (HEAD, CAP_MODEL), (LEG, 0x804)];
-    assert_eq!(test.change(on()).await.0, with_cap);
+    assert_eq!(test.change(on()).await.0, [(HEAD, CAP_MODEL), SHOE]);
 }
 
 /// Everything that a look can go back to is loaded when the character enters.
 #[tokio::test]
 async fn clothes_come_off_without_loading_anything() {
-    let mut test = Dressing::new(DRESSED).await;
+    let mut test = Dressing::new(SHOD).await;
     let me = test.id;
     let cap = test.give(CAP).await;
     test.change(wear(cap, EquipMask::HEAD)).await;
     test.store.failing_clothing.store(true, Ordering::Relaxed);
     test.store.failing_looks.store(true, Ordering::Relaxed);
-    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
-    assert_eq!(test.change(put(cap, me, 0)).await.0, chosen);
+    assert_eq!(test.change(put(cap, me, 0)).await.0, [HAIR, SHOE]);
     // The same clothes don't have to be loaded again either.
     test.change(wear(cap, EquipMask::HEAD)).await;
 }
@@ -267,7 +272,7 @@ async fn clothes_come_off_without_loading_anything() {
 /// If the operator's import doesn't have them, nothing tries that again and again.
 #[tokio::test]
 async fn unknown_clothes_change_a_look_only_once() {
-    let mut test = Dressing::new(DRESSED).await;
+    let mut test = Dressing::new(SHOD).await;
     let [pants, apple] = [test.give(PANTS).await, test.give(APPLE).await];
     let trousers = EquipMask::ABDOMEN_UNDERWEAR
         | EquipMask::UPPER_LEGS_UNDERWEAR
@@ -447,14 +452,13 @@ async fn nobody_sees_clothes_that_a_swap_just_took() {
 /// The player who loses them may not even be the one who agreed last.
 #[tokio::test]
 async fn swapped_clothes_come_off_without_the_store() {
-    let mut test = Dressing::new(DRESSED).await;
+    let mut test = Dressing::new(SHOD).await;
     let cap = test.give(CAP).await;
     test.change(wear(cap, EquipMask::HEAD)).await;
     let agree = test.last_consent(cap).await;
     test.watcher.send(agree).await;
     test.store.failing.store(true, Ordering::Relaxed);
     let own = changed(&test.player.pushed());
-    let chosen = [(CHEST, 0x802), (HEAD, 0x801), (LEG, 0x804)];
-    assert_eq!(shown(&own.1).0, chosen);
+    assert_eq!(shown(&own.1).0, [HAIR, SHOE]);
     assert_eq!(changed(&test.watcher.pushed()), own);
 }

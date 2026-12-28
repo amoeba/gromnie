@@ -55,19 +55,26 @@ async fn enter(client: &GromnieClient, name: &str, count: usize) -> Vec<(String,
     items
 }
 
+/// What Ari starts with, who is Aluvian.
+const FIRST_ITEMS: [(&str, u16); 6] = [
+    ("Sack", 1),
+    ("Pyreal", 10_000),
+    ("Ust", 1),
+    ("Pathwarden Token", 1),
+    ("Bread", 1),
+    ("Letter From Home", 1),
+];
+
 #[tokio::test]
-async fn new_characters_start_with_a_few_items() {
+async fn new_characters_start_with_the_items_of_their_heritage() {
     let server = TestServer::spawn("starting-items", None);
     let client = log_in(&server).await;
     client.create_character("Ari").await.expect("create");
-    let items = enter(&client, "Ari", 4).await;
-    let expected = [
-        ("Apple", 5),
-        ("Bread", 5),
-        ("Pyreal", 100),
-        ("Pathwarden Token", 1),
-    ];
-    assert_eq!(items, expected.map(|(name, amount)| (name.into(), amount)));
+    let items = enter(&client, "Ari", FIRST_ITEMS.len()).await;
+    assert_eq!(
+        items,
+        FIRST_ITEMS.map(|(name, amount)| (name.into(), amount))
+    );
 }
 
 #[tokio::test]
@@ -82,7 +89,7 @@ async fn a_player_gets_what_the_operator_gave_them() {
     assert!(!worked && said.contains("Apple, Bread, Pyreal"), "{said}");
     let (worked, said) = give(&server, &["Ari", "apple", "101"]);
     assert!(!worked && said.contains("1 to 100"), "{said}");
-    for _ in 0..7 {
+    for _ in 0..6 {
         assert!(give(&server, &["Ari", "sack"]).0);
     }
     let (worked, said) = give(&server, &["Ari", "sack"]);
@@ -91,14 +98,9 @@ async fn a_player_gets_what_the_operator_gave_them() {
     assert!(worked, "{said}");
 
     let client = log_in(&server).await;
-    let items = enter(&client, "Ari", 12).await;
-    let mut expected = vec![
-        ("Apple", 5),
-        ("Bread", 5),
-        ("Pyreal", 100),
-        ("Pathwarden Token", 1),
-    ];
-    expected.extend([("Sack", 1); 7]);
+    let items = enter(&client, "Ari", FIRST_ITEMS.len() + 7).await;
+    let mut expected = FIRST_ITEMS.to_vec();
+    expected.extend([("Sack", 1); 6]);
     expected.push(("Apple", 12));
     let expected = expected.into_iter();
     let expected: Vec<_> = expected

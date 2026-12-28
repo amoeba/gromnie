@@ -1,9 +1,5 @@
-//! What clothes look like on whoever wears them.
-//!
-//! They're items that the character wears. Where those cover nothing, it's what
-//! the player chose at creation (`LookTable::outfit`).
-//! TODO: make those items too, that new characters start with. Then a character
-//! without clothes has none on.
+//! What clothes look like on whoever wears them. They're items, also those that the
+//! player chose at creation.
 
 use std::collections::BTreeMap;
 
@@ -26,7 +22,14 @@ pub struct Clothing {
     /// The parts of the body that it covers, by the setup of the wearer.
     pub fits: BTreeMap<u32, Changes>,
     /// By palette template.
-    pub colors: BTreeMap<u32, Vec<Dye>>,
+    pub colors: BTreeMap<u32, Color>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Color {
+    /// The icon of such an item, or 0 if it has none of its own.
+    pub icon: u32,
+    pub dyes: Vec<Dye>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,27 +79,14 @@ impl Worn {
     }
 }
 
-/// The clothes among a character's items that it wears, in the same order
-/// whatever order the items are in.
+/// The clothes among a character's items that it wears, whatever order the items are in.
+/// The lowest layer comes first.
 pub(crate) fn worn_clothes(items: &[Item]) -> Vec<Worn> {
     let worn = items.iter().filter(|item| item.worn_in().is_some());
     let clothes = worn.filter_map(|item| Worn::of(&item.stack.definition));
     let mut clothes: Vec<_> = clothes.collect();
     clothes.sort_by_key(|worn| (worn.coverage.bits(), worn.clothing_id));
     clothes
-}
-
-/// Put `clothes` on instead of the parts of an `outfit` that are in the same
-/// place. The lowest layer comes first.
-pub(crate) fn dress(outfit: Vec<Worn>, clothes: &[Worn]) -> Vec<Worn> {
-    let is_free = |garment: &Worn| {
-        let mut clothes = clothes.iter();
-        !clothes.any(|worn| worn.coverage.intersects(garment.coverage))
-    };
-    let mut worn: Vec<_> = outfit.into_iter().filter(is_free).collect();
-    worn.extend(clothes);
-    worn.sort_by_key(|worn| worn.coverage.bits());
-    worn
 }
 
 /// The palette of clothes that nobody wears. Every Cloth Cap had this one in the retail
@@ -149,7 +139,8 @@ impl Clothing {
                     ranges: ranges.collect::<Result<_, _>>()?,
                 });
             }
-            colors.insert(*template, dyes);
+            let icon = color.icon_id;
+            colors.insert(*template, Color { icon, dyes });
         }
         Ok(Self {
             fits: fits.collect(),
@@ -165,8 +156,8 @@ impl Clothing {
             return;
         };
         description.change(changes);
-        let dyes = self.colors.get(&worn.palette_template);
-        for dye in dyes.into_iter().flatten() {
+        let color = self.colors.get(&worn.palette_template);
+        for dye in color.iter().flat_map(|color| &color.dyes) {
             let Some(palette) = worn.hue.palette(&dye.palettes) else {
                 continue;
             };
@@ -217,22 +208,6 @@ mod tests {
         assert!(!is_helm(CoverageMask::CHEST));
     }
 
-    #[test]
-    fn clothes_replace_what_is_in_their_place_and_go_under_higher_layers() {
-        let trousers = CoverageMask::ABDOMEN_UNDERWEAR | CoverageMask::LOWER_LEGS_UNDERWEAR;
-        let outfit = vec![worn(trousers, 1), worn(CoverageMask::FEET, 2)];
-        let layers = |clothes: &[Worn]| -> Vec<u32> {
-            let worn = dress(outfit.clone(), clothes);
-            worn.iter().map(|worn| worn.clothing_id).collect()
-        };
-        assert_eq!(layers(&[]), [1, 2]);
-        // Other trousers are still under the shoes, and leggings over trousers.
-        assert_eq!(layers(&[worn(trousers, 3)]), [3, 2]);
-        let leggings = worn(CoverageMask::LOWER_LEGS, 4);
-        assert_eq!(layers(&[leggings]), [1, 4, 2]);
-        assert_eq!(layers(&[worn(CoverageMask::FEET, 5), leggings]), [1, 4, 5]);
-    }
-
     fn table(offset: u32, num_colors: u32) -> ClothingTable {
         let part = CloObjectEffect {
             part_index: 9,
@@ -243,7 +218,7 @@ mod tests {
             }],
         };
         let color = CloSubPalEffect {
-            icon_id: 0,
+            icon_id: 0x0600_0FF0,
             sub_palettes: vec![CloSubPalette {
                 palette_set: 0x0F00_0001,
                 ranges: vec![CloSubPaletteRange { offset, num_colors }],
@@ -277,10 +252,13 @@ mod tests {
             .into(),
             colors: [(
                 93,
-                vec![Dye {
-                    palettes: vec![0x0400_0001, 0x0400_0002],
-                    ranges: vec![(40, 24)],
-                }],
+                Color {
+                    icon: 0x0600_0FF0,
+                    dyes: vec![Dye {
+                        palettes: vec![0x0400_0001, 0x0400_0002],
+                        ranges: vec![(40, 24)],
+                    }],
+                },
             )]
             .into(),
         };
@@ -290,7 +268,7 @@ mod tests {
     #[test]
     fn a_length_of_0_is_the_whole_palette() {
         let clothing = read(&table(0, 2048)).unwrap();
-        assert_eq!(clothing.colors[&93][0].ranges, [(0, 0)]);
+        assert_eq!(clothing.colors[&93].dyes[0].ranges, [(0, 0)]);
     }
 
     #[test]

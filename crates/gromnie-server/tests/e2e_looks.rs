@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 use common::{TestServer, temp_data_dir};
+use gromnie_server_core::items::definitions::clothing_ids;
 
 const NOTICE: &str = "characters have plain looks";
 
@@ -80,7 +81,10 @@ fn a_real_client_portal_is_imported() {
     assert!(worked, "{said}");
     let statements = std::fs::read_to_string(&sql).unwrap();
     assert_eq!(statements.matches("INSERT INTO looks ").count(), 26);
-    assert_eq!(statements.matches("INSERT INTO clothing ").count(), 42);
+    assert_eq!(
+        statements.matches("INSERT INTO clothing ").count(),
+        clothing_ids().len()
+    );
     // What the Pathwardens give away can't be picked for a new character.
     for id in [
         0x1000_00A5,

@@ -18,7 +18,7 @@ use common::houses::*;
 use common::items::read;
 use common::*;
 use gromnie_server_core::fixtures::temporary;
-use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::clothing::{Clothing, Color, Dye};
 use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::monsters::MonsterRecord;
 use gromnie_server_core::store::Store;
@@ -251,7 +251,14 @@ fn cap() -> Tables {
     };
     let cap = Clothing {
         fits: [(0x0200_00D3, changes)].into(),
-        colors: [(18, vec![dye])].into(),
+        colors: [(
+            18,
+            Color {
+                icon: 0,
+                dyes: vec![dye],
+            },
+        )]
+        .into(),
     };
     Tables {
         clothing: [(0x1000_0009, cap)].into(),

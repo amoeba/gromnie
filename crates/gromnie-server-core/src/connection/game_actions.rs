@@ -14,11 +14,8 @@ use super::world_entry::{
     EVENT_COMMUNICATION_WEENIE_ERROR, EVENT_COMMUNICATION_WEENIE_ERROR_WITH_STRING,
     encode_weenie_error, encode_weenie_error_with_string, push_u16, write_string16l, write_u32s,
 };
-use crate::bows;
-use crate::components;
 use crate::experience::CharacterStats;
-use crate::items::definitions::starting_weapon;
-use crate::items::starting_items;
+use crate::items::starting::starting;
 use crate::name::format_character_name;
 use crate::options::{ACCEPT_ALL_INVITATIONS, ClientOptions, SHARE_LOOT, SHOW_HELM};
 use crate::protocol;
@@ -644,7 +641,7 @@ impl Connection {
                 outputs.extend(self.build_char_gen_refusal(CharGenResponseType::NameBanned));
                 return;
             };
-            let Some(looks) = parsed.looks else {
+            let Some((looks, chosen)) = parsed.looks else {
                 self.log(&format!(
                     "CHARGEN_REJECTED: {name:?} with heritage {} and gender {}",
                     parsed.heritage_group, parsed.gender
@@ -700,11 +697,12 @@ impl Connection {
                 heritage_group: parsed.heritage_group,
                 gender: parsed.gender,
             };
-            let everyones = starting_items(parsed.heritage_group);
-            let mages = components::starting(&stats.skills);
-            let archers = bows::starting(parsed.heritage_group, &stats.skills);
-            let fighters = Vec::from_iter(starting_weapon(&stats.skills));
-            let items = [everyones, &mages, &archers, &fighters].concat();
+            let Ok(clothes) = self.new_clothes(setup, &chosen).await else {
+                outputs.extend(self.build_char_gen_refusal(CharGenResponseType::Corrupt0x0006));
+                return;
+            };
+            let gear = starting(parsed.heritage_group, &stats.skills);
+            let items = [clothes, gear].concat();
             self.remove_deleted().await; // They could have the name.
             let created =
                 self.store

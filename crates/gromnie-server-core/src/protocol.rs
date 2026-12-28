@@ -36,7 +36,7 @@ use asheron_rs::writers::{ACWritable, write_string};
 
 use crate::experience::ATTRIBUTES_COUNT;
 use crate::fellowship::Action;
-use crate::looks::Looks;
+use crate::looks::{ChosenClothes, Looks};
 use crate::squelch;
 use crate::towns::StartingTown;
 
@@ -1381,7 +1381,7 @@ pub struct ParsedCharGenResult {
     /// The attributes that it chose, in the order of `CharacterStats::attributes`.
     pub attributes: [u32; ATTRIBUTES_COUNT],
     /// `None` if there's no such heritage or gender.
-    pub looks: Option<Looks>,
+    pub looks: Option<(Looks, ChosenClothes)>,
     /// `None` if there's no such town.
     pub starting_town: Option<StartingTown>,
 }

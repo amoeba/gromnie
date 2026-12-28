@@ -7,9 +7,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use asheron_rs::enums::{
-    HeritageGroup, NetAuthType, PacketHeaderFlags, SkillAdvancementClass, SkillId,
-};
+use asheron_rs::enums::{NetAuthType, PacketHeaderFlags};
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::contracts::{ContractRecord, Tracked};
@@ -573,8 +571,8 @@ async fn character_creation_sends_roster() {
         t.codes(&replies),
         vec![
             0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0, 0xF7B0,
-            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0xF745, 0x2CF,
-            0x2CF
+            0xF7B0, 0xF7E0, 0x2CD, 0xF746, 0xF745, 0xF748, 0xF745, 0xF745, 0xF745, 0xF745, 0xF745,
+            0xF745, 0xF7B0, 0x2CF, 0x2CF
         ]
     );
     let has_token = messages(&replies).iter().any(|(opcode, payload)| {
@@ -582,75 +580,6 @@ async fn character_creation_sends_roster() {
             && payload.windows(16).any(|name| name == b"Pathwarden Token")
     });
     assert!(has_token, "one of the starting items");
-}
-
-/// Create a character of this heritage with these skills. Returns the class and amount of
-/// what it has besides what everyone starts with.
-async fn starting_gear(heritage: u32, skills: &[SkillId]) -> Vec<(u32, u32)> {
-    let store = Arc::new(MemoryStore::new());
-    let mut t = TestConn::with_store(store.clone());
-    t.handle(&login_request_datagram("flow-gear", "pw")).await;
-    t.handle(&connect_response_datagram(1)).await;
-    let name = "Novice";
-    let mut payload = chargen_payload_with_setup("flow-gear", name, heritage, 1);
-    let first = payload.len() - string_bytes(name).len() - 4 * 4 - 55 * 4;
-    for skill in skills {
-        let at = first + 4 * skill.clone() as usize;
-        let trained = SkillAdvancementClass::Trained as u32;
-        payload[at..at + 4].copy_from_slice(&trained.to_le_bytes());
-    }
-    let replies = t.handle(&c2s_fragment(0xF656, &payload)).await;
-    assert_eq!(t.codes(&replies), [0xF643, 0xF658]);
-    let items = store.list_items(FIRST_ID).await.unwrap();
-    let mut items: Vec<_> = items.iter().map(|it| (it.class, it.amount)).collect();
-    let everyones = [(258, 5), (259, 5), (273, 100), (33613, 1)];
-    assert_eq!(items[..4], everyones);
-    items.split_off(4)
-}
-
-/// As in ACE's `starterGear.json`. Retail's new characters had as many scarabs and tapers
-/// for one school.
-#[tokio::test]
-async fn new_mages_start_with_what_their_spells_need() {
-    let gear = starting_gear(1, &[SkillId::LifeMagic, SkillId::WarMagic]).await;
-    // A wand, both foci, scarabs and tapers
-    let expected = [(12748, 1), (15270, 1), (691, 10), (20631, 50), (15271, 1)];
-    assert_eq!(gear, expected);
-}
-
-/// As in ACE's `starterGear.json`. In the captures, 75 characters of nine heritages had a
-/// training weapon, and always this one. None was Umbraen (`Shadowbound`) or Penumbraen.
-#[tokio::test]
-async fn new_archers_start_with_the_weapon_of_their_heritage() {
-    let bow = vec![(12741, 1), (31717, 250)];
-    let crossbow = vec![(12749, 1), (31716, 250)];
-    let atlatl = vec![(12746, 1), (31715, 250)];
-    let archer = [SkillId::MissleWeapons];
-    for (heritage, gear) in [
-        (HeritageGroup::Aluvian, bow.clone()),
-        (HeritageGroup::Sho, bow.clone()),
-        (HeritageGroup::Empyrean, bow),
-        (HeritageGroup::Viamontian, crossbow.clone()),
-        (HeritageGroup::Shadowbound, crossbow.clone()),
-        (HeritageGroup::Gearknight, crossbow.clone()),
-        (HeritageGroup::Penumbraen, crossbow),
-        (HeritageGroup::Gharundim, atlatl.clone()),
-        (HeritageGroup::Tumerok, atlatl.clone()),
-        (HeritageGroup::Lugian, atlatl.clone()),
-        (HeritageGroup::Undead, atlatl),
-    ] {
-        assert_eq!(starting_gear(heritage as u32, &archer).await, gear);
-    }
-    assert_eq!(starting_gear(1, &[]).await, []);
-}
-
-/// As in ACE's `starterGear.json`: a Training Spadone, whatever the heritage.
-#[tokio::test]
-async fn those_who_fight_with_two_hands_start_with_a_weapon_for_that() {
-    for heritage in [HeritageGroup::Aluvian, HeritageGroup::Undead] {
-        let gear = starting_gear(heritage as u32, &[SkillId::TwoHandedCombat]).await;
-        assert_eq!(gear, [(41512, 1)]);
-    }
 }
 
 #[tokio::test]

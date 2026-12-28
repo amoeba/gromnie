@@ -30,11 +30,6 @@ pub struct Looks {
     pub eye_color: u32,
     pub skin_hue: Option<Hue>,
     pub hair_hue: Option<Hue>,
-    /// Its style is `u32::MAX` for no hat.
-    pub hat: Garment,
-    pub shirt: Garment,
-    pub trousers: Garment,
-    pub shoes: Garment,
     /// Whether the player turned off what's special about the heritage, which only
     /// the barber can do: the crown of an Umbraen or Penumbraen, the flames of an
     /// Undead, or that an Empyrean floats. It does nothing for others.
@@ -42,8 +37,19 @@ pub struct Looks {
     pub without_effect: bool,
 }
 
+/// The clothes that the client sent along with the looks. A new character gets them as
+/// items: see `LookTable::clothes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChosenClothes {
+    /// Its style is `u32::MAX` for no hat.
+    pub hat: Garment,
+    pub shirt: Garment,
+    pub trousers: Garment,
+    pub shoes: Garment,
+}
+
 /// Something to wear. Like the rest, its numbers can be anything.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Garment {
     pub style: u32,
     /// Its color: the palette template itself, not a place in the client's list
@@ -90,7 +96,7 @@ impl Looks {
         gender: u32,
         styles: [u32; 14],
         hues: [u64; 6],
-    ) -> Option<Self> {
+    ) -> Option<(Self, ChosenClothes)> {
         if !matches!((heritage, gender), (1..=13, 1..=2)) {
             return None;
         }
@@ -113,7 +119,7 @@ impl Looks {
             palette_template,
             hue,
         };
-        Some(Self {
+        let looks = Self {
             eyes,
             nose,
             mouth,
@@ -122,12 +128,15 @@ impl Looks {
             eye_color,
             skin_hue,
             hair_hue,
+            without_effect: false,
+        };
+        let clothes = ChosenClothes {
             hat: garment(hat, hat_color, hat_hue),
             shirt: garment(shirt, shirt_color, shirt_hue),
             trousers: garment(trousers, trousers_color, trousers_hue),
             shoes: garment(shoes, shoes_color, shoes_hue),
-            without_effect: false,
-        })
+        };
+        Some((looks, clothes))
     }
 }
 

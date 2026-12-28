@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::Looks;
-use super::clothing::{Clothing, ClothingTables, Worn, dress};
+use super::clothing::{Clothing, ClothingTables, Worn};
 use super::tables::{Look, LookTable};
 use crate::appearance::CharacterSetup;
 
@@ -17,21 +17,19 @@ pub(crate) struct Wardrobe {
     pub(crate) looks: Option<Looks>,
     /// What they could choose from, if the operator imported that.
     pub(crate) table: Option<LookTable>,
-    /// What the character wears, apart from the clothes that the player chose.
+    /// What the character wears. The lowest layer comes first.
     pub(crate) clothes: Vec<Worn>,
     /// The player doesn't want anyone to see what's on the character's head.
     pub(crate) hides_helm: bool,
     /// The clothing that was loaded, by ID. It's `None` if the operator didn't import
-    /// it. There's never more than there are kinds of items and choices.
+    /// it. There's never more than there are kinds of items.
     clothing: BTreeMap<u32, Option<Clothing>>,
 }
 
 impl Wardrobe {
-    /// The clothing to load before the character can wear `clothes` with these
-    /// `looks`, or take any of them off.
-    pub(crate) fn missing(&self, looks: &Looks, table: &LookTable, clothes: &[Worn]) -> Vec<u32> {
-        let outfit = table.outfit(looks);
-        let ids = outfit.iter().chain(clothes).map(|worn| worn.clothing_id);
+    /// The clothing to load before the character can wear `clothes`.
+    pub(crate) fn missing(&self, clothes: &[Worn]) -> Vec<u32> {
+        let ids = clothes.iter().map(|worn| worn.clothing_id);
         let mut ids: Vec<u32> = ids.filter(|id| !self.clothing.contains_key(id)).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -49,7 +47,7 @@ impl Wardrobe {
     /// what players can choose from. It goes without clothes that weren't imported.
     pub(crate) fn look(&self, setup: CharacterSetup) -> Option<Arc<Look>> {
         let (looks, table) = (self.looks.as_ref()?, self.table.as_ref()?);
-        let worn = dress(table.outfit(looks), &self.clothes).into_iter();
+        let worn = self.clothes.iter().copied();
         let worn: Vec<_> = worn
             .filter(|worn| !(self.hides_helm && worn.is_helm()))
             .filter_map(|worn| Some((worn, self.clothing.get(&worn.clothing_id)?.as_ref()?)))

@@ -25,7 +25,7 @@ use common::allegiance::events;
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::looks::clothing::{Clothing, Dye};
+use gromnie_server_core::looks::clothing::{Clothing, Color, Dye};
 use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::skills;
@@ -1027,10 +1027,13 @@ async fn an_arrow_has_its_colors_in_flight() {
         fits: [(0x0200_0124, Changes::default())].into(),
         colors: [(
             4,
-            vec![Dye {
-                palettes: vec![0x0400_0BF6],
-                ranges: vec![(0, 0)],
-            }],
+            Color {
+                icon: 0,
+                dyes: vec![Dye {
+                    palettes: vec![0x0400_0BF6],
+                    ranges: vec![(0, 0)],
+                }],
+            },
         )]
         .into(),
     };

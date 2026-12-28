@@ -72,26 +72,25 @@ pub(crate) fn has_all(inventory: &Inventory, school: u32) -> bool {
         && COMPONENTS.iter().all(|it| inventory.can_use(it.class))
 }
 
-/// What a new character with these skills has for casting spells. This is from ACE's
-/// `starterGear.json`. In retail captures from January 2017, new characters had 5 scarabs
-/// and 25 tapers too.
+/// The focuses that a new character with these skills has.
+pub(crate) fn foci(skills: &Skills) -> impl Iterator<Item = u32> {
+    let foci = FOCI.into_iter();
+    let known = foci.filter(|(skill, _)| skills.get(skill.clone() as u32).is_some());
+    known.map(|(_, class)| class)
+}
+
+/// What a new character with these skills has for casting spells. In the captures, those
+/// with several schools had as many scarabs and tapers as those with one. ACE gives as many
+/// again for each school.
 pub(crate) fn starting(skills: &Skills) -> Vec<NewItem> {
-    let foci = FOCI
-        .iter()
-        .filter(|(skill, _)| skills.get(skill.clone() as u32).is_some());
-    let foci: Vec<u32> = foci.map(|(_, class)| *class).collect();
-    let Some((first, others)) = foci.split_first() else {
-        return Vec::new();
-    };
-    let schools = foci.len() as u16; // There are only a few.
-    let one = |class| NewItem::new(class, 1);
-    let mut items = vec![
-        one(TRAINING_WAND),
-        one(*first),
-        NewItem::new(LEAD_SCARAB.class, 5 * schools),
-        NewItem::new(PRISMATIC_TAPER.class, 25 * schools),
-    ];
-    items.extend(others.iter().copied().map(one));
+    let mut items: Vec<_> = foci(skills).map(|class| NewItem::new(class, 1)).collect();
+    if !items.is_empty() {
+        items.extend([
+            NewItem::new(TRAINING_WAND, 1),
+            NewItem::new(LEAD_SCARAB.class, 5),
+            NewItem::new(PRISMATIC_TAPER.class, 25),
+        ]);
+    }
     items
 }
 
@@ -125,8 +124,8 @@ mod tests {
         for (_, class) in FOCI {
             assert!(find(class).unwrap().takes_pack_slot());
         }
-        // The most that a new character can have
-        for (component, amount) in COMPONENTS.iter().zip([20, 100]) {
+        // What a new character has
+        for (component, amount) in COMPONENTS.iter().zip([5, 25]) {
             assert!(Stack::new(find(component.class).unwrap(), amount).is_some());
         }
         assert!(find(TRAINING_WAND).is_some());

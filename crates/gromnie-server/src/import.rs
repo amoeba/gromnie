@@ -258,8 +258,8 @@ mod tests {
         found
     }
 
-    fn only_choices(client_portal: &Path) -> Result<Tables, String> {
-        looks(client_portal, &BTreeSet::new())
+    fn all_looks(client_portal: &Path) -> Result<Tables, String> {
+        looks(client_portal, &BTreeSet::from([HAT]))
     }
 
     #[test]
@@ -272,12 +272,12 @@ mod tests {
             palette_set(HAIR_COLORS, &[0x0400_0200]),
             hat(0x0200_0001),
         ];
-        let tables = import("whole", &data_file(PORTAL, &files), only_choices).unwrap();
+        let tables = import("whole", &data_file(PORTAL, &files), all_looks).unwrap();
         let hat = &tables.clothing[&HAT];
         assert_eq!(hat.fits[&0x0200_0001].parts, [(16, 0x0100_0007)]);
         let textures = &hat.fits[&0x0200_0001].textures;
         assert_eq!(textures, &[(16, 0x0500_0001, 0x0500_0002)]);
-        assert_eq!(hat.colors[&2][0].palettes, [0x0400_0200]);
+        assert_eq!(hat.colors[&2].dyes[0].palettes, [0x0400_0200]);
         assert_eq!(tables.looks.len(), 26);
         for ((heritage, gender), table) in tables.looks {
             assert_eq!(table.base_palette, heritage * 10 + gender);
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn missing_files_are_named() {
         let files = [character_generator(), palette_set(SKINS, &[1])];
-        let err = import("missing", &data_file(PORTAL, &files), only_choices).unwrap_err();
+        let err = import("missing", &data_file(PORTAL, &files), all_looks).unwrap_err();
         assert!(err.contains("0x0F000002"), "{err}");
     }
 
@@ -300,7 +300,7 @@ mod tests {
         let root = data[0x160..0x164].to_vec();
         let start = u32::from_le_bytes([root[0], root[1], root[2], root[3]]) as usize;
         data[start + 4..start + 8].copy_from_slice(&root); // The first branch
-        let err = import("loop", &data, only_choices).unwrap_err();
+        let err = import("loop", &data, all_looks).unwrap_err();
         assert!(err.contains("circles"), "{err}");
     }
 

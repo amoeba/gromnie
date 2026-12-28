@@ -6,19 +6,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use asheron_rs::dat::{self, CharGenLooks, ClothingTable, GearCG, PaletteSet, SexCG};
-use asheron_rs::enums::{CoverageMask, HeritageGroup};
+use asheron_rs::enums::{EquipMask, HeritageGroup};
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use serde::{Deserialize, Serialize};
 
 use super::clothing::{Clothing, ClothingTables, Worn};
-use super::{Garment, Looks};
+use super::{ChosenClothes, Hue, Looks};
 use crate::appearance::CharacterSetup;
+use crate::items::own::{Own, Values};
+use crate::items::{Definition, NewItem};
 
 /// All that's imported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tables {
     pub looks: LookTables,
-    /// Everything that `looks` refers to.
+    /// How items look, by the ID of the file that says so.
     pub clothing: ClothingTables,
 }
 
@@ -52,14 +54,44 @@ pub struct LookTable {
     pub eyes: Vec<Eyes>,
     pub noses: Vec<Changes>,
     pub mouths: Vec<Changes>,
-    /// Clothing, by ID. Those who don't get any clothes have none.
-    pub hats: Vec<u32>,
-    pub shirts: Vec<u32>,
-    pub trousers: Vec<u32>,
-    pub shoes: Vec<u32>,
+    /// What kinds of items the clothes are that a new character can have. Those who don't
+    /// get any have none here.
+    pub hat_classes: Vec<u32>,
+    pub shirt_classes: Vec<u32>,
+    pub trousers_classes: Vec<u32>,
+    pub shoes_classes: Vec<u32>,
     /// Palette templates, which players choose themselves instead of a place in
     /// this list.
     pub clothing_colors: Vec<u32>,
+}
+
+/// A garment that a player chose for a new character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Dyed {
+    pub(crate) class: u32,
+    pub(crate) palette_template: u32,
+    pub(crate) hue: Hue,
+}
+
+impl Dyed {
+    /// As a new item that's worn. `looks` has what such items look like. `None` if nobody
+    /// can wear it.
+    pub(crate) fn item(&self, definition: &Definition, looks: &ClothingTables) -> Option<NewItem> {
+        let look = definition.clothing_id.and_then(|id| looks.get(&id));
+        let color = look.and_then(|look| look.colors.get(&self.palette_template));
+        // Icons of items go without their type.
+        let icon = color.map(|color| color.icon & 0xFF_FFFF);
+        Some(NewItem {
+            own: Own::new(Values {
+                palette: Some(self.palette_template),
+                shade: Some(self.hue.get() as f32),
+                icon: icon.filter(|icon| *icon != 0),
+                ..Values::default()
+            }),
+            worn_in: Some(EquipMask::from_bits_retain(definition.slots?)),
+            ..NewItem::new(self.class, 1)
+        })
+    }
 }
 
 /// Hair along with the head. Some heritages choose their whole body with it.
@@ -140,45 +172,31 @@ impl LookTable {
                 .iter()
                 .map(|m| (&m.obj_desc).into())
                 .collect(),
-            hats: clothing(&sex.headgear),
-            shirts: clothing(&sex.shirts),
-            trousers: clothing(&sex.pants),
-            shoes: clothing(&sex.footwear),
+            hat_classes: classes(&sex.headgear),
+            shirt_classes: classes(&sex.shirts),
+            trousers_classes: classes(&sex.pants),
+            shoes_classes: classes(&sex.footwear),
             clothing_colors: sex.clothing_colors.clone(),
         })
     }
 
-    /// The clothes in `looks`, without those that nobody can choose. The order says
-    /// nothing: `clothing::dress` puts them in layers, along with what's worn.
-    ///
-    /// They cover what retail's Cloth Cap, Pants, Shirt and Shoes did.
-    /// TODO: other items for the same slots covered something else: in retail's
-    /// world, a doublet was below the trousers.
-    pub(crate) fn outfit(&self, looks: &Looks) -> Vec<Worn> {
-        let shirt = CoverageMask::CHEST_UNDERWEAR
-            | CoverageMask::UPPER_ARMS_UNDERWEAR
-            | CoverageMask::LOWER_ARMS_UNDERWEAR;
-        let trousers = CoverageMask::ABDOMEN_UNDERWEAR
-            | CoverageMask::UPPER_LEGS_UNDERWEAR
-            | CoverageMask::LOWER_LEGS_UNDERWEAR;
-        let worn = |coverage, choices: &[u32], garment: &Garment| {
+    /// The garments among `chosen` that exist, as items: their classes and colors.
+    pub(crate) fn clothes(&self, chosen: &ChosenClothes) -> Vec<Dyed> {
+        let choices = [
+            (&self.hat_classes, &chosen.hat),
+            (&self.shirt_classes, &chosen.shirt),
+            (&self.trousers_classes, &chosen.trousers),
+            (&self.shoes_classes, &chosen.shoes),
+        ];
+        let dyed = choices.into_iter().filter_map(|(classes, garment)| {
             let color = garment.palette_template;
-            Some(Worn {
-                coverage,
-                clothing_id: *pick(choices, garment.style)?,
+            Some(Dyed {
+                class: *pick(classes, garment.style)?,
                 palette_template: self.clothing_colors.contains(&color).then_some(color)?,
                 hue: garment.hue?,
             })
-        };
-        [
-            worn(CoverageMask::HEAD, &self.hats, &looks.hat),
-            worn(trousers, &self.trousers, &looks.trousers),
-            worn(shirt, &self.shirts, &looks.shirt),
-            worn(CoverageMask::FEET, &self.shoes, &looks.shoes),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        });
+        dyed.collect()
     }
 
     /// What `looks` looks like in the clothes `worn`, or `None` if nobody can
@@ -231,8 +249,8 @@ impl Eyes {
     }
 }
 
-fn clothing(garments: &[GearCG]) -> Vec<u32> {
-    garments.iter().map(|g| g.clothing_table).collect()
+fn classes(garments: &[GearCG]) -> Vec<u32> {
+    garments.iter().map(|g| g.weenie_default).collect()
 }
 
 /// What's different from the setup, in the order that it's drawn. Changes
@@ -350,10 +368,10 @@ pub fn from_data_file(
                 .map_err(|err| format!("{} {}: {err}", group.name, sex.name))?;
             if !has_clothes(*heritage) {
                 for clothes in [
-                    &mut table.hats,
-                    &mut table.shirts,
-                    &mut table.trousers,
-                    &mut table.shoes,
+                    &mut table.hat_classes,
+                    &mut table.shirt_classes,
+                    &mut table.trousers_classes,
+                    &mut table.shoes_classes,
                 ] {
                     clothes.clear();
                 }
@@ -366,12 +384,7 @@ pub fn from_data_file(
     if tables.looks.keys().copied().collect::<BTreeSet<_>>() != expected {
         return Err("it doesn't have the heritages that it should".into());
     }
-    let clothes: BTreeSet<_> = (tables.looks.values())
-        .flat_map(|table| [&table.hats, &table.shirts, &table.trousers, &table.shoes])
-        .flatten()
-        .copied()
-        .collect();
-    for id in clothes.union(items).copied() {
+    for id in items.iter().copied() {
         let clothes = Clothing::from_data_file(&clothing(id)?, &mut palette_set)
             .map_err(|err| format!("the clothing 0x{id:08X}: {err}"))?;
         tables.clothing.insert(id, clothes);
@@ -439,14 +452,14 @@ mod tests {
             obj_desc: description(0x0500_0007, None),
             ..Default::default()
         }];
-        let gear = |clothing_table| GearCG {
-            clothing_table,
+        let gear = |weenie_default| GearCG {
+            weenie_default,
             ..Default::default()
         };
-        sex.headgear = vec![gear(0x1000_0001)];
-        sex.shirts = vec![gear(0x1000_0002), gear(0x1000_0003)];
-        sex.pants = vec![gear(0x1000_0004)];
-        sex.footwear = vec![gear(0x1000_0005)];
+        sex.headgear = vec![gear(1)];
+        sex.shirts = vec![gear(2), gear(3)];
+        sex.pants = vec![gear(4)];
+        sex.footwear = vec![gear(5)];
         sex.clothing_colors = vec![2, 93];
         sex
     }
@@ -469,7 +482,6 @@ mod tests {
         })
     }
 
-    /// A hauberk that nobody can choose at creation.
     fn items() -> BTreeSet<u32> {
         [0x1000_0001, 0x1000_0006].into()
     }
@@ -483,7 +495,7 @@ mod tests {
         let Tables { looks, clothing } =
             from_data_file(&everyone(), &items(), palette_set, clothing).unwrap();
         assert_eq!(looks.len(), 26);
-        assert!(clothing.into_keys().eq(0x1000_0001..=0x1000_0006));
+        assert!(clothing.into_keys().eq(items()));
         let texture = |new| Changes {
             textures: vec![(16, 0x0500_0001, new)],
             parts: Vec::new(),
@@ -514,16 +526,21 @@ mod tests {
             }],
             noses: vec![texture(0x0500_0006)],
             mouths: vec![texture(0x0500_0007)],
-            hats: vec![0x1000_0001],
-            shirts: vec![0x1000_0002, 0x1000_0003],
-            trousers: vec![0x1000_0004],
-            shoes: vec![0x1000_0005],
+            hat_classes: vec![1],
+            shirt_classes: vec![2, 3],
+            trousers_classes: vec![4],
+            shoes_classes: vec![5],
             clothing_colors: vec![2, 93],
         };
         assert_eq!(looks[&(11, 2)], expected);
         for heritage in [6, 12, 13] {
             let table = &looks[&(heritage, 1)];
-            let clothes = [&table.hats, &table.shirts, &table.trousers, &table.shoes];
+            let clothes = [
+                &table.hat_classes,
+                &table.shirt_classes,
+                &table.trousers_classes,
+                &table.shoes_classes,
+            ];
             assert!(
                 clothes.iter().all(|clothes| clothes.is_empty()),
                 "{heritage}"

@@ -9,7 +9,8 @@ use asheron_rs::enums::MaterialType;
 
 use super::Definition;
 
-/// These values are its own. The first three replace those of its definition.
+/// These values are its own. The first three, and those of its color, replace those of its
+/// definition.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
     pub value: Option<u32>,
@@ -30,15 +31,21 @@ pub struct Values {
     pub since: Option<u32>,
     /// How often it was tinkered.
     pub tinkers: Option<u32>,
+    /// Its color: which one of those in its clothing file, which shade of that from 0 to 1,
+    /// and the icon that goes with it.
+    pub palette: Option<u32>,
+    pub shade: Option<f32>,
+    pub icon: Option<u32>,
     /// The name of the player who did it last.
     pub tinkerer: Option<Arc<str>>,
 }
 
 const TINKERER: &str = "tinkerer";
+const SHADE: &str = "shade";
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 10] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 12] {
         [
             ("value", &mut self.value),
             ("armor", &mut self.armor),
@@ -50,6 +57,8 @@ impl Values {
             ("mana", &mut self.mana),
             ("since", &mut self.since),
             ("tinkers", &mut self.tinkers),
+            ("palette", &mut self.palette),
+            ("icon", &mut self.icon),
         ]
     }
 
@@ -60,6 +69,14 @@ impl Values {
             let (name, number) = part.split_once('=')?;
             if name == TINKERER {
                 if number.is_empty() || values.tinkerer.replace(number.into()).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            if name == SHADE {
+                let shade = number.parse().ok();
+                let shade = shade.filter(|shade| (0.0..=1.0).contains(shade))?;
+                if values.shade.replace(shade).is_some() {
                     return None;
                 }
                 continue;
@@ -77,6 +94,9 @@ impl Values {
         let values = self.named().into_iter();
         let there = values.filter_map(|(name, value)| Some(format!("{name}={}", (*value)?)));
         let mut there: Vec<_> = there.collect();
+        if let Some(shade) = self.shade {
+            there.push(format!("{SHADE}={shade}"));
+        }
         if let Some(name) = &self.tinkerer {
             there.push(format!("{TINKERER}={name}"));
         }
@@ -142,6 +162,9 @@ impl Own {
             value: own.value.unwrap_or(definition.value),
             armor: own.armor.or(definition.armor),
             damage: own.damage.or(definition.damage),
+            palette_template: own.palette.or(definition.palette_template),
+            shade: own.shade.or(definition.shade),
+            icon: own.icon.unwrap_or(definition.icon),
             ..definition.clone()
         })
     }
@@ -162,13 +185,15 @@ mod tests {
             armor: Some(150),
             mana: Some(0),
             tinkers: Some(1),
+            palette: Some(14),
+            shade: Some(0.261_146_9),
             tinkerer: Some("Ari Al'Dun".into()),
             ..Values::default()
         };
         let own = Own::new(values.clone()).unwrap();
         assert_eq!(
             &**own.text(),
-            "armor=150;mana=0;tinkers=1;tinkerer=Ari Al'Dun"
+            "armor=150;mana=0;tinkers=1;palette=14;shade=0.2611469;tinkerer=Ari Al'Dun"
         );
         assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
     }
@@ -182,6 +207,9 @@ mod tests {
             "tinkers=Ari",
             "tinkers=1;tinkers=2",
             "color=1",
+            "shade=NaN",
+            "shade=1.1",
+            "shade=0;shade=1",
         ] {
             assert_eq!(Own::parse(&text.into()), None, "{text}");
         }
