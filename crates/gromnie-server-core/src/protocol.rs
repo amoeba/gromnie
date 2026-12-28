@@ -909,6 +909,19 @@ pub fn parse_echo_request(datagram: &[u8]) -> Option<f32> {
     })
 }
 
+/// Whether all that a packet holds is how many bytes the client received, and
+/// in which interval. Like ACE, the server has no use for that.
+pub(crate) fn is_only_flow(datagram: &[u8]) -> bool {
+    let rest = PacketHeaderFlags::ENCRYPTED_CHECKSUM | PacketHeaderFlags::RETRANSMISSION;
+    safe_parse(|| {
+        let mut cursor = Cursor::new(datagram);
+        let packet = C2SPacket::read(&mut cursor).ok()?;
+        let whole = cursor.position() == datagram.len() as u64;
+        Some(whole && packet.flags.difference(rest) == PacketHeaderFlags::FLOW)
+    })
+    .unwrap_or(false)
+}
+
 /// Parse a received BlobFragments packet that holds one whole message.
 /// Returns (fragment_id, opcode, payload).
 pub fn parse_fragment(datagram: &[u8]) -> Option<(u32, u32, Vec<u8>)> {

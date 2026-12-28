@@ -7,7 +7,9 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use asheron_rs::enums::{HeritageGroup, NetAuthType, SkillAdvancementClass, SkillId};
+use asheron_rs::enums::{
+    HeritageGroup, NetAuthType, PacketHeaderFlags, SkillAdvancementClass, SkillId,
+};
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::client_packets::PacketSealer;
 use gromnie_server_core::contracts::{ContractRecord, Tracked};
@@ -1080,6 +1082,57 @@ async fn time_sync_ping_is_ignored_silently() {
     );
 }
 
+/// Many packets of retail clients held only this. They sent some of them again.
+#[tokio::test]
+async fn reports_of_received_bytes_are_ignored_silently() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-report", FIRST_ID).await;
+
+    // From a real client: it got 296 bytes by interval 0x86fe
+    let report = [0x28, 0x01, 0x00, 0x00, 0xfe, 0x86];
+    for flags in [FLOW, FLOW | RETRANSMISSION] {
+        let before = t.logs.lock().unwrap().len();
+        let replies = t.handle(&packet(flags, &report)).await;
+
+        assert!(replies.is_empty(), "these get no reply");
+        let logs = t.logs.lock().unwrap()[before..].to_vec();
+        assert!(
+            matches!(&logs[..], [line] if line.starts_with("INBOUND")),
+            "{flags:#x}: {logs:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_echo_request_with_a_report_of_received_bytes_is_answered() {
+    let mut t = TestConn::new();
+    enter_world_ready(&mut t, "flow-report-echo", FIRST_ID).await;
+
+    let body = [&1.5f32.to_le_bytes()[..], &[0x28, 1, 0, 0, 0xfe, 0x86]].concat();
+    let replies = t.handle(&packet(FLOW | ECHO_REQUEST, &body)).await;
+
+    assert_eq!(replies.len(), 1);
+    assert!(!t.log_contains("UNHANDLED_MESSAGE"));
+}
+
+#[tokio::test]
+async fn reports_of_received_bytes_that_make_no_sense_are_logged() {
+    for (flags, body) in [
+        (FLOW, &[0x28, 1, 0][..]),
+        (FLOW, &[0x28, 1, 0, 0, 0xfe, 0x86, 0][..]),
+        // This also asks for packet 3 again, which isn't supported yet
+        (
+            FLOW | REQUEST_RETRANSMIT,
+            &[1, 0, 0, 0, 3, 0, 0, 0, 0x28, 1, 0, 0, 0xfe, 0x86][..],
+        ),
+    ] {
+        let mut t = TestConn::new();
+        enter_world_ready(&mut t, "flow-odd-report", FIRST_ID).await;
+        assert!(t.handle(&packet(flags, body)).await.is_empty());
+        assert!(t.log_contains("UNHANDLED_MESSAGE"), "{flags:#x} {body:?}");
+    }
+}
+
 #[tokio::test]
 async fn unknown_vital_id_in_training_is_logged_and_rejected() {
     let mut t = TestConn::new();
@@ -1257,6 +1310,10 @@ async fn world_entry_sends_character_info_chat_channels_and_player_object() {
 
 const BLOB_FRAGMENTS: u32 = 0x4;
 const TIME_SYNC: u32 = 0x0100_0000;
+const FLOW: u32 = PacketHeaderFlags::FLOW.bits();
+const ECHO_REQUEST: u32 = PacketHeaderFlags::ECHO_REQUEST.bits();
+const RETRANSMISSION: u32 = PacketHeaderFlags::RETRANSMISSION.bits();
+const REQUEST_RETRANSMIT: u32 = PacketHeaderFlags::REQUEST_RETRANSMIT.bits();
 
 /// Whether each reply echoes the matching text, with none left over.
 fn echoes(replies: &[Vec<u8>], texts: &[&str]) -> bool {
