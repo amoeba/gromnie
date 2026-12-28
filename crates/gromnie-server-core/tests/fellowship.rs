@@ -49,6 +49,8 @@ const SQUELCH_CHARACTER: u32 = 0x58;
 const SQUELCH_ACCOUNT: u32 = 0x59;
 const FILTER: u32 = 0x5B;
 const RECALL: u32 = GameAction::CharacterTeleToLifestone as u32;
+const DIE: u32 = GameAction::CharacterSuicide as u32;
+const LOG_OFF: u32 = 0xF653;
 
 const FELLOW_CHANNEL: u32 = 0x800;
 
@@ -878,6 +880,38 @@ async fn whoever_is_doing_something_cannot_be_invited() {
     server.wait(16);
     friend.conn.wake().await;
     assert_eq!(joined(&leader.recruit(friend.id).await), friend.id);
+}
+
+#[tokio::test]
+async fn whoever_is_dying_or_leaving_cannot_be_invited() {
+    let server = Server::new();
+    let mut leader = server.enter("leader").await;
+    leader.create("Roadhouse").await;
+    let mut friend = server.enter("friend").await;
+    friend.set_option(ACCEPT_INVITATIONS, true).await;
+    friend.act(LOGIN_COMPLETE, 0).await;
+    let busy = [text("friend is busy.")];
+
+    // They say five lines, 3 seconds apart, then die, and are back a moment later.
+    friend.send(game_action(DIE, &[])).await;
+    for second in 0..=15 {
+        leader.pushed();
+        assert_eq!(leader.recruit(friend.id).await, busy, "{second}");
+        server.wait(1);
+        server.world.expire(server.now());
+        friend.pushed();
+    }
+    server.wait(5);
+    server.world.expire(server.now());
+    friend.pushed();
+    leader.pushed();
+    assert_eq!(joined(&leader.recruit(friend.id).await), friend.id);
+    friend.act(QUIT, 0).await;
+    leader.pushed();
+
+    friend.send(message(LOG_OFF, &[])).await;
+    leader.pushed();
+    assert_eq!(leader.recruit(friend.id).await, busy);
 }
 
 #[tokio::test]
