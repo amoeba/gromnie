@@ -47,7 +47,7 @@ async fn told(choice: Choice) -> ([u32; 6], [[u32; 2]; 3]) {
 }
 
 /// What Bow Hunters start with. Their coordination and quickness are the same, so the other one
-/// is a Swashbuckler. Vitals follow from endurance and self alone, and are full.
+/// is a Soldier. Vitals follow from endurance and self alone, and are full.
 #[tokio::test]
 async fn new_characters_have_the_attributes_that_they_chose() {
     for (attributes, vitals) in [
