@@ -38,7 +38,9 @@ impl Drop for TempDir {
 
 /// These in the place of the temporary ones, and then all others that come with the server.
 fn with_the_rest<const N: usize>(monsters: [MonsterRecord; N]) -> Vec<MonsterRecord> {
-    [monsters.to_vec(), all().split_off(temporary().len())].concat()
+    let mut monsters = [monsters.to_vec(), all().split_off(temporary().len())].concat();
+    monsters.sort_by_key(|monster| monster.id);
+    monsters
 }
 
 async fn monsters(store: &dyn Store) -> Vec<MonsterRecord> {
