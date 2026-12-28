@@ -360,12 +360,12 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. The last 16 aren't among them: 13 have to be
-/// learned from their scrolls. Nobody can cast Impenetrability II, which only items have, and
-/// no player can learn the two bolts of level II, which only monsters cast.
+/// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
+/// they have to be learned from their scrolls, or no player can cast them. The latter are those
+/// of level II: only monsters cast the two bolts, and only items have the others.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 35] {
+pub fn temporary() -> [SpellRecord; 41] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -406,6 +406,12 @@ pub fn temporary() -> [SpellRecord; 35] {
         (280, "Magic Yield Other I", Creature, Trained),
         (3, "Weakness Other I", Creature, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
+        (1328, "Strength Self II", Creature, Trained),
+        (1350, "Endurance Self II", Creature, Trained),
+        (1374, "Coordination Self II", Creature, Trained),
+        (1398, "Quickness Self II", Creature, Trained),
+        (1422, "Focus Self II", Creature, Trained),
+        (1446, "Willpower Self II", Creature, Trained),
         (59, "Acid Stream II", War, Trained),
         (65, "Shock Wave II", War, Trained),
     ]
@@ -445,7 +451,8 @@ pub fn temporary() -> [SpellRecord; 35] {
 /// for which there's nothing here, as none can learn them.
 ///
 /// For a spell that only items have, it's what the spell changes. In the captures, the armor of
-/// items with Impenetrability II was 50 better while it worked.
+/// items with Impenetrability II was 50 better while it worked, and clients were told that each
+/// attribute was 15 better.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreSelf};
@@ -517,6 +524,18 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 10.0,
             ..spell
         };
+    let of_items = |attribute: AttributeId, category: SpellCategory, spell| SpellRecord {
+        power: 50,
+        category: category as u16,
+        stat: (EnchantmentTypeFlags::ATTRIBUTE
+            | EnchantmentTypeFlags::SINGLE_STAT
+            | EnchantmentTypeFlags::ADDITIVE
+            | EnchantmentTypeFlags::BENEFICIAL)
+            .bits(),
+        stat_key: attribute as u32,
+        points: 15.0,
+        ..spell
+    };
     // For what makes someone take damage better or worse.
     const MULTIPLIES: EnchantmentTypeFlags = EnchantmentTypeFlags::FLOAT
         .union(EnchantmentTypeFlags::SINGLE_STAT)
@@ -565,6 +584,24 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             ..weakening(words, category, script, spell)
         };
     match spell.id {
+        1328 => of_items(AttributeId::Strength, SpellCategory::StrengthRaising, spell),
+        1350 => of_items(
+            AttributeId::Endurance,
+            SpellCategory::EnduranceRaising,
+            spell,
+        ),
+        1374 => of_items(
+            AttributeId::Coordination,
+            SpellCategory::CoordinationRaising,
+            spell,
+        ),
+        1398 => of_items(
+            AttributeId::Quickness,
+            SpellCategory::QuicknessRaising,
+            spell,
+        ),
+        1422 => of_items(AttributeId::Focus, SpellCategory::FocusRaising, spell),
+        1446 => of_items(AttributeId::Self_, SpellCategory::SelfRaising, spell),
         6 => SpellRecord {
             mana: 15,
             script: HEALTH_UP,

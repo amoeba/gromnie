@@ -32,12 +32,16 @@ const HUNTER_SHRETH: u32 = 4111;
 const WEST: u16 = 0x125;
 const EAST: u16 = 0x12B;
 
-/// The monsters of the cave, which stand still while they're calm.
+/// The monsters of the cave, which stand still while they're calm. They hit weakly, so that
+/// nobody dies by chance.
 fn shreths() -> Vec<MonsterRecord> {
     let mut monsters = all();
     monsters.retain(|monster| monster.cell >> 16 == u32::from(CAVE));
     for monster in &mut monsters {
         monster.idles.clear();
+        for attack in &mut monster.attacks {
+            attack.damage = 1.0;
+        }
     }
     monsters
 }

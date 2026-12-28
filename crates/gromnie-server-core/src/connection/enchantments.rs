@@ -99,7 +99,7 @@ impl Connection {
     }
 }
 
-fn layered(spell: u16, layer: u16) -> LayeredSpellId {
+pub(super) fn layered(spell: u16, layer: u16) -> LayeredSpellId {
     LayeredSpellId {
         id: SpellId(spell),
         layer,
@@ -107,7 +107,7 @@ fn layered(spell: u16, layer: u16) -> LayeredSpellId {
 }
 
 /// For a character that has been played for `age` seconds.
-fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
+pub(super) fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData {
     let Change { key, points, .. } = enchantment.change;
     let duration = f64::from(enchantment.duration);
     // Retail sent these for a spell without an end.
@@ -173,7 +173,6 @@ pub(super) fn vitae_to_client(percent: u8) -> EnchantmentData {
 pub(super) fn registry(enchantments: &Enchantments, age: u32) -> Option<EnchantmentRegistry> {
     let (factors, points): (Vec<_>, Vec<_>) = enchantments
         .spells()
-        .iter()
         .map(|it| to_client(it, age))
         .partition(|it| {
             let kind = it.stat_mod.type_;

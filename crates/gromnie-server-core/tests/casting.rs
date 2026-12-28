@@ -2220,6 +2220,45 @@ async fn casters_read_which_spell_of_a_category_works() {
     assert_eq!(now - then, 5, "a quarter of 20");
 }
 
+/// The helm has Focus Self II and Willpower Self II.
+#[tokio::test]
+async fn casters_read_how_their_spells_get_along_with_those_of_items() {
+    let store = MemoryStore::new().with_spells(spells(|spell| spell.loss = 0.0));
+    let items = [&COMPONENTS[..], &[(HELM, 1)]].concat();
+    let mut mage = Mage::with(wizard(), store, &items).await;
+    let me = mage.me;
+    let owned = mage.test.store.inner.list_items(me).await.unwrap();
+    let helm = owned.iter().find(|item| item.class == HELM).unwrap().id;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.cast(FOCUS, me).await;
+    mage.ari.wake().await;
+    mage.ari.wake().await;
+
+    let received = mage.ari.send(wear(helm, EquipMask::HEAD)).await;
+    let expected = [
+        "Pathwarden Helm cast Focus Self II on you, surpassing Focus Self I",
+        "Pathwarden Helm cast Willpower Self II on you",
+    ];
+    assert_eq!(texts(&received), expected);
+
+    // The caster's own spell begins again, but only the item's works.
+    let surpassed = "but it is surpassed by";
+    for (spell, text) in [
+        (
+            FOCUS,
+            format!("You cast Focus Self I on yourself, {surpassed} Focus Self II"),
+        ),
+        (
+            WILLPOWER,
+            format!("You cast Willpower Self I on yourself, {surpassed} Willpower Self II"),
+        ),
+    ] {
+        mage.cast(spell, me).await;
+        assert_eq!(texts(&mage.ari.wake().await), [text]);
+        mage.ari.wake().await;
+    }
+}
+
 /// Brogord's Axe
 const AXE: u32 = 5027;
 
