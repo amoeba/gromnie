@@ -167,7 +167,8 @@ Done in #517. Corpses with rare items, which retail didn't share (A), are left o
   in the captures can settle it.
 - **Data:** one or two lockpicks with a bonus and uses, like healing kits; a locked chest with a
   difficulty that can be picked.
-- **Leaves out:** doors, keys that others can make, practice for the skill.
+- **Doors** too: they're in scope as well.
+- **Leaves out:** keys that others can make, practice for the skill.
 - **Decided:** it's in scope (the maintainer's decision of 2026-12-28), and doesn't have to wait for 5.
 
 #### 7. Magic items
