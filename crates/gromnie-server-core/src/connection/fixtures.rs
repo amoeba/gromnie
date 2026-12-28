@@ -146,7 +146,8 @@ pub(super) fn describe(
         radar_enum: None,
         ..object.weenie_description
     };
-    let (body, desc) = (
+    let (looks, body, desc) = (
+        &mut object.object_description,
         &mut object.physics_description,
         &mut object.weenie_description,
     );
@@ -218,7 +219,7 @@ pub(super) fn describe(
             desc.value = Some(fixture.value);
             desc.burden = Some(fixture.burden as u16);
         }
-        Kind::Hook(hook) => hooks::describe_hook(fixture, *hook, hung, body, desc),
+        Kind::Hook(hook) => hooks::describe_hook(fixture, *hook, hung, looks, body, desc),
         Kind::Altar(altar) => {
             body.flags |= MOTION_TABLE | MOVEMENT | SOUND_TABLE;
             body.state |= PhysicsState::GRAVITY;
