@@ -137,7 +137,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
-| Spells on items | Action | `ItemQueryItemMana` |
+| Spells on items | Action | `ItemQueryItemMana`, `InventoryUseWithTargetEvent` |
 | Spells on items | Event | `ItemQueryItemManaResponse` |
 | Player trade | Action | `TradeOpenTradeNegotiations`, `TradeCloseTradeNegotiations`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade` |
 | Player trade | Event | `TradeRegisterTrade`, `TradeCloseTrade`, `TradeAddToTrade`, `TradeAcceptTrade`, `TradeDeclineTrade`, `TradeResetTrade`, `TradeTradeFailure`, `TradeClearTradeAcceptance`, `CommunicationTransientString` |

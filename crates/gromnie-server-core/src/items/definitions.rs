@@ -121,7 +121,8 @@ pub struct Definition {
     pub spellcraft: Option<u32>,
     /// How much Arcane Lore someone needs for them.
     pub difficulty: Option<u32>,
-    /// How much mana a new one has for them. What's left is in `Own`.
+    /// How much mana a new one has for them. What's left is in `Own`. If it's a mana charge,
+    /// how much it gives to other items.
     pub max_mana: Option<u32>,
     /// How much of it they use each second.
     pub mana_rate: Option<f32>,
@@ -1612,7 +1613,7 @@ pub(crate) fn temporary() -> [Definition; 66] {
             600,
             (0x0FCF, 0x0200_00DA, 0x1000_002C),
         ),
-        // TODO: what mana charges are for, which is to fill items with mana.
+        // How much mana it gives, and what players read about it, are from the captures.
         Definition {
             kind: ItemType::MANA_STONE.bits(),
             usable: Some(
@@ -1632,6 +1633,10 @@ pub(crate) fn temporary() -> [Definition; 66] {
             icon_effects: Some(IconHighlight::MAGICAL.bits()),
             sounds: None,
             effects: None,
+            max_mana: Some(1000),
+            use_text: Some(
+                "Use on a magic item to give the stone's stored Mana to that item.".into(),
+            ),
             value: 5500,
             slots: None,
             ..wearable(

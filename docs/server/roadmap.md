@@ -71,7 +71,7 @@ so T is right only where they agree with it.
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, material, workmanship, the mana that's left (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, how much mana fits |
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item. For later, as decided on 2026-12-27 | All of it |
-| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, and Impenetrability works. In scope since 2026-12-27 for items that are always the same | What the others do, and filling up mana |
+| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and Impenetrability works. In scope since 2026-12-27 for items that are always the same | What the others do, and mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`) | Other materials |
 

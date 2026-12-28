@@ -77,6 +77,21 @@ impl Presence {
         Some((spells.mana.left(age), spells.max_mana))
     }
 
+    /// The spells of an item, if they work, have this mana from now on.
+    pub(crate) fn refill_item(&self, now: f64, id: u32, mana: Mana) {
+        let mut state = self.world();
+        let sessions = state.as_mut().map(|state| &mut state.sessions);
+        let Some(session) = sessions.and_then(|it| it.get_mut(&self.character)) else {
+            return;
+        };
+        let age = session.details.age(now);
+        if let Some(spells) = session.item_spells.get_mut(&id) {
+            spells.mana = mana;
+            let is_low = mana.is_low_at().zip(age).is_none_or(|(at, age)| at <= age);
+            spells.knows_low &= is_low;
+        }
+    }
+
     /// How many seconds until the player has to hear of an item's mana.
     pub(crate) fn mana_news_in(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
