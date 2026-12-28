@@ -23,7 +23,7 @@ use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::waits::LogOff;
 use super::{Presence, Seen, Session, State};
-use crate::bolts::HUMAN;
+use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, Hand, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME, armor_factor,
@@ -269,7 +269,7 @@ pub(crate) enum Fight {
     /// Someone threw a bolt or shot an arrow.
     Launched(Flying),
     /// This bolt hit something. It's gone a while later.
-    Burst(u32),
+    Burst(u32, &'static Bolt),
     BurntOut(u32),
     /// This arrow got to where it hits something or not. It's gone right after.
     Landed(u32),

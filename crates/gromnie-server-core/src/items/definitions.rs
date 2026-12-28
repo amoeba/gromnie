@@ -496,7 +496,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 66] {
+pub(crate) fn temporary() -> [Definition; 68] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1514,6 +1514,23 @@ pub(crate) fn temporary() -> [Definition; 66] {
             1676,
             "Stamina to Mana Self I",
             "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana (maximum of 50).",
+        ),
+        // The captures have these two in packs, but nobody who sells them.
+        scroll(
+            8920,
+            "Scroll of Flame Streak",
+            0x359E,
+            1796,
+            "Flame Streak I",
+            "Sends a bolt of flame streaking towards the target.  The bolt does 16-31 points of fire damage to the first thing it hits.",
+        ),
+        scroll(
+            21302,
+            "Scroll of Flame Arc I",
+            0x359E,
+            2739,
+            "Flame Arc I",
+            "Shoots a bolt of flame at the target.  The bolt does 16-30 points of fire damage to the first thing it hits.",
         ),
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.

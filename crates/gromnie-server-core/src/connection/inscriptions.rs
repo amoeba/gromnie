@@ -490,6 +490,8 @@ mod tests {
             "Scroll of Health to Mana Self",
             "Scroll of Stamina to Health Self",
             "Scroll of Stamina to Mana Self",
+            "Scroll of Flame Streak",
+            "Scroll of Flame Arc I",
             "Pathwarden Supply Key",
             "Pathwarden Plate Hauberk",
             "Pathwarden Plate Leggings",

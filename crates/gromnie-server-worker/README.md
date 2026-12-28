@@ -125,7 +125,7 @@ The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
 (4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
 Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
 can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Aura of Blood Drinker Self (1588), Scroll of Revitalize Self (1785), Scroll of Health to Mana Self (1862), Scroll of Stamina to Health Self (1872) and Scroll of Stamina to Mana Self (1874), and three that give a contract to whoever uses them: Contract for Drudge
+(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), the scrolls Scroll of Harm Other (1554), Aura of Blood Drinker Self (1588), Scroll of Revitalize Self (1785), Scroll of Health to Mana Self (1862), Scroll of Stamina to Health Self (1872), Scroll of Stamina to Mana Self (1874), Scroll of Flame Streak (8920) and Scroll of Flame Arc I (21302), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
@@ -261,7 +261,9 @@ players who have a stamp for the `quest`, up to its `max_solves` in `quest_defin
 monster whose quest isn't there, or has no limit, doesn't appear.
 `missile_defense` is how good it is at evading arrows, and `magic_defense` at resisting
 spells. `height` is that of its setup in meters, before `scale`, and bolts and arrows fly to
-two thirds of it.
+two thirds of it, but arcs to five sixths. `fire_resistance`, `cold_resistance`, `acid_resistance`,
+`electric_resistance` and those for slashing, piercing and bludgeoning are what damage of that
+kind is multiplied by: 0 for none, and more than 1 for a weakness. Bolts ignore the armor.
 
 `awareness` is from how far away a monster notices players, and `home_radius` how far it
 goes from where it was placed. The server doesn't know where walls, trees and hills are, so
