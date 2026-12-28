@@ -365,6 +365,20 @@ mod tests {
         (world, archer, target)
     }
 
+    /// Player 3 stands 5 m ahead of player 1 too, and is a killer.
+    fn another_target(world: &Arc<World>) -> Presence {
+        let target = enter(world, 3);
+        {
+            let mut state = world.lock();
+            let here = *state.sessions[&1].body.position();
+            let session = state.sessions.get_mut(&3).unwrap();
+            session.avatar.killer_status = KillerStatus::Lite;
+            state.teleport(READY, 3, here.ahead(5.0, 0.0));
+        }
+        target.finish_loading(READY);
+        target
+    }
+
     fn health(world: &World) -> u32 {
         world.lock().sessions[&2].details.traits.vitals[0]
     }
@@ -443,15 +457,8 @@ mod tests {
     #[test]
     fn archers_go_on_with_the_next_target_if_one_is_too_far_away() {
         let (world, mut archer, target) = aiming();
-        let near = enter(&world, 3);
         let here = *world.lock().sessions[&1].body.position();
-        {
-            let mut state = world.lock();
-            let session = state.sessions.get_mut(&3).unwrap();
-            session.avatar.killer_status = KillerStatus::Lite;
-            state.teleport(READY, 3, here.ahead(5.0, 0.0));
-        }
-        near.finish_loading(READY);
+        let _near = another_target(&world);
         archer.look(READY);
         archer.draw_arrow(SHOT);
         archer.release(SHOT, Some(7));
@@ -486,15 +493,7 @@ mod tests {
     #[test]
     fn archers_go_on_with_the_next_target_if_one_dies_while_they_aim() {
         let (world, mut archer, _target) = aiming();
-        let near = enter(&world, 3);
-        let here = *world.lock().sessions[&1].body.position();
-        {
-            let mut state = world.lock();
-            let session = state.sessions.get_mut(&3).unwrap();
-            session.avatar.killer_status = KillerStatus::Lite;
-            state.teleport(READY, 3, here.ahead(5.0, 0.0));
-        }
-        near.finish_loading(READY);
+        let _near = another_target(&world);
         archer.look(READY);
         archer.attack(READY, CombatMode::MISSLE, 3, AttackHeight::Medium, 0.0);
         kill(&world, 2);
@@ -508,21 +507,17 @@ mod tests {
         }
         world.expire(SHOT + 0.1);
         assert!(archer.next_shot(SHOT + 0.1).is_some());
+        // The client isn't told that the first shot begins, but that every later one does.
+        let mut seen = fights(&mut archer, SHOT + 0.1);
+        seen.retain(|it| matches!(it, Fight::Began | Fight::Done(_)));
+        assert_eq!(seen, [Fight::Done(None), Fight::Began]);
     }
 
     /// The client was told that a shot began, and waits until it hears that it's over.
     #[test]
     fn a_shot_at_whoever_dies_is_over_before_the_next_one_begins() {
         let (world, mut archer, _target) = aiming();
-        let near = enter(&world, 3);
-        let here = *world.lock().sessions[&1].body.position();
-        {
-            let mut state = world.lock();
-            let session = state.sessions.get_mut(&3).unwrap();
-            session.avatar.killer_status = KillerStatus::Lite;
-            state.teleport(READY, 3, here.ahead(5.0, 0.0));
-        }
-        near.finish_loading(READY);
+        let _near = another_target(&world);
         archer.draw_arrow(SHOT);
         archer.release(SHOT, Some(7));
         let mut open = false;
@@ -551,30 +546,6 @@ mod tests {
             }
         }
         assert!(switched);
-    }
-
-    /// The first shot begins without a word, but not one after another.
-    #[test]
-    fn the_shot_after_a_first_one_that_was_called_off_begins_with_a_word() {
-        let (world, mut archer, _target) = aiming();
-        let near = enter(&world, 3);
-        let here = *world.lock().sessions[&1].body.position();
-        {
-            let mut state = world.lock();
-            let session = state.sessions.get_mut(&3).unwrap();
-            session.avatar.killer_status = KillerStatus::Lite;
-            state.teleport(READY, 3, here.ahead(5.0, 0.0));
-        }
-        near.finish_loading(READY);
-        archer.look(READY);
-        archer.attack(READY, CombatMode::MISSLE, 3, AttackHeight::Medium, 0.0);
-        kill(&world, 2);
-        assert_eq!(archer.draw_arrow(SHOT), None);
-        world.expire(SHOT + 0.1);
-        assert!(archer.next_shot(SHOT + 0.1).is_some());
-        let mut seen = fights(&mut archer, SHOT + 0.1);
-        seen.retain(|it| matches!(it, Fight::Began | Fight::Done(_)));
-        assert_eq!(seen, [Fight::Done(None), Fight::Began]);
     }
 
     #[test]
