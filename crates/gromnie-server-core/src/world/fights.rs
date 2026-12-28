@@ -497,7 +497,7 @@ impl Session {
     }
 
     /// How the character fights with what it holds. `Peace` if it can't.
-    fn stance_with_held(&self) -> Stance {
+    pub(super) fn stance_with_held(&self) -> Stance {
         let mut slots = self.held.iter().filter_map(Item::worn_in);
         let has_shield = slots.any(|slots| slots == EquipMask::SHIELD);
         let has_second = self.held.iter().any(Item::is_second_weapon);
@@ -770,9 +770,6 @@ impl Session {
     /// Someone who's ready to fight stays that way with what they hold now, if that's
     /// possible. In captures from four servers, clients were told the new stance and mode
     /// about 2,400 times after such a change.
-    ///
-    /// TODO: Retail told the stance first, and the change of a weapon or shield about 1.2
-    /// seconds later.
     pub(super) fn fight_with_what_is_held(&mut self) {
         let (old, new) = (self.body.state().motion.stance, self.stance_with_held());
         if old.fights() && new != old && !self.threw_last() {
@@ -1470,6 +1467,8 @@ impl Presence {
         // The client's power bar fills after each swing, so nobody has more power than this
         // sooner.
         let full = session.swung_at + session.refill(order.power);
+        let changing = session.changing.as_ref();
+        let holds_at = changing.map_or(now, |changing| changing.until);
         match &mut session.attack {
             Some(attack)
                 if attack.stage.has_begun()
@@ -1486,7 +1485,7 @@ impl Presence {
                     order,
                     next: None,
                     // Nor does a swing count from before they asked for it.
-                    stage: Stage::Waiting(full.max(now)),
+                    stage: Stage::Waiting(full.max(now).max(holds_at)),
                     is_repeated: false,
                     is_cancelled: false,
                 });
@@ -1645,6 +1644,58 @@ mod tests {
         change(225, 10);
         player.change_stance(0.0, CombatMode::NON_COMBAT);
         assert_eq!(defense(), (225, 225), "at peace");
+    }
+
+    #[tokio::test]
+    async fn whoever_changes_what_they_hold_can_get_or_lose_other_items_meanwhile() {
+        let stance = |world: &World| world.lock().sessions[&1].body.state().motion.stance;
+        let dagger = held_dagger();
+        let mut in_pack = dagger.clone();
+        (in_pack.container, in_pack.place) = (0, 0);
+
+        let (world, player, _) = ready(|_| {}).await;
+        let seconds = player.change_hands(0.0, std::slice::from_ref(&dagger));
+        assert!((seconds.unwrap() - 1.151).abs() < 1e-9);
+        assert_eq!(stance(&world), Stance::OneHanded);
+        assert!(!player.holds(dagger.id));
+        // Spells only add to a weapon that's in the hand.
+        world
+            .lock()
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .details
+            .traits
+            .weapon_damage = 2.0;
+        assert_eq!(player.weapon_bonus(dagger.id), 0.0);
+        // Something else changed.
+        player.let_go(std::slice::from_ref(&in_pack));
+        player.hold(std::slice::from_ref(&in_pack));
+        assert_eq!(stance(&world), Stance::OneHanded);
+        assert!(!player.holds(dagger.id));
+        player.hold(std::slice::from_ref(&dagger));
+        player.keep_hands();
+        assert_eq!(stance(&world), Stance::OneHanded);
+        assert!(player.holds(dagger.id));
+
+        // They put it away, but that doesn't work after all.
+        assert!(player.change_hands(5.0, &[in_pack.clone()]).is_some());
+        assert_eq!(stance(&world), Stance::BareHands);
+        assert!(player.holds(dagger.id));
+        assert_eq!(player.weapon_bonus(dagger.id), 2.0);
+        player.keep_hands();
+        assert_eq!(stance(&world), Stance::OneHanded);
+        assert!(player.holds(dagger.id));
+
+        // Somebody takes what they were about to hold.
+        player.hold(&[]);
+        assert!(player.change_hands(9.0, &[dagger]).is_some());
+        player.hold(&[]);
+        assert_eq!(stance(&world), Stance::BareHands);
+        player.keep_hands();
+        assert_eq!(stance(&world), Stance::BareHands);
+        // The same stance takes no time.
+        assert_eq!(player.change_hands(9.0, &[in_pack]), None);
     }
 
     /// How many swings there are in 101 seconds if the host looks this often.
