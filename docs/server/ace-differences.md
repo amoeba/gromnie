@@ -64,6 +64,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What | Retail, from captures | ACE | Where in ACE | PR |
 | --- | --- | --- | --- | --- |
 | Using a portal soon after another | Refused for up to 9.76 seconds, and it worked again after 10.17 or more. One unexplained exception, after 1.75 | Refused for 3.5 seconds | `WorldObjects/Portal.cs`, `minTimeSinceLastPortal` | #287 |
+| Walking to something to use it, but not getting there | Gave up soon, half the time within 1.4 seconds of setting out, and said so with an error (0x39, `CantGetThere`): 395 uses, 168 of them of chests or corpses. Nothing opened | Waits for up to 15 seconds, and then only ends the use. A comment there says that the 15 seconds may be far from retail's | `WorldObjects/Player_Move.cs`, `MoveToChain` | #PRNUM |
 | How long dropped items stay | 10 minutes if they're worth 400 or more. Cheaper ones go sooner: about 1 minute for a value of 10 (3,839 items) | 5 minutes by default | `WorldObjects/WorldObject_Decay.cs` | #262 |
 | How long doors stay open | 5 minutes: 212 of 226 | 30 seconds by default | `WorldObjects/Door.cs` | #310 |
 | Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |

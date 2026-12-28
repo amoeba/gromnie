@@ -229,6 +229,24 @@ async fn players_walk_up_to_a_corpse_until_the_client_keeps_it_open() {
     assert!(matches!(news(&received)[..], [Told::Holds(..), .., DONE]));
 }
 
+/// As in the captures. Clients would close it.
+#[tokio::test]
+async fn a_corpse_stays_closed_for_whoever_cannot_get_there() {
+    let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
+    let [x, y, z] = SPAWN;
+    ari.send(stand_at(1, [x, y - 2.3, z])).await;
+    ari.send(use_object(corpse)).await;
+    test.server.wait(2);
+    let received = ari.woken().await;
+    assert_eq!(news(&received), [DONE]);
+    let error = GameEvent::CommunicationWeenieError as u32;
+    let reason = (WeenieError::CantGetThere as u32).to_le_bytes();
+    let is_told = |(opcode, payload): &Received| {
+        *opcode == GAME_EVENT && payload[8..12] == error.to_le_bytes() && payload[12..] == reason
+    };
+    assert!(received.iter().any(is_told));
+}
+
 #[tokio::test]
 async fn others_have_to_wait_until_the_killer_is_done() {
     let (test, mut ari, corpse) = after_a_kill(&[(PYREAL, 5)]).await;
