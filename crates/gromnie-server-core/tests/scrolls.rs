@@ -496,6 +496,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         .iter()
         .filter(|it| it.effect != 0)
         .map(|it| it.id)
+        // Acid Stream II and Shock Wave II, which only a monster casts so far
+        .filter(|id| ![59, 65].contains(id))
         .collect();
     taught.sort_unstable();
     castable.sort_unstable();

@@ -271,8 +271,8 @@ pub(crate) enum Fight {
     Magic(String),
     /// Someone threw a bolt or shot an arrow.
     Launched(Flying),
-    /// This bolt hit something. It's gone a while later.
-    Burst(u32, &'static Bolt),
+    /// This bolt hit something, and its effects are this strong. It's gone a while later.
+    Burst(u32, &'static Bolt, f32),
     BurntOut(u32),
     /// This arrow got to where it hits something or not. It's gone right after.
     Landed(u32),

@@ -16,6 +16,7 @@
 mod cave_of_alabree;
 mod floors;
 mod mukkirs;
+mod sludge_lord;
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
 use serde::Deserialize;
@@ -743,7 +744,7 @@ impl MonsterRecord {
 /// each of these two spells. In the captures, 37 of 268 attacks up close were spells, but
 /// those were four kinds. How good it is at War Magic is from there too, with ACE's formula: 30, and a
 /// quarter of 120 for its focus and self. TODO: The other two are Shock Wave II and Drain
-/// Stamina Other I.
+/// Stamina Other I. The Sludge Lord casts the first.
 ///
 /// The gestures and what the chicken does are from ACE World, with the same chances. The 54
 /// chickens in the captures did all of that too, every 4 to 6 seconds. Only about a quarter
@@ -1211,8 +1212,10 @@ pub fn temporary() -> [MonsterRecord; 6] {
 /// All monsters that come with the server, in the order of their IDs.
 pub fn all() -> Vec<MonsterRecord> {
     let mut monsters = temporary().to_vec();
+    let [_, _, golem, ..] = temporary();
     monsters.extend(cave_of_alabree::monsters());
     monsters.extend(mukkirs::monsters());
+    monsters.push(sludge_lord::monster(golem));
     monsters
 }
 
@@ -1693,11 +1696,16 @@ pub fn list(prefix: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
     fn players_read_how_many_are_left_as_in_retail() {
-        let mukkir = all().pop().and_then(MonsterRecord::monster).unwrap();
+        let mukkir = mukkirs::monsters()
+            .pop()
+            .and_then(MonsterRecord::monster)
+            .unwrap();
         let [quest] = &*mukkir.quests else {
             panic!("one quest");
         };
@@ -1717,7 +1725,7 @@ mod tests {
 
     #[test]
     fn a_monster_that_counts_for_no_real_quest_is_left_out() {
-        let mukkir = all().pop().unwrap();
+        let mukkir = mukkirs::monsters().pop().unwrap();
         assert!(mukkir.clone().monster().is_some());
         let mut unknown = mukkir.clone();
         unknown.quests[0].max_solves = 0;
@@ -1731,12 +1739,46 @@ mod tests {
     #[test]
     fn mukkirs_have_a_breath() {
         assert_eq!(Command::SpecialAttack1 as u32, 0xCD);
-        let mukkir = all().pop().and_then(MonsterRecord::monster).unwrap();
+        let mukkir = mukkirs::monsters()
+            .pop()
+            .and_then(MonsterRecord::monster)
+            .unwrap();
         let breaths = mukkir
             .attacks
             .iter()
             .filter(|it| it.kind == DamageType::COLD);
         assert_eq!(breaths.count(), 3);
+    }
+
+    /// Someone who copies a monster has to look these up for the new one: its coordination, and
+    /// its own points in the skill that it hits with, both from ACE World 0.9.296. A third of its
+    /// strength and coordination adds to that skill, or half of its coordination with a bow.
+    #[test]
+    fn every_monster_has_its_own_coordination() {
+        let known = BTreeMap::from([
+            (7, (90, 5)),
+            (200, (20, 5)),
+            (4110, (70, 20)),
+            (4111, (90, 35)),
+            (4131, (20, 15)),
+            (6535, (80, 80)), // With its bow
+            (24937, (5, 40)),
+            (25578, (5, 25)),
+            (27255, (40, 5)),
+            (33804, (105, 117)),
+        ]);
+        for monster in all() {
+            let name = &monster.name;
+            let Some((coordination, trained)) = known.get(&monster.class) else {
+                panic!("{name} isn't in the list");
+            };
+            let share = match monster.holds[..] {
+                [] => (monster.strength + coordination + 1) / 3,
+                _ => coordination / 2,
+            };
+            let found = (monster.coordination, monster.melee_attack);
+            assert_eq!(found, (*coordination, trained + share), "{name}");
+        }
     }
 
     #[test]
