@@ -231,6 +231,22 @@ async fn the_royal_guard_rewards_whoever_killed_15_mukkirs() {
     test.hears(&mut ari, &guard, &asks).await;
 }
 
+#[tokio::test]
+async fn a_trinket_gives_more_experience_for_kills() {
+    let (test, _) = world().await;
+    test.learn_lore().await;
+    let trinket = test.give(TRINKET, 1).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let start = test.stats().await.total_experience;
+    slay(&test, &mut ari).await;
+    let without = test.stats().await.total_experience - start;
+    ari.send(wear(trinket, TRINKET_SLOT)).await;
+    slay(&test, &mut ari).await;
+    let with = test.stats().await.total_experience - start - without;
+    assert_eq!([without, with], [5000, 5199]);
+}
+
 /// As in ACE: everyone who hurt it, and their fellows, if they have the quest too.
 #[tokio::test]
 async fn a_kill_counts_for_fellows_who_have_the_quest() {

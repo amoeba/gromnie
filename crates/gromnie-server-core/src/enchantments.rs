@@ -101,6 +101,16 @@ impl Change {
         self.kind().contains(FACTOR) && self.key == key as u32 && self.points >= 0.0
     }
 
+    /// Whether it adds to the factor for the experience that someone earns.
+    pub(crate) fn is_of_experience(&self) -> bool {
+        const PART: EnchantmentTypeFlags = EnchantmentTypeFlags::FLOAT
+            .union(EnchantmentTypeFlags::SINGLE_STAT)
+            .union(EnchantmentTypeFlags::ADDITIVE);
+        self.kind().contains(PART)
+            && self.key == PropertyFloat::GlobalXpMod as u32
+            && self.points >= 0.0
+    }
+
     /// The same for the damage of the character's weapon.
     pub(crate) fn is_of_weapon(&self) -> bool {
         self.is_of_number(PropertyInt::WeaponAuraDamage)
@@ -354,6 +364,18 @@ impl Enchantments {
         self.factor(Change::is_of_healing)
     }
 
+    /// What a character gets for experience that a kill or an NPC gives. In the captures, the
+    /// fraction was always cut off, and the factor had the precision of an `f32`: 4% more than
+    /// 125,000 was 129,999. ACE rounds instead (`EarnXP` in `Player_Xp.cs`).
+    pub(crate) fn experience(&self, amount: u64) -> u64 {
+        let working = self.working(|it| it.change.is_of_experience());
+        let more: f32 = working.map(|it| it.change.points).sum();
+        if more == 0.0 {
+            return amount;
+        }
+        (amount as f64 * f64::from(1.0 + more)) as u64
+    }
+
     /// What all changes like this that work multiply by.
     fn factor(&self, is_one: impl Fn(&Change) -> bool) -> f32 {
         let working = self.working(|it| is_one(&it.change));
@@ -440,6 +462,36 @@ mod tests {
         assert_eq!(enchantments.expire(1900).len(), 1);
         assert_eq!(enchantments.expire(2000).len(), 1);
         assert_eq!(enchantments.attribute(FOCUS, 100), 110);
+    }
+
+    /// The numbers are from retail captures. The spell of level III gives 6%.
+    #[test]
+    fn spells_give_more_experience() {
+        let spell = temporary().into_iter().find(|it| it.id == 5154).unwrap();
+        let better = SpellRecord {
+            id: 5137,
+            power: 3,
+            points: 0.06,
+            ..spell.clone()
+        };
+        let mut enchantments = Enchantments::default();
+        assert_eq!(enchantments.experience(125_000), 125_000);
+        enchantments.wear(Enchantment::worn(&spell, 1));
+        for (amount, expected) in [
+            (0, 0),
+            (1_000, 1_039),
+            (4_500, 4_679),
+            (32_173, 33_459),
+            (125_000, 129_999),
+            (100_000_000, 103_999_996),
+            (527_039_333, 548_120_886),
+        ] {
+            assert_eq!(enchantments.experience(amount), expected);
+        }
+        // Only the better one works.
+        enchantments.wear(Enchantment::worn(&better, 2));
+        assert_eq!(enchantments.experience(375_000), 397_499);
+        assert_eq!(enchantments.experience(100_000_000), 105_999_994);
     }
 
     #[test]

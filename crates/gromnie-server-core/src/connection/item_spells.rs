@@ -1,9 +1,6 @@
 //! Spells that items have, which work while someone wears these.
 //!
 //! What's here is from retail captures of January 2017, unless it says otherwise.
-//!
-//! TODO: Spells that change something else than an attribute of whoever wears the item, such as
-//! the trinket's, which gives more experience.
 
 use std::time::Duration;
 
@@ -108,7 +105,7 @@ impl Connection {
                 continue;
             };
             let change = spell.change();
-            if change.is_of_attribute() {
+            if change.is_of_attribute() || change.is_of_experience() {
                 found.on_wearer.push(Enchantment::worn(&spell, item));
             } else if change.is_of_item_armor() {
                 // No item has two of these, of which only the stronger one would work.

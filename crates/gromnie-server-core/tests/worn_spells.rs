@@ -27,6 +27,7 @@ use gromnie_server_core::store::Store;
 
 const FOCUS: u16 = 1422;
 const WILLPOWER: u16 = 1446;
+const UNDERSTANDING: u16 = 5154;
 /// Its place in `CharacterStats::attributes`
 const FOCUS_INDEX: usize = 4;
 /// The same in `CharacterStats::vitals`
@@ -134,6 +135,35 @@ async fn spells_of_an_item_work_on_whoever_wears_it() {
         ];
         assert_eq!(heard(&received), expected);
     }
+}
+
+#[tokio::test]
+async fn the_trinket_has_a_spell_for_more_experience() {
+    let test = Test::new().await;
+    test.learn_lore().await;
+    let trinket = test.fill(&[NewItem::new(TRINKET, 1)]).await[0];
+    let mut ari = test.play().await;
+    let received = ari.send(wear(trinket, TRINKET_SLOT)).await;
+    let expected = [
+        Heard::Begins(UNDERSTANDING, 1),
+        says("Pathwarden Trinket cast Augmented Understanding II on you"),
+        Heard::Wears,
+    ];
+    assert_eq!(heard(&received), expected);
+    let begun = events(&received, GameEvent::MagicUpdateEnchantment as u32);
+    let enchantment = read::<MagicUpdateEnchantment>(&begun[0]).enchantment;
+    assert_eq!(enchantment.spell_category, SpellCategory::TrinketXPRaising);
+    assert_eq!(enchantment.power_level, 2);
+    assert_eq!((enchantment.start_time, enchantment.duration), (0.0, -1.0));
+    assert_eq!(enchantment.caster_id, ObjectId(trinket));
+    let kind = EnchantmentTypeFlags::from_bits_retain(0x0200_9008);
+    let change = &enchantment.stat_mod;
+    assert_eq!((change.type_, change.key, change.value), (kind, 163, 0.04));
+    let received = ari.send(take_off(&test, trinket)).await;
+    assert_eq!(
+        heard(&received),
+        [Heard::Ends(UNDERSTANDING, 1), Heard::Moves]
+    );
 }
 
 #[tokio::test]

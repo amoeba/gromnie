@@ -355,21 +355,26 @@ impl Connection {
                 return Err(failed());
             }
         };
-        let level = old_stats.level;
-        let for_level = |step: Step| Step {
-            action: step.action.for_level(level),
+        // The store compares the old stats with its own.
+        let mut current = old_stats.clone();
+        self.add_worn_spells(character_id, &mut current);
+        let for_player = |step: Step| Step {
+            action: match step.action.for_level(current.level) {
+                Action::Experience(amount) => {
+                    let amount = current.enchantments.experience(amount.into());
+                    Action::Experience(u32::try_from(amount).unwrap_or(u32::MAX))
+                }
+                action => action,
+            },
             ..step
         };
-        let steps: Vec<Step> = steps.into_iter().map(for_level).collect();
+        let steps: Vec<Step> = steps.into_iter().map(for_player).collect();
         let gifts = steps.iter().filter_map(|step| match &step.action {
             Action::Give(stack) => Some(stack),
             _ => None,
         });
         let gifts = gifts.collect::<Vec<_>>();
         let id = taken.as_ref().map(|(id, _)| *id);
-        // The store compares the old stats with its own.
-        let mut current = old_stats.clone();
-        self.add_worn_spells(character_id, &mut current);
         let max_burden = burden_limit(&current);
         let Gifts { mut exchange, fit } = match what_fits(&inventory, id, &gifts, max_burden) {
             Ok(gifts) => gifts,

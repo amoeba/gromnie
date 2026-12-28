@@ -146,6 +146,13 @@ impl Test {
         self.store.inner.save_stats(self.ari, &stats).await.unwrap();
     }
 
+    /// Ari has enough Arcane Lore for the trinket: a third of the focus, and 5.
+    pub async fn learn_lore(&self) {
+        let mut stats = CharacterStats::new();
+        stats.attributes[4].innate = 100;
+        self.store.inner.save_stats(self.ari, &stats).await.unwrap();
+    }
+
     pub async fn play(&self) -> Player {
         self.server.enter("alice", self.ari).await
     }

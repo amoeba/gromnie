@@ -81,11 +81,12 @@ pub struct SpellRecord {
     pub lasts: u32,
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
     /// number, for an attribute that of `AttributeId`, for the damage of a weapon, that of
-    /// `PropertyInt::WeaponAuraDamage`, and for a resistance or how fast health comes back,
-    /// that of `PropertyFloat`.
+    /// `PropertyInt::WeaponAuraDamage`, and for a resistance, how fast health comes back or
+    /// how much experience someone earns, that of `PropertyFloat`.
     pub stat: u32,
     pub stat_key: u32,
-    /// How much it adds, or takes if it's below 0. Or what it multiplies by.
+    /// How much it adds, or takes if it's below 0. Or what it multiplies by. For experience,
+    /// 0.04 is 4% more.
     pub points: f32,
 }
 
@@ -363,7 +364,7 @@ impl Spellbook {
 /// of level II: only monsters cast the two bolts, and only items have the others.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 39] {
+pub fn temporary() -> [SpellRecord; 40] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -408,6 +409,7 @@ pub fn temporary() -> [SpellRecord; 39] {
         (1398, "Quickness Self II", Creature, Trained),
         (1422, "Focus Self II", Creature, Trained),
         (1446, "Willpower Self II", Creature, Trained),
+        (5154, "Augmented Understanding II", Life, Trained),
         (59, "Acid Stream II", War, Trained),
         (65, "Shock Wave II", War, Trained),
     ]
@@ -447,7 +449,7 @@ pub fn temporary() -> [SpellRecord; 39] {
 ///
 /// For a spell that only items have, it's what the spell changes. In the captures, the armor of
 /// items with Impenetrability II was 50 better while it worked, and clients were told that each
-/// attribute was 15 better.
+/// attribute was 15 better, or that there's 4% more experience.
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{Bolt, DrainHealth, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreSelf};
@@ -584,6 +586,18 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         ),
         1422 => of_items(AttributeId::Focus, SpellCategory::FocusRaising, spell),
         1446 => of_items(AttributeId::Self_, SpellCategory::SelfRaising, spell),
+        5154 => SpellRecord {
+            power: 2,
+            category: SpellCategory::TrinketXPRaising as u16,
+            stat: (EnchantmentTypeFlags::FLOAT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            stat_key: PropertyFloat::GlobalXpMod as u32,
+            points: 0.04,
+            ..spell
+        },
         6 => SpellRecord {
             mana: 15,
             script: HEALTH_UP,

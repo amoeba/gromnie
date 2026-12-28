@@ -220,6 +220,36 @@ async fn patrons_get_some_of_the_experience() {
     assert_eq!(stats.total_experience, 1051);
 }
 
+/// Retail cut off the rest: 200 gives 207.99. The text has the whole amount, and patrons get
+/// some of that.
+#[tokio::test]
+async fn the_spell_of_a_trinket_gives_more_experience() {
+    let test = Test::with_npcs(vec![wanting(APPLE, 200)]).await;
+    test.learn_lore().await;
+    let apples = test.give(APPLE, 5).await;
+    let trinket = test.give(TRINKET, 1).await;
+    let mut ari = test.play().await;
+    let bo_id = test.server.add("bob", "Bo").await;
+    let mut bo = test.server.enter("bob", bo_id).await;
+    sworn(&mut ari, &mut bo, bo_id).await;
+    ari.send(wear(trinket, TRINKET_SLOT)).await;
+    tell(&mut ari, give(flinrala().id, apples, 1)).await;
+    assert_eq!(test.experience().await, 1207);
+    let more = [
+        Told::Experience(1207),
+        Told::Unspent(1207),
+        text("You've earned 207 experience."),
+    ];
+    assert_eq!(test.after(1, &mut ari).await, more);
+    bo.wake().await;
+    let stats = test.store.inner.get_stats(bo_id).await.unwrap().unwrap();
+    assert_eq!(stats.total_experience, 1052);
+
+    ari.send(put(trinket, test.ari, 0)).await;
+    tell(&mut ari, give(flinrala().id, apples, 1)).await;
+    assert_eq!(test.experience().await, 1407);
+}
+
 /// What they spend while the NPC talks doesn't come back on the screen.
 #[tokio::test]
 async fn the_client_hears_what_is_left_of_the_experience() {
