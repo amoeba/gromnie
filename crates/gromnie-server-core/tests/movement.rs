@@ -1622,6 +1622,9 @@ async fn others_see_a_player_pose_until_they_walk() {
     for (pose, command) in [
         (SIT, Command::SitState),
         (DANCE, Command::DrudgeDanceState),
+        (0x4100_0012, Command::Crouch),
+        (0x4100_0013, Command::Sitting),
+        (0x4100_0014, Command::Sleeping),
         (ATOYOT, Command::ATOYOT),
     ] {
         assert_eq!(player.press(posing(pose)).await, []);

@@ -6,6 +6,9 @@
 //! seconds, many characters got 1 mana each time, and either 3 stamina, or 1 and 2 by
 //! turns, which is half of that.
 
+use asheron_rs::enums::Command;
+
+use crate::emotes::Pose;
 use crate::experience::VITALS_COUNT;
 use crate::movement::{Forward, Motion};
 use crate::skills::{ENDURANCE, STRENGTH};
@@ -54,16 +57,39 @@ impl Regeneration {
 }
 
 /// How much of each vital a player gains each time. Those who are strong and above all
-/// enduring get more health, and those who fight or run get less health and stamina.
+/// enduring get more health, those who rest get more health and stamina, and those who
+/// fight or run get less of both.
 ///
-/// TODO: Resting, spells and augmentations, which gave more.
+/// TODO: Spells and augmentations, which gave more.
 pub(crate) fn rates(attributes: &[u32], motion: &Motion) -> [f64; VITALS_COUNT] {
     let fitness = f64::from(attributes[STRENGTH]) + 2.0 * f64::from(attributes[ENDURANCE]);
     let fitness = (1.0 + (fitness - 200.0) / 600.0).clamp(1.0, 2.1);
     let is_busy = motion.stance.fights() || motion.forward == Some(Forward::Run);
-    let pace = if is_busy { 0.5 } else { 1.0 };
+    let [faster_health, faster_stamina] = match motion.forward {
+        _ if is_busy => [0.5; 2],
+        Some(Forward::Pose(pose)) => resting(pose),
+        _ => [1.0; 2],
+    };
     let [health, stamina, mana] = PLAYERS;
-    [health * fitness * pace, stamina * pace, mana]
+    [
+        health * fitness * faster_health,
+        stamina * faster_stamina,
+        mana,
+    ]
+}
+
+/// How much faster health and stamina come back in this pose.
+///
+/// Those for stamina, and for health while lying, are from captures of January 2017. There
+/// were too few of health while crouching and sitting, so these two are ACE's
+/// (`GetStanceMod`). Mana came back as fast as for someone who stands.
+fn resting(pose: Pose) -> [f64; 2] {
+    match pose.command() {
+        Command::Crouch => [2.0, 1.25],
+        Command::Sitting => [2.5, 1.5],
+        Command::Sleeping => [3.0, 2.0],
+        _ => [1.0; 2],
+    }
 }
 
 #[cfg(test)]
@@ -101,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn fit_players_heal_faster_and_busy_ones_slower() {
+    fn fit_and_resting_players_heal_faster_and_busy_ones_slower() {
         let still = Motion::default();
         assert_eq!(rates(&[10; 6], &still), PLAYERS);
         // Strength 100 and endurance 100: 100 more than 200
@@ -117,7 +143,24 @@ mod tests {
             stance: Stance::BareHands,
             ..still
         };
-        for busy in [runs, fights] {
+        let rests = |id| Motion {
+            forward: Pose::from_motion_id(id).map(Forward::Pose),
+            ..still
+        };
+        for (pose, [health, stamina]) in [
+            (0x4100_0012, [2.0, 1.25]), // Crouching
+            (0x4100_0013, [2.5, 1.5]),  // Sitting
+            (0x4100_0014, [3.0, 2.0]),  // Lying
+            (0x4300_013D, [1.0, 1.0]),  // `*sit*`, which is only an emote
+        ] {
+            let expected = [0.3 * health, 3.0 * stamina, 1.0];
+            assert_eq!(rates(&[10; 6], &rests(pose)), expected, "{pose:#x}");
+        }
+        let lies_and_fights = Motion {
+            stance: Stance::BareHands,
+            ..rests(0x4100_0014)
+        };
+        for busy in [runs, fights, lies_and_fights] {
             assert_eq!(rates(&[10; 6], &busy), [0.15, 1.5, 1.0]);
         }
     }

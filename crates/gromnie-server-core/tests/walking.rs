@@ -28,7 +28,6 @@ const DONE: Told = Told::Used(WeenieError::None);
 const LOST: Told = Told::Mistake(WeenieError::CantGetThere);
 const CANCELLED: Told = Told::Mistake(WeenieError::ActionCancelled);
 const WALK_FORWARD: u32 = 0x4500_0005;
-const TURN_RIGHT: u32 = 0x6500_000D;
 
 /// An NPC this far north of where characters enter the world. It says one line.
 fn npc(meters: f32) -> NpcRecord {
@@ -63,25 +62,6 @@ fn control(received: &[Received], id: u32) -> u16 {
         MovementData::Type6(walk) => walk.object_server_control_sequence,
         other => panic!("{other:?}"),
     }
-}
-
-/// Say that the player presses a key or none, and what the client heard about last.
-async fn press(player: &mut Player, number: u32, key: Option<u32>, control: u16) -> Vec<Received> {
-    let mut standing = stand_at(number, SPAWN);
-    let end = standing.len();
-    standing[end - 10..end - 8].copy_from_slice(&control.to_le_bytes());
-    // What comes after the number and the kind of the action is the same.
-    let place = &standing[end - 44..];
-    let flag = match key {
-        None => 0,
-        Some(TURN_RIGHT) => 0x100,
-        Some(_) => 0x4,
-    };
-    let mut data = words(&[number, GameAction::MovementMoveToState as u32]);
-    data.extend(words(&[0x3 | flag, 1, 0x8000_003D]));
-    data.extend(key.into_iter().flat_map(u32::to_le_bytes));
-    data.extend(place);
-    player.send(message(0xF7B1, &data)).await
 }
 
 /// Say that the character jumps where characters enter the world.
