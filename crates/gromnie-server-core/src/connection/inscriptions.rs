@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    MaterialType, ObjectDescriptionFlag, PropertyBool, PropertyFloat, PropertyInt, PropertyString,
-    SkillId, WeaponHighlightMask,
+    GameEvent, MaterialType, ObjectDescriptionFlag, PropertyBool, PropertyFloat, PropertyInt,
+    PropertyString, SkillId, WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
-use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::types::{ArmorProfile, PackableList, WeaponProfile};
+use asheron_rs::gameevents::{ItemQueryItemManaResponse, ItemSetAppraiseInfo};
+use asheron_rs::types::{ArmorProfile, ObjectId, PackableList, WeaponProfile};
 
 use super::Connection;
 use super::examine::{
@@ -22,6 +22,7 @@ use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::{Definition, Own, Stack, Weapon, is_item_id};
 use crate::protocol;
+use crate::world::Presence;
 
 /// What retail said about using every scroll.
 const READ: &str = "Use this item to attempt to learn its spell.";
@@ -56,6 +57,8 @@ pub(super) struct ItemSheet {
     pub(super) short_description: Option<String>,
     /// The spell that it teaches.
     pub(super) spell: Option<u16>,
+    /// Those that it casts while someone wears it.
+    pub(super) magic: Option<Magic>,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
@@ -66,6 +69,32 @@ pub(super) struct ItemSheet {
     /// How often it was tinkered, and by whom the last time.
     pub(super) tinkers: Option<u32>,
     pub(super) tinkerer: Option<Arc<str>>,
+}
+
+/// The spells of an item, and its mana for them.
+pub(super) struct Magic {
+    spells: Vec<u16>,
+    spellcraft: u32,
+    difficulty: u32,
+    mana: u32,
+    max_mana: u32,
+    /// How much of it they use each second.
+    rate: f32,
+}
+
+impl Magic {
+    fn of(stack: &Stack) -> Option<Self> {
+        let definition = &stack.definition;
+        let (mana, max_mana) = stack.mana()?;
+        Some(Self {
+            spells: definition.spells(),
+            spellcraft: definition.spellcraft.unwrap_or(0),
+            difficulty: definition.difficulty.unwrap_or(0),
+            mana,
+            max_mana,
+            rate: definition.mana_rate.unwrap_or(0.0),
+        })
+    }
 }
 
 /// What a weapon does.
@@ -149,6 +178,12 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(armor) = &sheet.armor {
         ints.push((PropertyInt::ArmorLevel, int(armor.level)));
     }
+    if let Some(magic) = &sheet.magic {
+        ints.push((PropertyInt::ItemSpellcraft, int(magic.spellcraft)));
+        ints.push((PropertyInt::ItemCurMana, int(magic.mana)));
+        ints.push((PropertyInt::ItemMaxMana, int(magic.max_mana)));
+        ints.push((PropertyInt::ItemDifficulty, int(magic.difficulty)));
+    }
     let weapon = sheet.weapon.as_ref();
     let profile = weapon.and_then(WeaponSheet::profile);
     if let Some(kind) = weapon.and_then(|weapon| weapon.kind) {
@@ -204,15 +239,20 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(weapon) = weapon.filter(|_| profile.is_some()) {
         floats.push((PropertyFloat::WeaponDefense, weapon.melee_defense));
     }
+    if let Some(magic) = &sheet.magic {
+        floats.push((PropertyFloat::ManaRate, -f64::from(magic.rate)));
+    }
     let mut info = with_floats(properties(target, ints, strings), floats);
     if let Some(sellable) = sheet.sellable {
         info = with_bool(info, PropertyBool::IsSellable, sellable != 0);
     }
-    if let Some(spell) = sheet.spell {
+    let magic = sheet.magic.map(|magic| magic.spells);
+    let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
+    if let Some(spells) = spells.filter(|spells| !spells.is_empty()) {
         info.flags |= SPELL_BOOK;
         info.spell_book = Some(PackableList {
-            count: 1,
-            list: vec![layered(spell)],
+            count: spells.len() as u32,
+            list: spells.into_iter().map(layered).collect(),
         });
     }
     if let Some(armor) = sheet.armor {
@@ -269,6 +309,32 @@ impl Connection {
         Some((item.stack.clone(), burden))
     }
 
+    /// Tell the client how much mana an item has left. Retail said that it couldn't about
+    /// items without mana, and about what isn't there.
+    ///
+    /// TODO: Retail said it again every 5 seconds, until the client asked about nothing or
+    /// about something else.
+    pub(super) async fn handle_query_item_mana(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+        let Some(id) = protocol::parse_query_item_mana(data) else {
+            self.log(&format!("UNPARSEABLE_QUERY_MANA size={}", data.len()));
+            return Vec::new();
+        };
+        let now = (self.now_fn)();
+        let may_ask = |it: &Presence| it.may_examine(now) == Some(true);
+        // The client asks about 0 when nothing is selected.
+        if id == 0 || !self.presence.as_ref().is_some_and(may_ask) {
+            return Vec::new();
+        }
+        let found = self.find_item(id).await;
+        let mana = found.and_then(|(stack, _)| stack.mana());
+        let answer = ItemQueryItemManaResponse {
+            object_id: ObjectId(id),
+            mana: mana.map_or(0.0, |(left, max)| left as f32 / max.max(1) as f32),
+            success: mana.is_some(),
+        };
+        self.build_event(GameEvent::ItemQueryItemManaResponse, &answer)
+    }
+
     /// Look closely at an item. `None` if the player may not.
     pub(super) async fn examine_item(&self, id: u32) -> Option<ItemSheet> {
         let (stack, burden) = self.find_item(id).await?;
@@ -305,6 +371,7 @@ impl Connection {
             use_text: stack.definition.use_text.clone(),
             short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
+            magic: Magic::of(stack),
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {
                 weapon,
