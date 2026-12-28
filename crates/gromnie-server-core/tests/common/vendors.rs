@@ -83,17 +83,33 @@ pub async fn traded(player: &mut Player, message: Vec<u8>) -> Vec<Told> {
     told(&about_items)
 }
 
-/// Try to, and return the reason why not.
+/// Try to, and return the reason why not. A sale fails with the ID of the vendor, and a
+/// purchase with the player's.
 pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> String {
+    let sale = game_action(GameAction::VendorSell as u32, &[]);
+    let action = &sale[sale.len() - 12..];
+    let start = message.windows(12).position(|part| part == action);
+    let vendor = start.map(|start| &message[start + 12..start + 16]);
+    let about = vendor.map_or(test.ari, |id| u32::from_le_bytes(id.try_into().unwrap()));
+    refused_about(about, test, player, message).await
+}
+
+/// The same, if it fails with this ID.
+pub async fn refused_about(
+    about: u32,
+    test: &Test,
+    player: &mut Player,
+    message: Vec<u8>,
+) -> String {
     let before = test.has().await;
     let received = player.send(message).await;
     let kinds: Vec<u32> = received.iter().map(event).collect();
     let failed = GameEvent::CharacterServerSaysAttemptFailed as u32;
     assert_eq!(kinds, [REASON, failed, USED]);
-    assert!(matches!(
-        told(&received[1..2])[..],
-        [Told::Refused(_, WeenieError::None)]
-    ));
+    assert_eq!(
+        told(&received[1..2]),
+        [Told::Refused(about, WeenieError::None)]
+    );
     assert_eq!(test.has().await, before);
     texts(&received).remove(0)
 }

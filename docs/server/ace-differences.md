@@ -106,9 +106,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Using it when nothing needs mana | "No wielded items require mana.": 2 times | "You have no items equipped that need mana." | The same | #486 |
 | Using it on something without mana | "You can't use a Mana Stone on that!": 16 times | Says nothing | The same | #486 |
 | Plural of a name that has none in the data | Always adds an "s", also to "The Story of the Lost Sisters" | Adds "es" after some endings, and nothing after "th" | `ACE.Common`, `StringExtensions.Pluralize` | #273 |
-| Text for an item that a vendor doesn't take | "This item cannot be sold." if no vendor buys it, 49 of 49 that were examined, and "The item is unsellable." if this vendor doesn't buy that kind, or it has no value, 20 of 20 | "The X is unsellable." with its name for the first two, and "The X has no value and cannot be sold." A comment there says that the names are on purpose | `WorldObjects/Player_Commerce.cs`, `VerifySellItems` | #520 |
-| Whom the failure of a sale is about | The vendor: 119 of 119 | The player | `WorldObjects/Player_Commerce.cs`, `HandleActionSellItem` | #520 |
-| Order in which sold items leave the player | The last one first: 424 of 427 sales of several items | The first one first | The same | #520 |
+| Text for an item that a vendor doesn't take | "This item cannot be sold." if no vendor buys it, 49 of 49 that were examined, and "The item is unsellable." if this vendor doesn't buy that kind, or it has no value, 20 of 20 | "The X is unsellable." with its name for the first two, and "The X has no value and cannot be sold." A comment there says that the names are on purpose | `WorldObjects/Player_Commerce.cs`, `VerifySellItems` | #522 |
+| Whom the failure of a sale is about | The vendor: 119 of 119 | The player | `WorldObjects/Player_Commerce.cs`, `HandleActionSellItem` | #522 |
+| Order in which sold items leave the player | The last one first: 424 of 427 sales of several items | The first one first | The same | #522 |
 
 ## ACE World
 

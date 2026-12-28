@@ -58,7 +58,6 @@ async fn refused_sales_say_why() {
         (vec![], FAILED),
         (vec![(apples, 0)], FAILED),
         (vec![(apples, 6)], FAILED),
-        (vec![(apples, 0xFF00_0001)], FAILED),
         // What the vendor has isn't the player's to sell.
         (vec![(0x7F00_0000, 1)], FAILED),
         (vec![(coins, 100)], UNWANTED),
@@ -68,7 +67,13 @@ async fn refused_sales_say_why() {
     }
     let short = words(&[vendor().id, 9, 1]);
     let short = game_action(GameAction::VendorSell as u32, &short);
-    assert_eq!(refused(&test, &mut ari, short).await, FAILED);
+    // It says that more follows than there is.
+    let strange = sell(&[(apples, 0xFF00_0001)]);
+    for unreadable in [short, strange] {
+        // So nobody knows which vendor that was for.
+        let reason = refused_about(test.ari, &test, &mut ari, unreadable).await;
+        assert_eq!(reason, FAILED);
+    }
 
     for _ in 0..101 {
         test.give(BREAD, 1).await;
