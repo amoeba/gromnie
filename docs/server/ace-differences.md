@@ -106,6 +106,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | `@house hooks on` and `off` | No text: 83 of 83 times | "Your hooks are set to visible." or "invisible" | `WorldObjects/Player_House.cs`, `HandleActionSetHooksVisible` | #506 |
 | Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |
 | Time in the header of a packet that's sent again | When it was sent again: 885 of 889 | When it was first sent | `Network/NetworkSession.cs`, `Retransmit` | #511 |
+| Asking the client for a lost packet | After one newer packet (1,424 times), a median of 0.2 seconds later, and then about every 0.6 seconds | After two newer ones, and at most once a second | `Network/NetworkSession.cs`, `DoRequestForRetransmission` and where it's called | #543 |
+| Acknowledging while a packet of the client is missing | Never, until it came: 0 of 3,912 times, and 194 of them took more than 2 seconds | Goes on every 2 seconds with the number before the missing one | `Network/NetworkSession.cs`, `Update` | #543 |
 | Adding a contract (`SendClientContractTracker`) | Both flags are 1, for deleting and for showing: 167 times | Both are 0 | `WorldObjects/Managers/ContractManager.cs` | #314 |
 | The stage of a contract that counts something, at 0 | 4, as if it was counted on from there: 5 for 1, 6 for 2 and so on | 2 (`InProgress`), and then 5 for 1 | `Network/Structure/ContractTracker.cs` | #501 |
 | Reason when a gift is refused | The error's number, in the refusal of the item too | `None` in the refusal of the item | `WorldObjects/Player_Inventory.cs` | #297 |
@@ -175,3 +177,4 @@ The captures are thin here, or something else could explain the difference.
 | Damage of bare hands | The captures fit about 2.4 to 2.7 at most | 2 | #308 |
 | When players are walked up to a chest or corpse | Retail sent a walk even to players who were nearly near enough already: at 2 m, the limit is sharp to about 5 cm | Seems to do it less often | #429 |
 | Items in corpses of tier 1 | 3.1 on average in 521 corpses, and hardly any tableware | Its rules give 3.5, with more jewelry and tableware | #412 |
+| How many lost packets a server asks for at once | From reading only: the client of 2015 refuses a list of more than 114, and it would ignore the request. Retail servers asked for 60 at most in the captures of four servers | Up to 115 | #543 |

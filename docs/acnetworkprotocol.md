@@ -126,6 +126,11 @@ gromnie-server checks this for everything that clients send:
   its keys, it starts a new session instead, but only with the same account and
   password, and after 5 seconds without anything encrypted.
 
+Messages are handled in the order of their packets. If one is missing, those in later
+packets wait. The server asks for it 0.2 seconds after a newer packet, and then every
+0.6 seconds. After 120 seconds, or if the client rejects the request, it goes on
+without it. Pings, acknowledgments and requests never wait.
+
 `tests/crypto.rs` asserts that:
 - gromnie's single- and multi-fragment encrypted packets verify the way the
   retail client checks them;
@@ -190,7 +195,8 @@ ACE's `NetworkSession` uses one current `NetworkBundle` per queue:
   did that every 2.0 seconds with the number of the newest packet, however many
   had come, and repeated it if there weren't any. ACE has the same interval.
   Retail added it to another packet if it was just sending one. gromnie-server
-  always sends it on its own.
+  always sends it on its own. While a packet is missing, there's none, as the
+  client couldn't send that one again afterwards.
 - Clients may set `ACK_SEQUENCE` alongside `BLOB_FRAGMENTS`; the parser must
   handle the optional ACK field before fragments (`asheron-rs` handles this).
 
@@ -236,8 +242,6 @@ server defers `LoginWorldInfo` until `LoginSendEnterWorld` and emits it before
 
 ## Known gaps / not yet confirmed
 
-- The server sends lost packets again when the client asks for them, but it
-  doesn't ask for lost packets of the client.
 - ACE's timed bundle flushing (minimum time between bundles, 20-second
   TimeSync cadence) is simplified to request-driven
   immediate sends.

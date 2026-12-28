@@ -113,6 +113,7 @@ use crate::protocol::{
     OPCODE_ORDERED_GAME_ACTION, OPCODE_SOCIAL_SEND_FRIENDS_COMMAND, hex_preview,
     name_of_c2s_opcode,
 };
+use crate::received_packets::Held;
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::world::{Avatar, Presence, World};
 
@@ -288,6 +289,8 @@ impl Connection {
     /// it was played. A host should call this before it drops a connection, or
     /// up to a few minutes of that are lost.
     pub async fn close(&mut self) {
+        // Nobody is there to get the answers.
+        self.finish_session().await;
         self.leave_world().await;
     }
 
@@ -362,6 +365,7 @@ impl Connection {
             Admission::Accepted(packet) => packet,
             Admission::Again(packet) => {
                 self.log("the player logs in again");
+                self.finish_session().await;
                 self.leave_world().await;
                 self.login = None;
                 self.flow = FlowState {
@@ -403,6 +407,7 @@ impl Connection {
         let leaving = PacketHeaderFlags::DISCONNECT | PacketHeaderFlags::NET_ERROR_DISCONNECT;
         if packet.header.flags.intersects(leaving) {
             self.log("DISCONNECT received");
+            outputs.extend(self.finish_session().await);
             self.flow.leaves_at = Some((self.now_fn)());
             self.leave_world().await;
             return outputs;
@@ -424,6 +429,10 @@ impl Connection {
         if let Some(sequence) = contents.ack_sequence {
             self.flow.sent.acknowledge(sequence);
         }
+        // Retail clients do this if a packet has nothing left to say.
+        if let Some(rejected) = &contents.reject_sequences {
+            self.flow.received.give_up(&rejected.list);
+        }
         match &contents.retransmit_sequences {
             Some(missing) => self.resend(&missing.list, true),
             None => Vec::new(),
@@ -443,39 +452,93 @@ impl Connection {
             outputs.push(self.build_echo_response(client_time));
         }
 
-        let Some(mut fragments) = packet.fragments else {
-            // Pings without a message: the client sends these in every phase.
-            // Nor is there more to do about lost packets.
-            let done = PacketHeaderFlags::TIME_SYNC
-                | PacketHeaderFlags::ECHO_REQUEST
-                | PacketHeaderFlags::REQUEST_RETRANSMIT;
-            if packet.header.flags.intersects(done) {
-                return outputs;
+        let has_messages = packet.fragments.is_some();
+        // Those of the handshake don't have a number of their own.
+        let is_numbered = PacketHeaderFlags::ENCRYPTED_CHECKSUM;
+        if packet.header.flags.contains(is_numbered) {
+            let held = packet.fragments.map(|fragments| Held {
+                datagram: datagram.to_vec(),
+                fragments,
+            });
+            let now = (self.now_fn)();
+            let in_time = self.flow.received.add(now, packet.header.sequence, held);
+            if !in_time && has_messages {
+                self.log("DROPPED messages that came after the server gave them up");
             }
-            if packet
-                .header
-                .flags
-                .contains(PacketHeaderFlags::ACK_SEQUENCE)
-            {
-                self.log("ACK received (client keep-alive)");
-                return outputs;
+        }
+        if !has_messages {
+            outputs.extend(self.handle_empty(datagram, packet.header.flags).await);
+        }
+        outputs.extend(self.handle_held().await);
+        outputs
+    }
+
+    /// Handle a packet without messages. They don't have to wait for earlier ones.
+    async fn handle_empty(&mut self, datagram: &[u8], flags: PacketHeaderFlags) -> Vec<Vec<u8>> {
+        // Pings: the client sends these in every phase. Nor is there more to do about
+        // lost packets.
+        let done = PacketHeaderFlags::TIME_SYNC
+            | PacketHeaderFlags::ECHO_REQUEST
+            | PacketHeaderFlags::REQUEST_RETRANSMIT
+            | PacketHeaderFlags::REJECT_RETRANSMIT;
+        if flags.intersects(done) {
+            return Vec::new();
+        }
+        if flags.contains(PacketHeaderFlags::ACK_SEQUENCE) {
+            self.log("ACK received (client keep-alive)");
+            return Vec::new();
+        }
+        if protocol::is_only_flow(datagram) {
+            return Vec::new();
+        }
+        self.handle_message(datagram, None).await
+    }
+
+    /// Handle what arrived but waits for a lost packet, as that won't come anymore. This
+    /// has to come before the character leaves the world.
+    async fn finish_session(&mut self) -> Vec<Vec<u8>> {
+        self.flow.received.give_up_all();
+        let mut outputs = self.finish_started_page().await;
+        outputs.extend(self.handle_waiting(true).await);
+        outputs
+    }
+
+    /// Handle the messages that don't wait for a lost packet, or not anymore.
+    async fn handle_held(&mut self) -> Vec<Vec<u8>> {
+        let is_gone = self.is_silent();
+        self.handle_waiting(is_gone).await
+    }
+
+    /// The same. If the player `is_gone`, their character doesn't enter the world anymore:
+    /// they can already play it with another connection, which that would end.
+    async fn handle_waiting(&mut self, is_gone: bool) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        // Not `is_over`, as clients say these things before they leave.
+        while self.flow.phase != Phase::Over
+            && let Some(held) = self.flow.received.next((self.now_fn)())
+        {
+            // There can be many packets, and a moderator can boot the player meanwhile.
+            outputs.extend(self.follow_order());
+            if self.flow.phase == Phase::Over {
+                break;
             }
-            if protocol::is_only_flow(datagram) {
-                return outputs;
-            }
-            outputs.extend(self.handle_message(datagram, None).await);
-            return outputs;
-        };
-        // Clients number their messages, but often don't put them in a packet in
-        // that order. In the retail captures, one that moves a shortcut can say
-        // where it is now before it says that the slot is empty.
-        fragments.sort_by_key(|fragment| (fragment.sequence, fragment.index));
-        for fragment in fragments {
-            let id = fragment.id;
-            if let Some(message) = self.fragments.add(fragment) {
-                let parsed = protocol::split_opcode(&message)
-                    .map(|(opcode, payload)| (id, opcode, payload.to_vec()));
-                outputs.extend(self.handle_message(datagram, parsed).await);
+            let mut fragments = held.fragments;
+            // Clients number their messages, but often don't put them in a packet in
+            // that order. In the retail captures, one that moves a shortcut can say
+            // where it is now before it says that the slot is empty.
+            fragments.sort_by_key(|fragment| (fragment.sequence, fragment.index));
+            for fragment in fragments {
+                let id = fragment.id;
+                if let Some(message) = self.fragments.add(fragment) {
+                    let parsed = protocol::split_opcode(&message)
+                        .map(|(opcode, payload)| (id, opcode, payload.to_vec()));
+                    let enters = matches!(parsed, Some((_, OPCODE_LOGIN_SEND_ENTER_WORLD, _)));
+                    if is_gone && enters {
+                        self.log("DROPPED LOGIN_SEND_ENTER_WORLD, as the client is gone");
+                        continue;
+                    }
+                    outputs.extend(self.handle_message(&held.datagram, parsed).await);
+                }
             }
         }
         outputs

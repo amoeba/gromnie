@@ -118,6 +118,7 @@ pub mod passing_up;
 pub mod passwords;
 pub mod portals;
 pub mod protocol;
+mod received_packets;
 pub mod recipes;
 mod regeneration;
 pub mod rooms;

@@ -753,27 +753,45 @@ pub fn build_s2c_ack_packet(
     seal_s2c_packet(&packet, encrypted_key.unwrap_or(0))
 }
 
-/// Tell the client that it won't get these packets anymore, so that it stops asking.
+/// What the server tells the client about lost packets.
+pub(crate) enum Lost {
+    /// It won't get these anymore, so that it stops asking.
+    Gone(Vec<u32>),
+    /// The server misses these, and asks for them.
+    Missing(Vec<u32>),
+}
+
 /// Retail servers sent those that held nothing else with a plain checksum, and
 /// mostly with the last sequence number again.
-pub(crate) fn build_s2c_rejection(
+pub(crate) fn build_s2c_lost(
     sequence: u32,
     table: u16,
     server_id: u16,
     time: u16,
-    gone: Vec<u32>,
+    lost: Lost,
 ) -> Vec<u8> {
+    let list = |list: Vec<u32>| PackableList {
+        count: list.len() as u32,
+        list,
+    };
+    let (flags, rejected, missing) = match lost {
+        Lost::Gone(gone) => (PacketHeaderFlags::REJECT_RETRANSMIT, Some(list(gone)), None),
+        Lost::Missing(missing) => (
+            PacketHeaderFlags::REQUEST_RETRANSMIT,
+            None,
+            Some(list(missing)),
+        ),
+    };
+    let count = rejected.iter().chain(&missing).map(|list| list.list.len());
     let packet = S2CPacket {
         sequence,
-        flags: PacketHeaderFlags::REJECT_RETRANSMIT,
+        flags,
         recipient_id: server_id,
         time_since_last_packet: time,
-        size: 4 + 4 * gone.len() as u16,
+        size: 4 + 4 * count.sum::<usize>() as u16,
         iteration: table,
-        reject_sequences: Some(PackableList {
-            count: gone.len() as u32,
-            list: gone,
-        }),
+        retransmit_sequences: missing,
+        reject_sequences: rejected,
         ..empty_s2c_packet()
     };
     seal_s2c_packet(&packet, 0)

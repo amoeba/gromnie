@@ -13,6 +13,7 @@ use crate::experience::VITALS_COUNT;
 use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::packet_keys::{FIRST_SEQUENCE, PacketKeys};
+use crate::received_packets::ReceivedPackets;
 use crate::sent_packets::SentPackets;
 use crate::throttle::Throttle;
 use crate::vitae::Toll;
@@ -158,6 +159,7 @@ pub(crate) struct FlowState {
     pub(crate) sent: SentPackets,
     /// When to tell the client which of its packets arrived.
     pub(crate) acknowledgments: Acknowledgments,
+    pub(crate) received: ReceivedPackets,
     pub(crate) credentials: Option<Credentials>,
     /// What to tell the client once it's connected, instead of letting it in.
     pub(crate) mistake: Option<Mistake>,
@@ -264,6 +266,7 @@ impl FlowState {
             client_keys: None,
             sent: SentPackets::new(),
             acknowledgments: Acknowledgments::new(),
+            received: ReceivedPackets::new(),
             credentials: None,
             mistake: None,
             last_heard: 0.0,

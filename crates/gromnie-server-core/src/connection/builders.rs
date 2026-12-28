@@ -5,7 +5,7 @@ use super::character_deletion::seconds_left;
 use crate::packet_keys::{FIRST_SEQUENCE, PacketKeys};
 use crate::protocol;
 use crate::protocol::{
-    OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE, OPCODE_CHARACTER_CHARACTER_ERROR,
+    Lost, OPCODE_CHARACTER_CHAR_GEN_VERIFICATION_RESPONSE, OPCODE_CHARACTER_CHARACTER_ERROR,
     OPCODE_DDD_END_DDD, OPCODE_DDD_INTERROGATION, OPCODE_EFFECTS_PLAYER_TELEPORT,
     OPCODE_LOGIN_CREATE_PLAYER, OPCODE_LOGIN_ENTER_GAME_SERVER_READY,
     OPCODE_LOGIN_LOGIN_CHARACTER_SET, OPCODE_LOGIN_WORLD_INFO,
@@ -58,15 +58,29 @@ impl Connection {
             gone.len()
         ));
         if !gone.is_empty() {
-            datagrams.push(protocol::build_s2c_rejection(
-                self.flow.server_sequence - 1,
-                self.flow.table,
-                SERVER_ID,
-                time,
-                gone,
-            ));
+            datagrams.push(self.build_lost(Lost::Gone(gone)));
         }
         datagrams
+    }
+
+    /// Ask for the packets that the client sent, but that didn't arrive.
+    pub(crate) fn ask_for_lost_packets(&mut self) -> Option<Vec<u8>> {
+        let missing = self.flow.received.request((self.now_fn)());
+        if missing.is_empty() {
+            return None;
+        }
+        self.log(&format!("asked for {} lost packets", missing.len()));
+        Some(self.build_lost(Lost::Missing(missing)))
+    }
+
+    fn build_lost(&self, lost: Lost) -> Vec<u8> {
+        protocol::build_s2c_lost(
+            self.flow.server_sequence - 1,
+            self.flow.table,
+            SERVER_ID,
+            portal_time((self.now_fn)()) as u64 as u16,
+            lost,
+        )
     }
 
     pub(crate) fn build_time_sync(&mut self, server_time: f64) -> Vec<u8> {

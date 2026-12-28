@@ -15,15 +15,13 @@ pub(crate) const FIRST_SEQUENCE: u32 = 2;
 
 /// How far a sequence number can be ahead of the newest one. So one packet fewer
 /// than this can get lost in a row. It limits how many keys a made-up number can
-/// make us work out, which happens once. A burst that's sent newest first starts
-/// as far ahead as its last packet is late, so this has to cover the 2,886 below
-/// too.
+/// make us work out, which happens once.
 const AHEAD: u32 = 3072;
 
-/// How late a packet can be, in packets that were sent after it. Clients send
-/// the newest first when they have many to send. The most that one was late by
-/// in the retail captures we checked is 2,886.
-const BEHIND: u32 = 4096;
+/// How late a packet can be, in packets that were sent after it. Clients send them in
+/// order, so it's those that they send again that come late. In the captures of nine
+/// retail servers, that was by up to 531 packets in one count, and 2,886 in another.
+pub(crate) const BEHIND: u32 = 4096;
 
 pub(crate) struct PacketKeys {
     isaac: Isaac,
