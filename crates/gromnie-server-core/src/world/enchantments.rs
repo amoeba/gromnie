@@ -1,49 +1,33 @@
 //! What a character can do now, with its enchantments and what it lost by dying, and
-//! monsters that a spell made weaker. `connection::enchantments` stores the former.
+//! the spells on monsters. `connection::enchantments` stores the former.
 
 use super::deaths::Earned;
 use super::fights::Fight;
 use super::monsters::Living;
 use super::{Presence, State};
+use crate::enchantments::{Enchantment, Enchantments, Standing};
 use crate::examine::Traits;
 use crate::experience::CharacterStats;
 use crate::fellowship::Fellow;
 use crate::spells::SpellRecord;
 
-/// A monster's armor is less, or more, until this time.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Imperiled {
-    until: f64,
-    lasts: f64,
-    points: f32,
+/// When something is for a monster's enchantments: in seconds, like the age of a character.
+fn clock(time: f64) -> u32 {
+    time as u32
 }
 
 impl Living {
-    /// What a spell adds to the armor now. It's below 0 if it takes some.
-    pub(super) fn more_armor(&self, now: f64) -> f32 {
-        let spell = self.imperiled.filter(|it| it.is_active(now));
-        spell.map_or(0.0, |it| it.points)
+    /// The spells that work on it now.
+    pub(super) fn affected_by(&self, now: f64) -> Enchantments {
+        self.enchantments.at(clock(now))
     }
 
-    /// Change its armor for some time. Returns whether the spell began again.
-    ///
-    /// TODO: This is only for one spell, as there's no other for armor yet.
-    pub(super) fn imperil(&mut self, now: f64, spell: &SpellRecord) -> bool {
-        let is_refreshed = self.imperiled.is_some_and(|it| it.is_active(now));
-        let lasts = f64::from(spell.lasts);
-        self.imperiled = Some(Imperiled {
-            until: now + lasts,
-            lasts,
-            points: spell.points,
-        });
-        is_refreshed
-    }
-}
-
-impl Imperiled {
-    /// The end is never further ahead, unless the clock was set back.
-    fn is_active(&self, now: f64) -> bool {
-        now < self.until && self.until <= now + self.lasts
+    /// Put a spell on it that `caster` cast. Returns how that gets along with the others.
+    pub(super) fn enchant(&mut self, now: f64, spell: &SpellRecord, caster: u32) -> Standing {
+        self.enchantments = self.affected_by(now);
+        // It never ends too early.
+        let new = Enchantment::cast(spell, caster, clock(now.ceil()));
+        self.enchantments.add(new).1
     }
 }
 
@@ -124,9 +108,10 @@ impl Presence {
 mod tests {
     use std::sync::Arc;
 
+    use asheron_rs::enums::DamageType;
+
     use super::*;
     use crate::appearance::CharacterSetup;
-    use crate::enchantments::Enchantment;
     use crate::monsters::temporary as monsters;
     use crate::spells::temporary as spells;
     use crate::store::{MemoryStore, Played};
@@ -224,21 +209,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn imperil_takes_armor_for_a_minute() {
+    async fn spells_on_monsters_last_for_a_minute() {
         let store = MemoryStore::new().with_monsters(monsters().to_vec());
         let (world, _player) = player();
         world.load_npcs(&store).await.unwrap();
         world.load_monsters(&store).await.unwrap();
-        let spell = spells().into_iter().find(|it| it.id == 25).unwrap();
+        let [imperil, vulnerability] = [25, 21].map(|id| {
+            let mut spells = spells().into_iter();
+            spells.find(|it| it.id == id).unwrap()
+        });
         let mut state = world.lock();
         let living = state.monsters.get_mut(monsters()[0].id).unwrap();
-        assert_eq!(living.more_armor(100.0), 0.0);
-        assert!(!living.imperil(100.0, &spell));
-        assert_eq!(living.more_armor(159.9), -20.0);
-        assert!(living.imperil(110.0, &spell), "it was there already");
-        assert_eq!(living.more_armor(165.0), -20.0);
-        assert_eq!(living.more_armor(170.0), 0.0);
-        assert_eq!(living.more_armor(0.0), 0.0, "someone set the clock back");
-        assert!(!living.imperil(170.0, &spell));
+        let armor = |living: &Living, now| living.affected_by(now).armor();
+        let fire = |living: &Living, now| living.affected_by(now).resistance(DamageType::FIRE, 1.0);
+        assert_eq!((armor(living, 100.0), fire(living, 100.0)), (0.0, 1.0));
+        assert_eq!(living.enchant(100.0, &imperil, 1), Standing::Alone);
+        assert_eq!(living.enchant(100.5, &vulnerability, 1), Standing::Alone);
+        assert_eq!((armor(living, 100.5), fire(living, 100.5)), (-20.0, 1.1));
+        assert_eq!(armor(living, 159.9), -20.0);
+        assert_eq!(living.enchant(110.0, &imperil, 1), Standing::Refreshes);
+        assert_eq!((armor(living, 165.0), fire(living, 165.0)), (-20.0, 1.0));
+        assert_eq!(armor(living, 170.0), 0.0);
+        assert_eq!(armor(living, 0.0), 0.0, "someone set the clock back");
+        assert_eq!(living.enchant(170.0, &imperil, 1), Standing::Alone);
+        // Those that ran out aren't kept.
+        assert_eq!(living.enchantments.spells().len(), 1);
     }
 }

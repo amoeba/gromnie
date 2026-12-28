@@ -9,6 +9,7 @@ use std::sync::Arc;
 use super::fights::{Fight, is_due};
 use super::monsters::Living;
 use super::{Presence, State, World};
+use crate::enchantments::Enchantments;
 use crate::experience::CharacterStats;
 use crate::monsters::KillQuest;
 use crate::movement::Position;
@@ -241,7 +242,7 @@ impl Living {
         self.provoked_by.clear();
         self.regeneration = Regeneration::default();
         self.harm = Harm::default();
-        self.imperiled = None;
+        self.enchantments = Enchantments::default();
     }
 }
 

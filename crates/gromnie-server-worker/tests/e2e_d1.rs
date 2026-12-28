@@ -3132,11 +3132,12 @@ async fn inventory(file: &Path, owner: u32) -> Inventory {
 
 /// What the store runs for a move, with the parameters in it.
 fn statements(owner: u32, planned: &Move) -> String {
-    let [owners, before, changed] = item_store::move_parameters(owner, planned);
+    let params = item_store::move_parameters(owner, planned);
+    let [owners, before, changed] = params.map(|text| format!("'{}'", text.replace('\'', "''")));
     let sql = item_store::move_items(None).join("; ");
-    sql.replace("?1", &format!("'{owners}'"))
-        .replace("?2", &format!("'{before}'"))
-        .replace("?3", &format!("'{changed}'"))
+    sql.replace("?1", &owners)
+        .replace("?2", &before)
+        .replace("?3", &changed)
 }
 
 /// Change one row of the shard database while the server runs, which works with

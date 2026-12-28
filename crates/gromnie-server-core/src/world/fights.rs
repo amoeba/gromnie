@@ -269,8 +269,8 @@ pub(crate) enum Fight {
     Magic(String),
     /// Someone threw a bolt or shot an arrow.
     Launched(Flying),
-    /// This bolt hit something. It's gone a while later.
-    Burst(u32, &'static Bolt),
+    /// This bolt hit something, and its effects are this strong. It's gone a while later.
+    Burst(u32, &'static Bolt, f32),
     BurntOut(u32),
     /// This arrow got to where it hits something or not. It's gone right after.
     Landed(u32),
@@ -605,7 +605,7 @@ impl Session {
             armor.against(kind, more)
         };
         let armor = self.armor.iter().filter(|(_, it)| it.covers(location));
-        let armor = armor.map(against).sum();
+        let armor: f32 = armor.map(against).sum();
         let state = self.body.state();
         let [_, is_in_front] = self.body.position().side_of(from);
         let uses_shield = state.motion.stance.fights() && is_in_front;
@@ -613,13 +613,19 @@ impl Session {
         let shield = shield.filter(|(_, it)| it.is_shield && uses_shield);
         let shield: f32 = shield.map(against).sum();
         let shield = shield.min(self.details.traits.shield_limit);
-        (armor, armor_factor(shield) * self.natural_resistance())
+        (
+            armor + self.details.stats.enchantments.armor(),
+            armor_factor(shield) * self.resistance(kind),
+        )
     }
 
-    /// As in ACE, spells on attributes don't matter for this.
-    fn natural_resistance(&self) -> f32 {
-        let attributes = self.details.stats.base_attributes();
-        natural_resistance(attributes[STRENGTH], attributes[ENDURANCE])
+    /// What's left of any damage of this kind. As in ACE, spells on attributes don't matter
+    /// for this.
+    fn resistance(&self, kind: DamageType) -> f32 {
+        let stats = &self.details.stats;
+        let attributes = stats.base_attributes();
+        let own = natural_resistance(attributes[STRENGTH], attributes[ENDURANCE]);
+        stats.enchantments.resistance(kind, own)
     }
 
     /// How much stamina it costs to swing with this much of the power bar.
@@ -870,12 +876,14 @@ impl State {
                 missile_defense: player.missile_defense(),
                 magic_defense: player.details.traits.magic_defense,
                 armor: 0.0,
-                resistance: player.natural_resistance(),
+                resistance: player.resistance(kind),
                 max_health: player.health().1,
             });
         }
-        let monster = self.monsters.living(id)?;
+        let living = self.monsters.get(id).filter(|it| it.is_alive())?;
+        let monster = &living.monster;
         let protection = monster.protection(kind);
+        let spells = living.affected_by(now);
         Some(Target {
             name: monster.name.clone(),
             place: monster.position,
@@ -883,8 +891,8 @@ impl State {
             melee_defense: monster.melee_defense,
             missile_defense: monster.missile_defense,
             magic_defense: monster.magic_defense,
-            armor: protection.armor + self.monsters.more_armor(id, now),
-            resistance: protection.resistance,
+            armor: protection.armor + spells.armor(),
+            resistance: spells.resistance(kind, 1.0) * protection.resistance,
             max_health: monster.max_health,
         })
     }
@@ -1486,6 +1494,7 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::enchantments::Enchantment;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::items::Own;
@@ -2129,11 +2138,49 @@ mod tests {
                 .monsters
                 .get_mut(id)
                 .unwrap()
-                .imperil(start + 19.0, &spell);
+                .enchant(start + 19.0, &spell, 1);
         }
         let of = |start: f64| hits.iter().filter(move |it| it.0 == start).map(|it| it.1);
         let (most, least) = (of(0.0).max().unwrap(), of(20.0).min().unwrap());
         assert!(least > 10 * most, "{hits:?}");
+    }
+
+    #[tokio::test]
+    async fn spells_change_armor_and_resistances() {
+        let (world, _player, id) = ready(|_| {}).await;
+        let spell = |id| {
+            let mut spells = crate::spells::temporary().into_iter();
+            spells.find(|it| it.id == id).unwrap()
+        };
+        let mut state = world.lock();
+        let fire = DamageType::FIRE;
+        let before = state.target(0.0, id, fire).unwrap();
+        let monster = state.monsters.get_mut(id).unwrap();
+        monster.enchant(0.0, &spell(21), 1);
+        monster.enchant(0.0, &spell(25), 1);
+        let after = state.target(0.0, id, fire).unwrap();
+        assert_eq!(after.armor, before.armor - 20.0);
+        assert_eq!(after.resistance, before.resistance * 1.1);
+        let cold = state.target(0.0, id, DamageType::COLD).unwrap();
+        assert_eq!(cold.resistance, before.resistance, "both are 1.42");
+
+        let head = hit_location(&AttackHeight::High, 0.0);
+        let protection = |state: &State, kind| {
+            let session = &state.sessions[&1];
+            session.protection(&head, kind, session.body.position())
+        };
+        state.change_stats(0.0, 1, |stats| stats.attributes[STRENGTH].innate = 10);
+        assert_eq!(protection(&state, fire), (0.0, 1.0));
+        state.change_stats(0.0, 1, |stats| {
+            for id in [24, 20] {
+                let new = Enchantment::cast(&spell(id), 1, 0);
+                stats.enchantments.add(new);
+            }
+        });
+        assert_eq!(protection(&state, fire), (20.0, 0.91));
+        assert_eq!(protection(&state, DamageType::COLD), (20.0, 1.0));
+        // Bolts ask for this.
+        assert_eq!(state.target(0.0, 1, fire).unwrap().resistance, 0.91);
     }
 
     /// Two Player Killers Lite next to each other. The first is ready to fight.

@@ -271,7 +271,7 @@ impl VitalStat {
 
 /// Full per-character experience/attribute/vital state. Persisted by each
 /// store adapter and loaded by the core at world entry.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CharacterStats {
     /// Lifetime experience granted to this character.
     pub total_experience: u64,

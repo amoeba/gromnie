@@ -18,6 +18,9 @@ use crate::movement::Position;
 pub(crate) struct Bolt {
     /// The number of its definition.
     pub(crate) class: u32,
+    /// The number of its spell of level I. In the captures, the bolts of the higher levels
+    /// have it too: 18,854 Acid Streams and Shockwaves of all levels on Solclaim.
+    pub(crate) spell: u16,
     pub(crate) name: &'static str,
     /// Without the 0x06000000 that such IDs start with.
     pub(crate) icon: u32,
@@ -30,10 +33,17 @@ pub(crate) struct Bolt {
 }
 
 impl Bolt {
-    const fn new(class: u32, name: &'static str, kind: DamageType, looks: [u32; 3]) -> Self {
+    const fn new(
+        class: u32,
+        spell: u16,
+        name: &'static str,
+        kind: DamageType,
+        looks: [u32; 3],
+    ) -> Self {
         let [setup, sounds, effects] = looks;
         Self {
             class,
+            spell,
             name,
             icon: 0x1066,
             setup,
@@ -51,11 +61,12 @@ const FLAME: [u32; 3] = [0x0200_040D, 0x2000_0037, 0x3400_0005];
 /// All bolts, which are the same for each level, a streak and an arc. TODO: The other six of
 /// those two.
 const BOLTS: [Bolt; 9] = [
-    Bolt::new(1499, "Flame Bolt", DamageType::FIRE, FLAME),
+    Bolt::new(1499, 27, "Flame Bolt", DamageType::FIRE, FLAME),
     Bolt {
         scale: Some(0.4),
         ..Bolt::new(
             1503,
+            28,
             "Frost Bolt",
             DamageType::COLD,
             [0x0200_03F4, 0x2000_0036, 0x3400_0006],
@@ -65,6 +76,7 @@ const BOLTS: [Bolt; 9] = [
         scale: Some(0.5),
         ..Bolt::new(
             1633,
+            58,
             "Acid Stream",
             DamageType::ACID,
             [0x0200_03F6, 0x2000_0039, 0x3400_000B],
@@ -72,12 +84,14 @@ const BOLTS: [Bolt; 9] = [
     },
     Bolt::new(
         1634,
+        64,
         "Shockwave",
         DamageType::BLUDGEONING,
         [0x0200_03FA, 0x2000_003B, 0x3400_0009],
     ),
     Bolt::new(
         1635,
+        75,
         "Lightning Bolt",
         DamageType::ELECTRIC,
         [0x0200_03F0, 0x2000_0038, 0x3400_0007],
@@ -86,6 +100,7 @@ const BOLTS: [Bolt; 9] = [
         scale: Some(0.5),
         ..Bolt::new(
             1636,
+            92,
             "Whirling Blade",
             DamageType::SLASHING,
             [0x0200_03FC, 0x2000_003C, 0x3400_0008],
@@ -95,6 +110,7 @@ const BOLTS: [Bolt; 9] = [
         scale: Some(0.4),
         ..Bolt::new(
             1667,
+            86,
             "Force Bolt",
             DamageType::PIERCING,
             [0x0200_03F3, 0x2000_003B, 0x3400_0009],
@@ -103,12 +119,12 @@ const BOLTS: [Bolt; 9] = [
     // Of Flame Streak
     Bolt {
         flight: STREAK,
-        ..Bolt::new(7263, "Flame Bolt", DamageType::FIRE, FLAME)
+        ..Bolt::new(7263, 1796, "Flame Bolt", DamageType::FIRE, FLAME)
     },
     // Of Flame Arc
     Bolt {
         flight: ARC,
-        ..Bolt::new(20974, "Flame Bolt", DamageType::FIRE, FLAME)
+        ..Bolt::new(20974, 2739, "Flame Bolt", DamageType::FIRE, FLAME)
     },
 ];
 

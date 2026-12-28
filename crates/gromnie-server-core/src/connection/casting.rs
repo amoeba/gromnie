@@ -231,6 +231,9 @@ impl Connection {
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
+        if let Landing::Weakened(_, standing) = &landing {
+            suffix = self.describe_standing(&cast.spell, *standing).await;
+        }
         if let Some(presence) = &self.presence
             && landing == Landing::Enchanted
         {
@@ -265,10 +268,7 @@ impl Connection {
                 ))
             }
             Landing::Enchanted => Some(format!("You cast {spell} on yourself{suffix}")),
-            Landing::Imperiled(name, is_refreshed) => {
-                let suffix = is_refreshed.then(|| refreshing(spell)).unwrap_or_default();
-                Some(format!("You cast {spell} on {name}{suffix}"))
-            }
+            Landing::Weakened(name, _) => Some(format!("You cast {spell} on {name}{suffix}")),
             Landing::Harmed(name, points, _) => Some(format!(
                 "With {spell} you drain {} of health from {name}.",
                 count(*points)

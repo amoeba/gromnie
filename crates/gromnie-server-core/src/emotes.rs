@@ -104,12 +104,14 @@ const RESTING_POSE: u32 = 0x4100;
 const ATOYOT_POSE: u32 = 0x4200;
 
 /// The gestures for spells.
-const CASTING: [Command; 6] = [
+const CASTING: [Command; 7] = [
     Command::MagicSelfHeart,
     Command::MagicHarm,
     Command::MagicTransfer,
     // For the caster's skills and attributes
     Command::MagicSelfHead,
+    // For the caster's armor and resistances
+    Command::MagicPray,
     // For what makes others weaker
     Command::MagicClap,
     // For bolts of war magic
