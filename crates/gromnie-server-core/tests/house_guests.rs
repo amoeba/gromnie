@@ -6,8 +6,8 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{ChatFragmentType, GameAction, GameEvent, WeenieError};
-use common::allegiance::{events, texts, words};
+use asheron_rs::enums::{ChatFragmentType, GameAction, GameEvent, S2CMessage, WeenieError};
+use common::allegiance::{events, texts, word, words};
 use common::houses::*;
 use common::*;
 use gromnie_server_core::ownership::Access;
@@ -22,6 +22,7 @@ const BOOT_ALL: u32 = GameAction::HouseBootEveryone as u32;
 const LIST: u32 = GameAction::HouseRequestFullGuestList as u32;
 const GUESTS: u32 = GameEvent::HouseUpdateHAR as u32;
 const TEXT: u32 = 0xF7E0;
+const CREATE: u32 = S2CMessage::ItemCreateObject as u32;
 
 /// In the yard of the cottage, which only its owner and guests can be in.
 const YARD: (u32, [f32; 3]) = (0xB2B3_001F, [86.0, 150.0, 116.0]);
@@ -37,10 +38,28 @@ fn rules(received: &[Received]) -> Vec<Vec<u8>> {
 
 /// Retail's bytes for a house that's open or not, and its guests.
 fn retail_rules(is_open: bool, guests: &[u32]) -> Vec<u8> {
-    let count = 768 << 16 | guests.len() as u32;
+    let count = 3 << 24 | guests.len() as u32;
     let guests = guests.iter().flat_map(|id| [*id, 0]);
     let start = [0x1000_0002, u32::from(is_open), 0, count];
     words(&start.into_iter().chain(guests).collect::<Vec<_>>())
+}
+
+/// Who the retail client lets in with these rules (`RestrictionDB`). It has 89 buckets for
+/// characters, and drops one whose bucket is lower than that of the one before.
+fn let_in(rules: &[u8]) -> Vec<u32> {
+    let count = word(rules, 12);
+    assert_eq!(count >> 24, 3, "the index of 89 in the client's list");
+    let mut before = 0;
+    let ids = (0..count as usize & 0xFF_FFFF).map(|i| word(rules, 16 + i * 8));
+    let mut known: Vec<u32> = ids
+        .filter(|id| {
+            let in_order = id % 89 >= before;
+            before = id % 89;
+            in_order
+        })
+        .collect();
+    known.sort_unstable();
+    known
 }
 
 async fn walk_in(visitor: &mut Visitor, settlement: &Settlement) -> Vec<Received> {
@@ -91,6 +110,45 @@ async fn guests_can_go_in_until_they_are_removed() {
     told.sort_unstable();
     assert_eq!(told, [removed, BOOTED]);
     assert_eq!(texts(&walk_in(&mut bo, &settlement).await), [BOOTED]);
+}
+
+/// As the client decides itself who can go in, it has to know all of them. It learned
+/// about only some if they weren't in the order of its buckets.
+#[tokio::test]
+async fn the_client_lets_in_every_guest_and_all_characters_of_the_owner() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    ari.player.log_off().await;
+    // Each is known from the first time that they're in the world.
+    let mut allowed = Vec::new();
+    for name in ["Alt", "Alto", "Alton"] {
+        let id = settlement.add("Ari", name, 1, ROAD).await;
+        let (mut alt, _) = settlement.enter("Ari", id).await;
+        alt.player.log_off().await;
+        allowed.push(id);
+    }
+    let (mut ari, _) = settlement.enter("Ari", ari.id).await;
+    let mut last = Vec::new();
+    for name in ["Bo", "Cy", "Di", "Ed", "Flo", "Gus"] {
+        allowed.push(settlement.add(name, name, 1, ROAD).await);
+        settlement.server.wait(1);
+        last = rules(&ari.act_on(ADD, name).await);
+    }
+    allowed.sort_unstable();
+    assert_eq!(let_in(&last[0]), allowed);
+
+    let bo = settlement.store.owned_houses().await.unwrap()[0]
+        .access
+        .guests
+        .iter()
+        .find_map(|(id, name)| (name == "Bo").then_some(*id))
+        .unwrap();
+    let (_, received) = settlement.enter("Bo", bo).await;
+    let mut objects = all(&received, CREATE).into_iter();
+    let object = objects.find(|it| word(it, 0) == HOUSE).unwrap();
+    let version = 0x1000_0002_u32.to_le_bytes();
+    let start = object.windows(4).position(|it| it == version).unwrap();
+    assert_eq!(let_in(&object[start..]), allowed);
 }
 
 /// The refusals are ACE's, apart from the one for someone who isn't a guest.

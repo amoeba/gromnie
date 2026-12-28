@@ -167,7 +167,7 @@ fn to_client_profile(profile: Option<&Profile>, now: f64) -> AllegianceProfile {
             record_count: listed.len() as u16,
             old_version: 0xB,
             officers: PHashTable {
-                packed_size: 256 << 16, // That many buckets, all empty
+                packed_size: 1 << 24, // An index: 23 buckets, all empty
                 table: Default::default(),
             },
             officer_titles: PackableList {
@@ -554,7 +554,7 @@ mod tests {
         };
         let words = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let expected: [Vec<u8>; 13] = [
-            words(&[1, 3, 2, 3 | 0xB << 16, 256 << 16, 0, 0, 0, 0, 0, 0, 0]),
+            words(&[1, 3, 2, 3 | 0xB << 16, 1 << 24, 0, 0, 0, 0, 0, 0, 0]),
             words(&[0x1001, 0, 0, 0, 0, 1f32.to_bits(), 0, 0, 0]),
             b"\x04\0Caf\xE9\0\0".to_vec(),
             words(&[77, 0, 0]),
