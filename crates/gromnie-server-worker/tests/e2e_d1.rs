@@ -1085,6 +1085,19 @@ fn shard_file(dir: &Path) -> Option<PathBuf> {
     file_with(dir, "characters")
 }
 
+/// The ID of what a vendor sells. The server numbers the goods of all vendors, in the
+/// order of the vendors' IDs.
+fn goods_id(vendor: u32, class: u32) -> u32 {
+    let mut npcs = npcs::temporary();
+    npcs.sort_by_key(|npc| npc.id);
+    let mut goods = npcs.iter().flat_map(|npc| {
+        let shop = npc.shop.iter();
+        shop.flat_map(|shop| shop.goods.iter().map(|goods| (npc.id, *goods)))
+    });
+    let index = goods.position(|goods| goods == (vendor, class));
+    0x7F00_0000 + u32::try_from(index.expect("the vendor sells that")).unwrap()
+}
+
 /// The file of the database that has this table.
 fn file_with(dir: &Path, table: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir).unwrap().find_map(|entry| {
@@ -2233,7 +2246,7 @@ async fn worker_d1_makes_deals_with_vendors() {
     let [vendor, ..] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // An apple for 10, and a sack for 88. That leaves 2 of the first 100 pyreals.
-    let wanted = [1, 0x7F00_0000, 1, 0x7F00_0002];
+    let wanted = [1, goods_id(vendor.id, 258), 1, goods_id(vendor.id, 166)];
     let request = [&[0, buy, vendor.id, 2], &wanted[..], &[0]].concat();
     client.send(0xF7B1, &words(&request));
     client.send(0xF7B1, &words(&request));
@@ -2408,7 +2421,7 @@ async fn worker_d1_makes_things_out_of_items() {
     let [vendor, ..] = npcs::temporary();
     let buy = GameAction::VendorBuy as u32;
     // 3 flour for 13, and a water for 3
-    let wanted = [3, 0x7F00_0003, 1, 0x7F00_0004];
+    let wanted = [3, goods_id(vendor.id, 4761), 1, goods_id(vendor.id, 4746)];
     let request = [&[0, buy, vendor.id, 2], &wanted[..], &[0]].concat();
     client.send(0xF7B1, &words(&request));
     wait_for_items(
