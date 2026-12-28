@@ -60,7 +60,9 @@ impl Regeneration {
 /// enduring get more health, those who rest get more health and stamina, and those who
 /// fight or run get less of both.
 ///
-/// TODO: Spells and augmentations, which gave more.
+/// Spells come on top: see `Enchantments::healing`.
+///
+/// TODO: Augmentations, which gave more.
 pub(crate) fn rates(attributes: &[u32], motion: &Motion) -> [f64; VITALS_COUNT] {
     let fitness = f64::from(attributes[STRENGTH]) + 2.0 * f64::from(attributes[ENDURANCE]);
     let fitness = (1.0 + (fitness - 200.0) / 600.0).clamp(1.0, 2.1);

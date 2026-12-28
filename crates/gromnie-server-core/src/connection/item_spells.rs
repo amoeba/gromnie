@@ -102,7 +102,7 @@ impl Connection {
             let change = spell.map(|spell| spell.change());
             if let Some(change) = change.filter(|it| it.is_of_item_armor()) {
                 // No item has two of these, of which only the stronger one would work.
-                let points = u32::try_from(change.points).unwrap_or(0);
+                let points = change.points.round() as u32;
                 found.armor = found.armor.max(points);
                 found.spells.push(id);
             }

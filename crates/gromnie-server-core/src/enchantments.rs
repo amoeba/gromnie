@@ -10,21 +10,23 @@
 
 use std::collections::BTreeMap;
 
-use asheron_rs::enums::{EnchantmentTypeFlags, PropertyInt};
+use asheron_rs::enums::{DamageType, EnchantmentTypeFlags, PropertyFloat, PropertyInt};
 use serde::{Deserialize, Serialize};
 
 use crate::experience::ATTRIBUTES_COUNT;
 use crate::spells::SpellRecord;
 
 /// What an enchantment changes, as in `StatMod`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     /// The bits of `EnchantmentTypeFlags`.
     pub kind: u32,
     /// For a skill, its number. For an attribute, 1 more than its place in
-    /// `CharacterStats::attributes`. For a number of an item, that of `PropertyInt`.
+    /// `CharacterStats::attributes`. For a number of an item, that of `PropertyInt`, and
+    /// for what it multiplies, that of `PropertyFloat`.
     pub key: u32,
-    pub points: i32,
+    /// How much it adds, or what it multiplies by.
+    pub points: f32,
 }
 
 impl Change {
@@ -51,6 +53,51 @@ impl Change {
         self.kind().contains(ARMOR)
     }
 
+    /// Whether it multiplies the damage of this kind that someone takes.
+    fn is_of_resistance(&self, kind: DamageType) -> bool {
+        let key = match kind {
+            DamageType::SLASHING => PropertyFloat::ResistSlash,
+            DamageType::PIERCING => PropertyFloat::ResistPierce,
+            DamageType::BLUDGEONING => PropertyFloat::ResistBludgeon,
+            DamageType::FIRE => PropertyFloat::ResistFire,
+            DamageType::COLD => PropertyFloat::ResistCold,
+            DamageType::ACID => PropertyFloat::ResistAcid,
+            DamageType::ELECTRIC => PropertyFloat::ResistElectric,
+            _ => return false,
+        };
+        self.multiplies(key)
+    }
+
+    /// Whether it multiplies the health that comes back over time.
+    fn is_of_healing(&self) -> bool {
+        self.multiplies(PropertyFloat::HealthRate)
+    }
+
+    /// Whether it changes how well someone can take damage, which works on characters
+    /// and monsters.
+    pub(crate) fn is_of_toughness(&self) -> bool {
+        const KINDS: [DamageType; 7] = [
+            DamageType::SLASHING,
+            DamageType::PIERCING,
+            DamageType::BLUDGEONING,
+            DamageType::FIRE,
+            DamageType::COLD,
+            DamageType::ACID,
+            DamageType::ELECTRIC,
+        ];
+        self.is_of_armor()
+            || self.is_of_healing()
+            || KINDS.iter().any(|kind| self.is_of_resistance(*kind))
+    }
+
+    /// Nothing can be multiplied by less than 0.
+    fn multiplies(&self, key: PropertyFloat) -> bool {
+        const FACTOR: EnchantmentTypeFlags = EnchantmentTypeFlags::FLOAT
+            .union(EnchantmentTypeFlags::SINGLE_STAT)
+            .union(EnchantmentTypeFlags::MULTIPLICATIVE);
+        self.kind().contains(FACTOR) && self.key == key as u32 && self.points >= 0.0
+    }
+
     /// The same for the damage of the character's weapon.
     pub(crate) fn is_of_weapon(&self) -> bool {
         self.is_of_number(PropertyInt::WeaponAuraDamage)
@@ -74,7 +121,7 @@ impl Change {
 }
 
 /// A spell that lasts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Enchantment {
     pub(crate) spell: u16,
     /// Clients tell several of the same spell apart by this. It's from 1 up, and each
@@ -127,7 +174,7 @@ pub(crate) enum Standing {
 }
 
 /// Everything that changes a character for some time.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Enchantments {
     /// How many percent of its skills and vitals the character lost by dying.
     #[serde(default)]
@@ -180,6 +227,21 @@ impl Enchantments {
         self.spells.extract_if(.., has_ended).collect()
     }
 
+    /// Only those that haven't run out by then, and that can't begin later than that. The
+    /// clock may have been set back.
+    pub(crate) fn at(&self, age: u32) -> Self {
+        let is_there = |it: &&Enchantment| {
+            it.until.is_none_or(|until| {
+                let begun = until.saturating_sub(it.duration);
+                age < until && begun <= age.saturating_add(1)
+            })
+        };
+        Self {
+            vitae: self.vitae,
+            spells: self.spells.iter().filter(is_there).cloned().collect(),
+        }
+    }
+
     /// When the next spell runs out, as in `Enchantment::until`.
     pub(crate) fn next_end(&self) -> Option<u32> {
         self.spells.iter().filter_map(|it| it.until).min()
@@ -215,10 +277,37 @@ impl Enchantments {
         self.sum(Change::is_of_weapon) as f32
     }
 
+    /// What they add to the armor everywhere, or take from it.
+    pub(crate) fn armor(&self) -> f32 {
+        self.sum(Change::is_of_armor) as f32
+    }
+
+    /// What's left of damage of this kind to someone who takes this part of it without
+    /// enchantments. As in ACE (`GetResistanceMod` in `Creature_Properties.cs`), spells that
+    /// protect only count if they do more than that, and those that make it worse come on
+    /// top.
+    pub(crate) fn resistance(&self, kind: DamageType, own: f32) -> f32 {
+        let of_kind = |it: &Change| it.is_of_resistance(kind);
+        let less = self.factor(|it| of_kind(it) && it.points < 1.0);
+        let more = self.factor(|it| of_kind(it) && it.points > 1.0);
+        less.min(own) * more
+    }
+
+    /// How much faster health comes back.
+    pub(crate) fn healing(&self) -> f32 {
+        self.factor(Change::is_of_healing)
+    }
+
+    /// What all changes like this that work multiply by.
+    fn factor(&self, is_one: impl Fn(&Change) -> bool) -> f32 {
+        let working = self.working(|it| is_one(&it.change));
+        working.map(|it| it.change.points).product()
+    }
+
     /// The points of all changes like this that work.
     fn sum(&self, is_one: impl Fn(&Change) -> bool) -> i64 {
         let working = self.working(|it| is_one(&it.change));
-        working.map(|it| i64::from(it.change.points)).sum()
+        working.map(|it| it.change.points.round() as i64).sum()
     }
 
     /// The one that works in each category, of the spells like this.
@@ -367,6 +456,31 @@ mod tests {
         let mut enchantments = Enchantments::default();
         enchantments.add(cast(&spell, 1, 0));
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 15), 0);
+    }
+
+    #[test]
+    fn spells_change_armor_resistances_and_healing() {
+        let mut enchantments = Enchantments::default();
+        assert_eq!((enchantments.armor(), enchantments.healing()), (0.0, 1.0));
+        assert_eq!(enchantments.resistance(DamageType::FIRE, 0.95), 0.95);
+        for id in [24, 25, 20, 165, 171] {
+            let spell = temporary().into_iter().find(|it| it.id == id).unwrap();
+            enchantments.add(cast(&spell, 1, 0));
+        }
+        assert_eq!(enchantments.armor(), 0.0, "20 more and 20 less");
+        let healing = enchantments.healing();
+        assert!((healing - 1.1 * 0.91).abs() < 1e-6, "{healing}");
+        // Either the spell or the player's own resistance counts, not both.
+        let resistance = |kind, own| enchantments.resistance(kind, own);
+        assert_eq!(resistance(DamageType::FIRE, 0.95), 0.91);
+        assert_eq!(resistance(DamageType::FIRE, 0.5), 0.5);
+        assert_eq!(resistance(DamageType::COLD, 0.95), 0.95);
+
+        // What makes someone weaker comes on top.
+        let spell = temporary().into_iter().find(|it| it.id == 21).unwrap();
+        enchantments.add(cast(&spell, 1, 0));
+        let fire = enchantments.resistance(DamageType::FIRE, 0.5);
+        assert!((fire - 0.55).abs() < 1e-6, "{fire}");
     }
 
     #[test]

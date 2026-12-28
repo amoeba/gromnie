@@ -501,7 +501,7 @@ pub(crate) const WAR_AXE: u32 = 31769;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 81] {
+pub(crate) fn temporary() -> [Definition; 86] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1500,6 +1500,47 @@ pub(crate) fn temporary() -> [Definition; 81] {
             25,
             "Imperil Other I",
             "Decreases the target's natural armor by 20 points.",
+        ),
+        scroll(
+            1550,
+            "Scroll of Armor Self",
+            0x3540,
+            24,
+            "Armor Self I",
+            "Increases the caster's natural armor by 20 points.",
+        ),
+        scroll(
+            1577,
+            "Scroll of Fire Protection Self",
+            0x3555,
+            20,
+            "Fire Protection Self I",
+            "Reduces damage the caster takes from Fire by 9%.",
+        ),
+        // Nobody examined this one, but those of levels II to IV had the same text.
+        scroll(
+            1578,
+            "Scroll of Fire Vulnerability Other",
+            0x3555,
+            21,
+            "Fire Vulnerability Other I",
+            "Increases damage the target takes from Fire by 10%.",
+        ),
+        scroll(
+            1857,
+            "Scroll of Fester Other",
+            0x354d,
+            171,
+            "Fester Other I",
+            "Decrease target's natural healing rate by 9%.",
+        ),
+        scroll(
+            1658,
+            "Scroll of Regenerate Self",
+            0x354d,
+            165,
+            "Regeneration Self I",
+            "Increase caster's natural healing rate by 10%.",
         ),
         scroll(
             1859,

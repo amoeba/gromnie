@@ -15,6 +15,7 @@ use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
 use crate::deaths::describe_kill;
 use crate::emotes::Pose;
+use crate::enchantments::Standing;
 use crate::experience::find_vital;
 use crate::movement::{Snapshot, Stance};
 use crate::spells::{SpellEffect, SpellRecord};
@@ -121,8 +122,8 @@ pub(crate) enum Landing {
     Launched(Flying),
     /// It works on the caster once `connection::enchantments` has stored it.
     Enchanted,
-    /// This monster's armor is less now. `true` if it was already.
-    Imperiled(String, bool),
+    /// It works on this monster, next to others of its category.
+    Weakened(String, Standing),
     /// How much the caster got.
     Drained(String, u32, Option<Kill>),
 }
@@ -168,8 +169,8 @@ impl Presence {
             .in_sight(&here, &self.seen_monsters, cast.target);
         let monster = monster.map(|(it, _)| (it.position, it.name.clone(), true));
         let player = self.player_in_sight(state, &here, cast.target);
-        // TODO: Imperil weakens the armor of players too: see `Session::protection`.
-        let takes_players = cast.effect != SpellEffect::Imperil;
+        // TODO: These work on players too.
+        let takes_players = cast.effect != SpellEffect::EnchantOther;
         let player = player.map(|it| {
             let name = it.avatar.name.clone();
             (*it.body.position(), name, takes_players)
@@ -378,12 +379,12 @@ impl Presence {
         if state.resists(&caster, cast.target, cast.skill, target.magic_defense) {
             return Landing::Resisted(name);
         }
-        if cast.effect == SpellEffect::Imperil {
+        if cast.effect == SpellEffect::EnchantOther {
             let Some(living) = state.monsters.get_mut(cast.target) else {
                 return Landing::Failed(WeenieError::TargetNotAcquired);
             };
-            let is_refreshed = living.imperil(now, &cast.spell);
-            return Landing::Imperiled(name, is_refreshed);
+            let standing = living.enchant(now, &cast.spell, me);
+            return Landing::Weakened(name, standing);
         }
         let blow = Blow {
             by: me,
