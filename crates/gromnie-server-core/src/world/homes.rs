@@ -81,6 +81,12 @@ impl Homes {
         known.cloned().unwrap_or_default()
     }
 
+    /// Whether nobody sees the empty hooks of this house.
+    pub(super) fn hides_hooks(&self, house: u32) -> bool {
+        let home = self.known.get(&house).and_then(|it| it.home.as_ref());
+        home.is_some_and(|home| home.house.access.hides_hooks)
+    }
+
     fn set(&mut self, house: u32, home: Option<Home>) {
         let tenancy = self.known.entry(house).or_default();
         let owner = |home: Option<&Home>| home.map(|it| (it.house.owner, it.house.bought_at));
@@ -200,7 +206,7 @@ impl World {
         state.evict_all(now, intruders)
     }
 
-    /// The owner of a house lets others in than `before`. Call this once it's stored.
+    /// The owner of a house lets others in than `before`, or hides its empty hooks. Call this once it's stored.
     /// Everyone who isn't welcome anymore has to leave. Returns their names, or `None` if
     /// the world didn't know it like that. Then nothing changes.
     pub(crate) fn set_access(
@@ -217,10 +223,14 @@ impl World {
         let mut home = Home::clone(&home);
         let is_same = |old: &Access| old.is_open == access.is_open && old.guests == access.guests;
         let is_quiet = is_same(&home.house.access);
+        let turns_hooks = home.house.access.hides_hooks != access.hides_hooks;
         home.house.access = access;
         if is_quiet {
             // Only what they can use changed. Retail didn't tell anyone's client then.
             state.homes.set_unseen(&home.house);
+            if turns_hooks {
+                state.turn_hooks(home.house.house);
+            }
             return Some(Vec::new());
         }
         Some(self.sell(&mut state, now, home))
@@ -414,7 +424,11 @@ impl World {
     /// Someone else owns a house now, or nobody does, or others can go in.
     fn change_home(&self, state: &mut State, house: u32, home: Option<Home>) {
         let owners = state.homes.get(Some(house)).owners;
+        let hid_hooks = state.homes.hides_hooks(house);
         state.homes.set(house, home);
+        if state.homes.hides_hooks(house) != hid_hooks {
+            state.turn_hooks(house);
+        }
         if state.homes.get(Some(house)).owners != owners {
             state.clear_hooks(house);
         }

@@ -5,12 +5,12 @@
 mod common;
 
 use asheron_rs::enums::{
-    GameAction, GameEvent, HookType, PhysicsState, PropertyInt, PropertyString, S2CMessage,
-    WeenieError, WeenieErrorWithString,
+    GameAction, GameEvent, HookType, ObjectDescriptionFlag, PhysicsState, PropertyBool,
+    PropertyInt, PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::messages::s2c::{ItemCreateObject, ItemUpdateObject};
-use common::allegiance::{events, word, words};
+use asheron_rs::messages::s2c::{ItemCreateObject, ItemUpdateObject, QualitiesUpdateBool};
+use common::allegiance::{events, texts, word, words};
 use common::houses::*;
 use common::items::read;
 use common::*;
@@ -24,6 +24,8 @@ const CONTAINS: u32 = GameEvent::ItemServerSaysContainId as u32;
 const FAILED: u32 = GameEvent::CharacterServerSaysAttemptFailed as u32;
 const STATE: u32 = S2CMessage::ItemSetState as u32;
 const UPDATE: u32 = S2CMessage::ItemUpdateObject as u32;
+const BOOL: u32 = S2CMessage::QualitiesUpdateBool as u32;
+const SHOW_HOOKS: u32 = GameAction::HouseSetHooksVisibility as u32;
 
 /// In the cottage in the north: a place near its hooks.
 const INSIDE: (u32, [f32; 3]) = (0xB2B3_010B, [80.0, 157.0, 116.005]);
@@ -105,6 +107,27 @@ fn hooks(received: &[Received]) -> Vec<ItemCreateObject> {
     let objects = objects.iter().map(|it| read::<ItemCreateObject>(it));
     let is_hook = |it: &ItemCreateObject| it.weenie_description.hook_type.is_some();
     objects.filter(is_hook).collect()
+}
+
+/// Which hooks the client was told to hide or to show.
+fn turned(received: &[Received], is_hidden: bool) -> Vec<u32> {
+    let mut state = PhysicsState::ETHEREAL | PhysicsState::IGNORE_COLLISION;
+    state.set(PhysicsState::NO_DRAW, is_hidden);
+    let states = all(received, STATE);
+    let states = states.iter().filter(|it| word(it, 4) == state.bits());
+    let states: Vec<u32> = states.map(|it| word(it, 0)).collect();
+    let flags = all(received, BOOL);
+    let flags = flags.iter().map(|it| read::<QualitiesUpdateBool>(it));
+    let flags = flags.filter(|it| it.key == PropertyBool::UiHidden && it.value == is_hidden);
+    let flags: Vec<u32> = flags.map(|it| it.object_id.0).collect();
+    // One can also be about a hook that something was taken off.
+    assert!(flags.iter().all(|id| states.contains(id)));
+    flags
+}
+
+async fn show_hooks(visitor: &mut Visitor, settlement: &Settlement, on: bool) -> Vec<Received> {
+    settlement.server.wait(1);
+    visitor.act(SHOW_HOOKS, &[on.into()]).await
 }
 
 async fn stored(settlement: &Settlement, owner: u32) -> Vec<(u32, u32)> {
@@ -282,7 +305,6 @@ async fn only_what_fits_goes_on_a_hook() {
     assert_eq!(stored(&settlement, WALL).await, [(DAGGER, 1)]);
 }
 
-/// The limit is ACE's: no cottage in the captures had more than 9.
 #[tokio::test]
 async fn a_cottage_has_no_more_than_25_hooks_in_use() {
     let settlement = Settlement::with_hooks();
@@ -297,7 +319,17 @@ async fn a_cottage_has_no_more_than_25_hooks_in_use() {
         assert_eq!(failures(&received), [], "{i}");
         let told = if i == 24 { &reached[..] } else { &[] };
         assert_eq!(errors(&received), told, "{i}");
+        // The last one hides all others.
+        let hidden = if i == 24 { 25 } else { 0 };
+        assert_eq!(turned(&received, true).len(), hidden, "{i}");
     }
+    settlement.server.wait(1);
+    let received = ari.act(USE, &[hooks[3]]).await;
+    let hidden = WeenieErrorWithString::ItemUnusableOnHookCanOpen as u32;
+    assert_eq!(errors(&received), [hidden]);
+    // The owner can show them anyway.
+    let received = show_hooks(&mut ari, &settlement, true).await;
+    assert_eq!(turned(&received, false).len(), 25);
     let received = hang(&mut ari, &settlement, items[25], hooks[25]).await;
     let refused = [WeenieError::YouHaveUsedAllTheHooks as u32];
     assert_eq!(failures(&received), refused);
@@ -309,6 +341,94 @@ async fn a_cottage_has_no_more_than_25_hooks_in_use() {
     assert_eq!(errors(&received), below);
     let received = hang(&mut ari, &settlement, items[25], hooks[25]).await;
     assert_eq!(failures(&received), []);
+}
+
+/// Once something is taken off, those that the limit hid are shown again.
+#[tokio::test]
+async fn the_limit_hides_hooks_until_something_is_taken_off() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let items = settlement.give("Ari", &[(HEALING, 1); 25]).await;
+    let hooks: Vec<u32> = (0x12..=0x25).chain(0xCE..=0xD2).collect();
+    go_in(&mut ari, &settlement).await;
+    for (item, hook) in items.iter().zip(&hooks).take(24) {
+        hang(&mut ari, &settlement, *item, 0x7B2B_3000 + hook).await;
+    }
+    let last = 0x7B2B_3000 + hooks[24];
+    let received = hang(&mut ari, &settlement, items[24], last).await;
+    assert_eq!(turned(&received, true).len(), 25);
+    // It's still open.
+    let own = ari.id;
+    let received = put(&mut ari, &settlement, items[24], own).await;
+    let shown = turned(&received, false);
+    assert_eq!(shown.len(), 26);
+    assert!(shown.contains(&last));
+}
+
+#[tokio::test]
+async fn an_owner_hides_and_shows_the_empty_hooks() {
+    let settlement = Settlement::with_hooks();
+    let mut ari = settlement.owner("Ari").await;
+    let dagger = settlement.give("Ari", &[(DAGGER, 1)]).await[0];
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    settle(&mut bo, &settlement).await;
+    go_in(&mut ari, &settlement).await;
+    let received = hang(&mut ari, &settlement, dagger, WALL).await;
+    let flags = all(&received, BOOL);
+    let flag: QualitiesUpdateBool = read(&flags[0]);
+    let told = (flag.object_id.0, flag.key, flag.value);
+    assert_eq!(told, (WALL, PropertyBool::UiHidden, false));
+    settle(&mut bo, &settlement).await;
+
+    open(&mut ari, &settlement, WALL).await; // Close it
+    let received = show_hooks(&mut bo, &settlement, false).await;
+    let others = [WeenieError::YouMustOwnHouseToUseCommand as u32];
+    assert_eq!(errors(&received), others);
+    assert_eq!(settle(&mut bo, &settlement).await, []);
+
+    let told = show_hooks(&mut ari, &settlement, false).await;
+    for received in [told, settle(&mut bo, &settlement).await] {
+        let hidden = turned(&received, true);
+        assert_eq!(hidden.len(), 49);
+        assert!(!hidden.contains(&WALL));
+        assert_eq!(texts(&received), [""; 0]);
+    }
+    for (hook, error) in [
+        (
+            WALL,
+            WeenieErrorWithString::ItemUnusableOnHookCanOpen as u32,
+        ),
+        (FLOOR, WeenieError::HookItemNotUsableCanOpen as u32),
+    ] {
+        settlement.server.wait(1);
+        let received = ari.act(USE, &[hook]).await;
+        assert_eq!(errors(&received), [error]);
+        assert_eq!(events(&received, CONTENTS).len(), 0);
+        assert_eq!(events(&received, USED).len(), 1);
+    }
+
+    // Also after a restart, and for those who come later.
+    let settlement = settlement.restarted();
+    settlement.place(ari.id, FRONT).await;
+    let (mut ari, mut received) = settlement.enter("Ari", ari.id).await;
+    received.extend(go_in(&mut ari, &settlement).await);
+    for (hook, is_hidden) in [(WALL, false), (FLOOR, true)] {
+        let hook = shown(&received, hook);
+        let state = hook.physics_description.state;
+        assert_eq!(state.contains(PhysicsState::NO_DRAW), is_hidden);
+        let behavior = hook.weenie_description.behavior;
+        let is_in_ui = !behavior.contains(ObjectDescriptionFlag::UI_HIDDEN);
+        assert_eq!(is_in_ui, !is_hidden);
+    }
+    let received = show_hooks(&mut ari, &settlement, true).await;
+    assert_eq!(turned(&received, false).len(), 49);
+    assert_eq!(open(&mut ari, &settlement, FLOOR).await, Some(vec![]));
+
+    // The next owner starts with all of them.
+    show_hooks(&mut ari, &settlement, false).await;
+    settlement.server.wait(1);
+    let received = ari.act(ABANDON, &[]).await;
+    assert_eq!(turned(&received, false).len(), 49);
 }
 
 #[tokio::test]

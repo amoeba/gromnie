@@ -319,6 +319,8 @@ pub(crate) enum Sighting {
     FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy, hooks::Hung),
     /// Something else hangs on this hook now, or nothing.
     HookChanged(Arc<Fixture>, homes::Tenancy, hooks::Hung),
+    /// This empty hook is hidden now, or isn't anymore.
+    HookTurned(u32, hooks::Hung),
     /// Someone opened or closed this door or chest, or it closed by itself.
     DoorMoved(u32, Door),
     /// This chest was locked or unlocked.
@@ -1762,6 +1764,7 @@ mod tests {
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),
             Sighting::HookChanged(fixture, ..) => format!("hook {}", fixture.id),
+            Sighting::HookTurned(id, _) => format!("hook {id}"),
             Sighting::AltarUsed(id, ..) => format!("altar {id}"),
             Sighting::TenancyChanged(fixture, _) => format!("tenancy {}", fixture.id),
             Sighting::AccessChanged(fixture, _) => format!("access {}", fixture.id),

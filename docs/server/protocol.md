@@ -61,7 +61,8 @@ Books are opened with
 Portals use those two and the messages of Examining players as well,
 `EffectsPlayerTeleport` from Recall commands, `MovementPositionEvent`, and
 `CommunicationWeenieError` to say why they refuse someone.
-Signs, doors and houses also use those two, `ItemCreateObject`,
+Signs, doors and houses also use those two, `ItemCreateObject`, `ItemSetState`,
+`QualitiesUpdateBool`,
 `ItemDeleteObject`, `MovementSetObjectMovement` and the messages of Examining players.
 Buying a house also uses the messages of Carrying items, `QualitiesPrivateUpdateInt`,
 `CommunicationTextboxString`, `CommunicationWeenieError` and
@@ -204,7 +205,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Experience for using skills | S2C | `QualitiesPrivateUpdateSkill` |
-| Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList` |
+| Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList`, `HouseSetHooksVisibility` |
 | Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString`, `ItemUpdateObject` |
 | Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime`, `HouseUpdateHAR` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
@@ -255,7 +256,7 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
-| Housing | Action | `HouseSetHooksVisibility`, `HouseListAvailableHouses` |
+| Housing | Action | `HouseListAvailableHouses` |
 | Housing | Event | `HouseAvailableHouses` |
 
 ## Undecided

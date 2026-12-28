@@ -86,6 +86,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | How long dropped items stay | 10 minutes if they're worth 400 or more. Cheaper ones go sooner: about 1 minute for a value of 10 (3,839 items) | 5 minutes by default | `WorldObjects/WorldObject_Decay.cs` | #262 |
 | How long doors stay open | 5 minutes: 212 of 226 | 30 seconds by default | `WorldObjects/Door.cs` | #310 |
 | When the account can buy a house again | Known to all of its characters: in 97 logins, one was told of a later purchase than its own, right after it had entered | Kept for each character. Another one of the account neither waits nor hears about it | `WorldObjects/Player_House.cs`, `HandleActionBuyHouse` | #472 |
+| Reaching the limit of hooks in use, and getting below it | The empty hooks are hidden (15 of 15 times), and shown again (21 of 21) | Only the texts about the limit | `WorldObjects/Player_Inventory.cs`, `DoHandleActionPutItemInContainer` | #502 |
+| `@house hooks on` and `off` | No text: 83 of 83 times | "Your hooks are set to visible." or "invisible" | `WorldObjects/Player_House.cs`, `HandleActionSetHooksVisible` | #502 |
 | Message with a house's restrictions (0x0248) | A message of its own | Sent as an event | `Network/GameEvent/Events/GameEventHouseUpdateRestrictions.cs` | #297 |
 | Adding a contract (`SendClientContractTracker`) | Both flags are 1, for deleting and for showing: 167 times | Both are 0 | `WorldObjects/Managers/ContractManager.cs` | #314 |
 | The stage of a contract that counts something, at 0 | 4, as if it was counted on from there: 5 for 1, 6 for 2 and so on | 2 (`InProgress`), and then 5 for 1 | `Network/Structure/ContractTracker.cs` | #501 |

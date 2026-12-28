@@ -631,7 +631,7 @@ impl Connection {
                 if left.is_some() {
                     // How the hook looks now
                     outputs.extend(self.drain_mailbox());
-                    outputs.extend(self.build_hook_limit(left));
+                    outputs.extend(self.build_hook_limit(left).await);
                 }
                 outputs
             }

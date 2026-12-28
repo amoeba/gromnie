@@ -225,7 +225,7 @@ impl Presence {
         if let Some(fixture) = self.fixture_in_sight(here, target) {
             let door = state.doors.of(&fixture, &state.chests);
             let tenancy = state.homes.get(fixture.house());
-            let hung = state.hooks.get(target);
+            let hung = state.hung(target);
             return Some(Examined::Fixture(fixture, door, tenancy, hung));
         }
         let seen = &self.seen_monsters;

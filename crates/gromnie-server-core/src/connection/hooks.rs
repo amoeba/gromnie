@@ -5,10 +5,10 @@
 
 use asheron_rs::enums::{
     AmmoType, EquipMask, HookAppraisalFlags, HookType, ItemType, ObjectDescriptionFlag,
-    PhysicsState, Placement, S2CMessage, Usable, WeenieError,
+    PhysicsState, Placement, PropertyBool, S2CMessage, Usable, WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::messages::s2c::{ItemSetState, ItemUpdateObject};
+use asheron_rs::messages::s2c::{ItemSetState, ItemUpdateObject, QualitiesUpdateBool};
 use asheron_rs::types::{DataId, HookAppraisalProfile, ObjectId, PhysicsDesc, PublicWeenieDesc};
 
 use super::Connection;
@@ -22,10 +22,11 @@ use crate::items::definitions::Definition;
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack};
 use crate::movement::INSTANCE_SEQUENCE;
+use crate::ownership::Access;
 use crate::protocol;
 use crate::world::Door;
 use crate::world::containers::Reached;
-use crate::world::homes::Tenancy;
+use crate::world::homes::{Home, Tenancy};
 use crate::world::hooks::Hung;
 
 /// A PublicWeenieDesc says which kinds of items a hook takes: from ACProtocol's
@@ -41,7 +42,13 @@ fn state(hung: &Hung) -> PhysicsState {
     let is_empty = hung.item.is_none();
     let mut state = PhysicsState::IGNORE_COLLISION;
     state.set(PhysicsState::ETHEREAL, is_empty);
+    state.set(PhysicsState::NO_DRAW, hung.is_hidden);
     state
+}
+
+/// How often `state` can have changed.
+fn state_changes(hung: &Hung) -> u16 {
+    hung.changes.wrapping_add(hung.turns)
 }
 
 /// Fill in what only hooks have. They look like what hangs there, and are called like it.
@@ -56,7 +63,7 @@ pub(super) fn describe_hook(
 ) {
     body.state = state(hung);
     body.object_position_sequence = hung.changes;
-    body.object_state_sequence = hung.changes;
+    body.object_state_sequence = state_changes(hung);
     body.flags |= EFFECT_TABLE;
     let (mut effects, mut scale) = (Some(EFFECTS), Some(EMPTY_SCALE));
     let mut burden = fixture.burden;
@@ -78,6 +85,8 @@ pub(super) fn describe_hook(
     desc.header |= ITEMS_CAPACITY | VALUE | USE_RADIUS | BURDEN | HOOK_ITEM_TYPES | HOOK_TYPE;
     desc.type_ = ItemType::CONTAINER;
     desc.behavior |= ObjectDescriptionFlag::OPENABLE;
+    let is_hidden = ObjectDescriptionFlag::UI_HIDDEN;
+    desc.behavior.set(is_hidden, hung.is_hidden);
     desc.items_capacity = Some(CAPACITY.items);
     desc.useability = Some(Usable::SOURCE_VIEWED | Usable::SOURCE_REMOTE);
     desc.value = Some(fixture.value);
@@ -159,12 +168,6 @@ impl Connection {
         tenancy: &Tenancy,
         hung: &Hung,
     ) -> Vec<Vec<u8>> {
-        let state = protocol::encode_message(&ItemSetState {
-            object_id: ObjectId(fixture.id),
-            new_state: state(hung),
-            object_instance_sequence: INSTANCE_SEQUENCE,
-            object_state_sequence: hung.changes,
-        });
         let object = describe(fixture, Door::default(), tenancy, hung);
         let object = protocol::encode_message(&ItemUpdateObject {
             object_id: object.object_id,
@@ -172,10 +175,52 @@ impl Connection {
             physics_desc: object.physics_description,
             weenie_desc: object.weenie_description,
         });
-        let mut outputs = self.build_object_message(S2CMessage::ItemSetState as u32, &state);
+        // Retail only sent the second when something was hung up.
+        let mut outputs = match hung.item.is_some() || hung.is_hidden {
+            true => self.build_hook_turned(fixture.id, hung),
+            false => self.build_hook_state(fixture.id, hung),
+        };
         let update = S2CMessage::ItemUpdateObject as u32;
         outputs.extend(self.build_object_message(update, &object));
         outputs
+    }
+
+    fn build_hook_state(&mut self, id: u32, hung: &Hung) -> Vec<Vec<u8>> {
+        let state = protocol::encode_message(&ItemSetState {
+            object_id: ObjectId(id),
+            new_state: state(hung),
+            object_instance_sequence: INSTANCE_SEQUENCE,
+            object_state_sequence: state_changes(hung),
+        });
+        self.build_object_message(S2CMessage::ItemSetState as u32, &state)
+    }
+
+    /// Show the client that a hook is hidden, or isn't.
+    pub(super) fn build_hook_turned(&mut self, id: u32, hung: &Hung) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_hook_state(id, hung);
+        let flag = protocol::encode_message(&QualitiesUpdateBool {
+            sequence: state_changes(hung) as u8,
+            object_id: ObjectId(id),
+            key: PropertyBool::UiHidden,
+            value: hung.is_hidden,
+        });
+        outputs.extend(self.build_ui_message(S2CMessage::QualitiesUpdateBool as u32, &flag));
+        outputs
+    }
+
+    /// Hide the empty hooks of a house, or show them. Retail didn't say anything about it.
+    /// ACE does.
+    pub(super) async fn hide_hooks(&mut self, home: &Home, hide: bool) -> Vec<Vec<u8>> {
+        let access = &home.house.access;
+        if access.hides_hooks == hide {
+            return Vec::new();
+        }
+        let access = Access {
+            hides_hooks: hide,
+            ..access.clone()
+        };
+        self.change_access(home, access).await;
+        self.drain_mailbox()
     }
 
     /// How many more items the house can have on its hooks, if the player looks at one.
@@ -184,15 +229,20 @@ impl Connection {
     }
 
     /// Tell the player if they reached the limit, or if they aren't there anymore. There
-    /// were `before` left.
-    ///
-    /// TODO: retail also hid all empty hooks while it was reached.
-    pub(super) fn build_hook_limit(&mut self, before: Option<usize>) -> Vec<Vec<u8>> {
-        match (before, self.hooks_left()) {
-            (Some(1..), Some(0)) => self.build_error(WeenieError::YouAreNowUsingMaxHooks),
-            (Some(0), Some(1..)) => self.build_error(WeenieError::YouAreNoLongerUsingMaxHooks),
-            _ => Vec::new(),
+    /// were `before` left. The empty hooks are hidden then, or shown again. The owner can
+    /// still show them at the limit, and had to in the captures to take something off.
+    pub(super) async fn build_hook_limit(&mut self, before: Option<usize>) -> Vec<Vec<u8>> {
+        let (error, hide) = match (before, self.hooks_left()) {
+            (Some(1..), Some(0)) => (WeenieError::YouAreNowUsingMaxHooks, true),
+            (Some(0), Some(1..)) => (WeenieError::YouAreNoLongerUsingMaxHooks, false),
+            _ => return Vec::new(),
+        };
+        let mut outputs = self.build_error(error);
+        let account = self.flow.account.clone().unwrap_or_default();
+        if let Some(home) = self.world.home_of(&account) {
+            outputs.extend(self.hide_hooks(&home, hide).await);
         }
+        outputs
     }
 }
 
@@ -220,6 +270,11 @@ mod tests {
 
     /// A Buckler on a wall hook elsewhere, from the same. The owner's ID isn't the real one.
     const BUCKLER: &str = "F630CF7711010101EF0BF40B000000D90FD80F00500400008190020010000000670000002401F37C316805434861194366E68C42000000000000000000000000000080BF2B000034620100020000003F000000000100000000000000000000003B1E00003A00203207004275636B6C6572000000D625C0200002000015000000010A0000003000000000002041E20001000050FFFFFFFF0200000000";
+
+    /// An empty wall hook elsewhere that was hidden, and how the client was told about that,
+    /// from the same. The owner's ID isn't the real one either.
+    const HIDDEN: &str = "B9902B7B1100000081900000340000000601B9B2ACDCF242F628D842B85E0443F30435BF0000000000000000F30435BF2B0000348E0A00020000003F00000000010000000000000000000000A18000003A002032090057616C6C20486F6F6B00D625C0200002000095000000010A0000003000000000002041050001000050FFFFFFFF0200000000";
+    const TURNED: &str = "04AB30DE781800000001000000";
 
     fn read(hex: &str) -> ItemCreateObject {
         let bytes: Vec<u8> = (0..hex.len())
@@ -285,6 +340,7 @@ mod tests {
         let hung = Hung {
             item: Some(Arc::new(item)),
             changes: 1,
+            ..Hung::default()
         };
         fixture.id = retail.object_id.0;
         let mut ours = describe(&fixture, Door::default(), &Tenancy::default(), &hung);
@@ -297,6 +353,33 @@ mod tests {
     }
 
     #[test]
+    fn hidden_hooks_look_as_in_retail() {
+        let mut retail = read(HIDDEN);
+        let mut fixture = hook(0x7B2B_3000);
+        fixture.id = retail.object_id.0;
+        let hung = Hung {
+            is_hidden: true,
+            ..Hung::default()
+        };
+        let mut ours = describe(&fixture, Door::default(), &Tenancy::default(), &hung);
+        ours.physics_description.position = retail.physics_description.position.clone();
+        retail.object_description = ours.object_description.clone();
+        let desc = &mut ours.weenie_description;
+        desc.header |= super::super::fixtures::OWNER;
+        desc.owner_id = Some(ObjectId(0x5000_0001));
+        compare(ours, retail);
+        let flag = protocol::encode_message(&QualitiesUpdateBool {
+            sequence: 4,
+            object_id: ObjectId(0x78DE_30AB),
+            key: PropertyBool::UiHidden,
+            value: true,
+        });
+        let flag: String = flag.iter().map(|byte| format!("{byte:02X}")).collect();
+        assert_eq!(flag, TURNED);
+        assert_eq!(state(&hung).bits(), 0x34);
+    }
+
+    #[test]
     fn values_have_the_numbers_of_retail_captures() {
         assert_eq!(WeenieError::YouHaveUsedAllTheHooks as u32, 0x469);
         assert_eq!(WeenieError::YouAreNowUsingMaxHooks as u32, 0x512);
@@ -304,6 +387,10 @@ mod tests {
         assert_eq!(WeenieError::HookItemNotUsableCannotOpen as u32, 0x54E);
         let others = WeenieErrorWithString::ItemUnusableOnHookCannotOpen;
         assert_eq!(others as u32, 0x4E8);
+        let own = WeenieErrorWithString::ItemUnusableOnHookCanOpen;
+        assert_eq!(own as u32, 0x4E9);
+        assert_eq!(WeenieError::HookItemNotUsableCanOpen as u32, 0x54F);
+        assert_eq!(protocol::GAME_ACTION_HOUSE_SET_HOOKS_VISIBILITY, 0x266);
         assert_eq!(S2CMessage::ItemUpdateObject as u32, 0xF7DB);
         assert_eq!(S2CMessage::ItemSetState as u32, 0xF74B);
     }

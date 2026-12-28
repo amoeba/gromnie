@@ -108,6 +108,8 @@ pub(super) struct Told {
     owners: u16,
     /// `Hung::changes`
     hung: u16,
+    /// `Hung::turns`
+    hook_turns: u16,
 }
 
 impl Fixtures {
@@ -138,7 +140,7 @@ impl Fixtures {
                 door.moves = state.altars.moves(id);
             }
             let tenancy = state.homes.get(fixture.house());
-            let hung = state.hooks.get(id);
+            let hung = state.hung(id);
             let before = seen.remove(&id);
             let mut shown = before.map(|before| before.shown);
             let outlook = viewer.look(&fixture.position, &mut shown);
@@ -150,6 +152,7 @@ impl Fixtures {
                     tenancies: tenancy.changes,
                     owners: tenancy.owners,
                     hung: hung.changes,
+                    hook_turns: hung.turns,
                 },
             };
             let now = shown.map(|shown| (id, Seen { shown, told: news }));
@@ -177,6 +180,8 @@ impl Fixtures {
                     if told.hung != news.hung {
                         let tenancy = tenancy.clone();
                         sightings.push(Sighting::HookChanged(fixture.clone(), tenancy, hung));
+                    } else if told.hook_turns != news.hook_turns {
+                        sightings.push(Sighting::HookTurned(id, hung));
                     }
                     if told.owners != news.owners {
                         sightings.push(Sighting::TenancyChanged(fixture.clone(), tenancy));

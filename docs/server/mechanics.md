@@ -332,10 +332,13 @@ Players can own the 8 cottages of Evensong Settlement:
   retail had them. The owner's account can use one to hang an item on it, which everyone
   sees, and to take it off again. Guests can't, whatever else they may use. Daggers and
   Bucklers go on walls, and potions of healing, stamina and mana also on floors and in the
-  yard, a whole stack on each. Examining a hook says whose it is and what's on it. No more
-  than 25 hooks of a cottage can be in use, which is ACE's limit: no cottage in the
-  captures had more than 9 in use. What's on them stays there, also after a restart, until
+  yard, a whole stack on each. Examining a hook says whose it is and what's on it. What's on them stays there, also after a restart, until
   someone else owns the house.
+- **Hiding hooks:** `@house hooks off` hides the empty hooks of the owner's house from
+  everyone, and `@house hooks on` shows them again. While they're hidden, the owner can't
+  use the others either. No more than 25 hooks of a cottage can be in use. Once they are,
+  the empty ones are hidden, too, until something is taken off. For that, the owner has to
+  show them first. All of this is as in retail.
 - **Rent:** 30,000 pyreals every 30 days, as in retail. The first period starts when the
   house is bought. Anyone who gets to the crystal can pay, also in parts, but not for
   the next period yet. An account whose rent isn't paid is warned whenever it enters the
@@ -358,8 +361,6 @@ What's still missing about the hooks:
 
 - Items that do something when they're used on a hook, such as those that cast a spell, and
   books that others can write in. Retail had limits for how many of these a house can have.
-- `@house hooks off`, which hides empty hooks. Retail also hid them while the limit of
-  hooks in use was reached.
 - Something to hang on ceilings: players can see those hooks, but no item fits.
 - Armor, clothes and most other things that retail let players hang up.
 - The colors and textures of items: they hang there in the plain colors of their model.

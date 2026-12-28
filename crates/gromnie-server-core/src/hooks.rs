@@ -13,8 +13,9 @@ use crate::chests::Capacity;
 use crate::fixtures::FixtureRecord;
 use crate::items::definitions::Definition;
 
-/// How many hooks of a cottage can have something on them. It's ACE's default
-/// (`House.cs`), and ACE has no data for cottages. In the captures, none had more than 9.
+/// How many hooks of a cottage can have something on them. In the retail captures, houses
+/// with 50 hooks had 25 empty ones when the limit was reached. ACE has the same as its
+/// default (`House.cs`).
 pub(crate) const LIMIT: usize = 25;
 
 pub(crate) const CAPACITY: Capacity = Capacity { items: 1, packs: 0 };
