@@ -204,14 +204,7 @@ impl Session {
             && let Some(arrows) = self.arrows().map(|arrows| arrows.id)
         {
             self.nocking = Nocking::Nocked(arrows);
-            if !self.body.reaches()
-                && let Some(state) = self.body.end_reload()
-            {
-                self.tell_own(Fight::Stance {
-                    state,
-                    is_forced: false,
-                });
-            }
+            self.stop_aiming();
             self.tell_own(Fight::Nocked(arrows));
             return true;
         }
@@ -383,9 +376,40 @@ pub(super) mod tests {
                 assert_eq!(forward(&world), Some(Forward::Pose(reaches)), "{since}");
             }
             assert!(nocks(&mut archer, READY));
-            archer.end_pose(READY).unwrap();
+            archer.end_reach(READY).unwrap();
             assert_eq!(forward(&world), None);
         }
+    }
+
+    #[test]
+    fn a_thrower_goes_on_reaching_when_the_next_one_is_in_the_hand() {
+        let world = Arc::new(World::new());
+        let archer = archer(&world);
+        let reaches = Pose::reaching(2.0);
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&1).unwrap();
+        session.nocking = Nocking::Taking(READY, ARROWS);
+        session.body.pose(reaches);
+        drop(state);
+        world.expire(READY);
+        let nocking = world.lock().sessions[&1].nocking;
+        assert_eq!(nocking, Nocking::Nocked(ARROWS));
+        assert_eq!(forward(&world), Some(Forward::Pose(reaches)));
+        archer.end_reach(READY).unwrap();
+    }
+
+    /// Shooting ends a reach. The end of that doesn't end the shot.
+    #[test]
+    fn an_archer_who_reached_goes_on_reloading() {
+        let world = Arc::new(World::new());
+        let archer = archer(&world);
+        let mut state = world.lock();
+        let body = &mut state.sessions.get_mut(&1).unwrap().body;
+        body.pose(Pose::reaching(2.0));
+        body.reload(1.0);
+        drop(state);
+        assert_eq!(archer.end_reach(0.1), None);
+        assert_eq!(forward(&world), Some(Forward::Reload(1.0)));
     }
 
     /// The client would take them out of the world, even if they lie on the ground by then.

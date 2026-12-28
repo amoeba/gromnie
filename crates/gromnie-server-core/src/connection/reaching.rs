@@ -96,7 +96,7 @@ impl Connection {
 
     /// The character has its hand there now.
     pub(super) async fn finish_reaching(&mut self, reaching: Reaching, now: f64) -> Vec<Vec<u8>> {
-        let stands = self.presence.as_ref().and_then(|it| it.end_pose(now));
+        let stands = self.presence.as_ref().and_then(|it| it.end_reach(now));
         let mut outputs = match stands {
             Some(state) => self.build_own_motion(&state, &state.motion),
             None => Vec::new(),
