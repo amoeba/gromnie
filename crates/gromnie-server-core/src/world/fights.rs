@@ -648,8 +648,10 @@ impl Session {
         if self.is_falling() {
             return;
         }
-        // The right one is next.
-        self.hand = Hand::Left;
+        if self.body.state().motion.stance != stance {
+            // The right one is next.
+            self.hand = Hand::Left;
+        }
         let state = self.body.fight(stance);
         self.tell_own(Fight::Stance { state, is_forced });
         self.left_magic |= stance != Stance::Magic;

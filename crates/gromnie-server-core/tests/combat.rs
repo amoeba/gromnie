@@ -882,6 +882,42 @@ async fn weapons_in_both_hands_take_turns() {
     }
 }
 
+/// The client can ask for the mode that it's in already. That changes neither the hand of a
+/// swing that has begun nor whose turn is next.
+#[tokio::test]
+async fn asking_for_the_same_mode_does_not_change_hands() {
+    use Command::{DoubleSlashMed, OffhandSlashMed};
+    let monster = dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let test = Test::with_store(store).await;
+    let [dagger, axe] = [test.give(DAGGER, 1).await, test.give(AXE, 1).await];
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.send(wear(dagger, HAND)).await;
+    ari.send(wear(axe, SHIELD)).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    ari.send(only_once()).await;
+    let mut hits = 0;
+    for round in 0..60 {
+        test.server.wait(5);
+        let mut received = ari
+            .send(attack(monster.id, AttackHeight::Medium, 0.5))
+            .await;
+        received.extend(ari.send(change_mode(CombatMode::MELEE)).await);
+        received.extend(pass(&test.server, &mut ari, 5));
+        let command = [DoubleSlashMed, OffhandSlashMed][round % 2].clone();
+        assert_eq!(swings(&received, test.ari)[0].0, command, "{round}");
+        for hit in events(&received, HIT).iter().filter(|_| round % 2 == 0) {
+            let hit: CombatHandleAttackerNotificationEvent = read(hit);
+            // The dagger's 4 at most, or 8 for a critical hit. The axe does at least 5.
+            let most = if hit.critical { 8 } else { 4 };
+            assert!(hit.damage <= most, "{}", hit.damage);
+            hits += 1;
+        }
+    }
+    assert!(hits > 0);
+}
+
 /// In the captures, the power bar filled in 0.8 of the time: 0.81 s for all of it, and 0.43 s
 /// for half.
 #[tokio::test]
