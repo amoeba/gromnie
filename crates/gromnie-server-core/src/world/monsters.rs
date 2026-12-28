@@ -68,6 +68,10 @@ impl Monsters {
         self.0.get(&id).is_some_and(Living::is_alive)
     }
 
+    pub(super) fn all(&self) -> impl Iterator<Item = &Living> {
+        self.0.values()
+    }
+
     pub(super) fn all_mut(&mut self) -> impl Iterator<Item = &mut Living> {
         self.0.values_mut()
     }
