@@ -219,3 +219,33 @@ impl Presence {
         state.change_chest(id, |chest| chest.turn(Some((by, now)), true));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::store::MemoryStore;
+    use crate::world::World;
+
+    #[tokio::test]
+    async fn a_chest_that_locked_while_someone_locked_it_stays_locked() {
+        const SARCOPHAGUS: u32 = 0x701F_609B;
+        let store = MemoryStore::new().with_fixtures(crate::fixtures::temporary());
+        let world = World::new();
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        world.load_portals(&store).await.unwrap();
+        assert!(world.load_fixtures(&store).await.unwrap().is_empty());
+        let mut state = world.lock();
+        let lock = |state: &super::State| {
+            let chest = state.chests.get(SARCOPHAGUS).unwrap();
+            (chest.is_locked, chest.turns)
+        };
+        state.pick_chest(1.0, 1, SARCOPHAGUS, false);
+        assert_eq!(lock(&state), (false, 1));
+        // Someone looked into it in the meantime.
+        state.chest_opened(SARCOPHAGUS);
+        state.chest_closed(SARCOPHAGUS);
+        assert_eq!(lock(&state), (true, 2));
+        state.pick_chest(2.0, 1, SARCOPHAGUS, true);
+        assert_eq!(lock(&state), (true, 2));
+    }
+}

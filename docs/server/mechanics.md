@@ -510,10 +510,12 @@ characters had all of this before they entered the Training Academy, not from th
 - **Olthoi:** Olthoi Fibrous Healing Tissue and 10 Acidic Infusions, and those who spit acid
   Foci of Strife.
 
-What's still missing, as the server doesn't support its use yet:
+What's still missing, mostly as the server doesn't support its use yet:
 
 - Blackmoor's Favor, or Asheron's Benediction for a few: a gem that casts a spell.
 - What came with Fletching (arrowheads, shafts), Alchemy, Summoning and Void Magic.
+- What came with Lockpick. Players can use [lockpicks](#locks) by now, but only get them from the
+  vendor.
 - The Core Plating Integrator and Deintegrator of Gearknights, and what Olthoi spit with.
 - The Calling Stone, which was only for a guide in the Training Academy.
 
