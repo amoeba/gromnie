@@ -164,8 +164,8 @@ async fn a_bow_is_in_the_left_hand_and_arrows_are_in_no_hand() {
     assert_eq!(told, worn(arrows, me, ARROW_SLOT, None));
 
     let told = tell(&mut ari, put(arrows, me, 0)).await;
-    assert_eq!(told[..2], taken_off(arrows, false));
-    assert_eq!(told[2], Told::ContainerIs(arrows, me));
+    assert_eq!(told[..3], taken_off(arrows, me, false));
+    assert_eq!(told[3], Told::ContainerIs(arrows, me));
 }
 
 /// Those who held an atlatl in the captures had it in the right hand, as well as the dart.
@@ -496,7 +496,7 @@ async fn a_bow_leaves_no_hand_for_anything_else() {
         assert_eq!(told, [refused(other)]);
         tell(&mut ari, put(bow, me, 0)).await;
         // Arrows aren't in the way.
-        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 5);
+        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 6);
         let told = tell(&mut ari, wear(bow, BOW_SLOT)).await;
         assert_eq!(told, [refused(bow)]);
         tell(&mut ari, put(other, me, 0)).await;

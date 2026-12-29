@@ -766,6 +766,9 @@ impl Connection {
                 });
                 let event = GameEvent::ItemServerSaysMoveItem as u32;
                 outputs.extend(self.build_ordered_game_event(character_id, event, &dropped));
+                // In the captures, that was so all 3,908 times. None of the 74 times that players
+                // dropped a part of a stack had a sound, which isn't so in ACE.
+                outputs.extend(self.sound(Sound::DropItem));
                 outputs.extend(self.build_item_spot(id, &spot.position));
                 Ok(outputs)
             }
@@ -826,12 +829,17 @@ impl Connection {
                 if let Some((put_on, _)) = &put_on {
                     inventory.replace(id, put_on.stack.clone());
                 }
+                let was = inventory.items().iter().find(|item| item.id == id);
+                let was = was.and_then(Item::worn_in);
                 let (planned, _) = inventory.wear(id, wear.slot).map_err(reason)?;
                 let after = inventory.after(&planned, &[]);
                 let prepared = self.prepare_clothes(&after).await;
                 prepared.map_err(|()| WeenieError::ActionCancelled)?;
                 let changed = self.change_items(&locks, turn, max_burden, &inventory, &planned);
                 let (mut outputs, _) = changed.await?;
+                if from_ground || from_container {
+                    outputs.extend(self.sound(Sound::PickUpItem));
+                }
                 if from_ground {
                     outputs.extend(self.build_item_taken(id));
                 }
@@ -848,7 +856,7 @@ impl Connection {
                 }
                 let hand = after.iter().find(|item| item.id == id);
                 let hand = hand.and_then(Item::hand);
-                outputs.extend(self.build_worn(id, wear.slot, hand));
+                outputs.extend(self.build_worn(id, was, wear.slot, hand));
                 Ok(outputs)
             }
             Request::Merge(merge) => {
@@ -1135,25 +1143,28 @@ impl Connection {
             outputs.extend(self.build_delivery(delivery));
         }
         let old = std::mem::replace(&mut self.flow.load, load);
+        if let Some(presence) = &self.presence {
+            presence.hold(&kept);
+        }
+        self.flow.wardrobe.clothes = worn_clothes(&kept);
+        // As in the captures, their look comes before the sound.
+        outputs.extend(self.show_clothes(&clothes));
         for item in before {
             let stays = |other: &Item| other.id == item.id && other.worn_in().is_some();
             if let Some(slots) = item.worn_in().filter(|_| !after.iter().any(stays)) {
                 outputs.extend(self.build_taken_off(item.id, slots));
             }
         }
-        if let Some(presence) = &self.presence {
-            presence.hold(&kept);
-        }
         outputs.extend(self.end_worn_spells());
-        self.flow.wardrobe.clothes = worn_clothes(&kept);
-        outputs.extend(self.show_clothes(&clothes));
         (outputs, old)
     }
 
-    /// The player wears an item now, or holds it in this hand.
+    /// The player wears an item now, or holds it in this hand. It was in these slots before,
+    /// if any.
     fn build_worn(
         &mut self,
         id: u32,
+        was: Option<EquipMask>,
         slots: EquipMask,
         hand: Option<(ParentLocation, Placement)>,
     ) -> Vec<Vec<u8>> {
@@ -1164,6 +1175,15 @@ impl Connection {
         });
         let event = GameEvent::ItemWearItem as u32;
         let mut outputs = self.build_ordered_game_event(character_id, event, &worn);
+        // In the captures, all 6 that went from one hand to the other had both sounds. ACE only
+        // has the second one then.
+        if was.is_some_and(|was| was != slots) {
+            outputs.extend(self.sound(Sound::UnwieldObject));
+        }
+        // As in ACE, there's also one if it's still in the same hand. The captures don't show that.
+        if was != Some(slots) || hand.is_some() {
+            outputs.extend(self.sound(Sound::WieldObject));
+        }
         outputs.extend(self.build_item_container(id, 0));
         outputs.extend(self.build_wielder(id, character_id));
         outputs.extend(self.build_item_slots(id, slots));
@@ -1221,9 +1241,12 @@ impl Connection {
     }
 
     /// The player doesn't wear or hold an item anymore. Where it's now comes after
-    /// this.
+    /// this. In the captures, each one had this sound, wherever it went: into a pack, on the
+    /// ground, to someone else or into the player's corpse, and also the last arrow that
+    /// they shot.
     pub(super) fn build_taken_off(&mut self, id: u32, slots: EquipMask) -> Vec<Vec<u8>> {
-        let mut outputs = self.build_wielder(id, 0);
+        let mut outputs = self.sound(Sound::UnwieldObject);
+        outputs.extend(self.build_wielder(id, 0));
         outputs.extend(self.build_item_slots(id, EquipMask::empty()));
         if hand(slots).is_some() {
             outputs.extend(self.build_item_taken(id));

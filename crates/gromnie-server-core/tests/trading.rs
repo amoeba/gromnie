@@ -351,7 +351,8 @@ async fn taken_and_offered() -> (Test, Player, Player, u32) {
     let apples = test.give(APPLE, 5).await;
     start(&mut alice, &mut bob, bo).await;
     tell(&mut alice, drop_item(apples)).await;
-    assert_eq!(hears(&mut bob), [Told::Appears(apples, 5, SPAWN)]);
+    let drops = Told::Hears(test.ari, Sound::DropItem);
+    assert_eq!(hears(&mut bob), [drops, Told::Appears(apples, 5, SPAWN)]);
     tell(&mut alice, put(apples, test.ari, 0)).await;
     let offered = [Told::Offers(apples)];
     assert_eq!(tell(&mut alice, offer(apples)).await, offered);
@@ -394,6 +395,7 @@ async fn an_item_is_on_the_ground_after_it_was_offered() {
     tell(&mut alice, drop_item(apples)).await;
     let told = [
         Told::Hears(test.ari, Sound::PickUpItem),
+        Told::Hears(test.ari, Sound::DropItem),
         Told::Vanishes(apples),
         Told::New(apples, test.ari, 5),
         Told::Shows(apples),
@@ -1330,7 +1332,7 @@ async fn an_offered_item_stays_in_the_hand_until_the_swap() {
     }
 
     let told = tell(&mut alice, agree).await;
-    let mut expected = taken_off(dagger, true);
+    let mut expected = taken_off(dagger, ari, true);
     expected.extend([
         Told::Contains(dagger, bo, 0),
         Told::ContainerIs(bread, ari),
@@ -1339,7 +1341,8 @@ async fn an_offered_item_stays_in_the_hand_until_the_swap() {
     ]);
     assert!(told.ends_with(&expected), "{told:?}");
     let told = hears(&mut bob);
-    assert_eq!(told[..2], put_away(dagger));
+    assert_eq!(told[0], Told::Hears(ari, Sound::UnwieldObject));
+    assert_eq!(told[1..3], put_away(dagger));
     assert!(told.contains(&Told::ContainerIs(dagger, bo)), "{told:?}");
     assert_eq!(hears(&mut bob), []);
 
@@ -1348,7 +1351,8 @@ async fn an_offered_item_stays_in_the_hand_until_the_swap() {
     let told = tell(&mut bob, wear(dagger, HAND)).await;
     assert_eq!(told, worn(dagger, bo, HAND, hand.clone()));
     let told = hears(&mut alice);
-    assert_eq!(told, [Told::Worn(dagger, bo, HAND.bits(), hand)]);
+    let takes = Told::Hears(bo, Sound::WieldObject);
+    assert_eq!(told, [takes, Told::Worn(dagger, bo, HAND.bits(), hand)]);
 }
 
 /// The same if Bo's own move is what brings the news.
@@ -1406,7 +1410,8 @@ async fn a_late_move_does_not_put_a_swapped_item_back_in_the_hand() {
     let (_, told, _) = interrupt(moving, agreeing).await;
     assert!(told.contains(&Told::TradeIsDone), "{told:?}");
     alice.pushed();
-    assert_eq!(hears(&mut bob), []);
+    let takes_off = Told::Hears(ari, Sound::UnwieldObject);
+    assert_eq!(hears(&mut bob), [takes_off]);
     assert_eq!(test.has_items(bo).await, [(dagger, 1, 0)]);
     let cy = test.server.add("cat", "Cy").await;
     let mut cat = test.server.log_in("cat").await;

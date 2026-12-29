@@ -684,6 +684,7 @@ pub fn worn(item: u32, by: u32, slots: EquipMask, hand: Option<ParentLocation>) 
     let slots = slots.bits();
     let mut told = vec![
         Told::Wears(item, slots),
+        Told::Hears(by, Sound::WieldObject),
         Told::ContainerIs(item, 0),
         Told::WielderIs(item, by),
         Told::SlotsAre(item, slots),
@@ -693,8 +694,12 @@ pub fn worn(item: u32, by: u32, slots: EquipMask, hand: Option<ParentLocation>) 
 }
 
 /// What it's told before it hears where the item goes.
-pub fn taken_off(item: u32, is_held: bool) -> Vec<Told> {
-    let mut told = vec![Told::WielderIs(item, 0), Told::SlotsAre(item, 0)];
+pub fn taken_off(item: u32, by: u32, is_held: bool) -> Vec<Told> {
+    let mut told = vec![
+        Told::Hears(by, Sound::UnwieldObject),
+        Told::WielderIs(item, 0),
+        Told::SlotsAre(item, 0),
+    ];
     told.extend(is_held.then_some(Told::Taken(item)));
     told
 }

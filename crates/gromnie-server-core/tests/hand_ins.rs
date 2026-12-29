@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    EmoteType, EquipMask, GameEvent, S2CMessage, WeenieError, WeenieErrorWithString,
+    EmoteType, EquipMask, GameEvent, S2CMessage, Sound, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::MagicDispelEnchantment;
 use common::allegiance::{events, sworn, texts};
@@ -729,18 +729,22 @@ async fn an_npc_can_take_a_worn_item() {
     test.store.failing_hand_ins.store(false, Ordering::Relaxed);
     assert_eq!(test.has().await, held);
     assert!(bob.pushed().is_empty());
-    assert_eq!(tell(&mut ari, wear(dagger, HAND)).await.len(), 5);
+    assert_eq!(tell(&mut ari, wear(dagger, HAND)).await.len(), 6);
 
     let told = tell(&mut ari, hand_in()).await;
-    let off = taken_off(dagger, true);
+    let off = taken_off(dagger, test.ari, true);
     assert_eq!(told[..off.len()], off);
     assert!(told.contains(&Told::Gone(dagger)));
     assert!(test.has().await.is_empty());
-    assert_eq!(told_about(dagger, bob.pushed()), put_away(dagger));
+    let mut heard = told_about(dagger, bob.pushed());
+    let of_ari = |sound| Told::Hears(test.ari, sound);
+    let sounds = [Sound::WieldObject, Sound::UnwieldObject].map(of_ari);
+    assert_eq!(heard.drain(..2).collect::<Vec<_>>(), sounds);
+    assert_eq!(heard, put_away(dagger));
 
     // The hand is free now.
     let other = test.give(DAGGER, 1).await;
-    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
+    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 6);
 }
 
 /// The same as when the player takes it off.

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use asheron_rs::enums::{
     CharacterOptions1, CombatMode, Command, ConfirmationType, GameAction, GameEvent, S2CMessage,
-    WeenieError,
+    Sound, WeenieError,
 };
 use asheron_rs::gameevents::{
     CharacterConfirmationRequest, CommunicationTransientString, CommunicationWeenieError,
@@ -318,7 +318,7 @@ async fn items_that_are_held_can_be_used_up() {
     let me = test.ari;
     let pie = apple + 1;
     let mut expected = vec![Claps(me, 1)];
-    expected.extend(taken_off(dagger, true).into_iter().map(Item));
+    expected.extend(taken_off(dagger, me, true).into_iter().map(Item));
     expected.extend([
         Item(Told::Burden(75)),
         Item(Told::Text("You cut it.".into())),
@@ -329,12 +329,12 @@ async fn items_that_are_held_can_be_used_up() {
     ]);
     assert_eq!(craft(&mut ari, dagger, apple).await, expected);
     assert_eq!(test.has().await, [(pie, 1, 0)]);
-    let mut seen = vec![Claps(me, 1)];
+    let mut seen = vec![Item(Told::Hears(me, Sound::UnwieldObject)), Claps(me, 1)];
     seen.extend(put_away(dagger).map(Item));
     assert_eq!(read_answers(&bob.pushed()), seen);
     // The hand is free now.
     let other = test.give(DAGGER, 1).await;
-    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
+    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 6);
 }
 
 #[tokio::test]
