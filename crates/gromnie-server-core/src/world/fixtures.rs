@@ -12,12 +12,13 @@ use super::homes;
 use super::hooks::Hooks;
 use super::view::{Outlook, Pace, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
-use crate::chests::Chest;
+use crate::chests::{Chest, RefillRecord};
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::Grounds;
 use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
+use crate::treasure::AllDetails;
 
 /// How long doors stay open, in seconds. In the retail captures from Thistledown,
 /// 212 of 226 doors that closed did so after that long. Most of the others were
@@ -289,7 +290,11 @@ impl World {
             let chests = records.iter().filter_map(|it| it.chest.as_ref());
             let contents = chests.flat_map(|chest| &chest.contents);
             let items = costs.map(|cost| cost.item);
-            let mut classes: Vec<u32> = items.chain(contents.map(|it| it.item)).collect();
+            let items = items.chain(contents.map(|it| it.item));
+            let refills = records.iter().filter_map(|it| it.refill.as_ref());
+            let has_refills = refills.clone().next().is_some();
+            let mut classes: Vec<u32> = items.collect();
+            classes.extend(refills.flat_map(RefillRecord::items));
             classes.sort_unstable();
             classes.dedup();
             let definitions = match classes.is_empty() {
@@ -297,13 +302,17 @@ impl World {
                 false => store.item_definitions(&classes).await?,
             };
             let definitions = by_class(definitions);
+            let details = match has_refills {
+                true => self.treasure_details(store, &definitions).await?,
+                false => AllDetails::new(),
+            };
             let mut fixtures = BTreeMap::new();
             for record in records {
                 let id = record.id;
                 let is_free = self.npcs.get(id).is_none()
                     && !self.portals.has(id)
                     && !self.lock().monsters.has(id);
-                match record.fixture(&definitions).filter(|_| is_free) {
+                match record.fixture(&definitions, &details).filter(|_| is_free) {
                     Some(fixture) => {
                         fixtures.insert(id, fixture);
                     }

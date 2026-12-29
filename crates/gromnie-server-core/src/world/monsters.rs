@@ -199,7 +199,7 @@ impl Living {
 impl World {
     /// What's different about each item that treasure can be, for those that are in
     /// `definitions`. Their icons depend on what items look like.
-    async fn treasure_details(
+    pub(super) async fn treasure_details(
         &self,
         store: &dyn Store,
         definitions: &HashMap<u32, Arc<Definition>>,

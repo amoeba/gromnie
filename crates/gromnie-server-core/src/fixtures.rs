@@ -12,7 +12,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{HookType, PhysicsState};
 use serde::Deserialize;
 
-use crate::chests::{self, Chest, ChestRecord};
+use crate::chests::{self, Chest, ChestRecord, RefillRecord};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::hooks::{self, Hook};
 use crate::houses::{self, Grounds, GroundsRecord, HouseRecord, Offer};
@@ -23,6 +23,7 @@ use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
+use crate::treasure::AllDetails;
 
 const SIGN: u32 = 0;
 const DOOR: u32 = 1;
@@ -48,7 +49,7 @@ pub struct FixtureRecord {
     /// Which definition it has.
     pub class: u32,
     /// 0 for a sign, 1 for a door, 2 for the object that stands for a house, 3 for the
-    /// crystal that sells one, 4 for a lifestone, 5 for a chest with a lock,
+    /// crystal that sells one, 4 for a lifestone, 5 for a chest with treasure,
     /// 6 for one that keeps what players put in, 7 for an altar that makes Player
     /// Killers, 8 for one that takes that away, and 9 to 12 for hooks: on a wall, on the
     /// floor, on the ceiling and in the yard.
@@ -86,6 +87,8 @@ pub struct FixtureRecord {
     pub grounds: Option<GroundsRecord>,
     /// The lock of a chest, and what's in it. Not for those that players put things in.
     pub chest: Option<ChestRecord>,
+    /// The random treasure of a chest without a lock.
+    pub refill: Option<RefillRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,15 +204,20 @@ impl Fixture {
             Kind::Chest(Chest::Storage { house }) => *house,
             Kind::Hook(hook) => hook.house,
             Kind::Sign | Kind::Door | Kind::Lifestone | Kind::Altar(_) => None,
-            Kind::Chest(Chest::Treasure(_)) => None,
+            Kind::Chest(Chest::Treasure(_) | Chest::Refilling(_)) => None,
         }
     }
 }
 
 impl FixtureRecord {
     /// `None` if clients couldn't be told about it. `definitions` has the items
-    /// that houses cost and that are in chests, by class.
-    pub(crate) fn fixture(self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Fixture> {
+    /// that houses cost and that are in chests, by class, and `details` what's different about
+    /// each that's random.
+    pub(crate) fn fixture(
+        self,
+        definitions: &HashMap<u32, Arc<Definition>>,
+        details: &AllDetails,
+    ) -> Option<Fixture> {
         let origin = [self.x, self.y, self.z];
         let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
         // `World::load_fixtures` knows in which house it is.
@@ -225,7 +233,11 @@ impl FixtureRecord {
             LIFESTONE => Kind::Lifestone,
             DARK_ALTAR => Kind::Altar(Altar::BaelZharon),
             BRIGHT_ALTAR => Kind::Altar(Altar::Asheron),
-            CHEST => Kind::Chest(Chest::Treasure(self.chest?.chest(definitions)?)),
+            CHEST => Kind::Chest(match (self.chest, self.refill) {
+                (Some(chest), None) => Chest::Treasure(chest.chest(definitions)?),
+                (None, Some(refill)) => Chest::Refilling(refill.refill(definitions, details)?),
+                _ => return None,
+            }),
             // The same for these.
             STORAGE => Kind::Chest(Chest::Storage { house: None }),
             WALL_HOOK => hook(HookType::WALL),
@@ -427,6 +439,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
             house: None,
             grounds: None,
             chest: None,
+            refill: None,
         },
     );
     let plain = |class, kind, name: &str, setup, icon| FixtureRecord {
@@ -531,6 +544,22 @@ pub fn temporary() -> Vec<FixtureRecord> {
         qw: 1.0,
         qz: 0.0,
         ..plain(5030, DOOR, "Armory Door", 0x0200_024F, 0x1317)
+    });
+    // One of the four chests in the Cave of Alabree. It's from the captures.
+    fixtures.push(FixtureRecord {
+        id: 0x7016_2014,
+        motions: 0x0900_0004,
+        sounds: CHEST_SOUNDS,
+        value: 2500,
+        burden: 9000,
+        cell: 0x0162_019C,
+        x: 6.23225,
+        y: -48.1714,
+        z: 12.0,
+        qw: -0.8936653,
+        qz: -0.44873413,
+        refill: Some(chests::temporary_refill()),
+        ..plain(1921, CHEST, "Chest", 0x0200_007C, 0x1020)
     });
     // A locked door in the Holtburg Dungeon, and the sarcophagus in the room behind it. Players
     // picked both in the captures. Their resistance is what examining them showed, and only
@@ -691,8 +720,9 @@ pub fn list(prefix: Option<&str>) -> String {
     let house = houses::select(prefix, "p.id", "p.class");
     let grounds = houses::select_grounds(prefix, "p.id");
     let chest = chests::select(prefix, "p.class");
+    let refill = chests::select_refill(prefix, "p.class");
     format!(
-        "SELECT json_object({fields}, 'house', {house}, 'grounds', {grounds}, 'chest', {chest}) AS fixture FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}, 'house', {house}, 'grounds', {grounds}, 'chest', {chest}, 'refill', {refill}) AS fixture FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
     )
 }
 
@@ -710,8 +740,13 @@ mod tests {
             .into_iter()
             .find(|it| it.kind == CRYSTAL)
             .unwrap();
-        assert!(sign.clone().fixture(&items).is_some());
-        assert!(crystal.clone().fixture(&items).is_some());
+        assert!(sign.clone().fixture(&items, &AllDetails::new()).is_some());
+        assert!(
+            crystal
+                .clone()
+                .fixture(&items, &AllDetails::new())
+                .is_some()
+        );
         let changes: [fn(&mut FixtureRecord); 10] = [
             |it| it.id = 0x5000_0001, // A player's
             |it| it.id = 0x8000_0000, // An item's
@@ -727,13 +762,13 @@ mod tests {
         for (i, change) in changes.into_iter().enumerate() {
             let mut bad = sign.clone();
             change(&mut bad);
-            assert_eq!(bad.fixture(&items), None, "change {i}");
+            assert_eq!(bad.fixture(&items, &AllDetails::new()), None, "change {i}");
         }
         let without = FixtureRecord {
             house: None,
             ..crystal
         };
-        assert_eq!(without.fixture(&items), None);
+        assert_eq!(without.fixture(&items, &AllDetails::new()), None);
     }
 
     /// The last client's `client_cell_1.dat` has other numbers for the rooms of Hotel Swank

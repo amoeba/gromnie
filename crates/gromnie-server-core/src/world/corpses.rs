@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use tokio::sync::MutexGuard;
 
-use super::containers::{Container, Opening};
+use super::containers::{Container, Filling, Opening};
 use super::examine::roll;
 use super::player_deaths::Death;
 use super::view::{Shown, Viewer};
@@ -346,14 +346,14 @@ impl World {
     /// What has to be stored before the client can be told what's in this container, if
     /// anything. Call `has_stored` after that. From now on, the store counts as
     /// having some of it.
-    pub(crate) fn unstored(&self, container: u32) -> Option<Vec<NewItem>> {
+    pub(crate) fn unstored(&self, now: f64, container: u32) -> Option<Filling> {
         let mut state = self.lock();
-        if let Some(items) = state.chests.unstored(container) {
+        if let Some(items) = state.chests.unstored(now, container) {
             return Some(items);
         }
         let lying = state.corpses.all.get_mut(&container)?;
         lying.is_in_store = true;
-        lying.new.clone()
+        lying.new.clone().map(Filling::Instead)
     }
 
     pub(crate) fn has_stored(&self, container: u32) {

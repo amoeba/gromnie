@@ -634,7 +634,7 @@ monster, and its `setup` has to be one of `SETUPS` in
 Signs, doors, lifestones, chests, altars and houses work the same way, with
 `fixture_definitions` and `fixture_placements`. `kind` is 0 for a sign, 1 for a door, 2
 for the object that stands for a house, 3 for the crystal that sells one, 4 for a
-lifestone, 5 for a chest with a lock, 6 for a chest that keeps what players put in, 7 for
+lifestone, 5 for a chest with treasure, 6 for a chest that keeps what players put in, 7 for
 an altar that makes Player Killers, 8 for one that takes that away, and 9 to 12 for a hook
 on a wall, on the floor, on the ceiling and in the yard. `text` is what a sign or an altar
 says when players examine it. `sounds` is the sound table of a door or a chest, and `state` the
@@ -652,6 +652,9 @@ some dungeons.
 same in `unlocks` in `item_definitions`. `resistance` is how hard the lock is to pick,
 which players see when they examine it. `chest_contents` has what's in it whenever
 someone unlocks it, in the order of `place`. The items have to be in `item_definitions`.
+`chest_refills` has each class of chest without a lock: `treasure` is the number of its random treasure, as for
+monsters, and `every` how often it gets more, in seconds, if someone took something. A chest of kind 5
+has to be in one of the two tables.
 `houses` says which house a crystal sells, by retail's number. `house_terms` and
 `house_costs` have the level that a buyer needs and what the house costs, for all
 crystals of a class. The items have to be in `item_definitions`.

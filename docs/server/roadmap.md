@@ -9,7 +9,7 @@ Plans for mechanics that take several steps. So far, that's only loot.
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
 2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3 and 4 are in scope since
-2026-12-29, for tier 1 only, and both are done. Don't start the others
+2026-12-29, for tier 1 only, and so is one chest of phase 5. These are done. Don't start the others
 until the maintainer says so. The recommendations in them are for
 when that time comes. Phases 1 and 6 aren't random loot, and are done too.
 
@@ -68,7 +68,7 @@ so T is right only where they agree with it.
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
-| Open chests | 2 to 4 random items (90 looks, C). They refill after 10 minutes (A) | None. Those in houses only keep what players put in | All of it |
+| Open chests | 2 to 4 random items (78 looks, C). After someone took something, they get more, about every 10 minutes (C, A) | One in the Cave of Alabree, with random treasure of tier 1 (`chests.rs`, `world/chests.rs`) | Magic items, tier 2, more chests |
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 508 picked, 316 failed (C) | A door and a sarcophagus in the Holtburg Dungeon, and three lockpicks (`lockpicks.rs`) | Other locks and lockpicks |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
@@ -92,7 +92,7 @@ mostly because random loot is for later, or because they touch something else th
 | 2 | Sharing loot in a fellowship: done (#517) | Small, 1 PR | | |
 | 3 | Mundane treasure, tier 1: done | Medium, 1 PR | 1 | |
 | 4 | Random plain items, tier 1: done | Large, 3 PRs | 3 | Decided |
-| 5 | Open chests that refill | Medium, 1 to 2 PRs | 3, better with 4 | Yes |
+| 5 | Open chests that refill: done for one, with tier 1 | Medium, 1 PR | 3, better with 4 | Decided |
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
 | 7 | Magic items | Large, 4 to 5 PRs | 4, more spells | Yes |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
@@ -152,17 +152,18 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
 
 #### 5. Open chests that refill
 
-- **Players notice:** a chest in a dungeon that anyone can open, with 2 to 4 random things in it, and that
-  is full again some time after it was emptied.
-- **Evidence:** the Cave of Alabree, which we have, had four such chests: unlocked, tier 2, and refilled
-  after 10 minutes (A). 25 looks into chests of the same four classes show what was in them (C). For
-  one class, that doesn't fit its treasure type: it had 15 weapons in 13 looks, and by T and A it can't have any.
-  Missing: the time in captures. One player saw another chest still empty after 13.6 minutes.
-- **Data:** the treasure type and the time for refilling of a chest class, tier 2 for the tables of
-  3 and 4, and the chests' places.
-- **Leaves out:** chests that also give things of quests, and those of casinos.
-- **To decide:** which chests, as filling them is random loot, which is for later.
-  *Recommended: those in the Cave of Alabree.*
+Done for one chest, with tier 1: see
+[A chest that fills up again](mechanics.md#a-chest-that-fills-up-again).
+
+- **Evidence:** 78 looks into chests of three classes with the same treasure type show how many things of which
+  kinds were in them (C). That they keep what's left and get more in front of it is captured too. The 10 minutes
+  are A, and fit C.
+- **Decided on 2026-12-29:** one chest in the Cave of Alabree, with the treasure of tier 1 that's there, as tier 2
+  belongs to phase 8. It's often empty until there are magic items (phase 7).
+- **Then:** its treasure type in ACE World is 457, which has the same lists as 459, but tier 2. So with phase 8,
+  only its row in `chest_refills` has to change.
+- **Left out:** the cave's other three chests. One of them doesn't fit its treasure type: it had 15 weapons in 13
+  looks, and by T and A it can't have any. Also chests that give things of quests, and those of casinos.
 
 #### 6. Picking locks
 

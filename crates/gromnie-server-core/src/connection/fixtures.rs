@@ -404,6 +404,19 @@ pub(super) fn describe_examined(
                 ..answer
             }
         }
+        // Nothing about a lock, as it has none.
+        Kind::Chest(Chest::Refilling(_)) => {
+            let bools = [(PropertyBool::Open, door.is_open)];
+            let usage = "Use this item to open it and see its contents.";
+            let strings = vec![(PropertyString::Use, usage.to_string())];
+            let others = properties(fixture.id, worth(), vec![]);
+            let answer = with_bools(fixture.id, bools, strings);
+            ItemSetAppraiseInfo {
+                flags: answer.flags | others.flags,
+                int_properties: others.int_properties,
+                ..answer
+            }
+        }
         Kind::Chest(Chest::Treasure(_)) => {
             let mut ints = worth();
             ints.extend(lock.into_iter().flatten());
@@ -611,9 +624,13 @@ mod tests {
     use crate::items::definitions;
     use crate::ownership::{Access, OwnedHouse};
     use crate::protocol::encode_message;
+    use crate::treasure::AllDetails;
 
     /// Pathwarden Thorolf's chest in the retail captures, without the opcode.
     const CHEST: &str = "72409B7A1100000003980100180400000C00000000003D00020000000C000000000000002200B4A90000C6420000EC410000BC420000803F00000000000000000000000004000009210000202B0000347C00000216000C000000000000000C0000000000B45F00003E0020001800416C757669616E205061746877617264656E204368657374000000804983201000020000140000000000780AC4090000300000000000803F1C3E";
+
+    /// One of the chests in the Cave of Alabree, which was closed.
+    const OPEN_CHEST: &str = "142016701100000003980100180400000C00000000003D00020000000C000000000000009C016201986EC74083AF40C20000404140C764BF00000000000000007BC0E5BE04000009210000202B0000347C00000201000200000000000000020000000000A90100003E0020000500436865737400810720100002000015000000780AC4090000300000000000803F0924";
 
     /// The chest in a cottage of Evensong Settlement that nobody owned, with
     /// nothing in it, from the same.
@@ -740,7 +757,7 @@ mod tests {
         let items = definitions::by_class(definitions::temporary());
         let mut fixtures = crate::fixtures::temporary().into_iter();
         let fixture = fixtures.find(|it| it.id == retail.object_id.0).unwrap();
-        let fixture = fixture.fixture(&items).unwrap();
+        let fixture = fixture.fixture(&items, &AllDetails::new()).unwrap();
         let mut ours = describe(&fixture, door, &Tenancy::default(), &Hung::default());
         let theirs = &retail.physics_description;
         let body = &mut ours.physics_description;
@@ -764,6 +781,16 @@ mod tests {
         let (ours, _) = compare(CHEST, Door::default());
         retail.weenie_description.behavior |= ObjectDescriptionFlag::OPENABLE;
         assert_eq!(ours.weenie_description, retail.weenie_description);
+    }
+
+    #[test]
+    fn a_chest_without_a_lock_looks_as_in_retail() {
+        let (mut ours, mut retail) = compare(OPEN_CHEST, Door::default());
+        // What's in it counts too, and that wasn't the same each time.
+        let burden = &mut retail.weenie_description.burden;
+        assert!(burden.take() > Some(9000));
+        assert_eq!(ours.weenie_description.burden.take(), Some(9000));
+        assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
     }
 
     #[test]

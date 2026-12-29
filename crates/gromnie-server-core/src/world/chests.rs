@@ -4,20 +4,34 @@
 //! In the captures, the chest in Holtburg locked again whenever somebody closed it, and
 //! had everything in it again the next time.
 //!
-//! How they are is only in memory: after a restart, all of them are locked. What's in one
-//! is stored when someone opens it for the first time after it was locked.
+//! Those without a lock fill up with random treasure. In the captures:
+//! - One that nobody took anything from still had the same things up to a week later.
+//! - Once something was taken, there was more at some later time. The new things came first, and
+//!   what was left was still there behind them.
+//! - Three of them had more at most 158, 417 and 690 seconds after someone took something,
+//!   and others had nothing new after 280, 429 and 533 seconds.
+//!
+//! So it isn't a fixed time after that. It fits a clock that each chest has, which goes round
+//! every 600 seconds, as `RegenerationInterval` is in ACE World. That's a conclusion: no
+//! capture shows the clock. Here, it's the same clock for all chests. ACE does it differently,
+//! see `docs/server/ace-differences.md`.
+//!
+//! How they are is only in memory: after a restart, all with a lock are locked. What's in one
+//! is stored when someone opens it for the first time after it was locked, or after it was time
+//! for more. After a restart, those without a lock keep what they have, and get something new if
+//! they're empty.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asheron_rs::enums::WeenieError;
 
-use super::containers::{Container, Opening};
+use super::containers::{Container, Filling, Opening};
+use super::examine::roll;
 use super::fixtures::Door;
 use super::{Presence, State};
 use crate::chests::{Capacity, Chest, Treasure};
 use crate::fixtures::{Fixture, Kind};
-use crate::items::NewItem;
 
 /// For how many seconds only whoever unlocked a chest can open it. It's ACE's
 /// `unlocker_window` (`Chest.cs`), and not in the captures.
@@ -37,6 +51,9 @@ struct Placed {
     /// Whether the store has what's in it. If not, it can have something of what was in it
     /// before.
     is_filled: bool,
+    /// If it fills up again: when something was taken for the first time since it did, when
+    /// someone saw it empty, or when it was time for more and it got nothing.
+    less_since: Option<f64>,
 }
 
 impl Placed {
@@ -71,6 +88,7 @@ impl Chests {
                 turns: 0,
                 has_key: false,
                 is_filled: false,
+                less_since: None,
             };
             (fixture.id, placed)
         });
@@ -123,16 +141,47 @@ impl Chests {
         }
     }
 
-    /// What it should have, unless the store has it already. What's in a house is always
+    /// What it should get, unless the store has it already. What's in a house is always
     /// only in the store.
-    pub(super) fn unstored(&self, id: u32) -> Option<Vec<NewItem>> {
-        let placed = self.0.get(&id).filter(|it| !it.is_filled)?;
-        Some(placed.treasure()?.contents.clone())
+    pub(super) fn unstored(&mut self, now: f64, id: u32) -> Option<Filling> {
+        let placed = self.0.get_mut(&id)?;
+        let Kind::Chest(chest) = &placed.fixture.kind else {
+            return None;
+        };
+        match chest {
+            Chest::Treasure(treasure) if !placed.is_filled => {
+                Some(Filling::Instead(treasure.contents.clone()))
+            }
+            Chest::Refilling(refill) if !placed.is_filled => {
+                Some(Filling::IfEmpty(refill.roll(roll)))
+            }
+            Chest::Refilling(refill) => {
+                if !refill.is_due(placed.less_since?, now) {
+                    return None;
+                }
+                let items = refill.roll(roll);
+                if items.is_empty() {
+                    // It has another chance the next time.
+                    placed.less_since = Some(now);
+                    return None;
+                }
+                Some(Filling::More(items, chest.capacity()))
+            }
+            Chest::Treasure(_) | Chest::Storage { .. } => None,
+        }
     }
 
     pub(super) fn has_stored(&mut self, id: u32) {
         if let Some(placed) = self.0.get_mut(&id) {
             placed.is_filled = true;
+            placed.less_since = None;
+        }
+    }
+
+    /// Something was taken out of it, if it's a chest, or it's empty.
+    pub(super) fn has_less(&mut self, now: f64, id: u32) {
+        if let Some(placed) = self.0.get_mut(&id) {
+            placed.less_since.get_or_insert(now);
         }
     }
 }
