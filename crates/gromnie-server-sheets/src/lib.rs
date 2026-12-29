@@ -7,12 +7,14 @@
 //! DID of the repository that it's in.
 
 mod keys;
+mod reports;
 
 use atproto_attestation::{
     AnyInput, AttestationError, RecordResolver, create_inline_attestation, verify_signature,
 };
 use gromnie_server_core::{links::check_did, sheets::Sheet};
 pub use keys::{Key, PublicKey};
+pub use reports::Report;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -25,6 +27,8 @@ const VERSION: u32 = 2;
 pub const KEY_ID: &str = "ac";
 /// Where a site takes sheets.
 pub const PATH: &str = "/characters";
+/// Where it takes reports.
+pub const REPORTS_PATH: &str = "/reports";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
@@ -61,7 +65,7 @@ pub struct Checked {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckError {
-    #[error("this isn't a character record that this program knows")]
+    #[error("this program doesn't know that kind of record")]
     UnknownFormat,
     #[error("the record can't be read")]
     Unreadable(#[source] serde_json::Error),
@@ -86,6 +90,50 @@ fn key_name(server: &str) -> String {
     format!("{server}#{KEY_ID}")
 }
 
+/// Sign something for the repository of `did`, as `server`.
+fn sign(
+    record: impl Serialize + Clone,
+    did: &str,
+    server: &str,
+    key: &Key,
+) -> Result<Value, AttestationError> {
+    let signature = json!({"$type": SIGNATURE_TYPE, "key": key_name(server)});
+    let (record, signature) = (AnyInput::Serialize(record), AnyInput::Serialize(signature));
+    create_inline_attestation(record, signature, did, &key.0)
+}
+
+/// Check that `server` signed `record` for the repository of `did`, and that there's nothing
+/// in it but `known`, which was read from it.
+async fn check_signed(
+    record: &Value,
+    known: impl Serialize,
+    did: &str,
+    server: &str,
+    key: &PublicKey,
+) -> Result<(), CheckError> {
+    let [signature] = record["signatures"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+    else {
+        return Err(CheckError::NotSignedOnce);
+    };
+    // The library checks that the signature fits the key, not whose key it is.
+    if signature["key"] != *key_name(server) {
+        return Err(CheckError::NotSignedOnce);
+    }
+    // Whoever shows this only knows the rest, so nothing else gets published.
+    let mut expected = json!(known);
+    expected["signatures"] = record["signatures"].clone();
+    if *record != expected {
+        return Err(CheckError::Extra);
+    }
+    let input = AnyInput::Serialize(record.clone());
+    verify_signature(input, did, signature, key, &NoRecords)
+        .await
+        .map_err(CheckError::BadSignature)?;
+    Ok(())
+}
+
 impl Submission {
     /// Sign the sheet of a character of `did` on `server`, which is a DID too.
     pub fn sign(
@@ -102,13 +150,7 @@ impl Submission {
             snapshot,
             sheet,
         };
-        let signature = json!({"$type": SIGNATURE_TYPE, "key": key_name(server)});
-        let record = create_inline_attestation(
-            AnyInput::Serialize(record),
-            AnyInput::Serialize(signature),
-            did,
-            &key.0,
-        )?;
+        let record = sign(record, did, server, key)?;
         let did = did.into();
         Ok(Self { did, record })
     }
@@ -124,26 +166,7 @@ impl Submission {
         if known.server != server {
             return Err(CheckError::OtherServer);
         }
-        let [signature] = record["signatures"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice)
-        else {
-            return Err(CheckError::NotSignedOnce);
-        };
-        // The library checks that the signature fits the key, not whose key it is.
-        if signature["key"] != *key_name(server) {
-            return Err(CheckError::NotSignedOnce);
-        }
-        // Whoever shows this only knows the rest, so nothing else gets published.
-        let mut expected = json!(&known);
-        expected["signatures"] = record["signatures"].clone();
-        if *record != expected {
-            return Err(CheckError::Extra);
-        }
-        let input = AnyInput::Serialize(record.clone());
-        verify_signature(input, &self.did, signature, key, &NoRecords)
-            .await
-            .map_err(CheckError::BadSignature)?;
+        check_signed(record, &known, &self.did, server, key).await?;
         Ok(Checked {
             rkey: record_key(server, known.sheet.character_id),
             snapshot: known.snapshot,

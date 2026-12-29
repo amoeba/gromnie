@@ -85,6 +85,10 @@ pub fn router<S: SignIn>(app: App<S>) -> Router {
             gromnie_server_sheets::PATH,
             post(publishing::take::<S>).layer(DefaultBodyLimit::max(publishing::MAX_BYTES)),
         )
+        .route(
+            gromnie_server_sheets::REPORTS_PATH,
+            post(publishing::take_report::<S>).layer(DefaultBodyLimit::max(publishing::MAX_BYTES)),
+        )
         .route("/client-metadata.json", get(metadata::<S>))
         .route("/sign-in", get(ask).post(begin::<S>))
         .route("/callback", get(callback::<S>))

@@ -101,6 +101,10 @@ one to `servers.json` as `record_key`. The server then starts with these:
 --publish-to https://ac.treestats.net --publish-as did:web:ac.treestats.net:servers:ID --record-key FILE
 ```
 
+The server also reports when its world began, at `/reports`. After it starts over, such as our test
+server on each restart, the service hides the characters from before and deletes their records. If a
+provider can't be reached, it tries again after each report.
+
 The service hosts the DID document of each such server at `/servers/ID/did.json`, so anyone can
 check the signatures.
 

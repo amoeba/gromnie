@@ -175,6 +175,15 @@ fn connect() -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// What a server tells about itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// When the shard database was made, in seconds since 1970. Characters from before that
+    /// are gone. If it's from a version that didn't keep that, it's when that was updated.
+    pub since: u64,
+    pub accounts: u64,
+}
+
 impl SqliteStore {
     /// Ephemeral store: three `:memory:` databases, no files.
     pub fn in_memory() -> Result<Self, StoreError> {
@@ -263,6 +272,11 @@ impl SqliteStore {
             .map_err(err)?;
         conn.execute_batch(&shard_schema(Some("shard")))
             .map_err(err)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS shard.beginning (only_row INTEGER PRIMARY KEY CHECK (only_row = 1), at INTEGER NOT NULL);
+             INSERT OR IGNORE INTO shard.beginning (only_row, at) VALUES (1, unixepoch());",
+        )
+        .map_err(err)?;
         conn.execute_batch(&world_schema(Some("world")))
             .map_err(err)?;
         // Older databases predate character appearance columns; add them so
@@ -301,6 +315,19 @@ impl SqliteStore {
         shard_sql::check_ids(wrong.map_err(err)?)?;
         let tables = conn.query_row(&item_store::count_tables(SHARD), [], |row| row.get(0));
         item_store::check_tables(tables.map_err(err)?)
+    }
+
+    pub fn summary(&self) -> Result<Summary, StoreError> {
+        let sql = "SELECT (SELECT at FROM shard.beginning), (SELECT count(*) FROM auth.accounts)";
+        let found = self.lock()?.query_row(sql, [], |row| {
+            let [since, accounts]: [i64; 2] = [row.get(0)?, row.get(1)?];
+            Ok((since, accounts))
+        });
+        let (since, accounts) = found.map_err(err)?;
+        Ok(Summary {
+            since: since.try_into().map_err(err)?,
+            accounts: accounts.try_into().map_err(err)?,
+        })
     }
 
     /// Give `account` a role, for the operator. Returns whether there's such an

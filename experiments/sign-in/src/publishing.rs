@@ -14,7 +14,9 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use chrono::DateTime;
-use gromnie_server_sheets::{COLLECTION, Checked, KEY_ID, Submission, record_key};
+use gromnie_server_sheets::{
+    COLLECTION, Checked, KEY_ID, PublicKey, Report, Submission, record_key,
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -22,7 +24,8 @@ use crate::{
     characters::{Character, Characters, Place},
     error,
     oauth::{Access, Grant, NotRenewed, SignIn, kind},
-    pages, refuse, servers,
+    pages, refuse,
+    servers::{self, Server},
     sessions::now,
 };
 
@@ -188,6 +191,7 @@ impl<'a, S: SignIn> Hand<'a, S> {
             return Err(Unsettled::Over);
         };
         let place = match character.place {
+            _ if character.is_old => Place::Nowhere,
             // Never in public instead.
             Place::Private if !grant.private => Place::Nowhere,
             place => place,
@@ -220,6 +224,9 @@ impl<'a, S: SignIn> Hand<'a, S> {
             character.record = Some(record);
             character.is_saved = true;
         }
+        if character.is_old && character.traces.is_empty() {
+            return Ok(characters.forget(did, &character)?);
+        }
         Ok(characters.save(did, &character)?)
     }
 }
@@ -229,24 +236,72 @@ fn unreachable(what: &str, err: &anyhow::Error) -> Unsettled {
     Unsettled::Unreachable
 }
 
+/// Which server says that it signed this: its DID, the server and its key.
+fn sender<'a, S: SignIn>(
+    app: &'a App<S>,
+    signed: &'a Value,
+) -> Result<(&'a str, &'a Server, PublicKey), Response> {
+    let from = signed["server"].as_str().unwrap_or_default();
+    let mut servers = app.servers.iter();
+    let server = servers.find(|it| it.did(&app.host) == from);
+    let known = server.and_then(|it| Some((from, it, it.public_key()?)));
+    known.ok_or_else(|| refuse(StatusCode::FORBIDDEN, "this site doesn't know that server"))
+}
+
+fn is_ahead(snapshot: u64) -> bool {
+    snapshot > now().unwrap_or_default().unsigned_abs() + AHEAD
+}
+
+/// Take a report from a game server. If it started over, the records of its old characters
+/// are deleted. Each report tries that again where it didn't work.
+pub async fn take_report<S: SignIn>(State(app): Shared<S>, Json(signed): Json<Value>) -> Response {
+    let (from, server, key) = match sender(&app, &signed) {
+        Ok(found) => found,
+        Err(answer) => return answer,
+    };
+    let report = match Report::check(&signed, from, &key).await {
+        Ok(report) => report,
+        Err(err) => return refuse(StatusCode::FORBIDDEN, &err.to_string()),
+    };
+    // Nothing could come from a world that begins later.
+    if is_ahead(report.snapshot) || report.since > report.snapshot {
+        return refuse(StatusCode::BAD_REQUEST, "the server's clock is wrong");
+    }
+    if let Err(err) = app.characters.save_report(&server.id, &report) {
+        return broken("keep a report", &err);
+    }
+    tokio::spawn(async move {
+        if let Err(err) = delete_old(&app).await {
+            eprintln!("couldn't delete old characters: {err}");
+        }
+    });
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn delete_old<S: SignIn>(app: &App<S>) -> Result<()> {
+    for did in app.characters.owners_of_old()? {
+        let _lock = app.characters.lock(&did).await;
+        if let Err(Unsettled::Broken(err)) = settle_all(app, &did).await {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
 /// Take a sheet from a game server. The signature shows that it's from there.
 pub async fn take<S: SignIn>(
     State(app): Shared<S>,
     Json(submission): Json<Submission>,
 ) -> Response {
-    let from = submission.record["server"].as_str().unwrap_or_default();
-    let mut servers = app.servers.iter();
-    let server = servers.find(|it| it.did(&app.host) == from);
-    let known = server.and_then(|it| Some((it, it.public_key()?)));
-    let Some((server, key)) = known else {
-        return refuse(StatusCode::FORBIDDEN, "this site doesn't know that server");
+    let (from, server, key) = match sender(&app, &submission.record) {
+        Ok(found) => found,
+        Err(answer) => return answer,
     };
     let checked = match submission.check(from, &key).await {
         Ok(checked) => checked,
         Err(err) => return refuse(StatusCode::FORBIDDEN, &err.to_string()),
     };
-    let now = now().unwrap_or_default().unsigned_abs();
-    if checked.snapshot > now + AHEAD {
+    if is_ahead(checked.snapshot) {
         return refuse(StatusCode::BAD_REQUEST, "the server's clock is ahead");
     }
     // This goes on if the server hangs up, or a grant could be used without keeping the next.
@@ -292,14 +347,20 @@ fn renewed(
     if characters.grant(did)?.is_none() {
         return Ok(None);
     }
+    let since = characters.report(server)?.map_or(0, |it| it.since);
+    if checked.snapshot < since {
+        return Ok(None);
+    }
     let sheet = &checked.sheet;
     let mut character = match characters.get(server, did, sheet.character_id)? {
         // Someone sent it again, or an old one. Anyone can, as they're public.
         Some(known) if known.snapshot >= checked.snapshot => return Ok(None),
-        Some(known) => known,
-        None => {
+        Some(known) if !known.is_old => known,
+        old => {
             let place = characters.player(did)?.new;
-            let new = Character::new(server, sheet, place);
+            let mut new = Character::new(server, sheet, checked.snapshot, place);
+            // An old one with the same ID had the same record.
+            new.traces = old.map_or(vec![], |it| it.traces);
             characters.save(did, &new)?;
             new
         }

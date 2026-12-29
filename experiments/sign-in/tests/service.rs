@@ -19,7 +19,7 @@ use gromnie_server_core::{
     skills::Advancement,
     tickets::TicketKey,
 };
-use gromnie_server_sheets::{Key, Submission};
+use gromnie_server_sheets::{Key, Report, Submission};
 use gromnie_sign_in::{
     App,
     characters::{Characters, Place},
@@ -1036,4 +1036,99 @@ async fn the_site_says_if_someone_was_not_signed_in() {
         let page = get(&service, &format!("/sign-in?{half}"), "").await;
         assert_eq!(page.status, StatusCode::BAD_REQUEST, "{half}");
     }
+}
+
+async fn report(service: &Router, key: &Key, since: u64, snapshot: u64) -> StatusCode {
+    let report = Report {
+        since,
+        accounts: Some(3),
+        snapshot,
+    };
+    let body = report.sign(HERE, key).unwrap().to_string();
+    let request = Request::post("/reports").header(header::CONTENT_TYPE, "application/json");
+    send(service, request.body(Body::from(body)).unwrap())
+        .await
+        .status
+}
+
+/// Wait for what the service does after its answer.
+async fn eventually(mut is_so: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if is_so() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("it never was");
+}
+
+/// The test server forgets its characters whenever it restarts.
+#[tokio::test]
+async fn characters_of_an_old_world_are_gone() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    let start = now() - 100;
+    assert_eq!(
+        report(&service, &key, start, start).await,
+        StatusCode::NO_CONTENT
+    );
+    submit(&service, &key, 1, start + 1).await;
+    // The same world again.
+    report(&service, &key, start, start + 2).await;
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
+    post(&service, "/account", &bob, "here%2F7=private").await;
+    assert_eq!(fake.levels(), [None, Some(1)]);
+
+    // The provider is down when it starts over, so that's done after the next report.
+    fake.lock().is_down = true;
+    report(&service, &key, start + 10, start + 10).await;
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(!page.contains("Bob &lt;b&gt;"), "{page}");
+    assert_eq!(
+        get(&service, SHEET, &bob).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // Whoever still has it can't bring it back.
+    submit(&service, &key, 1, start + 9).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    fake.lock().is_down = false;
+    assert_eq!(fake.levels(), [None, Some(1)]);
+    report(&service, &key, start + 10, start + 11).await;
+    eventually(|| fake.levels() == [None, None]).await;
+
+    // A new one can have the same number. The choice was for the old one.
+    submit(&service, &key, 5, start + 12).await;
+    assert_eq!(fake.levels(), [Some(5), None]);
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
+
+    // This one comes before the old record is deleted.
+    fake.lock().is_down = true;
+    report(&service, &key, start + 20, start + 20).await;
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+    fake.lock().is_down = false;
+    submit(&service, &key, 6, start + 21).await;
+    report(&service, &key, start + 20, start + 22).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fake.levels(), [Some(6), None]);
+}
+
+#[tokio::test]
+async fn only_reports_that_the_server_signed_now_are_taken() {
+    let key = Key::generate().unwrap();
+    let service = service_with(&key, Fake::default());
+    allow(&service).await;
+    let first = now() - 50;
+    submit(&service, &key, 1, first).await;
+    let other = Key::generate().unwrap();
+    let wrong = report(&service, &other, first + 1, now()).await;
+    assert_eq!(wrong, StatusCode::FORBIDDEN);
+    let ahead = report(&service, &key, first + 1, now() + 3600).await;
+    assert_eq!(ahead, StatusCode::BAD_REQUEST);
+    report(&service, &key, first, first + 5).await;
+    // Someone sends an older one again, or the server's clock went back.
+    let old = report(&service, &key, first + 1, first + 4).await;
+    assert_eq!(old, StatusCode::NO_CONTENT);
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
 }

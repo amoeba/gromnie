@@ -146,7 +146,10 @@ player's account if they allowed it, and [shows the public ones](../../experimen
   since 2026-12-01. That controls who can read them, but it isn't encryption: the player's provider
   still can, and so can the sign-in service.
 
-Missing: when the test server starts over, the records of its old characters stay.
+**Reports:** when the server starts and every 15 minutes, it also signs a small report: since when
+its shard database exists, and how many accounts it has. `--hide-accounts` leaves out the number.
+If the world began again since a sheet was signed, that character doesn't exist anymore, so the
+service hides it and deletes its record. That needs a new world to be a new shard database.
 
 ### Prototype
 

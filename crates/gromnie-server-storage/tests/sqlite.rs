@@ -9,6 +9,8 @@ use gromnie_server_core::store::{
     WorldInfo,
 };
 use gromnie_server_core::ties::Ties;
+use gromnie_server_storage::SqliteStore;
+use std::time::{Duration, SystemTime};
 
 /// The ID of the first character in a new store.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -696,4 +698,26 @@ fn a_new_database_is_made_in_one_commit() {
     std::fs::remove_dir_all(&dir).unwrap();
     // The other one checks that the file can be written.
     assert_eq!(commits, [2; 3]);
+}
+
+/// Whoever keeps something about the characters elsewhere can tell old ones by this.
+#[tokio::test]
+async fn a_store_knows_since_when_it_exists() {
+    let now = || SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let before = now();
+    let dir = std::env::temp_dir().join(format!("gromnie-since-{}", std::process::id()));
+    let store = SqliteStore::open_file(&dir).unwrap();
+    let first = store.summary().unwrap();
+    assert!((before..=now()).contains(&first.since), "{first:?}");
+    assert_eq!(first.accounts, 0);
+    store.create_account("alice", "secret", 1.0).await.unwrap();
+    store.create_account("bob", "secret", 1.0).await.unwrap();
+    drop(store);
+
+    std::thread::sleep(Duration::from_millis(1100));
+    let store = SqliteStore::open_file(&dir).unwrap();
+    let again = store.summary().unwrap();
+    assert_eq!(again.since, first.since);
+    assert_eq!(again.accounts, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

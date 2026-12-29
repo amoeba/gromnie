@@ -89,8 +89,8 @@ pub async fn show<S: SignIn>(
         let grant = characters.grant(&did)?;
         let mut all = characters.of(&did)?;
         let private_left = all.iter().any(|it| it.traces.contains(&Place::Private));
-        // Those that this forgot.
-        all.retain(|it| !it.name.is_empty());
+        // Not those that this forgot, or that don't exist anymore.
+        all.retain(|it| !it.name.is_empty() && !it.is_old);
         anyhow::Ok(pages::account(&pages::Account {
             did: &did,
             player: &characters.player(&did)?,
@@ -119,7 +119,8 @@ pub async fn character<S: SignIn>(
         Err(answer) => return answer,
     };
     let find = || {
-        let Some(it) = app.characters.get(&server, &did, id)? else {
+        let found = app.characters.get(&server, &did, id)?;
+        let Some(it) = found.filter(|it| !it.is_old) else {
             return Ok(None);
         };
         anyhow::Ok(it.sheet()?.map(|sheet| (it.snapshot, sheet)))
