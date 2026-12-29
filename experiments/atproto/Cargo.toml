@@ -1,0 +1,22 @@
+[package]
+name = "gromnie-atproto-experiment"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so that it can't affect the build or the tests of gromnie.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+atproto-attestation = "0.15"
+atproto-client = "0.15"
+atproto-identity = "0.15"
+atproto-oauth = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+url = "2"
