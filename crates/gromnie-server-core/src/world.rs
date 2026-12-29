@@ -62,6 +62,7 @@ mod fixtures;
 pub(crate) mod flights;
 mod foes;
 mod friends;
+mod gateways;
 pub(crate) mod gifts;
 pub(crate) mod ground;
 pub(crate) mod healing;
@@ -390,6 +391,7 @@ struct State {
     monsters: monsters::Monsters,
     flights: flights::Flights,
     corpses: corpses::Corpses,
+    gateways: gateways::Gateways,
     /// The players who died and haven't left their corpse yet, by character.
     deaths: HashMap<u32, player_deaths::Death>,
     opened: containers::Opened,
@@ -569,6 +571,7 @@ impl Default for World {
                 monsters: monsters::Monsters::default(),
                 flights: flights::Flights::default(),
                 corpses: corpses::Corpses::default(),
+                gateways: gateways::Gateways::default(),
                 deaths: HashMap::new(),
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
@@ -649,6 +652,7 @@ impl World {
         state.end_respites(now);
         state.close_deserted(now);
         state.go_on_with_corpses(now);
+        state.go_on_with_gateways(now);
         state.go_on_with_monsters(now);
         state.regenerate(now);
         state.tell_health(now);
@@ -931,6 +935,7 @@ impl World {
             seen_monsters: BTreeMap::new(),
             seen_monsters_held: BTreeMap::new(),
             seen_corpses: BTreeMap::new(),
+            seen_gateways: BTreeMap::new(),
             contents: None,
             seen_gestures: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
@@ -1140,6 +1145,8 @@ pub(crate) struct Presence {
     seen_monsters_held: BTreeMap<u32, holding::SeenHeld>,
     /// The same for corpses.
     seen_corpses: BTreeMap<u32, Shown>,
+    /// The same for summoned portals.
+    seen_gateways: BTreeMap<u32, Shown>,
     /// What's in the container that the player looks into.
     contents: Option<containers::Contents>,
     /// How many swings and gestures of each monster the client was told about, since the player
@@ -1650,6 +1657,7 @@ impl Presence {
         sightings.extend(monsters);
         sightings.extend(state.corpses.look(&viewer, &mut self.seen_corpses));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
+        sightings.extend(state.gateways.look(&viewer, &mut self.seen_gateways));
         let fixtures = &self.world.fixtures;
         sightings.extend(fixtures.look(&viewer, &state, &mut self.seen_fixtures, &mut self.pace));
         sightings

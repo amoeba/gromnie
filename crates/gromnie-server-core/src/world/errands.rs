@@ -6,7 +6,6 @@
 use super::fights::Fight;
 use super::{Presence, State};
 use crate::movement::{Position, TOUCHING};
-use crate::portals;
 
 /// How close players have to be to NPCs to use them, in meters. It's what retail
 /// said for most of them.
@@ -156,9 +155,13 @@ impl Presence {
         if let Some(way) = self.way_to_container(state, here, id) {
             return Some(way);
         }
-        if let Some(portal) = self.portal_in_sight(here, id) {
-            let reach = beside(portals::USE_RADIUS);
-            return Some((portal.position, Manner::Enter, reach));
+        if let Some(portal) = self.portal_in_sight(state, here, id) {
+            let radius = portal.use_radius();
+            let manner = match portal.is_gateway() {
+                true => Manner::Use(radius),
+                false => Manner::Enter,
+            };
+            return Some((portal.position, manner, beside(radius)));
         }
         if let Some(fixture) = self.fixture_in_sight(here, id) {
             let radius = fixture.kind.use_radius()?;

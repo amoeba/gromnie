@@ -219,7 +219,7 @@ impl Presence {
         if let Some(npc) = self.npc_in_sight(here, target) {
             return Some(Examined::Npc(npc));
         }
-        if let Some(portal) = self.portal_in_sight(here, target) {
+        if let Some(portal) = self.portal_in_sight(&state, here, target) {
             return Some(Examined::Portal(portal));
         }
         if let Some(fixture) = self.fixture_in_sight(here, target) {

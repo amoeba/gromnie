@@ -117,7 +117,7 @@ impl State {
         // As in ACE, Portal Recall leads through the last one that it can lead through.
         if portal.can_be_recalled() {
             let ties = Ties {
-                last_portal: Some(portal.class),
+                last_portal: Some(portal.lasting_class()),
                 ..session.body.ties()
             };
             session.body.set_ties(ties);
@@ -133,11 +133,19 @@ impl Presence {
         self.world()?.pass(now, self.character, portal)
     }
 
-    /// The portal with this ID, if the client was told about it and it's in sight
+    /// The portal or gateway with this ID, if the client was told about it and it's in sight
     /// of someone at `here`.
-    pub(super) fn portal_in_sight(&self, here: &Position, id: u32) -> Option<Arc<Portal>> {
-        let portal = self.world.portals.0.get()?.get(&id)?;
-        let sees = self.seen_portals.contains_key(&id) && here.can_see(&portal.position, true);
+    pub(super) fn portal_in_sight(
+        &self,
+        state: &State,
+        here: &Position,
+        id: u32,
+    ) -> Option<Arc<Portal>> {
+        let (portal, seen) = match state.gateways.get(id) {
+            Some(gateway) => (gateway, &self.seen_gateways),
+            None => (self.world.portals.0.get()?.get(&id)?, &self.seen_portals),
+        };
+        let sees = seen.contains_key(&id) && here.can_see(&portal.position, true);
         sees.then(|| portal.clone())
     }
 }

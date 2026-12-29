@@ -404,21 +404,37 @@ fn describe_monster(monster: &Monster, health: u32) -> ItemSetAppraiseInfo {
     }
 }
 
-/// What retail sent about both of the first portals.
+const GATEWAY_USE: &str =
+    "You must use this portal to activate it. Walking through the portal will not activate it.";
+
+/// What retail sent about both of the first portals, and about 3,000 times about gateways.
 fn describe_portal(portal: &Portal) -> ItemSetAppraiseInfo {
     let levels = [
         (PropertyInt::MinLevel, portal.min_level),
         (PropertyInt::MaxLevel, portal.max_level),
     ];
-    let levels = levels.into_iter().filter(|(_, level)| *level != 0);
-    let mut ints: Vec<_> = levels.map(|(key, level)| (key, int(level))).collect();
+    let mut ints: Vec<_> = if portal.is_gateway() {
+        // These have both, and -1 for no limit. They also say that everyone's account will do.
+        let limit = |level| if level == 0 { -1 } else { int(level) };
+        let levels = levels.into_iter().map(|(key, level)| (key, limit(level)));
+        let account = (PropertyInt::AccountRequirements, 0);
+        levels.chain([account]).collect()
+    } else {
+        let levels = levels.into_iter().filter(|(_, level)| *level != 0);
+        levels.map(|(key, level)| (key, int(level))).collect()
+    };
     ints.push((PropertyInt::PortalBitmask, int(portal.restrictions)));
+    let using = if portal.is_gateway() { GATEWAY_USE } else { "" };
     let strings = [
-        (PropertyString::LongDesc, &portal.description),
-        (PropertyString::AppraisalPortalDestination, &portal.leads_to),
+        (PropertyString::Use, using),
+        (PropertyString::LongDesc, &*portal.description),
+        (
+            PropertyString::AppraisalPortalDestination,
+            &*portal.leads_to,
+        ),
     ];
     let strings = strings.into_iter().filter(|(_, text)| !text.is_empty());
-    let strings = strings.map(|(key, text)| (key, text.clone())).collect();
+    let strings = strings.map(|(key, text)| (key, text.into())).collect();
     properties(portal.id, ints, strings)
 }
 

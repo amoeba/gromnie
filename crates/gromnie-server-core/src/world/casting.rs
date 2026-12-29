@@ -171,6 +171,8 @@ pub(crate) enum Landing {
     Useless(WeenieError),
     /// The caster arrives there in a moment.
     Recalls(Position),
+    /// Where this portal leads, the gateway will lead too once `summon` opens it.
+    Summons(Arc<Portal>),
 }
 
 impl Presence {
@@ -193,9 +195,9 @@ impl Presence {
     }
 
     /// The fixture or portal with this ID, if someone at `here` sees it.
-    fn object_in_sight(&self, here: &Position, id: u32) -> Option<Object> {
+    fn object_in_sight(&self, state: &State, here: &Position, id: u32) -> Option<Object> {
         let fixture = self.fixture_in_sight(here, id).map(Object::Fixture);
-        fixture.or_else(|| self.portal_in_sight(here, id).map(Object::Portal))
+        fixture.or_else(|| self.portal_in_sight(state, here, id).map(Object::Portal))
     }
 
     /// The angle between where the character looks and the target, if the spell can
@@ -214,7 +216,7 @@ impl Presence {
             return Ok(0.0);
         }
         if cast.effect.is_tie()
-            && let Some(object) = self.object_in_sight(&here, cast.target)
+            && let Some(object) = self.object_in_sight(state, &here, cast.target)
         {
             if !object.can_be_tied_to_by(cast.effect) {
                 return Err(Refusal::WrongTarget(object.name().into()));
@@ -300,7 +302,7 @@ impl Presence {
         let here = *session.body.position();
         let target = state.place_of(cast.target);
         let target = target.or_else(|| {
-            let object = self.object_in_sight(&here, cast.target)?;
+            let object = self.object_in_sight(&state, &here, cast.target)?;
             Some(*object.position())
         });
         let session = state.sessions.get_mut(&self.character);
@@ -366,7 +368,7 @@ impl Presence {
             Landing::Failed(_) | Landing::Launched(_) => None,
             Landing::Enchanted | Landing::EnchantedOther(_) => None,
             Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
-            Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) => {
+            Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {
                 let script = cast.spell.script as i32;
                 Some((here, effect(self.character, script, cast.spell.intensity())))
             }
@@ -417,6 +419,8 @@ impl Presence {
             SpellEffect::RecallLastPortal => {
                 return self.recall_through_portal(state, now, |ties| ties.last_portal);
             }
+            SpellEffect::SummonFirstPortal => return self.summon_tied_portal(state, now, 0),
+            SpellEffect::SummonSecondPortal => return self.summon_tied_portal(state, now, 1),
             _ => {}
         }
         let Some(session) = state.sessions.get(&self.character) else {
@@ -550,12 +554,14 @@ impl Presence {
     /// could go through it now, and not soon after a fight with another player. ACE also refuses
     /// them for a moment after they went through any portal.
     fn tie_to_portal(&self, state: &mut State, now: f64, portal: u32, which: usize) -> Landing {
+        let here = state.sessions.get(&self.character);
+        let here = here.map(|it| *it.body.position());
+        let portal = here.and_then(|here| self.portal_in_sight(state, &here, portal));
+        let Some(portal) = portal else {
+            return Landing::Failed(WeenieError::TargetNotAcquired);
+        };
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return Landing::Failed(WeenieError::ActionCancelled);
-        };
-        let here = *session.body.position();
-        let Some(portal) = self.portal_in_sight(&here, portal) else {
-            return Landing::Failed(WeenieError::TargetNotAcquired);
         };
         if session.cannot_escape(now) {
             return Landing::Useless(WeenieError::YouHaveBeenInPKBattleTooRecently);
@@ -567,7 +573,7 @@ impl Presence {
             return Landing::Useless(WeenieError::YouCannotLinkToThatPortal);
         }
         let mut ties = session.body.ties();
-        ties.portals[which] = Some(portal.class);
+        ties.portals[which] = Some(portal.lasting_class());
         session.body.set_ties(ties);
         Landing::Tied(WeenieError::YouSuccessfullyLinkWithPortal)
     }
@@ -597,6 +603,29 @@ impl Presence {
         match portal.refuses(session.member.level) {
             Some(reason) => Landing::Useless(reason),
             None => Landing::Recalls(portal.destination),
+        }
+    }
+
+    /// Whether the caster can summon the portal of this tie. The order of the reasons is ACE's
+    /// (`HandleCastSpell_PortalSummon`). As there and in retail, a tie to a gateway will do.
+    fn summon_tied_portal(&self, state: &State, now: f64, which: usize) -> Landing {
+        let Some(session) = state.sessions.get(&self.character) else {
+            return Landing::Failed(WeenieError::ActionCancelled);
+        };
+        if session.cannot_escape(now) {
+            return Landing::Useless(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        }
+        let Some(class) = session.body.ties().portals[which] else {
+            return Landing::Useless(WeenieError::YouMustLinkToPortalToSummonIt);
+        };
+        // The operator can have removed or changed it since.
+        let portal = self.world.portals.of_class(class);
+        let Some(portal) = portal.filter(|it| it.can_be_summoned()) else {
+            return Landing::Useless(WeenieError::YouCannotSummonPortal);
+        };
+        match portal.refuses(session.member.level) {
+            Some(reason) => Landing::Useless(reason),
+            None => Landing::Summons(portal.clone()),
         }
     }
 

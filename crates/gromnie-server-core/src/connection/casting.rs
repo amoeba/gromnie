@@ -375,7 +375,8 @@ impl Connection {
             // About a sixth of the captured players' spells had the effect but no text.
             // That fits those who had all of their health.
             Landing::Drained(_, 0, _) | Landing::Launched(_) => None,
-            Landing::Refused | Landing::Shielded | Landing::Recalls(_) => None,
+            Landing::Refused | Landing::Shielded => None,
+            Landing::Recalls(_) | Landing::Summons(_) => None,
             Landing::Drained(name, points, _) => Some(format!(
                 "You gain {} of health due to casting {spell} on {name}",
                 count(*points)
@@ -393,7 +394,7 @@ impl Connection {
         // Those who strengthen themselves or recall see the effect first, also if they can't
         // recall. Those who tie themselves to something see it last, also if they can't.
         let sees_first = match landing {
-            Landing::Enchanted | Landing::Recalls(_) => true,
+            Landing::Enchanted | Landing::Recalls(_) | Landing::Summons(_) => true,
             Landing::Useless(_) => !cast.effect.is_tie(),
             _ => false,
         };
@@ -403,6 +404,13 @@ impl Connection {
         } else if !on_vitals {
             outputs.extend(self.build_end_of_gesture(now));
             outputs.extend(self.build_effect(cast, &landing));
+        }
+        // In the captures, the gateway came last, 235 of 235 times.
+        if let Landing::Summons(portal) = &landing
+            && let Some(presence) = &self.presence
+        {
+            presence.summon(now, portal, f64::from(cast.spell.lasts));
+            outputs.extend(self.drain_mailbox());
         }
         if let Landing::Tied(_) = landing {
             let (id, _) = self.actor_identity();
@@ -455,7 +463,7 @@ impl Connection {
             Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
             Landing::Launched(flying) => self.build_launch(flying),
             Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
-            Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) => {
+            Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {
                 let (id, _) = self.actor_identity();
                 let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
                 let mut outputs = self.build_script(id, script, speed);

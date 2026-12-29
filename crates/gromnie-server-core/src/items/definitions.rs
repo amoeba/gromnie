@@ -2331,6 +2331,11 @@ pub(crate) fn temporary() -> Vec<Definition> {
             ..colored(0x1000_0109, 19, component(686, "Copper Scarab", 0x13E4, 0x0200_030B))
         },
         Definition {
+            value: 250,
+            burden: 4,
+            ..colored(0x1000_0109, 20, component(688, "Silver Scarab", 0x13E9, 0x0200_030B))
+        },
+        Definition {
             value: 22,
             burden: 6,
             max_stack: 1000,
@@ -2540,6 +2545,28 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 2647,
                 "Secondary Portal Recall",
                 "Transports the caster to the destination of the portal last successfully linked to with Secondary Portal Tie.",
+            )
+        },
+        Definition {
+            value: 100,
+            ..scroll(
+                2904,
+                "Scroll of Summon Primary Portal I",
+                0x3441,
+                157,
+                "Summon Primary Portal I",
+                "Summons a portal that goes to the destination of the caster's linked portal, set with Primary Portal Tie.",
+            )
+        },
+        Definition {
+            value: 100,
+            ..scroll(
+                20622,
+                "Scroll of Summon Secondary Portal I",
+                0x3441,
+                2648,
+                "Summon Secondary Portal I",
+                "Summons a portal that goes to the destination of the caster's linked portal, set with Secondary Portal Tie.",
             )
         },
         scroll(
