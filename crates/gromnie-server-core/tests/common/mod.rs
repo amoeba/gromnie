@@ -289,11 +289,28 @@ impl FlakyStore {
         uses: usize,
         future: impl Future<Output = T> + 'a,
     ) -> Result<Pin<Box<dyn Future<Output = T> + 'a>>, T> {
+        self.pause_after_polls(uses, 1, future)
+    }
+
+    /// The same, for a future that has to be polled a few times until it's stuck, such as
+    /// one from `while_hosted`.
+    pub fn pause_after_polls<'a, T>(
+        &self,
+        uses: usize,
+        polls: usize,
+        future: impl Future<Output = T> + 'a,
+    ) -> Result<Pin<Box<dyn Future<Output = T> + 'a>>, T> {
         let mut future = Box::pin(future);
         self.uses_left.store(uses, Ordering::Relaxed);
         self.stuck.store(true, Ordering::Relaxed);
         let mut context = Context::from_waker(Waker::noop());
-        let polled = future.as_mut().poll(&mut context);
+        let mut polled = Poll::Pending;
+        for _ in 0..polls {
+            polled = future.as_mut().poll(&mut context);
+            if polled.is_ready() {
+                break;
+            }
+        }
         self.stuck.store(false, Ordering::Relaxed);
         match polled {
             Poll::Ready(output) => Err(output),
@@ -952,6 +969,25 @@ impl Server {
         let mut player = self.log_in(account).await;
         assert!(entered(&player.enter(id).await));
         player
+    }
+}
+
+/// Do something while a host looks after another player's connection. The clock stands
+/// still, so this only does what's due now.
+pub async fn while_hosted<T>(player: &mut Player, act: impl Future<Output = T>) -> T {
+    let hosting = async {
+        loop {
+            if player.conn.wakes_in().is_some_and(|left| left.is_zero()) {
+                player.conn.wake().await;
+            } else {
+                player.conn.next_push().await;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        done = act => done,
+        () = hosting => unreachable!("a host never stops by itself"),
     }
 }
 

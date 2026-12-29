@@ -100,6 +100,19 @@ impl ReceivedPackets {
         self.missing.clear();
     }
 
+    /// Whether packets wait for one that's missing.
+    pub(crate) fn holds_any(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Drop all packets that wait.
+    pub(crate) fn drop_held(&mut self) {
+        self.next = self.newest.saturating_add(1);
+        self.held.clear();
+        self.bytes = 0;
+        self.missing.clear();
+    }
+
     /// The next packet with messages, once nothing before it is missing anymore.
     pub(crate) fn next(&mut self, now: f64) -> Option<Held> {
         loop {

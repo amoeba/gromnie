@@ -108,6 +108,7 @@ impl Connection {
 
     fn forget_character(&mut self) {
         self.logging_off = None;
+        self.backlog = None;
         self.waiting = None;
         self.crafting = None;
         self.meal = None;

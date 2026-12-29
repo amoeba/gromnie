@@ -6,6 +6,7 @@
 //! players happens completely or not at all. It's never held across an await.
 
 pub(crate) mod altars;
+pub(crate) mod backlogs;
 mod movement;
 
 pub(crate) use movement::Changes;
@@ -558,6 +559,8 @@ struct Session {
     /// Whether the client missed an event because its mailbox was full. If
     /// so, it gets the current state once it has caught up.
     behind: bool,
+    /// While its connection has messages that wait for a lost packet, and maybe later.
+    backlog: Option<backlogs::Wanted>,
 }
 
 impl Default for World {
@@ -911,6 +914,7 @@ impl World {
                 harm: Default::default(),
                 attackers: BTreeMap::new(),
                 behind: false,
+                backlog: None,
             },
         );
         if has_other_vitals && let Some(session) = state.sessions.get_mut(&character) {
