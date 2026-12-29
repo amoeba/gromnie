@@ -438,9 +438,6 @@ async fn nothing_is_paid_while_the_store_fails() {
     assert_eq!(settlement.owned().await, [(NUMBER, ari.id)]);
 }
 
-/// The place in the settlement where retail put those who had to leave a house.
-const EXIT: (u32, [f32; 3]) = (0xB2B3_001D, [76.5724, 118.478, 116.079]);
-
 fn booted_from(owner: &str) -> String {
     format!("You have been booted out of {owner}'s house!")
 }
@@ -481,6 +478,30 @@ async fn strangers_have_to_leave_a_house_that_is_sold() {
     let received = on_the_road.player.pushed();
     assert_eq!(texts(&received), [""; 0]);
     assert_eq!(place_of(&received, on_the_road.id), None);
+}
+
+/// In this order, like for every teleport within sight.
+#[tokio::test]
+async fn others_hear_where_strangers_go_before_they_are_hidden() {
+    let settlement = Settlement::new();
+    let mut cy = settlement.visitor("Cy", FRONT).await;
+    let mut di = settlement.visitor("Di", ROAD).await;
+    cy.act(LOADED, &[]).await;
+    let (mut ari, items) = settlement.buyer("Ari", FRONT).await;
+    ari.pushed();
+    di.pushed();
+    let own = ari.buy(CRYSTAL, &items).await;
+    let received = [own, ari.pushed()].concat();
+    let arrives = Whereabouts::At(EXIT.0, EXIT.1, 1);
+    for received in [received, di.pushed()] {
+        let seen = whereabouts(&received, cy.id);
+        assert_eq!(seen, [arrives, Whereabouts::Hidden(true)]);
+    }
+    cy.act(LOADED, &[]).await;
+    for visitor in [&mut ari, &mut di] {
+        let seen = whereabouts(&visitor.pushed(), cy.id);
+        assert_eq!(seen, [Whereabouts::Hidden(false)]);
+    }
 }
 
 /// The teleport ends the walk, and the client waits for an answer.

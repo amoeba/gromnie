@@ -49,6 +49,8 @@ pub const NUMBER: u32 = 130;
 /// In front of its door, and too far away to use the crystal.
 pub const FRONT: &str = "2998075423 86 150 116 1 0";
 pub const ROAD: &str = "2998075421 84 110 116 1 0";
+/// The place in the settlement where retail put those who had to leave a house.
+pub const EXIT: (u32, [f32; 3]) = (0xB2B3_001D, [76.5724, 118.478, 116.079]);
 
 /// The one to the west, and a place at its crystal.
 pub const OTHER_CRYSTAL: u32 = 0x7B2B_30A4;

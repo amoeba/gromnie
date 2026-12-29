@@ -328,6 +328,33 @@ async fn using_a_portal_takes_the_player_to_its_destination() {
     assert_eq!(place(&received), (CAVE.0, ari.origin));
 }
 
+/// In the captures, that's how it mostly was for those who stayed in sight.
+#[tokio::test]
+async fn others_hear_where_a_portal_leads_before_someone_is_hidden() {
+    let near = [START[0], START[1] + 10.0, START[2]];
+    let server = server(&[PortalRecord {
+        to_cell: HOLTBURG,
+        to_x: near[0],
+        to_y: near[1],
+        to_z: near[2],
+        ..portal(4.0)
+    }]);
+    let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
+    let (mut bo, _) = Traveler::enter(&server, "Bo", 5).await;
+    ari.act(LOADED, &[]).await;
+    bo.act(LOADED, &[]).await;
+    bo.player.pushed();
+    ari.use_portal().await;
+    let seen = whereabouts(&bo.player.pushed(), ari.id);
+    // Ari walked up to the portal first.
+    let begins = Whereabouts::At(HOLTBURG, START, 0);
+    let arrives = Whereabouts::At(HOLTBURG, near, 1);
+    assert_eq!(seen, [begins, arrives, Whereabouts::Hidden(true)]);
+    ari.act(LOADED, &[]).await;
+    let seen = whereabouts(&bo.player.pushed(), ari.id);
+    assert_eq!(seen, [Whereabouts::Hidden(false)]);
+}
+
 #[tokio::test]
 async fn walking_into_a_portal_takes_the_player_there_without_a_message() {
     let server = server(&[portal(10.0)]);
