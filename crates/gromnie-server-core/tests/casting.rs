@@ -3760,7 +3760,7 @@ async fn monsters_have_a_resistance_for_each_kind_of_damage() {
         mage.ari.wake().await;
         mage.ari.pushed();
     }
-    // 16 to 31, with 15.5 more for a critical hit, and then 5% more: 16 to 48
+    // 16 to 31, with 15 more for a critical hit, and then 5% more: 16 to 48
     assert_eq!(lost[0], 0);
     assert!((16..=48).contains(&lost[1]), "{lost:?}");
     assert!((32..=96).contains(&lost[2]) && lost[2] % 2 == 0, "{lost:?}");

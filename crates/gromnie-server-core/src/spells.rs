@@ -456,16 +456,20 @@ impl SpellRecord {
         (self.range + skill as f32 * self.range_per_skill).min(FARTHEST as f32)
     }
 
-    /// The points of health that a bolt takes. A critical hit adds half of `critical`: for
-    /// monsters that's `most`, and for players `least` (ACE's `CalculateDamage` in
-    /// `SpellProjectile.cs`). Then the caster's wand multiplies it by `boost`, their damage rating
-    /// raises it, and the target's `resistance` leaves some of it.
+    /// The points of health that a bolt takes. The caster's wand multiplies it by `boost`, and a
+    /// critical hit adds half of `critical`: for monsters that's `most`, and for players `least`
+    /// (ACE's `CalculateDamage` in `SpellProjectile.cs`). Then the caster's damage rating raises
+    /// it, and the target's `resistance` leaves some of it.
     ///
-    /// That's rounded down twice, and to the nearest number at the end. In the captures, all
-    /// 13,363 hits of level VII by two characters fit that, and all 75 values that it gives came up
-    /// in each of the four captures. ACE only rounds once. It also adds 1 / 1000 of `least` for each point
-    /// of skill beyond the spell's power, but the captures don't have that: characters with a
-    /// skill of 434 and 494 did just the same.
+    /// The first two are rounded down, and the last to the nearest number. In the captures, all
+    /// 13,363 hits of level VII by two characters fit that, and all 75 values that it gives came
+    /// up in each of the four captures. ACE differs in three ways:
+    ///
+    /// - It only rounds once.
+    /// - It adds 1 / 1000 of `least` for each point of skill beyond the spell's power. But
+    ///   characters with a skill of 434 and 494 did just the same.
+    /// - Its wands multiply what a critical hit adds. But 712 of 713 critical hits in those
+    ///   captures only fit without that.
     pub(crate) fn damage(
         &self,
         roll: f64,
@@ -474,10 +478,9 @@ impl SpellRecord {
         rating: i32,
         resistance: f32,
     ) -> u32 {
-        let whole = f64::from(self.points(roll)) + 0.5 * f64::from(critical);
         // An `f32` like 1.02 can be a bit less than that.
-        let boosted = whole * f64::from(boost) * (1.0 + 1e-6);
-        let rated = rated(boosted as u32, rating);
+        let boosted = f64::from(self.points(roll)) * f64::from(boost) * (1.0 + 1e-6);
+        let rated = rated(boosted as u32 + critical / 2, rating);
         (f64::from(rated) * f64::from(resistance)).round() as u32
     }
 
@@ -2197,6 +2200,8 @@ mod tests {
         assert_eq!(wave.damage(0.0, wave.least, 1.0, 0, 1.0), 24);
         assert_eq!(wave.damage(0.0, 0, 1.0, 0, 0.66), 11);
         assert_eq!(wave.damage(0.0, 0, 1.0, -1, 1.0), 15);
+        // The wand doesn't make what a critical hit adds more: 20 + 15.
+        assert_eq!(wave.damage(0.0, wave.most, 1.25, 0, 1.0), 35);
         // 16 x 1.25 is 20, and that x 1.05 is 21.
         assert_eq!(wave.damage(0.0, 0, 1.25, 5, 1.0), 21);
         // 24.96, 25.2 and 12.5

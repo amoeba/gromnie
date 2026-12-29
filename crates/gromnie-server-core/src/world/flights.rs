@@ -596,11 +596,11 @@ mod tests {
     }
 
     /// However good the caster is: their skill adds nothing. A wand adds half as much against
-    /// players, and a critical hit half of the least.
+    /// players, and a critical hit half of the least, whatever the wand is.
     #[test]
     fn bolts_of_players_have_5_points_of_damage_rating() {
         assert_eq!(taken(27, 1.0, 10), [1050, 1575]);
-        assert_eq!(taken(27, 1.2, 10), [1155, 1732]);
+        assert_eq!(taken(27, 1.2, 10), [1155, 1680]);
     }
 
     /// Hosts can be late, and the new curse replaces the old one. That tick can also kill the
