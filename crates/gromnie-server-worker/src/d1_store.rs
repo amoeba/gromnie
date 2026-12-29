@@ -46,6 +46,7 @@ use gromnie_server_core::store::{
     vitals_text, world_schema,
 };
 use gromnie_server_core::ties::Ties;
+use gromnie_server_core::treasure::{self, DetailsRecord};
 use worker::{
     Env,
     d1::{D1Database, D1PreparedStatement, D1Result},
@@ -211,6 +212,11 @@ struct NpcRow {
 #[derive(serde::Deserialize)]
 struct MonsterRow {
     monster: String,
+}
+
+#[derive(serde::Deserialize)]
+struct DetailsRow {
+    details: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1671,6 +1677,21 @@ impl Store for D1Store {
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.monster).ok())
+                .collect())
+        })
+    }
+
+    fn treasure_details(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<DetailsRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let stmt = self.world.prepare(treasure::list_details(None));
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<DetailsRow> = result.results().map_err(err)?;
+            // One that can't be read must not hide the others.
+            Ok(rows
+                .iter()
+                .filter_map(|row| serde_json::from_str(&row.details).ok())
                 .collect())
         })
     }

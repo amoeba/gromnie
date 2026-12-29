@@ -1431,6 +1431,7 @@ async fn players_with_full_packs_can_trade() {
     let max = Some(u32::MAX);
     let values = Values {
         value: max,
+        burden: max,
         armor: max,
         damage: max,
         melee_defense: max,
@@ -1709,6 +1710,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("monster_definitions", "coordination"),
         ("monster_definitions", "translucency"),
         ("monster_definitions", "treasure"),
+        ("treasure_types", "plain_kinds"),
         ("recipes", "failed_text"),
         ("monster_drops", "own_values"),
         ("monster_drops", "chance"),

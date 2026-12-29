@@ -625,7 +625,7 @@ async fn novedion_sells_two_gems() {
     let received = ari.send(use_it(NOVEDION)).await;
     let shop: VendorVendorInfo = read(&events(&received, GameEvent::VendorVendorInfo as u32)[0]);
     let profile = &shop.profile;
-    assert_eq!(profile.categories, ItemType::GEM);
+    assert_eq!(profile.categories, ItemType::GEM | ItemType::JEWELRY);
     assert_eq!((profile.min_value, profile.max_value), (0, 25_000));
     assert_eq!((profile.buy_price, profile.sell_price), (0.9, 1.35));
     let goods = shop.items.list.iter().map(|item| match item {

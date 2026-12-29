@@ -255,7 +255,7 @@ pub(crate) const ITEM_IV: [u32; 4] = [
 /// also had seven more such gems, for other kinds of protection, and the orb Benevolent Calm.
 pub(crate) fn gem_seller() -> ShopRecord {
     ShopRecord {
-        kinds: ItemType::GEM.bits(),
+        kinds: (ItemType::GEM | ItemType::JEWELRY).bits(),
         min_value: 0,
         max_value: 25_000,
         buy_rate: 0.9,

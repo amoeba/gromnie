@@ -11,6 +11,7 @@ use asheron_rs::enums::{
     AttackHeight, CombatMode, GameAction, GameEvent, MaterialType, PropertyFloat, PropertyInt,
     PropertyString, S2CMessage, Sound, WeenieError,
 };
+use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::{Seen, appraise, examine};
 use common::fellows::{found_fellowship, share_loot};
@@ -19,9 +20,15 @@ use common::items::{
     stand_at, told, wear,
 };
 use common::*;
+use gromnie_server_core::looks::clothing::{Clothing, Color, Dye};
+use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::monsters::{DropRecord, MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
-use gromnie_server_core::treasure::{ChanceRecord, TreasureItemRecord, TreasureRecord};
+use gromnie_server_core::treasure::{
+    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord,
+};
+
+const CHAINMAIL_GIRTH: u32 = 415;
 
 /// A drudge that stands 1 m north of where characters enter the world. It dies of a
 /// single hit, doesn't fight back, and doesn't come back.
@@ -31,6 +38,7 @@ fn prey() -> MonsterRecord {
     MonsterRecord {
         treasure: 0,
         mundane: TreasureRecord::default(),
+        plain: TreasureRecord::default(),
         cell: 0xA9B4_0019,
         z: SPAWN[2],
         x: SPAWN[0],
@@ -632,6 +640,22 @@ async fn a_monster_leaves_some_items_only_sometimes() {
     );
 }
 
+/// An item can weigh something else than others of its class, but not one that can be in a stack.
+#[tokio::test]
+async fn a_corpse_weighs_as_much_as_the_own_burden_of_its_items() {
+    let mut monster = with_drops(&[(DAGGER, 1), (APPLE, 1)]);
+    for drop in &mut monster.drops {
+        drop.own_values = "burden=77".into();
+    }
+    let test = world(vec![monster.clone()]).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let corpse = slay(&test, &mut ari, monster.id).await;
+    let [apple] = burdens(&test, [APPLE]).await;
+    let shown = corpse.weenie_description.burden.map(i32::from);
+    assert_eq!(shown, Some(6000 + 77 + apple));
+}
+
 /// Treasure of exactly these: how many things, and what each of them is.
 fn hoard(things: u32, item: u32, amount: u32) -> TreasureRecord {
     let always = |result| {
@@ -644,6 +668,7 @@ fn hoard(things: u32, item: u32, amount: u32) -> TreasureRecord {
         amounts: always(things),
         kinds: always(1),
         items: vec![TreasureItemRecord {
+            tier: 1,
             kind: 1,
             item,
             least: amount,
@@ -668,6 +693,7 @@ async fn a_corpse_has_random_treasure() {
         let monster = MonsterRecord {
             treasure: 1,
             mundane: hoard(2, item, amount),
+            plain: hoard(0, APPLE, 1),
             ..with_drops(&[(APPLE, 1)])
         };
         let test = world(vec![monster.clone()]).await;
@@ -685,6 +711,176 @@ async fn a_corpse_has_random_treasure() {
         items.sort_unstable();
         assert_eq!(items, expected);
     }
+}
+
+/// The clothing file of the girth, as far as the test needs it: a color for each of these
+/// palettes, with its icon.
+fn girth_looks(palettes: &[u32]) -> Tables {
+    let color = |palette: u32| Color {
+        icon: 0x0600_1000 + palette,
+        dyes: vec![Dye {
+            palettes: vec![0x0400_0100 + palette],
+            ranges: vec![(10, 2)],
+        }],
+    };
+    let girth = Clothing {
+        fits: [(0x0200_00D7, Changes::default())].into(),
+        colors: palettes.iter().map(|it| (*it, color(*it))).collect(),
+    };
+    Tables {
+        clothing: [(0x1000_0041, girth)].into(),
+        ..Tables::default()
+    }
+}
+
+/// A list that always has this result.
+fn always(result: u32) -> Vec<ChanceRecord> {
+    vec![ChanceRecord {
+        result,
+        chance: 1.0,
+    }]
+}
+
+/// Girths of copper, in one color.
+fn copper_girths() -> DetailsRecord {
+    let copper = MaterialType::Copper as u32;
+    DetailsRecord {
+        tier: 1,
+        item: CHAINMAIL_GIRTH,
+        workmanships: always(4),
+        materials: always(copper),
+        colors: Some(vec![ColorRecord {
+            material: copper,
+            palette: 19,
+            chance: 1.0,
+        }]),
+        armors: Some(always(150)),
+        worth: 1000.0,
+        lighter: 1,
+    }
+}
+
+/// What a client is told about a girth that a corpse has: when it's opened, and then when
+/// it's examined.
+async fn found_girth(
+    details: DetailsRecord,
+    looks: Tables,
+) -> (ItemCreateObject, ItemSetAppraiseInfo) {
+    let monster = MonsterRecord {
+        treasure: 1,
+        mundane: hoard(0, APPLE, 1),
+        plain: hoard(1, CHAINMAIL_GIRTH, 1),
+        ..with_drops(&[])
+    };
+    let store = MemoryStore::new()
+        .with_monsters(vec![monster.clone()])
+        .with_treasure_details(vec![details]);
+    store.set_look_tables(looks).unwrap();
+    let test = Test::with_store(store).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let corpse = slay(&test, &mut ari, monster.id).await;
+    let opened = ari.send(use_object(corpse.object_id.0)).await;
+    let items = opened.iter().filter(|(other, _)| *other == CREATE_OBJECT);
+    let mut items = items.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let girth = items.next().unwrap();
+    assert!(items.next().is_none());
+
+    // The corpse weighs as much more as this one does, not as others of its class.
+    let all = corpse.weenie_description.burden.map(i32::from).unwrap();
+    let burden = girth.weenie_description.burden.map(i32::from).unwrap();
+    assert_eq!(all, 6000 + burden);
+
+    // It stays as it is for whoever takes it.
+    ari.send(put(girth.object_id.0, test.ari, 0)).await;
+    let info = appraise(&mut ari, girth.object_id.0).await;
+    (girth, info)
+}
+
+/// Plain items come out different each time. Everything here has only one possible result, apart
+/// from the value, the burden and the armor level, which are around these.
+#[tokio::test]
+async fn a_corpse_has_an_item_of_a_material() {
+    let (girth, info) = found_girth(copper_girths(), girth_looks(&[19, 39])).await;
+    let shown = &girth.weenie_description;
+    assert_eq!(shown.name, "Chainmail Girth");
+    assert_eq!(shown.material, Some(MaterialType::Copper));
+    assert_eq!(shown.workmanship, Some(4.0));
+    assert_eq!(shown.icon.0 & 0xFF_FFFF, 0x1013);
+    let palettes = girth.object_description.subpalettes.iter();
+    let palettes: Vec<_> = palettes.map(|it| it.palette.0).collect();
+    assert_eq!(palettes, [0x113]);
+    let value = shown.value.unwrap();
+    assert!((560..=1500).contains(&value), "{value}");
+    let burden = i32::from(shown.burden.unwrap());
+    assert!(burden == 466 || (396..=442).contains(&burden), "{burden}");
+
+    let ints = info.int_properties.unwrap().table;
+    assert!((145..=155).contains(&ints[&PropertyInt::ArmorLevel]));
+    assert_eq!(ints[&PropertyInt::EncumbranceVal], burden);
+    assert_eq!(ints[&PropertyInt::Value], value as i32);
+    assert_eq!(ints[&PropertyInt::ItemWorkmanship], 4);
+}
+
+/// Then nobody knows which icon goes with a color.
+#[tokio::test]
+async fn items_have_their_usual_color_until_the_operator_imports_looks() {
+    // The second has some, but not the one that the item should have.
+    for looks in [Tables::default(), girth_looks(&[39])] {
+        let (girth, _) = found_girth(copper_girths(), looks).await;
+        let shown = &girth.weenie_description;
+        assert_eq!(shown.material, Some(MaterialType::Copper));
+        assert_eq!(shown.icon.0 & 0xFF_FFFF, 0x12EE);
+    }
+}
+
+/// The monsters come with the next player then, rather than without the colors of their treasure.
+#[tokio::test]
+async fn monsters_with_treasure_wait_until_the_store_knows_the_looks() {
+    let monster = MonsterRecord {
+        treasure: 1,
+        mundane: hoard(0, APPLE, 1),
+        plain: hoard(1, CHAINMAIL_GIRTH, 1),
+        ..with_drops(&[])
+    };
+    let test = world(vec![monster.clone()]).await;
+    let sees = |received: &[Received]| {
+        let objects = received.iter().filter(|(it, _)| *it == CREATE_OBJECT);
+        let mut objects = objects.map(|(_, payload)| read::<ItemCreateObject>(payload));
+        objects.any(|it| it.object_id.0 == monster.id)
+    };
+    test.store.failing_clothing.store(true, Ordering::Relaxed);
+    let mut ari = test.server.log_in("alice").await;
+    assert!(!sees(&ari.enter(test.ari).await));
+    assert!(ari.log().contains("STORE_ERROR monsters"));
+    test.store.failing_clothing.store(false, Ordering::Relaxed);
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.log_in("bob").await;
+    assert!(sees(&bob.enter(bo).await));
+}
+
+/// Only that item is left out, and the log says which one.
+#[tokio::test]
+async fn the_log_names_a_treasure_item_that_makes_no_sense() {
+    let monster = MonsterRecord {
+        treasure: 1,
+        mundane: hoard(0, APPLE, 1),
+        plain: hoard(1, CHAINMAIL_GIRTH, 1),
+        ..with_drops(&[(APPLE, 1)])
+    };
+    let mut bad = copper_girths();
+    bad.materials[0].chance = 0.5;
+    let store = MemoryStore::new()
+        .with_monsters(vec![monster.clone()])
+        .with_treasure_details(vec![bad]);
+    let test = Test::with_store(store).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    let log = ari.log();
+    let line = format!("UNUSABLE_TREASURE_ITEM 1 {CHAINMAIL_GIRTH}");
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    let corpse = slay(&test, &mut ari, monster.id).await.object_id.0;
+    assert_eq!(open(&mut ari, corpse).await.len(), 1);
 }
 
 /// Many monsters share a type, so a single wrong row leaves out all of them. The log says which

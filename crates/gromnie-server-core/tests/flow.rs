@@ -37,6 +37,7 @@ use gromnie_server_core::store::{
     AccountRecord, AddCharacter, AddFriend, CharacterKey, CharacterRecord, Charter, FriendRecord,
     MemberRecord, MemoryStore, Oath, PassedUp, Played, Store, StoreError, WorldInfo,
 };
+use gromnie_server_core::treasure::DetailsRecord;
 use gromnie_server_core::{Connection, protocol};
 
 #[path = "common/messages.rs"]
@@ -1654,6 +1655,10 @@ impl Store for FlakyStore {
 
     fn monsters(&self) -> StoreFuture<'_, Vec<MonsterRecord>> {
         self.inner.monsters()
+    }
+
+    fn treasure_details(&self) -> StoreFuture<'_, Vec<DetailsRecord>> {
+        self.inner.treasure_details()
     }
 
     fn fixtures(&self) -> StoreFuture<'_, Vec<FixtureRecord>> {

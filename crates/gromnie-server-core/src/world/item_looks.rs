@@ -16,6 +16,13 @@ use crate::store::{Store, StoreError};
 #[derive(Default)]
 pub(super) struct ItemLooks(OnceLock<ClothingTables>);
 
+impl ItemLooks {
+    /// `None` if nobody imported them, as far as the world knows.
+    pub(super) fn tables(&self) -> Option<&ClothingTables> {
+        self.0.get()
+    }
+}
+
 impl World {
     /// Find out what items look like, unless the world knows that already. If nobody imported
     /// that yet, this tries again each time.
