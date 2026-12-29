@@ -3758,10 +3758,14 @@ const IN_CAVE_CELL: u32 = IN_CAVE.0;
 impl Mage {
     /// Ready to cast spells near these portals.
     async fn near(portals: &[PortalRecord]) -> Self {
+        Self::near_as(traveler(), portals).await
+    }
+
+    async fn near_as(stats: CharacterStats, portals: &[PortalRecord]) -> Self {
         let store = MemoryStore::new()
             .with_portals(portals.to_vec())
             .with_fixtures(fixtures::temporary());
-        let mut mage = Self::lossless(traveler(), store).await;
+        let mut mage = Self::lossless(stats, store).await;
         mage.send(change_mode(CombatMode::MAGIC)).await;
         mage.ari.pushed();
         mage
@@ -3769,7 +3773,11 @@ impl Mage {
 
     /// The same, but tied to something already.
     async fn tied(portals: &[PortalRecord], ties: Ties) -> Self {
-        let mut mage = Self::near(portals).await;
+        Self::tied_as(traveler(), portals, ties).await
+    }
+
+    async fn tied_as(stats: CharacterStats, portals: &[PortalRecord], ties: Ties) -> Self {
+        let mut mage = Self::near_as(stats, portals).await;
         let me = mage.me;
         drop(mage.ari);
         let played = Played {
@@ -4286,7 +4294,7 @@ async fn others_can_use_a_gateway() {
 #[tokio::test]
 async fn a_gateway_has_the_limits_of_its_portal() {
     let cave = PortalRecord {
-        min_level: 2,
+        min_level: 100,
         ..portal(CAVE, 10.0)
     };
     let ties = Ties {
@@ -4298,6 +4306,41 @@ async fn a_gateway_has_the_limits_of_its_portal() {
     let told = answers(&mage.cast_all(SUMMON_PRIMARY, mage.me).await);
     let too_weak = Error(WeenieError::YouAreNotPowerfulEnoughToUsePortal);
     assert!(told.contains(&too_weak), "{told:?}");
+}
+
+/// The error is from the captures. Like after a teleport, only the end of the use comes after it.
+#[tokio::test]
+async fn a_gateway_refuses_others_with_too_low_a_level() {
+    let cave = PortalRecord {
+        min_level: 20,
+        ..portal(CAVE, 10.0)
+    };
+    let ties = Ties {
+        portals: [Some(CAVE), None],
+        ..Ties::default()
+    };
+    let stats = CharacterStats {
+        level: 20,
+        total_experience: 1, // Not a new one, who gets a level
+        ..traveler()
+    };
+    let mut mage = Mage::tied_as(stats, std::slice::from_ref(&cave), ties).await;
+    let gateway = mage.summon(SUMMON_PRIMARY).await;
+    let mut bo = mage.watcher().await;
+    let [x, y, z] = SPAWN;
+    mage.test.server.wait(2);
+    bo.send(stand_at(1, [x, y + 5.0, z])).await;
+    let used = action(GameAction::InventoryUseEvent, &[gateway]);
+    let mut received = bo.send(used).await;
+    while bo.conn.wakes_in().is_some() {
+        received.extend(bo.wake().await);
+    }
+    assert_eq!(arrival(&received), None);
+    let refused = [
+        Error(WeenieError::YouAreNotPowerfulEnoughToUsePortal),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(answers(&received), refused);
 }
 
 /// Ties to gateways worked in the captures. They're ties to the portal behind it, as in ACE.
@@ -4316,6 +4359,8 @@ async fn players_can_tie_themselves_to_a_gateway() {
 async fn going_through_a_gateway_counts_as_going_through_its_portal() {
     let mut mage = Mage::tied_to_cave().await;
     let gateway = mage.summon(SUMMON_PRIMARY).await;
+    let [x, y, z] = SPAWN;
+    mage.walk(2, [x, y + 5.0, z]).await;
     assert_eq!(arrival(&mage.use_all(gateway).await), Some(IN_CAVE));
     mage.ari.log_off().await;
     assert_eq!(mage.ties().await.unwrap().last_portal, Some(CAVE));
