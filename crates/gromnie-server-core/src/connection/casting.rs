@@ -286,6 +286,14 @@ impl Connection {
         let Some(mut landing) = landing else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
+        // Before the mailbox is read, as news of their death in it ends the recall.
+        if let Landing::Recalls(to) = landing {
+            self.departing = Some(Departing {
+                spell: cast.spell.name.clone(),
+                to,
+                ends_at: now + DEPARTURE_TIME,
+            });
+        }
         // Clients read packets in the order in which they're built. Those who change their
         // own health, stamina or mana stand first, and see the effect before they read
         // about it. That's how most of 900 captured casts were.
@@ -394,20 +402,10 @@ impl Connection {
             outputs.extend(self.build_end_of_gesture(now));
             outputs.extend(self.build_effect(cast, &landing));
         }
-        match landing {
-            Landing::Tied(_) => {
-                let (id, _) = self.actor_identity();
-                // If this fails, it's stored later.
-                self.save_played(id, self.take_played()).await;
-            }
-            Landing::Recalls(to) => {
-                self.departing = Some(Departing {
-                    spell: cast.spell.name.clone(),
-                    to,
-                    ends_at: now + DEPARTURE_TIME,
-                });
-            }
-            _ => {}
+        if let Landing::Tied(_) = landing {
+            let (id, _) = self.actor_identity();
+            // If this fails, it's stored later.
+            self.save_played(id, self.take_played()).await;
         }
         self.casting = Some(Casting {
             stage: Stage::Recovering,

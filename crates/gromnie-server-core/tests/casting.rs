@@ -3569,6 +3569,48 @@ async fn whoever_logs_off_does_not_recall_anymore() {
     assert_eq!(arrival(&mage.ari.wake().await), None);
 }
 
+/// The store takes its time with the components, and they die meanwhile.
+#[tokio::test]
+async fn whoever_dies_does_not_recall_anymore() {
+    // Something is always used up.
+    let costly = spells(|spell| {
+        spell.loss = match u32::from(spell.id) == LIFESTONE_RECALL {
+            true => 1_000_000.0,
+            false => 0.0,
+        }
+    });
+    let store = MemoryStore::new()
+        .with_spells(costly)
+        .with_fixtures(fixtures::temporary())
+        .with_monsters(vec![killer()]);
+    let mut mage = Mage::with(traveler(), store, &COMPONENTS).await;
+    let me = mage.me;
+    mage.walk(2, BEFORE_LIFESTONE).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.tie().await;
+    mage.cast(LIFESTONE_RECALL, me).await;
+    mage.wait(1.07).await;
+
+    let store = mage.test.store.clone();
+    let works = store.start(mage.ari.wake());
+    for _ in 0..5 {
+        mage.test.server.wait(1);
+        let server = &mage.test.server;
+        server.world.expire(server.now());
+    }
+    let mut received = works.await;
+    for _ in 0..5 {
+        mage.test.server.wait(1);
+        received.extend(mage.ari.woken().await);
+        received.extend(mage.ari.pushed());
+    }
+    let told = answers(&received);
+    assert!(told.contains(&Dies(me)), "{told:?}");
+    // Only to where they come back
+    let teleports = received.iter().filter(|it| it.0 == 0xF751);
+    assert_eq!(teleports.count(), 1);
+}
+
 /// As in ACE (`HandleCastSpell_PortalRecall` in `WorldObject_Magic.cs`). In the captures,
 /// this error came once, for a spell that summons a portal, also when it would have worked.
 #[tokio::test]
