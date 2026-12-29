@@ -157,8 +157,10 @@ export GROMNIE_GPU=RENOIR   # the graphics in a Ryzen 5000 processor
 - The prefix needs [DXVK](https://github.com/doitsujin/dxvk), which Lutris installs.
 - It was only tried with AMD cards and Mesa.
 - If the computer has two cards, choose the one that your desktop doesn't use.
-- Rarely, a client freezes with a black world when it enters it: 3 of about 400
-  times. Nobody knows why yet. Stop that player and start them again.
+- A client can freeze when it enters the world. In most places that's rare, but beside
+  the scriveners' building south of Holtburg, 7 of 10 entries froze. DXVK then waits
+  for the card forever, and nobody knows why yet. Stop that player, and start them
+  again without the card: drawing with the processor never froze there.
 
 ## Limits
 
