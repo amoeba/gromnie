@@ -171,6 +171,8 @@ enum Answer {
     Enchanted(u32, f64, f64),
     /// It ran out.
     Expired(u32),
+    /// The same for one that replaced others, with its layer
+    RecastExpired(u32, u16),
     /// The character lost some of its abilities by dying.
     Weakened,
     /// All enchantments ended.
@@ -284,8 +286,10 @@ fn answer((opcode, payload): &Received) -> Answer {
         }
     } else if is(GameEvent::MagicRemoveEnchantment) {
         let spell = read::<MagicRemoveEnchantment>(payload).spell_id;
-        assert_eq!(spell.layer, 1);
-        Expired(spell.id.0.into())
+        match spell.layer {
+            1 => Expired(spell.id.0.into()),
+            layer => RecastExpired(spell.id.0.into(), layer),
+        }
     } else if is(GameEvent::MagicPurgeEnchantments) {
         read::<MagicPurgeEnchantments>(payload);
         Purged
@@ -2067,7 +2071,7 @@ async fn spells_weaken_another_killer() {
                 told.extend(answers(&bo.woken().await));
             }
         }
-        let ends = [Expired(spell), Sound(id, Sound::SpellExpire)];
+        let ends = [RecastExpired(spell, 2), Sound(id, Sound::SpellExpire)];
         assert!(told.windows(2).any(|it| *it == ends), "{told:?}");
     }
 }
@@ -2234,27 +2238,28 @@ async fn spells_can_strengthen_another_player() {
                 told.extend(answers(&bo.woken().await));
             }
         }
-        let ends = [Expired(spell), Sound(id, Sound::SpellExpire)];
+        let ends = [RecastExpired(spell, 2), Sound(id, Sound::SpellExpire)];
         assert!(told.windows(2).any(|it| *it == ends), "{told:?}");
     }
 }
 
-/// The same spell from someone else gets a layer of its own, but the texts are the same: 36
-/// of 36 times in retail captures.
+/// In retail captures, a cast replaced the same spell of any caster, on the next layer.
 #[tokio::test]
-async fn the_spell_of_another_caster_is_refreshed_too() {
+async fn the_spell_of_another_caster_is_replaced() {
     let mut mage = Mage::ready(wizard(), &[]).await;
     let (me, name) = (mage.me, "Armor Other I");
     let id = mage.test.server.add("bo", "Bo").await;
     let mut stats = healthy(400);
-    // Someone else cast it before.
+    // Two others cast it before. Now there can only be one, but characters may still have both.
     let category = SpellCategory::ArmorRaising as u16;
-    let old = serde_json::json!({
-        "spell": ARMOR_OTHER, "layer": 1, "category": category, "power": 1,
-        "caster": 0x5000_1234, "duration": 1800, "until": 1800,
-        "change": { "kind": 41088, "key": 0, "points": 20.0 },
+    let old = [1, 2].map(|layer| {
+        serde_json::json!({
+            "spell": ARMOR_OTHER, "layer": layer, "category": category, "power": 1,
+            "caster": 0x5000_1234 + layer, "duration": 1800, "until": 1800,
+            "change": { "kind": 41088, "key": 0, "points": 20.0 },
+        })
     });
-    let old = serde_json::json!({ "vitae": 0, "spells": [old] });
+    let old = serde_json::json!({ "vitae": 0, "spells": old });
     stats.enchantments = serde_json::from_value(old).unwrap();
     mage.test.store.inner.save_stats(id, &stats).await.unwrap();
     let mut bo = mage.test.server.enter("bo", id).await;
@@ -2272,7 +2277,12 @@ async fn the_spell_of_another_caster_is_refreshed_too() {
     };
     let event: MagicUpdateEnchantment = read(event);
     let enchantment = &event.enchantment;
-    assert_eq!((enchantment.id.layer, enchantment.caster_id.0), (2, me));
+    assert_eq!((enchantment.id.layer, enchantment.caster_id.0), (3, me));
+    let stats = mage.test.store.inner.get_stats(id).await.unwrap().unwrap();
+    let stored = serde_json::to_value(&stats.enchantments).unwrap();
+    let stored = stored["spells"].as_array().unwrap();
+    let layers: Vec<_> = stored.iter().map(|it| it["layer"].as_u64()).collect();
+    assert_eq!(layers, [Some(3)]);
 }
 
 /// In 10 casts in retail captures, those who weren't killers read that at the end.
@@ -3045,7 +3055,10 @@ async fn invulnerability_self_lasts_for_half_an_hour() {
     let left = mage.ari.conn.wakes_in().unwrap().as_secs_f64();
     assert!((1797.0..=1800.0).contains(&left), "{left}");
     assert_eq!(mage.play_for(1750).await, []);
-    let ends = [Expired(INVULNERABILITY), Sound(me, Sound::SpellExpire)];
+    let ends = [
+        RecastExpired(INVULNERABILITY, 2),
+        Sound(me, Sound::SpellExpire),
+    ];
     assert_eq!(mage.play_for(50).await, ends);
     assert_eq!(mage.ari.conn.wakes_in(), None);
 
@@ -3264,7 +3277,8 @@ fn texts(received: &[Received]) -> Vec<String> {
 }
 
 /// The texts are those of the captures: 58,255 about a better helpful spell, 11,709 about a worse
-/// one, and 158,540 about the same.
+/// one, and 158,540 about the same. The latter also came if a stronger one worked, 417 of 418
+/// times when players cast one on themselves again.
 #[tokio::test]
 async fn casters_read_which_spell_of_a_category_works() {
     const INNER_CALM: u32 = 2067;
@@ -3276,12 +3290,11 @@ async fn casters_read_which_spell_of_a_category_works() {
     let me = mage.me;
     let focus = "You cast Focus Self I on yourself";
     let calm = "You cast Inner Calm on yourself";
-    let surpassed = format!("{focus}, but it is surpassed by Inner Calm");
     for (spell, text) in [
         (FOCUS, focus.to_string()),
         (FOCUS, format!("{focus}, refreshing Focus Self I")),
         (INNER_CALM, format!("{calm}, surpassing Focus Self I")),
-        (FOCUS, surpassed),
+        (FOCUS, format!("{focus}, refreshing Focus Self I")),
         (INNER_CALM, format!("{calm}, refreshing Inner Calm")),
     ] {
         mage.cast(spell, me).await;
@@ -3320,7 +3333,7 @@ async fn casters_read_how_their_spells_get_along_with_those_of_items() {
     for (spell, text) in [
         (
             FOCUS,
-            format!("You cast Focus Self I on yourself, {surpassed} Focus Self II"),
+            "You cast Focus Self I on yourself, refreshing Focus Self I".to_string(),
         ),
         (
             WILLPOWER,
@@ -3934,15 +3947,14 @@ async fn casters_read_which_spell_of_a_category_works_on_a_monster() {
     mage.send(change_mode(CombatMode::MAGIC)).await;
     let imperil = "You cast Imperil Other I on Drudge Skulker";
     let flesh = "You cast Gossamer Flesh on Drudge Skulker";
+    let surpassed = "but it is surpassed by Gossamer Flesh";
     for (spell, text) in [
-        (IMPERIL, imperil.to_string()),
+        (GOSSAMER_FLESH, flesh.to_string()),
+        (IMPERIL, format!("{imperil}, {surpassed}")),
+        (IMPERIL, format!("{imperil}, refreshing Imperil Other I")),
         (
             GOSSAMER_FLESH,
-            format!("{flesh}, surpassing Imperil Other I"),
-        ),
-        (
-            IMPERIL,
-            format!("{imperil}, but it is surpassed by Gossamer Flesh"),
+            format!("{flesh}, refreshing Gossamer Flesh"),
         ),
     ] {
         mage.cast(spell, monster.id).await;

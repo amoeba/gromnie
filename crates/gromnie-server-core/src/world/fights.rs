@@ -528,9 +528,9 @@ impl Session {
                 .retain(|it| !matches!(it, Fight::OwnVital(old, _) if *old == index));
         }
         if let Fight::Enchanted(new) = &fight {
-            let is_same = |it: &Enchantment| (it.spell, it.layer) == (new.spell, new.layer);
+            // Whatever its layer: a new cast replaces the old one. Those of worn items aren't here.
             self.fights
-                .retain(|it| !matches!(it, Fight::Enchanted(old) if is_same(old)));
+                .retain(|it| !matches!(it, Fight::Enchanted(old) if old.spell == new.spell));
         }
         self.fights.push(fight);
         self.tell_about_players();
