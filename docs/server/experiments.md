@@ -36,9 +36,9 @@ Decided by the maintainer on 2026-12-28:
 | Tickets in the server | gromnie-server takes [signed tickets](#signed-tickets), if the operator turns them on | Done. The maintainer brought optional linking into scope on 2026-12-28 |
 | Accounts linked to DIDs | Tickets say who someone is, and the server knows [whose accounts are whose](#signed-tickets). It can also do without passwords | Done |
 | Sign-in service | [Web sign-in](#sign-in-service) for many servers, and a ticket for whoever signed in | A basic one runs at `ac.treestats.net` |
-| Public sheets | The server signs a [basic sheet](#character-sheets), and the service publishes and shows it | Works for testers. The maintainer brought it into scope on 2026-12-29 |
-| Control over sheets | Signing in on the website, and choosing what's public, private or not published | Next. Nobody but testers can publish before this |
-| Overview | Which servers there are, how many accounts and public characters they have, and lists of those | After that |
+| Public sheets | The server signs a [basic sheet](#character-sheets), and the service publishes and shows it | Done, for everyone who allows it. The maintainer brought it into scope on 2026-12-29 |
+| Control over sheets | Signing in on the website, and choosing what's public, private or not published | Done |
+| Overview | Which servers there are, how many accounts and public characters they have, and lists of those | Next |
 | Copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
 
@@ -128,7 +128,7 @@ Missing before real players use it:
 Decided by the maintainer on 2026-12-29. When a character of a linked account leaves the world, and
 every 15 minutes before that if its sheet changed (every 4 hours if not), the server signs a sheet
 and sends it to the sign-in service, if the operator turned that on. The service writes it to the
-player's repository if they allowed it, and [shows it](../../experiments/sign-in#character-sheets).
+player's account if they allowed it, and [shows the public ones](../../experiments/sign-in#character-sheets).
 
 - **What's in it:** name, server, level, heritage, gender, title, attributes, vitals and trained
   skills, all without enchantments, the character's ID on its server, and when the server signed it.
@@ -140,8 +140,11 @@ player's repository if they allowed it, and [shows it](../../experiments/sign-in
   servers' DID documents, as game servers have no website.
 - **Titles:** the server only knows the names of those that new characters get, so sheets leave out
   others.
-- **Private sheets** can go into a [space](https://atproto.com/specs/space), which is in public beta
-  since 2026-12-01. That controls who can read them, but the player's provider still can.
+- **Players choose** for each character if it's public, private or not uploaded. Public is the
+  default, as decided by the maintainer.
+- **Private sheets** go into a [space](https://atproto.com/specs/space), which is in public beta
+  since 2026-12-01. That controls who can read them, but it isn't encryption: the player's provider
+  still can, and so can the sign-in service.
 
 Missing: when the test server starts over, the records of its old characters stay.
 

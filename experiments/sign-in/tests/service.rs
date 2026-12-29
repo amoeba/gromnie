@@ -1,13 +1,13 @@
 //! The whole way from a launcher's request to its ticket, with a provider that isn't real.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     task::{Context, Waker},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use axum::{
     Router,
     body::Body,
@@ -22,7 +22,7 @@ use gromnie_server_core::{
 use gromnie_server_sheets::{Key, Submission};
 use gromnie_sign_in::{
     App,
-    characters::Characters,
+    characters::{Characters, Place},
     keys::Keys,
     logins::{Logins, MAX_BUSY},
     oauth::{Access, Atproto, Grant, NotRenewed, SignIn, Signed, Started},
@@ -42,14 +42,66 @@ const DID: &str = "did:web:bob.example.org";
 static SLOW: Semaphore = Semaphore::const_new(0);
 
 /// Everyone is bob, if their code is "good".
-#[derive(Default)]
-struct Fake(Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<String>>>);
+#[derive(Clone, Default)]
+struct Fake(Arc<Mutex<Provider>>);
+
+struct Provider {
+    records: HashMap<(Place, String), Value>,
+    /// How often it wrote one.
+    writes: usize,
+    /// The grants that it heard aren't needed anymore.
+    ended: Vec<String>,
+    /// How often a grant can be renewed.
+    renewals: usize,
+    has_private_storage: bool,
+    is_down: bool,
+}
+
+impl Default for Provider {
+    fn default() -> Self {
+        Self {
+            records: HashMap::new(),
+            writes: 0,
+            ended: vec![],
+            renewals: 100,
+            has_private_storage: true,
+            is_down: false,
+        }
+    }
+}
+
+impl Provider {
+    fn check(&self, place: Place) -> Result<()> {
+        ensure!(!self.is_down, "it's down");
+        ensure!(
+            place != Place::Private || self.has_private_storage,
+            "the grant isn't for that"
+        );
+        Ok(())
+    }
+}
+
+impl Fake {
+    fn lock(&self) -> MutexGuard<'_, Provider> {
+        self.0.lock().unwrap()
+    }
+
+    /// The level of bob's character in each place.
+    fn levels(&self) -> [Option<u64>; 2] {
+        let provider = self.lock();
+        [Place::Public, Place::Private].map(|place| {
+            let record = provider.records.get(&(place, format!("{HERE}:7")))?;
+            record["level"].as_u64()
+        })
+    }
+}
 
 /// Each works once, and the next one has one more letter.
 fn grant(refresh_token: &str) -> Grant {
     Grant {
         refresh_token: refresh_token.into(),
         dpop_key: "key".into(),
+        private: true,
     }
 }
 
@@ -83,13 +135,16 @@ impl SignIn for Fake {
         }
         Ok(Signed {
             did,
-            grant: publish.then(|| grant("a")),
+            grant: publish.then(|| Grant {
+                private: self.lock().has_private_storage,
+                ..grant("a")
+            }),
         })
     }
 
     async fn renew(&self, did: &str, old: &Grant) -> Result<(Grant, Access), NotRenewed> {
         assert_eq!(did, DID);
-        if old.refresh_token.len() > 2 {
+        if old.refresh_token.len() > self.lock().renewals {
             return Err(NotRenewed::Over);
         }
         let access = Access {
@@ -98,17 +153,35 @@ impl SignIn for Fake {
             token: String::new(),
             dpop_key: String::new(),
         };
-        Ok((grant(&format!("{}a", old.refresh_token)), access))
+        let next = Grant {
+            refresh_token: format!("{}a", old.refresh_token),
+            ..old.clone()
+        };
+        Ok((next, access))
     }
 
     async fn end(&self, did: &str, grant: &Grant) {
         assert_eq!(did, DID);
-        self.1.lock().unwrap().push(grant.refresh_token.clone());
+        self.lock().ended.push(grant.refresh_token.clone());
     }
 
-    async fn write(&self, access: &Access, rkey: &str, record: Value) -> Result<String> {
-        self.0.lock().unwrap().push((rkey.into(), record));
-        Ok(format!("at://{}/{rkey}", access.did))
+    async fn write(&self, access: &Access, place: Place, rkey: &str, record: &Value) -> Result<()> {
+        assert_eq!(access.did, DID);
+        let mut provider = self.lock();
+        provider.check(place)?;
+        provider.writes += 1;
+        provider
+            .records
+            .insert((place, rkey.into()), record.clone());
+        Ok(())
+    }
+
+    async fn delete(&self, access: &Access, place: Place, rkey: &str) -> Result<()> {
+        assert_eq!(access.did, DID);
+        let mut provider = self.lock();
+        provider.check(place)?;
+        provider.records.remove(&(place, rkey.into()));
+        Ok(())
     }
 }
 
@@ -130,6 +203,7 @@ fn service_with(key: &Key, sign_in: Fake) -> Router {
         metadata: json!({}),
         logins: Logins::default(),
         sessions: Sessions::in_memory().unwrap(),
+        visits: Sessions::in_memory().unwrap(),
         characters: Characters::in_memory().unwrap(),
     };
     router(app)
@@ -435,7 +509,7 @@ async fn keys_stay_the_same_and_private() {
     assert_eq!(first.tickets.public(), again.tickets.public());
     assert_eq!(mode & 0o777, 0o600);
 
-    let service = Atproto::new("example.org", first.client, HashSet::new()).unwrap();
+    let service = Atproto::new("example.org", first.client).unwrap();
     let metadata = service.metadata().unwrap();
     assert_eq!(
         metadata["client_id"],
@@ -476,7 +550,11 @@ fn now() -> u64 {
 }
 
 async fn submit(service: &Router, key: &Key, level: u32, snapshot: u64) -> StatusCode {
-    let submission = Submission::sign(sheet(level), DID, HERE, snapshot, key).unwrap();
+    submit_sheet(service, key, sheet(level), snapshot).await
+}
+
+async fn submit_sheet(service: &Router, key: &Key, sheet: Sheet, snapshot: u64) -> StatusCode {
+    let submission = Submission::sign(sheet, DID, HERE, snapshot, key).unwrap();
     let request = Request::post("/characters").header(header::CONTENT_TYPE, "application/json");
     let body = serde_json::to_string(&submission).unwrap();
     send(service, request.body(Body::from(body)).unwrap())
@@ -499,18 +577,15 @@ const PAGE: &str = "/servers/here/characters/bob%20%3Cb%3E";
 async fn a_sheet_is_published_if_the_player_allowed_it() {
     let key = Key::generate().unwrap();
     let fake = Fake::default();
-    let written = fake.0.clone();
-    let service = service_with(&key, fake);
+    fake.lock().renewals = 2;
+    let service = service_with(&key, fake.clone());
 
     sign_in(&service, "bob.example.org").await;
     assert_eq!(
         submit(&service, &key, 1, now()).await,
         StatusCode::NO_CONTENT
     );
-    assert!(
-        written.lock().unwrap().is_empty(),
-        "signing in isn't enough"
-    );
+    assert_eq!(fake.levels(), [None, None], "signing in isn't enough");
     assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
 
     allow(&service).await;
@@ -519,14 +594,7 @@ async fn a_sheet_is_published_if_the_player_allowed_it() {
         submit(&service, &key, 42, first).await,
         StatusCode::NO_CONTENT
     );
-    {
-        let written = written.lock().unwrap();
-        let [(rkey, record)] = &written[..] else {
-            panic!("{written:?}");
-        };
-        assert_eq!(rkey, &format!("{HERE}:7"));
-        assert_eq!(record["level"], 42);
-    }
+    assert_eq!(fake.levels(), [Some(42), None], "public is the default");
     let page = get(&service, PAGE, "").await;
     assert_eq!(page.status, StatusCode::OK);
     for text in [
@@ -545,12 +613,12 @@ async fn a_sheet_is_published_if_the_player_allowed_it() {
     for (level, snapshot) in [(41, first - 10), (42, first), (42, first)] {
         let again = submit(&service, &key, level, snapshot).await;
         assert_eq!(again, StatusCode::NO_CONTENT);
-        assert_eq!(written.lock().unwrap().len(), 1);
+        assert_eq!(fake.lock().writes, 1);
     }
     // The grant changed each time, and is over after the second.
     for (level, expected) in [(1, 2), (2, 2), (3, 2)] {
         submit(&service, &key, level, first + u64::from(level)).await;
-        assert_eq!(written.lock().unwrap().len(), expected, "{level}");
+        assert_eq!(fake.lock().writes, expected, "{level}");
     }
 }
 
@@ -559,8 +627,7 @@ async fn a_sheet_is_published_if_the_player_allowed_it() {
 async fn signing_in_without_allowing_it_ends_the_grant() {
     let key = Key::generate().unwrap();
     let fake = Fake::default();
-    let (written, ended) = (fake.0.clone(), fake.1.clone());
-    let service = service_with(&key, fake);
+    let service = service_with(&key, fake.clone());
     allow(&service).await;
     // This one doesn't get that far.
     begin(&service, "bob.example.org").await;
@@ -568,13 +635,13 @@ async fn signing_in_without_allowing_it_ends_the_grant() {
     get(&service, refused, "__Host-login=state").await;
     let first = now() - 9;
     submit(&service, &key, 1, first).await;
-    assert_eq!(written.lock().unwrap().len(), 1);
+    assert_eq!(fake.lock().writes, 1);
     assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
 
     sign_in(&service, "bob.example.org").await;
     submit(&service, &key, 2, now()).await;
-    assert_eq!(written.lock().unwrap().len(), 1);
-    assert_eq!(*ended.lock().unwrap(), ["aa"], "the provider hears of it");
+    assert_eq!(fake.lock().writes, 1);
+    assert_eq!(fake.lock().ended, ["aa"], "the provider hears of it");
     assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
 
     // If they change their mind again, that doesn't bring back old ones.
@@ -615,4 +682,358 @@ async fn the_servers_have_did_documents() {
     assert_eq!(method["publicKeyMultibase"], public);
     let missing = get(&service, "/servers/there/did.json", "").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+/// Send a form of this site, as a browser does.
+async fn post(service: &Router, path: &str, cookie: &str, form: &str) -> Answer {
+    post_from(service, path, cookie, form, Some("same-origin")).await
+}
+
+async fn post_from(
+    service: &Router,
+    path: &str,
+    cookie: &str,
+    form: &str,
+    from: Option<&str>,
+) -> Answer {
+    let mut request = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::COOKIE, cookie);
+    if let Some(from) = from {
+        request = request.header("sec-fetch-site", from);
+    }
+    send(service, request.body(Body::from(form.to_owned())).unwrap()).await
+}
+
+/// Bob signs in on the site itself, without a launcher. Returns his cookie.
+async fn visit(service: &Router, publish: bool) -> String {
+    let form = format!("handle=bob.example.org&publish={publish}");
+    let page = begin_with(service, form).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let back = get(
+        service,
+        "/callback?state=state&code=good",
+        "__Host-login=state",
+    )
+    .await;
+    assert_eq!(back.headers["location"], "/account", "{}", back.body);
+    let cookie = &back.headers["set-cookie"];
+    for part in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    let cookie = cookie.split(';').next().unwrap();
+    assert!(cookie.starts_with("__Host-visit="));
+    cookie.to_owned()
+}
+
+const SHEET: &str = "/account/characters/here/7";
+
+#[tokio::test]
+async fn players_choose_where_each_character_goes() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    let page = get(&service, "/account", &bob).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("bob.example.org"), "{}", page.body);
+    let first = now() - 50;
+    submit(&service, &key, 1, first).await;
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(page.contains("Bob &lt;b&gt;") && page.contains(r#"name="here/7""#));
+    assert!(
+        page.contains(r#"<option value="public" selected>"#),
+        "{page}"
+    );
+
+    // The record moves at once, and not only with the next sheet.
+    for (place, level, levels, public, own) in [
+        ("private", 2, [None, Some(1)], false, true),
+        ("nowhere", 3, [None, None], false, false),
+        // It has nothing to publish until the next sheet.
+        ("public", 4, [None, None], false, false),
+        ("private", 5, [None, Some(4)], false, true),
+        ("public", 6, [Some(5), None], true, true),
+    ] {
+        let saved = post(&service, "/account", &bob, &format!("here%2F7={place}")).await;
+        assert_eq!(saved.status, StatusCode::SEE_OTHER, "{}", saved.body);
+        assert_eq!(saved.headers["location"], "/account");
+        assert_eq!(fake.levels(), levels, "{place}");
+        let status = |shown| {
+            if shown {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            }
+        };
+        assert_eq!(
+            get(&service, PAGE, "").await.status,
+            status(public),
+            "{place}"
+        );
+        assert_eq!(
+            get(&service, SHEET, &bob).await.status,
+            status(own),
+            "{place}"
+        );
+
+        let page = get(&service, "/account", &bob).await.body;
+        let waits = page.contains("uploaded when you next play");
+        assert_eq!(waits, !own && place != "nowhere", "{place}");
+
+        let next = submit(&service, &key, level, first + level as u64).await;
+        assert_eq!(next, StatusCode::NO_CONTENT);
+        let level = Some(u64::from(level));
+        let expected = match place {
+            "public" => [level, None],
+            "private" => [None, level],
+            _ => [None, None],
+        };
+        assert_eq!(fake.levels(), expected, "{place}");
+    }
+}
+
+#[tokio::test]
+async fn new_characters_go_where_the_player_said() {
+    for (place, expected) in [
+        ("public", [Some(1), None]),
+        ("private", [None, Some(1)]),
+        ("nowhere", [None, None]),
+    ] {
+        let key = Key::generate().unwrap();
+        let fake = Fake::default();
+        let service = service_with(&key, fake.clone());
+        let bob = visit(&service, true).await;
+        let saved = post(&service, "/account", &bob, &format!("new={place}")).await;
+        assert_eq!(saved.headers["location"], "/account");
+        submit(&service, &key, 1, now() - 9).await;
+        assert_eq!(fake.levels(), expected, "{place}");
+        // It's only for new ones.
+        post(&service, "/account", &bob, "new=public").await;
+        submit(&service, &key, 1, now()).await;
+        assert_eq!(fake.levels(), expected, "{place}");
+        let page = get(&service, "/account", &bob).await.body;
+        assert!(page.contains("Bob &lt;b&gt;"), "they can choose: {page}");
+    }
+}
+
+/// Not all providers have it, and players can refuse it.
+#[tokio::test]
+async fn without_private_storage_nothing_private_is_uploaded() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    fake.lock().has_private_storage = false;
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now() - 9).await;
+    assert_eq!(fake.levels(), [Some(1), None]);
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(
+        page.contains(r#"<option value="private" disabled>"#),
+        "{page}"
+    );
+
+    // Someone could send it anyway, and it was allowed when they opened the page.
+    post(&service, "/account", &bob, "here%2F7=private").await;
+    submit(&service, &key, 2, now()).await;
+    assert_eq!(fake.levels(), [None, None]);
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+}
+
+/// Someone can refuse it later, or move to a provider without it.
+#[tokio::test]
+async fn private_records_that_are_out_of_reach_do_not_block_the_rest() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    post(&service, "/account", &bob, "new=private").await;
+    let first = now() - 50;
+    submit(&service, &key, 1, first).await;
+    assert_eq!(fake.levels(), [None, Some(1)]);
+
+    fake.lock().has_private_storage = false;
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 2, first + 1).await;
+    assert_eq!(fake.levels(), [None, Some(1)], "never public instead");
+    let saved = post(&service, "/account", &bob, "here%2F7=public").await;
+    assert_eq!(saved.headers["location"], "/account");
+    submit(&service, &key, 3, first + 2).await;
+    assert_eq!(fake.levels(), [Some(3), Some(1)]);
+    let left = "private records are still at your provider";
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(page.contains(left), "{page}");
+
+    let ended = fake.lock().ended.len();
+    let deleted = post(&service, "/account/delete", &bob, "").await;
+    assert_eq!(deleted.headers["location"], "/account");
+    assert_eq!(fake.levels(), [None, Some(1)]);
+    assert_eq!(fake.lock().ended.len(), ended + 1);
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(page.contains(left), "{page}");
+
+    fake.lock().has_private_storage = true;
+    let bob = visit(&service, true).await;
+    let deleted = post(&service, "/account/delete", &bob, "").await;
+    assert_eq!(deleted.headers["location"], "/account");
+    assert_eq!(fake.levels(), [None, None]);
+}
+
+#[tokio::test]
+async fn what_the_provider_missed_is_done_later() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    let first = now() - 50;
+    submit(&service, &key, 1, first).await;
+    let choose = async |place: &str| {
+        let saved = post(&service, "/account", &bob, &format!("here%2F7={place}")).await;
+        saved.headers["location"].clone()
+    };
+
+    fake.lock().is_down = true;
+    assert_eq!(choose("private").await, "/account?unsaved=true");
+    let page = get(&service, "/account?unsaved=true", &bob).await.body;
+    assert!(page.contains("class=\"error\""), "{page}");
+    assert_eq!(fake.levels(), [Some(1), None]);
+    let public = get(&service, PAGE, "").await;
+    assert_eq!(public.status, StatusCode::NOT_FOUND, "hidden here at least");
+    let failed = submit(&service, &key, 2, first + 1).await;
+    assert_eq!(failed, StatusCode::BAD_GATEWAY);
+
+    // They can try again, or wait for the next sheet.
+    fake.lock().is_down = false;
+    assert_eq!(choose("private").await, "/account");
+    assert_eq!(fake.levels(), [None, Some(1)]);
+    fake.lock().is_down = true;
+    assert_eq!(choose("public").await, "/account?unsaved=true");
+    fake.lock().is_down = false;
+    submit(&service, &key, 2, first + 1).await;
+    assert_eq!(fake.levels(), [Some(2), None]);
+}
+
+#[tokio::test]
+async fn players_can_delete_it_all() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    let first = now() - 50;
+    submit(&service, &key, 1, first).await;
+
+    fake.lock().is_down = true;
+    let failed = post(&service, "/account/delete", &bob, "").await;
+    assert_eq!(failed.headers["location"], "/account?undeleted=true");
+    let page = get(&service, "/account?undeleted=true", &bob).await.body;
+    assert!(page.contains("Delete everything again"), "{page}");
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+    assert!(fake.lock().ended.is_empty(), "it's still needed");
+
+    fake.lock().is_down = false;
+    // They wanted to stop, so nothing new comes before that worked.
+    let mut other = sheet(1);
+    other.character_id = 8;
+    submit_sheet(&service, &key, other, now()).await;
+    let new = (Place::Public, format!("{HERE}:8"));
+    assert!(!fake.lock().records.contains_key(&new));
+    let done = post(&service, "/account/delete", &bob, "").await;
+    assert_eq!(done.headers["location"], "/account");
+    assert_eq!(fake.levels(), [None, None]);
+    assert_eq!(fake.lock().ended.len(), 1);
+    submit(&service, &key, 2, now()).await;
+    assert_eq!(fake.levels(), [None, None]);
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(!page.contains("Bob &lt;b&gt;"), "{page}");
+
+    // Allowing it again isn't enough to publish anything.
+    let bob = visit(&service, true).await;
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(
+        page.contains(r#"<option value="nowhere" selected>"#),
+        "{page}"
+    );
+    for id in [7, 9] {
+        let mut newer = sheet(3);
+        newer.character_id = id;
+        submit_sheet(&service, &key, newer, now() + 1).await;
+    }
+    assert!(fake.lock().records.is_empty());
+}
+
+/// Whoever signs in without the tick keeps their records, but may want them gone later.
+#[tokio::test]
+async fn choices_count_again_after_a_break() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now() - 50).await;
+    fake.lock().is_down = true;
+    post(&service, "/account", &bob, "here%2F7=nowhere").await;
+    fake.lock().is_down = false;
+    let bob = visit(&service, false).await;
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(!page.contains("Bob &lt;b&gt;"), "{page}");
+    assert_eq!(fake.levels(), [Some(1), None]);
+
+    visit(&service, true).await;
+    submit(&service, &key, 2, now()).await;
+    assert_eq!(fake.levels(), [None, None]);
+}
+
+#[tokio::test]
+async fn only_players_themselves_get_into_their_account() {
+    let key = Key::generate().unwrap();
+    let service = service_with(&key, Fake::default());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now()).await;
+    let launcher = sign_in(&service, "bob.example.org").await["session"].clone();
+    let launcher = format!("__Host-visit={}", launcher.as_str().unwrap());
+    visit(&service, true).await;
+    submit(&service, &key, 1, now() + 1).await;
+    for cookie in ["", "__Host-visit=guess", &launcher] {
+        for page in ["/account", SHEET] {
+            let page = get(&service, page, cookie).await;
+            assert_eq!(page.status, StatusCode::SEE_OTHER);
+            assert_eq!(page.headers["location"], "/sign-in");
+        }
+    }
+    // Sites on other names of the same domain, such as players' handles, send the cookie too.
+    let forms = ["/account", "/account/delete", "/account/sign-out"];
+    for from in [None, Some("same-site"), Some("cross-site"), Some("none")] {
+        for path in forms {
+            let answer = post_from(&service, path, &bob, "here%2F7=nowhere", from).await;
+            assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path} {from:?}");
+        }
+    }
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
+    let session = bob.strip_prefix("__Host-visit=").unwrap();
+    let wanted = json!({"server": "here", "account": "a"});
+    let ticket = ask_ticket(&service, session, wanted).await;
+    assert_eq!(ticket.status, StatusCode::UNAUTHORIZED, "it's no launcher");
+
+    let wrong = post(&service, "/account", &bob, "here%2F7=everywhere").await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let out = post(&service, "/account/sign-out", &bob, "").await;
+    assert_eq!(out.headers["location"], "/");
+    let page = get(&service, "/account", &bob).await;
+    assert_eq!(page.headers["location"], "/sign-in");
+}
+
+#[tokio::test]
+async fn the_site_says_if_someone_was_not_signed_in() {
+    let service = service();
+    let page = get(&service, "/sign-in", "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!page.body.contains("launcher") && !page.body.contains("elsewhere"));
+    begin_with(&service, "handle=bob.example.org".into()).await;
+    let refused = "/callback?state=state&error=access_denied";
+    let back = get(&service, refused, "__Host-login=state").await;
+    assert_eq!(back.status, StatusCode::BAD_REQUEST);
+    assert!(back.body.contains("/sign-in"), "{}", back.body);
+    for half in ["port=5555", "challenge=a"] {
+        let page = get(&service, &format!("/sign-in?{half}"), "").await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{half}");
+    }
 }

@@ -29,8 +29,13 @@ impl Server {
 
     /// The server's DID, which this site hosts at `host`.
     pub fn did(&self, host: &str) -> String {
-        format!("did:web:{host}:servers:{}", self.id)
+        did(host, &self.id)
     }
+}
+
+/// The DID of the server with this ID, also if it isn't listed anymore.
+pub fn did(host: &str, id: &str) -> String {
+    format!("did:web:{host}:servers:{id}")
 }
 
 pub fn read(json: &str) -> Result<Vec<Server>> {

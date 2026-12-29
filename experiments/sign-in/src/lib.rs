@@ -10,10 +10,12 @@
 //!    such as one from the browser's history.
 //! 5. With that, it gets a ticket whenever the player wants to play or create an account.
 //!
-//! Game servers also send it the sheets of characters, see `publishing`.
+//! Game servers also send it the sheets of characters, see `publishing`. Players sign in on the
+//! site itself to choose what happens to those, see `account`.
 //!
 //! It only finds out who someone is. Which accounts are theirs is up to the game servers.
 
+mod account;
 pub mod characters;
 pub mod keys;
 pub mod logins;
@@ -61,7 +63,10 @@ pub struct App<S: SignIn> {
     /// What `/client-metadata.json` says.
     pub metadata: Value,
     pub logins: Logins<S::Flow>,
+    /// Of launchers.
     pub sessions: Sessions,
+    /// Of browsers. They can't get tickets, and launchers can't change what's public.
+    pub visits: Sessions,
     pub characters: Characters,
 }
 
@@ -83,6 +88,16 @@ pub fn router<S: SignIn>(app: App<S>) -> Router {
         .route("/client-metadata.json", get(metadata::<S>))
         .route("/sign-in", get(ask).post(begin::<S>))
         .route("/callback", get(callback::<S>))
+        .route(
+            account::PATH,
+            get(account::show::<S>).post(account::save::<S>),
+        )
+        .route(
+            "/account/characters/{server}/{id}",
+            get(account::character::<S>),
+        )
+        .route("/account/delete", post(account::delete::<S>))
+        .route("/account/sign-out", post(account::sign_out::<S>))
         .route("/session", post(session::<S>).delete(log_out::<S>))
         .route("/ticket", post(ticket::<S>))
         .layer(axum::middleware::map_response(protect))
@@ -122,9 +137,34 @@ async fn metadata<S: SignIn>(State(app): Shared<S>) -> Json<Value> {
     Json(app.metadata.clone())
 }
 
-async fn ask(Query(request): Query<Request>) -> Response {
-    match request.check() {
-        Ok(()) => Html(pages::sign_in(&request, "", true, None)).into_response(),
+/// What a launcher wants, or nothing if someone signs in on the site itself.
+#[derive(Deserialize)]
+struct Asked {
+    port: Option<u16>,
+    challenge: Option<String>,
+    #[serde(default)]
+    elsewhere: bool,
+}
+
+impl Asked {
+    /// Fails with why it makes no sense.
+    fn check(self) -> Result<Option<Request>, &'static str> {
+        if self.port.is_none() && self.challenge.is_none() {
+            return Ok(None);
+        }
+        let request = Request {
+            port: self.port.unwrap_or_default(),
+            challenge: self.challenge.unwrap_or_default(),
+            elsewhere: self.elsewhere,
+        };
+        request.check()?;
+        Ok(Some(request))
+    }
+}
+
+async fn ask(Query(asked): Query<Asked>) -> Response {
+    match asked.check() {
+        Ok(request) => Html(pages::sign_in(request.as_ref(), "", true, None)).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, why),
     }
 }
@@ -133,8 +173,8 @@ async fn ask(Query(request): Query<Request>) -> Response {
 struct Begin {
     handle: String,
     // Not flattened, as numbers don't work in forms then.
-    port: u16,
-    challenge: String,
+    port: Option<u16>,
+    challenge: Option<String>,
     #[serde(default)]
     elsewhere: bool,
     /// Whether their characters may be published.
@@ -143,14 +183,15 @@ struct Begin {
 }
 
 async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Response {
-    let request = Request {
+    let asked = Asked {
         port: form.port,
         challenge: form.challenge,
         elsewhere: form.elsewhere,
     };
-    if let Err(why) = request.check() {
-        return error(StatusCode::BAD_REQUEST, why);
-    }
+    let request = match asked.check() {
+        Ok(request) => request,
+        Err(why) => return error(StatusCode::BAD_REQUEST, why),
+    };
     let handle = form.handle.trim().trim_start_matches('@');
     let Some(_place) = app.logins.place() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
@@ -161,7 +202,7 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
             // It may name the player, so it isn't logged.
             drop(err);
             let why = "Couldn't reach the provider of that handle. Is it spelled right?";
-            let page = pages::sign_in(&request, handle, form.publish, Some(why));
+            let page = pages::sign_in(request.as_ref(), handle, form.publish, Some(why));
             return (StatusCode::BAD_GATEWAY, Html(page)).into_response();
         }
     };
@@ -204,9 +245,7 @@ async fn callback<S: SignIn>(
             "Too busy. Reload this page soon.",
         );
     };
-    let cookies = headers.get_all(header::COOKIE).iter();
-    let mut cookies = cookies.filter_map(|it| it.to_str().ok()?.split("; ").find_map(cookie));
-    let login = match cookies.next() {
+    let login = match cookie(&headers, COOKIE) {
         Some(state) if state == callback.state => app.logins.finish(state),
         _ => None,
     };
@@ -219,16 +258,16 @@ async fn callback<S: SignIn>(
         handle,
         flow,
     } = login;
-    let launcher = |query: &str| {
-        Redirect::to(&format!("http://127.0.0.1:{}/?{query}", request.port)).into_response()
+    let launcher = |port: u16, query: &str| {
+        Redirect::to(&format!("http://127.0.0.1:{port}/?{query}")).into_response()
     };
-    let failed = |why: &str| {
-        if request.elsewhere {
+    let failed = |why: &str| match &request {
+        Some(request) if !request.elsewhere => launcher(request.port, &format!("error={why}")),
+        Some(_) => {
             let why = "You weren't signed in. Open the link again to try once more.";
             error(StatusCode::BAD_REQUEST, why)
-        } else {
-            launcher(&format!("error={why}"))
         }
+        None => (StatusCode::BAD_REQUEST, Html(pages::not_signed_in())).into_response(),
     };
     let Some(code) = callback.code else {
         if callback.error.as_deref() == Some("access_denied") {
@@ -247,12 +286,15 @@ async fn callback<S: SignIn>(
                 eprintln!("couldn't change a grant: {err}");
                 return failed("failed");
             }
-            let player = Player { did, handle };
-            let code = app.logins.make_code(player, request.clone());
-            if request.elsewhere {
+            let Some(request) = request.clone() else {
+                return account::enter(&app, &did, handle);
+            };
+            let (port, elsewhere) = (request.port, request.elsewhere);
+            let code = app.logins.make_code(Player { did, handle }, request);
+            if elsewhere {
                 Html(pages::code(&code)).into_response()
             } else {
-                launcher(&format!("code={code}"))
+                launcher(port, &format!("code={code}"))
             }
         }
         Err(err) => {
@@ -262,8 +304,12 @@ async fn callback<S: SignIn>(
     }
 }
 
-fn cookie(text: &str) -> Option<&str> {
-    text.strip_prefix(COOKIE)?.strip_prefix('=')
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let all = headers.get_all(header::COOKIE).iter();
+    let mut all = all
+        .filter_map(|it| it.to_str().ok())
+        .flat_map(|it| it.split("; "));
+    all.find_map(|it| it.strip_prefix(name)?.strip_prefix('='))
 }
 
 #[derive(Deserialize)]
@@ -287,6 +333,12 @@ pub(crate) fn refuse(status: StatusCode, why: &str) -> Response {
 pub(crate) fn broken(what: &str, err: &impl std::fmt::Display) -> Response {
     eprintln!("couldn't {what}: {err}");
     refuse(StatusCode::INTERNAL_SERVER_ERROR, "something is broken")
+}
+
+/// The same for browsers.
+pub(crate) fn broken_page(what: &str, err: &impl std::fmt::Display) -> Response {
+    eprintln!("couldn't {what}: {err}");
+    error(StatusCode::INTERNAL_SERVER_ERROR, "Something is broken.")
 }
 
 async fn session<S: SignIn>(State(app): Shared<S>, Json(trade): Json<Trade>) -> Response {

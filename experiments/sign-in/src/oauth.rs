@@ -1,12 +1,15 @@
 //! Finds out who someone is, by having them sign in at their own provider, and writes the
 //! character records of those who allowed it.
 
-use std::{collections::HashSet, future::Future, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use atproto_client::{
     client::{Auth, DPoPAuth},
-    com::atproto::repo::{PutRecordRequest, PutRecordResponse, put_record},
+    com::atproto::repo::{
+        DeleteRecordRequest, DeleteRecordResponse, PutRecordRequest, PutRecordResponse,
+        delete_record, put_record,
+    },
 };
 use atproto_identity::{
     egress::public_resolver,
@@ -22,15 +25,32 @@ use atproto_oauth::{
         oauth_complete, oauth_init, oauth_refresh, oauth_revoke,
     },
 };
+use atproto_space::SpaceUri;
+use atproto_space_client::{
+    CreateSpace, Policy, PutRecord, SpaceSession, access::SpaceLimits, create_space, records,
+};
 use chrono::Utc;
 use gromnie_server_sheets::COLLECTION;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::characters::Place;
+
 /// Only who they are. This can't read or write anything of theirs.
 const SCOPE: &str = "atproto";
 /// Also to write their character records, and nothing else.
 const PUBLISH: &str = "repo:net.treestats.ac.character";
+/// The same in a space of theirs, which this can create. Providers that don't have spaces
+/// leave this out of what they grant.
+const PRIVATE: &str =
+    "space:net.treestats.ac.private?collection=net.treestats.ac.character&manage=create";
+/// The type of that space, and which one of that type it is.
+const SPACE: (&str, &str) = ("net.treestats.ac.private", "self");
+/// All that a provider answers about a record in a space.
+const SPACE_LIMITS: SpaceLimits = SpaceLimits {
+    timeout: Duration::from_secs(10),
+    max_response_bytes: 64 * 1024,
+};
 
 /// How long a provider can take to answer all that beginning a login asks.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -115,14 +135,23 @@ pub trait SignIn: Send + Sync + 'static {
     /// Tell the provider that a grant won't be used anymore, if it can be reached.
     fn end(&self, did: &str, grant: &Grant) -> impl Future<Output = ()> + Send;
 
-    /// Write a character record to the repository of whom `access` is from, in place of the
-    /// one with that key. Returns its address.
+    /// Write a character record of whom `access` is from, over the one with that key.
+    /// Nothing can be written to nowhere.
     fn write(
         &self,
         access: &Access,
+        place: Place,
         rkey: &str,
-        record: Value,
-    ) -> impl Future<Output = Result<String>> + Send;
+        record: &Value,
+    ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Delete a character record, if it's there.
+    fn delete(
+        &self,
+        access: &Access,
+        place: Place,
+        rkey: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Lets this service write someone's character records, until they or their provider end it.
@@ -131,6 +160,8 @@ pub trait SignIn: Send + Sync + 'static {
 pub struct Grant {
     pub refresh_token: String,
     pub dpop_key: String,
+    /// Whether it's also for private ones.
+    pub private: bool,
 }
 
 /// The same for a few minutes.
@@ -163,9 +194,6 @@ pub struct Atproto {
     client: OAuthClient,
     http: reqwest::Client,
     identities: InnerIdentityResolver,
-    /// The DIDs of those who are asked if this can publish their characters. That's not for
-    /// everyone until players can choose what's public.
-    testers: HashSet<String>,
 }
 
 pub struct Flow {
@@ -176,7 +204,7 @@ pub struct Flow {
 
 impl Atproto {
     /// `host` is the public name of this service.
-    pub fn new(host: &str, key: KeyData, testers: HashSet<String>) -> Result<Self> {
+    pub fn new(host: &str, key: KeyData) -> Result<Self> {
         // Players choose which hosts this talks to, so it refuses private addresses and
         // redirects. A proxy would look the addresses up itself.
         let http = reqwest::Client::builder()
@@ -198,7 +226,6 @@ impl Atproto {
                 plc_hostname: "plc.directory".to_owned(),
             },
             http,
-            testers,
         })
     }
 
@@ -214,7 +241,7 @@ impl Atproto {
             "redirect_uris": [client.redirect_uri],
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
-            "scope": format!("{SCOPE} {PUBLISH}"),
+            "scope": format!("{SCOPE} {PUBLISH} {PRIVATE}"),
             "dpop_bound_access_tokens": true,
             "token_endpoint_auth_method": "private_key_jwt",
             "token_endpoint_auth_signing_alg": "ES256",
@@ -232,8 +259,8 @@ impl Atproto {
         let state = OAuthRequestState {
             state: generate_state(),
             code_challenge,
-            scope: if publish && self.testers.contains(&player.id) {
-                format!("{SCOPE} {PUBLISH}")
+            scope: if publish {
+                format!("{SCOPE} {PUBLISH} {PRIVATE}")
             } else {
                 SCOPE.to_owned()
             },
@@ -296,17 +323,18 @@ impl SignIn for Atproto {
         )
         .await?;
         // Players can agree to less than they were asked for.
-        let agreed = self.testers.contains(&did)
-            && tokens
-                .scope
-                .split_whitespace()
-                .any(|it| it.starts_with(PUBLISH));
+        let agreed = |to: &str| {
+            let mut scopes = tokens.scope.split_whitespace();
+            scopes.any(|it| it.split('?').next() == Some(to))
+        };
+        let (public, private) = (agreed(PUBLISH), agreed(&format!("space:{}", SPACE.0)));
         let mut grant = None;
         match tokens.refresh_token {
-            Some(refresh_token) if agreed && refresh_token.len() <= MAX_TEXT => {
+            Some(refresh_token) if public && refresh_token.len() <= MAX_TEXT => {
                 grant = Some(Grant {
                     refresh_token,
                     dpop_key: dpop_key.to_string(),
+                    private,
                 });
             }
             // Who they are is all that this wanted, so sign out again.
@@ -352,6 +380,7 @@ impl SignIn for Atproto {
         let grant = Grant {
             refresh_token,
             dpop_key,
+            private: grant.private,
         };
         Ok((grant, access))
     }
@@ -372,28 +401,105 @@ impl SignIn for Atproto {
         }
     }
 
-    async fn write(&self, access: &Access, rkey: &str, record: Value) -> Result<String> {
-        let auth = Auth::DPoP(DPoPAuth {
-            dpop_private_key_data: identify_key(&access.dpop_key)
-                .map_err(|_| anyhow!("a damaged key"))?,
-            oauth_access_token: access.token.clone(),
-        });
-        let request = PutRecordRequest {
-            repo: access.did.clone(),
-            collection: COLLECTION.to_owned(),
-            record_key: rkey.to_owned(),
-            // Providers don't know this type.
-            validate: false,
-            record,
-            swap_commit: None,
-            swap_record: None,
-        };
-        match put_record(&self.http, &auth, &access.pds, request).await? {
-            PutRecordResponse::StrongRef { .. } => {
-                Ok(format!("at://{}/{COLLECTION}/{rkey}", access.did))
+    async fn write(&self, access: &Access, place: Place, rkey: &str, record: &Value) -> Result<()> {
+        let dpop_key = access.key()?;
+        match place {
+            Place::Nowhere => bail!("there's no such place"),
+            Place::Public => {
+                let request = PutRecordRequest {
+                    repo: access.did.clone(),
+                    collection: COLLECTION.to_owned(),
+                    record_key: rkey.to_owned(),
+                    // Providers don't know this type.
+                    validate: false,
+                    record: record.clone(),
+                    swap_commit: None,
+                    swap_record: None,
+                };
+                let auth = access.auth(dpop_key);
+                match put_record(&self.http, &auth, &access.pds, request).await? {
+                    PutRecordResponse::StrongRef { .. } => Ok(()),
+                    PutRecordResponse::Error(_) => bail!("the provider refused the record"),
+                }
             }
-            PutRecordResponse::Error(_) => bail!("the provider refused the record"),
+            Place::Private => {
+                let session = access.session(&self.http, &dpop_key);
+                let request = PutRecord {
+                    space: &access.space()?,
+                    repo: &access.did,
+                    collection: COLLECTION,
+                    rkey,
+                    validate: Some(false),
+                    record,
+                };
+                match records::put_record(session, &request).await {
+                    Err(err) if err.is_space_not_found() => {}
+                    written => return Ok(written.map(drop)?),
+                }
+                let space = CreateSpace {
+                    space_type: SPACE.0,
+                    skey: Some(SPACE.1),
+                    // Only its owner can read it.
+                    policy: Policy::Personal,
+                };
+                create_space(session, &space).await?;
+                records::put_record(session, &request).await?;
+                Ok(())
+            }
         }
+    }
+
+    async fn delete(&self, access: &Access, place: Place, rkey: &str) -> Result<()> {
+        let dpop_key = access.key()?;
+        match place {
+            Place::Nowhere => Ok(()),
+            Place::Public => {
+                let request = DeleteRecordRequest {
+                    repo: access.did.clone(),
+                    collection: COLLECTION.to_owned(),
+                    record_key: rkey.to_owned(),
+                    swap_commit: None,
+                    swap_record: None,
+                };
+                let auth = access.auth(dpop_key);
+                match delete_record(&self.http, &auth, &access.pds, request).await? {
+                    DeleteRecordResponse::Commit { .. } => Ok(()),
+                    DeleteRecordResponse::Error(_) => bail!("the provider kept the record"),
+                }
+            }
+            Place::Private => {
+                let (session, space) = (access.session(&self.http, &dpop_key), access.space()?);
+                match records::delete_record(session, &space, &access.did, COLLECTION, rkey).await {
+                    Err(err) if err.is_space_not_found() => Ok(()),
+                    deleted => Ok(deleted?),
+                }
+            }
+        }
+    }
+}
+
+impl Access {
+    fn key(&self) -> Result<KeyData> {
+        identify_key(&self.dpop_key).map_err(|_| anyhow!("a damaged key"))
+    }
+
+    fn auth(&self, dpop_key: KeyData) -> Auth {
+        Auth::DPoP(DPoPAuth {
+            dpop_private_key_data: dpop_key,
+            oauth_access_token: self.token.clone(),
+        })
+    }
+
+    fn session<'a>(&'a self, http: &'a reqwest::Client, dpop_key: &'a KeyData) -> SpaceSession<'a> {
+        SpaceSession::new(http, &self.pds, dpop_key, &self.token).with_limits(SPACE_LIMITS)
+    }
+
+    fn space(&self) -> Result<SpaceUri> {
+        let (kind, key) = SPACE;
+        Ok(SpaceUri::parse(&format!(
+            "at:space/{}/{kind}/{key}",
+            self.did
+        ))?)
     }
 }
 

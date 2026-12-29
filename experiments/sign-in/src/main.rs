@@ -1,4 +1,4 @@
-use std::{collections::HashSet, env, path::PathBuf};
+use std::{env, path::PathBuf};
 
 use anyhow::{Context, Result};
 use gromnie_sign_in::{
@@ -15,9 +15,7 @@ async fn main() -> Result<()> {
 
     let keys = Keys::open(&data.join("keys.json"))?;
     println!("the public key for tickets is {}", keys.tickets.public());
-    let testers = env::var("TESTERS").unwrap_or_default();
-    let testers: HashSet<_> = testers.split_whitespace().map(String::from).collect();
-    let sign_in = Atproto::new(&host, keys.client, testers)?;
+    let sign_in = Atproto::new(&host, keys.client)?;
     let app = App {
         metadata: sign_in.metadata()?,
         sign_in,
@@ -26,6 +24,7 @@ async fn main() -> Result<()> {
         ticket_key: keys.tickets,
         logins: Logins::default(),
         sessions: Sessions::open(&data.join("sessions.db"))?,
+        visits: Sessions::open(&data.join("visits.db"))?,
         characters: Characters::open(&data.join("characters.db"))?,
     };
 

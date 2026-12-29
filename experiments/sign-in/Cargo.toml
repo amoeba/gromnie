@@ -12,6 +12,8 @@ anyhow = "1"
 atproto-client = "0.15"
 atproto-identity = "0.15"
 atproto-oauth = "0.15"
+atproto-space = "0.15"
+atproto-space-client = "0.15"
 axum = "0.8"
 base64ct = { version = "1.8", features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
