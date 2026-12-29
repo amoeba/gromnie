@@ -26,6 +26,11 @@ use crate::movement::{CHARGING_RANGE, Position};
 const INTERVAL: f64 = 1.0;
 /// How fast they have to come closer, in meters per second.
 const SLOWEST: f64 = 0.25;
+/// How far off the direction to the target can be for someone who runs there, in degrees. The
+/// client turns to the target once before it begins to run. After that, it only corrects the
+/// direction if it's further off than this, and doesn't count from anew (`MoveToObject_Internal`
+/// and `HandleMoveToPosition` in the same file).
+const FACING: f64 = 20.0;
 
 /// A distance, and when it was that far.
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +63,8 @@ pub(super) struct Charge {
     is_limited: bool,
     /// Whether they're known to have left that place.
     has_left: bool,
+    /// Whether they're known to have turned to the target.
+    has_turned: bool,
     /// When they began to run. That's when a client first says that they're somewhere else: they
     /// can't have begun any later, and before that, they may still have been turning.
     began: Mark,
@@ -77,6 +84,7 @@ impl Charge {
             from: here,
             is_limited,
             has_left: false,
+            has_turned: false,
             began: mark,
             checked: mark,
             here,
@@ -93,11 +101,15 @@ impl Charge {
         let turned = here != self.here;
         let has_moved = !here.is_same_place(&self.here);
         self.here = here;
+        let still_turned = turned && !has_moved && !self.has_left && !self.has_turned;
+        // What the client said before this run may be out of date.
+        self.has_turned |= turned && here.angle_to(there).to_degrees() <= FACING;
         // The host's clock may have been set back.
-        if now < self.arrived.at || turned && !has_moved && !self.has_left {
+        if now < self.arrived.at || still_turned {
             *self = Self {
                 from: self.from,
                 has_left: self.has_left,
+                has_turned: self.has_turned,
                 ..Self::new(now, here, there, self.is_limited)
             };
             return None;
@@ -253,15 +265,15 @@ mod tests {
         for (first, steps) in [(1.001, 0.24), (1.2, 0.02), (0.8, 0.1)] {
             let mut charge = Charge::new(0.0, at(0.0), &there, false);
             let mut go_on = |now, here| charge.go_on(now, here, &there);
-            assert_eq!(go_on(1.0, at(0.0).heading_to(90.0)), None);
-            assert_eq!(go_on(2.0, at(0.0).heading_to(180.0)), None);
+            assert_eq!(go_on(1.0, at(0.0).heading_to(0.0)), None);
+            assert_eq!(go_on(2.0, at(0.0).heading_to(90.0)), None);
             assert_eq!(go_on(2.0 + first, at(steps)), None, "{first}");
             // A run of about 4 m/s
             assert_eq!(go_on(3.1 + first, at(steps + 4.4)), None, "{first}");
         }
         // A slow one is still fast enough, but wouldn't be if the time of the turn counted.
         let mut charge = Charge::new(0.0, at(0.0), &there, false);
-        let turned = at(0.0).heading_to(180.0);
+        let turned = at(0.0).heading_to(90.0);
         assert_eq!(charge.go_on(2.0, turned, &there), None);
         assert_eq!(charge.go_on(3.2, at(0.02), &there), None);
         assert_eq!(charge.go_on(4.3, at(0.34), &there), None);
@@ -273,6 +285,16 @@ mod tests {
         assert_eq!(charge.go_on(4.0, at(4.0), &there), None);
         let end = charge.go_on(4.2, at(4.0), &there);
         assert_eq!(end, Some(Failure::Stuck));
+    }
+
+    /// Such as in front of a door, with the target moving around behind it.
+    #[test]
+    fn turning_after_a_target_while_stuck_gives_no_more_time() {
+        let turns = |now: f64| at(0.0).heading_to(90.0 + 5.0 * (now.floor() % 3.0) as f32);
+        for limited in [true, false] {
+            let end = ends(limited, turns, |_| 9.0);
+            assert_eq!(end, Some((3.0, Failure::Stuck)));
+        }
     }
 
     #[test]

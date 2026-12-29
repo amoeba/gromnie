@@ -1668,6 +1668,7 @@ impl Presence {
                     && attack.order.target == target =>
             {
                 attack.order = order;
+                attack.is_asked = true;
                 attack.next = None;
             }
             Some(attack)
@@ -2630,6 +2631,25 @@ mod tests {
             let runs = matches!(answer, Some(Fight::Approach { .. }));
             assert_eq!(runs, asks, "{answer:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn who_asks_again_on_the_way_also_runs_there_if_it_gets_far_away() {
+        let (world, mut player, id) = ready(|_| {}).await;
+        player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
+        step(&player, 0.1, -8.0);
+        // The attack goes on by itself.
+        world.expire(1.4);
+        let approaches = |fight: &Fight| matches!(fight, Fight::Approach { .. });
+        assert_eq!(count(&fights(&mut player, 1.4), approaches), 1);
+        player.attack(1.4, CombatMode::MELEE, id, AttackHeight::High, 1.0);
+        // They get there while the power bar still fills, and then the target gets away.
+        step(&player, 1.6, 0.0);
+        world.expire(1.6);
+        assert_eq!(fights(&mut player, 1.6), []);
+        step(&player, 1.8, -20.0);
+        let answer = first_answer(&world, &mut player, 1.8);
+        assert!(matches!(answer, Some(Fight::Approach { .. })), "{answer:?}");
     }
 
     #[tokio::test]
