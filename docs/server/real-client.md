@@ -5,7 +5,7 @@ gromnie-server. It takes screenshots, clicks and types, so a script or an agent
 can check what a player would see. The client stays in the background: your
 mouse and keyboard focus aren't touched.
 
-It only works on macOS for now.
+It works on macOS and Linux.
 
 ## Quick start
 
@@ -24,7 +24,8 @@ the selected one. `cargo xtask client --help` lists every command.
 
 Characters have plain faces and no hair until you import what players can look
 like, and those that you create before that never get the clothes that they chose.
-`--fresh` deletes that import, so do it after `start` and before `create-character`:
+`--fresh` deletes that import, so do it after `start` and before `create-character`.
+If your Wine prefix is somewhere else, change the path here and below:
 
 ```bash
 DATA_DIR=target/client-harness/data cargo run -p gromnie-server -- \
@@ -64,6 +65,7 @@ Everything is saved in `target/client-harness`:
   it doesn't support.
 - `PLAYER.log`: output from alembic and Wine.
 - `PLAYER.png`: that player's latest screenshot, unless you gave a path.
+- `PLAYER-display.log`: on Linux, output from that player's virtual display.
 - `prefixes`: a clone of the Wine prefix for each player.
 - `data`: the server's databases.
 
@@ -71,13 +73,36 @@ Everything is saved in `target/client-harness`:
 
 You need:
 
-- The game client in a Wine prefix, with `wine64` on your `PATH`. The defaults
-  are `~/.local/share/wineprefixes/asherons-call` and
+- The game client in a Wine prefix, with `wine64` (on Linux, `wine`) on your
+  `PATH`. The defaults are `~/.local/share/wineprefixes/asherons-call` and
   `C:\Turbine\Asheron's Call\acclient.exe`. To change them, set
-  `GROMNIE_WINEPREFIX`, `GROMNIE_CLIENT_PATH` and `GROMNIE_WINE`.
-- [alembic](https://github.com/amoeba/alembic), which launches the client.
+  `GROMNIE_WINEPREFIX`, `GROMNIE_CLIENT_PATH` and `GROMNIE_WINE`. The game's folder
+  must be in the prefix. If it's a link to somewhere else, all clients share it.
+- [alembic](https://github.com/amoeba/alembic) on your `PATH`, which launches the
+  client.
+
+On macOS, you also need:
+
 - mingw-w64 (`brew install mingw-w64`), which links the input driver.
 - Screen Recording permission for the app you run it from.
+
+On Linux, you also need:
+
+- The Wine version that made the prefix, or one that can use it. Many newer ones
+  can't use a 32-bit prefix.
+- The 32-bit mingw-w64 and a virtual display:
+  `sudo apt install gcc-mingw-w64-i686 xvfb`.
+- 32-bit OpenGL, which Wine draws with: `sudo apt install libgl1-mesa-dri:i386`.
+- Disk space for a copy of the prefix, about 3 GB, for each player.
+
+Alembic has no Linux package, so build it from its checkout. This puts `alembic` in
+`target/release`:
+
+```bash
+rustup target add i686-pc-windows-gnu
+cargo build --release -p cork --target i686-pc-windows-gnu
+cargo build --release -p cli
+```
 
 ## How it works
 
@@ -86,15 +111,27 @@ You need:
 - **Screenshots:** macOS captures the client's window, even behind others. The
   harness cuts off the title bar.
 
+- **Linux:** each client has a virtual display of its own, from Xvfb, which is
+  captured instead. So the client never shows up on your desktop, and it needs no
+  desktop at all. Its sound is off.
+
 - **Several clients:** the game refuses to start twice in one Wine prefix. So
   `start` clones your prefix for each player, every time. On APFS a clone is
   instant and shares its disk space with the original, even though tools such as
-  `du` count it in full. Your own prefix isn't changed, so you can play while
-  the harness runs.
+  `du` count it in full. The same goes for Btrfs and XFS. On ext4 it's a full copy,
+  which takes up to 20 seconds. `stop` leaves the clones there, so delete
+  `target/client-harness/prefixes` to get the space back. Your own prefix isn't
+  changed, so you can play while the harness runs. On macOS, links in the prefix
+  stay as they are. If its Documents folder is a link to yours, the clones share the
+  game's settings there with your own client.
 
 - **Processor use:** in each clone, `start` sets `csmt` to 0 under
   `HKCU\Software\Wine\Direct3D`. That turns off Wine's separate Direct3D thread,
-  which keeps more than half a core busy per client even while it waits.
+  which keeps more than half a core busy per client even while it waits. On Linux,
+  the processor also does the drawing, as a virtual display has no graphics card.
+  That takes 2 to 3 cores per client, for about 30 frames a second. To use less, set
+  `LP_NUM_THREADS` to 2 before `start`, for about 20 frames a second. The default
+  is 4.
 
 ## Limits
 

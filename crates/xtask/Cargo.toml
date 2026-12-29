@@ -15,3 +15,4 @@ dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
+x11rb = "0.13"
