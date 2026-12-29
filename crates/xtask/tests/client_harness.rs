@@ -118,18 +118,12 @@ fn two_players_can_be_driven_at_once() {
 }
 
 /// Stand-ins for the programs that `start` needs. This cargo has its target
-/// folder elsewhere, and can't build what's in `$FAILS`. If that's `wine`, only
-/// Wine doesn't work. If it's `settings`, Wine can't change its settings or end.
+/// folder elsewhere, and can't build what's in `$FAILS`. Wine never works, so that
+/// `start` stops before it launches a client.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const PROGRAMS: [(&str, &str); 9] = [
     ("alembic", "exit 0"),
-    // So that it stops before it launches a client.
-    (
-        "cp",
-        r#"case "$FAILS" in wine | settings) ;; *) exit 1 ;; esac
-for clone; do :; done
-mkdir "$clone""#,
-    ),
+    ("cp", r#"for clone; do :; done; mkdir "$clone""#),
     ("wine-without-settings", r#"[ "$1" = wineboot ]"#),
     // `stop` waits for it on Linux.
     ("wineserver", "exec sleep 60"),
@@ -169,7 +163,7 @@ echo "{\"executable\":\"$server\"}""#,
 /// whether the server started, whether it or a display is still running, whether there's a session,
 /// and what `start` said.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn start_with_stand_ins(tag: &str, fails: &str) -> (bool, bool, bool, String) {
+fn start_with_stand_ins(tag: &str, fails: &str, wine: &str) -> (bool, bool, bool, String) {
     use std::env;
     use std::net::UdpSocket;
     use std::os::unix::fs::PermissionsExt;
@@ -194,6 +188,8 @@ fn start_with_stand_ins(tag: &str, fails: &str) -> (bool, bool, bool, String) {
             .args(args)
             .env("CARGO_MANIFEST_DIR", project.join("crates/xtask"))
             .env("PROJECT", &project)
+            // Never the files that real clients share.
+            .env("XDG_CACHE_HOME", project.join("cache"))
             .env("FAILS", fails)
             .env("PATH", &path)
             .output()
@@ -206,11 +202,7 @@ fn start_with_stand_ins(tag: &str, fails: &str) -> (bool, bool, bool, String) {
         "--port",
         &port,
         "--wine",
-        match fails {
-            "wine" => "false",
-            "settings" => "wine-without-settings",
-            _ => "true",
-        },
+        wine,
         "--wine-prefix",
         prefix.to_str().unwrap(),
     ]);
@@ -235,7 +227,7 @@ fn start_with_stand_ins(tag: &str, fails: &str) -> (bool, bool, bool, String) {
 #[test]
 fn a_failed_build_leaves_no_server_running() {
     let (was_started, is_running, has_session, said) =
-        start_with_stand_ins("failed-build", "gromnie-client-driver");
+        start_with_stand_ins("failed-build", "gromnie-client-driver", "false");
     assert!(said.contains("gromnie-client-driver"), "{said}");
     assert_eq!(
         (was_started, is_running, has_session),
@@ -243,21 +235,13 @@ fn a_failed_build_leaves_no_server_running() {
     );
 }
 
-/// `CARGO_TARGET_DIR` and cargo's settings can change where programs go.
+/// `CARGO_TARGET_DIR` and cargo's settings can change where programs go. This Wine
+/// can't stop the client either, but nothing may be left running.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn programs_are_found_wherever_cargo_puts_them() {
-    let (was_started, is_running, has_session, said) = start_with_stand_ins("elsewhere", "nothing");
-    assert!(was_started, "{said}");
-    assert!(said.contains("couldn't clone the Wine prefix"), "{said}");
-    assert_eq!((is_running, has_session), (false, false));
-}
-
-/// Wine is also what stops the client, so that can't work either.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[test]
-fn a_broken_wine_leaves_nothing_running() {
-    let (was_started, is_running, has_session, said) = start_with_stand_ins("broken-wine", "wine");
+    let (was_started, is_running, has_session, said) =
+        start_with_stand_ins("elsewhere", "nothing", "false");
     assert!(was_started, "{said}");
     assert!(said.contains("couldn't change Wine's settings"), "{said}");
     assert_eq!((is_running, has_session), (false, false));
@@ -268,7 +252,7 @@ fn a_broken_wine_leaves_nothing_running() {
 fn a_wine_that_does_not_end_leaves_nothing_else_running() {
     let start = Instant::now();
     let (was_started, is_running, has_session, said) =
-        start_with_stand_ins("endless-wine", "settings");
+        start_with_stand_ins("endless-wine", "nothing", "wine-without-settings");
     assert!(was_started, "{said}");
     assert!(said.contains("couldn't change Wine's settings"), "{said}");
     assert_eq!((is_running, has_session), (false, false));

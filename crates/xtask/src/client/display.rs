@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -22,11 +22,15 @@ const TITLE: &[u8] = b"Asheron's Call";
 pub struct Display {
     number: u32,
     pid: u32,
+    /// The folder that it runs in, to tell it from others that may get its pid
+    #[serde(default)] // So that `stop` works on sessions from older versions
+    folder: Option<PathBuf>,
 }
 
 impl Display {
     /// Opens a display that nobody else uses. It stays after this program ends.
-    pub fn open(log: &Path) -> Result<Self> {
+    pub fn open(folder: &Path, log: &Path) -> Result<Self> {
+        let folder = folder.canonicalize()?;
         let mut command = Command::new("Xvfb");
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -34,6 +38,7 @@ impl Display {
             // Xvfb picks a free number, and prints it once it's ready.
             .args(["-displayfd", "1", "-screen", "0", SCREEN])
             .args(["-nolisten", "tcp"])
+            .current_dir(&folder)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(File::create(log)?)
@@ -49,6 +54,7 @@ impl Display {
         Ok(Self {
             number,
             pid: xvfb.id(),
+            folder: Some(folder),
         })
     }
 
@@ -57,6 +63,9 @@ impl Display {
     }
 
     pub fn close(&self) -> Result<()> {
+        if self.folder.is_some() && super::process_folder(self.pid) != self.folder {
+            return Ok(());
+        }
         super::end(self.pid, "Xvfb")
     }
 
