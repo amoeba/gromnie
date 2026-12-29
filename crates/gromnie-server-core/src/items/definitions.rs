@@ -3034,6 +3034,74 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Increases the caster's Focus by 45 points.",
             )
         },
+        // There's none for Incantation of Imperil Other: neither the captures nor ACE World
+        // (v0.9.296) have it.
+        Definition {
+            value: 5,
+            ..scroll(
+                2702,
+                "Scroll of Imperil Other II",
+                0x3540,
+                1323,
+                "Imperil Other II",
+                "Decreases the target's natural armor by 50 points.",
+            )
+        },
+        Definition {
+            value: 20,
+            ..scroll(
+                2703,
+                "Scroll of Imperil Other III",
+                0x3540,
+                1324,
+                "Imperil Other III",
+                "Decreases the target's natural armor by 75 points.",
+            )
+        },
+        Definition {
+            value: 100,
+            ..scroll(
+                2704,
+                "Scroll of Imperil Other IV",
+                0x3540,
+                1325,
+                "Imperil Other IV",
+                "Decreases the target's natural armor by 100 points.",
+            )
+        },
+        Definition {
+            value: 200,
+            ..scroll(
+                2705,
+                "Scroll of Imperil Other V",
+                0x3540,
+                1326,
+                "Imperil Other V",
+                "Decreases the target's natural armor by 150 points.",
+            )
+        },
+        Definition {
+            value: 1000,
+            ..scroll(
+                2706,
+                "Scroll of Imperil Other VI",
+                0x3540,
+                1327,
+                "Imperil Other VI",
+                "Decreases the target's natural armor by 200 points.",
+            )
+        },
+        Definition {
+            value: 2000,
+            ..scroll(
+                20246,
+                "Scroll of Gossamer Flesh",
+                0x3540,
+                2074,
+                "Gossamer Flesh",
+                "Decreases the target's natural armor by 225 points.",
+            )
+        },
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.
         Definition {

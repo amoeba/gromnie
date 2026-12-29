@@ -482,12 +482,13 @@ impl Spellbook {
 /// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
-/// items have the others, but players can cast Focus Self II too. Flame Bolt and Focus Self are
-/// the examples for all higher levels. The ties and recalls have no level in their names, but take
+/// items have the others, but players can cast Focus Self II too. Flame Bolt, Focus Self and
+/// Imperil Other are the examples for all higher levels. No scroll teaches the last of these at
+/// level VIII, see `items::definitions`. The ties and recalls have no level in their names, but take
 /// what those of level III take. Those that summon portals take what others of level IV take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 65] {
+pub fn temporary() -> [SpellRecord; 72] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -560,6 +561,13 @@ pub fn temporary() -> [SpellRecord; 65] {
         (1426, "Focus Self VI", Creature, Trained),
         (2067, "Inner Calm", Creature, Trained),
         (4305, "Incantation of Focus Self", Creature, Trained),
+        (1323, "Imperil Other II", Life, Trained),
+        (1324, "Imperil Other III", Life, Trained),
+        (1325, "Imperil Other IV", Life, Trained),
+        (1326, "Imperil Other V", Life, Trained),
+        (1327, "Imperil Other VI", Life, Trained),
+        (2074, "Gossamer Flesh", Life, Trained),
+        (4312, "Incantation of Imperil Other", Life, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -784,6 +792,30 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         category: category as u16,
         lasts: 60,
         ..spell
+    };
+    let imperil = |spell| SpellRecord {
+        stat: (EnchantmentTypeFlags::BODY_ARMOR_VALUE
+            | EnchantmentTypeFlags::MULTIPLE_STAT
+            | EnchantmentTypeFlags::ADDITIVE)
+            .bits(),
+        points: -20.0,
+        ..weakening(
+            "Cruath Quasith",
+            SpellCategory::ArmorLowering,
+            SHIELD_DOWN_GREY,
+            spell,
+        )
+    };
+    let harder_imperil = |level, [mana, power, lasts]: [u32; 3], range_per_skill, points| {
+        let spell = SpellRecord {
+            mana,
+            power,
+            lasts,
+            range_per_skill,
+            points,
+            ..imperil(spell.clone())
+        };
+        of_level(level, spell)
     };
     // For another's skills and attributes. What it changes has to add `kind`.
     let sapping =
@@ -1018,19 +1050,14 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 spell,
             )
         },
-        25 => SpellRecord {
-            stat: (EnchantmentTypeFlags::BODY_ARMOR_VALUE
-                | EnchantmentTypeFlags::MULTIPLE_STAT
-                | EnchantmentTypeFlags::ADDITIVE)
-                .bits(),
-            points: -20.0,
-            ..weakening(
-                "Cruath Quasith",
-                SpellCategory::ArmorLowering,
-                SHIELD_DOWN_GREY,
-                spell,
-            )
-        },
+        25 => imperil(spell),
+        1323 => harder_imperil(2, [20, 75, 90], 0.85, -50.0),
+        1324 => harder_imperil(3, [30, 125, 120], 0.7, -75.0),
+        1325 => harder_imperil(4, [40, 175, 150], 0.55, -100.0),
+        1326 => harder_imperil(5, [50, 225, 180], 0.4, -150.0),
+        1327 => harder_imperil(6, [60, 275, 210], 0.25, -200.0),
+        2074 => harder_imperil(7, [70, 325, 240], 0.25, -225.0),
+        4312 => harder_imperil(8, [80, 400, 300], 0.25, -225.0),
         21 => SpellRecord {
             stat: MULTIPLIES.bits(),
             stat_key: PropertyFloat::ResistFire as u32,
@@ -1494,6 +1521,9 @@ mod tests {
         assert_eq!(levels, expected);
         let reach = family.each_ref().map(|it| it.reach(50).round());
         assert_eq!(reach, [65.0, 60.0, 55.0, 50.0, 45.0, 40.0, 40.0, 40.0]);
+        let imperil = [25, 1323, 1324, 1325, 1326, 1327, 2074, 4312].map(spell);
+        let reach = imperil.map(|it| it.reach(100).round());
+        assert_eq!(reach, [75.0, 75.0, 75.0, 60.0, 45.0, 30.0, 30.0, 30.0]);
         let best = &family[7];
         assert!(best.chance(349) == 0.0 && best.chance(350) > 0.0);
     }

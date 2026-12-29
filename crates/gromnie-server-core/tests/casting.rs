@@ -333,6 +333,12 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             0,
             -20.0,
         ),
+        _ if harder_imperil(spell).is_some() => (
+            SpellCategory::ArmorLowering,
+            EnchantmentTypeFlags::BODY_ARMOR_VALUE,
+            0,
+            harder_imperil(spell).unwrap().points,
+        ),
         FIRE_VULNERABILITY => (
             SpellCategory::FireVulnerability,
             EnchantmentTypeFlags::FLOAT,
@@ -359,12 +365,16 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
         ),
         other => panic!("{other}"),
     };
-    let is_good = !WEAKENING.contains(&spell);
+    let is_good = !WEAKENING.contains(&spell) && harder_imperil(spell).is_none();
     assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
     let power = match spell {
         IMPERIL | FIRE_VULNERABILITY | FESTER => 25,
-        _ => harder_focus(spell).map_or(1, |it| it.power),
+        _ => {
+            let focus = harder_focus(spell).map(|it| it.power);
+            let imperil = harder_imperil(spell).map(|it| it.power);
+            focus.or(imperil).unwrap_or(1)
+        }
     };
     assert_eq!(enchantment.power_level, power);
     assert_eq!(enchantment.has_equipment_set, 1);
@@ -475,6 +485,7 @@ fn wizard() -> CharacterStats {
         .chain(others)
         .chain(HARDER_BOLTS.iter().map(|it| it.spell))
         .chain(HARDER_FOCUS.iter().map(|it| it.spell))
+        .chain(HARDER_IMPERIL.iter().map(|it| it.spell))
     {
         assert!(stats.spells.learn(spell as u16));
     }
@@ -1552,7 +1563,13 @@ impl Mage {
         theirs: CharacterStats,
         are_killers: bool,
     ) -> (Self, Player, u32) {
-        let mut mage = Self::with(wizard(), store, &COMPONENTS).await;
+        let mage = Self::with(wizard(), store, &COMPONENTS).await;
+        mage.meet_bo(theirs, are_killers).await
+    }
+
+    /// Bo comes, and then the mage is ready to cast spells.
+    async fn meet_bo(self, theirs: CharacterStats, are_killers: bool) -> (Self, Player, u32) {
+        let mut mage = self;
         let id = mage.test.server.add("bo", "Bo").await;
         let store = &mage.test.store.inner;
         store.save_stats(id, &theirs).await.unwrap();
@@ -3431,34 +3448,117 @@ async fn spells_weaken_a_monster() {
     }
 }
 
+/// Imperil Other at level II or higher.
+struct HarderImperil {
+    spell: u32,
+    name: &'static str,
+    scarab: u32,
+    tapers: u32,
+    mana: u32,
+    /// The gesture before the spell's own, and how long it takes
+    power_up: Command,
+    takes: f64,
+    intensity: f32,
+    power: u32,
+    lasts: f64,
+    points: f32,
+}
+
+/// The numbers are those of the client's spells and components, and the times are as for
+/// `HARDER_BOLTS`. How strong the effect looks on the target is captured for levels V to VIII: 68,
+/// 80, 2,286 and 877 times.
+#[rustfmt::skip]
+static HARDER_IMPERIL: [HarderImperil; 7] = {
+    const fn level(
+        spell: u32,
+        name: &'static str,
+        [scarab, tapers, mana]: [u32; 3],
+        power_up: Command,
+        [takes, lasts]: [f64; 2],
+        power: u32,
+        [points, intensity]: [f32; 2],
+    ) -> HarderImperil {
+        HarderImperil { spell, name, scarab, tapers, mana, power_up, takes, intensity, power, lasts, points }
+    }
+    [
+        level(1323, "Imperil Other II", [IRON_SCARAB, 2, 20], Command::MagicPowerUp02, [0.6, 90.0], 75, [-50.0, 0.2]),
+        level(1324, "Imperil Other III", [COPPER_SCARAB, 3, 30], Command::MagicPowerUp04, [1.07, 120.0], 125, [-75.0, 0.4]),
+        level(1325, "Imperil Other IV", [SILVER_SCARAB, 3, 40], Command::MagicPowerUp06, [1.5, 150.0], 175, [-100.0, 0.6]),
+        level(1326, "Imperil Other V", [GOLD_SCARAB, 4, 50], Command::MagicPowerUp08, [1.88, 180.0], 225, [-150.0, 0.8]),
+        level(1327, "Imperil Other VI", [PYREAL_SCARAB, 4, 60], Command::MagicPowerUp10, [1.8, 210.0], 275, [-200.0, 1.0]),
+        level(2074, "Gossamer Flesh", [PLATINUM_SCARAB, 4, 70], Command::MagicPowerUp08Purple, [1.87, 240.0], 325, [-225.0, 1.0]),
+        level(4312, "Incantation of Imperil Other", [MANA_SCARAB, 4, 80], Command::MagicPowerUp08Purple, [1.87, 300.0], 400, [-225.0, 1.0]),
+    ]
+};
+
+fn harder_imperil(spell: u32) -> Option<&'static HarderImperil> {
+    HARDER_IMPERIL.iter().find(|it| it.spell == spell)
+}
+
+#[tokio::test]
+async fn harder_spells_weaken_another_killer_more_and_for_longer() {
+    for level in &HARDER_IMPERIL {
+        let items = just_enough(level.scarab, level.tapers);
+        let stats = with_vitals([50, 50, 500]);
+        let mage = Mage::with(stats, lossless(MemoryStore::new()), &items).await;
+        let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+        let (me, name) = (mage.me, level.name);
+        let begins = [
+            Words(me, "Cruath Quasith".into()),
+            Gesture(me, level.power_up.clone()),
+        ];
+        assert_eq!(mage.cast(level.spell, id).await, begins, "{name}");
+        let goes_on = [Gesture(me, Command::MagicClap)];
+        assert_eq!(mage.wait(level.takes).await, goes_on);
+        bo.pushed();
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 500 - level.mana),
+            Says(MAGIC, format!("You cast {name} on Bo")),
+            Stands(me, StanceMode::Magic),
+            Effect(id, 0x38, level.intensity),
+        ];
+        assert_eq!(mage.wait(0.94).await, expected);
+        let expected = [
+            Effect(id, 0x38, level.intensity),
+            Enchanted(level.spell, level.lasts, 0.0),
+            Says(MAGIC, format!("Ari cast {name} on you")),
+        ];
+        let seen = answers(&bo.pushed());
+        assert_eq!(seen[..3], expected, "{seen:?}");
+        assert_eq!(mage.wait(0.61).await, [Done(WeenieError::None)]);
+    }
+}
+
 /// As in the captures of Magic Yield Other I, there's no difference to those on the caster.
+/// In the captures, "surpassing" came 59 times and "but it is surpassed by" 7 times for Imperil
+/// Other at levels VII and VIII.
 #[tokio::test]
 async fn casters_read_which_spell_of_a_category_works_on_a_monster() {
-    // Fester Other I is a better Imperil Other I now.
-    let better = |spell: &mut SpellRecord| {
-        spell.loss = 0.0;
-        spell.mana = 5;
-        if u32::from(spell.id) == FESTER {
-            spell.category = SpellCategory::ArmorLowering as u16;
-            spell.power = 50;
-        }
-    };
+    const GOSSAMER_FLESH: u32 = 2074;
+    let cheap = |spell: &mut SpellRecord| (spell.loss, spell.mana) = (0.0, 5);
     let monster = dummy();
     let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
-    let store = store.with_spells(spells(better));
-    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    let store = store.with_spells(spells(cheap));
+    let items = [&COMPONENTS[..], &[(PLATINUM_SCARAB, 1)]].concat();
+    let mut mage = Mage::with(wizard(), store, &items).await;
     mage.send(change_mode(CombatMode::MAGIC)).await;
     let imperil = "You cast Imperil Other I on Drudge Skulker";
-    let fester = "You cast Fester Other I on Drudge Skulker";
+    let flesh = "You cast Gossamer Flesh on Drudge Skulker";
     for (spell, text) in [
         (IMPERIL, imperil.to_string()),
-        (FESTER, format!("{fester}, surpassing Imperil Other I")),
+        (
+            GOSSAMER_FLESH,
+            format!("{flesh}, surpassing Imperil Other I"),
+        ),
         (
             IMPERIL,
-            format!("{imperil}, but it is surpassed by Fester Other I"),
+            format!("{imperil}, but it is surpassed by Gossamer Flesh"),
         ),
     ] {
         mage.cast(spell, monster.id).await;
+        if spell == GOSSAMER_FLESH {
+            mage.wait(1.87).await; // The gesture for the scarab
+        }
         assert_eq!(texts(&mage.ari.wake().await), [text]);
         mage.ari.wake().await;
     }
