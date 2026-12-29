@@ -57,6 +57,7 @@ use crate::items::store::{ContainedItem, Items, Moved, has_all};
 use crate::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
+use crate::links;
 use crate::looks::clothing::ClothingTables;
 use crate::looks::tables::{LookTable, Tables as ImportedLooks};
 use crate::moderation::store::{self as moderation_store, Tables};
@@ -359,6 +360,32 @@ pub trait Store: Send + Sync + 'static {
         name: &'a str,
         password_hash: &'a str,
         created_at: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// The same for an account that's linked to `did` from the start. Nobody else may get to
+    /// see the account without its link.
+    fn create_linked_account<'a>(
+        &'a self,
+        name: &'a str,
+        password_hash: &'a str,
+        created_at: f64,
+        did: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
+    /// Whose tickets are good for `account`, if anyone's.
+    fn get_did<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, StoreError>> + Send + 'a>>;
+
+    /// Use a login ticket up. Returns whether it wasn't used before, which has to be atomic,
+    /// or two connections could use the same one. Tickets that expired by `forget` can be
+    /// forgotten. Both times are in seconds since 1970.
+    fn use_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        expires: f64,
+        forget: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Add a character with its stats and `items` to `account`, unless any account has one
@@ -859,7 +886,8 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>>;
 }
 
-/// Canonical schema for the auth database (accounts, and what moderators do).
+/// Canonical schema for the auth database (accounts, whom they're linked to, login
+/// tickets that were used, and what moderators do).
 ///
 /// `prefix` is the SQLite attach alias ("auth"); pass `None` for a bare
 /// database (Cloudflare D1 has no alias).
@@ -868,9 +896,14 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.accounts"),
         None => "accounts".to_string(),
     };
+    let tickets = match prefix {
+        Some(p) => format!("{p}.used_tickets"),
+        None => "used_tickets".to_string(),
+    };
     let moderation = moderation_store::schema(prefix);
+    let links = links::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
+        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); CREATE TABLE IF NOT EXISTS {tickets} (id TEXT PRIMARY KEY, expires REAL NOT NULL); {links} {moderation}"
     )
 }
 
@@ -1039,6 +1072,10 @@ pub struct MemoryStore {
     progress: Arc<Mutex<HashMap<u32, Played>>>,
     friends: Arc<Mutex<HashMap<u32, BTreeMap<u32, String>>>>,
     moderation: Arc<Mutex<Tables>>,
+    /// DIDs, by account. Lock `inner` first.
+    links: Arc<Mutex<HashMap<String, String>>>,
+    /// When each login ticket that was used expires.
+    used_tickets: Arc<Mutex<HashMap<String, f64>>>,
     /// The highest ID that a removed character had. Lock `inner` first.
     last_removed: Arc<Mutex<u32>>,
     /// By vassal. Lock the others first.
@@ -1154,6 +1191,21 @@ impl MemoryStore {
         Ok(true)
     }
 
+    /// Link `account` to `did`, for the operator. Returns whether there's such an account.
+    pub fn link_account(&self, account: &str, did: &str) -> Result<bool, StoreError> {
+        let accounts = lock(&self.inner)?;
+        if !accounts.contains_key(account) {
+            return Ok(false);
+        }
+        lock(&self.links)?.insert(account.into(), did.into());
+        Ok(true)
+    }
+
+    /// Undo that. Returns whether `account` was linked.
+    pub fn unlink_account(&self, account: &str) -> Result<bool, StoreError> {
+        Ok(lock(&self.links)?.remove(account).is_some())
+    }
+
     /// Replace what characters can look like, for the operator.
     pub fn set_look_tables(&self, tables: ImportedLooks) -> Result<(), StoreError> {
         *lock(&self.looks)? = tables;
@@ -1216,6 +1268,30 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, StoreError> {
         .map_err(|_| StoreError::new("a panic interrupted an earlier use of the memory store"))
 }
 
+/// Returns whether the name was free.
+fn add_account(
+    accounts: &mut HashMap<String, StoredAccount>,
+    name: &str,
+    password_hash: &str,
+    created_at: f64,
+) -> bool {
+    if accounts.contains_key(name) {
+        return false;
+    }
+    let account = AccountRecord {
+        name: name.to_string(),
+        password_hash: password_hash.to_string(),
+        created_at,
+    };
+    let characters = Vec::new();
+    let account = StoredAccount {
+        account,
+        characters,
+    };
+    accounts.insert(name.to_string(), account);
+    true
+}
+
 impl Store for MemoryStore {
     fn get_account<'a>(
         &'a self,
@@ -1235,21 +1311,45 @@ impl Store for MemoryStore {
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut guard = lock(&self.inner)?;
-            if guard.contains_key(name) {
-                return Ok(false);
+            Ok(add_account(&mut guard, name, password_hash, created_at))
+        })
+    }
+
+    fn create_linked_account<'a>(
+        &'a self,
+        name: &'a str,
+        password_hash: &'a str,
+        created_at: f64,
+        did: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = lock(&self.inner)?;
+            let mut links = lock(&self.links)?;
+            let is_new = add_account(&mut guard, name, password_hash, created_at);
+            if is_new {
+                links.insert(name.into(), did.into());
             }
-            guard.insert(
-                name.to_string(),
-                StoredAccount {
-                    account: AccountRecord {
-                        name: name.to_string(),
-                        password_hash: password_hash.to_string(),
-                        created_at,
-                    },
-                    characters: Vec::new(),
-                },
-            );
-            Ok(true)
+            Ok(is_new)
+        })
+    }
+
+    fn get_did<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.links)?.get(account).cloned()) })
+    }
+
+    fn use_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        expires: f64,
+        forget: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut used = lock(&self.used_tickets)?;
+            used.retain(|_, expires| *expires > forget);
+            Ok(used.insert(id.to_string(), expires).is_none())
         })
     }
 

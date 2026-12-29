@@ -110,6 +110,36 @@ databases. To start over, delete the databases for accounts (`gromnie-auth`) and
 characters (`gromnie-shard`) and create them again, as in `wrangler.toml`. On
 your own machine, delete `data` instead.
 
+## Login tickets
+
+Players can also log in with a ticket that something else signed, such as a website where
+they sign in. [experiments.md](../../docs/server/experiments.md#login-tickets) explains
+them. To try it, make a key, and keep the file with the private one off Cloudflare:
+
+```bash
+cargo run -p gromnie-server -- make-ticket-key ticket.key
+```
+
+Put the public key that this prints into `wrangler.toml` as `TICKET_KEY`, and a name for the
+server as `TICKET_SERVER`. This makes a ticket, which logs in once within a minute:
+
+```bash
+cargo run -p gromnie-server -- make-ticket --key ticket.key --server THAT_NAME \
+  --did did:web:me.example.org ACCOUNT
+```
+
+The DID says who it's for. If there's no such account, logging in creates it and links it to
+them. Accounts that already exist need this first, with the exact name:
+
+```bash
+wrangler d1 execute gromnie-auth --remote --command \
+  "INSERT OR REPLACE INTO linked_accounts SELECT name, created_at, 'did:plc:THEIR-ID' FROM accounts WHERE name = 'their-account'"
+```
+
+To only take tickets, set `PASSWORDS` to `"off"`.
+
+If one of the other variables is wrong, tickets don't work, and the log says why.
+
 ## Items
 
 What new characters start with is in
@@ -337,8 +367,9 @@ for the object that stands for a house, 3 for the crystal that sells one, 4 for 
 lifestone, 5 for a chest with a lock, 6 for a chest that keeps what players put in, 7 for
 an altar that makes Player Killers, 8 for one that takes that away, and 9 to 12 for a hook
 on a wall, on the floor, on the ceiling and in the yard. `text` is what a sign or an altar
-says when players examine it. `sounds` is the sound table of a door, and `state` its physics
-state while it's closed. Both are 0 for the others. Chests of kind 6 and hooks belong to the house whose cells
+says when players examine it. `sounds` is the sound table of a door or a chest, and `state` the
+physics state of a door while it's closed. `resistance` is how hard the lock of a door is to
+pick, or 0 if it has none: chests have theirs in `chests`. All three are 0 for the others. Chests of kind 6 and hooks belong to the house whose cells
 they're in: its owner's account can use both, and guests who may use the storage only the
 chests. `hooks` in `item_definitions` says which hooks an item can hang on,
 as the sum of the client's numbers: 1 for floors, 2 for walls, 4 for ceilings and 8 for

@@ -1,5 +1,5 @@
 //! What fixtures are to players: which ones they see, and the doors that they
-//! open and close. See `chests` for those.
+//! open and close. See `chests` for those, and `locks` for picking the locks of both.
 
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
@@ -37,31 +37,75 @@ pub(crate) struct Door {
     /// How often it was opened or closed, or how often an altar was used. Clients only
     /// follow motions with a higher number than the last.
     pub(crate) moves: u16,
-    /// Doors never are.
     pub(crate) is_locked: bool,
     /// How often it was locked or unlocked.
     pub(crate) turns: u16,
+    /// Whether somebody unlocked it with a key.
+    pub(crate) has_key: bool,
 }
 
 /// A door that somebody used.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Swinging {
-    /// When it closes by itself, if it's open.
-    closes_at: Option<f64>,
+    is_open: bool,
+    /// When it closes and locks by itself. In the captures, that's how long after its last use
+    /// 69 of 72 doors did both.
+    resets_at: Option<f64>,
     /// `Door::moves`
     moves: u16,
+    /// Whether someone picked its lock. Only if it has one.
+    is_unlocked: bool,
+    /// `Door::turns`
+    turns: u16,
 }
 
 impl Swinging {
-    fn moved(self, closes_at: Option<f64>) -> Self {
+    /// Somebody opened or closed it.
+    fn used(self, now: f64) -> Self {
         Self {
-            closes_at,
+            is_open: !self.is_open,
+            resets_at: Some(now + OPEN_TIME),
             moves: self.moves.wrapping_add(1),
+            ..self
+        }
+    }
+
+    /// Somebody picked its lock, and it's locked now, or not. It may have been like that
+    /// already, if it reset in the meantime.
+    /// As in ACE, that doesn't change when it resets: the captures don't show whether it did.
+    fn picked(self, is_locked: bool) -> Self {
+        if self.is_unlocked != is_locked {
+            return self;
+        }
+        Self {
+            is_unlocked: !is_locked,
+            turns: self.turns.wrapping_add(1),
+            ..self
+        }
+    }
+
+    /// It's closed, and locked if it has a lock.
+    fn reset(self) -> Self {
+        let turns = u16::from(self.is_unlocked);
+        Self {
+            is_open: false,
+            resets_at: None,
+            moves: self.moves.wrapping_add(self.is_open.into()),
+            is_unlocked: false,
+            turns: self.turns.wrapping_add(turns),
         }
     }
 }
 
-/// The doors that somebody used, by ID. All others are closed.
+/// What came of using a door.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DoorUse {
+    Moved,
+    /// It's locked for those who stand in front of it.
+    Locked,
+}
+
+/// The doors that somebody used, by ID. All others are closed, and locked if they have a lock.
 #[derive(Default)]
 pub(super) struct Doors(BTreeMap<u32, Swinging>);
 
@@ -75,20 +119,28 @@ impl Doors {
         chests.get(fixture.id).unwrap_or_else(|| {
             let door = self.get(fixture.id);
             Door {
-                is_open: door.closes_at.is_some(),
+                is_open: door.is_open,
                 moves: door.moves,
-                ..Door::default()
+                is_locked: fixture.lock().is_some() && !door.is_unlocked,
+                turns: door.turns,
+                has_key: false,
             }
         })
+    }
+
+    /// Lock or unlock a door. It stays like that until it resets, which it only does after
+    /// someone used it.
+    pub(super) fn set_lock(&mut self, id: u32, is_locked: bool) {
+        self.0.insert(id, self.get(id).picked(is_locked));
     }
 
     fn close_due(&mut self, now: f64) -> Vec<u32> {
         // If the clock was set back, it can be further ahead than possible.
         let stays = |at: f64| at > now && at <= now + OPEN_TIME;
-        let open = self.0.iter_mut();
-        let due = open.filter(|(_, door)| door.closes_at.is_some_and(|at| !stays(at)));
+        let used = self.0.iter_mut();
+        let due = used.filter(|(_, door)| door.resets_at.is_some_and(|at| !stays(at)));
         due.map(|(id, door)| {
-            *door = door.moved(None);
+            *door = door.reset();
             *id
         })
         .collect()
@@ -168,7 +220,10 @@ impl Fixtures {
             match (outlook, before) {
                 (Outlook::Gone, _) => sightings.push(Sighting::Left(id)),
                 (Outlook::Known, Some(Seen { told, .. })) => {
-                    if told.turns != news.turns {
+                    // As in the captures: chests lock before they close, and doors after that.
+                    let is_door = fixture.kind == Kind::Door;
+                    let has_turned = told.turns != news.turns;
+                    if has_turned && !is_door {
                         sightings.push(Sighting::LockTurned(id, door));
                     }
                     if told.moves != news.moves {
@@ -176,6 +231,9 @@ impl Fixtures {
                             true => Sighting::AltarUsed(id, door.moves, state.altars.answer(id)),
                             false => Sighting::DoorMoved(id, door),
                         });
+                    }
+                    if has_turned && is_door {
+                        sightings.push(Sighting::LockTurned(id, door));
                     }
                     if told.hung != news.hung {
                         let tenancy = tenancy.clone();
@@ -205,6 +263,12 @@ impl Fixtures {
 pub(super) struct Seen {
     shown: Shown,
     told: Told,
+}
+
+impl Seen {
+    pub(super) fn shown(&self) -> &Shown {
+        &self.shown
+    }
 }
 
 impl World {
@@ -290,6 +354,10 @@ impl World {
         parts.map(|it| it.position).collect()
     }
 
+    pub(super) fn fixture(&self, id: u32) -> Option<&Arc<Fixture>> {
+        self.fixtures.get(id)
+    }
+
     pub(crate) fn is_crystal(&self, id: u32) -> bool {
         let fixture = self.fixtures.get(id);
         fixture.is_some_and(|it| matches!(it.kind, Kind::Crystal(_)))
@@ -335,16 +403,27 @@ impl World {
 }
 
 impl Presence {
-    /// Open a door, or close it if it's open.
-    pub(crate) fn use_door(&self, now: f64, fixture: &Fixture) {
-        if fixture.kind == Kind::Door
-            && let Some(mut state) = self.world()
-        {
-            let door = state.doors.get(fixture.id);
-            let closes_at = door.closes_at.is_none().then_some(now + OPEN_TIME);
-            state.doors.0.insert(fixture.id, door.moved(closes_at));
-            state.tell_near([fixture.position; 2], None);
+    /// Open a door, or close it if it's open. `None` if it isn't one.
+    ///
+    /// Locks only work from the front, where its Y axis points to. In the captures, all 456 whom
+    /// a locked door refused stood there, and all 52 who opened one were behind it. ACE has the
+    /// same, and also refuses those in front while it's open.
+    pub(crate) fn use_door(&self, now: f64, fixture: &Fixture) -> Option<DoorUse> {
+        if fixture.kind != Kind::Door {
+            return None;
         }
+        let mut state = self.world()?;
+        let here = *state.sessions.get(&self.character)?.body.position();
+        let [_, is_in_front] = fixture.position.side_of(&here);
+        let door = state.doors.of(fixture, &state.chests);
+        if door.is_locked && is_in_front {
+            state.show_locked(self.character, fixture);
+            return Some(DoorUse::Locked);
+        }
+        let used = state.doors.get(fixture.id).used(now);
+        state.doors.0.insert(fixture.id, used);
+        state.tell_near([fixture.position; 2], None);
+        Some(DoorUse::Moved)
     }
 
     /// The fixture with this ID, if the client was told about it and it's in sight
@@ -363,14 +442,36 @@ mod tests {
     #[test]
     fn doors_close_when_their_time_is_over_or_the_clock_was_set_back() {
         let mut doors = Doors::default();
-        doors.0.insert(1, Swinging::default().moved(Some(400.0)));
+        doors.0.insert(1, Swinging::default().used(100.0));
         assert!(doors.close_due(399.0).is_empty());
-        assert!(doors.get(1).closes_at.is_some());
+        assert!(doors.get(1).is_open);
         assert_eq!(doors.close_due(400.0), [1]);
-        assert_eq!((doors.get(1).closes_at, doors.get(1).moves), (None, 2));
+        assert_eq!((doors.get(1).is_open, doors.get(1).moves), (false, 2));
         assert!(doors.close_due(500.0).is_empty());
-        doors.0.insert(1, doors.get(1).moved(Some(400.0)));
+        doors.0.insert(1, doors.get(1).used(100.0));
         assert_eq!(doors.close_due(50.0), [1]);
-        assert!(doors.get(2).closes_at.is_none(), "nobody used it");
+        assert!(!doors.get(2).is_open, "nobody used it");
+    }
+
+    #[test]
+    fn a_door_that_reset_while_someone_locked_it_stays_locked() {
+        let mut doors = Doors::default();
+        doors.set_lock(1, false);
+        doors.0.insert(1, doors.get(1).used(100.0));
+        assert_eq!(doors.close_due(400.0), [1]);
+        let reset = doors.get(1);
+        assert_eq!((reset.is_unlocked, reset.turns), (false, 2));
+        doors.set_lock(1, true);
+        assert_eq!(doors.get(1), reset);
+    }
+
+    #[test]
+    fn only_what_changes_is_counted_when_a_door_resets() {
+        let open = Swinging::default().used(0.0);
+        let counts = |door: Swinging| (door.moves, door.turns);
+        assert_eq!(counts(open.reset()), (2, 0));
+        assert_eq!(counts(open.used(1.0).reset()), (2, 0));
+        assert_eq!(counts(open.picked(false).reset()), (2, 2));
+        assert_eq!(counts(open.used(1.0).picked(false).reset()), (2, 2));
     }
 }

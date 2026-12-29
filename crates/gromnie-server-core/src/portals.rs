@@ -261,10 +261,14 @@ fn height_in(jump: &Jump, from: &Position, [east, north]: [f64; 2]) -> Option<f6
 /// last client's (see the test in `fixtures`), and for the way in: nobody knows
 /// where it stood, so the place in Holtburg is this server's own choice.
 ///
-/// The restrictions of all four are from ACE-World.
+/// Then the way into the Holtburg Dungeon, which has locks to pick, and out of it. All of that is
+/// from the captures, apart from the exact places where players arrive and which way they face,
+/// which are ACE World's.
+///
+/// The restrictions of the first four are from ACE-World.
 ///
 /// TODO: These are temporary, until there's data for all of them.
-pub fn temporary() -> [PortalRecord; 4] {
+pub fn temporary() -> [PortalRecord; 6] {
     let cave = PortalRecord {
         id: 0x7A7B_3007,
         class: 4937,
@@ -355,7 +359,47 @@ pub fn temporary() -> [PortalRecord; 4] {
         qz: -0.92388,
         ..hotel.clone()
     };
-    [cave, surface, hotel, way_out]
+    let dungeon = PortalRecord {
+        id: 0x7A8B_5000,
+        class: 1125,
+        name: "Holtburg Dungeon".into(),
+        leads_to: "Holtburg Dungeon".into(),
+        to_cell: 0x01F6_0289,
+        to_x: 96.7,
+        to_y: -10.0,
+        to_z: 0.0,
+        to_qw: -0.719279,
+        to_qz: -0.694721,
+        cell: 0xA8B5_0030,
+        x: 126.6,
+        y: 173.4,
+        z: 27.837,
+        qw: 0.422618,
+        qz: -0.906308,
+        restrictions: PortalBitmask::Unrestricted as u32,
+        ..hotel.clone()
+    };
+    let out_of_dungeon = PortalRecord {
+        id: 0x701F_6062,
+        class: 1093,
+        name: "Surface".into(),
+        leads_to: "Surface (43.6N, 33.2E).".into(),
+        to_cell: 0xA8B5_0040,
+        to_x: 187.3,
+        to_y: 175.4,
+        to_z: 28.0,
+        to_qw: -0.96363,
+        to_qz: -0.267238,
+        cell: 0x01F6_022E,
+        x: 38.8634,
+        y: 1.405,
+        z: -0.063,
+        qw: 0.365892,
+        qz: -0.930657,
+        restrictions: PortalBitmask::Unrestricted as u32,
+        ..hotel.clone()
+    };
+    [cave, surface, hotel, way_out, dungeon, out_of_dungeon]
 }
 
 /// The columns of `portal_definitions`, apart from `temporary`.

@@ -64,9 +64,11 @@ const FLOUR: u32 = 4761;
 /// TODO: What the server doesn't support yet:
 /// - the Calling Stone, which was only for someone in the Training Academy
 /// - Blackmoor's Favor or Asheron's Benediction, which is a gem that casts a spell
-/// - what Fletching, Alchemy, Lockpick, Summoning and Void Magic came with
+/// - what Fletching, Alchemy, Summoning and Void Magic came with
 /// - the tools for the armor of Gearknights
 /// - what Olthoi spit with: Salivatory Goo and Saliva Invigorators
+///
+/// TODO: What Lockpick came with, as lockpicks work by now.
 pub(crate) fn starting(heritage: u32, skills: &Skills) -> Vec<NewItem> {
     let heritage = u8::try_from(heritage).ok();
     let heritage = heritage.and_then(|it| HeritageGroup::try_from(it).ok());

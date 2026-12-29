@@ -22,6 +22,7 @@ use gromnie_server_core::looks;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::rooms;
 use gromnie_server_core::store::{MemoryStore, Store, StoreError};
+use gromnie_server_core::tickets::{Logins, TicketChecker};
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
 use gromnie_server_core::{fixtures, monsters, npcs, portals};
 use tokio::sync::OnceCell;
@@ -39,6 +40,12 @@ pub(crate) const BINDING: &str = "WORLD_OBJECT";
 
 /// There is one world, so there is one object.
 pub(crate) const NAME: &str = "world";
+
+/// Who can make login tickets, and what they call this server. See `wrangler.toml`.
+const TICKET_KEY: &str = "TICKET_KEY";
+const TICKET_SERVER: &str = "TICKET_SERVER";
+/// "off" to only take tickets.
+const PASSWORDS: &str = "PASSWORDS";
 
 /// How long a client can take to log in. Otherwise datagrams from someone else
 /// could keep us waiting forever.
@@ -61,6 +68,7 @@ pub struct WorldObject {
     store: AssertUnwindSafe<OnceCell<Arc<dyn Store>>>,
     /// After a panic, nobody can log in until the object restarts at worst.
     passwords: AssertUnwindSafe<Arc<Passwords>>,
+    logins: Logins,
 }
 
 impl DurableObject for WorldObject {
@@ -68,6 +76,7 @@ impl DurableObject for WorldObject {
         let (burst, interval) = LOGIN_CHECKS;
         let passwords = Passwords::inline().with_pace(burst, interval, now);
         Self {
+            logins: logins(&env),
             env,
             world: Arc::new(World::new()),
             store: AssertUnwindSafe(OnceCell::new()),
@@ -88,15 +97,46 @@ impl DurableObject for WorldObject {
         relay::accept(&server)?;
         let world = self.world.clone();
         let passwords = self.passwords.clone();
+        let logins = self.logins.clone();
         // This socket keeps the object in memory, and the world with it.
         spawn_local(async move {
-            if let Err(err) = serve(&server, store, world, passwords).await {
+            if let Err(err) = serve(&server, store, world, passwords, logins).await {
                 console_log!("gromnie-server: connection failed: {err}");
             }
             // It may already be closed.
             let _ = server.close::<&str>(None, None);
         });
         Response::from_websocket(client)
+    }
+}
+
+fn read(env: &Env, name: &str) -> Option<String> {
+    env.var(name).ok().map(|value| value.to_string())
+}
+
+/// If a variable is wrong, whatever it's about is off.
+fn logins(env: &Env) -> Logins {
+    let logins = Logins {
+        passwords: read(env, PASSWORDS).is_none_or(|value| value == "on"),
+        tickets: ticket_checker(env),
+    };
+    if !logins.passwords && logins.tickets.is_none() {
+        console_log!("gromnie-server: passwords and login tickets are off, so nobody can log in");
+    }
+    logins
+}
+
+fn ticket_checker(env: &Env) -> Option<Arc<TicketChecker>> {
+    let (server, key) = match (read(env, TICKET_SERVER), read(env, TICKET_KEY)) {
+        (None, None) => return None,
+        (server, key) => (server.unwrap_or_default(), key.unwrap_or_default()),
+    };
+    match TicketChecker::new(&server, key.split_whitespace()) {
+        Ok(checker) => Some(Arc::new(checker)),
+        Err(err) => {
+            console_log!("gromnie-server: login tickets are off: {err}");
+            None
+        }
     }
 }
 
@@ -128,6 +168,7 @@ async fn serve(
     store: Arc<dyn Store>,
     world: Arc<World>,
     passwords: Arc<Passwords>,
+    logins: Logins,
 ) -> Result<()> {
     let mut events = socket.events()?;
     let connect = {
@@ -141,6 +182,7 @@ async fn serve(
                 // one would be a separate flow that can't share this
                 // connection.
                 .without_world_port()
+                .with_logins(logins.clone())
         }
     };
     let connection = tokio::select! {

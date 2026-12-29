@@ -18,7 +18,7 @@ const MAX_REPORTS_BY_ACCOUNT: usize = 5;
 /// How many reports moderators get to read.
 pub const RECENT_REPORTS: usize = 10;
 
-fn table(prefix: Option<&str>, name: &str) -> String {
+pub(crate) fn table(prefix: Option<&str>, name: &str) -> String {
     prefix.map_or(name.into(), |prefix| format!("{prefix}.{name}"))
 }
 

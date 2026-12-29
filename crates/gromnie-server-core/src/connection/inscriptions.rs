@@ -23,12 +23,15 @@ use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::requirements::Requirement;
 use crate::items::{Definition, Own, Stack, Weapon, is_item_id};
+use crate::lockpicks;
 use crate::protocol;
 use crate::world::{ItemSpells, Presence};
 
 /// The layer of a spell that works on the item now: the highest bit of the whole number, as in
 /// the captures.
 const WORKS: u16 = 0x8000;
+/// What retail sent about every lockpick, without saying what it adds to the skill.
+const LOCKPICK_PERCENT: i32 = 100;
 /// What retail said about using every scroll.
 const READ: &str = "Use this item to attempt to learn its spell.";
 
@@ -75,6 +78,7 @@ pub(super) struct ItemSheet {
     pub(super) uses: Option<(u16, u16)>,
     /// What it does for whoever heals someone with it.
     pub(super) kit: Option<Kit>,
+    pub(super) is_lockpick: bool,
     pub(super) inscription: Option<Inscription>,
     /// `BondedStatus` and `AttunedStatus`
     pub(super) bonded: Option<u8>,
@@ -236,6 +240,12 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     if let Some(kit) = &sheet.kit {
         ints.push((PropertyInt::BoostValue, int(kit.bonus)));
+    }
+    if sheet.is_lockpick {
+        ints.push((
+            PropertyInt::AppraisalLockpickSuccessPercent,
+            LOCKPICK_PERCENT,
+        ));
     }
     if let Some(armor) = &sheet.armor {
         let more = sheet.working.as_ref().map_or(0, |working| working.armor);
@@ -487,6 +497,7 @@ impl Connection {
             pages: book.map(|book| (book.pages.len() as u32, book.max_pages)),
             uses: stack.uses(),
             kit: Kit::of(&stack.definition),
+            is_lockpick: lockpicks::bonus(&stack.definition).is_some(),
             inscription,
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,

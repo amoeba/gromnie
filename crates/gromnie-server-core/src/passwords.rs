@@ -99,6 +99,13 @@ impl Passwords {
         self.run(move || hash(&password)).await
     }
 
+    /// Hash a password that nobody knows, for an account that doesn't need one.
+    pub(crate) async fn hash_unknown(&self) -> Result<String, StoreError> {
+        let mut password = [0; 16];
+        getrandom::fill(&mut password).map_err(failed)?;
+        self.hash(&u128::from_ne_bytes(password).to_string()).await
+    }
+
     /// Whether `hash` is of this password.
     pub(crate) async fn verify(&self, password: &str, hash: String) -> Result<bool, StoreError> {
         let password = password.to_string();

@@ -40,7 +40,8 @@ pub(crate) const PATHWARDEN_LOCK: &str = "pathwardenchestkey";
 /// What makes a fixture a chest, as it's stored.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ChestRecord {
-    /// It opens with keys for the same, see `Definition::unlocks`. It always locks again.
+    /// It opens with keys for the same, see `Definition::unlocks`, or with a lockpick. It always
+    /// locks again.
     pub lock: String,
     /// How hard it is to pick the lock.
     pub resistance: u32,
@@ -132,6 +133,26 @@ pub(crate) fn temporary() -> ChestRecord {
             one(4616),  // Great Mana Charge
             one(40439), // Robe
             one(41513), // Trinket
+        ],
+    }
+}
+
+/// The sarcophagus in the Holtburg Dungeon. No key is for that name, which is ACE's.
+///
+/// TODO: Retail filled it with random treasure. This is what was in it one time in the captures.
+pub(crate) fn temporary_sarcophagus() -> ChestRecord {
+    ChestRecord {
+        lock: "nokey".into(),
+        resistance: 20,
+        contents: vec![
+            ContentRecord {
+                item: 273, // Pyreal
+                amount: 19,
+            },
+            ContentRecord {
+                item: 2596, // Doublet
+                amount: 1,
+            },
         ],
     }
 }

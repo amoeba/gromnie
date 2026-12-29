@@ -158,6 +158,10 @@ pub(crate) fn temporary() -> ShopRecord {
             686, // Copper Scarab
             // For those of level IV
             688, // Silver Scarab
+            // Shopkeeper Renald the Elder sells the first of these in ACE-World, and Gemm the
+            // Smith both.
+            513, // Plain Lockpick
+            514, // Excellent Lockpick
         ],
     }
 }

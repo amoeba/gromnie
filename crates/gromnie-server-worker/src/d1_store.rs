@@ -23,6 +23,7 @@ use gromnie_server_core::items::inscriptions::{self, Inscription};
 use gromnie_server_core::items::placements::{self, PlacementRecord};
 use gromnie_server_core::items::store::{self as item_store, ContainedItem, Moved, MovedRow};
 use gromnie_server_core::items::{Definition, GroundRow, ItemRecord, Move, NewItem, definitions};
+use gromnie_server_core::links;
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::LookTable;
@@ -747,6 +748,56 @@ impl Store for D1Store {
             let added: Option<String> = SendFuture::new(stmt.first(Some("name")))
                 .await
                 .map_err(err)?;
+            Ok(added.is_some())
+        })
+    }
+
+    fn create_linked_account<'a>(
+        &'a self,
+        name: &'a str,
+        password_hash: &'a str,
+        created_at: f64,
+        did: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let statements = links::create_account(None, name, password_hash, created_at, did);
+            SendFuture::new(self.run(statements)).await
+        })
+    }
+
+    fn get_did<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let stmt = self.auth.prepare(links::get_did(None));
+            let stmt = stmt.bind(&[JsValue::from_str(account)]).map_err(err)?;
+            SendFuture::new(stmt.first(Some("did"))).await.map_err(err)
+        })
+    }
+
+    fn use_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        expires: f64,
+        forget: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let old = self
+                .auth
+                .prepare("DELETE FROM used_tickets WHERE expires <= ?")
+                .bind(&[JsValue::from_f64(forget)])
+                .map_err(err)?;
+            SendFuture::new(old.run()).await.map_err(err)?;
+            let stmt = self
+                .auth
+                .prepare(
+                    "INSERT OR IGNORE INTO used_tickets (id, expires) VALUES (?, ?) RETURNING id",
+                )
+                .bind(&[JsValue::from_str(id), JsValue::from_f64(expires)])
+                .map_err(err)?;
+            let added: Option<String> =
+                SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
             Ok(added.is_some())
         })
     }

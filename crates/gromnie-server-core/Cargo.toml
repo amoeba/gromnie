@@ -11,6 +11,8 @@ crate-type = ["rlib"]
 [dependencies]
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 asheron-rs.workspace = true
+base64ct = { version = "1.8", features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
 getrandom = "0.4.2"
 serde.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }

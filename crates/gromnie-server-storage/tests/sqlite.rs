@@ -36,6 +36,66 @@ async fn accounts_are_created_once_and_remembered() {
 }
 
 #[tokio::test]
+async fn tickets_are_used_once_until_they_can_be_forgotten() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        assert!(store.use_ticket("a", 100.0, 50.0).await.unwrap());
+        assert!(store.use_ticket("b", 200.0, 50.0).await.unwrap());
+        assert!(!store.use_ticket("a", 100.0, 99.0).await.unwrap());
+        assert!(store.use_ticket("a", 100.0, 100.0).await.unwrap());
+        assert!(!store.use_ticket("b", 200.0, 100.0).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn accounts_belong_to_an_identity() {
+    let sqlite = gromnie_server_storage::SqliteStore::in_memory().unwrap();
+    // What the operator does isn't in the trait.
+    let link = |account: &str, did: &str| sqlite.link_account(account, did).unwrap();
+    check_links(&sqlite, link, |account| {
+        sqlite.unlink_account(account).unwrap()
+    })
+    .await;
+    let memory = MemoryStore::new();
+    let link = |account: &str, did: &str| memory.link_account(account, did).unwrap();
+    check_links(&memory, link, |account| {
+        memory.unlink_account(account).unwrap()
+    })
+    .await;
+}
+
+async fn check_links(
+    store: &dyn Store,
+    link: impl Fn(&str, &str) -> bool,
+    unlink: impl Fn(&str) -> bool,
+) {
+    const DID: &str = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
+    let did = async |account| store.get_did(account).await.unwrap();
+    store.create_account("bob", "pw", 1.0).await.unwrap();
+    for (account, is_new) in [("bob", false), ("ann", true), ("ann", false)] {
+        let added = store.create_linked_account(account, "hash", 2.0, DID);
+        assert_eq!(added.await.unwrap(), is_new, "{account}");
+    }
+    assert_eq!(did("ann").await.as_deref(), Some(DID));
+    assert_eq!(did("bob").await, None);
+    assert_eq!(did("Ann").await, None);
+    let bob = store.get_account("bob").await.unwrap().unwrap();
+    assert_eq!(bob.password_hash, "pw");
+
+    assert!(link("bob", DID));
+    assert_eq!(did("bob").await.as_deref(), Some(DID));
+    assert!(link("bob", "did:web:example.org"));
+    assert_eq!(did("bob").await.as_deref(), Some("did:web:example.org"));
+    assert!(!link("nobody", DID));
+    assert_eq!(did("nobody").await, None);
+    assert!(unlink("bob"));
+    assert!(!unlink("bob"));
+    assert_eq!(did("bob").await, None);
+}
+
+#[tokio::test]
 async fn characters_are_listed_in_id_order() {
     for store in [
         Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,

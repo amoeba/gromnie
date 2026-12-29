@@ -13,7 +13,14 @@ cargo run -- --host localhost --account me < ticket.txt
 It launches the client that's selected in alembic's settings, with the DLL that's selected for
 it, such as Decal's. `--client NAME` picks another one.
 
-gromnie-server doesn't take tickets yet, so for now the login is refused.
+gromnie-server takes [signed tickets](../../docs/server/experiments.md#signed-tickets). To try
+it with one that you made yourself, run this from the root of the repository:
+
+```bash
+cargo run -p gromnie-server -- make-ticket --key ticket.key --server localhost \
+  --did did:web:me.example.org me |
+  cargo run --manifest-path experiments/ticket-launcher/Cargo.toml -- --host localhost --account me
+```
 
 ## Setup
 

@@ -22,8 +22,16 @@ const NOTHING_DONE: &str = "The server couldn't do that, so nothing changed. Try
 
 /// Why someone can't log in.
 pub(super) enum Refusal {
+    /// With why, for the log.
+    Mistake(Mistake, String),
     Banned(Sanction),
     Unavailable(StoreError),
+}
+
+impl From<StoreError> for Refusal {
+    fn from(err: StoreError) -> Self {
+        Self::Unavailable(err)
+    }
 }
 
 /// Why there's no telling whom a name is about.
@@ -50,12 +58,17 @@ impl Connection {
         if let Some(presence) = self.presence.take() {
             presence.leave((self.now_fn)());
         }
-        self.login = None;
-        self.flow.role = Role::Player;
+        self.log_out();
         self.flow.phase = Phase::Over;
     }
 
-    /// Log in to `account`, whose password was right.
+    /// Undo `log_in`.
+    pub(super) fn log_out(&mut self) {
+        self.login = None;
+        self.flow.role = Role::Player;
+    }
+
+    /// Log in to `account`, whose password or ticket was right.
     pub(super) async fn log_in(&mut self, account: &str) -> Result<(), Refusal> {
         // Whoever bans the account from here on also ends this connection, and
         // earlier bans are in the store.
@@ -94,11 +107,21 @@ impl Connection {
         self.build_ui_message(OPCODE_LOGIN_ACCOUNT_BOOTED, &payload)
     }
 
-    /// Tell a client why it can't log in, as ACE does.
+    /// Tell a client why it can't log in, as ACE does. The texts about tickets
+    /// are our own.
     pub(super) fn build_mistake(&mut self, mistake: Mistake) -> Vec<Vec<u8>> {
         match mistake {
             Mistake::WrongPassword => self.build_account_booted(
                 " because the password entered for this account was not correct",
+            ),
+            Mistake::BadTicket => self.build_account_booted(
+                " because the login ticket isn't valid, has expired or was used before",
+            ),
+            Mistake::NotLinked => self.build_account_booted(
+                " because the account name is taken, and isn't linked to your identity",
+            ),
+            Mistake::PasswordsOff => self.build_account_booted(
+                " because this server doesn't take passwords. Start the game with its launcher instead",
             ),
             Mistake::NoPassword => self.build_character_error(CharacterErrorType::AccountInvalid),
         }
