@@ -38,7 +38,7 @@ Decided by the maintainer on 2026-12-28:
 | Sign-in service | [Web sign-in](#sign-in-service) for many servers, and a ticket for whoever signed in | A basic one runs at `ac.treestats.net` |
 | Public sheets | The server signs a [basic sheet](#character-sheets), and the service publishes and shows it | Done, for everyone who allows it. The maintainer brought it into scope on 2026-12-29 |
 | Control over sheets | Signing in on the website, and choosing what's public, private or not published | Done |
-| Overview | Which servers there are, how many accounts and public characters they have, and lists of those | Next |
+| Overview | Which servers there are, how many accounts and public characters they have, and lists of those | Done |
 | Copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
 
@@ -146,7 +146,10 @@ player's account if they allowed it, and [shows the public ones](../../experimen
   since 2026-12-01. That controls who can read them, but it isn't encryption: the player's provider
   still can, and so can the sign-in service.
 
-Missing: when the test server starts over, the records of its old characters stay.
+**Reports:** when the server starts and every 15 minutes, it also signs a small report: since when
+its shard database exists, and how many accounts it has. `--hide-accounts` leaves out the number.
+If the world began again since a sheet was signed, that character doesn't exist anymore, so the
+service hides it and deletes its record. That needs a new world to be a new shard database.
 
 ### Prototype
 

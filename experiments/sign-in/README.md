@@ -52,7 +52,8 @@ Both need the header `Authorization: Bearer SESSION`. A session works for all se
 after it was last used. Whoever has it can play as that person, so launchers have to keep it like a
 password. Signing out at the provider doesn't end it.
 
-`/servers` lists the servers as JSON.
+`/servers` lists the servers as JSON. The start page also shows how many accounts each has, if it
+tells, and how many public characters. `/servers/ID` lists those, up to 500.
 
 Players can also sign in on the site itself, at `/sign-in` without anything else. Their browser
 then gets a cookie, which can't get tickets, and a launcher's session can't open their account
@@ -100,6 +101,10 @@ one to `servers.json` as `record_key`. The server then starts with these:
 ```bash
 --publish-to https://ac.treestats.net --publish-as did:web:ac.treestats.net:servers:ID --record-key FILE
 ```
+
+The server also reports when its world began, at `/reports`. After it starts over, such as our test
+server on each restart, the service hides the characters from before and deletes their records. If a
+provider can't be reached, it tries again after each report.
 
 The service hosts the DID document of each such server at `/servers/ID/did.json`, so anyone can
 check the signatures.

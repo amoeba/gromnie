@@ -1,4 +1,4 @@
-//! Sends character sheets to a site that publishes them.
+//! Sends character sheets to a site that publishes them, and reports about the server.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use gromnie_server_core::links::check_did;
 use gromnie_server_core::sheets::{Owned, Sheets};
-use gromnie_server_sheets::{Key, PATH, Submission};
+use gromnie_server_sheets::{Key, PATH, REPORTS_PATH, Report, Submission};
+use gromnie_server_storage::SqliteStore;
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -16,38 +17,105 @@ const MAX_WAITING: usize = 1_000;
 /// The site asks the player's provider before it answers.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Returns what takes the sheets. They're sent one after the other, so that an older one can't
-/// overtake a newer one.
-pub fn start(site: &str, server: String, key: &Path) -> Result<Sheets, String> {
-    check_did(&server)?;
-    let secret = std::fs::read_to_string(key)
-        .map_err(|err| format!("couldn't read {}: {err}", key.display()))?;
-    let key = Key::from_secret(&secret)?;
-    let url = format!("{}{PATH}", site.trim_end_matches('/'));
-    let url = reqwest::Url::parse(&url).map_err(|err| format!("{site:?} is no URL: {err}"))?;
-    let http = reqwest::Client::builder()
-        .timeout(PATIENCE)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|err| format!("couldn't get ready to send sheets: {err}"))?;
+/// How often the server reports.
+const REPORT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-    let (tx, mut rx) = mpsc::channel::<Owned>(MAX_WAITING);
-    tokio::spawn(async move {
-        let mut last = 0;
-        while let Some(owned) = rx.recv().await {
-            // The site only takes newer ones, so two can't have the same time.
-            last = now_secs().max(last + 1);
-            let id = owned.sheet.character_id;
-            if let Err(err) = send(&http, &url, &server, &key, last, owned).await {
-                warn!("couldn't send the sheet of character {id}: {err}");
+/// Where this sends things, and as whom.
+#[derive(Clone)]
+pub struct Site {
+    http: reqwest::Client,
+    url: reqwest::Url,
+    /// The DID that the site has for this server.
+    server: String,
+    key: Arc<Key>,
+}
+
+impl Site {
+    pub fn new(url: &str, server: String, key: &Path) -> Result<Self, String> {
+        check_did(&server)?;
+        let secret = std::fs::read_to_string(key)
+            .map_err(|err| format!("couldn't read {}: {err}", key.display()))?;
+        let key = Arc::new(Key::from_secret(&secret)?);
+        let parsed = reqwest::Url::parse(url.trim_end_matches('/'));
+        let url = parsed.map_err(|err| format!("{url:?} is no URL: {err}"))?;
+        let http = reqwest::Client::builder()
+            .timeout(PATIENCE)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|err| format!("couldn't get ready to send sheets: {err}"))?;
+        Ok(Self {
+            http,
+            url,
+            server,
+            key,
+        })
+    }
+
+    /// Returns what takes the sheets. They're sent one after the other, so that an older one
+    /// can't overtake a newer one.
+    pub fn sheets(&self) -> Sheets {
+        let (tx, mut rx) = mpsc::channel::<Owned>(MAX_WAITING);
+        let site = self.clone();
+        tokio::spawn(async move {
+            let mut last = 0;
+            while let Some(owned) = rx.recv().await {
+                // The site only takes newer ones, so two can't have the same time.
+                last = now_secs().max(last + 1);
+                let id = owned.sheet.character_id;
+                if let Err(err) = site.send_sheet(last, owned).await {
+                    warn!("couldn't send the sheet of character {id}: {err}");
+                }
             }
+        });
+        Arc::new(move |owned| {
+            if tx.try_send(owned).is_err() {
+                warn!("too many character sheets are waiting, so one is lost");
+            }
+        })
+    }
+
+    async fn send_sheet(&self, snapshot: u64, Owned { did, sheet }: Owned) -> Result<(), String> {
+        let submission = Submission::sign(sheet, &did, &self.server, snapshot, &self.key);
+        let submission = submission.map_err(|err| err.to_string())?;
+        self.send(PATH, &serde_json::json!(submission)).await
+    }
+
+    /// Report now and then. Only say how many accounts there are with `count_accounts`.
+    pub fn report(&self, store: Arc<SqliteStore>, count_accounts: bool) {
+        let site = self.clone();
+        tokio::spawn(async move {
+            let mut times = tokio::time::interval(REPORT_INTERVAL);
+            loop {
+                times.tick().await;
+                if let Err(err) = site.send_report(&store, count_accounts).await {
+                    warn!("couldn't send a report: {err}");
+                }
+            }
+        });
+    }
+
+    async fn send_report(&self, store: &SqliteStore, count_accounts: bool) -> Result<(), String> {
+        let summary = store.summary().map_err(|err| err.to_string())?;
+        let report = Report {
+            since: summary.since,
+            accounts: count_accounts.then_some(summary.accounts),
+            snapshot: now_secs(),
+        };
+        let signed = report.sign(&self.server, &self.key);
+        let signed = signed.map_err(|err| err.to_string())?;
+        self.send(REPORTS_PATH, &signed).await
+    }
+
+    async fn send(&self, path: &str, body: &serde_json::Value) -> Result<(), String> {
+        let url = format!("{}{path}", self.url.as_str().trim_end_matches('/'));
+        let answer = self.http.post(url).json(body).send().await;
+        let answer = answer.map_err(|err| err.to_string())?;
+        if answer.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("the site said {}", answer.status()))
         }
-    });
-    Ok(Arc::new(move |owned| {
-        if tx.try_send(owned).is_err() {
-            warn!("too many character sheets are waiting, so one is lost");
-        }
-    }))
+    }
 }
 
 fn now_secs() -> u64 {
@@ -55,23 +123,4 @@ fn now_secs() -> u64 {
         .elapsed()
         .unwrap_or_default()
         .as_secs()
-}
-
-async fn send(
-    http: &reqwest::Client,
-    url: &reqwest::Url,
-    server: &str,
-    key: &Key,
-    snapshot: u64,
-    Owned { did, sheet }: Owned,
-) -> Result<(), String> {
-    let submission = Submission::sign(sheet, &did, server, snapshot, key);
-    let submission = submission.map_err(|err| err.to_string())?;
-    let answer = http.post(url.clone()).json(&submission).send();
-    let answer = answer.await.map_err(|err| err.to_string())?;
-    if answer.status().is_success() {
-        Ok(())
-    } else {
-        Err(format!("the site said {}", answer.status()))
-    }
 }

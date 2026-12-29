@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use common::{TestServer, temp_data_dir};
 use gromnie_client::api::GromnieClient;
-use gromnie_server_sheets::{PublicKey, Submission};
+use gromnie_server_sheets::{PublicKey, Report, Submission};
+
+type Requests = tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>;
 
 const DID: &str = "did:web:bob.example.org";
 const SERVER: &str = "did:web:site.example.org:servers:here";
@@ -78,10 +80,10 @@ async fn play(server: &TestServer, account: &str) {
     client.disconnect().await.expect("disconnect");
 }
 
-#[tokio::test]
-async fn a_linked_character_is_sent_when_it_leaves() {
+/// Start a server that sends its sheets and reports to the site that this returns.
+fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
     let site = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dir = temp_data_dir("sheets");
+    let dir = temp_data_dir(tag);
     let key_file = dir.join("record.key");
     let key_file = key_file.to_str().unwrap();
     let public = operator(&dir, &["make-record-key", key_file]);
@@ -93,8 +95,36 @@ async fn a_linked_character_is_sent_when_it_leaves() {
         "--record-key",
         key_file,
     ];
-    let args = args.map(String::from).to_vec();
-    let server = TestServer::spawn_with_args("sheets", Some(dir), args);
+    let args = args.iter().chain(more).map(|it| it.to_string()).collect();
+    let server = TestServer::spawn_with_args(tag, Some(dir), args);
+    // A thread of its own doesn't keep the test from ending.
+    let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for request in site.incoming().filter_map(|stream| answer(stream.unwrap())) {
+            let _ = tx.send(request);
+        }
+    });
+    (server, PublicKey::parse(&public).unwrap(), requests)
+}
+
+/// The body of the next request to `path`.
+async fn next(requests: &mut Requests, path: &str) -> Vec<u8> {
+    let wanted = format!("POST {path} HTTP/1.1");
+    let found = async {
+        loop {
+            let (first, body) = requests.recv().await.unwrap();
+            if first == wanted {
+                return body;
+            }
+        }
+    };
+    let found = tokio::time::timeout(Duration::from_secs(20), found).await;
+    found.expect("a request in time")
+}
+
+#[tokio::test]
+async fn a_linked_character_is_sent_when_it_leaves() {
+    let (server, key, mut requests) = publishing("sheets", &[]);
 
     // Nobody hears of Ann, who isn't linked.
     play(&server, "Ann").await;
@@ -103,21 +133,25 @@ async fn a_linked_character_is_sent_when_it_leaves() {
     operator(&server.dir, &["link-account", "bob", DID]);
     play(&server, "Bob").await;
 
-    // A thread of its own doesn't keep the test from ending.
-    let (tx, received) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let request = site.incoming().find_map(|stream| answer(stream.unwrap()));
-        let _ = tx.send(request.unwrap());
-    });
-    let received = tokio::time::timeout(Duration::from_secs(20), received).await;
-    let (first, body) = received.expect("a sheet in time").unwrap();
-    assert_eq!(first, "POST /characters HTTP/1.1");
-
+    let body = next(&mut requests, "/characters").await;
     let submission: Submission = serde_json::from_slice(&body).unwrap();
-    let key = PublicKey::parse(&public).unwrap();
     let checked = submission.check(SERVER, &key).await.unwrap();
     assert_eq!(submission.did, DID);
     assert_eq!(checked.sheet.name, "Bob");
     assert_eq!(checked.sheet.level, 2, "from what new characters get");
     assert_eq!(checked.sheet.attributes.len(), 6);
+}
+
+#[tokio::test]
+async fn the_server_reports_when_it_starts() {
+    let (_server, key, mut requests) = publishing("reports", &[]);
+    let signed = serde_json::from_slice(&next(&mut requests, "/reports").await).unwrap();
+    let report = Report::check(&signed, SERVER, &key).await.unwrap();
+    assert_eq!(report.accounts, Some(0));
+    assert!(report.since > 0 && report.since <= report.snapshot);
+
+    let (_server, key, mut requests) = publishing("uncounted", &["--hide-accounts"]);
+    let signed = serde_json::from_slice(&next(&mut requests, "/reports").await).unwrap();
+    let report = Report::check(&signed, SERVER, &key).await.unwrap();
+    assert_eq!(report.accounts, None);
 }

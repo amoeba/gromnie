@@ -75,7 +75,8 @@ struct Args {
     /// https://ac.treestats.net, whenever a character leaves the world, and every 15
     /// minutes before that if it changed, or every 4 hours if not. It publishes those of
     /// players who allowed that. Sheets don't say what the account is called, where the
-    /// character is or what it carries
+    /// character is or what it carries. When the server starts and every 15 minutes, it also
+    /// tells the site since when its world exists, and how many accounts it has
     #[arg(
         long,
         value_name = "URL",
@@ -87,6 +88,10 @@ struct Args {
     /// The DID that the site has for this server. Its DID document has the public key
     #[arg(long, value_name = "DID", requires = "publish_to")]
     publish_as: Option<String>,
+
+    /// Don't tell the site how many accounts there are
+    #[arg(long, requires = "publish_to")]
+    hide_accounts: bool,
 
     /// The private key that signs those sheets, from `make-record-key`
     #[arg(long, value_name = "FILE", requires = "publish_to")]
@@ -475,9 +480,9 @@ async fn main() -> std::io::Result<()> {
         None => None,
     };
 
-    let sheets = match (args.publish_to, args.publish_as, args.record_key) {
-        (Some(site), Some(server), Some(key)) => match publisher::start(&site, server, &key) {
-            Ok(sheets) => Some(sheets),
+    let site = match (args.publish_to, args.publish_as, args.record_key) {
+        (Some(site), Some(server), Some(key)) => match publisher::Site::new(&site, server, &key) {
+            Ok(site) => Some(site),
             Err(err) => {
                 eprintln!("{err}");
                 std::process::exit(1);
@@ -505,10 +510,15 @@ async fn main() -> std::io::Result<()> {
         tracing::warn!("{notice}");
     }
 
+    let store = Arc::new(store);
+    if let Some(site) = &site {
+        site.report(store.clone(), !args.hide_accounts);
+    }
+
     server::run(server::ServerArgs {
         host: args.host,
         port: args.port,
-        store: Arc::new(store),
+        store,
         now: Arc::new(now_secs),
         log_fn: Arc::new(|msg: &str| tracing::info!(target: "gromnie_server", "{msg}")),
         idle_timeout: Duration::from_secs(args.idle_timeout_secs),
@@ -517,7 +527,7 @@ async fn main() -> std::io::Result<()> {
             passwords: !args.no_passwords,
             tickets,
         },
-        sheets,
+        sheets: site.map(|site| site.sheets()),
     })
     .await
 }

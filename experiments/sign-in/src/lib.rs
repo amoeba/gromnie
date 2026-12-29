@@ -27,10 +27,11 @@ pub mod sessions;
 
 use std::{sync::Arc, time::SystemTime};
 
+use anyhow::Result;
 use atproto_identity::validation::is_valid_handle;
 use axum::{
     Form, Json, Router,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -49,6 +50,9 @@ use crate::{
 
 /// How long someone can log in to the game with a ticket. The client starts in between.
 const TICKET_SECONDS: u64 = 120;
+
+/// How many characters the page of a server lists.
+const MAX_LISTED: u32 = 500;
 
 /// It ties a login to the browser that it began in, so that nobody can make someone else
 /// finish theirs. Browsers only take this name for the whole host, over HTTPS.
@@ -76,6 +80,7 @@ pub fn router<S: SignIn>(app: App<S>) -> Router {
     Router::new()
         .route("/", get(home::<S>))
         .route("/servers", get(servers::<S>))
+        .route("/servers/{server}", get(server::<S>))
         .route("/servers/{server}/did.json", get(publishing::document::<S>))
         .route(
             "/servers/{server}/characters/{name}",
@@ -84,6 +89,10 @@ pub fn router<S: SignIn>(app: App<S>) -> Router {
         .route(
             gromnie_server_sheets::PATH,
             post(publishing::take::<S>).layer(DefaultBodyLimit::max(publishing::MAX_BYTES)),
+        )
+        .route(
+            gromnie_server_sheets::REPORTS_PATH,
+            post(publishing::take_report::<S>).layer(DefaultBodyLimit::max(publishing::MAX_BYTES)),
         )
         .route("/client-metadata.json", get(metadata::<S>))
         .route("/sign-in", get(ask).post(begin::<S>))
@@ -125,8 +134,38 @@ pub(crate) fn error(status: StatusCode, text: &str) -> Response {
     (status, Html(pages::error(text))).into_response()
 }
 
-async fn home<S: SignIn>(State(app): Shared<S>) -> Html<String> {
-    Html(pages::home(&app.servers, &app.ticket_key.public()))
+/// What's known about a server.
+fn numbers<S: SignIn>(app: &App<S>, server: &Server) -> Result<pages::Numbers> {
+    let report = app.characters.report(&server.id)?;
+    Ok(pages::Numbers {
+        accounts: report.and_then(|it| it.accounts),
+        characters: app.characters.count_public(&server.id)?,
+        heard: report.map(|it| publishing::day(it.snapshot)),
+    })
+}
+
+async fn home<S: SignIn>(State(app): Shared<S>) -> Response {
+    let servers = app.servers.iter();
+    let servers: Result<Vec<_>> = servers.map(|it| Ok((it, numbers(&app, it)?))).collect();
+    match servers {
+        Ok(servers) => Html(pages::home(&servers, &app.ticket_key.public())).into_response(),
+        Err(err) => broken_page("list the servers", &err),
+    }
+}
+
+/// A page about a server, with its public characters.
+async fn server<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Response {
+    let Some(server) = app.servers.iter().find(|it| it.id == id) else {
+        return error(StatusCode::NOT_FOUND, "There's no such server here.");
+    };
+    let page = || {
+        let characters = app.characters.list_public(&id, MAX_LISTED)?;
+        anyhow::Ok(pages::server(server, &numbers(&app, server)?, &characters))
+    };
+    match page() {
+        Ok(page) => Html(page).into_response(),
+        Err(err) => broken_page("show a server", &err),
+    }
 }
 
 async fn servers<S: SignIn>(State(app): Shared<S>) -> Json<Vec<Server>> {

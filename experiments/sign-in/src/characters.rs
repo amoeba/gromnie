@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use gromnie_server_core::sheets::Sheet;
+use gromnie_server_sheets::Report;
 use rusqlite::{Connection, OptionalExtension, Params};
 use serde::Deserialize;
 use serde_json::Value;
@@ -69,19 +70,23 @@ pub struct Character {
     pub is_saved: bool,
     /// Where records of it can be, also those that should be gone.
     pub traces: Vec<Place>,
+    /// It doesn't exist anymore, as its server started over.
+    pub is_old: bool,
 }
 
 impl Character {
-    pub fn new(server: &str, sheet: &Sheet, place: Place) -> Self {
+    /// One whose sheet from `snapshot` isn't kept yet.
+    pub fn new(server: &str, sheet: &Sheet, snapshot: u64, place: Place) -> Self {
         Self {
             server: server.into(),
             id: sheet.character_id,
             name: sheet.name.clone(),
-            snapshot: 0,
+            snapshot: snapshot.saturating_sub(1),
             record: None,
             place,
             is_saved: false,
             traces: vec![],
+            is_old: false,
         }
     }
 
@@ -102,6 +107,15 @@ pub struct Player {
     pub handle: Option<String>,
     /// Where the sheets of new characters go.
     pub new: Place,
+}
+
+/// Whether a row of `characters` is from before its server started over.
+const IS_OLD: &str =
+    "(snapshot < coalesce((SELECT since FROM reports WHERE server = characters.server), 0))";
+
+/// Those of the server ?1 that everyone can see.
+fn public() -> String {
+    format!("server = ?1 AND place = 'public' AND record <> '' AND NOT {IS_OLD}")
 }
 
 /// Nothing in here can be left half done by a panic.
@@ -137,6 +151,7 @@ impl Characters {
             "CREATE TABLE IF NOT EXISTS grants (did TEXT PRIMARY KEY, refresh_token TEXT NOT NULL, dpop_key TEXT NOT NULL, private INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS players (did TEXT PRIMARY KEY, handle TEXT, new TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS characters (server TEXT NOT NULL, did TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE, snapshot INTEGER NOT NULL, record TEXT NOT NULL, place TEXT NOT NULL, is_saved INTEGER NOT NULL, is_public INTEGER NOT NULL, is_private INTEGER NOT NULL, PRIMARY KEY (server, did, id));
+             CREATE TABLE IF NOT EXISTS reports (server TEXT PRIMARY KEY, since INTEGER NOT NULL, accounts INTEGER, snapshot INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS characters_by_name ON characters (server, name);",
         )?;
         Ok(Self {
@@ -263,15 +278,81 @@ impl Characters {
         Ok(())
     }
 
+    /// Forget one that doesn't exist anymore, and has no records left.
+    pub fn forget(&self, did: &str, character: &Character) -> Result<()> {
+        let sql = "DELETE FROM characters WHERE server = ?1 AND did = ?2 AND id = ?3";
+        let row = (&character.server, did, character.id);
+        lock(&self.database).execute(sql, row)?;
+        Ok(())
+    }
+
+    /// Whose characters don't exist anymore, but have records that this can still delete.
+    pub fn owners_of_old(&self) -> Result<Vec<String>> {
+        let old = self.select("is_old AND did IN (SELECT did FROM grants)", ())?;
+        let mut dids: Vec<_> = old.into_iter().map(|(did, _)| did).collect();
+        dids.sort();
+        dids.dedup();
+        Ok(dids)
+    }
+
+    /// What a server told last.
+    pub fn report(&self, server: &str) -> Result<Option<Report>> {
+        let sql = "SELECT since, accounts, snapshot FROM reports WHERE server = ?1";
+        let database = lock(&self.database);
+        let found = database.query_row(sql, [server], |row| {
+            let columns: (i64, Option<i64>, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            Ok(columns)
+        });
+        let Some((since, accounts, snapshot)) = found.optional()? else {
+            return Ok(None);
+        };
+        Ok(Some(Report {
+            since: since.try_into()?,
+            accounts: accounts.map(TryInto::try_into).transpose()?,
+            snapshot: snapshot.try_into()?,
+        }))
+    }
+
+    /// Keep a report, unless there's a newer one.
+    pub fn save_report(&self, server: &str, report: &Report) -> Result<()> {
+        let sql = "INSERT INTO reports (server, since, accounts, snapshot) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (server) DO UPDATE SET since = excluded.since, accounts = excluded.accounts, snapshot = excluded.snapshot WHERE excluded.snapshot > snapshot";
+        let accounts = report.accounts.map(i64::try_from).transpose()?;
+        let row = (
+            server,
+            i64::try_from(report.since)?,
+            accounts,
+            i64::try_from(report.snapshot)?,
+        );
+        lock(&self.database).execute(sql, row)?;
+        Ok(())
+    }
+
     /// The newest public one with this name, in any case, and whose it is.
     pub fn find(&self, server: &str, name: &str) -> Result<Option<(String, Character)>> {
-        let wanted = "server = ?1 AND name = ?2 AND place = 'public' AND record <> '' ORDER BY snapshot DESC LIMIT 1";
-        Ok(self.select(wanted, (server, name))?.pop())
+        let wanted = format!("{} AND name = ?2 ORDER BY snapshot DESC LIMIT 1", public());
+        Ok(self.select(&wanted, (server, name))?.pop())
+    }
+
+    pub fn count_public(&self, server: &str) -> Result<u32> {
+        let sql = format!("SELECT count(*) FROM characters WHERE {}", public());
+        Ok(lock(&self.database).query_row(&sql, [server], |row| row.get(0))?)
+    }
+
+    /// The names and levels of the public ones with the highest levels.
+    pub fn list_public(&self, server: &str, most: u32) -> Result<Vec<(String, u32)>> {
+        let sql = format!(
+            "SELECT name, json_extract(record, '$.level') AS level FROM characters WHERE {} ORDER BY level DESC, name LIMIT ?2",
+            public()
+        );
+        let database = lock(&self.database);
+        let mut query = database.prepare(&sql)?;
+        let found = query.query_map((server, most), |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     fn select(&self, wanted: &str, values: impl Params) -> Result<Vec<(String, Character)>> {
         let sql = format!(
-            "SELECT did, server, id, name, snapshot, record, place, is_saved, is_public, is_private FROM characters WHERE {wanted}"
+            "SELECT did, server, id, name, snapshot, record, place, is_saved, is_public, is_private, {IS_OLD} AS is_old FROM characters WHERE {wanted}"
         );
         let database = lock(&self.database);
         let mut query = database.prepare(&sql)?;
@@ -298,6 +379,7 @@ impl Characters {
                 place: Place::from_name(&place).context("no such place")?,
                 is_saved: row.get(7)?,
                 traces,
+                is_old: row.get(10)?,
             };
             found.push((row.get(0)?, character));
         }
@@ -307,7 +389,31 @@ impl Characters {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_list_that_is_cut_has_the_highest_levels() {
+        let characters = Characters::in_memory().unwrap();
+        for (id, level) in [(1, 5), (2, 80), (3, 30)] {
+            let character = Character {
+                server: "here".into(),
+                id,
+                name: format!("Bob {id}"),
+                snapshot: 1,
+                record: Some(json!({"level": level})),
+                place: Place::Public,
+                is_saved: true,
+                traces: vec![Place::Public],
+                is_old: false,
+            };
+            characters.save("did:web:bob", &character).unwrap();
+        }
+        let listed = characters.list_public("here", 2).unwrap();
+        assert_eq!(listed, [("Bob 2".into(), 80), ("Bob 3".into(), 30)]);
+        assert_eq!(characters.count_public("here").unwrap(), 3);
+    }
 
     #[test]
     fn a_file_from_an_older_version_starts_over_once() {
