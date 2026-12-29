@@ -154,15 +154,20 @@ fn numbers<S: SignIn>(app: &App<S>, server: &Server) -> Result<pages::Numbers> {
     })
 }
 
-async fn home<S: SignIn>(State(app): Shared<S>) -> Response {
+async fn home<S: SignIn>(State(app): Shared<S>, headers: HeaderMap) -> Response {
     let servers = app.servers.all().and_then(|servers| {
         let servers = servers.into_iter();
         let numbered = servers.map(|it| numbers(&app, &it).map(|numbers| (it, numbers)));
         numbered.collect::<Result<Vec<_>>>()
     });
-    match servers {
-        Ok(servers) => Html(pages::home(&servers, &app.ticket_key.public())).into_response(),
-        Err(err) => broken_page("list the servers", &err),
+    let shown = servers.and_then(|servers| {
+        let visitor = account::card(&app, &headers)?;
+        let key = app.ticket_key.public();
+        Ok(pages::home(&servers, &key, visitor.as_ref()))
+    });
+    match shown {
+        Ok(page) => Html(page).into_response(),
+        Err(err) => broken_page("show the start page", &err),
     }
 }
 

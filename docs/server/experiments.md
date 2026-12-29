@@ -13,6 +13,10 @@ uses. The server could then publish signed records of their characters to the pl
 data server (PDS), where armory sites and other servers can read them. They'd also outlast the
 game server.
 
+**The names can still change.** That's hosts such as `ac.treestats.net`, record types such as
+`net.treestats.ac.character`, and server identities. Only the domain `treestats.net` is certain.
+[#672](https://github.com/amoeba/gromnie/issues/672) lists them, and what changing each one takes.
+
 Decided by the maintainer on 2026-12-28:
 
 - Linking is optional. Local accounts stay the default.
