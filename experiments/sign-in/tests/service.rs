@@ -193,6 +193,10 @@ fn service() -> Router {
 }
 
 fn service_with(key: &Key, sign_in: Fake) -> Router {
+    moderated_by(&[], key, sign_in)
+}
+
+fn moderated_by(moderators: &[&str], key: &Key, sign_in: Fake) -> Router {
     let list = json!([{
         "id": "here", "name": "<Here>", "host": "play.example.org", "port": 9000,
         "record_key": key.public().unwrap().to_string(),
@@ -209,6 +213,7 @@ fn service_with(key: &Key, sign_in: Fake) -> Router {
         sessions: Sessions::in_memory().unwrap(),
         visits: Sessions::in_memory().unwrap(),
         characters: Characters::in_memory().unwrap(),
+        moderators: moderators.iter().map(|it| (*it).into()).collect(),
     };
     router(app)
 }
@@ -1422,6 +1427,143 @@ async fn the_start_page_says_who_is_signed_in() {
         let page = get(&service, "/account", &bob).await.body;
         assert!(page.contains("<a href=\"/\">"), "{publish}: {page}");
     }
+}
+
+#[tokio::test]
+async fn moderators_can_hide_a_character() {
+    let key = Key::generate().unwrap();
+    let provider = Fake::default();
+    let service = moderated_by(&[DID], &key, provider.clone());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now()).await;
+    let page = get(&service, "/", &bob).await.body;
+    assert!(page.contains("href=\"/moderation\""), "{page}");
+    // Only they see the button.
+    assert!(!get(&service, PAGE, "").await.body.contains("Hide"));
+    let page = get(&service, PAGE, &bob).await.body;
+    assert!(page.contains("action=\"/moderation\""), "{page}");
+
+    let one = format!("server=here&did={DID}&id=7");
+    let hidden = post(&service, "/moderation", &bob, &format!("{one}&hide=true")).await;
+    assert_eq!(hidden.status, StatusCode::SEE_OTHER, "{}", hidden.body);
+    // Also after the next sheet, and when the player chooses again.
+    submit(&service, &key, 2, now() + 1).await;
+    for place in ["private", "public"] {
+        post(&service, "/account", &bob, &format!("here%2F7={place}")).await;
+    }
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+    let page = get(&service, "/servers/here", "").await.body;
+    assert!(page.contains("0 public characters"), "{page}");
+    assert!(!page.contains("Bob"), "{page}");
+    // The record is the player's own, and they can see what happened.
+    assert_eq!(provider.levels(), [Some(2), None]);
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(page.contains("hidden by a moderator"), "{page}");
+
+    let page = get(&service, "/moderation", &bob).await.body;
+    assert!(
+        page.contains("Bob") && page.contains("Show again"),
+        "{page}"
+    );
+    post(&service, "/moderation", &bob, &format!("{one}&hide=false")).await;
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
+    let page = get(&service, "/moderation", &bob).await.body;
+    assert!(!page.contains("Bob"), "{page}");
+}
+
+/// Its name would still be in the list of moderators.
+#[tokio::test]
+async fn moderators_do_not_see_what_is_private_now() {
+    let key = Key::generate().unwrap();
+    let service = moderated_by(&[DID], &key, Fake::default());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now()).await;
+    let hide = format!("server=here&did={DID}&id=7&hide=true");
+    post(&service, "/moderation", &bob, &hide).await;
+    post(&service, "/account", &bob, "here%2F7=private").await;
+    let page = get(&service, "/moderation", &bob).await.body;
+    assert!(
+        page.contains("Show again") && !page.contains("Bob"),
+        "{page}"
+    );
+}
+
+/// Then another character can have the ID.
+#[tokio::test]
+async fn hiding_ends_with_the_world() {
+    let key = Key::generate().unwrap();
+    let service = moderated_by(&[DID], &key, Fake::default());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now() - 20).await;
+    let hide = format!("server=here&did={DID}&id=7&hide=true");
+    post(&service, "/moderation", &bob, &hide).await;
+    report(&service, &key, now() + 2, now() + 3).await;
+    submit(&service, &key, 1, now() + 4).await;
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
+    let page = get(&service, "/moderation", &bob).await.body;
+    assert!(!page.contains("Show again"), "{page}");
+}
+
+#[tokio::test]
+async fn moderators_can_hide_a_server() {
+    let key = Key::generate().unwrap();
+    let service = moderated_by(&[DID], &key, Fake::default());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now()).await;
+    let page = get(&service, "/servers/here", &bob).await.body;
+    assert!(page.contains("Hide this server"), "{page}");
+
+    let hidden = post(&service, "/moderation", &bob, "server=here&hide=true").await;
+    assert_eq!(hidden.status, StatusCode::SEE_OTHER, "{}", hidden.body);
+    assert!(!get(&service, "/", "").await.body.contains("Here"));
+    assert_eq!(get(&service, "/servers", "").await.body, "[]");
+    for path in ["/servers/here", PAGE] {
+        let page = get(&service, path, "").await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    // It's still the same server, for whoever plays there.
+    let document = get(&service, "/servers/here/did.json", "").await;
+    assert_eq!(document.status, StatusCode::OK);
+    let session = sign_in(&service, "bob.example.org").await["session"].clone();
+    let wanted = json!({"server": "here", "account": "a", "create": true});
+    let ticket = ask_ticket(&service, session.as_str().unwrap(), wanted).await;
+    assert_eq!(ticket.status, StatusCode::OK, "{}", ticket.body);
+
+    let page = get(&service, "/moderation", &bob).await.body;
+    assert!(page.contains("&lt;Here&gt;"), "{page}");
+    post(&service, "/moderation", &bob, "server=here&hide=false").await;
+    let page = get(&service, "/servers/here", "").await;
+    assert_eq!(page.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn only_moderators_can_hide_things() {
+    let key = Key::generate().unwrap();
+    let service = moderated_by(&["did:web:alice.example.org"], &key, Fake::default());
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now()).await;
+    for path in ["/", "/servers/here", PAGE] {
+        let page = get(&service, path, &bob).await.body;
+        assert!(!page.contains("/moderation"), "{path}: {page}");
+    }
+    let hide = "server=here&hide=true";
+    for cookie in ["", &bob] {
+        let page = get(&service, "/moderation", cookie).await;
+        assert_ne!(page.status, StatusCode::OK);
+        assert!(!page.body.contains("Hidden"), "{}", page.body);
+        post(&service, "/moderation", cookie, hide).await;
+    }
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
+
+    // Nor other sites, through the browser of one.
+    let service = moderated_by(&[DID], &key, Fake::default());
+    let bob = visit(&service, true).await;
+    let sent = post_from(&service, "/moderation", &bob, hide, Some("same-site")).await;
+    assert_eq!(sent.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        get(&service, "/servers/here", "").await.status,
+        StatusCode::OK
+    );
 }
 
 /// Or if the address belongs to someone else now.

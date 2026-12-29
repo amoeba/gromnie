@@ -10,7 +10,7 @@ use anyhow::Result;
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
 };
 use chrono::DateTime;
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::{
     App, Shared, broken, broken_page,
     characters::{Character, Characters, Place},
-    error,
+    error, moderation,
     oauth::{Access, Grant, NotRenewed, SignIn, kind},
     pages, refuse,
     servers::{self, Server},
@@ -60,6 +60,7 @@ pub async fn document<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) 
 
 pub async fn character<S: SignIn>(
     State(app): Shared<S>,
+    headers: HeaderMap,
     Path((id, name)): Path<(String, String)>,
 ) -> Response {
     let found = app.characters.find(&id, &name);
@@ -73,7 +74,7 @@ pub async fn character<S: SignIn>(
         Ok(found) => found,
         Err(err) => return broken_page("find a character", &err),
     };
-    let server = match app.servers.find(&id) {
+    let server = match app.servers.find_shown(&id) {
         Ok(server) => server,
         Err(err) => return broken_page("find a server", &err),
     };
@@ -84,7 +85,13 @@ pub async fn character<S: SignIn>(
     let rkey = record_key(&server.did(&app.host), character.id);
     let address = format!("at://{did}/{COLLECTION}/{rkey}");
     let day = day(character.snapshot);
-    Html(pages::character(&server.name, &sheet, Some(&address), &day)).into_response()
+    let hide = match moderation::is_moderator(&app, &headers) {
+        Ok(true) => pages::hide_character(&server.id, &did, character.id),
+        Ok(false) => String::new(),
+        Err(err) => return broken_page("find a visit", &err),
+    };
+    let page = pages::character(&server.name, &sheet, Some(&address), &day, &hide);
+    Html(page).into_response()
 }
 
 /// Such as 2026-12-29.

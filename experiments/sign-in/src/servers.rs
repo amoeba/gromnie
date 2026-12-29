@@ -5,7 +5,7 @@
 //! `reach`.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -226,7 +226,8 @@ impl Servers {
         // Unlike the other files, nobody can make this one again: it says who has which DID.
         database.execute_batch(
             "CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, name TEXT NOT NULL, same_name TEXT UNIQUE, host TEXT, port INTEGER, key TEXT NOT NULL UNIQUE, snapshot INTEGER NOT NULL, UNIQUE (host, port));
-            CREATE TABLE IF NOT EXISTS players (server TEXT NOT NULL, did TEXT NOT NULL, PRIMARY KEY (server, did)) WITHOUT ROWID;",
+            CREATE TABLE IF NOT EXISTS players (server TEXT NOT NULL, did TEXT NOT NULL, PRIMARY KEY (server, did)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS hidden (id TEXT PRIMARY KEY, moderator TEXT NOT NULL);",
         )?;
         Ok(Self {
             built_in,
@@ -255,6 +256,42 @@ impl Servers {
         let mut all = self.built_in.clone();
         all.extend(found.collect::<Result<Vec<_>, _>>()?);
         Ok(all)
+    }
+
+    /// Those that everyone can see on this site.
+    pub fn all_shown(&self) -> Result<Vec<Server>> {
+        let hidden = self.hidden()?;
+        let mut all = self.all()?;
+        all.retain(|it| !hidden.contains_key(&it.id));
+        Ok(all)
+    }
+
+    pub fn find_shown(&self, id: &str) -> Result<Option<Server>> {
+        let hidden = self.hidden()?;
+        Ok(self.find(id)?.filter(|it| !hidden.contains_key(&it.id)))
+    }
+
+    /// Don't show a server on this site, also if it registers again. Its players can still get
+    /// tickets.
+    pub fn hide(&self, id: &str, moderator: &str) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO hidden (id, moderator) VALUES (?1, ?2)";
+        self.lock().execute(sql, [id, moderator])?;
+        Ok(())
+    }
+
+    /// Undo `hide`.
+    pub fn show(&self, id: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM hidden WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The IDs of hidden servers, and the DIDs of the moderators who hid them.
+    pub fn hidden(&self) -> Result<HashMap<String, String>> {
+        let database = self.lock();
+        let mut query = database.prepare("SELECT id, moderator FROM hidden")?;
+        let found = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     pub fn find(&self, id: &str) -> Result<Option<Server>> {

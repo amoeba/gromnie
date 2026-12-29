@@ -19,6 +19,7 @@ mod account;
 pub mod characters;
 pub mod keys;
 pub mod logins;
+pub mod moderation;
 pub mod oauth;
 mod pages;
 mod publishing;
@@ -27,7 +28,7 @@ pub mod registering;
 pub mod servers;
 pub mod sessions;
 
-use std::{sync::Arc, time::SystemTime};
+use std::{collections::HashSet, sync::Arc, time::SystemTime};
 
 use anyhow::Result;
 use atproto_identity::validation::is_valid_handle;
@@ -79,6 +80,8 @@ pub struct App<S: SignIn> {
     /// Of browsers. They can't get tickets, and launchers can't change what's public.
     pub visits: Sessions,
     pub characters: Characters,
+    /// The DIDs of those who can hide things from this site.
+    pub moderators: HashSet<String>,
 }
 
 pub(crate) type Shared<S> = State<Arc<App<S>>>;
@@ -117,6 +120,10 @@ pub fn router<S: SignIn>(app: App<S>) -> Router {
         )
         .route("/account/delete", post(account::delete::<S>))
         .route("/account/sign-out", post(account::sign_out::<S>))
+        .route(
+            moderation::PATH,
+            get(moderation::show::<S>).post(moderation::change::<S>),
+        )
         .route("/session", post(session::<S>).delete(log_out::<S>))
         .route("/ticket", post(ticket::<S>))
         .layer(axum::middleware::map_response(protect))
@@ -155,7 +162,7 @@ fn numbers<S: SignIn>(app: &App<S>, server: &Server) -> Result<pages::Numbers> {
 }
 
 async fn home<S: SignIn>(State(app): Shared<S>, headers: HeaderMap) -> Response {
-    let servers = app.servers.all().and_then(|servers| {
+    let servers = app.servers.all_shown().and_then(|servers| {
         let servers = servers.into_iter();
         let numbered = servers.map(|it| numbers(&app, &it).map(|numbers| (it, numbers)));
         numbered.collect::<Result<Vec<_>>>()
@@ -172,8 +179,12 @@ async fn home<S: SignIn>(State(app): Shared<S>, headers: HeaderMap) -> Response 
 }
 
 /// A page about a server, with its public characters.
-async fn server<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Response {
-    let server = match app.servers.find(&id) {
+async fn server<S: SignIn>(
+    State(app): Shared<S>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let server = match app.servers.find_shown(&id) {
         Ok(Some(server)) => server,
         Ok(None) => return error(StatusCode::NOT_FOUND, "There's no such server here."),
         Err(err) => return broken_page("find a server", &err),
@@ -182,7 +193,14 @@ async fn server<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Res
         let characters = app.characters.list_public(&id, MAX_LISTED)?;
         let numbers = numbers(&app, &server)?;
         let did = server.did(&app.host);
-        anyhow::Ok(pages::server(&server, &did, &numbers, &characters))
+        let can_hide = moderation::is_moderator(&app, &headers)?;
+        anyhow::Ok(pages::server(
+            &server,
+            &did,
+            &numbers,
+            &characters,
+            can_hide,
+        ))
     };
     match page() {
         Ok(page) => Html(page).into_response(),
@@ -191,7 +209,7 @@ async fn server<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Res
 }
 
 async fn servers<S: SignIn>(State(app): Shared<S>) -> Response {
-    match app.servers.all() {
+    match app.servers.all_shown() {
         Ok(servers) => {
             let listed = servers.iter().map(|it| Listed::new(it, &app.host));
             Json(listed.collect::<Vec<_>>()).into_response()

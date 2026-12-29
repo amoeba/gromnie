@@ -15,7 +15,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 
-use crate::{oauth::Grant, sessions::open_private};
+use crate::{
+    oauth::Grant,
+    sessions::{now, open_private},
+};
 
 /// Of the tables. If they change, raise this. Then the file starts over: records stay where
 /// they are, but players have to sign in and choose again.
@@ -72,6 +75,19 @@ pub struct Character {
     pub traces: Vec<Place>,
     /// It doesn't exist anymore, as its server started over.
     pub is_old: bool,
+    /// A moderator hid it. Only `Characters::hide` and `show` change that.
+    pub is_hidden: bool,
+}
+
+/// A character that a moderator hid.
+pub struct Hidden {
+    pub server: String,
+    pub did: String,
+    pub id: u32,
+    /// `None` if it isn't public anymore. Then it's not for moderators to see.
+    pub name: Option<String>,
+    /// The DID of the moderator.
+    pub by: String,
 }
 
 impl Character {
@@ -87,6 +103,7 @@ impl Character {
             is_saved: false,
             traces: vec![],
             is_old: false,
+            is_hidden: false,
         }
     }
 
@@ -113,9 +130,15 @@ pub struct Player {
 const IS_OLD: &str =
     "(snapshot < coalesce((SELECT since FROM reports WHERE server = characters.server), 0))";
 
+/// Whether a moderator hid what a row of `characters` is about. When a server starts over, that
+/// ends, as another character can have the ID then.
+const IS_HIDDEN: &str = "EXISTS (SELECT 1 FROM hidden WHERE server = characters.server AND did = characters.did AND id = characters.id AND at >= coalesce((SELECT since FROM reports WHERE server = characters.server), 0))";
+
 /// Those of the server ?1 that everyone can see.
 fn public() -> String {
-    format!("server = ?1 AND place = 'public' AND record <> '' AND NOT {IS_OLD}")
+    format!(
+        "server = ?1 AND place = 'public' AND record <> '' AND NOT {IS_OLD} AND NOT {IS_HIDDEN}"
+    )
 }
 
 /// Nothing in here can be left half done by a panic.
@@ -152,6 +175,7 @@ impl Characters {
              CREATE TABLE IF NOT EXISTS players (did TEXT PRIMARY KEY, handle TEXT, new TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS characters (server TEXT NOT NULL, did TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE, snapshot INTEGER NOT NULL, record TEXT NOT NULL, place TEXT NOT NULL, is_saved INTEGER NOT NULL, is_public INTEGER NOT NULL, is_private INTEGER NOT NULL, PRIMARY KEY (server, did, id));
              CREATE TABLE IF NOT EXISTS reports (server TEXT PRIMARY KEY, since INTEGER NOT NULL, accounts INTEGER, snapshot INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS hidden (server TEXT NOT NULL, did TEXT NOT NULL, id INTEGER NOT NULL, moderator TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (server, did, id));
              CREATE INDEX IF NOT EXISTS characters_by_name ON characters (server, name);",
         )?;
         Ok(Self {
@@ -295,6 +319,38 @@ impl Characters {
         Ok(dids)
     }
 
+    /// Don't show a character to others, whatever its player chooses.
+    pub fn hide(&self, server: &str, did: &str, id: u32, moderator: &str) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO hidden (server, did, id, moderator, at) VALUES (?1, ?2, ?3, ?4, ?5)";
+        let row = (server, did, id, moderator, now()?);
+        lock(&self.database).execute(sql, row)?;
+        Ok(())
+    }
+
+    /// Undo `hide`.
+    pub fn show(&self, server: &str, did: &str, id: u32) -> Result<()> {
+        let sql = "DELETE FROM hidden WHERE server = ?1 AND did = ?2 AND id = ?3";
+        lock(&self.database).execute(sql, (server, did, id))?;
+        Ok(())
+    }
+
+    /// The last ones first.
+    pub fn hidden(&self) -> Result<Vec<Hidden>> {
+        let sql = "SELECT server, did, id, moderator, (SELECT name FROM characters WHERE server = hidden.server AND did = hidden.did AND id = hidden.id AND place = 'public' AND name <> '') FROM hidden WHERE at >= coalesce((SELECT since FROM reports WHERE server = hidden.server), 0) ORDER BY at DESC";
+        let database = lock(&self.database);
+        let mut query = database.prepare(sql)?;
+        let found = query.query_map([], |row| {
+            Ok(Hidden {
+                server: row.get(0)?,
+                did: row.get(1)?,
+                id: row.get(2)?,
+                by: row.get(3)?,
+                name: row.get(4)?,
+            })
+        })?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// What a server told last.
     pub fn report(&self, server: &str) -> Result<Option<Report>> {
         let sql = "SELECT since, accounts, snapshot FROM reports WHERE server = ?1";
@@ -352,7 +408,7 @@ impl Characters {
 
     fn select(&self, wanted: &str, values: impl Params) -> Result<Vec<(String, Character)>> {
         let sql = format!(
-            "SELECT did, server, id, name, snapshot, record, place, is_saved, is_public, is_private, {IS_OLD} AS is_old FROM characters WHERE {wanted}"
+            "SELECT did, server, id, name, snapshot, record, place, is_saved, is_public, is_private, {IS_OLD} AS is_old, {IS_HIDDEN} AS is_hidden FROM characters WHERE {wanted}"
         );
         let database = lock(&self.database);
         let mut query = database.prepare(&sql)?;
@@ -380,6 +436,7 @@ impl Characters {
                 is_saved: row.get(7)?,
                 traces,
                 is_old: row.get(10)?,
+                is_hidden: row.get(11)?,
             };
             found.push((row.get(0)?, character));
         }
@@ -407,6 +464,7 @@ mod tests {
                 is_saved: true,
                 traces: vec![Place::Public],
                 is_old: false,
+                is_hidden: false,
             };
             characters.save("did:web:bob", &character).unwrap();
         }

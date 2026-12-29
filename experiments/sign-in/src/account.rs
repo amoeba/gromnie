@@ -45,18 +45,21 @@ fn with_cookie(token: &str, seconds: u64, next: &str) -> Response {
     ([(header::SET_COOKIE, cookie)], Redirect::to(next)).into_response()
 }
 
-/// Who's signed in on this site, for the start page.
+/// Whose browser this is, if someone is signed in on this site.
+pub fn signed_in<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<Option<String>> {
+    app.visits.find(cookie(headers, COOKIE).unwrap_or_default())
+}
+
+/// The same for the start page, with what it says about them.
 pub fn card<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<Option<pages::Visitor>> {
-    let found = app
-        .visits
-        .find(cookie(headers, COOKIE).unwrap_or_default())?;
-    let Some(did) = found else {
+    let Some(did) = signed_in(app, headers)? else {
         return Ok(None);
     };
     let characters = app.characters.of(&did)?;
     Ok(Some(pages::Visitor {
         handle: app.characters.player(&did)?.handle,
         characters: characters.iter().filter(|it| is_shown(it)).count() as u64,
+        is_moderator: app.moderators.contains(&did),
         did,
     }))
 }
@@ -67,8 +70,8 @@ fn is_shown(character: &Character) -> bool {
 }
 
 /// Whose browser this is, or what to answer if nobody is signed in.
-fn visitor<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<String, Response> {
-    match app.visits.find(cookie(headers, COOKIE).unwrap_or_default()) {
+pub fn visitor<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<String, Response> {
+    match signed_in(app, headers) {
         Ok(Some(did)) => Ok(did),
         Ok(None) => Err(Redirect::to("/sign-in").into_response()),
         Err(err) => Err(broken_page("find a visit", &err)),
@@ -77,7 +80,7 @@ fn visitor<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<String, Respo
 
 /// The same for a form, which has to be from this site. Cookies alone don't show that:
 /// browsers also send them with forms on other names of the domain, such as players' handles.
-fn sender<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<String, Response> {
+pub fn sender<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<String, Response> {
     let from = headers.get("sec-fetch-site");
     if from.is_none_or(|it| it != "same-origin") {
         let why = "That didn't come from this site, or your browser is too old to tell.";
@@ -149,7 +152,7 @@ pub async fn character<S: SignIn>(
     };
     match find() {
         Ok(Some((snapshot, sheet, name))) => {
-            Html(pages::character(&name, &sheet, None, &day(snapshot))).into_response()
+            Html(pages::character(&name, &sheet, None, &day(snapshot), "")).into_response()
         }
         Ok(None) => error(StatusCode::NOT_FOUND, "There's no sheet of that character."),
         Err(err) => broken_page("show a character", &err),
