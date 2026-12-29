@@ -126,8 +126,8 @@ enum Command {
     GiveItem {
         /// The character's name, in any case
         character: String,
-        /// The item's name, in any case. Without one that exists, this lists
-        /// some
+        /// The item's name, in any case, or its class. If several have the name, such as
+        /// Staff, it's the one with the lowest class. Without one that exists, this lists some
         item: String,
         /// How many, as one stack
         #[arg(default_value_t = 1)]

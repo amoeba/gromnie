@@ -87,9 +87,21 @@ impl From<WeenieError> for Refusal {
     }
 }
 
+/// The wand whose own spell someone casts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Source {
+    pub(crate) item: u32,
+    /// How much of the wand's mana it takes this time.
+    pub(crate) mana: u32,
+    /// How much the wand had when this began.
+    pub(crate) left: u32,
+}
+
 /// A spell that someone casts.
 #[derive(Clone, Debug)]
 pub(crate) struct Cast {
+    /// Nobody says words for the spell of a wand, and it takes nothing from the caster.
+    pub(crate) source: Option<Source>,
     pub(crate) spell: SpellRecord,
     pub(crate) effect: SpellEffect,
     pub(crate) pose: Pose,
@@ -102,13 +114,14 @@ pub(crate) struct Cast {
     pub(crate) is_on_own_item: bool,
     /// The name of that item, if the caster wears or holds it.
     pub(crate) worn: Option<String>,
-    /// How good the caster is in the spell's school. 0 if they aren't trained.
+    /// How good the caster is in the spell's school. 0 if they aren't trained. For the spell of
+    /// a wand, it's the wand's spellcraft.
     pub(crate) skill: u32,
     /// `Stack::spell_damage` of the wand. The spell fizzles if the caster puts that away, so
     /// it's still the same one when the spell works.
     pub(crate) boost: f32,
     pub(crate) fizzles: bool,
-    /// How much mana it takes this time.
+    /// How much of the caster's mana it takes this time.
     pub(crate) mana: u32,
 }
 
@@ -237,6 +250,9 @@ impl Presence {
         let angle = self.angle_to_target(&state, cast)?;
         if session.details.traits.vitals[MANA] < cast.mana {
             return Err(WeenieError::YouDontHaveEnoughManaToCast.into());
+        }
+        if cast.source.is_some_and(|it| it.left < it.mana) {
+            return Err(WeenieError::ItemDoesntHaveEnoughMana.into());
         }
         Ok(if angle < FACING {
             0.0
@@ -380,7 +396,9 @@ impl Presence {
         };
         let first = cast.gesture(0);
         let body = session.body.pose(first);
-        state.show_fight(&here, Some(self.character), &words);
+        if cast.source.is_none() {
+            state.show_fight(&here, Some(self.character), &words);
+        }
         state.announce(self.character, now);
         Ok(body)
     }

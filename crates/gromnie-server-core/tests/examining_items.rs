@@ -379,6 +379,33 @@ async fn examining_a_wand_shows_what_it_adds_to_skills() {
     assert_eq!(examine(&mut ari, orb).await, expected);
 }
 
+/// As in the captures, where someone's staff also had a material and a workmanship. The spell that
+/// it casts when it's used comes before those for whoever holds it.
+#[tokio::test]
+async fn examining_a_staff_shows_the_spell_that_it_casts() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    let staff = test.give(2547, 1).await;
+    let numbers = [
+        (VALUE, 1398),
+        (BURDEN, 50),
+        (PropertyInt::ItemSpellcraft, 103),
+        (PropertyInt::ItemCurMana, 521),
+        (PropertyInt::ItemMaxMana, 521),
+        (PropertyInt::ItemDifficulty, 103),
+    ];
+    let mut expected = Seen::new(&numbers, &[(PropertyString::LongDesc, "Staff of Frost")]);
+    expected.flags |= 0x14;
+    expected.floats = [
+        (PropertyFloat::ManaRate as u32, f64::from(-0.025_f32)),
+        (PropertyFloat::WeaponDefense as u32, 1.04),
+        (PropertyFloat::ManaConversionMod as u32, f64::from(0.01_f32)),
+    ]
+    .into();
+    expected.spells = vec![28, 1477, 558, 3254];
+    assert_eq!(examine(&mut ari, staff).await, expected);
+}
+
 /// Retail sent the same two properties about other wands. The client makes a text of them,
 /// also with what it does to players.
 #[tokio::test]

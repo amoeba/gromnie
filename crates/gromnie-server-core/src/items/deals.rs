@@ -362,6 +362,11 @@ impl Inventory {
         self.exchange([vec![charge], filled].concat(), &[])
     }
 
+    /// Have this instead of the same item as it was.
+    pub(crate) fn update(&self, item: Item) -> Result<Exchange, NoDeal> {
+        self.exchange(vec![item], &[])
+    }
+
     /// Salvage all of these, by their IDs, for one bag.
     pub fn salvage(&self, ids: &[u32], bag: Stack) -> Result<Exchange, NoDeal> {
         let mut taken: Vec<Item> = Vec::new();

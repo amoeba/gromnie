@@ -350,7 +350,7 @@ async fn all_stores_have_the_same_definitions() {
         assert_eq!(definition(&*store, 1).await, None);
         for class in [
             SACK, APPLE, 259, PYREAL, GUIDE, 364, 365, 314, 44, 118, 130, 127, 132, 5027, 9064,
-            27881, LETTER, 12742, 12745, 45557, 540, 24174, 27453, 14838,
+            27881, 2547, LETTER, 12742, 12745, 45557, 540, 24174, 27453, 14838,
         ] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
@@ -361,6 +361,12 @@ async fn all_stores_have_the_same_definitions() {
     let apple = definition(&store, APPLE).await;
     assert_eq!(store.find_definition("aPPle").unwrap(), apple);
     assert_eq!(store.find_definition("App").unwrap(), None);
+    // Two have this name.
+    for (which, class) in [("staff", 2547), ("2547", 2547), ("45550", 45550)] {
+        let staff = definition(&store, class).await;
+        assert!(staff.is_some());
+        assert_eq!(store.find_definition(which).unwrap(), staff);
+    }
     assert_eq!(
         store.definition_names(2).unwrap(),
         ["Buckler", "Round Shield"]

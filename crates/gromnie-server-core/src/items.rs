@@ -352,6 +352,13 @@ impl Stack {
         self.with_mana(left.saturating_add(more).min(max), since)
     }
 
+    /// The same item with this much less mana. `None` if it doesn't have that much.
+    pub(crate) fn drained(&self, less: u32) -> Option<Self> {
+        let (left, _) = self.mana()?;
+        let since = self.own.as_ref().and_then(|own| own.values().since);
+        self.with_mana(left.checked_sub(less)?, since)
+    }
+
     /// The same item with the mana that it still has when its owner has been played for `age`
     /// seconds.
     pub(crate) fn counted(&self, age: u32) -> Option<Self> {

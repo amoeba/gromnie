@@ -136,6 +136,12 @@ const CASTING: [Command; 18] = [
     Command::MagicPowerUp08Purple,
 ];
 
+/// The gestures for the spell that a wand has of its own, which no other spell has. In the captures,
+/// only staves of the kind that the Staff of Frost is had this one.
+///
+/// TODO: `UseMagicWand`, which all others had.
+const USING_WANDS: [Command; 1] = [Command::UseMagicStaff];
+
 /// How high something is that characters reached far up for, in meters above their feet.
 ///
 /// This is from the retail captures of January 2017, where players hung 102 things up and
@@ -204,18 +210,26 @@ impl Pose {
         RESTING.contains(self.0)
     }
 
+    /// The gesture for the spell that a wand has of its own.
+    pub(crate) fn using_wand(number: u32) -> Option<Self> {
+        let mut commands = USING_WANDS.iter();
+        let command = commands.find(|it| (*it).clone() as u32 == number);
+        command.map(Self)
+    }
+
     /// Whether it's the gesture of a spell.
     pub(crate) fn is_casting(self) -> bool {
-        CASTING.contains(self.0)
+        CASTING.contains(self.0) || USING_WANDS.contains(self.0)
     }
 
     pub(crate) fn command(self) -> Command {
         self.0.clone()
     }
 
-    /// How fast it is. In the captures, all spells had twice the usual speed.
+    /// How fast it is. In the captures, all spells had twice the usual speed, apart from those that
+    /// wands have of their own.
     pub(crate) fn speed(self) -> f32 {
-        if self.is_casting() { 2.0 } else { 1.0 }
+        if CASTING.contains(self.0) { 2.0 } else { 1.0 }
     }
 }
 

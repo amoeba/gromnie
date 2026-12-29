@@ -51,17 +51,14 @@ pub(super) enum Trouble {
     Unskilled(&'static str),
 }
 
-/// Whether the spells of an item can work for this character, or why not. `None` if it has
-/// none. That Arcane Lore comes first is from ACE (`CheckUseRequirements` in
+/// Whether the spells of an item can work for this character, or why not. `None` if it can't have
+/// mana for any. That Arcane Lore comes first is from ACE (`CheckUseRequirements` in
 /// `WorldObject_Use.cs`).
-fn check(stack: &Stack, stats: &CharacterStats) -> Option<Result<(), Trouble>> {
+pub(super) fn check(stack: &Stack, stats: &CharacterStats) -> Option<Result<(), Trouble>> {
     let (mana, _) = stack.mana()?;
-    if stack.definition.spells().is_empty() {
-        return None;
-    }
+    let definition = &stack.definition;
     let lore = skills::info(SkillId::ArcaneLore as u32);
     let lore = lore.map_or(0, |skill| stats.untrained_level(skill));
-    let definition = &stack.definition;
     let other = definition.magic_skill.zip(definition.magic_skill_level);
     let other = other.and_then(|(skill, least)| Some((skills::info(skill)?, least)));
     let unskilled = other.filter(|(skill, least)| stats.untrained_level(skill) < *least);
@@ -87,6 +84,10 @@ pub(super) struct PutOn {
 impl PutOn {
     /// For a character that has been played for `age` seconds. `None` if it has no spells.
     pub(super) fn new(stack: &Stack, stats: &CharacterStats, age: u32) -> Option<Self> {
+        // A wand can also have only one that works when it's used.
+        if stack.definition.spells().is_empty() {
+            return None;
+        }
         if let Err(error) = check(stack, stats)? {
             return Some(Self {
                 stack: stack.clone(),

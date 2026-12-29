@@ -32,7 +32,7 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, PackableList, SpellId};
 use common::allegiance::{events, sworn};
-use common::examining::appraise;
+use common::examining::{appraise, mana_of, query, share};
 use common::items::*;
 use common::*;
 use gromnie_server_core::enchantments::Enchantments;
@@ -51,6 +51,8 @@ const WAND: u32 = 12748;
 /// Hieromancer's Orb
 const ORB: u32 = 9064;
 const SEARING_ORB: u32 = 27881;
+/// The Staff of Frost, whose name is only this.
+const STAFF: u32 = 2547;
 const LEAD_SCARAB: u32 = 691;
 const COPPER_SCARAB: u32 = 686;
 const SILVER_SCARAB: u32 = 688;
@@ -210,7 +212,10 @@ fn answer((opcode, payload): &Received) -> Answer {
                     return Dies(id);
                 }
                 assert_eq!(data.stance, StanceMode::Magic);
-                assert_eq!(data.state.forward_speed, Some(2.0));
+                // Retail sent none for a wand's own spell, which clients take for 1.
+                let is_wands = command == Command::UseMagicStaff;
+                let speed = if is_wands { 1.0 } else { 2.0 };
+                assert_eq!(data.state.forward_speed, Some(speed));
                 Gesture(id, command)
             }
             MovementData::Type8(data) => {
@@ -6773,4 +6778,227 @@ async fn spells_harm_the_weapon_of_a_monster() {
     }
     let error = WeenieErrorWithString::HasNoSpellTargets;
     assert_eq!(refusals(&told), [(error, "Small Shadow Child".to_string())]);
+}
+
+/// Someone who knows no spell and no magic, but enough Arcane Lore for the staff, which is a third
+/// of the focus.
+fn layman() -> CharacterStats {
+    let mut stats = CharacterStats::new();
+    stats.attributes[4].innate = 400;
+    stats
+}
+
+fn use_on(item: u32, target: u32) -> Vec<u8> {
+    action(GameAction::InventoryUseWithTargetEvent, &[item, target])
+}
+
+impl Mage {
+    /// With the Staff of Frost in the hand, which has this much mana then, and no components.
+    async fn with_staff(stats: CharacterStats, store: MemoryStore, mana: u32) -> Self {
+        let mut mage = Self::with(stats, store, &[]).await;
+        // Putting it on takes a point.
+        let values = Values {
+            mana: Some(mana + 1),
+            ..Values::default()
+        };
+        let staff = mage.test.fill(&[special(STAFF, values)]).await[0];
+        mage.ari.send(put(mage.wand, mage.me, 0)).await;
+        mage.ari.send(wear(staff, EquipMask::WAND)).await;
+        mage.wand = staff;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        mage
+    }
+
+    async fn use_staff(&mut self, target: u32) -> Vec<Answer> {
+        self.send(use_on(self.wand, target)).await
+    }
+}
+
+/// The order is that of the only captured cast with this kind of staff, and of those with other
+/// wands. Nobody says words, and nothing but the staff's mana is
+/// used up.
+#[tokio::test]
+async fn a_staff_casts_a_spell_of_its_own() {
+    let monster = far_dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(layman(), store, 520).await;
+    let mut bo = mage.watcher().await;
+    let me = mage.me;
+    let gesture = [Gesture(me, Command::UseMagicStaff)];
+    assert_eq!(Command::UseMagicStaff as u32, 0xE0);
+    assert_eq!(mage.use_staff(monster.id).await, gesture);
+    assert_eq!(answers(&bo.pushed()), gesture);
+
+    let told = mage.wait(1.8).await;
+    let [Stands(..), Flies(bolt), Effect(..)] = told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(told[0], Stands(me, StanceMode::Magic));
+    assert_eq!(told[2], Effect(bolt, 4, 0.0));
+    let seen = answers(&bo.pushed());
+    assert!(told.iter().all(|it| seen.contains(it)), "{seen:?}");
+    // Two and a half times the 5 of the spell, rounded down
+    assert_eq!(mana_of(&mut mage.ari, mage.wand).await, 508);
+
+    // The next one has to wait. In the captures, it was only told that it's done.
+    let busy = [Done(WeenieError::YoureTooBusy)];
+    assert_eq!(mage.use_staff(monster.id).await, busy);
+    let mut told = Vec::new();
+    while !told.contains(&Done(WeenieError::None)) {
+        assert!(mage.ari.conn.wakes_in().is_some(), "{told:?}");
+        told.extend(answers(&mage.ari.wake().await));
+    }
+    // Chance decides which of these.
+    let arrives = |it: &Answer| {
+        let ends = [" points with Frost Bolt I.", " resists your spell"];
+        matches!(it, Says(MAGIC, text) if ends.iter().any(|end| text.ends_with(end)))
+    };
+    assert!(told.iter().any(arrives), "{told:?}");
+    assert_eq!(mage.use_staff(monster.id).await, gesture);
+}
+
+/// What the staff lost is stored, and it goes on using mana from there.
+#[tokio::test]
+async fn the_mana_of_a_staff_stays_used() {
+    let monster = far_dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(layman(), store, 100).await;
+    mage.use_staff(monster.id).await;
+    mage.ari.wake().await;
+    mage.ari.log_off().await;
+    let mut ari = mage.test.play().await;
+    assert_eq!(mana_of(&mut ari, mage.wand).await, 88);
+    mage.test.server.wait(40);
+    assert_eq!(mana_of(&mut ari, mage.wand).await, 87);
+}
+
+/// How far it goes depends on the staff, not on who holds it: without skill, it's 30 m.
+#[tokio::test]
+async fn the_spell_of_a_staff_is_as_good_as_its_spellcraft() {
+    let monster = MonsterRecord {
+        cell: 0xA9B4_001A,
+        y: SPAWN[1] + 35.0,
+        ..dummy()
+    };
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(layman(), store, 100).await;
+    let gesture = [Gesture(mage.me, Command::UseMagicStaff)];
+    assert_eq!(mage.use_staff(monster.id).await, gesture);
+}
+
+#[tokio::test]
+async fn a_staff_needs_enough_mana_for_its_spell() {
+    let monster = far_dummy();
+    let store = || MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let no_mana = [
+        Error(WeenieError::ItemDoesntHaveEnoughMana),
+        Done(WeenieError::None),
+    ];
+    let mut mage = Mage::with_staff(layman(), store(), 11).await;
+    assert_eq!(mage.use_staff(monster.id).await, no_mana);
+    assert_eq!(mana_of(&mut mage.ari, mage.wand).await, 11);
+
+    // The last of it works too, and then the player hears that it's gone.
+    let mut mage = Mage::with_staff(layman(), store(), 12).await;
+    mage.use_staff(monster.id).await;
+    let mut told = answers(&mage.ari.wake().await);
+    while mage.ari.conn.wakes_in().is_some() && !told.contains(&Done(WeenieError::None)) {
+        told.extend(answers(&mage.ari.wake().await));
+    }
+    assert!(told.iter().any(|it| matches!(it, Flies(_))), "{told:?}");
+    let is_out = Says(MAGIC, "Your Staff is out of Mana.".into());
+    assert!(told.contains(&is_out), "{told:?}");
+    assert_eq!(mana_of(&mut mage.ari, mage.wand).await, 0);
+    assert_eq!(mage.use_staff(monster.id).await, no_mana);
+}
+
+/// Someone who has the staff selected sees the bar of its mana go down.
+#[tokio::test]
+async fn casters_see_what_a_spell_took_from_the_staff_that_they_look_at() {
+    let monster = far_dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(layman(), store, 100).await;
+    mage.ari.send(query(mage.wand)).await;
+    mage.use_staff(monster.id).await;
+    let received = mage.ari.wake().await;
+    assert_eq!(share(&received), [(mage.wand, 88.0 / 521.0)]);
+}
+
+#[tokio::test]
+async fn a_staff_needs_arcane_lore_and_the_stance_for_magic() {
+    let monster = far_dummy();
+    let store = || MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(CharacterStats::new(), store(), 100).await;
+    let too_low = [
+        Error(WeenieError::YourArcaneLoreIsTooLowToUseMagic),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(mage.use_staff(monster.id).await, too_low);
+
+    let mut mage = Mage::with_staff(layman(), store(), 100).await;
+    let wrong = [
+        Status("Frost Bolt I cannot be cast on Ari.".into()),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(mage.use_staff(mage.me).await, wrong);
+    mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+    let unprepared = [Done(WeenieError::YouAreUnpreparedToCastASpell)];
+    assert_eq!(mage.use_staff(monster.id).await, unprepared);
+    // The text is ACE's.
+    mage.ari.send(put(mage.wand, mage.me, 0)).await;
+    let not_held = [
+        Status("You must wield the Staff to use it.".into()),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(mage.use_staff(monster.id).await, not_held);
+    assert_eq!(mana_of(&mut mage.ari, mage.wand).await, 100);
+}
+
+/// As with other items that are used up or lose something
+#[tokio::test]
+async fn a_staff_that_is_offered_in_a_trade_casts_nothing() {
+    let monster = far_dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(layman(), store, 100).await;
+    let id = mage.test.server.add("bo", "Bo").await;
+    let _bo = mage.test.server.enter("bo", id).await;
+    mage.send(trading::open(id)).await;
+    mage.send(trading::offer(mage.wand)).await;
+    let refused = [Done(WeenieError::TradeItemBeingTraded)];
+    assert_eq!(mage.use_staff(monster.id).await, refused);
+    mage.send(trading::close()).await;
+    assert_ne!(mage.use_staff(monster.id).await, refused);
+}
+
+/// As with other spells, that also gives experience at once.
+#[tokio::test]
+async fn mana_conversion_makes_the_spell_of_a_staff_cheaper() {
+    let monster = far_dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(thrifty(), store, 100).await;
+    let begun = mage.use_staff(monster.id).await;
+    let practiced = Other(S2CMessage::QualitiesPrivateUpdateSkill as u32);
+    assert!(begun.contains(&practiced), "{begun:?}");
+    mage.ari.wake().await;
+    let left = mana_of(&mut mage.ari, mage.wand).await;
+    assert!((89..100).contains(&left), "{left}");
+}
+
+/// As when the caster puts another wand away. The mana is lost, as in ACE.
+#[tokio::test]
+async fn the_spell_of_a_staff_fizzles_once_its_put_away() {
+    let monster = far_dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with_staff(layman(), store, 100).await;
+    mage.use_staff(monster.id).await;
+    mage.send(put(mage.wand, mage.me, 0)).await;
+    let fizzled = Error(WeenieError::YourSpellFizzled);
+    let mut told = Vec::new();
+    while !told.contains(&fizzled) {
+        assert!(mage.ari.conn.wakes_in().is_some(), "{told:?}");
+        told.extend(answers(&mage.ari.wake().await));
+    }
+    assert!(!told.iter().any(|it| matches!(it, Flies(_))), "{told:?}");
+    assert_eq!(mana_of(&mut mage.ari, mage.wand).await, 88);
 }

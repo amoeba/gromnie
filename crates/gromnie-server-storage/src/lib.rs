@@ -386,7 +386,7 @@ impl SqliteStore {
         })
     }
 
-    /// The definition of the item called `name`, in any case.
+    /// The definition of the item called `name`, in any case, or of the class that it says.
     pub fn find_definition(&self, name: &str) -> Result<Option<Definition>, StoreError> {
         let conn = self.lock()?;
         let found = conn.query_row(&definitions::find(WORLD), [name], |row| {
