@@ -267,7 +267,8 @@ impl Connection {
     }
 
     /// Give `sheets` the sheet of each linked character when it leaves the world, and
-    /// every 15 minutes before that if it changed. Without this, nobody gets them.
+    /// every 15 minutes before that if it changed, or every 4 hours if not. Without this,
+    /// nobody gets them.
     pub fn with_sheets(mut self, sheets: Option<Sheets>) -> Self {
         self.sheets = sheets;
         self

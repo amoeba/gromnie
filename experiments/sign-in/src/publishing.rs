@@ -1,8 +1,8 @@
 //! Publishes the sheets of characters.
 //!
-//! A game server signs a sheet when a character leaves the world, and sends it here. If the
-//! player allowed it, this writes the record to their repository, and shows the sheet.
-//! Otherwise it keeps nothing of it.
+//! A game server signs a sheet when a character leaves the world, and now and then while it
+//! stays, and sends it here. If the player allowed it, this writes the record to their
+//! repository, and shows the sheet. Otherwise it keeps nothing of it.
 
 use std::sync::Arc;
 

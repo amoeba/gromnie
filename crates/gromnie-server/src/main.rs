@@ -73,7 +73,7 @@ struct Args {
 
     /// Send the character sheets of linked accounts to this site, such as
     /// https://ac.treestats.net, whenever a character leaves the world, and every 15
-    /// minutes before that if it changed. It publishes those of
+    /// minutes before that if it changed, or every 4 hours if not. It publishes those of
     /// players who allowed that. Sheets don't say what the account is called, where the
     /// character is or what it carries
     #[arg(

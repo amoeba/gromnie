@@ -129,13 +129,14 @@ impl Connection {
         let Some(sheets) = self.sheets.clone().filter(|_| self.is_in_world()) else {
             return;
         };
-        if !self.sheet_schedule.is_due((self.now_fn)()) {
+        let now = (self.now_fn)();
+        if !self.sheet_schedule.is_due(now) {
             return;
         }
         let account = self.flow.account.clone().unwrap_or_default();
         let (id, _) = self.actor_identity();
         match sheets::load(&*self.store, &account, id).await {
-            Ok(Some(owned)) if self.sheet_schedule.is_new(&owned.sheet) => sheets(owned),
+            Ok(Some(owned)) if self.sheet_schedule.is_wanted(now, &owned.sheet) => sheets(owned),
             Ok(_) => {}
             Err(err) => self.log(&format!("STORE_ERROR sheet of {id}: {err}")),
         }
