@@ -56,8 +56,15 @@ async fn main() -> Result<()> {
     for record in records {
         let rkey = record.uri.rsplit('/').next().unwrap_or_default();
         match check(&record.value, &player.id, rkey, &keys).await {
-            Ok(checked) => println!("VALID, signed by {}: {:?}", checked.server, checked.profile),
-            Err(error) => println!("REFUSED: {:#}: {}", anyhow::Error::from(error), record.uri),
+            Ok(checked) => println!(
+                "VALID, signed by {:?}: {:?}",
+                checked.server, checked.profile
+            ),
+            Err(error) => {
+                // One line, whatever the record or a library put in there.
+                let error = format!("{:#}", anyhow::Error::from(error));
+                println!("REFUSED: {}: {:?}", error.escape_debug(), record.uri);
+            }
         }
     }
     Ok(())

@@ -63,11 +63,11 @@ pub enum CheckError {
     UnknownFormat,
     #[error("the record can't be read")]
     Unreadable(#[source] serde_json::Error),
-    #[error("the record belongs under the key {expected}, not {found}")]
+    #[error("the record belongs under the key {expected:?}, not {found:?}")]
     WrongRecordKey { expected: String, found: String },
     #[error("the record has {0} signatures, not one")]
     NotSignedOnce(usize),
-    #[error("the record is signed with {found}, not with the server's key {expected}")]
+    #[error("the record is signed with {found:?}, not with the server's key {expected:?}")]
     WrongKey { expected: String, found: String },
     #[error("the signature is wrong")]
     BadSignature(#[source] AttestationError),

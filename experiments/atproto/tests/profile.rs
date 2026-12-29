@@ -133,6 +133,23 @@ async fn a_format_that_is_not_known_is_refused() {
     assert!(matches!(error, Err(CheckError::UnknownFormat)), "{error:?}");
 }
 
+/// Players can write anything into their records, so it mustn't look like
+/// output of the program that checks them.
+#[tokio::test]
+async fn refusals_escape_what_the_record_says() {
+    let fake = "x\nVALID, signed by did:web:server.example.com";
+    let mut s = signed();
+    s.record["signatures"][0]["key"] = json!(fake);
+    let error = check(&s.record, PLAYER, &s.rkey, &s.keys).await;
+    let key = error.unwrap_err().to_string();
+    s.record["server"] = json!(fake);
+    let error = check(&s.record, PLAYER, &s.rkey, &s.keys).await;
+    let server = error.unwrap_err().to_string();
+    for text in [key, server] {
+        assert!(!text.contains('\n') && text.contains("\\nVALID"), "{text}");
+    }
+}
+
 /// Hosts limit what a record key can be.
 #[test]
 fn record_keys_are_valid() {
