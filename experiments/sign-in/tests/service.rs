@@ -40,7 +40,7 @@ impl SignIn for Fake {
     type Flow = String;
 
     async fn begin(&self, handle: &str) -> Result<Started<String>> {
-        if !handle.ends_with("bob.example.org") {
+        if !handle.to_lowercase().ends_with("bob.example.org") {
             bail!("nobody");
         }
         Ok(Started {
@@ -161,6 +161,46 @@ async fn a_launcher_gets_a_ticket_for_whoever_signed_in() {
     );
     let again = get(&service, callback, &cookies).await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
+}
+
+/// Launchers don't have to ask for an account.
+#[tokio::test]
+async fn accounts_are_named_after_the_handle() {
+    let service = service();
+    let query = query("here").replace("&account=B%22ob", "");
+    let page = get(&service, &format!("/sign-in?{query}"), "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!page.body.contains("<strong></strong>"), "{}", page.body);
+
+    // The form sends an empty one.
+    let begin = async |handle: &str| {
+        let form = format!("{query}&account=&handle={handle}");
+        let kind = "application/x-www-form-urlencoded";
+        let request = Request::post("/sign-in").header(header::CONTENT_TYPE, kind);
+        send(&service, request.body(Body::from(form)).unwrap()).await
+    };
+    for handle in [
+        "bob.example.org",
+        "@Bob.example.org",
+        "at://bob.example.org",
+    ] {
+        let page = begin(handle).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+        let callback = "/callback?state=state&code=good";
+        let back = get(&service, callback, "__Host-login=state").await;
+        let code = back.headers["location"].strip_prefix("http://127.0.0.1:5555/?code=");
+        let answer = trade(&service, code.unwrap()).await;
+        let answer: Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(answer["account"], "bob.example.org", "{handle}");
+    }
+    // The corrected handle counts, and not the first one.
+    let page = begin("bbo.example.org").await;
+    assert_eq!(page.status, StatusCode::BAD_GATEWAY);
+    assert!(page.body.contains(r#"name="account" value="""#));
+    // Providers know these too, but they'd be another account.
+    let page = begin(DID).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert!(page.body.contains("Type your handle"), "{}", page.body);
 }
 
 /// Someone could send a player the link to finish their login.

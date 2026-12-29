@@ -6,11 +6,11 @@ service works for many servers. It runs at <https://ac.treestats.net>, and has i
 workspace and lock file, so gromnie's build and tests don't include it.
 
 ```bash
-alembic account login https://ac.treestats.net --server server.treestats.net --account me
+alembic account login server.treestats.net
 ```
 
-That's our [test server](../game-server). For one on your own computer, use `--server localhost`,
-and start it with the public key from the site:
+That's our [test server](../game-server). For one on your own computer, use `localhost`, and
+start it with the public key from the site:
 
 ```bash
 gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
@@ -23,7 +23,8 @@ game server.
 
 1. The launcher makes a secret and listens on a port of the player's computer. It opens
    `/sign-in?server=ID&account=NAME&port=PORT&challenge=HASH`, where the hash is the SHA-256 of
-   the secret, as base64url without padding.
+   the secret, as base64url without padding. Without an account, it's the one
+   that has the player's handle as its name.
 2. The player types their handle and signs in at their own provider. The service only asks for
    their identity, and can't read or write anything of theirs.
 3. The browser goes to `http://127.0.0.1:PORT/?code=CODE`, or `?error=refused` or

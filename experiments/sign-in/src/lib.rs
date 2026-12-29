@@ -18,6 +18,7 @@ pub mod servers;
 
 use std::{sync::Arc, time::SystemTime};
 
+use atproto_identity::validation::is_valid_handle;
 use axum::{
     Form, Json, Router,
     extract::{Query, State},
@@ -118,13 +119,14 @@ struct Begin {
     handle: String,
     // Not flattened, as numbers don't work in forms then.
     server: String,
+    #[serde(default)]
     account: String,
     port: u16,
     challenge: String,
 }
 
 async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Response {
-    let request = Request {
+    let mut request = Request {
         server: form.server,
         account: form.account,
         port: form.port,
@@ -135,6 +137,17 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
     };
     let handle = form.handle.trim().trim_start_matches('@');
+    let account = if request.account.is_empty() {
+        // Handles can be typed in several ways, but they're all the same account.
+        is_valid_handle(handle)
+    } else {
+        Some(request.account.clone())
+    };
+    let Some(account) = account else {
+        let why = "Type your handle, such as you.bsky.social.";
+        let page = pages::sign_in(server, &request, handle, Some(why));
+        return (StatusCode::BAD_REQUEST, Html(page)).into_response();
+    };
     let Some(_place) = app.logins.place() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
     };
@@ -148,6 +161,8 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
             return (StatusCode::BAD_GATEWAY, Html(page)).into_response();
         }
     };
+    // Not before, as the player can correct the handle.
+    request.account = account;
     if !app.logins.start(&started.state, request, started.flow) {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
     }
