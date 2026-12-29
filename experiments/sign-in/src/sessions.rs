@@ -24,8 +24,19 @@ fn hash(token: &str) -> Vec<u8> {
     Sha256::digest(token).to_vec()
 }
 
+/// Open a database that only this service can read. Who plays is nobody else's business.
+pub(crate) fn open_private(path: &Path) -> Result<Connection> {
+    let mut options = File::options();
+    options.append(true).create(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .with_context(|| format!("couldn't open {}", path.display()))?;
+    Ok(Connection::open(path)?)
+}
+
 /// In seconds since 1970.
-fn now() -> Result<i64> {
+pub(crate) fn now() -> Result<i64> {
     Ok(SystemTime::UNIX_EPOCH.elapsed()?.as_secs().try_into()?)
 }
 
@@ -35,14 +46,7 @@ fn oldest(now: i64) -> i64 {
 
 impl Sessions {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut options = File::options();
-        options.append(true).create(true);
-        // Who plays is nobody else's business.
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options
-            .open(path)
-            .with_context(|| format!("couldn't open {}", path.display()))?;
-        Self::with(Connection::open(path)?)
+        Self::with(open_private(path)?)
     }
 
     pub fn in_memory() -> Result<Self> {

@@ -29,7 +29,8 @@ Signing in:
    `/sign-in?port=PORT&challenge=HASH`, where the hash is the SHA-256 of the secret, as base64url
    without padding.
 2. The player types their handle and signs in at their own provider. The service only asks for
-   their identity, and can't read or write anything of theirs.
+   their identity, and can't read or write anything of theirs. [Testers](#character-sheets) are
+   also asked if it can write their character records.
 3. The browser goes to `http://127.0.0.1:PORT/?code=CODE`, or `?error=refused` or
    `?error=failed`. If the player ticked that they started this on another computer, the page shows
    the code, such as `K7QM-4XWP`, and they type it into the launcher. Launchers can tick that
@@ -61,6 +62,25 @@ the public key from the site as `--ticket-key`.
 
 All servers share the key, but a ticket only counts on the server that it names.
 
+## Character sheets
+
+A game server can send the sheet of each linked character that leaves the world, signed with a key
+of its own. If the player allowed it, the service writes the record to their repository and shows it
+at `/servers/ID/characters/NAME`. If not, it keeps nothing of it.
+
+**Only testers are asked for that so far,** because players can't choose yet which characters are
+public. The variable `TESTERS` has their DIDs, with spaces between them.
+
+To let a server send sheets, make a key with `gromnie-server make-record-key FILE`, and add the public
+one to `servers.json` as `record_key`. The server then starts with these:
+
+```bash
+--publish-to https://ac.treestats.net --publish-as did:web:ac.treestats.net:servers:ID --record-key FILE
+```
+
+The service hosts the DID document of each such server at `/servers/ID/did.json`, so anyone can
+check the signatures.
+
 ## Deploy
 
 The VPS has too little memory to build it, so `deploy.sh` does that on your computer. It needs
@@ -91,5 +111,10 @@ starts, and each operator needs the new public key.
 
 **Sessions** are in `sessions.db` there: the DID, a hash of what the launcher has, and when it was last
 used. If that's lost, everyone has to sign in again. Deleting it signs everyone out.
+
+**Published characters** are in `characters.db` there, along with what lets the service write the
+records of testers. Together with the private keys, whoever has it can write their character records,
+but nothing else of theirs. If it's lost, the records stay, but the pages are gone until the
+characters leave the world again, and testers have to sign in again.
 
 Logins that aren't done yet are only in memory, so a deploy ends them.

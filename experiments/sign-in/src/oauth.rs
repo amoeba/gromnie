@@ -1,11 +1,16 @@
-//! Finds out who someone is, by having them sign in at their own provider.
+//! Finds out who someone is, by having them sign in at their own provider, and writes the
+//! character records of those who allowed it.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{collections::HashSet, future::Future, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use atproto_client::{
+    client::{Auth, DPoPAuth},
+    com::atproto::repo::{PutRecordRequest, PutRecordResponse, put_record},
+};
 use atproto_identity::{
     egress::public_resolver,
-    key::{KeyData, KeyType, generate_key, to_public},
+    key::{KeyData, KeyType, generate_key, identify_key, to_public},
     resolve::{HickoryDnsResolver, InnerIdentityResolver},
 };
 use atproto_oauth::{
@@ -14,20 +19,23 @@ use atproto_oauth::{
     resources::{AuthorizationServer, pds_resources},
     workflow::{
         OAuthClient, OAuthRequest, OAuthRequestState, TokenTypeHint, generate_state,
-        oauth_complete, oauth_init, oauth_revoke,
+        oauth_complete, oauth_init, oauth_refresh, oauth_revoke,
     },
 };
 use chrono::Utc;
+use gromnie_server_sheets::COLLECTION;
 use serde_json::{Value, json};
 use url::Url;
 
 /// Only who they are. This can't read or write anything of theirs.
 const SCOPE: &str = "atproto";
+/// Also to write their character records, and nothing else.
+const PUBLISH: &str = "repo:net.treestats.ac.character";
 
 /// How long a provider can take to answer all that beginning a login asks.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// How long each text of a provider can be that's kept until the player comes back.
+/// How long each text of a provider can be that's kept.
 const MAX_TEXT: usize = 2048;
 
 /// Leave out what `finish` doesn't need. Anyone can be a provider, and theirs could be huge.
@@ -84,19 +92,72 @@ pub trait SignIn: Send + Sync + 'static {
 
     fn begin(&self, handle: &str) -> impl Future<Output = Result<Started<Self::Flow>>> + Send;
 
-    /// Returns the DID of whoever signed in.
+    /// Returns whoever signed in.
     fn finish(
         &self,
         flow: Self::Flow,
         code: &str,
         issuer: Option<&str>,
+    ) -> impl Future<Output = Result<Signed>> + Send;
+
+    /// Use a grant. It only works once, so keep the new one that this returns.
+    fn renew(
+        &self,
+        did: &str,
+        grant: &Grant,
+    ) -> impl Future<Output = Result<(Grant, Access), NotRenewed>> + Send;
+
+    /// Write a character record to the repository of whom `access` is from, in place of the
+    /// one with that key. Returns its address.
+    fn write(
+        &self,
+        access: &Access,
+        rkey: &str,
+        record: Value,
     ) -> impl Future<Output = Result<String>> + Send;
+}
+
+/// Lets this service write someone's character records, until they or their provider end it.
+/// Whoever has it and the service's key can do that, so never print it.
+#[derive(Clone, PartialEq)]
+pub struct Grant {
+    pub refresh_token: String,
+    pub dpop_key: String,
+}
+
+/// The same for a few minutes.
+pub struct Access {
+    pub did: String,
+    pub pds: String,
+    pub token: String,
+    pub dpop_key: String,
+}
+
+pub struct Signed {
+    pub did: String,
+    /// If they were asked for it and agreed.
+    pub grant: Option<Grant>,
+}
+
+pub enum NotRenewed {
+    /// The provider says that the grant is over.
+    Over,
+    Failed(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for NotRenewed {
+    fn from(err: E) -> Self {
+        Self::Failed(err.into())
+    }
 }
 
 pub struct Atproto {
     client: OAuthClient,
     http: reqwest::Client,
     identities: InnerIdentityResolver,
+    /// The DIDs of those who are asked if this can publish their characters. That's not for
+    /// everyone until players can choose what's public.
+    testers: HashSet<String>,
 }
 
 pub struct Flow {
@@ -107,7 +168,7 @@ pub struct Flow {
 
 impl Atproto {
     /// `host` is the public name of this service.
-    pub fn new(host: &str, key: KeyData) -> Result<Self> {
+    pub fn new(host: &str, key: KeyData, testers: HashSet<String>) -> Result<Self> {
         // Players choose which hosts this talks to, so it refuses private addresses and
         // redirects. A proxy would look the addresses up itself.
         let http = reqwest::Client::builder()
@@ -129,6 +190,7 @@ impl Atproto {
                 plc_hostname: "plc.directory".to_owned(),
             },
             http,
+            testers,
         })
     }
 
@@ -144,7 +206,7 @@ impl Atproto {
             "redirect_uris": [client.redirect_uri],
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
-            "scope": SCOPE,
+            "scope": format!("{SCOPE} {PUBLISH}"),
             "dpop_bound_access_tokens": true,
             "token_endpoint_auth_method": "private_key_jwt",
             "token_endpoint_auth_signing_alg": "ES256",
@@ -162,7 +224,11 @@ impl Atproto {
         let state = OAuthRequestState {
             state: generate_state(),
             code_challenge,
-            scope: SCOPE.to_owned(),
+            scope: if self.testers.contains(&player.id) {
+                format!("{SCOPE} {PUBLISH}")
+            } else {
+                SCOPE.to_owned()
+            },
         };
         let hint = Some(handle);
         let par = oauth_init(
@@ -208,7 +274,7 @@ impl SignIn for Atproto {
         tokio::time::timeout(PATIENCE, self.start(handle)).await?
     }
 
-    async fn finish(&self, flow: Flow, code: &str, issuer: Option<&str>) -> Result<String> {
+    async fn finish(&self, flow: Flow, code: &str, issuer: Option<&str>) -> Result<Signed> {
         let Flow {
             request,
             dpop_key,
@@ -217,21 +283,93 @@ impl SignIn for Atproto {
         let did = request.subject.clone();
         let (http, client) = (&self.http, &self.client);
         // This fails if someone else signed in.
-        // Keep nothing else of it, as it can be large.
-        let refresh_token = oauth_complete(
+        let tokens = oauth_complete(
             http, client, &dpop_key, code, &did, issuer, &request, &authority,
         )
-        .await?
-        .refresh_token;
-        // Who they are is all that this wanted, so sign out again.
-        if let Some(token) = refresh_token {
-            let hint = Some(TokenTypeHint::RefreshToken);
-            if let Err(err) = oauth_revoke(http, client, &dpop_key, &token, hint, &authority).await
-            {
-                eprintln!("couldn't sign out: {}", kind(&err.into()));
+        .await?;
+        // Players can agree to less than they were asked for.
+        let agreed = self.testers.contains(&did)
+            && tokens
+                .scope
+                .split_whitespace()
+                .any(|it| it.starts_with(PUBLISH));
+        let mut grant = None;
+        match tokens.refresh_token {
+            Some(refresh_token) if agreed && refresh_token.len() <= MAX_TEXT => {
+                grant = Some(Grant {
+                    refresh_token,
+                    dpop_key: dpop_key.to_string(),
+                });
             }
+            // Who they are is all that this wanted, so sign out again.
+            Some(token) => {
+                let hint = Some(TokenTypeHint::RefreshToken);
+                if let Err(err) =
+                    oauth_revoke(http, client, &dpop_key, &token, hint, &authority).await
+                {
+                    eprintln!("couldn't sign out: {}", kind(&err.into()));
+                }
+            }
+            None => {}
         }
-        Ok(did)
+        Ok(Signed { did, grant })
+    }
+
+    async fn renew(&self, did: &str, grant: &Grant) -> Result<(Grant, Access), NotRenewed> {
+        let dpop_key = identify_key(&grant.dpop_key).map_err(|_| anyhow!("a damaged key"))?;
+        let player = self.identities.resolve(did).await?;
+        let pds = (*player.pds_endpoints_validated().first().context("no PDS")?).to_owned();
+        let old = &grant.refresh_token;
+        let renewed = match oauth_refresh(&self.http, &self.client, &dpop_key, old, &player).await {
+            Ok(renewed) => renewed,
+            Err(OAuthClientError::ServerRefused { error, .. })
+                if error.as_deref() == Some("invalid_grant") =>
+            {
+                return Err(NotRenewed::Over);
+            }
+            Err(err) => return Err(err.into()),
+        };
+        // Some providers let it work again.
+        let refresh_token = renewed.refresh_token.unwrap_or_else(|| old.clone());
+        if refresh_token.len() > MAX_TEXT {
+            return Err(NotRenewed::Over);
+        }
+        let dpop_key = grant.dpop_key.clone();
+        let access = Access {
+            did: did.to_owned(),
+            pds,
+            token: renewed.access_token,
+            dpop_key: dpop_key.clone(),
+        };
+        let grant = Grant {
+            refresh_token,
+            dpop_key,
+        };
+        Ok((grant, access))
+    }
+
+    async fn write(&self, access: &Access, rkey: &str, record: Value) -> Result<String> {
+        let auth = Auth::DPoP(DPoPAuth {
+            dpop_private_key_data: identify_key(&access.dpop_key)
+                .map_err(|_| anyhow!("a damaged key"))?,
+            oauth_access_token: access.token.clone(),
+        });
+        let request = PutRecordRequest {
+            repo: access.did.clone(),
+            collection: COLLECTION.to_owned(),
+            record_key: rkey.to_owned(),
+            // Providers don't know this type.
+            validate: false,
+            record,
+            swap_commit: None,
+            swap_record: None,
+        };
+        match put_record(&self.http, &auth, &access.pds, request).await? {
+            PutRecordResponse::StrongRef { .. } => {
+                Ok(format!("at://{}/{COLLECTION}/{rkey}", access.did))
+            }
+            PutRecordResponse::Error(_) => bail!("the provider refused the record"),
+        }
     }
 }
 

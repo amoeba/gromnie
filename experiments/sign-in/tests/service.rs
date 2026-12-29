@@ -1,8 +1,9 @@
 //! The whole way from a launcher's request to its ticket, with a provider that isn't real.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
+    sync::{Arc, Mutex},
     task::{Context, Waker},
 };
 
@@ -13,12 +14,18 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use base64ct::{Base64UrlUnpadded, Encoding};
-use gromnie_server_core::tickets::TicketKey;
+use gromnie_server_core::{
+    sheets::{self, Sheet},
+    skills::Advancement,
+    tickets::TicketKey,
+};
+use gromnie_server_sheets::{Key, Submission};
 use gromnie_sign_in::{
     App,
+    characters::Characters,
     keys::Keys,
     logins::{Logins, MAX_BUSY},
-    oauth::{Atproto, SignIn, Started},
+    oauth::{Access, Atproto, Grant, NotRenewed, SignIn, Signed, Started},
     router, servers,
     sessions::Sessions,
 };
@@ -34,8 +41,18 @@ const DID: &str = "did:web:bob.example.org";
 /// Logins with the code "slow" wait for one of these.
 static SLOW: Semaphore = Semaphore::const_new(0);
 
-/// Everyone is bob, if their code is "good".
-struct Fake;
+/// Everyone is bob, if their code is "good". With "grant", this can also publish his
+/// characters.
+#[derive(Default)]
+struct Fake(Arc<Mutex<Vec<(String, Value)>>>);
+
+/// Each works once, and the next one has one more letter.
+fn grant(refresh_token: &str) -> Grant {
+    Grant {
+        refresh_token: refresh_token.into(),
+        dpop_key: "key".into(),
+    }
+}
 
 impl SignIn for Fake {
     type Flow = String;
@@ -54,25 +71,57 @@ impl SignIn for Fake {
         })
     }
 
-    async fn finish(&self, did: String, code: &str, _: Option<&str>) -> Result<String> {
+    async fn finish(&self, did: String, code: &str, _: Option<&str>) -> Result<Signed> {
         if code == "slow" {
             SLOW.acquire().await?.forget();
-        } else if code != "good" {
+        } else if code != "good" && code != "grant" {
             bail!("a wrong code");
         }
-        Ok(did)
+        Ok(Signed {
+            did,
+            grant: (code == "grant").then(|| grant("a")),
+        })
+    }
+
+    async fn renew(&self, did: &str, old: &Grant) -> Result<(Grant, Access), NotRenewed> {
+        assert_eq!(did, DID);
+        if old.refresh_token.len() > 2 {
+            return Err(NotRenewed::Over);
+        }
+        let access = Access {
+            did: did.into(),
+            pds: String::new(),
+            token: String::new(),
+            dpop_key: String::new(),
+        };
+        Ok((grant(&format!("{}a", old.refresh_token)), access))
+    }
+
+    async fn write(&self, access: &Access, rkey: &str, record: Value) -> Result<String> {
+        self.0.lock().unwrap().push((rkey.into(), record));
+        Ok(format!("at://{}/{rkey}", access.did))
     }
 }
 
 fn service() -> Router {
-    let list = r#"[{"id": "here", "name": "<Here>", "host": "play.example.org", "port": 9000}]"#;
+    let key = Key::generate().unwrap();
+    service_with(&key, Fake::default())
+}
+
+fn service_with(key: &Key, sign_in: Fake) -> Router {
+    let list = json!([{
+        "id": "here", "name": "<Here>", "host": "play.example.org", "port": 9000,
+        "record_key": key.public().unwrap().to_string(),
+    }]);
     let app = App {
-        sign_in: Fake,
-        servers: servers::read(list).unwrap(),
+        host: "site.example.org".into(),
+        sign_in,
+        servers: servers::read(&list.to_string()).unwrap(),
         ticket_key: TicketKey::generate().unwrap(),
         metadata: json!({}),
         logins: Logins::default(),
         sessions: Sessions::in_memory().unwrap(),
+        characters: Characters::in_memory().unwrap(),
     };
     router(app)
 }
@@ -356,6 +405,7 @@ async fn the_site_lists_the_servers() {
     let list = get(&service, "/servers", "").await;
     let list: Value = serde_json::from_str(&list.body).unwrap();
     assert_eq!(list[0]["id"], "here");
+    assert!(list[0].get("record_key").is_none(), "older launchers");
     let home = get(&service, "/", "").await;
     assert!(home.body.contains("&lt;Here&gt;") && !home.body.contains("<Here>"));
 }
@@ -373,7 +423,7 @@ async fn keys_stay_the_same_and_private() {
     assert_eq!(first.tickets.public(), again.tickets.public());
     assert_eq!(mode & 0o777, 0o600);
 
-    let service = Atproto::new("example.org", first.client).unwrap();
+    let service = Atproto::new("example.org", first.client, HashSet::new()).unwrap();
     let metadata = service.metadata().unwrap();
     assert_eq!(
         metadata["client_id"],
@@ -381,4 +431,139 @@ async fn keys_stay_the_same_and_private() {
     );
     let key = &metadata["jwks"]["keys"][0];
     assert!(key["x"].is_string() && key.get("d").is_none(), "{key}");
+}
+
+const HERE: &str = "did:web:site.example.org:servers:here";
+
+fn sheet(level: u32) -> Sheet {
+    Sheet {
+        character_id: 7,
+        name: "Bob <b>".into(),
+        level,
+        heritage: "Gharu'ndim".into(),
+        gender: "Male".into(),
+        title: Some("War Mage".into()),
+        attributes: vec![sheets::Value {
+            name: "Strength".into(),
+            value: 61,
+        }],
+        vitals: vec![],
+        skills: vec![sheets::Skill {
+            name: "Run".into(),
+            value: 83,
+            advancement: Advancement::Trained,
+        }],
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap()
+        .as_secs()
+}
+
+async fn submit(service: &Router, key: &Key, level: u32, snapshot: u64) -> StatusCode {
+    let submission = Submission::sign(sheet(level), DID, HERE, snapshot, key).unwrap();
+    let request = Request::post("/characters").header(header::CONTENT_TYPE, "application/json");
+    let body = serde_json::to_string(&submission).unwrap();
+    send(service, request.body(Body::from(body)).unwrap())
+        .await
+        .status
+}
+
+/// Bob signs in, and lets the service publish his characters.
+async fn allow(service: &Router) {
+    begin(service, "bob.example.org").await;
+    let callback = "/callback?state=state&code=grant";
+    let back = get(service, callback, "__Host-login=state").await;
+    assert!(back.headers["location"].contains("code="));
+}
+
+const PAGE: &str = "/servers/here/characters/bob%20%3Cb%3E";
+
+#[tokio::test]
+async fn a_sheet_is_published_if_the_player_allowed_it() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let written = fake.0.clone();
+    let service = service_with(&key, fake);
+
+    sign_in(&service, "bob.example.org").await;
+    assert_eq!(
+        submit(&service, &key, 1, now()).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        written.lock().unwrap().is_empty(),
+        "signing in isn't enough"
+    );
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+
+    allow(&service).await;
+    assert_eq!(
+        submit(&service, &key, 42, now()).await,
+        StatusCode::NO_CONTENT
+    );
+    {
+        let written = written.lock().unwrap();
+        let [(rkey, record)] = &written[..] else {
+            panic!("{written:?}");
+        };
+        assert_eq!(rkey, &format!("{HERE}:7"));
+        assert_eq!(record["level"], 42);
+    }
+    let page = get(&service, PAGE, "").await;
+    assert_eq!(page.status, StatusCode::OK);
+    for text in [
+        "Level 42 Male Gharu&#39;ndim",
+        "Bob &lt;b&gt;",
+        "War Mage",
+        "Strength",
+        "83",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    assert!(!page.body.contains("<b>"));
+
+    // Someone sends an old one again.
+    let old = submit(&service, &key, 41, now() - 60).await;
+    assert_eq!(old, StatusCode::NO_CONTENT);
+    assert_eq!(written.lock().unwrap().len(), 1);
+    // The grant changed each time, and is over after the second.
+    for (level, expected) in [(43, 2), (44, 2), (45, 2)] {
+        submit(&service, &key, level, now()).await;
+        assert_eq!(written.lock().unwrap().len(), expected, "{level}");
+    }
+}
+
+#[tokio::test]
+async fn only_sheets_that_the_server_signed_now_are_taken() {
+    let key = Key::generate().unwrap();
+    let service = service_with(&key, Fake::default());
+    allow(&service).await;
+    let other = Key::generate().unwrap();
+    assert_eq!(
+        submit(&service, &other, 1, now()).await,
+        StatusCode::FORBIDDEN
+    );
+    let ahead = submit(&service, &key, 1, now() + 3600).await;
+    assert_eq!(ahead, StatusCode::BAD_REQUEST, "nothing could replace it");
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+}
+
+/// Anyone can check who signed a record.
+#[tokio::test]
+async fn the_servers_have_did_documents() {
+    let key = Key::generate().unwrap();
+    let service = service_with(&key, Fake::default());
+    let document = get(&service, "/servers/here/did.json", "").await;
+    let document: Value = serde_json::from_str(&document.body).unwrap();
+    assert_eq!(document["id"], HERE);
+    let method = &document["verificationMethod"][0];
+    assert_eq!(method["id"], format!("{HERE}#ac"));
+    let public = key.public().unwrap().to_string();
+    assert_eq!(method["publicKeyMultibase"], public);
+    let missing = get(&service, "/servers/there/did.json", "").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }

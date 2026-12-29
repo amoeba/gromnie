@@ -1,0 +1,19 @@
+[package]
+name = "gromnie-server-sheets"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Signed AT Protocol records of characters on a gromnie-server"
+
+[dependencies]
+atproto-attestation = { version = "0.15", default-features = false }
+atproto-identity = { version = "0.15", default-features = false }
+gromnie-server-core = { path = "../gromnie-server-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

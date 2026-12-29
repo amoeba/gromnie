@@ -1,5 +1,10 @@
 //! The few pages that there are.
 
+use gromnie_server_core::{
+    sheets::{Sheet, Value},
+    skills::Advancement,
+};
+
 use crate::{
     logins::{CODE_TIME, Request},
     servers::Server,
@@ -41,6 +46,9 @@ input[type=checkbox] {{ width: auto; margin: 0 .5rem 0 0; }}
 label.box {{ font-weight: 400; margin: 0 0 1rem; }}
 output {{ display: block; font: 700 2rem/1.5 ui-monospace, monospace; letter-spacing: .1em; }}
 code {{ overflow-wrap: anywhere; }}
+table {{ border-collapse: collapse; width: 100%; }}
+td {{ padding: .25rem 0; border-bottom: 1px solid #8884; }}
+td + td {{ text-align: right; }}
 .error {{ border-left: .25rem solid #c33; padding-left: .75rem; }}
 </style>
 </head>
@@ -87,6 +95,41 @@ pub fn home(servers: &[Server], key: &str) -> String {
          <p>This is an experiment. It can change or disappear at any time.</p>"
     );
     page("Asheron's Call sign-in", &body)
+}
+
+/// `address` is where the record is.
+pub fn character(server: &Server, sheet: &Sheet, address: &str, day: &str) -> String {
+    let row = |name: &str, value: u32| {
+        let name = escape(name);
+        format!("<tr><td>{name}</td><td>{value}</td></tr>\n")
+    };
+    let values =
+        |values: &[Value]| -> String { values.iter().map(|it| row(&it.name, it.value)).collect() };
+    let skills = |title: &str, wanted: Advancement| {
+        let skills = sheet.skills.iter().filter(|it| it.advancement == wanted);
+        let rows: String = skills.map(|it| row(&it.name, it.value)).collect();
+        if rows.is_empty() {
+            return rows;
+        }
+        format!("<h2>{title} skills</h2>\n<table>\n{rows}</table>\n")
+    };
+    let title = sheet.title.as_deref().map(escape);
+    let title = title.map_or(String::new(), |title| format!("<p>{title}</p>\n"));
+    let [gender, heritage, server, address] =
+        [&sheet.gender, &sheet.heritage, &server.name, address].map(|it| escape(it));
+    let body = format!(
+        "{title}<p>Level {} {gender} {heritage} on {server}</p>\n\
+         <h2>Attributes</h2>\n<table>\n{}</table>\n\
+         <h2>Vitals</h2>\n<table>\n{}</table>\n{}{}\
+         <p>As of {day}, signed by the server. The player's copy is at \
+         <code>{address}</code></p>",
+        sheet.level,
+        values(&sheet.attributes),
+        values(&sheet.vitals),
+        skills("Specialized", Advancement::Specialized),
+        skills("Trained", Advancement::Trained),
+    );
+    page(&escape(&sheet.name), &body)
 }
 
 /// Ask for the player's handle. `error` is what went wrong with it before.

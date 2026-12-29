@@ -53,6 +53,17 @@ ssh znc.treestats.net sudo install -m 644 world.db /var/lib/dokku/data/storage/g
 ssh znc.treestats.net dokku ps:restart gromnie-server
 ```
 
+**Character sheets** go to the [sign-in service](../sign-in#character-sheets), signed with
+`record.key` in that folder. The server doesn't start without that file. To replace the key, do
+this on your computer, and put the public key that it prints into the service's `servers.json`:
+
+```bash
+gromnie-server make-record-key record.key
+scp record.key znc.treestats.net:
+ssh znc.treestats.net 'sudo install -m 600 -o 32767 -g 32767 record.key /var/lib/dokku/data/storage/gromnie-server/ && rm record.key'
+rm record.key
+```
+
 **GitHub's key** is the secret `DEPLOY_KEY` of the environment `test-server`, which only main can
 use. It's in `~/.ssh/authorized_keys` on the VPS with a fixed command, so it can replace this app
 and do nothing else:

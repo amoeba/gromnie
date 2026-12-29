@@ -16,7 +16,9 @@ game server.
 Decided by the maintainer on 2026-12-28:
 
 - Linking is optional. Local accounts stay the default.
-- Linking publishes nothing. Players turn on publishing for each character.
+- Characters are public by default (2026-12-29, before that it was the other way around). Players
+  are told so when they sign in, also that it shows which characters are theirs and roughly when
+  they last played. They can make each one private or not publish it.
 - The server stores the permanent identifier (DID), not the handle, which can change.
 - Each server has its own signing key, made when the server is set up.
 - Record types are named under `ac.treestats.net`, so they start with `net.treestats.ac.`.
@@ -34,8 +36,10 @@ Decided by the maintainer on 2026-12-28:
 | Tickets in the server | gromnie-server takes [signed tickets](#signed-tickets), if the operator turns them on | Done. The maintainer brought optional linking into scope on 2026-12-28 |
 | Accounts linked to DIDs | Tickets say who someone is, and the server knows [whose accounts are whose](#signed-tickets). It can also do without passwords | Done |
 | Sign-in service | [Web sign-in](#sign-in-service) for many servers, and a ticket for whoever signed in | A basic one runs at `ac.treestats.net` |
-| Public profiles | Publishing for each character, with a preview, and deletion | Needs a decision on scope |
-| Full sheets and copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
+| Public sheets | The server signs a [basic sheet](#character-sheets), and the service publishes and shows it | Works for testers. The maintainer brought it into scope on 2026-12-29 |
+| Control over sheets | Signing in on the website, and choosing what's public, private or not published | Next. Nobody but testers can publish before this |
+| Overview | Which servers there are, how many accounts and public characters they have, and lists of those | After that |
+| Copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
 
 ### Login tickets
@@ -118,6 +122,27 @@ Missing before real players use it:
 - DIDs in tickets have to be encrypted, see above.
 - The list of servers is a file, so operators can't add theirs.
 - Nothing limits how often someone can begin a login, apart from how many at once.
+
+### Character sheets
+
+Decided by the maintainer on 2026-12-29. When a character of a linked account leaves the world, the
+server signs a sheet and sends it to the sign-in service, if the operator turned that on. The service
+writes it to the player's repository if they allowed it, and [shows it](../../experiments/sign-in#character-sheets).
+
+- **What's in it:** name, server, level, heritage, gender, title, attributes, vitals and trained
+  skills, all without enchantments, the character's ID on its server, and when the server signed it.
+- **What isn't:** the name of the account, where the character is, what it carries, and its allegiance.
+- **What it still gives away:** all of a player's characters are in one repository, next to their
+  handle. The time of the record is about when they last played.
+- **The record** has the type `net.treestats.ac.character`, version 2, and is made in
+  [`gromnie-server-sheets`](../../crates/gromnie-server-sheets/src/lib.rs). The service hosts the
+  servers' DID documents, as game servers have no website.
+- **Titles:** the server only knows the names of those that new characters get, so sheets leave out
+  others.
+- **Private sheets** can go into a [space](https://atproto.com/specs/space), which is in public beta
+  since 2026-12-01. That controls who can read them, but the player's provider still can.
+
+Missing: when the test server starts over, the records of its old characters stay.
 
 ### Prototype
 
