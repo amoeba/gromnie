@@ -9,7 +9,11 @@
 //! after it told the client to run.
 //!
 //! Unlike retail, this server only knows where clients say that their characters are. They do
-//! that once a second, and not at all while a character stays where it is, see `STANDING`.
+//! that once a second, and not at all while a character stays where it is, see `STANDING`. So their
+//! last report can be a second old when a run begins. If the first one after that only corrects the
+//! place, and the character still turns for a while, this can end the attack too soon. In a replay
+//! of the captures, it did for at most 82 of 234,701 runs that led to a swing in retail. No source
+//! has a rule for that, as retail didn't depend on reports.
 //!
 //! Someone who both ran too far and came no closer is told that they charged too far. The client
 //! looks for progress first, but between those checks, it notices at once when someone has run too

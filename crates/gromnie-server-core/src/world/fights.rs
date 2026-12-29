@@ -1192,7 +1192,10 @@ impl State {
             return false;
         }
         let there = there.filter(|there| match attack.stage {
-            // Those who go on by themselves don't go after everything.
+            // Those who go on by themselves don't go after everything. This limit only fits the
+            // captures: of 133,294 such runs, 42 began further away, some perhaps just because
+            // of old positions. When players asked for another target 15.5 to 60 m away in the
+            // pause after a swing, retail had them run there, 168 times.
             Stage::Waiting(_) if !attack.is_asked => here.can_charge(there),
             _ => here.can_see(there, true),
         });
