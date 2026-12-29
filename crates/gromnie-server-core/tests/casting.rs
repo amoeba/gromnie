@@ -2521,6 +2521,48 @@ async fn nobody_dispels_after_a_fight_with_a_player() {
     assert_eq!(mage.cast(DISPELS[0].spell, mage.me).await, refused);
 }
 
+/// As in ACE, a fight that begins during the cast also counts. The captures don't show it.
+#[tokio::test]
+async fn a_fight_that_begins_during_a_dispel_makes_it_fail() {
+    let dispel = &DISPELS[2];
+    let mut stats = afflicted(with_vitals([500, 50, 900]), &[WEAKNESS]);
+    // So much health that Bo's fists don't kill
+    stats.attributes[1].innate = 1000;
+    let items = for_dispel(dispel.scarab);
+    let mage = Mage::with(stats, lossless(MemoryStore::new()), &items).await;
+    // Bo always hits, but not hard.
+    let mut theirs = healthy(500);
+    theirs.attributes[3].innate = 100_000;
+    let (mut mage, mut bo, _) = mage.meet_bo(theirs, true).await;
+    bo.send(change_mode(CombatMode::MELEE)).await;
+
+    let begins = mage.cast(dispel.spell, mage.me).await;
+    let words = Words(mage.me, dispel.words.into());
+    assert!(begins.contains(&words), "{begins:?}");
+    let how = [mage.me, AttackHeight::High as u32, 0];
+    bo.send(action(GameAction::CombatTargetedMeleeAttack, &how))
+        .await;
+    mage.test.server.wait_millis(500);
+    mage.test.server.world.expire(mage.test.server.now());
+    let seen = answers(&mage.ari.pushed());
+    let is_hurt = |it: &Answer| matches!(it, Vital(CurVitalId::CurrentHealth, _));
+    assert!(seen.iter().any(is_hurt), "{seen:?}");
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        told = answers(&mage.ari.wake().await);
+    }
+    let error = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+    assert!(told.contains(&error), "{told:?}");
+    // Some came back meanwhile.
+    let pays = |it: &Answer| matches!(it, Vital(CurVitalId::CurrentMana, left) if *left < 700);
+    assert!(told.iter().any(pays), "{told:?}");
+    let works = |it: &Answer| matches!(it, Dispelled(..) | Effect(..));
+    assert!(!told.iter().any(works), "{told:?}");
+    let stats = mage.test.store.inner.get_stats(mage.me).await.unwrap();
+    let stored = serde_json::to_value(&stats.unwrap().enchantments).unwrap();
+    assert_eq!(stored["spells"].as_array().unwrap().len(), 1);
+}
+
 /// In 10 casts in retail captures, those who weren't killers read that at the end.
 #[tokio::test]
 async fn only_killers_can_help_killers() {
