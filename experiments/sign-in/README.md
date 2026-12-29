@@ -31,7 +31,8 @@ Signing in:
    without padding.
 2. The player types their handle and signs in at their own provider. Without the tick for
    their characters, the service only asks for their identity, and can't read or write anything of
-   theirs. With it, it can also write their [character records](#character-sheets).
+   theirs. With it, it can also write their [character records](#character-sheets), and the
+   provider shows [our text](#the-text-on-the-permission-screen) for that.
 3. The browser goes to `http://127.0.0.1:PORT/?code=CODE`, or `?error=refused` or
    `?error=failed`. If the player ticked that they started this on another computer, the page shows
    the code, such as `K7QM-4XWP`, and they type it into the launcher. Launchers can tick that
@@ -154,6 +155,22 @@ provider can't be reached, it tries again after each report.
 
 The service hosts the DID document of each such server at `/servers/ID/did.json`, so anyone can
 check the signatures.
+
+## The text on the permission screen
+
+Players' providers ask them if this service can write their characters. The title and text there,
+and what exactly it allows, are a
+[permission set](https://atproto.com/guides/permission-sets), `net.treestats.ac.authCharacters`.
+Anyone can look it up, starting from a DNS record:
+
+1. The TXT record of `_lexicon.ac.treestats.net` has the DID of an account,
+   `ac-lexicon.pds.treestats.net`, which is only for this.
+2. That account has the set as a public record, of the type `com.atproto.lexicon.schema`:
+   `at://did:plc:ug7f57scdl77pqb36iu6tpd3/com.atproto.lexicon.schema/net.treestats.ac.authCharacters`.
+
+To change the text, sign in to that account and replace the record. Providers can keep the old one
+for a while. If a provider can't look it up, the service asks for the same permissions one by one,
+and the screen has the provider's own words for them.
 
 ## Deploy
 
