@@ -44,6 +44,7 @@ use gromnie_server_core::store::{
     WorldInfo, auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema,
     vitals_text, world_schema,
 };
+use gromnie_server_core::ties::Ties;
 use worker::{
     Env,
     d1::{D1Database, D1PreparedStatement, D1Result},
@@ -71,6 +72,7 @@ struct PlayedRow {
     place: Option<String>,
     vitals: Option<String>,
     lifestone: Option<String>,
+    ties: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -977,11 +979,12 @@ impl Store for D1Store {
             let place = text(progress.place.map(Position::to_text));
             let vitals = text(progress.vitals_text());
             let lifestone = text(progress.lifestone.map(Position::to_text));
+            let ties = text(progress.ties.map(Ties::to_text));
             let (id, seconds) = (character_id.into(), progress.seconds.into());
             let stmt = self
                 .shard
                 .prepare(save_played_sql(None))
-                .bind(&[id, seconds, place, vitals, lifestone])
+                .bind(&[id, seconds, place, vitals, lifestone, ties])
                 .map_err(err)?;
             let row: Option<PlayedRow> = SendFuture::new(stmt.first(None)).await.map_err(err)?;
             let row = row.ok_or_else(|| StoreError::new("save_played returned nothing"))?;
@@ -990,6 +993,7 @@ impl Store for D1Store {
                 row.place.as_deref(),
                 row.vitals.as_deref(),
                 row.lifestone.as_deref(),
+                row.ties.as_deref(),
             ))
         })
     }

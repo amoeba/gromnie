@@ -132,6 +132,7 @@ pub mod squelch;
 pub mod stamps;
 pub mod store;
 mod throttle;
+pub mod ties;
 mod time_played;
 mod tinkering;
 pub mod titles;

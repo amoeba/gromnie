@@ -154,13 +154,16 @@ pub(crate) fn temporary() -> ShopRecord {
             TRAINING_ARROW,
             // Shopkeeper Renald sells these in ACE-World.
             UST,
+            // For spells of level III
+            686, // Copper Scarab
         ],
     }
 }
 
-/// What the three scriveners near Holtburg sell, in retail's order. In the captures from
-/// January 2017, they had a focus or two and all scrolls of level I of their schools: 57, 55
-/// and 131. The others can be added here once their spells work.
+/// What the four scriveners near Holtburg sell, in retail's order. In the captures from
+/// January 2017, the first three had a focus or two and all scrolls of level I of their schools: 57,
+/// 55 and 131. The Journeyman had those of level III, and some without a level. The others can be
+/// added here once their spells work.
 pub(crate) const ITEM_AND_WAR: [u32; 12] = [
     15269, // Foci of Artifice
     15271, // Foci of Strife
@@ -203,8 +206,15 @@ pub(crate) const CREATURE: [u32; 7] = [
     3725,  // Scroll of Magic Yield Other
 ];
 
-/// The shop of one of them, who sells `goods`. All three had these terms, all 29 times that
-/// their windows opened in the captures. A scroll is worth 1 pyreal, so it costs 50.
+/// For the Journeyman Scrivener of Item Magic.
+pub(crate) const ITEM: [u32; 3] = [
+    15269, // Foci of Artifice
+    2903,  // Scroll of Lifestone Recall
+    20618, // Scroll of Lifestone Tie
+];
+
+/// The shop of one of them, who sells `goods`. All of them had these terms, whenever their
+/// windows opened in the captures. A scroll of level I is worth 1 pyreal, so it costs 50.
 pub(crate) fn scrivener(goods: &[u32]) -> ShopRecord {
     ShopRecord {
         kinds: (ItemType::MISC | ItemType::WRITABLE | ItemType::PROMISSORY_NOTE).bits(),

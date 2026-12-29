@@ -487,24 +487,40 @@ impl Inventory {
         self.exchange(taken, &[])
     }
 
-    /// Whether the character has something of this class, and isn't about to give it away.
-    pub(crate) fn can_use(&self, class: u32) -> bool {
-        self.usable(class, |_| true).next().is_some()
+    /// How much of this class the character has, and isn't about to give away.
+    pub(crate) fn usable_amount(&self, class: u32) -> u32 {
+        self.amount_of(class, |_| true)
     }
 
-    /// Use up one of each of these classes, unless the character has none of it. `None` if
-    /// that's nothing.
-    pub(crate) fn use_up(&self, classes: &[u32]) -> Option<Exchange> {
-        let classes = classes.iter().copied();
-        let has = classes.filter(|class| self.can_use(*class));
-        let costs: Vec<_> = has.map(|class| (class, 1)).collect();
+    fn amount_of(&self, class: u32, may_use: impl Fn(u32) -> bool) -> u32 {
+        let usable = self.usable(class, may_use);
+        usable.map(|item| u32::from(item.stack.amount)).sum()
+    }
+
+    /// Use up one for each time that a class is in this list, or as many as the character has.
+    /// `None` if that's nothing. Also returns the part of the list that was used up.
+    pub(crate) fn use_up(&self, classes: &[u32]) -> Option<(Exchange, Vec<u32>)> {
+        let mut costs: Vec<(u32, u32)> = Vec::new();
+        let mut used = Vec::new();
+        for class in classes {
+            let before = costs.iter().position(|(other, _)| other == class);
+            let amount = before.map_or(0, |index| costs[index].1);
+            if amount == self.usable_amount(*class) {
+                continue;
+            }
+            match before {
+                Some(index) => costs[index].1 += 1,
+                None => costs.push((*class, 1)),
+            }
+            used.push(*class);
+        }
         let all: Vec<u32> = self
             .items
             .iter()
             .filter(|it| it.is_carried())
             .map(|it| it.id)
             .collect();
-        self.spend(&all, &costs).ok()
+        Some((self.spend(&all, &costs).ok()?, used))
     }
 
     /// Pay up to this many of a class, for nothing in return here, as `spend` does.
@@ -515,9 +531,7 @@ impl Inventory {
         class: u32,
         max: u32,
     ) -> Result<(Exchange, u32), NoDeal> {
-        let usable = self.usable(class, |id| offered.contains(&id));
-        let has: u32 = usable.map(|item| u32::from(item.stack.amount)).sum();
-        let amount = has.min(max);
+        let amount = self.amount_of(class, |id| offered.contains(&id)).min(max);
         if amount == 0 {
             return Err(NoDeal::BadRequest);
         }
@@ -620,6 +634,27 @@ mod tests {
         contents
             .map(|item| (item.stack.class(), item.stack.amount))
             .collect()
+    }
+
+    /// A spell can use up several tapers.
+    #[test]
+    fn components_are_used_up_as_far_as_there_are_any() {
+        const TAPER: u32 = 20631;
+        const SCARAB: u32 = 691;
+        let use_up = |tapers: u16, classes: &[u32]| {
+            let items = with(&[(TAPER, tapers), (SCARAB, 5)]);
+            let (exchange, used) = has(&items).use_up(classes)?;
+            let left = exchange.taken.iter();
+            let left: Vec<_> = left.map(|it| (it.stack.class(), it.stack.amount)).collect();
+            Some((left, used))
+        };
+        let all = [SCARAB, TAPER, TAPER, TAPER];
+        let left = vec![(SCARAB, 4), (TAPER, 7)];
+        assert_eq!(use_up(10, &all), Some((left, all.to_vec())));
+        let left = vec![(SCARAB, 4), (TAPER, 0)];
+        assert_eq!(use_up(2, &all), Some((left, all[..3].to_vec())));
+        assert_eq!(use_up(10, &[]), None);
+        assert_eq!(use_up(10, &[APPLE]), None);
     }
 
     /// The prices are those that retail players paid.

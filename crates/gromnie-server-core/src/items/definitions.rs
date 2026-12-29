@@ -539,7 +539,7 @@ pub(crate) const MORE_GREEN_SEEDS: u32 = 11689;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 169] {
+pub(crate) fn temporary() -> [Definition; 172] {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -2182,6 +2182,11 @@ pub(crate) fn temporary() -> [Definition; 169] {
             ..colored(0x1000_0109, 79, component(691, "Lead Scarab", 0x13E7, 0x0200_030B))
         },
         Definition {
+            value: 100,
+            burden: 4,
+            ..colored(0x1000_0109, 19, component(686, "Copper Scarab", 0x13E4, 0x0200_030B))
+        },
+        Definition {
             value: 22,
             burden: 6,
             max_stack: 1000,
@@ -2316,6 +2321,28 @@ pub(crate) fn temporary() -> [Definition; 169] {
         // `vendors`.
         // The class, name, icon and spell are from what the scriveners near Holtburg sold in the
         // captures. So are the texts, unless there's a note.
+        Definition {
+            value: 20,
+            ..scroll(
+                2903,
+                "Scroll of Lifestone Recall",
+                0x3441,
+                1635,
+                "Lifestone Recall",
+                "Transports the caster to the Lifestone to which they have previously linked.",
+            )
+        },
+        Definition {
+            value: 20,
+            ..scroll(
+                20618,
+                "Scroll of Lifestone Tie",
+                0x3441,
+                2644,
+                "Lifestone Tie",
+                "Links the caster to a targeted Lifestone.",
+            )
+        },
         scroll(
             1554,
             "Scroll of Harm Other",
@@ -2876,7 +2903,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0))"
     )
 }
 

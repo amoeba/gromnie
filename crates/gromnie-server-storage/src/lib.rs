@@ -61,6 +61,7 @@ use gromnie_server_core::store::{
     WorldInfo, auth_schema, old_accounts_sql, save_played_sql, save_vitals_sql, shard_schema,
     vitals_text, world_schema,
 };
+use gromnie_server_core::ties::Ties;
 use rusqlite::limits::Limit;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
@@ -918,16 +919,26 @@ impl Store for SqliteStore {
             let place = progress.place.map(Position::to_text);
             let vitals = progress.vitals_text();
             let lifestone = progress.lifestone.map(Position::to_text);
-            let values = (character_id, progress.seconds, place, vitals, lifestone);
+            let ties = progress.ties.map(Ties::to_text);
+            let values = (
+                character_id,
+                progress.seconds,
+                place,
+                vitals,
+                lifestone,
+                ties,
+            );
             self.lock()?
                 .query_row(&sql, values, |row| {
                     let text = |index| row.get::<_, Option<String>>(index);
-                    let (place, vitals, lifestone) = (text(1)?, text(2)?, text(3)?);
+                    let (place, vitals) = (text(1)?, text(2)?);
+                    let (lifestone, ties) = (text(3)?, text(4)?);
                     Ok(Played::from_row(
                         row.get(0)?,
                         place.as_deref(),
                         vitals.as_deref(),
                         lifestone.as_deref(),
+                        ties.as_deref(),
                     ))
                 })
                 .map_err(err)

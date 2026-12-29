@@ -100,9 +100,8 @@ impl Connection {
 
     /// Learn the spell on this scroll, which is used up.
     ///
-    /// Retail also refused those with too little skill ("You are not skilled enough in Item
-    /// Enchantment to learn this spell."). In ACE, everyone can learn spells of level I
-    /// (`CanReadScroll` in `Player_Skills.cs`), and there are no others yet.
+    /// Someone who isn't good enough reads that instead, and keeps it. In the captures, that text
+    /// had the type for magic, while ACE has another.
     async fn learn(&mut self, scroll: u32) -> Result<Vec<Vec<u8>>, WeenieError> {
         let failed = WeenieError::ActionCancelled;
         let found = self.find_scroll(scroll).await?;
@@ -120,6 +119,11 @@ impl Connection {
         let mut stats = old.clone();
         if !stats.spells.learn(spell.id) {
             let mut outputs = self.build_textbox_string("You already know that spell!");
+            outputs.extend(self.build_use_done(WeenieError::None));
+            return Ok(outputs);
+        }
+        if let Some(text) = spell.why_not_learn(&old) {
+            let mut outputs = self.build_typed_textbox_string(&text, ChatFragmentType::Magic);
             outputs.extend(self.build_use_done(WeenieError::None));
             return Ok(outputs);
         }

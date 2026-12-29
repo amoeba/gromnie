@@ -148,7 +148,26 @@ pub(crate) struct Fixture {
     pub(crate) position: Position,
 }
 
+/// How far north of a lifestone those arrive whom a spell takes there, in meters.
+///
+/// In the captures, 260 arrived this far north of the stone, whichever way it faced, and 224 right
+/// at it. Nothing shows what that depended on, so here it's always the first.
+const NORTH_OF_LIFESTONE: f32 = 2.22;
+
 impl Fixture {
+    /// Where a spell takes someone who's tied to this lifestone. In the captures, all of them
+    /// faced the same way as the stone.
+    pub(crate) fn arrival(&self) -> Position {
+        let Position {
+            cell,
+            origin: [x, y, z],
+            heading: [w, turn],
+        } = self.position;
+        let north = [x, y + NORTH_OF_LIFESTONE, z];
+        // `None` beyond the edge of a landblock.
+        Position::new(cell, north, [w, 0.0, 0.0, turn]).unwrap_or(self.position)
+    }
+
     /// The number of the house that this shows the owner of.
     pub(crate) fn house(&self) -> Option<u32> {
         match &self.kind {

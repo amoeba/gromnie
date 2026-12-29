@@ -18,9 +18,11 @@ use crate::deaths::describe_kill;
 use crate::emotes::Pose;
 use crate::enchantments::{Enchantment, Standing};
 use crate::experience::{CharacterStats, find_vital};
-use crate::movement::{Snapshot, Stance};
+use crate::fixtures::Kind;
+use crate::movement::{Position, Snapshot, Stance};
 use crate::spells::{SpellEffect, SpellRecord};
 use crate::store::{Store, StoreError};
+use crate::ties::Ties;
 
 /// How fast characters turn, in radians per second: `TurnRight` in the motion table of
 /// characters (0x09000001 in client_portal.dat).
@@ -28,8 +30,9 @@ pub(super) const TURNING_SPEED: f64 = 1.5;
 /// Someone who has to turn less than this already faces the target.
 pub(super) const FACING: f64 = 0.01;
 
-/// ACE's `PlayScript::Fizzle`. asheron-rs has no names for these.
+/// ACE's `PlayScript::Fizzle` and `PlayScript::Hide`. asheron-rs has no names for these.
 pub(crate) const FIZZLE: i32 = 0x51;
+pub(crate) const HIDE: i32 = 0x74;
 
 /// All spells. They're loaded once, and don't change after that.
 ///
@@ -81,6 +84,8 @@ pub(crate) struct Cast {
     pub(crate) spell: SpellRecord,
     pub(crate) effect: SpellEffect,
     pub(crate) pose: Pose,
+    /// `SpellRecord::power_up`
+    pub(crate) power_up: Option<(Pose, f32)>,
     pub(crate) target: u32,
     /// How good the caster is in the spell's school. 0 if they aren't trained.
     pub(crate) skill: u32,
@@ -124,6 +129,12 @@ pub(crate) enum Landing {
     EnchantedOther(String),
     /// How much the caster got.
     Drained(String, u32, Option<Kill>),
+    /// The caster is tied to something now, which this says.
+    Tied(WeenieError),
+    /// The spell did nothing, which this says. It looks as if it had worked.
+    Useless(WeenieError),
+    /// The caster arrives there in a moment.
+    Recalls(Position),
 }
 
 impl Presence {
@@ -156,9 +167,18 @@ impl Presence {
             .position();
         let is_own = cast.target == self.character;
         let is_for_self = cast.effect.is_for_self();
+        let is_tie = cast.effect == SpellEffect::TieLifestone;
         // As in ACE, spells for others work on the caster too. No capture shows that.
         if is_own && (is_for_self || cast.effect.helps_others()) {
             return Ok(0.0);
+        }
+        let fixture = self.fixture_in_sight(&here, cast.target);
+        let fixture = fixture.filter(|_| is_tie);
+        if let Some(lifestone) = fixture.as_ref().filter(|it| it.kind == Kind::Lifestone) {
+            if !here.is_in_range(&lifestone.position, cast.spell.reach(cast.skill)) {
+                return Err(WeenieError::MissileOutOfRange.into());
+            }
+            return Ok(here.angle_to(&lifestone.position));
         }
         let monster = state
             .monsters
@@ -171,12 +191,13 @@ impl Presence {
             let name = own.map(|it| it.avatar.name.clone());
             let npc = self.npc_in_sight(&here, cast.target);
             let name = name.or_else(|| Some(npc?.name.clone()));
+            let name = name.or_else(|| Some(fixture?.name.clone()));
             return Err(match name {
                 Some(name) => Refusal::WrongTarget(name),
                 None => WeenieError::TargetNotAcquired.into(),
             });
         };
-        if is_for_self {
+        if is_for_self || is_tie {
             return Err(Refusal::WrongTarget(name));
         }
         // As in ACE, only the end of the spell shows whether both are killers.
@@ -222,7 +243,7 @@ impl Presence {
         state.show_fight(&here, Some(self.character), &others);
     }
 
-    /// Say the words of a spell, and begin its gesture. Returns how the character moves,
+    /// Say the words of a spell, and begin its first gesture. Returns how the character moves,
     /// for its own client. A lot can have happened while it turned.
     pub(crate) fn begin_cast(&self, now: f64, cast: &Cast) -> Result<Snapshot, Refusal> {
         let mut state = self.world().ok_or(WeenieError::ActionCancelled)?;
@@ -233,7 +254,9 @@ impl Presence {
             return Err(WeenieError::YouAreUnpreparedToCastASpell.into());
         }
         self.angle_to_target(&state, cast)?;
+        let here = *session.body.position();
         let target = state.place_of(cast.target);
+        let target = target.or_else(|| Some(self.fixture_in_sight(&here, cast.target)?.position));
         let session = state.sessions.get_mut(&self.character);
         let session = session.ok_or(WeenieError::ActionCancelled)?;
         if let Some(target) = target {
@@ -246,10 +269,25 @@ impl Presence {
             name: session.avatar.name.clone(),
             text: cast.spell.words.clone(),
         };
-        let body = session.body.pose(cast.pose);
+        let first = cast.power_up.map_or(cast.pose, |(pose, _)| pose);
+        let body = session.body.pose(first);
         state.show_fight(&here, Some(self.character), &words);
         state.announce(self.character, now);
         Ok(body)
+    }
+
+    /// The first gesture is over, so begin the spell's own. Returns how the character moves, for
+    /// its own client. `None` if they can't cast anything now: then the spell fizzles once it
+    /// would have worked.
+    pub(crate) fn go_on_with_cast(&self, now: f64, cast: &Cast) -> Option<Snapshot> {
+        let mut state = self.world()?;
+        let session = state.sessions.get_mut(&self.character)?;
+        if session.leaves_at.is_some() || session.is_falling() || !session.is_still_casting() {
+            return None;
+        }
+        let body = session.body.pose(cast.pose);
+        state.announce(self.character, now);
+        Some(body)
     }
 
     /// The gesture got to where the spell works. This takes the mana in any case. `None`
@@ -261,8 +299,7 @@ impl Presence {
         if session.leaves_at.is_some() || session.is_falling() {
             return None;
         }
-        // They may have put the wand away, even if they took it again.
-        let is_ready = !session.left_magic && session.body.state().motion.stance == Stance::Magic;
+        let is_ready = session.is_still_casting();
         let has_mana = session.details.traits.vitals[MANA] >= cast.mana;
         let here = *session.body.position();
         state.spend(now, self.character, MANA, cast.mana);
@@ -283,6 +320,10 @@ impl Presence {
             Landing::Failed(_) | Landing::Launched(_) => None,
             Landing::Enchanted | Landing::EnchantedOther(_) => None,
             Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
+            Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) => {
+                let script = cast.spell.script as i32;
+                Some((here, effect(self.character, script, cast.spell.intensity())))
+            }
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
             Landing::Resisted(_) => there.map(|there| (there, resisted)),
             _ => {
@@ -294,6 +335,10 @@ impl Presence {
         };
         if let Some((place, seen)) = seen {
             state.show_fight(&place, Some(self.character), &seen);
+        }
+        if let Landing::Recalls(_) = landing {
+            let hides = effect(self.character, HIDE, 1.0);
+            state.show_fight(&here, Some(self.character), &hides);
         }
         Some(landing)
     }
@@ -311,6 +356,12 @@ impl Presence {
         }
         if cast.effect.helps_others() && cast.target != self.character {
             return self.help(state, now, cast);
+        }
+        if cast.effect == SpellEffect::TieLifestone {
+            return self.tie_to_lifestone(state, cast.target);
+        }
+        if cast.effect == SpellEffect::RecallLifestone {
+            return self.recall_to_tied_lifestone(state, now);
         }
         let Some(session) = state.sessions.get(&self.character) else {
             return Landing::Failed(WeenieError::ActionCancelled);
@@ -426,6 +477,36 @@ impl Presence {
 }
 
 impl Presence {
+    fn tie_to_lifestone(&self, state: &mut State, lifestone: u32) -> Landing {
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return Landing::Failed(WeenieError::ActionCancelled);
+        };
+        let ties = Ties {
+            lifestone: Some(lifestone),
+            ..session.body.ties()
+        };
+        session.body.set_ties(ties);
+        Landing::Tied(WeenieError::YouSuccessfullyLinkWithLifestone)
+    }
+
+    /// Whether the caster can go to the lifestone that they're tied to, and where that is. As in
+    /// ACE (`HandleCastSpell_PortalRecall` in `WorldObject_Magic.cs`), a fight with another
+    /// player comes first. Here, `/lifestone` and the other recalls are refused after one, too.
+    fn recall_to_tied_lifestone(&self, state: &State, now: f64) -> Landing {
+        let Some(session) = state.sessions.get(&self.character) else {
+            return Landing::Failed(WeenieError::ActionCancelled);
+        };
+        if session.cannot_escape(now) {
+            return Landing::Useless(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        }
+        let tied = session.body.ties().lifestone;
+        // The operator can have removed it since.
+        match tied.and_then(|id| self.world.lifestone(id)) {
+            Some(lifestone) => Landing::Recalls(lifestone.arrival()),
+            None => Landing::Useless(WeenieError::YouMustLinkToLifestoneToRecall),
+        }
+    }
+
     /// A helpful spell gets to another player, or a monster. Nobody resists those.
     fn help(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
         let me = self.character;
@@ -610,6 +691,12 @@ impl Session {
             Fight::Killed(text) => Some(text),
             _ => None,
         }
+    }
+
+    /// Whether the character stayed ready since it began to cast. They may have put the wand
+    /// away, even if they took it again.
+    fn is_still_casting(&self) -> bool {
+        !self.left_magic && self.body.state().motion.stance == Stance::Magic
     }
 
     /// Whether the character can cast spells now.

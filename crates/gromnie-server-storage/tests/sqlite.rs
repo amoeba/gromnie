@@ -8,6 +8,7 @@ use gromnie_server_core::store::{
     AccountRecord, AddCharacter, CharacterKey, CharacterRecord, MemoryStore, Played, Store,
     WorldInfo,
 };
+use gromnie_server_core::ties::Ties;
 
 /// The ID of the first character in a new store.
 const FIRST_ID: u32 = 0x5000_0001;
@@ -338,6 +339,19 @@ async fn places_and_vitals_stay_until_there_are_newer_ones() {
             let played = store.save_played(2, progress).await.unwrap();
             assert_eq!((played.lifestone, played.place), (stored, Some(cave)));
         }
+        let ties = Ties {
+            lifestone: Some(0x7A9B_404F),
+            portals: [Some(4937), None],
+            last_portal: Some(6827),
+        };
+        for (new, stored) in [(None, None), (Some(ties), Some(ties)), (None, Some(ties))] {
+            let progress = Played {
+                ties: new,
+                ..Played::default()
+            };
+            let played = store.save_played(2, progress).await.unwrap();
+            assert_eq!((played.ties, played.lifestone), (stored, Some(cave)));
+        }
     }
 }
 
@@ -354,7 +368,7 @@ async fn places_and_vitals_that_make_no_sense_count_as_none() {
         ("2847146009 500 7.1 94.005 1 0", "50 50 50 50"),
         ("0 0 0 0 1 0", "50 -1 50"),
     ] {
-        let sql = "INSERT OR REPLACE INTO character_played VALUES (?1, 60, ?2, ?3, ?2)";
+        let sql = "INSERT OR REPLACE INTO character_played VALUES (?1, 60, ?2, ?3, ?2, ?2)";
         database.execute(sql, (FIRST_ID, text, vitals)).unwrap();
         let store = SqliteStore::open_file(&dir).unwrap();
         let played = store

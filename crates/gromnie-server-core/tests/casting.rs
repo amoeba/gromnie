@@ -24,8 +24,8 @@ use asheron_rs::gameevents::{
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
-    ItemCreateObject, ItemDeleteObject, ItemSetState, MovementSetObjectMovement,
-    QualitiesPrivateUpdateAttribute2ndLevel,
+    ItemCreateObject, ItemDeleteObject, ItemSetState, MovementPositionEvent,
+    MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, PackableList, SpellId};
@@ -35,29 +35,33 @@ use common::items::*;
 use common::*;
 use gromnie_server_core::enchantments::Enchantments;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::fixtures;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::skills;
 use gromnie_server_core::spells::SpellRecord;
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::store::{MemoryStore, Played, Store};
+use gromnie_server_core::ties::Ties;
 
 const WAND: u32 = 12748;
 /// Hieromancer's Orb
 const ORB: u32 = 9064;
 const SEARING_ORB: u32 = 27881;
 const LEAD_SCARAB: u32 = 691;
+const COPPER_SCARAB: u32 = 686;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
 const FOCI_OF_ARTIFICE: u32 = 15269;
 const FOCI_OF_VERDANCY: u32 = 15270;
 const FOCI_OF_STRIFE: u32 = 15271;
 /// What it takes for all spells here.
-const COMPONENTS: [(u32, u32); 6] = [
+const COMPONENTS: [(u32, u32); 7] = [
     (LEAD_SCARAB, 5),
     (PRISMATIC_TAPER, 25),
     (FOCI_OF_ENCHANTMENT, 1),
     (FOCI_OF_ARTIFICE, 1),
     (FOCI_OF_VERDANCY, 1),
     (FOCI_OF_STRIFE, 1),
+    (COPPER_SCARAB, 5),
 ];
 const HEAL_SELF: u32 = 6;
 const HARM_OTHER: u32 = 7;
@@ -92,6 +96,8 @@ const FLAME_ARC: u32 = 2739;
 const HEAL_OTHER: u32 = 5;
 const INVULNERABILITY_OTHER: u32 = 17;
 const ARMOR_OTHER: u32 = 23;
+const LIFESTONE_TIE: u32 = 2644;
+const LIFESTONE_RECALL: u32 = 1635;
 /// Mana Conversion Mastery Self I, which nobody can cast yet.
 const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -432,6 +438,8 @@ fn wizard() -> CharacterStats {
         FESTER,
         MAGIC_YIELD,
         WEAKNESS,
+        LIFESTONE_TIE,
+        LIFESTONE_RECALL,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -3333,4 +3341,332 @@ async fn taking_the_wand_again_does_not_save_a_spell() {
     let told = mage.wait(0.5).await;
     let fizzled = Error(WeenieError::YourSpellFizzled);
     assert!(!told.contains(&fizzled), "{told:?}");
+}
+
+/// The one in Holtburg.
+const LIFESTONE: u32 = 0x7A9B_404F;
+const AT_LIFESTONE: [f32; 3] = [81.3304, 11.7974, 94.0];
+/// 5 m south of it, so that nobody has to turn to it.
+const BEFORE_LIFESTONE: [f32; 3] = [81.3304, 6.7974, 94.005];
+/// ACE's `PlayScript::Hide`, which everyone sees on someone who's about to be gone.
+const HIDE: i32 = 0x74;
+
+/// With fixtures, and with enough mana for some spells of level III.
+fn traveler() -> CharacterStats {
+    let mut stats = wizard();
+    stats.vitals[2].current = 500;
+    stats
+}
+
+/// The place where the client's own character is now, and which way it faces, if it was
+/// taken somewhere.
+fn arrival(received: &[Received]) -> Option<(u32, [f32; 3], [f32; 2])> {
+    const TELEPORT: u32 = 0xF751;
+    let at = received.iter().position(|it| it.0 == TELEPORT)?;
+    let mut rest = received[at..].iter();
+    let (_, payload) = rest.find(|it| it.0 == S2CMessage::MovementPositionEvent as u32)?;
+    let frame = read::<MovementPositionEvent>(payload).position.origin;
+    let there = frame.location;
+    let heading = [read_component(payload, 0), read_component(payload, 3)];
+    Some((frame.landcell.0, [there.x, there.y, there.z], heading))
+}
+
+/// The W, X, Y or Z of the rotation in the message about a position. The flags say which of
+/// them are 0 and left out.
+fn read_component(payload: &[u8], component: u32) -> f32 {
+    let word = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().unwrap());
+    let is_left_out = |component: u32| word(4) & (0x8 << component) != 0;
+    if is_left_out(component) {
+        return 0.0;
+    }
+    let before = (0..component).filter(|it| !is_left_out(*it)).count();
+    f32::from_bits(word(24 + 4 * before))
+}
+
+impl Mage {
+    /// Ready to cast spells, 5 m south of Holtburg's lifestone, and looking at it.
+    async fn at_the_lifestone() -> Self {
+        let store = MemoryStore::new().with_fixtures(fixtures::temporary());
+        let mut mage = Self::lossless(traveler(), store).await;
+        mage.walk(2, BEFORE_LIFESTONE).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        mage
+    }
+
+    async fn walk(&mut self, number: u32, place: [f32; 3]) {
+        self.test.server.wait(2);
+        self.ari.send(stand_at(number, place)).await;
+    }
+
+    /// Tie to the lifestone, which has to work.
+    async fn tie(&mut self) {
+        self.cast(LIFESTONE_TIE, LIFESTONE).await;
+        self.wait(1.07).await;
+        let told = self.wait(0.38).await;
+        let linked = Error(WeenieError::YouSuccessfullyLinkWithLifestone);
+        assert!(told.contains(&linked), "{told:?}");
+        self.wait(1.38).await;
+    }
+
+    /// Cast this up to where it works. Returns what the caster is told then.
+    async fn recall(&mut self) -> Vec<Answer> {
+        let me = self.me;
+        let begins = [
+            Words(me, "Shurov Thiguz".into()),
+            Gesture(me, Command::MagicPowerUp04),
+        ];
+        assert_eq!(self.cast(LIFESTONE_RECALL, me).await, begins);
+        let goes_on = [Gesture(me, Command::MagicSelfHead)];
+        assert_eq!(self.wait(1.07).await, goes_on);
+        self.wait(0.43).await
+    }
+}
+
+/// The words, the gestures, the times, the order and the error, which says that it worked,
+/// are those of 9 captured casts.
+#[tokio::test]
+async fn lifestone_tie_links_the_caster_to_a_lifestone() {
+    let mut mage = Mage::at_the_lifestone().await;
+    let me = mage.me;
+    let mut bo = mage.watcher().await;
+    // The client asks for these numbers.
+    assert_eq!(Command::MagicPowerUp04 as u32, 0x72);
+    assert_eq!(Command::MagicPortal as u32, 0x38);
+    assert_eq!(WeenieError::YouSuccessfullyLinkWithLifestone as u32, 0x49D);
+
+    let begins = [
+        Words(me, "Quavosh Thiguz".into()),
+        Gesture(me, Command::MagicPowerUp04),
+    ];
+    assert_eq!(mage.cast(LIFESTONE_TIE, LIFESTONE).await, begins);
+    assert_eq!(answers(&bo.pushed()), begins);
+    let ties = [Gesture(me, Command::MagicPortal)];
+    assert_eq!(mage.wait(1.07).await, ties);
+    assert_eq!(answers(&bo.pushed()), ties);
+    let worked = [
+        Vital(CurVitalId::CurrentMana, 450),
+        Error(WeenieError::YouSuccessfullyLinkWithLifestone),
+        Stands(me, StanceMode::Magic),
+        Effect(me, 0x0E, 0.4),
+    ];
+    assert_eq!(mage.wait(0.38).await, worked);
+    assert!(answers(&bo.pushed()).contains(&Effect(me, 0x0E, 0.4)));
+    assert_eq!(mage.wait(1.38).await, [Done(WeenieError::None)]);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+
+    // It's stored at once, and has nothing to do with where they come back after dying.
+    let store = &mage.test.store.inner;
+    let stored = store.save_played(me, Played::default()).await.unwrap();
+    let ties = Ties {
+        lifestone: Some(LIFESTONE),
+        ..Ties::default()
+    };
+    assert_eq!((stored.ties, stored.lifestone), (Some(ties), None));
+}
+
+/// In the captures, all 485 arrived at the stone or 2.22 m north of it, whichever way it
+/// faced, and faced the same way. Here, it's always the second.
+#[tokio::test]
+async fn lifestone_recall_leads_to_that_lifestone() {
+    let mut mage = Mage::at_the_lifestone().await;
+    let me = mage.me;
+    mage.tie().await;
+    mage.walk(3, SPAWN).await;
+    let mut bo = mage.watcher().await;
+
+    let worked = [
+        Vital(CurVitalId::CurrentMana, 400),
+        Effect(me, 0x0E, 0.4),
+        Effect(me, HIDE, 1.0),
+        Stands(me, StanceMode::Magic),
+    ];
+    assert_eq!(mage.recall().await, worked);
+    let seen = answers(&bo.pushed());
+    for effect in [Effect(me, 0x0E, 0.4), Effect(me, HIDE, 1.0)] {
+        assert!(seen.contains(&effect), "{seen:?}");
+    }
+    // They can go on before they're gone: 2 seconds after the effect.
+    assert_eq!(mage.wait(1.09).await, [Done(WeenieError::None)]);
+    let left = mage.ari.conn.wakes_in().unwrap().as_secs_f64();
+    assert!((left - 0.91).abs() < 0.002, "{left}");
+    let (cell, place, heading) = arrival(&mage.ari.wake().await).expect("they're still here");
+    let [x, y, z] = AT_LIFESTONE;
+    assert_eq!((cell, place), (SPAWN_CELL, [x, y + 2.22, z]));
+    for (seen, stone) in heading.into_iter().zip([0.839_091, -0.543_991]) {
+        assert!((seen - stone).abs() < 1e-5, "{heading:?}");
+    }
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
+/// In the captures, 105 were hit or walked away meanwhile, and all of them got there.
+#[tokio::test]
+async fn walking_away_does_not_stop_a_recall() {
+    let mut mage = Mage::at_the_lifestone().await;
+    mage.tie().await;
+    mage.recall().await;
+    mage.wait(1.09).await;
+    mage.ari.send(stand_at(3, SPAWN)).await;
+    assert!(arrival(&mage.ari.wake().await).is_some());
+}
+
+/// In 16 captured casts, that came when the spell worked otherwise, so it cost the mana.
+#[tokio::test]
+async fn whoever_is_not_tied_to_a_lifestone_stays() {
+    let mut mage = Mage::at_the_lifestone().await;
+    let me = mage.me;
+    assert_eq!(WeenieError::YouMustLinkToLifestoneToRecall as u32, 0x49E);
+    let refused = [
+        Vital(CurVitalId::CurrentMana, 450),
+        Error(WeenieError::YouMustLinkToLifestoneToRecall),
+        Effect(me, 0x0E, 0.4),
+        Stands(me, StanceMode::Magic),
+    ];
+    assert_eq!(mage.recall().await, refused);
+    assert_eq!(mage.wait(1.09).await, [Done(WeenieError::None)]);
+    assert_eq!(mage.ari.conn.wakes_in(), None);
+}
+
+/// Using a lifestone is something else, as in retail.
+#[tokio::test]
+async fn using_a_lifestone_ties_nobody_to_it() {
+    let mut mage = Mage::at_the_lifestone().await;
+    mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+    mage.walk(3, [AT_LIFESTONE[0], AT_LIFESTONE[1] - 1.5, 94.005])
+        .await;
+    mage.send(action(GameAction::InventoryUseEvent, &[LIFESTONE]))
+        .await;
+    mage.ari.wake().await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let told = mage.recall().await;
+    let refused = Error(WeenieError::YouMustLinkToLifestoneToRecall);
+    assert!(told.contains(&refused), "{told:?}");
+}
+
+#[tokio::test]
+async fn ties_are_kept_across_logins() {
+    let mut mage = Mage::at_the_lifestone().await;
+    let me = mage.me;
+    mage.tie().await;
+    let restarted = Server::with_store(mage.test.store.clone());
+    mage.ari = restarted.enter("alice", me).await;
+    mage.test.server = restarted;
+    mage.ari.send(loaded()).await;
+    mage.ari.send(stand_at(1, SPAWN)).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.ari.pushed();
+    mage.recall().await;
+    mage.wait(1.09).await;
+    assert!(arrival(&mage.ari.wake().await).is_some());
+}
+
+#[tokio::test]
+async fn whoever_logs_off_does_not_recall_anymore() {
+    let mut mage = Mage::at_the_lifestone().await;
+    mage.tie().await;
+    mage.recall().await;
+    mage.ari.start_log_off().await;
+    assert_eq!(arrival(&mage.ari.wake().await), None);
+}
+
+/// As in ACE (`HandleCastSpell_PortalRecall` in `WorldObject_Magic.cs`). In the captures,
+/// this error came once, for a spell that summons a portal, also when it would have worked.
+#[tokio::test]
+async fn nobody_recalls_by_spell_after_a_fight_with_a_player() {
+    let free = spells(|spell| (spell.loss, spell.mana) = (0.0, 0));
+    let store = MemoryStore::new().with_spells(free);
+    let (mut mage, _bo, id) = Mage::facing_bo_in(store, healthy(500), true).await;
+    let me = mage.me;
+    mage.cast(HARM_OTHER, id).await;
+    let told = mage.wait(0.5).await;
+    let harmed = |it: &Answer| matches!(it, Says(MAGIC, text) if text.contains("you drain"));
+    assert!(told.iter().any(harmed), "{told:?}");
+    mage.wait(0.86).await;
+    let told = mage.recall().await;
+    let refused = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+    assert!(told.contains(&refused), "{told:?}");
+    assert!(told.contains(&Effect(me, 0x0E, 0.4)), "{told:?}");
+    assert!(!told.contains(&Effect(me, HIDE, 1.0)), "{told:?}");
+}
+
+#[tokio::test]
+async fn only_lifestones_in_reach_can_be_tied_to() {
+    let monster = dummy();
+    let store = MemoryStore::new()
+        .with_fixtures(fixtures::temporary())
+        .with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::lossless(traveler(), store).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let wrong = |name: &str| {
+        let text = format!("Lifestone Tie cannot be cast on {name}.");
+        [Status(text), Done(WeenieError::None)]
+    };
+    let drudge = mage.cast(LIFESTONE_TIE, monster.id).await;
+    assert_eq!(drudge, wrong("Drudge Skulker"));
+    assert_eq!(mage.cast(LIFESTONE_TIE, mage.me).await, wrong("Ari"));
+    let nothing = [Done(WeenieError::TargetNotAcquired)];
+    assert_eq!(mage.cast(LIFESTONE_TIE, 0x7000_0001).await, nothing);
+
+    // Skill doesn't help: it's 10 m for everyone.
+    let [x, y, z] = AT_LIFESTONE;
+    mage.walk(2, [x, y + 10.5, z]).await;
+    mage.ari.pushed();
+    let too_far = [Done(WeenieError::MissileOutOfRange)];
+    assert_eq!(mage.cast(LIFESTONE_TIE, LIFESTONE).await, too_far);
+}
+
+/// A spell of level III takes a Copper Scarab and three tapers, and each of them can be used
+/// up. The text has every single one, as in the captures.
+#[tokio::test]
+async fn spells_of_level_iii_take_other_components() {
+    let refused = [
+        Error(WeenieError::YouDontHaveAllTheComponents),
+        Done(WeenieError::None),
+    ];
+    for (missing, left) in [(COPPER_SCARAB, 0), (PRISMATIC_TAPER, 2)] {
+        let items = COMPONENTS.map(|(class, amount)| match class == missing {
+            true => (class, left),
+            false => (class, amount),
+        });
+        let items: Vec<_> = items.into_iter().filter(|it| it.1 > 0).collect();
+        let mut mage = Mage::with(traveler(), MemoryStore::new(), &items).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let told = mage.cast(LIFESTONE_RECALL, mage.me).await;
+        assert_eq!(told, refused, "{missing}");
+        // Spells of level I need less.
+        assert_ne!(mage.cast(HEAL_SELF, mage.me).await, refused, "{missing}");
+    }
+
+    let hard = spells(|spell| (spell.power, spell.loss) = (100_000, 1.0));
+    let store = MemoryStore::new().with_spells(hard);
+    let mut mage = Mage::with(traveler(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let told = mage.recall().await;
+    assert!(told.contains(&Error(WeenieError::YourSpellFizzled)));
+    let tapers = "Prismatic Taper, Prismatic Taper, Prismatic Taper";
+    let text = "The spell consumed the following components: ";
+    let without = Says(MAGIC, format!("{text}{tapers}"));
+    let with = Says(MAGIC, format!("{text}Copper Scarab, {tapers}"));
+    assert!(told.contains(&without) || told.contains(&with), "{told:?}");
+    let items = mage.test.store.inner.list_items(mage.me).await.unwrap();
+    let tapers = items.iter().find(|item| item.class == PRISMATIC_TAPER);
+    assert_eq!(tapers.unwrap().amount, 22);
+}
+
+/// The gesture for the spell itself doesn't come anymore, and the end is as without the
+/// gesture before it.
+#[tokio::test]
+async fn whoever_puts_the_wand_away_first_does_not_make_the_gesture() {
+    let mut mage = Mage::at_the_lifestone().await;
+    let me = mage.me;
+    mage.cast(LIFESTONE_RECALL, me).await;
+    mage.send(put(mage.wand, me, 0)).await;
+    mage.ari.pushed();
+    let mut told = Vec::new();
+    while mage.ari.conn.wakes_in().is_some() {
+        told.extend(answers(&mage.ari.wake().await));
+    }
+    let gesture = Gesture(me, Command::MagicSelfHead);
+    assert!(!told.contains(&gesture), "{told:?}");
+    assert!(told.contains(&Error(WeenieError::YourSpellFizzled)));
 }

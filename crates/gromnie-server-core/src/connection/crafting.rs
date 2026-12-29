@@ -173,6 +173,7 @@ impl Connection {
         let mut outputs = self.forget_errand();
         outputs.extend(self.stop_reaching());
         self.recalling = None;
+        self.departing = None;
         self.turning = None;
         let uses = [
             self.crafting.take().is_some(),
