@@ -53,6 +53,11 @@ impl Server {
         did(host, &self.id)
     }
 
+    /// Whether it has an address.
+    fn is_listed(&self) -> bool {
+        !self.host.is_empty()
+    }
+
     /// What tickets call it. A ticket only counts there.
     pub fn ticket_name(&self, host: &str) -> String {
         if self.is_built_in {
@@ -236,9 +241,15 @@ impl Servers {
 
     /// Those that come with this program, and then the others by name.
     pub fn all(&self) -> Result<Vec<Server>> {
+        let mut all = self.all_even_unlisted()?;
+        all.retain(Server::is_listed);
+        Ok(all)
+    }
+
+    /// Also those whose address another server has now.
+    pub fn all_even_unlisted(&self) -> Result<Vec<Server>> {
         let database = self.lock();
-        let sql =
-            format!("SELECT {COLUMNS} FROM servers WHERE host IS NOT NULL ORDER BY same_name");
+        let sql = format!("SELECT {COLUMNS} FROM servers ORDER BY same_name");
         let mut query = database.prepare(&sql)?;
         let found = query.query_map([], read_row)?;
         let mut all = self.built_in.clone();
@@ -248,7 +259,7 @@ impl Servers {
 
     pub fn find(&self, id: &str) -> Result<Option<Server>> {
         let found = self.find_even_unlisted(id)?;
-        Ok(found.filter(|it| !it.host.is_empty()))
+        Ok(found.filter(Server::is_listed))
     }
 
     /// Also finds one whose address another server has now. It's still the same if it registers

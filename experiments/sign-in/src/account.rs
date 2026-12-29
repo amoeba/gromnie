@@ -97,7 +97,7 @@ pub async fn show<S: SignIn>(
             private: grant.map(|it| it.private),
             private_left,
             characters: &all,
-            servers: &app.servers.all()?,
+            servers: &app.servers.all_even_unlisted()?,
             unsaved: shown.unsaved,
             undeleted: shown.undeleted,
         }))

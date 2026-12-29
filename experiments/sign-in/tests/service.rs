@@ -1414,6 +1414,14 @@ async fn an_operator_who_lost_the_key_starts_over() {
     let server = answer_as(&lost);
     let (_, first) = register(&service, &lost, registration("Dereth", port)).await;
     server.await.unwrap();
+    // Bob has a character there.
+    let session = sign_in(&service, "bob.example.org").await["session"].clone();
+    let did = first["did"].as_str().unwrap();
+    let wanted = json!({"server": did, "account": "a"});
+    ask_ticket(&service, session.as_str().unwrap(), wanted).await;
+    let cookie = visit(&service, true).await;
+    submit_as(&service, &lost, did, now()).await;
+
     let new = Key::generate().unwrap();
     let server = answer_as(&new);
     let (status, second) = register(&service, &new, registration("Dereth", port)).await;
@@ -1422,4 +1430,9 @@ async fn an_operator_who_lost_the_key_starts_over() {
     assert_ne!(first["did"], second["did"]);
     let list: Value = serde_json::from_str(&get(&service, "/servers", "").await.body).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 2);
+    // The character is still from the old one.
+    let page = get(&service, "/account", &cookie).await.body;
+    let id = did.rsplit(':').next().unwrap();
+    assert!(page.contains("Dereth") && page.contains(id), "{page}");
+    assert!(!page.contains(&format!(">{id}")), "{page}");
 }
