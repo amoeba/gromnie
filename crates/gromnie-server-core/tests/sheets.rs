@@ -124,6 +124,17 @@ async fn whoever_stays_hands_out_a_sheet_every_15_minutes_if_it_changed() {
     assert_eq!(count(), 4);
 }
 
+/// The log-off has its own sheet, and doesn't wait for another one.
+#[tokio::test]
+async fn whoever_is_leaving_hands_out_only_the_last_one() {
+    let (server, id) = linked().await;
+    let (mut bob, sheets) = enter(&server, "bob", id).await;
+    bob.send(talk("hi")).await;
+    server.wait(16 * 60);
+    bob.log_off().await;
+    assert_eq!(sheets.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn nobody_gets_the_sheet_of_an_account_that_is_not_linked() {
     let server = Server::new();

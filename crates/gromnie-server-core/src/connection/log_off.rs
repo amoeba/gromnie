@@ -129,6 +129,10 @@ impl Connection {
         let Some(sheets) = self.sheets.clone().filter(|_| self.is_in_world()) else {
             return;
         };
+        // They hand out the last one soon.
+        if self.logging_off.is_some() {
+            return;
+        }
         let now = (self.now_fn)();
         if !self.sheet_schedule.is_due(now) {
             return;
