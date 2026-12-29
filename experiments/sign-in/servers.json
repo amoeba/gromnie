@@ -1,12 +1,5 @@
 [
   {
-    "id": "server.treestats.net",
-    "name": "gromnie test server",
-    "host": "server.treestats.net",
-    "port": 9000,
-    "record_key": "zDnaem2RtTFQ8ueuk26FZkNV1JBdQeTxEtRRVPxX4d8s22goK"
-  },
-  {
     "id": "localhost",
     "name": "A server on your own computer",
     "host": "127.0.0.1",

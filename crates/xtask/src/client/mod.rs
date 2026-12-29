@@ -354,7 +354,7 @@ fn start_server(args: &StartArgs) -> Result<Session> {
     fs::create_dir_all(&dir)?;
     let server = spawn(
         Command::new(server)
-            .args(["--host", HOST, "--port", &port.to_string()])
+            .args(["run", "--host", HOST, "--port", &port.to_string()])
             .env("DATA_DIR", &data)
             .env("NO_COLOR", "1"),
         &server_log()?,
@@ -460,7 +460,7 @@ impl Session {
 
     /// The end of the server's command. Other checkouts have other ports.
     fn server(&self) -> String {
-        format!("{SERVER} --host {HOST} --port {}", self.port)
+        format!("{SERVER} run --host {HOST} --port {}", self.port)
     }
 
     fn server_running(&self) -> Result<bool> {

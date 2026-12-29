@@ -49,7 +49,7 @@ impl TestServer {
             let log = std::fs::File::create(&log_path).unwrap();
             let log2 = log.try_clone().unwrap();
             let mut child = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
-                .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+                .args(["run", "--host", "127.0.0.1", "--port", &port.to_string()])
                 .args(&extra_args)
                 .env("DATA_DIR", &dir)
                 .env("GROMNIE_LOG_LEVEL", "info") // Its log says when it's ready

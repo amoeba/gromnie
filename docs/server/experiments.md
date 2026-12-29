@@ -38,6 +38,7 @@ Decided by the maintainer on 2026-12-28:
 | Sign-in service | [Web sign-in](#sign-in-service) for many servers, and a ticket for whoever signed in | A basic one runs at `ac.treestats.net` |
 | Public sheets | The server signs a [basic sheet](#character-sheets), and the service publishes and shows it | Done, for everyone who allows it. The maintainer brought it into scope on 2026-12-29 |
 | Control over sheets | Signing in on the website, and choosing what's public, private or not published | Done |
+| Listing servers | Anyone can [list their server](../../experiments/sign-in#servers), and none can pass for another. `gromnie-server setup` does it | Done, as decided by the maintainer on 2026-12-29 |
 | Overview | Which servers there are, how many accounts and public characters they have, and lists of those | Done |
 | Copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
@@ -64,13 +65,14 @@ way, through alembic's library. With it, the real client sent the ticket unchang
 
 #### Signed tickets
 
-gromnie-server only takes tickets if the operator gives it a public key. Whatever has the private
+gromnie-server only takes tickets if a site [lists it](../../experiments/sign-in#servers), or if the
+operator gives it a public key. Whatever has the private
 key says who someone is, by their DID. Which accounts that lets them into is up to the server,
 which keeps its own list and doesn't ask anybody.
 
 ```bash
 gromnie-server make-ticket-key ticket.key    # prints the public key
-gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
+gromnie-server run --ticket-server localhost --ticket-key PUBLIC_KEY
 gromnie-server make-ticket --key ticket.key --server localhost --did DID --create ACCOUNT    # for testing
 ```
 
@@ -85,7 +87,7 @@ gromnie-server make-ticket --key ticket.key --server localhost --did DID --creat
   also how someone who lost their identity gets their account back. If they tried to log in,
   the log has their DID.
 - **Passwords** still work, also for linked accounts that have one, and moderators can use either.
-  With `--no-passwords`, the server only takes tickets.
+  With `run --no-passwords`, the server only takes tickets.
 - **Time:** the server refuses tickets that last for more than 5 minutes, and those from
   `make-ticket` last for one. So both computers need the right time.
 - **Once:** used tickets stay in the database until 5 minutes after they expire, as a
@@ -127,7 +129,7 @@ Missing before real players use it:
 
 Decided by the maintainer on 2026-12-29. When a character of a linked account leaves the world, and
 every 15 minutes before that if its sheet changed (every 4 hours if not), the server signs a sheet
-and sends it to the sign-in service, if the operator turned that on. The service writes it to the
+and sends it to the sign-in service, if that lists the server. The service writes it to the
 player's account if they allowed it, and [shows the public ones](../../experiments/sign-in#character-sheets).
 
 - **What's in it:** name, server, level, heritage, gender, title, attributes, vitals and trained
@@ -147,13 +149,14 @@ player's account if they allowed it, and [shows the public ones](../../experimen
   still can, and so can the sign-in service.
 
 **Reports:** when the server starts and every 15 minutes, it also signs a small report: since when
-its shard database exists, and how many accounts it has. `--hide-accounts` leaves out the number.
+its shard database exists, and how many accounts it has. `setup --count-accounts no` leaves out the
+number.
 If the world began again since a sheet was signed, that character doesn't exist anymore, so the
 service hides it and deletes its record. That needs a new world to be a new shard database.
 
 ### Server identity
 
-A server that [registers](../../experiments/sign-in#servers) gets a DID on our site,
+A server that registers with [`gromnie-server setup`](../../experiments/sign-in#servers) gets a DID on our site,
 `did:web:ac.treestats.net:servers:RANDOM`. That's a web address in another form: the document with
 the server's public key is at `https://ac.treestats.net/servers/RANDOM/did.json`. It's an IRI that
 anyone can look up, and the server needs no website of its own. But it only works as long as the

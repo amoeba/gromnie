@@ -4,14 +4,15 @@
 mod common;
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use common::{TestServer, temp_data_dir};
+use common::{TestServer, next_port, temp_data_dir};
 use gromnie_client::api::GromnieClient;
-use gromnie_server_sheets::{PublicKey, Report, Submission};
+use gromnie_server_sheets::{Challenge, PublicKey, Registration, Report, Submission};
+use serde_json::{Value, json};
 
 type Requests = tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>;
 
@@ -28,9 +29,47 @@ fn operator(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
+/// List a server if it's there, as the site does. It only asks one that it doesn't know, by its
+/// key and address. Returns the answer.
+fn list(registration: &[u8], known: &mut Vec<String>) -> String {
+    let signed = serde_json::from_slice(registration).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let checked = runtime.unwrap().block_on(Registration::check(&signed));
+    let (registration, key) = checked.unwrap();
+    let challenge = Challenge::new([7; 32]);
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let patience = Some(Duration::from_secs(1));
+    socket.set_read_timeout(patience).unwrap();
+    let address = (&*registration.host, registration.port);
+    let mut buffer = [0; 256];
+    let who = format!("{key} {}:{}", registration.host, registration.port);
+    let is_there = known.contains(&who)
+        || (0..5).any(|_| {
+            socket.send_to(&challenge.question(), address).unwrap();
+            let length = socket.recv(&mut buffer).unwrap_or(0);
+            challenge.is_answer(&buffer[..length], &key)
+        });
+    let (status, body) = if is_there {
+        known.push(who);
+        let ticket_key = "z1uPSXXN3rOlyHl7UeU-UKPvaDWy-K35UHaq0qnjUBw";
+        let page = "https://site.example.org/servers/here";
+        let body = json!({"did": SERVER, "ticket_key": ticket_key, "page": page});
+        ("200 OK", body)
+    } else {
+        ("409 Conflict", json!({"error": "it isn't there"}))
+    };
+    let body = body.to_string();
+    let length = body.len();
+    format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+}
+
 /// Read one HTTP request and accept it. Returns its first line and its body, or nothing if
 /// it's no POST: other programs can look at ports that open on a developer's computer.
-fn answer(mut stream: TcpStream) -> Option<(String, Vec<u8>)> {
+fn answer(
+    mut stream: TcpStream,
+    known: &mut Vec<String>,
+    tx: &tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>,
+) -> Option<()> {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
@@ -58,11 +97,17 @@ fn answer(mut stream: TcpStream) -> Option<(String, Vec<u8>)> {
             })
             .unwrap_or_else(|| panic!("no length: {head}"));
         if request.len() >= end + 4 + size {
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
-                .unwrap();
             let first = head.lines().next().unwrap().to_string();
-            return Some((first, request[end + 4..].to_vec()));
+            let body = request[end + 4..].to_vec();
+            let answer = if first == "POST /servers HTTP/1.1" {
+                list(&body, known)
+            } else {
+                "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".into()
+            };
+            // Whoever gets the answer can look for the request.
+            let _ = tx.send((first, body));
+            stream.write_all(answer.as_bytes()).unwrap();
+            return Some(());
         }
     }
 }
@@ -80,31 +125,48 @@ async fn play(server: &TestServer, account: &str) {
     client.disconnect().await.expect("disconnect");
 }
 
-/// Start a server that sends its sheets and reports to the site that this returns.
-fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
+/// Set up a server that sends its sheets and reports to the site that this returns, and
+/// start it.
+fn publishing_with(tag: &str, more: &[&str], run: &[&str]) -> (TestServer, PublicKey, Requests) {
     let site = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dir = temp_data_dir(tag);
-    let key_file = dir.join("record.key");
-    let key_file = key_file.to_str().unwrap();
-    let public = operator(&dir, &["make-record-key", key_file]);
-    let args = [
-        "--publish-to",
-        &format!("http://{}", site.local_addr().unwrap()),
-        "--publish-as",
-        SERVER,
-        "--record-key",
-        key_file,
-    ];
-    let args = args.iter().chain(more).map(|it| it.to_string()).collect();
-    let server = TestServer::spawn_with_args(tag, Some(dir), args);
+    let url = format!("http://{}", site.local_addr().unwrap());
     // A thread of its own doesn't keep the test from ending.
-    let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        for request in site.incoming().filter_map(|stream| answer(stream.unwrap())) {
-            let _ = tx.send(request);
+        let mut known = Vec::new();
+        for stream in site.incoming() {
+            answer(stream.unwrap(), &mut known, &tx);
         }
     });
-    (server, PublicKey::parse(&public).unwrap(), requests)
+
+    let dir = temp_data_dir(tag);
+    let address = format!("127.0.0.1:{}", next_port());
+    let args = ["setup", "--name", "Dereth", "--address", &address];
+    let told = operator(&dir, &[&args[..], &["--site", &url], more].concat());
+    assert!(told.contains(SERVER), "{told}");
+    let (first, body) = requests.try_recv().unwrap();
+    assert_eq!(first, "POST /servers HTTP/1.1");
+    let registration: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(registration["name"], "Dereth");
+    assert_eq!(registration["site"], url);
+    let key = PublicKey::parse(registration["key"].as_str().unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::fs::metadata(dir.join("server.key")).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    }
+
+    let server = TestServer::spawn_with_args(
+        tag,
+        Some(dir),
+        run.iter().map(|it| it.to_string()).collect(),
+    );
+    (server, key, requests)
+}
+
+fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
+    publishing_with(tag, more, &[])
 }
 
 /// The body of the next request to `path`.
@@ -150,8 +212,112 @@ async fn the_server_reports_when_it_starts() {
     assert_eq!(report.accounts, Some(0));
     assert!(report.since > 0 && report.since <= report.snapshot);
 
-    let (_server, key, mut requests) = publishing("uncounted", &["--hide-accounts"]);
+    let (_server, key, mut requests) = publishing("uncounted", &["--count-accounts", "no"]);
     let signed = serde_json::from_slice(&next(&mut requests, "/reports").await).unwrap();
     let report = Report::check(&signed, SERVER, &key).await.unwrap();
     assert_eq!(report.accounts, None);
+}
+
+/// The site deletes the characters of a world that's over. Trying something in memory must not
+/// look like that.
+#[tokio::test]
+async fn only_a_server_that_is_always_in_memory_reports_from_there() {
+    let always = &["--in-memory", "yes"];
+    for run in [&[][..], &["--in-memory"]] {
+        let (_server, _key, mut requests) = publishing_with("always-in-memory", always, run);
+        next(&mut requests, "/reports").await;
+    }
+
+    let (server, _key, mut requests) = publishing_with("trial", &[], &["--in-memory"]);
+    // It reports as soon as it starts, if it does.
+    play(&server, "Bob").await;
+    let log = std::fs::read_to_string(server.dir.join("server.log")).unwrap();
+    assert!(log.contains("hears nothing"), "{log}");
+    assert!(requests.try_recv().is_err());
+}
+
+/// The name can change while the server runs, but a new address has to be free.
+#[tokio::test]
+async fn a_server_can_be_set_up_again() {
+    let (server, key, mut requests) = publishing("again", &["--passwords", "no"]);
+    let config = std::fs::read_to_string(server.dir.join("config.toml")).unwrap();
+    // Nobody is there to answer the challenge.
+    let port = next_port();
+    let taken = UdpSocket::bind(("0.0.0.0", port)).unwrap();
+    let elsewhere = format!("127.0.0.1:{port}");
+    let setup = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gromnie-server"));
+        command.arg("setup").args(args).env("DATA_DIR", &server.dir);
+        command.output().unwrap()
+    };
+    let output = setup(&["--name", "Other", "--address", &elsewhere]);
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && why.contains("stop it first"),
+        "{why}"
+    );
+    drop(taken);
+
+    // This computer doesn't have that address.
+    let output = setup(&["--listen", "192.0.2.1"]);
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && why.contains("192.0.2.1"),
+        "{why}"
+    );
+
+    // Everything else stays as it was. `TestServer` uses another port, so something else has to
+    // use the one from the setup.
+    let table: toml::Table = config.parse().unwrap();
+    let port = u16::try_from(table["port"].as_integer().unwrap()).unwrap();
+    let _running = UdpSocket::bind(("0.0.0.0", port)).unwrap();
+    let output = setup(&["--name", "Other"]);
+    assert!(output.status.success(), "{output:?}");
+    let body = next(&mut requests, "/servers").await;
+    let registration: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(registration["name"], "Other");
+    assert_eq!(registration["key"], key.to_string());
+    let changed = std::fs::read_to_string(server.dir.join("config.toml")).unwrap();
+    assert_eq!(changed, config.replace("Dereth", "Other"));
+    assert!(config.contains("passwords = false"));
+
+    let told = String::from_utf8(output.stdout).unwrap();
+    assert!(!told.contains("still lists"), "{told}");
+
+    // Another site doesn't tell the first one.
+    let (other, _key, _requests) = publishing("another-site", &[]);
+    let other = std::fs::read_to_string(other.dir.join("config.toml")).unwrap();
+    let other: toml::Table = other.parse().unwrap();
+    let (old, new) = (
+        &table["site"]["url"],
+        other["site"]["url"].as_str().unwrap(),
+    );
+    // A site that doesn't know it has to ask it.
+    let config_file = server.dir.join("config.toml");
+    let changed = std::fs::read_to_string(&config_file).unwrap();
+    std::fs::write(&config_file, changed.replace(old.as_str().unwrap(), new)).unwrap();
+    let output = setup(&[]);
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(why.contains("stop it first"), "{why}");
+    std::fs::write(&config_file, changed).unwrap();
+    drop(_running);
+    let output = setup(&["--site", new]);
+    let told = String::from_utf8(output.stdout).unwrap();
+    let notice = format!("{} still lists it", old.as_str().unwrap());
+    assert!(told.contains(&notice), "{told}");
+
+    // Without a site, there are only passwords.
+    let output = setup(&["--list", "no", "--passwords", "no"]);
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && why.contains("--passwords"),
+        "{why}"
+    );
+    let output = setup(&["--list", "no", "--port", "9010"]);
+    assert!(output.status.success(), "{output:?}");
+    let config = std::fs::read_to_string(server.dir.join("config.toml")).unwrap();
+    assert!(
+        !config.contains("did") && config.contains("port = 9010"),
+        "{config}"
+    );
 }

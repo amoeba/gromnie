@@ -472,9 +472,10 @@ async fn an_operator_links_accounts() {
 
 #[test]
 fn a_server_needs_a_real_key_for_tickets() {
-    let error = operator(&["--ticket-server", "here", "--ticket-key", "nonsense"]).unwrap_err();
+    let error =
+        operator(&["run", "--ticket-server", "here", "--ticket-key", "nonsense"]).unwrap_err();
     assert!(error.contains("no public key"), "{error}");
-    assert!(operator(&["--ticket-server", "here"]).is_err());
+    assert!(operator(&["run", "--ticket-server", "here"]).is_err());
 }
 
 /// This is also up to the host, which has to wait for the right time.
