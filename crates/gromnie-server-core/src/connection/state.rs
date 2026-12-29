@@ -180,6 +180,10 @@ pub(crate) struct FlowState {
     pub(crate) leaves_at: Option<f64>,
     /// How many datagrams were dropped because they can't be from the client.
     pub(crate) dropped: u64,
+    /// How often the client asked for packets that were never sent.
+    pub(crate) refused_requests: u64,
+    /// The same for requests that anyone could have sent.
+    pub(crate) refused_plain_requests: u64,
     /// Per-attribute update sequence numbers (1-based, per attribute).
     pub(crate) attribute_sequence: [u8; 6],
     /// Per-vital update sequence numbers (1-based, per vital).
@@ -286,6 +290,8 @@ impl FlowState {
             last_heard: 0.0,
             leaves_at: None,
             dropped: 0,
+            refused_requests: 0,
+            refused_plain_requests: 0,
             attribute_sequence: [0; 6],
             vital_sequence: [0; 3],
             level_sequences: [0; VITALS_COUNT],

@@ -50,17 +50,52 @@ impl Connection {
         let mut datagrams = resent.datagrams;
         // Nobody can miss a packet that was never sent.
         let sent = FIRST_SEQUENCE..self.flow.server_sequence;
-        let mut gone = resent.missing;
-        gone.retain(|sequence| sent.contains(sequence));
-        self.log(&format!(
-            "RESENT {} packets, {} are gone",
-            datagrams.len(),
-            gone.len()
-        ));
+        let missing = resent.missing.into_iter();
+        let (gone, never_sent): (Vec<_>, Vec<_>) = missing.partition(|it| sent.contains(it));
+        self.log_never_sent(&never_sent, proven);
+        if never_sent.is_empty() || !datagrams.is_empty() || !gone.is_empty() {
+            self.log(&format!(
+                "RESENT {} packets, {} are gone",
+                datagrams.len(),
+                gone.len()
+            ));
+        }
         if !gone.is_empty() {
             datagrams.push(self.build_lost(Lost::Gone(gone)));
         }
         datagrams
+    }
+
+    /// Log that the client asked for these packets, which shouldn't happen. It can ask
+    /// again and again, so only the first, second, fourth request and so on are logged.
+    fn log_never_sent(&mut self, sequences: &[u32], proven: bool) {
+        // They're in order.
+        let (Some(first), Some(last)) = (sequences.first(), sequences.last()) else {
+            return;
+        };
+        // Those that anyone could have sent mustn't hide the client's own.
+        let (requests, kind) = if proven {
+            (&mut self.flow.refused_requests, "encrypted")
+        } else {
+            (&mut self.flow.refused_plain_requests, "not encrypted")
+        };
+        *requests += 1;
+        let number = *requests;
+        if !number.is_power_of_two() {
+            return;
+        }
+        let flow = &self.flow;
+        let account = flow.account.as_deref().unwrap_or("-");
+        let character = flow.character_id.map_or("-".into(), |id| id.to_string());
+        let acknowledged = flow.sent.acknowledged();
+        let acknowledged = acknowledged.map_or("-".into(), |it| it.to_string());
+        self.log(&format!(
+            "REFUSED_RESEND account={account} character={character}: {} packets from {first} to \
+             {last} were never sent. The next is {}, and the client's last \
+             acknowledgment was for {acknowledged}. Number {number} on this connection, {kind}",
+            sequences.len(),
+            flow.server_sequence,
+        ));
     }
 
     /// Ask for the packets that the client sent, but that didn't arrive.

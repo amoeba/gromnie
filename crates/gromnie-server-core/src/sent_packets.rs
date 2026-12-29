@@ -47,6 +47,8 @@ pub(crate) struct SentPackets {
     packets: VecDeque<SentPacket>,
     /// The size of all of them.
     bytes: usize,
+    /// The number in the client's last acknowledgment.
+    acknowledged: Option<u32>,
     requests: Throttle,
     /// The same for requests that anyone could have sent. They're counted on their
     /// own, so that nobody can use up those of the client.
@@ -66,6 +68,7 @@ impl SentPackets {
         Self {
             packets: VecDeque::new(),
             bytes: 0,
+            acknowledged: None,
             requests: Throttle::new(REQUESTS.0, REQUESTS.1),
             plain_requests: Throttle::new(REQUESTS.0, REQUESTS.1),
         }
@@ -97,9 +100,19 @@ impl SentPackets {
         oldest.is_some()
     }
 
-    /// Forget the packets before this one, as the client has them all. Like the
-    /// retail client and ACE, this keeps the one that's named.
+    /// The client has all packets before this one.
     pub(crate) fn acknowledge(&mut self, sequence: u32) {
+        self.acknowledged = Some(sequence);
+        self.forget_before(sequence);
+    }
+
+    /// The last one that the client named itself.
+    pub(crate) fn acknowledged(&self) -> Option<u32> {
+        self.acknowledged
+    }
+
+    /// Like the retail client and ACE, this keeps the one that's named.
+    fn forget_before(&mut self, sequence: u32) {
         while self
             .packets
             .front()
@@ -132,7 +145,7 @@ impl SentPackets {
         // The client asks for all that it misses, or for the oldest of them. So it
         // has everything before the first one.
         if let Some(first) = wanted.first().filter(|_| proven) {
-            self.acknowledge(*first);
+            self.forget_before(*first);
         }
         let mut resent = Resent::default();
         for sequence in wanted {
