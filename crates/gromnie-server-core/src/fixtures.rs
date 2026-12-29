@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn clients_are_not_told_about_fixtures_that_would_confuse_them() {
-        let items = definitions::by_class(definitions::temporary().to_vec());
+        let items = definitions::by_class(definitions::temporary());
         let sign = temporary().into_iter().find(|it| it.kind == SIGN);
         let sign = sign.unwrap();
         let crystal = temporary()

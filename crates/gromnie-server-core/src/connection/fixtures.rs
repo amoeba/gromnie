@@ -692,7 +692,7 @@ mod tests {
     }
 
     fn compare_with(retail: ItemCreateObject, door: Door) -> (ItemCreateObject, ItemCreateObject) {
-        let items = definitions::by_class(definitions::temporary().to_vec());
+        let items = definitions::by_class(definitions::temporary());
         let mut fixtures = crate::fixtures::temporary().into_iter();
         let fixture = fixtures.find(|it| it.id == retail.object_id.0).unwrap();
         let fixture = fixture.fixture(&items).unwrap();

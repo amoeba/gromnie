@@ -161,7 +161,7 @@ mod tests {
     use super::*;
 
     fn item(id: u32, kind: ItemType, value: u32) -> Item {
-        let [apple, ..] = temporary();
+        let apple = temporary().swap_remove(0);
         let definition = Definition {
             class: 100_000 + id,
             kind: kind.bits(),

@@ -607,7 +607,7 @@ mod tests {
     use crate::items::definitions::temporary;
 
     fn item(id: u32) -> Item {
-        let [apple, ..] = temporary();
+        let apple = temporary().swap_remove(0);
         Item {
             id,
             stack: Stack::new(apple, 1).unwrap(),
@@ -727,7 +727,7 @@ mod tests {
 
     #[test]
     fn an_item_comes_back_in_time_even_if_the_clock_goes_back() {
-        let definitions = definitions::by_class(temporary().into());
+        let definitions = definitions::by_class(temporary());
         let [axe, _] = crate::items::placements::temporary();
         let mut placed = Placed {
             placement: Arc::new(axe.placement(&definitions).unwrap()),

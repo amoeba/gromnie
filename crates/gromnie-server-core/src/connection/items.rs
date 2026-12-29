@@ -1501,7 +1501,7 @@ mod tests {
     /// The client finds the fields by the flags in both headers.
     #[test]
     fn a_client_can_read_everything_that_a_definition_has() {
-        let [apple, ..] = temporary();
+        let apple = temporary().swap_remove(0);
         let definition = Definition {
             plural: Some("Apples of Gold".into()),
             use_radius: Some(0.5),
@@ -1632,7 +1632,7 @@ mod tests {
     /// This is what retail sent about those of higher levels, apart from the value.
     #[test]
     fn scrolls_are_as_in_retail() {
-        let scroll = temporary().into_iter().find(|it| it.spell.is_some());
+        let scroll = temporary().into_iter().find(|it| it.spell == Some(7));
         let item = Item {
             id: 0x8000_0000,
             stack: Stack::new(scroll.unwrap(), 1).unwrap(),

@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn an_offer_needs_a_kind_and_known_items() {
-        let items = definitions::by_class(definitions::temporary().to_vec());
+        let items = definitions::by_class(definitions::temporary());
         let offer = temporary(127).offer(&items).unwrap();
         assert_eq!((offer.price.len(), offer.rent.amount), (3, 30_000));
         let odd = HouseRecord {

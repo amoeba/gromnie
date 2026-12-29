@@ -192,8 +192,8 @@ The CI pipeline is the source of truth. From the repository root:
 cargo fmt --all -- --check
 
 # Compile check + lints (warnings are errors in CI)
-cargo check --all-targets --all-features
-cargo clippy --all-targets --all-features -- -D warnings
+cargo check --workspace --all-targets --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # All tests, as CI runs them on Linux, Windows and macOS
 scripts/test.sh
@@ -250,14 +250,14 @@ If prek isn't available, run the equivalent checks directly:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
 Auto-fix formatting and lints:
 
 ```bash
 cargo fmt
-cargo clippy --all-targets --all-features --fix --allow-dirty
+cargo clippy --workspace --all-targets --all-features --fix --allow-dirty
 ```
 ## Acknowledgements
 

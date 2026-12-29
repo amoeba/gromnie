@@ -575,7 +575,7 @@ mod tests {
     /// Definitions can be anything, and adding up must not fail.
     #[test]
     fn the_value_and_burden_of_a_stack_have_a_limit() {
-        let [apple, ..] = temporary();
+        let apple = temporary().swap_remove(0);
         let heavy = Definition {
             value: u32::MAX,
             burden: u32::MAX,
