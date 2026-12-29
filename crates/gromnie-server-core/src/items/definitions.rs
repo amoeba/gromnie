@@ -104,6 +104,10 @@ pub struct Definition {
     pub clothing_id: Option<u32>,
     /// Which of the colors in that file it has.
     pub palette_template: Option<u32>,
+    /// The palette that those colors replace, if it isn't the usual one for clothes or other
+    /// items: see `Clothing::describe`. With the usual one, Spine Glaives of every material had
+    /// the same colors in the client. It's `PaletteBase` in ACE.
+    pub base_palette: Option<u32>,
     /// Which shade of that color, from 0 to 1.
     pub shade: Option<f32>,
     /// `AttunedStatus`: whether whoever has it can't give it to other players, or
@@ -234,7 +238,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 82] = [
+const COLUMNS: [(&str, Column); 83] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -262,6 +266,7 @@ const COLUMNS: [(&str, Column); 82] = [
     ("combat_use", Column::OptionalCapacity),
     ("clothing_id", Column::OptionalNumber),
     ("palette_template", Column::OptionalNumber),
+    ("base_palette", Column::OptionalNumber),
     ("shade", Column::OptionalShade),
     ("attuned", Column::OptionalCapacity),
     ("bonded", Column::OptionalCapacity),
@@ -538,6 +543,7 @@ impl Definition {
             number(self.combat_use.map(Into::into)),
             number(self.clothing_id),
             number(self.palette_template),
+            number(self.base_palette),
             length(self.shade),
             number(self.attuned.map(Into::into)),
             number(self.bonded.map(Into::into)),
@@ -658,6 +664,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         combat_use: None,
         clothing_id: None,
         palette_template: None,
+        base_palette: None,
         shade: None,
         attuned: None,
         bonded: None,
@@ -1419,6 +1426,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             short_description: Some(
                 "A basic two handed spadone forged in the Strathelar Training Academy. This item can be used on an item hook.".into(),
             ),
+            base_palette: Some(0x0400_1A25),
             ..colored(
                 0x1000_0764,
                 4,
@@ -1756,6 +1764,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             burden: 100,
             scale: Some(0.67),
             palette_template: Some(22),
+            base_palette: Some(0x0400_1E9C),
             ..training(
                 TRAINING_STICK,
                 "Stick",
@@ -1831,6 +1840,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         Definition {
             burden: 50,
             palette_template: Some(21),
+            base_palette: Some(0x0400_1A24),
             ..training(
                 TRAINING_KNUCKLES,
                 "Knuckles",
@@ -1869,6 +1879,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             burden: 100,
             scale: Some(0.67),
             palette_template: Some(21),
+            base_palette: Some(0x0400_1D8C),
             ..training(
                 TRAINING_BASTONE,
                 "Bastone",
@@ -1885,6 +1896,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             short_description: Some(
                 "Basic handwraps forged in the Strathelar Training Academy. This item can be used on an item hook.".into(),
             ),
+            base_palette: Some(0x0400_1A24),
             ..training(
                 TRAINING_HANDWRAPS,
                 "Handwraps",
@@ -2191,6 +2203,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             attack_type: Some(THRUSTS_AND_SLASHES),
             combat_use: Some(CombatUse::Melee as u8),
             hooks: Some(HookType::WALL.bits()),
+            base_palette: Some(0x0400_1E9C),
             ..colored(
                 0x1000_0626,
                 4,
@@ -2556,6 +2569,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             value: 200,
             burden: 50,
             hooks: Some(HookType::WALL.bits()),
+            base_palette: Some(0x0400_195D),
             ..colored(
                 0x1000_0588,
                 8,

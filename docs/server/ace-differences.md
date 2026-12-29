@@ -193,6 +193,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Description of the Training Handwraps | "Basic handwraps forged in…" | "A basic handwraps forged in…" | #535 |
 | How to use the Training Knife, Bastone and Handwraps | A full stop at the end | None | #535 |
 | Look of the Training Spadone | A palette of its own (0x04001D6C): 38 of 38 | Only a base palette | #520 |
+| Base palette of the Foci of Shadow | 0x04000BEF, as for the other foci: 110 of 110 | 0x04000BF7 (ACE World) | #670 |
 | Look of the Pathwarden Token | Other textures and another part than its model has: 309 of 309 | Plain | #520 |
 | Treasure of the Small Shadow Child | As with treasure type 453: 44 of 45 corpses had two or three random items, and 17 of their 23 mundane things can't come from type 465 | Type 465 | #641 |
 | Treasure of the Small Fledgling Mukkir | Of tier 1, as with type 453: in 31 corpses, 8 of 10 lockpicks were Plain, all 4 healing kits Handy and all 3 peas of lead. With tier 2, that's about a million times less likely | Type 451, of tier 2 | #641 |
