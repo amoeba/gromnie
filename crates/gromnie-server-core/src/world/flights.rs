@@ -548,7 +548,8 @@ mod tests {
             most: 1000,
             ..spell
         };
-        let lost = (0..150).map(|_| lost_to_bolt(&spell, boost, near, endurance));
+        // Only 1 in 20 is critical, so that none of them are is next to impossible.
+        let lost = (0..500).map(|_| lost_to_bolt(&spell, boost, near, endurance));
         Vec::from_iter(lost.collect::<BTreeSet<_>>())
     }
 
