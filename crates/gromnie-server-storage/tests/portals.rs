@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gromnie_server_core::portals::{PortalRecord, temporary};
+use gromnie_server_core::portals::{PortalRecord, temporary, unplaced};
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
@@ -39,7 +39,7 @@ async fn portals(store: &dyn Store) -> Vec<PortalRecord> {
 
 #[tokio::test]
 async fn every_store_has_the_temporary_portals() {
-    let mut expected = temporary();
+    let mut expected = [&temporary()[..], &unplaced()].concat();
     expected.sort_by_key(|it| it.id);
     let reversed = expected.iter().rev().cloned().collect();
     let memory = MemoryStore::new().with_portals(reversed);
@@ -76,7 +76,7 @@ async fn the_operator_can_replace_and_move_portals() {
         ..mine.clone()
     };
     let moved = PortalRecord { x: 1.0, ..second };
-    let mut expected = [vec![moved, mine, copy], rest.to_vec()].concat();
+    let mut expected = [vec![moved, mine, copy], rest.to_vec(), unplaced().into()].concat();
     expected.sort_by_key(|it| it.id);
     assert_eq!(portals(&dir.open()).await, expected);
 }

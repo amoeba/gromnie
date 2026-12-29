@@ -166,6 +166,8 @@ pub(crate) fn temporary() -> ShopRecord {
             // scarabs of lead, iron, copper and silver, in the captures and in ACE World, so this
             // vendor has all four in that archmage's place. Only others elsewhere had better ones.
             689, // Iron Scarab
+            // The same archmage sold this too, in the captures.
+            8976, // Holtburg Portal Gem
         ],
     }
 }

@@ -237,7 +237,8 @@ impl Presence {
         session.is_some_and(|it| it.body.walks_on() && !it.is_approaching())
     }
 
-    /// Have the character stop where it is.
+    /// Have the character stop where it is. That also ends an attack on something that it still
+    /// runs to, as it wouldn't get there.
     pub(crate) fn halt(&self, now: f64) {
         let Some(mut state) = self.world() else {
             return;
@@ -245,6 +246,9 @@ impl Presence {
         let session = state.sessions.get_mut(&self.character);
         // Whoever just died doesn't get up.
         if let Some(session) = session.filter(|it| !it.is_falling()) {
+            if session.is_approaching() {
+                session.give_up();
+            }
             let own = session.body.halt();
             session.tell_own(Fight::Stance {
                 state: own,

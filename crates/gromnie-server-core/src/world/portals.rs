@@ -19,11 +19,19 @@ use crate::ties::Ties;
 /// worked was after 10.17 or more. ACE has 3.5 (`Portal.cs`).
 const WAIT: f64 = 10.0;
 
-/// All portals, by ID. They're loaded once, and don't change after that.
+/// All portals. They're loaded once, and don't change after that.
 ///
 /// A panic can't leave this half set, so it's fine to use after one.
 #[derive(Default)]
-pub(super) struct Portals(AssertUnwindSafe<OnceCell<BTreeMap<u32, Arc<Portal>>>>);
+pub(super) struct Portals(AssertUnwindSafe<OnceCell<Known>>);
+
+#[derive(Default)]
+struct Known {
+    /// Those that players can see, by ID.
+    placed: BTreeMap<u32, Arc<Portal>>,
+    /// Those that stand nowhere. Gems open ways to them, to which players can be tied.
+    unplaced: Vec<Arc<Portal>>,
+}
 
 /// What came of going into a portal: where the client's character is now, or why
 /// it isn't somewhere else.
@@ -35,16 +43,19 @@ impl Portals {
     }
 
     pub(super) fn has(&self, id: u32) -> bool {
-        self.0.get().is_some_and(|all| all.contains_key(&id))
+        self.0.get().is_some_and(|all| all.placed.contains_key(&id))
     }
 
     fn all(&self) -> impl Iterator<Item = &Arc<Portal>> {
-        self.0.get().into_iter().flat_map(BTreeMap::values)
+        self.0.get().into_iter().flat_map(|all| all.placed.values())
     }
 
-    /// One of this class. All of them lead to the same place.
+    /// One of this class, which can also be one that stands nowhere. All of them lead to the same
+    /// place.
     pub(super) fn of_class(&self, class: u32) -> Option<&Arc<Portal>> {
-        self.all().find(|portal| portal.class == class)
+        let unplaced = self.0.get().into_iter().flat_map(|all| &all.unplaced);
+        let mut all = self.all().chain(unplaced);
+        all.find(|portal| portal.class == class)
     }
 
     /// What changed in what `viewer` sees, who saw `seen` before.
@@ -63,6 +74,11 @@ impl Portals {
 }
 
 impl World {
+    /// The portal that a gem opens a way to. `None` if it isn't known.
+    pub(crate) fn portal_for_gem(&self, class: u32) -> Option<Arc<Portal>> {
+        self.portals.of_class(class).cloned()
+    }
+
     /// Load the portals unless the world has them already. Without the NPCs and
     /// monsters, this does nothing, as it isn't clear which IDs are free then.
     /// Returns what's wrong with those that are left out, as lines for the log.
@@ -73,14 +89,16 @@ impl World {
         }
         let mut is_new = false;
         let load = async {
-            let mut portals = BTreeMap::new();
+            let mut portals = Known::default();
             for record in store.portals().await? {
-                let id = record.id;
+                let (id, class) = (record.id, record.class);
                 let is_free = self.npcs.get(id).is_none() && !self.lock().monsters.has(id);
                 match record.portal().filter(|_| is_free) {
+                    Some(portal) if id == 0 => portals.unplaced.push(Arc::new(portal)),
                     Some(portal) => {
-                        portals.insert(id, Arc::new(portal));
+                        portals.placed.insert(id, Arc::new(portal));
                     }
+                    None if id == 0 => problems.push(format!("UNUSABLE_PORTAL of class {class}")),
                     None => problems.push(format!("UNUSABLE_PORTAL 0x{id:08X}")),
                 }
             }
@@ -143,7 +161,10 @@ impl Presence {
     ) -> Option<Arc<Portal>> {
         let (portal, seen) = match state.gateways.get(id) {
             Some(gateway) => (gateway, &self.seen_gateways),
-            None => (self.world.portals.0.get()?.get(&id)?, &self.seen_portals),
+            None => (
+                self.world.portals.0.get()?.placed.get(&id)?,
+                &self.seen_portals,
+            ),
         };
         let sees = seen.contains_key(&id) && here.can_see(&portal.position, true);
         sees.then(|| portal.clone())

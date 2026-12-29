@@ -134,6 +134,7 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_0015, 513, "Plain Lockpick", Some(200), None),
             (0x7F00_0016, 514, "Excellent Lockpick", Some(750), None),
             (0x7F00_0017, 689, "Iron Scarab", Some(50), Some(1)),
+            (0x7F00_0018, 8976, "Holtburg Portal Gem", Some(500), Some(1)),
         ]
     );
 }

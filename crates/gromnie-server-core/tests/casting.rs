@@ -5398,6 +5398,24 @@ async fn players_can_tie_themselves_to_a_gateway() {
     mage.summon(SUMMON_PRIMARY).await;
 }
 
+/// Such as one that only a gem opens a way to.
+#[tokio::test]
+async fn ties_work_for_a_portal_that_stands_nowhere() {
+    let nowhere = PortalRecord {
+        id: 0,
+        ..portal(CAVE, 10.0)
+    };
+    let ties = Ties {
+        portals: [Some(CAVE), None],
+        ..Ties::default()
+    };
+    let mut mage = Mage::tied_as(traveler(), &[nowhere], ties).await;
+    mage.summon(SUMMON_PRIMARY).await;
+    let me = mage.me;
+    let received = mage.cast_all(PRIMARY_RECALL, me).await;
+    assert_eq!(arrival(&received), Some(IN_CAVE));
+}
+
 #[tokio::test]
 async fn going_through_a_gateway_counts_as_going_through_its_portal() {
     let mut mage = Mage::tied_to_cave().await;
