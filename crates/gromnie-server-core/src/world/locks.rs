@@ -4,7 +4,7 @@ use asheron_rs::enums::{Sound, WeenieError};
 
 use super::fights::Fight;
 use super::healing::STAMINA;
-use super::{Presence, State};
+use super::{Presence, State, World};
 use crate::experience::VITALS_COUNT;
 use crate::fixtures::{Fixture, Kind};
 
@@ -64,32 +64,39 @@ impl Presence {
             state.spend(now, self.character, STAMINA, stamina);
         }
     }
+}
 
+impl World {
     /// The character used a lockpick on this. `is_locked` is how that leaves the lock, or `None`
     /// if it failed. Returns what everyone near hears, and from whom: the character's own client
     /// is told by its connection.
-    pub(crate) fn pick(&self, now: f64, id: u32, is_locked: Option<bool>) -> (u32, Sound) {
+    pub(crate) fn pick(
+        &self,
+        now: f64,
+        character: u32,
+        id: u32,
+        is_locked: Option<bool>,
+    ) -> (u32, Sound) {
         let (by, sound) = match is_locked {
-            Some(_) => (self.character, Sound::Lockpicking),
+            Some(_) => (character, Sound::Lockpicking),
             None => (id, Sound::PicklockFail),
         };
-        // Even if another connection plays the character now
-        let mut state = self.world.lock();
-        if let Some(fixture) = self.world.fixture(id) {
+        let mut state = self.lock();
+        if let Some(fixture) = self.fixture(id) {
             if let Some(is_locked) = is_locked {
                 match fixture.kind {
                     Kind::Door => {
                         state.doors.set_lock(id, is_locked);
                         state.tell_near([fixture.position; 2], None);
                     }
-                    _ => state.pick_chest(now, self.character, id, is_locked),
+                    _ => state.pick_chest(now, character, id, is_locked),
                 }
             }
             let heard = Fight::Sound {
                 by,
                 sound: sound.clone(),
             };
-            state.show_fight(&fixture.position, Some(self.character), &heard);
+            state.show_fight(&fixture.position, Some(character), &heard);
         }
         (by, sound)
     }

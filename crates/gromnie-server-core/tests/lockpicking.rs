@@ -340,6 +340,44 @@ async fn a_door_closes_and_locks_after_a_while() {
     assert_eq!(waits(&mut ari, 299), []);
     assert_eq!(waits(&mut ari, 1), [locks]);
     assert_eq!(does(&mut ari, use_it(DOOR)).await, door_is_locked());
+    // Picking its lock doesn't change when. That's from ACE, as the captures don't show it.
+    for message in [pick_on(pick, DOOR), use_it(DOOR), use_it(DOOR)] {
+        does(&mut ari, message).await;
+    }
+    assert_eq!(waits(&mut ari, 100), []);
+    for _ in 0..2 {
+        does(&mut ari, pick_on(pick, DOOR)).await;
+    }
+    assert_eq!(waits(&mut ari, 199), []);
+    assert_eq!(waits(&mut ari, 1), [Told::Locked(DOOR, true)]);
+}
+
+/// That's possible once the store took a minute. The use of the lockpick is stored after all.
+#[tokio::test]
+async fn a_lock_stays_picked_if_another_connection_takes_over() {
+    let mut has_paid = false;
+    for uses in 0.. {
+        let door = placed(DOOR, IN_FRONT, None);
+        let (test, pick) = Test::burglary(door, PLAIN, PERFECT).await;
+        let mut old = test.play().await;
+        let mut new = test.server.log_in("alice").await;
+        let picking = old.send(pick_on(pick, DOOR));
+        let Ok(picking) = test.store.pause_after(uses, picking) else {
+            assert!(has_paid, "nothing was paid after {uses} uses");
+            return;
+        };
+        test.server.wait(60);
+        let (_, received, has_waited) = interrupt(picking, new.enter(test.ari)).await;
+        assert!(entered(&received) && !has_waited);
+        let loaded = GameAction::CharacterLoginCompleteNotification;
+        new.send(action(loaded, &[])).await;
+        new.pushed();
+        let told = does(&mut new, use_it(DOOR)).await;
+        let is_locked = told == door_is_locked();
+        let paid = test.uses().await == [Some(19)];
+        assert_eq!(paid, !is_locked, "after {uses} uses: {told:?}");
+        has_paid |= paid;
+    }
 }
 
 #[tokio::test]

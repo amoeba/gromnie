@@ -297,8 +297,9 @@ All of this is from 833 uses in retail captures of January 2017, unless it says 
 - **What can't be picked:** something without a lock, or that's open. The player is told why, as is someone
   without the skill, and the lockpick isn't used up.
 - **A locked door** tells whoever uses it, and everyone near hears it. It opens from behind,
-  so that nobody is caught there. 5 minutes after its last use, it closes and locks again. If nobody uses it
-  after its lock was picked, it stays unlocked. After a restart, it's locked.
+  so that nobody is caught there. 5 minutes after its last use, it closes and locks again. Picking its lock
+  doesn't change when, which is from ACE, as the captures don't show it. If nobody used it in the
+  5 minutes before its lock was picked, it stays unlocked until someone does. After a restart, it's locked.
 - **A locked chest** works as with a key: see [Chests](#chests). The sarcophagus has 19 Pyreals and a
   Doublet in it each time, as it had once in the captures. Retail filled it with random
   loot.

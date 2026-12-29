@@ -72,6 +72,7 @@ impl Swinging {
 
     /// Somebody picked its lock, and it's locked now, or not. It may have been like that
     /// already, if it reset in the meantime.
+    /// As in ACE, that doesn't change when it resets: the captures don't show whether it did.
     fn picked(self, is_locked: bool) -> Self {
         if self.is_unlocked != is_locked {
             return self;
@@ -127,7 +128,8 @@ impl Doors {
         })
     }
 
-    /// Lock or unlock a door. It stays like that until someone uses it.
+    /// Lock or unlock a door. It stays like that until it resets, which it only does after
+    /// someone used it.
     pub(super) fn set_lock(&mut self, id: u32, is_locked: bool) {
         self.0.insert(id, self.get(id).picked(is_locked));
     }
