@@ -603,6 +603,8 @@ impl Definition {
 /// What Drudge Skulkers leave, see `monsters`.
 pub(crate) const CHAINMAIL_GIRTH: u32 = 415;
 pub(crate) const WAR_AXE: u32 = 31769;
+pub(crate) const LIGHT_CROSSBOW: u32 = 312;
+pub(crate) const SPINE_GLAIVE: u32 = 31779;
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
 pub(crate) const PEPPERMINT_STICK: u32 = 13222;
 pub(crate) const ACADEMY_STAMP: u32 = 20854;
@@ -2022,7 +2024,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         ),
         Definition {
             value: 360,
-            burden: 700,
+            burden: 800,
             damage: Some(11),
             damage_variance: Some(0.93),
             damage_type: Some(DamageType::SLASHING.bits()),
@@ -2042,6 +2044,61 @@ pub(crate) fn temporary() -> Vec<Definition> {
                     EquipMask::MELEE_WEAPON,
                     0x254F,
                     0x0200_0126,
+                ),
+            )
+        },
+        // What it weighs and how fast it is are captured, as ACE World has 550 and 45 for that. So is
+        // its size: ACE World makes it a fifth larger. No plain one was worth what ACE World says,
+        // 500, so that's our own fit: see `treasure::DETAILS`.
+        Definition {
+            value: 360,
+            burden: 750,
+            damage: Some(10),
+            damage_variance: Some(0.68),
+            damage_type: Some(SLASHES_AND_PIERCES.bits()),
+            weapon_skill: Some(SkillId::HeavyWeapons as u32),
+            weapon_time: Some(35),
+            weapon_type: Some(WeaponType::Spear as u32),
+            attack_type: Some(THRUSTS_AND_SLASHES),
+            combat_use: Some(CombatUse::Melee as u8),
+            hooks: Some(HookType::WALL.bits()),
+            ..colored(
+                0x1000_0626,
+                4,
+                wearable(
+                    SPINE_GLAIVE,
+                    "Spine Glaive",
+                    ItemType::MELEE_WEAPON,
+                    EquipMask::MELEE_WEAPON,
+                    0x60E3,
+                    0x0200_144A,
+                ),
+            )
+        },
+        Definition {
+            value: 275,
+            burden: 960,
+            damage: Some(0),
+            damage_variance: Some(0.0),
+            damage_type: Some(DamageType::empty().bits()),
+            weapon_skill: Some(SkillId::MissleWeapons as u32),
+            weapon_time: Some(60),
+            weapon_type: Some(WeaponType::Crossbow as u32),
+            damage_factor: Some(1.8),
+            missile_speed: Some(24.9),
+            combat_use: Some(CombatUse::Missile as u8),
+            ammunition_type: Some(AmmoType::BOLT.bits()),
+            hooks: Some(HookType::WALL.bits()),
+            ..colored(
+                0x1000_0133,
+                4,
+                wearable(
+                    LIGHT_CROSSBOW,
+                    "Light Crossbow",
+                    ItemType::MISSILE_WEAPON,
+                    EquipMask::MISSILE_WEAPON,
+                    0x15B6,
+                    0x0200_012D,
                 ),
             )
         },

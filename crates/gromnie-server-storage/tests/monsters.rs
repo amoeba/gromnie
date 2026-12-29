@@ -8,7 +8,7 @@ use gromnie_server_core::monsters::{
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_core::treasure::{
-    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord,
+    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord, WeaponRecord,
 };
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
@@ -218,6 +218,9 @@ async fn the_operator_can_change_what_treasure_is_like() {
              INSERT INTO treasure_colors (list, material, palette, chance) VALUES ('red', 64, 14, 1.0);
              INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter) VALUES
                  (2, 415, 'steel', 'steel', 'red', '', 1.5, 0), (2, 416, 'steel', 'steel', '', 'steel', 1.5, 1);
+             INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, faster) VALUES
+                 (2, 416, 'steel', '', 'steel', '', '', 1);
+             UPDATE treasure_weapons SET faster = 0, temporary = 0 WHERE tier = 1;
              UPDATE treasure_details SET worth = 2.5, temporary = 0 WHERE tier = 1;",
         )
         .unwrap();
@@ -232,6 +235,9 @@ async fn the_operator_can_change_what_treasure_is_like() {
     };
     for details in &mut expected {
         details.worth = 2.5;
+        if let Some(weapon) = &mut details.weapon {
+            weapon.faster = 0;
+        }
     }
     let first = DetailsRecord {
         tier: 2,
@@ -242,12 +248,19 @@ async fn the_operator_can_change_what_treasure_is_like() {
         armors: None,
         worth: 1.5,
         lighter: 0,
+        weapon: None,
     };
     let second = DetailsRecord {
         item: 416,
         colors: None,
-        armors: Some(steel),
+        armors: Some(steel.clone()),
         lighter: 1,
+        weapon: Some(WeaponRecord {
+            damages: Some(steel.clone()),
+            attacks: Some(steel),
+            faster: 1,
+            ..WeaponRecord::default()
+        }),
         ..first.clone()
     };
     expected.extend([first, second]);
@@ -317,6 +330,7 @@ async fn treasure_that_the_server_no_longer_has_goes() {
             "INSERT INTO treasure_chances (list, result, chance, temporary) VALUES ('mundane 7', 99, 0.5, {temporary});
              INSERT INTO treasure_items (tier, kind, item, least, most, chance, temporary) VALUES (1, 14, 691, 1, 1, 0.5, {temporary});
              INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter, temporary) VALUES (1, 691, 'one', 'one', '', '', 1.0, 0, {temporary});
+             INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, faster, temporary) VALUES (1, 415, '', '', '', '', '', 1, {temporary});
              INSERT INTO treasure_colors (list, material, palette, chance, temporary) VALUES ('metal armor', 64, 99, 0.5, {temporary});"
         );
         world.execute_batch(&rows).unwrap();
@@ -333,6 +347,8 @@ async fn treasure_that_the_server_no_longer_has_goes() {
     let has_color = |it: &DetailsRecord| it.colors.iter().flatten().any(|it| it.palette == 99);
     assert!(details.iter().any(|it| it.item == 691));
     assert!(details.iter().any(has_color));
+    let girth = details.iter().find(|it| it.item == 415).unwrap();
+    assert!(girth.weapon.is_some());
     let changed = monsters(&store).await;
     let skulker = &changed[0].mundane;
     assert!(skulker.kinds.iter().any(|it| it.result == 99));
@@ -523,6 +539,14 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE treasure_details SET worth = -1.0",
         "UPDATE treasure_details SET worth = 1000001.0",
         "UPDATE treasure_details SET lighter = 2",
+        "UPDATE treasure_weapons SET tier = 9",
+        "UPDATE treasure_weapons SET item = -1",
+        "UPDATE treasure_weapons SET damages = NULL",
+        "UPDATE treasure_weapons SET variances = NULL",
+        "UPDATE treasure_weapons SET attacks = NULL",
+        "UPDATE treasure_weapons SET defenses = NULL",
+        "UPDATE treasure_weapons SET factors = NULL",
+        "UPDATE treasure_weapons SET faster = 2",
         "UPDATE treasure_colors SET list = ''",
         "UPDATE treasure_colors SET material = -1",
         "UPDATE treasure_colors SET palette = -1",

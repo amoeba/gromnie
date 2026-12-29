@@ -350,7 +350,7 @@ async fn all_stores_have_the_same_definitions() {
         assert_eq!(definition(&*store, 1).await, None);
         for class in [
             SACK, APPLE, 259, PYREAL, GUIDE, 364, 365, 314, 44, 118, 130, 127, 132, 5027, 9064,
-            27881, 2547, LETTER, 12742, 12745, 45557, 540, 24174, 27453, 14838,
+            27881, 2547, 312, 31769, 31779, LETTER, 12742, 12745, 45557, 540, 24174, 27453, 14838,
         ] {
             let expected = definition(&MemoryStore::new(), class).await;
             assert!(expected.is_some());
@@ -1434,6 +1434,9 @@ async fn players_with_full_packs_can_trade() {
         burden: max,
         armor: max,
         damage: max,
+        damage_variance: max,
+        damage_factor: max,
+        weapon_time: max,
         melee_defense: max,
         attack: max,
         material: max,

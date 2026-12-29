@@ -25,10 +25,12 @@ use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::monsters::{DropRecord, MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_core::treasure::{
-    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord,
+    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord, WeaponRecord,
 };
 
 const CHAINMAIL_GIRTH: u32 = 415;
+const LIGHT_CROSSBOW: u32 = 312;
+const SPINE_GLAIVE: u32 = 31779;
 
 /// A drudge that stands 1 m north of where characters enter the world. It dies of a
 /// single hit, doesn't fight back, and doesn't come back.
@@ -757,19 +759,17 @@ fn copper_girths() -> DetailsRecord {
         armors: Some(always(150)),
         worth: 1000.0,
         lighter: 1,
+        weapon: None,
     }
 }
 
-/// What a client is told about a girth that a corpse has: when it's opened, and then when
+/// What a client is told about an item that a corpse has: when it's opened, and then when
 /// it's examined.
-async fn found_girth(
-    details: DetailsRecord,
-    looks: Tables,
-) -> (ItemCreateObject, ItemSetAppraiseInfo) {
+async fn found(details: DetailsRecord, looks: Tables) -> (ItemCreateObject, ItemSetAppraiseInfo) {
     let monster = MonsterRecord {
         treasure: 1,
         mundane: hoard(0, APPLE, 1),
-        plain: hoard(1, CHAINMAIL_GIRTH, 1),
+        plain: hoard(1, details.item, 1),
         ..with_drops(&[])
     };
     let store = MemoryStore::new()
@@ -783,25 +783,25 @@ async fn found_girth(
     let opened = ari.send(use_object(corpse.object_id.0)).await;
     let items = opened.iter().filter(|(other, _)| *other == CREATE_OBJECT);
     let mut items = items.map(|(_, payload)| read::<ItemCreateObject>(payload));
-    let girth = items.next().unwrap();
+    let item = items.next().unwrap();
     assert!(items.next().is_none());
 
     // The corpse weighs as much more as this one does, not as others of its class.
     let all = corpse.weenie_description.burden.map(i32::from).unwrap();
-    let burden = girth.weenie_description.burden.map(i32::from).unwrap();
+    let burden = item.weenie_description.burden.map(i32::from).unwrap();
     assert_eq!(all, 6000 + burden);
 
     // It stays as it is for whoever takes it.
-    ari.send(put(girth.object_id.0, test.ari, 0)).await;
-    let info = appraise(&mut ari, girth.object_id.0).await;
-    (girth, info)
+    ari.send(put(item.object_id.0, test.ari, 0)).await;
+    let info = appraise(&mut ari, item.object_id.0).await;
+    (item, info)
 }
 
 /// Plain items come out different each time. Everything here has only one possible result, apart
 /// from the value, the burden and the armor level, which are around these.
 #[tokio::test]
 async fn a_corpse_has_an_item_of_a_material() {
-    let (girth, info) = found_girth(copper_girths(), girth_looks(&[19, 39])).await;
+    let (girth, info) = found(copper_girths(), girth_looks(&[19, 39])).await;
     let shown = &girth.weenie_description;
     assert_eq!(shown.name, "Chainmail Girth");
     assert_eq!(shown.material, Some(MaterialType::Copper));
@@ -822,12 +822,74 @@ async fn a_corpse_has_an_item_of_a_material() {
     assert_eq!(ints[&PropertyInt::ItemWorkmanship], 4);
 }
 
+/// Weapons of pine that always roll the same, apart from their speed and burden. For axes and
+/// spears, and not for bows: those have a factor instead of damage.
+fn pine_weapons(item: u32) -> DetailsRecord {
+    DetailsRecord {
+        item,
+        materials: always(MaterialType::Pine as u32),
+        colors: None,
+        armors: None,
+        worth: 360.0,
+        weapon: Some(WeaponRecord {
+            damages: Some(always(18)),
+            variances: Some(always(63)),
+            attacks: Some(always(3)),
+            defenses: Some(always(1)),
+            factors: None,
+            faster: 1,
+        }),
+        ..copper_girths()
+    }
+}
+
+#[tokio::test]
+async fn a_corpse_has_a_weapon_that_is_better_than_others() {
+    let (glaive, info) = found(pine_weapons(SPINE_GLAIVE), Tables::default()).await;
+    let shown = &glaive.weenie_description;
+    assert_eq!(shown.name, "Spine Glaive");
+    assert_eq!(shown.material, Some(MaterialType::Pine));
+    // 240, and 0.7 to 1.25 times what 160 is with workmanship 4
+    let value = shown.value.unwrap();
+    assert!((402..=529).contains(&value), "{value}");
+    let burden = shown.burden.unwrap();
+    assert!(burden == 750 || (637..=712).contains(&burden), "{burden}");
+
+    let weapon = info.weapon_profile.unwrap();
+    assert_eq!((weapon.damage, weapon.variance as f32), (18, 0.63));
+    assert_eq!(weapon.offsense, 1.03);
+    assert!((32..=35).contains(&weapon.speed), "{}", weapon.speed);
+    let floats = info.float_properties.unwrap().table;
+    assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.01);
+}
+
+#[tokio::test]
+async fn a_corpse_has_a_crossbow_that_is_better_than_others() {
+    let mut crossbows = pine_weapons(LIGHT_CROSSBOW);
+    crossbows.weapon = Some(WeaponRecord {
+        damages: None,
+        variances: None,
+        attacks: None,
+        defenses: Some(always(5)),
+        factors: Some(always(220)),
+        faster: 1,
+    });
+    let (crossbow, info) = found(crossbows, Tables::default()).await;
+    assert_eq!(crossbow.weenie_description.name, "Light Crossbow");
+    let weapon = info.weapon_profile.unwrap();
+    assert_eq!((weapon.damage, weapon.modifier as f32), (0, 2.2));
+    assert_eq!((weapon.offsense, weapon.max_velocity as f32), (1.0, 24.9));
+    assert!((55..=60).contains(&weapon.speed), "{}", weapon.speed);
+    let floats = info.float_properties.unwrap().table;
+    assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.05);
+}
+
 /// Then nobody knows which icon goes with a color.
 #[tokio::test]
 async fn items_have_their_usual_color_until_the_operator_imports_looks() {
     // The second has some, but not the one that the item should have.
     for looks in [Tables::default(), girth_looks(&[39])] {
-        let (girth, _) = found_girth(copper_girths(), looks).await;
+        let (girth, _) = found(copper_girths(), looks).await;
         let shown = &girth.weenie_description;
         assert_eq!(shown.material, Some(MaterialType::Copper));
         assert_eq!(shown.icon.0 & 0xFF_FFFF, 0x12EE);
@@ -940,6 +1002,8 @@ async fn skulkers_leave_items_with_workmanship() {
         ("War Axe", Some(583), Some(5.0), Some(MaterialType::Pine)),
     ];
     assert_eq!(shown.collect::<Vec<_>>(), expected);
+    let burdens = items.iter().map(|(_, it)| it.burden);
+    assert_eq!(burdens.collect::<Vec<_>>(), [Some(466), Some(700)]);
 
     // They stay as they are for whoever takes them.
     let [(girth, _), (axe, _)] = &items[..] else {

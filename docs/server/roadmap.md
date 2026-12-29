@@ -62,7 +62,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, the first plain item, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, the first four plain items, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -72,7 +72,7 @@ so T is right only where they agree with it.
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 508 picked, 316 failed (C) | A door and a sarcophagus in the Holtburg Dungeon, and three lockpicks (`lockpicks.rs`) | Other locks and lockpicks |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
-| Items with values of their own | Everything that's random about it | Value, burden, color, armor level, damage, melee defense, attack skill, material, workmanship, the mana that's left (`items/own.rs`) | Speed, variance, protections, gems, wield requirements, spells, how much mana fits |
+| Items with values of their own | Everything that's random about it | Value, burden, color, armor level, damage, damage variance, damage modifier, speed, melee defense, attack skill, material, workmanship, the mana that's left (`items/own.rs`) | Protections, gems, wield requirements, spells, how much mana fits |
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | Level, a skill with or without spells, or an attribute, for four items (`items/requirements.rs`) | Values of their own for each item |
 | Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same | Mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
@@ -141,7 +141,8 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
 - **Data:** materials and colors by tier; which classes can come out: twelve, not the
   hundreds that retail had. More keys in `own_values`.
 - **PRs:** the lists, and a Chainmail Girth with all of it: done, see [Plain items](mechanics.md#plain-items).
-  Then weapons (Light Crossbow, Staff, Spine Glaive, War Axe), and then armor and clothes (Studded Leather Girth, Chainmail
+  Weapons (Light Crossbow, Spine Glaive, War Axe): done as well. The Staff has to wait for phase 7, as the
+  server's only one has spells that belong to the class. Then armor and clothes (Studded Leather Girth, Chainmail
   Leggings and Breastplate, Steel Toed Boots, Gloves, Shoes, Doublet).
 - **Leaves out:** spells, gems on items, jewelry's use, summoning essences (they'd need pets), tableware.
   Those corpses get fewer items, rather than something else instead.
