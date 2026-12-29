@@ -461,3 +461,130 @@ async fn a_new_client_knows_who_is_squelched() {
         assert_eq!(knows, is_stored().await, "after {uses} uses");
     }
 }
+
+impl Player {
+    /// The first of these packets is lost for good, so the rest waits for it.
+    async fn send_after_lost(&mut self, messages: &[Vec<u8>]) {
+        self.sealer.seal(&talk("Lost"));
+        for message in messages {
+            let sealed = self.sealer.seal(message);
+            assert!(self.conn.handle_datagram(&sealed).await.is_empty());
+        }
+    }
+}
+
+/// What arrived counts in order, and once, before the new client gets to know anything.
+#[tokio::test]
+async fn a_new_client_knows_what_waited_for_a_lost_packet() {
+    let (test, mut ari, mut bob, bo, things) = meet().await;
+    let messages = [
+        give(bo, things.apples, 2),
+        drop_item(things.apples),
+        talk("Bye"),
+    ];
+    ari.send_after_lost(&messages).await;
+    let before = stored(&test, test.ari).await;
+    assert!(before.contains_key(&things.apples));
+    let mut other = test.server.log_in("alice").await;
+
+    let mut received = while_hosted(&mut ari, other.enter(test.ari)).await;
+
+    assert!(entered(&received));
+    received.extend(other.pushed());
+    let now = stored(&test, test.ari).await;
+    assert!(!now.contains_key(&things.apples));
+    assert_eq!(knows(test.ari, &received), now);
+    let ground = test.store.inner.ground_items().await.unwrap();
+    assert_eq!(ground.len(), 1);
+    let given: u32 = stored(&test, bo).await.values().sum();
+    assert_eq!(given, 4 + 2);
+    assert!(opcodes(&bob.pushed()).contains(&HEAR_SPEECH));
+
+    // The old one can't do anything from here on, not even what waits again.
+    ari.send(drop_item(things.flour)).await;
+    ari.send_after_lost(&[drop_item(things.water)]).await;
+    ari.conn.close().await;
+    assert_eq!(stored(&test, test.ari).await, now);
+}
+
+/// The store can be slow at any point, and yet another connection can come.
+#[tokio::test]
+async fn what_waited_counts_once_however_many_take_over() {
+    for uses in 0.. {
+        let (test, mut ari, _bob, _, things) = meet().await;
+        ari.send_after_lost(&[drop_item(things.apples)]).await;
+        let mut second = test.server.log_in("alice").await;
+        let mut third = test.server.log_in("alice").await;
+        let entering = while_hosted(&mut ari, second.enter(test.ari));
+        let Ok(entering) = test.store.pause_after_polls(uses, 100, entering) else {
+            assert!(uses > 0);
+            return;
+        };
+        let (second, third, _) = interrupt(entering, third.enter(test.ari)).await;
+        assert!(entered(&second) || entered(&third), "after {uses} uses");
+        assert!(!stored(&test, test.ari).await.contains_key(&things.apples));
+        let ground = test.store.inner.ground_items().await.unwrap();
+        assert_eq!(ground.len(), 1, "after {uses} uses");
+    }
+}
+
+/// A client can have a lot waiting. The player doesn't have to wait for all of that.
+#[tokio::test]
+async fn an_old_client_cannot_keep_the_player_out() {
+    for (seconds, counts) in [(4, true), (5, false)] {
+        let (test, mut ari, _bob, _, things) = meet().await;
+        ari.send_after_lost(&[drop_item(things.apples)]).await;
+        let mut other = test.server.log_in("alice").await;
+        let mut entering: Later<_> = Box::pin(other.enter(test.ari));
+        assert!(poll_once(&mut entering).is_none());
+        test.server.wait(seconds);
+        assert!(entered(&while_hosted(&mut ari, entering).await));
+        let has = stored(&test, test.ari).await.contains_key(&things.apples);
+        assert_eq!(!has, counts, "after {seconds} seconds");
+        assert_ne!(ari.log().contains("waiting for too long"), counts);
+    }
+}
+
+/// The same as for a store that hangs.
+#[tokio::test]
+async fn an_old_connection_that_hangs_does_not_lock_anyone_out() {
+    let (test, mut ari, _bob, _, things) = meet().await;
+    ari.send_after_lost(&[drop_item(things.apples)]).await;
+    let [mut second, mut third] = [
+        test.server.log_in("alice").await,
+        test.server.log_in("alice").await,
+    ];
+    let mut entering: Later<_> = Box::pin(second.enter(test.ari));
+    assert!(poll_once(&mut entering).is_none());
+    test.server.wait(60);
+    assert!(entered(&third.enter(test.ari).await));
+    // It's too late for both of these now.
+    let late = while_hosted(&mut ari, entering).await;
+    assert!(!entered(&late));
+    let is_there = opcodes(&third.send(talk("Hi")).await).contains(&HEAR_SPEECH);
+    assert!(is_there);
+    assert!(stored(&test, test.ari).await.contains_key(&things.apples));
+}
+
+#[tokio::test]
+async fn nobody_waits_for_a_connection_that_is_gone() {
+    let (test, mut ari, _bob, _, things) = meet().await;
+    ari.send_after_lost(&[drop_item(things.apples)]).await;
+    let mut other = test.server.log_in("alice").await;
+    let mut entering: Later<_> = Box::pin(other.enter(test.ari));
+    assert!(poll_once(&mut entering).is_none());
+    drop(ari);
+    assert!(entered(&poll_once(&mut entering).unwrap()));
+}
+
+/// Or anyone could have the server give up packets that others can still send again.
+#[tokio::test]
+async fn only_the_same_account_hurries_a_connection() {
+    let (test, mut ari, _bob, _, things) = meet().await;
+    ari.send_after_lost(&[drop_item(things.apples)]).await;
+    let mut other = test.server.log_in("bob").await;
+    assert!(!entered(
+        &while_hosted(&mut ari, other.enter(test.ari)).await
+    ));
+    assert!(stored(&test, test.ari).await.contains_key(&things.apples));
+}

@@ -56,7 +56,10 @@ impl Connection {
             .chain(view);
         let corpse = self.has_to_leave_corpse().then_some(Duration::ZERO);
         let lost = self.flow.received.time_left(now);
-        talks.chain(actions).chain(corpse).chain(lost).min()
+        let wanted = self.backlog.as_ref().filter(|it| it.is_wanted());
+        let wanted = wanted.map(|_| Duration::ZERO);
+        let packets = lost.into_iter().chain(wanted);
+        talks.chain(actions).chain(corpse).chain(packets).min()
     }
 
     /// Do one thing that's due now, if there is any. Returns the datagrams to send to

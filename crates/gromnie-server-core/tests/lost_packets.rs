@@ -493,12 +493,14 @@ async fn whatever_ends_a_session_nothing_that_arrived_is_lost() {
         "plain goodbye",
         "timeout",
         "new login",
+        "login from another port",
         "boot",
         "boot at the end",
     ] {
         let store = std::sync::Arc::new(FlakyStore::default());
         let server = Server::with_store(store.clone());
-        let mut player = player(&server).await;
+        let id = server.add("one", "Ari").await;
+        let mut player = server.enter("one", id).await;
         let near = server.add("two", "Bo").await;
         assert!(store.inner.set_role("two", Role::Moderator).unwrap());
         let mut near = server.enter("two", near).await;
@@ -517,6 +519,11 @@ async fn whatever_ends_a_session_nothing_that_arrived_is_lost() {
             "new login" => {
                 server.wait(6);
                 player.log_in().await;
+            }
+            "login from another port" => {
+                let mut new = server.log_in("one").await;
+                let received = while_hosted(&mut player, new.enter(id)).await;
+                assert!(entered(&received));
             }
             _ => {
                 near.send(talk("@boot Ari")).await;

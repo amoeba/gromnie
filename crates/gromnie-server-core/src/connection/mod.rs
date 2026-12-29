@@ -117,6 +117,7 @@ use crate::protocol::{
 use crate::received_packets::Held;
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker};
+use crate::world::backlogs::Backlog;
 use crate::world::{Avatar, Presence, World};
 
 /// The account that launchers and server lists log in as, without a password,
@@ -136,6 +137,8 @@ pub struct Connection {
     logins: Logins,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
+    /// While messages from the client wait for a lost packet.
+    backlog: Option<Backlog>,
     /// While the character logs off.
     logging_off: Option<log_off::LoggingOff>,
     /// What the client still has to get to turn the pages of a book.
@@ -197,6 +200,7 @@ impl Connection {
             passwords: Arc::new(Passwords::inline()),
             logins: Logins::default(),
             presence: None,
+            backlog: None,
             logging_off: None,
             waiting: None,
             crafting: None,
@@ -258,6 +262,8 @@ impl Connection {
     /// Wait for something that this client didn't ask for, like a fellowship
     /// invitation or another player who enters the world. Returns the datagrams to send to it.
     ///
+    /// This can also return nothing, if `wakes_in` changed.
+    ///
     /// It's safe to cancel this. Outside of the world, it only finishes if a
     /// moderator does something to the account. Check `is_over` afterwards.
     pub async fn next_push(&mut self) -> Vec<Vec<u8>> {
@@ -288,8 +294,16 @@ impl Connection {
                 None => std::future::pending().await,
             }
         };
+        let wanted = async {
+            match &mut self.backlog {
+                Some(backlog) => backlog.wanted().await,
+                None => std::future::pending().await,
+            }
+        };
         let event = tokio::select! {
             () = login.wait() => return self.follow_order(),
+            // Handling the messages can't be cancelled, so `wake` does that.
+            () = wanted => return Vec::new(),
             event = news => event,
             () = stored => None,
             answer = answer => return self.finish_waiting_work(answer),
@@ -620,6 +634,10 @@ impl Connection {
 
     /// Handle the messages that don't wait for a lost packet, or not anymore.
     async fn handle_held(&mut self) -> Vec<Vec<u8>> {
+        // Another connection is about to take the character over.
+        if self.backlog.as_ref().is_some_and(Backlog::is_wanted) {
+            return self.finish_session().await;
+        }
         let is_gone = self.is_silent();
         self.handle_waiting(is_gone).await
     }
@@ -632,6 +650,12 @@ impl Connection {
         while self.flow.phase != Phase::Over
             && let Some(held) = self.flow.received.next((self.now_fn)())
         {
+            let now = (self.now_fn)();
+            if self.backlog.as_ref().is_some_and(|it| it.is_too_late(now)) {
+                self.log("DROPPED messages that kept another connection waiting for too long");
+                self.flow.received.drop_held();
+                break;
+            }
             // There can be many packets, and a moderator can boot the player meanwhile.
             outputs.extend(self.follow_order());
             if self.flow.phase == Phase::Over {
@@ -656,7 +680,19 @@ impl Connection {
                 }
             }
         }
+        self.note_backlog();
         outputs
+    }
+
+    /// Have whoever takes the character over wait for this connection, as long as it has
+    /// messages to handle.
+    fn note_backlog(&mut self) {
+        let is_over = self.flow.phase == Phase::Over;
+        if is_over || !self.flow.received.holds_any() {
+            self.backlog = None;
+        } else if self.backlog.is_none() {
+            self.backlog = self.presence.as_ref().and_then(Presence::begin_backlog);
+        }
     }
 
     /// Refuse a login that came without a password, as ACE does. Some have a
@@ -884,6 +920,9 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
+                        let id = parsed_enter.character_id;
+                        let now = (self.now_fn)();
+                        self.world.finish_backlog(&account, id, now).await;
                         let Some(character) = self
                             .character_record_for(&account, parsed_enter.character_id)
                             .await
