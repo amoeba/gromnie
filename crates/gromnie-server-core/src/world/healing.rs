@@ -71,6 +71,23 @@ impl Helper {
     }
 }
 
+impl Session {
+    /// Whether lasting spells and healing kits can reach them: not in a portal, leaving or dying.
+    ///
+    /// Harmful spells don't reach anyone in a portal in ACE either (`CanDamage` in
+    /// `Player_Combat.cs`, and `Player_Magic.cs`, 5929bee4). But it has no check for those who
+    /// log off:
+    ///
+    /// TODO: Lasting harmful spells should work on someone who stands frozen first, after a fight
+    /// with another player, as they do in ACE.
+    ///
+    /// That they don't during the animation after that is our own choice, as the character is
+    /// gone right after.
+    pub(super) fn is_there(&self) -> bool {
+        !self.body.state().hidden && self.leaves_at.is_none() && !self.is_falling()
+    }
+}
+
 impl Presence {
     /// This character or another player whom the client was told about. `None` if they
     /// can't be healed, or if this one just died.
@@ -81,9 +98,7 @@ impl Presence {
             return Some(healer);
         }
         let patient = self.player_in_sight(state, healer.body.position(), id)?;
-        let is_there =
-            !patient.body.state().hidden && patient.leaves_at.is_none() && !patient.is_falling();
-        is_there.then_some(patient)
+        patient.is_there().then_some(patient)
     }
 
     /// Whether the character can heal this one now, once they're near enough. The order

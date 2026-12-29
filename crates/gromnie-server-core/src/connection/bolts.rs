@@ -7,7 +7,8 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ItemType, ObjectDescriptionFlag, PhysicsState, Placement, RadarBehavior, Usable,
+    ChatFragmentType, ItemType, ObjectDescriptionFlag, PhysicsState, Placement, RadarBehavior,
+    Usable,
 };
 use asheron_rs::messages::s2c::{ItemCreateObject, ItemSetState};
 use asheron_rs::types::{ObjectId, PhysicsDesc, SpellId, Vector3};
@@ -203,13 +204,31 @@ impl Connection {
     }
 
     /// Have the bolts hit that arrived. Returns what the client is told.
-    pub(super) fn go_on_with_bolts(&mut self) -> Vec<Vec<u8>> {
+    pub(super) async fn go_on_with_bolts(&mut self) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
-        let presence = self.presence.as_ref();
-        if presence.is_some_and(|it| it.go_on_with_bolts(now)) {
-            self.drain_mailbox()
-        } else {
-            Vec::new()
+        let Some(presence) = &self.presence else {
+            return Vec::new();
+        };
+        let has_hit = presence.go_on_with_bolts(now);
+        // The host or someone else may have let them hit.
+        let curses = presence.take_landed_curses();
+        if !has_hit && curses.is_empty() {
+            return Vec::new();
         }
+        let mut outputs = self.drain_mailbox();
+        for curse in curses {
+            let standing = match curse.standing {
+                Some(standing) => Some(standing),
+                None => self.enchant_other(&curse.spell, curse.target).await,
+            };
+            // Something else can have happened to a player before it was stored.
+            let Some(standing) = standing else {
+                continue;
+            };
+            let suffix = self.describe_standing(&curse.spell, standing).await;
+            let text = format!("You cast {} on {}{suffix}", curse.spell.name, curse.name);
+            outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
+        }
+        outputs
     }
 }

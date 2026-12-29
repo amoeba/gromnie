@@ -192,27 +192,6 @@ mod tests {
     use crate::spells::temporary as spells;
     use crate::store::{MemoryStore, Played};
     use crate::world::World;
-    use crate::world::casting::Cast;
-
-    fn cast(spell: SpellRecord, target: u32) -> Cast {
-        let (effect, pose) = spell.effect().unwrap();
-        Cast {
-            source: None,
-            held: None,
-            is_on_own_item: false,
-            worn: None,
-            mana: spell.mana,
-            mana_if_fizzled: 0,
-            spell,
-            effect,
-            pose,
-            power_ups: Vec::new(),
-            target,
-            skill: 100,
-            boost: 1.0,
-            fizzles: false,
-        }
-    }
 
     fn player() -> (Arc<World>, Presence) {
         let world = Arc::new(World::new());
@@ -359,8 +338,7 @@ mod tests {
             }
             let spell = spells().into_iter().find(|it| it.id == 3).unwrap();
             let enchantment = Enchantment::cast(&spell, 1, 0);
-            let cast = cast(spell, 2);
-            player.enchant_other(1.0, &cast, &stats, enchantment, String::new());
+            player.enchant_other(1.0, (&spell, 2), &stats, enchantment, String::new());
             let state = world.lock();
             let waits = [1, 2].map(|id| state.sessions[&id].cannot_escape(2.0));
             assert_eq!(waits, [dead != Some(1), dead != Some(2)]);
@@ -385,8 +363,7 @@ mod tests {
         let curse = Enchantment::curse(&spell, 2, 54.9);
         stats.enchantments.add(curse.clone());
         world.expire(5.0);
-        let cast = cast(spell, 2);
-        player.enchant_other(5.1, &cast, &stats, curse, String::new());
+        player.enchant_other(5.1, (&spell, 2), &stats, curse, String::new());
         // Something else is stored later, with the curse as it was.
         world.lock().set_stats(5.2, 2, &stats);
         let mut ticks = 0;

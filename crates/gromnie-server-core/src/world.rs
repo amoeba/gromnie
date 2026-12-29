@@ -504,6 +504,8 @@ struct Session {
     nocking: archery::Nocking,
     /// Whether the character left the stance for spells since it began to cast one.
     left_magic: bool,
+    /// The curses that the player threw and that hit, which its connection hasn't seen to yet.
+    landed_curses: Vec<flights::LandedCurse>,
     /// The school of the last spell that worked, and when it did.
     last_school: Option<(u32, f64)>,
     /// What the character is doing to a monster.
@@ -899,6 +901,7 @@ impl World {
                 changing: None,
                 nocking: archery::Nocking::default(),
                 left_magic: false,
+                landed_curses: Vec::new(),
                 last_school: None,
                 attack: None,
                 swung_at: f64::NEG_INFINITY,

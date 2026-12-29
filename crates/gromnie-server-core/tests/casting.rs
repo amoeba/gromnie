@@ -122,6 +122,7 @@ const FLAME_STREAK: u32 = 1796;
 const FLAME_ARC: u32 = 2739;
 const NETHER_BOLT: u32 = 5349;
 const DESTRUCTIVE_CURSE: u32 = 5339;
+const CORROSION: u32 = 5387;
 const NETHER_STREAK: u32 = 5357;
 const NETHER_ARC: u32 = 5369;
 const HEAL_OTHER: u32 = 5;
@@ -452,10 +453,16 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyInt::NetherOverTime as u32,
             8.0,
         ),
+        CORROSION => (
+            SpellCategory::NetherDamageOverTimeRaising2,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::NetherOverTime as u32,
+            CORRODES,
+        ),
         other => panic!("{other}"),
     };
     let is_good = !WEAKENING.contains(&spell)
-        && spell != DESTRUCTIVE_CURSE
+        && ![DESTRUCTIVE_CURSE, CORROSION].contains(&spell)
         && harder_imperil(spell).is_none();
     assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
@@ -613,7 +620,13 @@ fn warlock() -> CharacterStats {
     let void_magic = skills::info(SkillId::VoidMagic as u32).unwrap();
     let price = void_magic.training_cost;
     stats.train_skill(void_magic, price, 1).unwrap();
-    for spell in [NETHER_BOLT, NETHER_STREAK, NETHER_ARC, DESTRUCTIVE_CURSE] {
+    for spell in [
+        NETHER_BOLT,
+        NETHER_STREAK,
+        NETHER_ARC,
+        DESTRUCTIVE_CURSE,
+        CORROSION,
+    ] {
         assert!(stats.spells.learn(spell as u16));
     }
     stats.vitals[2].current = 900;
@@ -7610,4 +7623,202 @@ async fn ticks_keep_nobody_from_recalling() {
     assert!(first.len() + more.len() >= 4);
     let told = answers(&bo.send(recall()).await);
     assert!(!told.contains(&refused), "{told:?}");
+}
+
+/// How much Corrosion I of `warlock` takes at a tick: 19 points, and a thousandth of that for each
+/// point of their skill of 2,000 beyond the spell's power of 1.
+const CORRODES: f32 = 19.0 * 2.999;
+
+impl Mage {
+    /// Throw the first Corrosion, and wait until it arrives. Returns what the caster is told then.
+    async fn corrode(&mut self, target: u32) -> Vec<Answer> {
+        let me = self.me;
+        let begins = [
+            Words(me, "Zojak Bor".into()),
+            Gesture(me, Command::MagicRecoilMissile),
+        ];
+        assert_eq!(self.cast(CORROSION, target).await, begins);
+        let told = answers(&self.ari.wake().await);
+        assert!(told.iter().any(|it| matches!(it, Flies(_))), "{told:?}");
+        // The next is either that it arrives or the end of the gesture.
+        let mut told = Vec::new();
+        while !told.iter().any(|it| matches!(it, Bursts(_))) {
+            told = answers(&self.ari.wake().await);
+        }
+        told
+    }
+}
+
+/// In the captures, it had an object of its own, which was called like that of Nether Bolt: 145
+/// times. The caster read this when it hit, and no damage.
+#[tokio::test]
+async fn corrosion_flies_and_then_hurts_a_monster_again_and_again() {
+    // It has four ticks of 57.
+    for (health, survives) in [(229, true), (228, false)] {
+        let monster = MonsterRecord {
+            health,
+            ..far_dummy()
+        };
+        let id = monster.id;
+        let mut mage = Mage::ready(warlock(), &[monster]).await;
+        mage.cast(CORROSION, id).await;
+        let received = mage.ari.wake().await;
+        let is_object = |it: &&Received| it.0 == S2CMessage::ItemCreateObject as u32;
+        let (_, payload) = received.iter().find(is_object).unwrap();
+        let object: ItemCreateObject = read(payload);
+        let body = object.physics_description;
+        let about = object.weenie_description;
+        assert_eq!(about.name, "Nether Bolt");
+        assert_eq!(about.spell_id, Some(SpellId(5332)));
+        let looks = [
+            about.weenie_class_id.0,
+            body.setup_id.unwrap().0,
+            body.sound_id.unwrap().0,
+            body.physics_script_id.unwrap().0,
+        ];
+        assert_eq!(looks, [43344, 0x0200_1A29, 0x2000_00D6, 0x3400_00CC]);
+        assert_eq!((body.scale, body.state.bits()), (None, 0x0002_8B48));
+        let mana = answers(&received);
+        assert!(
+            mana.contains(&Vital(CurVitalId::CurrentMana, 895)),
+            "{mana:?}"
+        );
+
+        let mut told = Vec::new();
+        while !told.iter().any(|it| matches!(it, Bursts(_))) {
+            told = answers(&mage.ari.wake().await);
+        }
+        let [Bursts(bolt), Effect(burst, 5, 0.0), text] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(bolt, burst);
+        let expected = "You cast Corrosion I on Drudge Skulker";
+        assert_eq!(*text, Says(MAGIC, expected.into()));
+        let (ticks, others) = ticks(&mage.test.server, &mut mage.ari, id, 30).await;
+        assert_eq!(ticks.len(), 4, "{ticks:?}");
+        assert!(is_every_five_seconds(&ticks), "{ticks:?}");
+        assert_eq!(others.contains(&Dies(id)), !survives, "{others:?}");
+    }
+}
+
+#[tokio::test]
+async fn corrosion_again_replaces_the_first() {
+    let monster = far_dummy();
+    let id = monster.id;
+    let mut mage = Mage::ready(warlock(), &[monster]).await;
+    mage.corrode(id).await;
+    // There's no beat while the second one is on its way, about 4 seconds before the next.
+    let mut seen = 0;
+    while seen < 2 {
+        seen += ticks(&mage.test.server, &mut mage.ari, id, 1).await.0.len();
+    }
+    let told = mage.corrode(id).await;
+    let text = "You cast Corrosion I on Drudge Skulker, refreshing Corrosion I";
+    assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+    let (ticks, _) = ticks(&mage.test.server, &mut mage.ari, id, 30).await;
+    assert_eq!(ticks.len(), 4, "{ticks:?}");
+}
+
+#[tokio::test]
+async fn monsters_can_resist_corrosion_when_it_arrives() {
+    let monster = MonsterRecord {
+        magic_defense: 100_000,
+        ..far_dummy()
+    };
+    let id = monster.id;
+    let mut mage = Mage::ready(warlock(), &[monster]).await;
+    let told = mage.corrode(id).await;
+    let expected = [
+        Sound(id, Sound::ResistSpell),
+        Says(MAGIC, "Drudge Skulker resists your spell".into()),
+    ];
+    assert_eq!(told[2..], expected, "{told:?}");
+    let (ticks, _) = ticks(&mage.test.server, &mut mage.ari, id, 20).await;
+    assert!(ticks.is_empty(), "{ticks:?}");
+}
+
+/// Half of 56.98 points, and 7% more, since that's a percent for each 8 points.
+#[tokio::test]
+async fn corrosion_hurts_a_player_until_the_tick_after_its_end() {
+    let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+    let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+    // It begins between two beats.
+    mage.pass(2);
+    bo.pushed();
+    let told = mage.corrode(id).await;
+    assert!(
+        told.contains(&Says(MAGIC, "You cast Corrosion I on Bo".into())),
+        "{told:?}"
+    );
+    let seen = answers(&bo.pushed());
+    let is_about = |it: &&Answer| matches!(it, Enchanted(..) | Says(..) | Vital(..) | Effect(..));
+    let about: Vec<_> = seen.iter().filter(is_about).collect();
+    let [Effect(_, 4, _), Effect(_, 5, _), enchanted, text] = &about[..] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(**enchanted, Enchanted(CORROSION, 15.0, 0.0));
+    assert_eq!(**text, Says(MAGIC, "Ari cast Corrosion I on you".into()));
+    let (ticks, others) = ticks(&mage.test.server, &mut bo, id, 30).await;
+    assert_eq!(ticks.len(), 4, "{ticks:?}");
+    let texts = others.iter().filter(|it| matches!(it, Says(..)));
+    assert_eq!(texts.collect::<Vec<_>>(), vec![&periodic(30); 4]);
+    assert!(others.contains(&Expired(CORROSION)), "{others:?}");
+}
+
+/// The connection of whoever threw it stores it, also if the host let it arrive.
+#[tokio::test]
+async fn corrosion_works_when_the_host_lets_it_arrive() {
+    let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+    let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+    mage.cast(CORROSION, id).await;
+    mage.ari.wake().await;
+    mage.pass(1);
+    assert_eq!(mage.ari.conn.wakes_in(), Some(std::time::Duration::ZERO));
+    let told = answers(&mage.ari.wake().await);
+    assert!(
+        told.contains(&Says(MAGIC, "You cast Corrosion I on Bo".into())),
+        "{told:?}"
+    );
+    let seen = answers(&bo.pushed());
+    assert!(seen.contains(&Enchanted(CORROSION, 15.0, 0.0)), "{seen:?}");
+    let stats = mage.test.store.inner.get_stats(id).await.unwrap().unwrap();
+    let stored = serde_json::to_string(&stats.enchantments).unwrap();
+    assert!(stored.contains("5387"), "{stored}");
+    // The corpse says who it was, also once they left.
+    assert!(stored.contains(r#""caster_name":"Ari""#), "{stored}");
+}
+
+/// Two curses have their ticks together, with one text. They're 64.98 points, of which players take
+/// half, and 8% more.
+#[tokio::test]
+async fn two_curses_take_health_at_once() {
+    let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+    let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+    mage.curse(id).await;
+    mage.wait(1.25).await;
+    mage.corrode(id).await;
+    bo.pushed();
+    let (ticks, others) = ticks(&mage.test.server, &mut bo, id, 40).await;
+    assert!((6..=7).contains(&ticks.len()), "{ticks:?}");
+    assert!(is_every_five_seconds(&ticks), "{ticks:?}");
+    let texts = others.iter().filter(|it| matches!(it, Says(..)));
+    let texts: Vec<_> = texts.collect();
+    let both = periodic(35);
+    assert_eq!(texts[..3], [&both; 3], "{texts:?}");
+    assert_eq!(texts.last(), Some(&&periodic(4)), "{texts:?}");
+    assert_eq!(texts.len(), ticks.len());
+}
+
+/// Like any other harm between Player Killers, for the one who throws it and the one it hits.
+#[tokio::test]
+async fn corrosion_counts_as_a_fight_when_it_hits() {
+    let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+    let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+    mage.corrode(id).await;
+    let refused = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+    let recall = || action(GameAction::CharacterTeleToLifestone, &[]);
+    for player in [&mut mage.ari, &mut bo] {
+        let told = answers(&player.send(recall()).await);
+        assert!(told.contains(&refused), "{told:?}");
+    }
 }

@@ -231,7 +231,7 @@ const BLOOD_DRINKER: u16 = 35;
 /// Impenetrability II, which makes an item's armor better while someone wears it.
 const IMPENETRABILITY: u16 = 1482;
 /// How many of the spells in `temporary` a new character can know. They come first.
-const STARTING: u32 = 23;
+const STARTING: u32 = 24;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -411,6 +411,11 @@ impl SpellRecord {
         self.effect == SpellEffect::DrainStamina as u32
     }
 
+    /// Whether it does any player good: `SpellEffect::helps_others`.
+    pub(crate) fn helps_others(&self) -> bool {
+        self.does().is_some_and(SpellEffect::helps_others)
+    }
+
     /// The bolt that it throws, if it does that.
     pub(crate) fn bolt(&self) -> Option<&'static bolts::Bolt> {
         bolts::Bolt::find(self.bolt)
@@ -452,6 +457,17 @@ impl SpellRecord {
         let bonus = f64::from(self.least) * spare / 1000.0;
         let whole = f64::from(self.points(roll)) + bonus + 0.5 * f64::from(critical);
         (whole * f64::from(factor)).round() as u32
+    }
+
+    /// The curse that a bolt of it brings. Skill beyond the spell's power adds to it, and `boost`
+    /// is what the caster's wand multiplies it by (`CalculateDotEnchantment_StatModValue` in ACE's
+    /// `WorldObject_Magic.cs`). The skill fits the captures.
+    pub(crate) fn thrown_curse(&self, skill: u32, boost: f32) -> Self {
+        let spare = skill.saturating_sub(self.power) as f32;
+        Self {
+            points: self.points * (1.0 + spare / 1000.0) * boost,
+            ..self.clone()
+        }
     }
 
     /// How likely someone with this much skill is to cast it (ACE's
@@ -583,8 +599,8 @@ impl Spellbook {
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
 /// Those of Void Magic are from four new characters, two of whom had specialized it.
-/// TODO: They also had Corrosion I and Corruption I after Destructive Curse I, and those who
-/// specialized it Festering Curse I and Weakening Curse I after Nether Bolt I.
+/// TODO: They also had Corruption I after Corrosion I, and those who specialized it Festering
+/// Curse I and Weakening Curse I after Nether Bolt I.
 /// Item Enchantment had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
@@ -596,7 +612,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 106] {
+pub fn temporary() -> [SpellRecord; 107] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -624,6 +640,7 @@ pub fn temporary() -> [SpellRecord; 106] {
         (1445, "Willpower Self I", Creature, Specialized),
         (653, "Mana Conversion Mastery Self I", Creature, Specialized),
         (5339, "Destructive Curse I", Void, Trained),
+        (5387, "Corrosion I", Void, Trained),
         (5349, "Nether Bolt I", Void, Trained),
         (5357, "Nether Streak I", Void, Specialized),
         (5369, "Nether Arc I", Void, Specialized),
@@ -1731,6 +1748,19 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 8.0,
             ..spell
         },
+        // The points are ACE World's again. In the captures, they were 19 times that bonus and what
+        // the caster's skill adds. The client says 76 points in 15 seconds, which are four times 19.
+        // Nobody saw an effect on the target when it hit.
+        5387 => SpellRecord {
+            least: 0,
+            most: 0,
+            category: SpellCategory::NetherDamageOverTimeRaising2 as u16,
+            lasts: 15,
+            stat: whole_points.bits(),
+            stat_key: PropertyInt::NetherOverTime as u32,
+            points: 19.0,
+            ..throwing(43344, "Zojak Bor", spell)
+        },
         5349 => nether(43230, "Zojak Ves", spell),
         5357 => SpellRecord {
             mana: 10,
@@ -2048,6 +2078,22 @@ mod tests {
         assert_eq!(wave.damage(0.0, wave.least, 1, 1.0), 24);
         assert_eq!(wave.damage(0.0, 0, 501, 1.0), 24);
         assert_eq!(wave.damage(0.0, 0, 1, 0.66), 11);
+    }
+
+    #[test]
+    fn skill_and_a_wand_make_curses_that_fly_stronger() {
+        let corrosion = spell(5387);
+        let points = |skill, boost| corrosion.thrown_curse(skill, boost).points;
+        assert_eq!(points(1, 1.0), 19.0);
+        assert_eq!(points(0, 1.0), 19.0);
+        assert!((points(101, 1.0) - 20.9).abs() < 0.001);
+        assert!((points(101, 1.5) - 31.35).abs() < 0.001);
+        // The rest stays as it is.
+        let expected = SpellRecord {
+            points: 28.5,
+            ..corrosion.clone()
+        };
+        assert_eq!(corrosion.thrown_curse(1, 1.5), expected);
     }
 
     /// They have the flag 0x4000 in the client's table.

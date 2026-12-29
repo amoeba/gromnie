@@ -521,7 +521,7 @@ impl Connection {
             }
         }
         if let Landing::EnchantedOther(_) = &landing {
-            match self.enchant_other(cast).await {
+            match self.enchant_other(&cast.spell, cast.target).await {
                 Some(standing) => suffix = self.describe_standing(&cast.spell, standing).await,
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
@@ -690,7 +690,10 @@ impl Connection {
         let presence = self.presence.as_ref()?;
         let age = match is_own {
             true => presence.age(now),
-            false => presence.age_of_target(now, cast).map(|age| age as u32),
+            false => {
+                let age = presence.age_of_target(now, &cast.spell, cast.target);
+                age.map(|age| age as u32)
+            }
         }?;
         let items = match harmed {
             // They can have put it away since.

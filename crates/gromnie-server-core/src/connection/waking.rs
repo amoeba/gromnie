@@ -110,7 +110,7 @@ impl Connection {
         outputs.extend(self.tell_of_mana());
         outputs.extend(self.repeat_mana());
         outputs.extend(self.shoot().await);
-        outputs.extend(self.go_on_with_bolts());
+        outputs.extend(self.go_on_with_bolts().await);
         outputs.extend(self.leave_corpse().await);
         let now = (self.now_fn)();
         let view = self.presence.as_ref().and_then(|it| it.sees_more_in(now));
