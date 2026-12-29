@@ -70,9 +70,14 @@ impl Swinging {
         }
     }
 
-    fn turned(self) -> Self {
+    /// Somebody picked its lock, and it's locked now, or not. It may have been like that
+    /// already, if it reset in the meantime.
+    fn picked(self, is_locked: bool) -> Self {
+        if self.is_unlocked != is_locked {
+            return self;
+        }
         Self {
-            is_unlocked: !self.is_unlocked,
+            is_unlocked: !is_locked,
             turns: self.turns.wrapping_add(1),
             ..self
         }
@@ -122,9 +127,9 @@ impl Doors {
         })
     }
 
-    /// Lock a door that isn't locked, or unlock it. It stays like that until someone uses it.
-    pub(super) fn turn_lock(&mut self, id: u32) {
-        self.0.insert(id, self.get(id).turned());
+    /// Lock or unlock a door. It stays like that until someone uses it.
+    pub(super) fn set_lock(&mut self, id: u32, is_locked: bool) {
+        self.0.insert(id, self.get(id).picked(is_locked));
     }
 
     fn close_due(&mut self, now: f64) -> Vec<u32> {
@@ -447,12 +452,24 @@ mod tests {
     }
 
     #[test]
+    fn a_door_that_reset_while_someone_locked_it_stays_locked() {
+        let mut doors = Doors::default();
+        doors.set_lock(1, false);
+        doors.0.insert(1, doors.get(1).used(100.0));
+        assert_eq!(doors.close_due(400.0), [1]);
+        let reset = doors.get(1);
+        assert_eq!((reset.is_unlocked, reset.turns), (false, 2));
+        doors.set_lock(1, true);
+        assert_eq!(doors.get(1), reset);
+    }
+
+    #[test]
     fn only_what_changes_is_counted_when_a_door_resets() {
         let open = Swinging::default().used(0.0);
         let counts = |door: Swinging| (door.moves, door.turns);
         assert_eq!(counts(open.reset()), (2, 0));
         assert_eq!(counts(open.used(1.0).reset()), (2, 0));
-        assert_eq!(counts(open.turned().reset()), (2, 2));
-        assert_eq!(counts(open.used(1.0).turned().reset()), (2, 2));
+        assert_eq!(counts(open.picked(false).reset()), (2, 2));
+        assert_eq!(counts(open.used(1.0).picked(false).reset()), (2, 2));
     }
 }

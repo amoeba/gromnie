@@ -151,11 +151,14 @@ impl State {
         }
     }
 
-    /// Someone picked its lock. If it was locked, it's theirs for a moment, as with a key.
-    pub(super) fn pick_chest(&mut self, now: f64, by: u32, id: u32) {
+    /// Someone picked its lock, and it's locked now, or not. If they unlocked it, it's theirs
+    /// for a moment, as with a key.
+    pub(super) fn pick_chest(&mut self, now: f64, by: u32, id: u32, is_locked: bool) {
         self.change_chest(id, |chest| {
-            let unlocked = chest.unlocked.is_none().then_some((by, now));
-            chest.turn(unlocked, false);
+            // It may have locked in the meantime, after someone looked into it.
+            if chest.unlocked.is_none() != is_locked {
+                chest.turn((!is_locked).then_some((by, now)), false);
+            }
         });
     }
 

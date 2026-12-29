@@ -133,7 +133,10 @@ impl Connection {
                 self.build_uses(used)
             });
         }
-        let heard = self.presence.as_ref().map(|it| it.pick(now, on, works));
+        // What the player just read, even if the lock changed in the meantime
+        let is_locked = works.then_some(!lock.is_locked);
+        let presence = self.presence.as_ref();
+        let heard = presence.map(|it| it.pick(now, on, is_locked));
         // How the lock is now
         outputs.extend(self.drain_mailbox());
         if let Some((by, sound)) = heard {

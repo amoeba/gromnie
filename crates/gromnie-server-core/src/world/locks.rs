@@ -65,24 +65,24 @@ impl Presence {
         }
     }
 
-    /// The character used a lockpick on this. If that `works`, it's locked now if it wasn't, or
-    /// the other way around. Returns what everyone near hears, and from whom: the character's
-    /// own client is told by its connection.
-    pub(crate) fn pick(&self, now: f64, id: u32, works: bool) -> (u32, Sound) {
-        let (by, sound) = match works {
-            true => (self.character, Sound::Lockpicking),
-            false => (id, Sound::PicklockFail),
+    /// The character used a lockpick on this. `is_locked` is how that leaves the lock, or `None`
+    /// if it failed. Returns what everyone near hears, and from whom: the character's own client
+    /// is told by its connection.
+    pub(crate) fn pick(&self, now: f64, id: u32, is_locked: Option<bool>) -> (u32, Sound) {
+        let (by, sound) = match is_locked {
+            Some(_) => (self.character, Sound::Lockpicking),
+            None => (id, Sound::PicklockFail),
         };
         // Even if another connection plays the character now
         let mut state = self.world.lock();
         if let Some(fixture) = self.world.fixture(id) {
-            if works {
+            if let Some(is_locked) = is_locked {
                 match fixture.kind {
                     Kind::Door => {
-                        state.doors.turn_lock(id);
+                        state.doors.set_lock(id, is_locked);
                         state.tell_near([fixture.position; 2], None);
                     }
-                    _ => state.pick_chest(now, self.character, id),
+                    _ => state.pick_chest(now, self.character, id, is_locked),
                 }
             }
             let heard = Fight::Sound {
