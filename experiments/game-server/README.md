@@ -64,6 +64,9 @@ ssh znc.treestats.net 'sudo install -m 600 -o 32767 -g 32767 record.key /var/lib
 rm record.key
 ```
 
+Then deploy the service, and right after that restart the server, which only reads the key when it
+starts: `ssh znc.treestats.net dokku ps:restart gromnie-server`. In between, sheets are refused.
+
 **GitHub's key** is the secret `DEPLOY_KEY` of the environment `test-server`, which only main can
 use. It's in `~/.ssh/authorized_keys` on the VPS with a fixed command, so it can replace this app
 and do nothing else:
