@@ -31,6 +31,8 @@ use gromnie_server_core::treasure::{
 const CHAINMAIL_GIRTH: u32 = 415;
 const LIGHT_CROSSBOW: u32 = 312;
 const SPINE_GLAIVE: u32 = 31779;
+const CLOTH_GLOVES: u32 = 121;
+const DOUBLET: u32 = 2596;
 
 /// A drudge that stands 1 m north of where characters enter the world. It dies of a
 /// single hit, doesn't fight back, and doesn't come back.
@@ -882,6 +884,55 @@ async fn a_corpse_has_a_crossbow_that_is_better_than_others() {
     assert!((55..=60).contains(&weapon.speed), "{}", weapon.speed);
     let floats = info.float_properties.unwrap().table;
     assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.05);
+}
+
+/// Something of linen that always rolls the same, apart from its burden and value.
+fn linen(item: u32) -> DetailsRecord {
+    DetailsRecord {
+        item,
+        materials: always(MaterialType::Linen as u32),
+        colors: None,
+        armors: None,
+        worth: 10.0,
+        lighter: 0,
+        ..copper_girths()
+    }
+}
+
+#[tokio::test]
+async fn a_corpse_has_gloves_with_an_armor_level_of_their_own() {
+    let gloves = DetailsRecord {
+        armors: Some(always(200)),
+        worth: 2950.0,
+        lighter: 1,
+        ..linen(CLOTH_GLOVES)
+    };
+    let (gloves, info) = found(gloves, Tables::default()).await;
+    let shown = &gloves.weenie_description;
+    assert_eq!(shown.name, "Cloth Gloves");
+    assert_eq!(shown.material, Some(MaterialType::Linen));
+    let value = shown.value.unwrap();
+    assert!((1652..=4425).contains(&value), "{value}");
+    let burden = shown.burden.unwrap();
+    assert!(burden == 38 || (32..=36).contains(&burden), "{burden}");
+    let ints = info.int_properties.unwrap().table;
+    assert!((195..=205).contains(&ints[&PropertyInt::ArmorLevel]));
+}
+
+/// Its value also depends on the workmanship, as nothing else makes it better.
+#[tokio::test]
+async fn a_corpse_has_a_doublet_without_armor() {
+    let (doublet, info) = found(linen(DOUBLET), Tables::default()).await;
+    let shown = &doublet.weenie_description;
+    assert_eq!((&*shown.name, shown.burden), ("Doublet", Some(38)));
+    // 6.7, and 0.7 to 1.25 times what 38.3 is with workmanship 4
+    let value = shown.value.unwrap();
+    assert!((46..=76).contains(&value), "{value}");
+    let ints = info.int_properties.unwrap().table;
+    assert_eq!(ints[&PropertyInt::ArmorLevel], 0);
+    let armor = info.armor_profile.unwrap();
+    let protects = [armor.prot_slashing, armor.prot_piercing, armor.prot_acid];
+    assert_eq!(protects, [0.8, 0.8, 0.1]);
 }
 
 /// Then nobody knows which icon goes with a color.
