@@ -16,7 +16,7 @@ use super::Connection;
 use super::items::parse;
 use super::waking::time_left;
 use crate::components;
-use crate::enchantments::Standing;
+use crate::enchantments::{Standing, WeaponAura};
 use crate::experience::CharacterStats;
 use crate::items::Stack;
 use crate::items::moves::Inventory;
@@ -121,12 +121,13 @@ impl Connection {
         // As in retail, what counts is how much it takes this time, not without the skill.
         let thrift = skill_level(&stats, MANA_CONVERSION);
         let wand = wand(&items);
-        let thrift = thrift.map(|skill| with_wand(skill, wand));
+        let aura = stats.enchantments.weapon_aura();
+        let thrift = thrift.map(|skill| with_wand(skill, wand, &aura));
         let cost = mana_conversion::cost((spell.mana, spell.power), fizzles, thrift, roll);
         let bolt = spell.bolt();
         let boost = wand
             .zip(bolt)
-            .map(|(wand, bolt)| wand.spell_damage(bolt.kind));
+            .map(|(wand, bolt)| wand.spell_damage(bolt.kind, &aura));
         let cast = Cast {
             boost: boost.unwrap_or(1.0),
             fizzles,
@@ -552,9 +553,10 @@ fn wand(items: &Inventory) -> Option<&Stack> {
     wand.map(|wand| &wand.stack)
 }
 
-/// Mana Conversion with what the wand adds. That fits the captures best. Rounding is as in ACE.
-fn with_wand(skill: u32, wand: Option<&Stack>) -> u32 {
-    let bonus = wand.map_or(1.0, Stack::mana_conversion);
+/// Mana Conversion with what the wand adds, and the caster's spells to that. It fits the captures
+/// best that this makes the skill better by a percentage. Rounding is as in ACE.
+fn with_wand(skill: u32, wand: Option<&Stack>, aura: &WeaponAura) -> u32 {
+    let bonus = wand.map_or(1.0, |wand| wand.mana_conversion(aura));
     (f64::from(skill) * bonus).round() as u32
 }
 

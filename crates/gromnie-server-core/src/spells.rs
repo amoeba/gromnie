@@ -91,13 +91,13 @@ pub struct SpellRecord {
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
     /// number, for an attribute that of `AttributeId`, for the damage and the speed of a weapon,
     /// that of `PropertyInt`, such as `WeaponAuraDamage`, and for what a weapon adds to attacks
-    /// and Melee Defense, a resistance, how fast health comes back or how much experience someone
-    /// earns, that of `PropertyFloat`.
+    /// and Melee Defense, what a wand adds to spells and Mana Conversion, a resistance, how fast
+    /// health comes back or how much experience someone earns, that of `PropertyFloat`.
     pub stat: u32,
     pub stat_key: u32,
     /// How much it adds, or takes if it's below 0. Or what it multiplies by. For experience,
-    /// attacks and Melee Defense, 0.04 is 4% more. For the speed of a weapon, it's how much time
-    /// it takes off.
+    /// attacks, Melee Defense and what a wand adds to spells, 0.04 is 4% more. For the speed of a
+    /// weapon, it's how much time it takes off.
     pub points: f32,
 }
 
@@ -151,7 +151,7 @@ pub(crate) const LAST_EFFECT: u32 = SpellEffect::SummonSecondPortal as u32;
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
 /// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
-/// `EnchantUpOrange`, `EnchantUpYellow`, `EnchantUpGreen`,
+/// `EnchantUpOrange`, `EnchantUpYellow`, `EnchantUpGreen`, `EnchantUpPurple`,
 /// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red`, `SwapHealth_Yellow_To_Blue` and
 /// `EnchantUpWhite` in
 /// ACE's `PlayScript`. asheron-rs has no names for these.
@@ -178,6 +178,7 @@ const ENCHANT_UP_RED: u32 = 0x39;
 const ENCHANT_UP_ORANGE: u32 = 0x3B;
 const ENCHANT_UP_YELLOW: u32 = 0x3D;
 const ENCHANT_UP_GREEN: u32 = 0x3F;
+const ENCHANT_UP_PURPLE: u32 = 0x43;
 const HEALTH_TO_MANA: u32 = 0x4A;
 const STAMINA_TO_HEALTH: u32 = 0x4B;
 const STAMINA_TO_MANA: u32 = 0x4C;
@@ -503,7 +504,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 82] {
+pub fn temporary() -> [SpellRecord; 84] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -593,6 +594,8 @@ pub fn temporary() -> [SpellRecord; 82] {
         (1612, "Aura of Blood Drinker Self II", Item, Trained),
         (1613, "Aura of Blood Drinker Self III", Item, Trained),
         (1614, "Aura of Blood Drinker Self IV", Item, Trained),
+        (1475, "Aura of Hermetic Link Self I", Item, Trained),
+        (3253, "Aura of Spirit Drinker Self I", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -618,9 +621,10 @@ pub fn temporary() -> [SpellRecord; 82] {
 /// streak or an arc in the captures, those of
 /// Invulnerability Self I, Focus Self I and Willpower Self I from 30 other spells of level I
 /// on the caster, and those of
-/// Imperil Other I from about 200 spells with the same gesture. The auras for weapons have the
+/// Imperil Other I from about 200 spells with the same gesture. The auras for weapons and wands have the
 /// gesture and the times of Invulnerability Self I, which the casts of them in the captures
-/// fit: 0.42 to 0.45 at level I. What they change is from the captured enchantments. Revitalize Self I and the three that turn one vital into
+/// fit: 0.42 to 0.45 at level I. What they change is from the captured
+/// enchantments, except for Spirit Drinker Self I. Revitalize Self I and the three that turn one vital into
 /// another have those of Heal Self I, which fits 668 casts: 0.37 or 0.38, then 1.15 to 1.24.
 /// It also fits Regeneration Self, which has the same gesture. Those of Armor Self I and Fire
 /// Protection Self I are from about 80 spells of any level with their gesture, and those of
@@ -1238,6 +1242,37 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                     "Malar Aetak",
                     SpellCategory::WeaponTimeRaising,
                     ENCHANT_UP_GREEN,
+                    spell,
+                ),
+            )
+        },
+        1475 => SpellRecord {
+            power: 25,
+            stat: (EnchantmentTypeFlags::FLOAT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::MULTIPLICATIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            stat_key: PropertyFloat::WeaponAuraManaConv as u32,
+            points: 1.1,
+            ..on_weapons(
+                "Equin Aevik",
+                SpellCategory::ManaConversionModRaising,
+                ENCHANT_UP_PURPLE,
+                spell,
+            )
+        },
+        // The captures only have levels II and V to VIII, which add 2% and 5 to 8%. This is what
+        // ACE World has, and what the scroll says.
+        3253 => SpellRecord {
+            loss: 0.0, // Also in the client's table
+            points: 0.01,
+            ..on_weapon_factor(
+                PropertyFloat::WeaponAuraElemental,
+                on_weapons(
+                    "Malar Aeril",
+                    SpellCategory::SpellDamageRaising,
+                    ENCHANT_UP_RED,
                     spell,
                 ),
             )

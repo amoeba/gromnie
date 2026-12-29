@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     ArmorHighlightMask, GameEvent, ItemType, MaterialType, ObjectDescriptionFlag, PropertyBool,
-    PropertyFloat, PropertyInt, PropertyString, SkillId, WeaponHighlightMask,
+    PropertyFloat, PropertyInt, PropertyString, ResistHighlightMask, SkillId, WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{ItemQueryItemManaResponse, ItemSetAppraiseInfo};
@@ -12,8 +12,8 @@ use asheron_rs::types::{ArmorProfile, LayeredSpellId, ObjectId, PackableList, We
 
 use super::Connection;
 use super::examine::{
-    ARMOR_HIGHLIGHT, ARMOR_PROFILE, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE, int, properties,
-    with_bool, with_floats,
+    ARMOR_HIGHLIGHT, ARMOR_PROFILE, RESIST_HIGHLIGHT, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE,
+    int, properties, with_bool, with_floats,
 };
 use super::item_spells::WatchedMana;
 use super::items::parse;
@@ -161,9 +161,12 @@ impl WandSheet {
             melee_defense: stack.melee_defense(),
             mana_conversion: definition.mana_conversion.unwrap_or(0.0),
             spell_damage: definition.damage_type.zip(definition.spell_damage),
+            // Wands do no damage of their own.
             aura: WeaponAura {
-                defense: aura.defense,
-                ..WeaponAura::default()
+                damage: 0.0,
+                attack: 0.0,
+                haste: 0.0,
+                ..aura
             },
         })
     }
@@ -229,6 +232,24 @@ fn changed(aura: &WeaponAura) -> Option<[WeaponHighlightMask; 2]> {
     };
     let changed = those(|points| points != 0.0);
     (!changed.is_empty()).then(|| [changed, those(|points| points > 0.0)])
+}
+
+/// The same for what only wands have. In the captures, nothing was marked if it stayed 0.
+fn changed_magic(wand: &WandSheet) -> Option<[ResistHighlightMask; 2]> {
+    let mana_conversion = wand.mana_conversion * (wand.aura.mana_conversion - 1.0);
+    let all = [
+        (ResistHighlightMask::MANA_CONVERSION_MOD, mana_conversion),
+        (
+            ResistHighlightMask::ELEMENTAL_DAMAGE_MOD,
+            wand.aura.spell_damage,
+        ),
+    ];
+    let mut marks = [ResistHighlightMask::empty(); 2];
+    for (which, more) in all {
+        marks[0].set(which, more != 0.0);
+        marks[1].set(which, more > 0.0);
+    }
+    (!marks[0].is_empty()).then_some(marks)
 }
 
 /// Whether players can inscribe this. The client only offers it for items with
@@ -357,14 +378,18 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     // Retail also sent what adds nothing.
     if let Some(wand) = &sheet.wand {
-        let bonus = f64::from(wand.mana_conversion);
+        let bonus = f64::from(wand.mana_conversion) * f64::from(wand.aura.mana_conversion);
         let defense = wand.melee_defense + f64::from(wand.aura.defense);
         floats.push((PropertyFloat::WeaponDefense, defense));
         floats.push((PropertyFloat::ManaConversionMod, bonus));
-        // This only came if it added something.
-        if let Some((kind, factor)) = wand.spell_damage {
-            ints.push((PropertyInt::DamageType, int(kind)));
-            floats.push((PropertyFloat::ElementalDamageMod, factor.into()));
+        // This only came if it added something. With such spells, it also did for wands without a
+        // kind of damage. ACE leaves these out (`AppraiseInfo.cs`).
+        let more = wand.aura.spell_damage;
+        let (kind, factor) = wand.spell_damage.unzip();
+        ints.extend(kind.map(|kind| (PropertyInt::DamageType, int(kind))));
+        if factor.is_some() || more != 0.0 {
+            let factor = f64::from(factor.unwrap_or(1.0)) + f64::from(more);
+            floats.push((PropertyFloat::ElementalDamageMod, factor));
         }
     }
     if let Some(magic) = &sheet.magic {
@@ -418,6 +443,11 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if profile.is_some() {
         info.flags |= WEAPON_PROFILE;
         info.weapon_profile = profile;
+    }
+    if let Some([changed, better]) = sheet.wand.as_ref().and_then(changed_magic) {
+        info.flags |= RESIST_HIGHLIGHT;
+        info.resist_highlight = Some(changed);
+        info.resist_color = Some(better);
     }
     let weapon = sheet.weapon.filter(|_| info.weapon_profile.is_some());
     let aura = weapon.map(|weapon| weapon.aura);
@@ -647,12 +677,34 @@ mod tests {
         let aura = WeaponAura {
             damage: 2.0,
             attack: -0.03,
-            defense: 0.0,
             haste: -10.0,
+            ..WeaponAura::default()
         };
         let better = WeaponHighlightMask::DAMAGE;
         let worse = WeaponHighlightMask::ATTACK_SKILL | WeaponHighlightMask::SPEED;
         assert_eq!(changed(&aura), Some([better | worse, better]));
         assert_eq!(changed(&WeaponAura::default()), None);
+    }
+
+    #[test]
+    fn what_spells_made_worse_about_wands_is_changed_but_not_better() {
+        let marks = |mana_conversion, aura| {
+            changed_magic(&WandSheet {
+                melee_defense: 1.0,
+                mana_conversion,
+                spell_damage: None,
+                aura,
+            })
+        };
+        let aura = WeaponAura {
+            mana_conversion: 0.9,
+            spell_damage: 0.01,
+            ..WeaponAura::default()
+        };
+        let better = ResistHighlightMask::ELEMENTAL_DAMAGE_MOD;
+        let worse = ResistHighlightMask::MANA_CONVERSION_MOD;
+        assert_eq!(marks(0.05, aura), Some([better | worse, better]));
+        assert_eq!(marks(0.0, aura), Some([better, better]));
+        assert_eq!(marks(0.05, WeaponAura::default()), None);
     }
 }

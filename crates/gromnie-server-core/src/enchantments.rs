@@ -128,6 +128,8 @@ impl Change {
             || self.is_of_number(PropertyInt::WeaponAuraSpeed)
             || self.is_of_factor(PropertyFloat::WeaponAuraOffense)
             || self.is_of_factor(PropertyFloat::WeaponAuraDefense)
+            || self.is_of_factor(PropertyFloat::WeaponAuraElemental)
+            || self.multiplies(PropertyFloat::WeaponAuraManaConv)
     }
 
     /// The same for the armor of the item that has the spell.
@@ -196,7 +198,7 @@ impl Enchantment {
 }
 
 /// What spells on a character change about the weapons in its hands.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WeaponAura {
     /// What they add to the most damage that a weapon can do.
     pub(crate) damage: f32,
@@ -207,6 +209,24 @@ pub(crate) struct WeaponAura {
     /// What they take off the time of a weapon, which makes it faster. In the captures, these
     /// points were above 0, but in ACE World they're below.
     pub(crate) haste: f32,
+    /// What they multiply the bonus of a wand for Mana Conversion by.
+    pub(crate) mana_conversion: f32,
+    /// What they add to the factor of a wand for the damage of war spells.
+    pub(crate) spell_damage: f32,
+}
+
+/// Without any spells.
+impl Default for WeaponAura {
+    fn default() -> Self {
+        Self {
+            damage: 0.0,
+            attack: 0.0,
+            defense: 0.0,
+            haste: 0.0,
+            mana_conversion: 1.0,
+            spell_damage: 0.0,
+        }
+    }
 }
 
 impl WeaponAura {
@@ -380,6 +400,8 @@ impl Enchantments {
             attack: self.total(|it| it.is_of_factor(PropertyFloat::WeaponAuraOffense)),
             defense: self.total(|it| it.is_of_factor(PropertyFloat::WeaponAuraDefense)),
             haste: self.total(|it| it.is_of_number(PropertyInt::WeaponAuraSpeed)),
+            mana_conversion: self.factor(|it| it.multiplies(PropertyFloat::WeaponAuraManaConv)),
+            spell_damage: self.total(|it| it.is_of_factor(PropertyFloat::WeaponAuraElemental)),
         }
     }
 
@@ -645,7 +667,9 @@ mod tests {
             (1587, |it: &mut WeaponAura| it.attack = 0.03),
             (1599, |it: &mut WeaponAura| it.defense = 0.03),
             (49, |it: &mut WeaponAura| it.haste = 10.0),
-        ] as [(u16, fn(&mut WeaponAura)); 4]
+            (1475, |it: &mut WeaponAura| it.mana_conversion = 1.1),
+            (3253, |it: &mut WeaponAura| it.spell_damage = 0.01),
+        ] as [(u16, fn(&mut WeaponAura)); 6]
         {
             let mut expected = enchantments.weapon_aura();
             change(&mut expected);

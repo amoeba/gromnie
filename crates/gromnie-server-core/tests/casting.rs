@@ -13,9 +13,9 @@ use std::task::{Context, Waker};
 use asheron_rs::enums::{
     AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command, CurVitalId,
     EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent,
-    ItemType, MovementOption, PhysicsState, PropertyFloat, PropertyInt, PropertyString, S2CMessage,
-    SkillId, Sound, SpellCategory, StanceMode, WeaponHighlightMask, WeenieError,
-    WeenieErrorWithString,
+    ItemType, MovementOption, PhysicsState, PropertyFloat, PropertyInt, PropertyString,
+    ResistHighlightMask, S2CMessage, SkillId, Sound, SpellCategory, StanceMode,
+    WeaponHighlightMask, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -91,6 +91,8 @@ const BLOOD_DRINKER: u32 = 35;
 const HEART_SEEKER: u32 = 1587;
 const DEFENDER: u32 = 1599;
 const SWIFT_KILLER: u32 = 49;
+const HERMETIC_LINK: u32 = 1475;
+const SPIRIT_DRINKER: u32 = 3253;
 const FOCUS: u32 = 1421;
 const WILLPOWER: u32 = 1445;
 const REVITALIZE: u32 = 1177;
@@ -322,6 +324,18 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyFloat::WeaponAuraDefense as u32,
             0.03,
         ),
+        HERMETIC_LINK => (
+            SpellCategory::ManaConversionModRaising,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::WeaponAuraManaConv as u32,
+            1.1,
+        ),
+        SPIRIT_DRINKER => (
+            SpellCategory::SpellDamageRaising,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::WeaponAuraElemental as u32,
+            0.01,
+        ),
         FOCUS => (
             SpellCategory::FocusRaising,
             EnchantmentTypeFlags::ATTRIBUTE,
@@ -400,7 +414,7 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
     assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
     let power = match spell {
-        IMPERIL | FIRE_VULNERABILITY | FESTER => 25,
+        IMPERIL | FIRE_VULNERABILITY | FESTER | HERMETIC_LINK => 25,
         _ => {
             let focus = harder_focus(spell).map(|it| it.power);
             let imperil = harder_imperil(spell).map(|it| it.power);
@@ -418,7 +432,9 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
         EnchantmentTypeFlags::BODY_ARMOR_VALUE => {
             EnchantmentTypeFlags::MULTIPLE_STAT | EnchantmentTypeFlags::ADDITIVE
         }
-        EnchantmentTypeFlags::FLOAT if ![HEART_SEEKER, DEFENDER].contains(&spell) => {
+        EnchantmentTypeFlags::FLOAT
+            if ![HEART_SEEKER, DEFENDER, SPIRIT_DRINKER].contains(&spell) =>
+        {
             EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::MULTIPLICATIVE
         }
         _ => EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::ADDITIVE,
@@ -492,6 +508,8 @@ fn wizard() -> CharacterStats {
         HEART_SEEKER,
         DEFENDER,
         SWIFT_KILLER,
+        HERMETIC_LINK,
+        SPIRIT_DRINKER,
         FOCUS,
         WILLPOWER,
         REVITALIZE,
@@ -1446,6 +1464,40 @@ async fn an_orb_makes_its_holder_better_at_mana_conversion() {
     assert!(practiced);
 }
 
+/// It makes the 5% of the orb 5.5%, which decides here: the skill is 500 below what the spell
+/// takes, and then 500 above.
+#[tokio::test]
+async fn hermetic_link_makes_an_orb_better_at_mana_conversion() {
+    let store = MemoryStore::new().with_spells(spells(|spell| {
+        spell.loss = 0.0;
+        if u32::from(spell.id) == HEAL_SELF {
+            spell.power = 420_950;
+        }
+    }));
+    let mut stats = thrifty();
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 600_000;
+    }
+    let skill = skills::info(SkillId::ManaConversion as u32).unwrap();
+    let level = f64::from(stats.skill_level(skill).unwrap());
+    // As in `mana_conversion::cost`: the easier chance is against half of the power and 50.
+    let takes = f64::from(420_950 + 50) / 2.0;
+    assert!(level * 1.05 < takes && takes < level * 1.055, "{level}");
+
+    let mut mage = Mage::with(stats, store, &COMPONENTS).await;
+    let orb = mage.test.give(ORB, 1).await;
+    mage.ari.send(put(mage.wand, mage.me, 0)).await;
+    mage.ari.send(wear(orb, EquipMask::WAND)).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let (_, practiced) = spend(&mut mage).await.unwrap();
+    assert!(!practiced);
+    mage.cast(HERMETIC_LINK, mage.me).await;
+    mage.wait(0.45).await;
+    mage.wait(1.08).await;
+    let (_, practiced) = spend(&mut mage).await.unwrap();
+    assert!(practiced);
+}
+
 /// What counts is what the spell costs this time, not what it costs without the skill.
 #[tokio::test]
 async fn mana_conversion_allows_spells_that_cost_more_than_there_is() {
@@ -1788,6 +1840,48 @@ async fn a_searing_orb_makes_acid_spells_stronger() {
         assert!(acid > 1000.0, "{acid}");
         assert!((stronger_acid - acid * more).abs() <= 1.0, "{taken:?}");
         assert_eq!(same_shock, shock);
+    }
+}
+
+/// It adds to the 2% of the orb, also only for its kind of damage and half against players. As in
+/// ACE, a wand without a kind gets nothing from it.
+#[tokio::test]
+async fn spirit_drinker_makes_the_spells_of_an_orb_stronger() {
+    let strong = || {
+        MemoryStore::new().with_spells(spells(|spell| {
+            spell.loss = 0.0;
+            spell.mana = 0;
+            if [ACID_STREAM, SHOCK_WAVE].contains(&spell.id.into()) {
+                (spell.least, spell.most) = (1000, 1000);
+            }
+        }))
+    };
+    let monster = MonsterRecord {
+        health: 1_000_000,
+        ..dummy()
+    };
+    let monsters = strong().with_monsters(vec![monster.clone()]);
+    let alone = Mage::with(wizard(), monsters, &COMPONENTS).await;
+    let mut bo = healthy(1_000_000);
+    bo.vitals[0].innate = 1_000_000;
+    let (facing, _bo, id) = Mage::facing_bo_in(strong(), bo, true).await;
+    for (mut mage, target, more) in [(alone, monster.id, 1.03), (facing, id, 1.015)] {
+        let orb = mage.test.give(SEARING_ORB, 1).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let acid = strike(&mut mage, ACID_STREAM, target).await;
+        let shock = strike(&mut mage, SHOCK_WAVE, target).await;
+        mage.cast(SPIRIT_DRINKER, mage.me).await;
+        mage.wait(0.45).await;
+        mage.wait(1.08).await;
+        assert_eq!(strike(&mut mage, ACID_STREAM, target).await, acid);
+        mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+        mage.ari.send(put(mage.wand, mage.me, 0)).await;
+        mage.ari.send(wear(orb, EquipMask::WAND)).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let stronger = f64::from(strike(&mut mage, ACID_STREAM, target).await);
+        let expected = f64::from(acid) * more;
+        assert!((stronger - expected).abs() <= 1.0, "{stronger} {expected}");
+        assert_eq!(strike(&mut mage, SHOCK_WAVE, target).await, shock);
     }
 }
 
@@ -3300,14 +3394,17 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     assert_eq!(critical, 34);
 }
 
-/// What they change is from the captured enchantments, and the rest from the client. The effects
-/// were the same in the 42 captured casts of these three.
+/// What they change is from the captured enchantments, but from ACE World for Spirit Drinker, and
+/// the rest from the client. The effects were the same in the captures: in 42 casts of the first
+/// three, and for higher levels of the last two.
 #[tokio::test]
-async fn auras_change_the_attack_defense_and_speed_of_weapons() {
+async fn auras_change_weapons_and_wands() {
     for (spell, name, words, script) in [
         (HEART_SEEKER, "Heart Seeker", "Malar Aereth", 0x3B),
         (DEFENDER, "Defender", "Malar Aeguz", 0x3D),
         (SWIFT_KILLER, "Swift Killer", "Malar Aetak", 0x3F),
+        (HERMETIC_LINK, "Hermetic Link", "Equin Aevik", 0x43),
+        (SPIRIT_DRINKER, "Spirit Drinker", "Malar Aeril", 0x39),
     ] {
         let mut mage = Mage::ready(wizard(), &[]).await;
         let me = mage.me;
@@ -3464,6 +3561,67 @@ async fn examining_a_weapon_shows_what_all_auras_of_its_holder_change() {
             assert!(is_near(after.offsense, before.offsense + 0.03));
             assert_eq!(after.damage, before.damage + 2);
             assert_eq!(after.speed, before.speed - 10);
+        }
+    }
+}
+
+/// In the captures, that was also so for wands that add nothing to war spells, which ACE leaves
+/// out. A wand that adds nothing to Mana Conversion showed no change of that.
+#[tokio::test]
+async fn examining_a_wand_shows_what_the_auras_of_its_holder_change() {
+    let cheap = |spell: &mut SpellRecord| (spell.loss, spell.mana) = (0.0, 1);
+    let store = MemoryStore::new().with_spells(spells(cheap));
+    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let bo_id = mage.test.server.add("bob", "Bo").await;
+    let mut bo = mage.test.server.enter("bob", bo_id).await;
+    let me = mage.me;
+    for spell in [HERMETIC_LINK, SPIRIT_DRINKER] {
+        mage.cast(spell, me).await;
+        mage.wait(0.45).await;
+        mage.wait(1.08).await;
+    }
+    let orb = mage.test.give(ORB, 1).await;
+    let searing = mage.test.give(SEARING_ORB, 1).await;
+    let conversion = ResistHighlightMask::MANA_CONVERSION_MOD;
+    let damage = ResistHighlightMask::ELEMENTAL_DAMAGE_MOD;
+    let [none, of_acid] = [None, Some(1.02)];
+
+    let mut held = mage.wand;
+    for (wand, before, after, changed) in [
+        (held, (0.0, none), (0.0, 1.01), damage),
+        (orb, (0.05, none), (0.055, 1.01), conversion | damage),
+        (searing, (0.0, of_acid), (0.0, 1.03), damage),
+    ] {
+        let seen = |info: &ItemSetAppraiseInfo| {
+            let floats = &info.float_properties.as_ref().unwrap().table;
+            let factor = floats.get(&PropertyFloat::ElementalDamageMod);
+            (floats[&PropertyFloat::ManaConversionMod], factor.copied())
+        };
+        let is_near = |value: f64, expected: f64| (value - expected).abs() < 1e-6;
+        if wand != held {
+            let info = appraise(&mut mage.ari, wand).await;
+            let (bonus, factor) = seen(&info);
+            assert!(is_near(bonus, before.0), "{bonus}");
+            assert_eq!(factor.is_some(), before.1.is_some());
+            assert!(is_near(factor.unwrap_or(0.0), before.1.unwrap_or(0.0)));
+            assert_eq!(info.resist_highlight, None, "in the pack");
+            for change in [put(held, me, 0), wear(wand, EquipMask::WAND)] {
+                mage.ari.send(change).await;
+                mage.ari.wake().await;
+            }
+            held = wand;
+        }
+        mage.ari.pushed();
+        bo.pushed();
+        for player in [&mut mage.ari, &mut bo] {
+            let info = appraise(player, wand).await;
+            let (bonus, factor) = seen(&info);
+            assert!(is_near(bonus, after.0), "{bonus}");
+            assert!(is_near(factor.unwrap(), after.1), "{factor:?}");
+            let marks = (info.resist_highlight, info.resist_color);
+            assert_eq!(marks, (Some(changed), Some(changed)));
+            assert_eq!(info.flags & 0xC00, 0x400);
         }
     }
 }

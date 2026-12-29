@@ -181,6 +181,18 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Improves a weapon's speed by 10 points.",
         ),
         (
+            1896,
+            1475,
+            "Aura of Hermetic Link Self I",
+            "Increases a magic casting implement's mana conversion bonus by 10%.",
+        ),
+        (
+            28002,
+            3253,
+            "Aura of Spirit Drinker Self I",
+            "Increases the elemental damage bonus of an elemental magic caster by 1%.",
+        ),
+        (
             1785,
             1177,
             "Revitalize Self I",
@@ -483,8 +495,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         (
             0x7A9B_3008,
             vec![
-                15269, 15271, 1588, 1880, 1885, 1895, 1638, 1569, 8920, 21302, 1639, 1573, 1640,
-                1641, 1642,
+                15269, 15271, 1588, 1880, 1885, 1896, 28002, 1895, 1638, 1569, 8920, 21302, 1639,
+                1573, 1640, 1641, 1642,
             ],
         ),
         (
