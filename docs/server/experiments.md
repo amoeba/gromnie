@@ -132,5 +132,4 @@ The prototype uses `atproto-oauth`, which only supports web services that keep a
 own, and doesn't compile for a Worker (0.15.0). `atrium-oauth` (0.3.0), `jacquard-oauth`
 (0.12.2) and `atproto-attestation` (0.15.0), which signs the records, do.
 
-Ideas for later: achievements as records of their own, and a launcher that signs players in
-and gets their ticket.
+An idea for later: achievements as records of their own.

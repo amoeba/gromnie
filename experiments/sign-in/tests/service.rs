@@ -1,6 +1,10 @@
 //! The whole way from a launcher's request to its ticket, with a provider that isn't real.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    future::Future,
+    task::{Context, Waker},
+};
 
 use anyhow::{Result, bail};
 use axum::{
@@ -13,17 +17,21 @@ use gromnie_server_core::tickets::TicketKey;
 use gromnie_sign_in::{
     App,
     keys::Keys,
-    logins::Logins,
+    logins::{Logins, MAX_BUSY},
     oauth::{Atproto, SignIn, Started},
     router, servers,
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 const SECRET: &str = "the launcher's secret";
 const DID: &str = "did:web:bob.example.org";
+
+/// Logins with the code "slow" wait for one of these.
+static SLOW: Semaphore = Semaphore::const_new(0);
 
 /// Everyone is bob, if their code is "good".
 struct Fake;
@@ -32,18 +40,23 @@ impl SignIn for Fake {
     type Flow = String;
 
     async fn begin(&self, handle: &str) -> Result<Started<String>> {
-        if handle != "bob.example.org" {
+        if !handle.ends_with("bob.example.org") {
             bail!("nobody");
         }
         Ok(Started {
-            state: "state".into(),
+            state: match handle.strip_suffix(".bob.example.org") {
+                Some(state) => state.into(),
+                None => "state".into(),
+            },
             page: "https://provider.example.org/authorize".into(),
             flow: DID.into(),
         })
     }
 
     async fn finish(&self, did: String, code: &str, _: Option<&str>) -> Result<String> {
-        if code != "good" {
+        if code == "slow" {
+            SLOW.acquire().await?.forget();
+        } else if code != "good" {
             bail!("a wrong code");
         }
         Ok(did)
@@ -173,6 +186,35 @@ async fn the_launcher_hears_that_it_did_not_work() {
         let expected = format!("http://127.0.0.1:5555/?error={error}");
         assert_eq!(back.headers["location"], expected);
     }
+}
+
+/// A provider could answer slowly, and to many of these at once.
+#[tokio::test]
+async fn only_so_many_finish_at_once() {
+    let service = service();
+    for n in 0..=MAX_BUSY {
+        let page = begin(&service, &format!("{n}.bob.example.org")).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER);
+    }
+    let finish = async |n: usize| {
+        let path = format!("/callback?state={n}&code=slow");
+        let cookie = format!("__Host-login={n}");
+        get(&service, &path, &cookie).await.status
+    };
+    let mut slow: Vec<_> = (0..MAX_BUSY).map(|n| Box::pin(finish(n))).collect();
+    for finish in &mut slow {
+        let waiting = finish
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(waiting.is_pending());
+    }
+    let busy = StatusCode::SERVICE_UNAVAILABLE;
+    assert_eq!(finish(MAX_BUSY).await, busy);
+    SLOW.add_permits(MAX_BUSY + 1);
+    for finish in slow {
+        assert_eq!(finish.await, StatusCode::SEE_OTHER);
+    }
+    assert_eq!(finish(MAX_BUSY).await, StatusCode::SEE_OTHER, "reloaded");
 }
 
 #[tokio::test]

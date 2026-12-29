@@ -9,6 +9,7 @@ use atproto_identity::{
     resolve::{HickoryDnsResolver, InnerIdentityResolver},
 };
 use atproto_oauth::{
+    errors::OAuthClientError,
     jwk, pkce, reqwest,
     resources::{AuthorizationServer, pds_resources},
     workflow::{
@@ -54,17 +55,19 @@ fn slim(authority: AuthorizationServer) -> Result<AuthorizationServer> {
     })
 }
 
-/// An error without the DIDs in it, as the log shouldn't say who signed in.
-pub fn anonymous(err: impl std::fmt::Display) -> String {
-    let text = format!("{err:#}");
-    let mut parts = text.split("did:");
-    let mut anonymous = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let is_did = |c: char| c.is_ascii_alphanumeric() || "._:%-".contains(c);
-        anonymous.push_str("<someone>");
-        anonymous.push_str(part.trim_start_matches(is_did));
+/// What kind of error this is, for the log. The rest of it can be from the player's provider,
+/// or say who they are.
+pub fn kind(err: &anyhow::Error) -> String {
+    let Some(err) = err.downcast_ref::<OAuthClientError>() else {
+        return "Other".into();
+    };
+    if let OAuthClientError::ServerRefused { status, .. } = err {
+        return format!("ServerRefused {status}");
     }
-    anonymous
+    // It starts with the name in the code.
+    let name = format!("{err:?}");
+    let end = name.find(|c: char| !c.is_ascii_alphanumeric());
+    name[..end.unwrap_or(name.len())].into()
 }
 
 pub struct Started<F> {
@@ -214,16 +217,18 @@ impl SignIn for Atproto {
         let did = request.subject.clone();
         let (http, client) = (&self.http, &self.client);
         // This fails if someone else signed in.
-        let tokens = oauth_complete(
+        // Keep nothing else of it, as it can be large.
+        let refresh_token = oauth_complete(
             http, client, &dpop_key, code, &did, issuer, &request, &authority,
         )
-        .await?;
+        .await?
+        .refresh_token;
         // Who they are is all that this wanted, so sign out again.
-        if let Some(token) = tokens.refresh_token {
+        if let Some(token) = refresh_token {
             let hint = Some(TokenTypeHint::RefreshToken);
             if let Err(err) = oauth_revoke(http, client, &dpop_key, &token, hint, &authority).await
             {
-                eprintln!("couldn't sign out: {}", anonymous(err));
+                eprintln!("couldn't sign out: {}", kind(&err.into()));
             }
         }
         Ok(did)
@@ -263,14 +268,23 @@ mod tests {
     }
 
     #[test]
-    fn errors_do_not_say_who_it_was() {
-        let err = atproto_oauth::errors::OAuthClientError::TokenSubjectMismatch {
-            expected: "did:plc:ewvi7nxzyoun6zhxrhs64oiz".into(),
-            actual: "did:web:bob.example.org".into(),
+    fn the_log_does_not_say_who_it_was() {
+        let kind = |err: OAuthClientError| kind(&err.into());
+        let mismatch = OAuthClientError::TokenSubjectMismatch {
+            expected: "did:web:bob.example.org".into(),
+            actual: "did:web:ann.example.org".into(),
         };
-        let text = anonymous(anyhow::Error::from(err).context("a did:web:x, too"));
-        assert!(text.starts_with("a <someone>, too: "), "{text}");
-        assert!(text.contains("mismatch"), "{text}");
-        assert!(!text.contains("did:") && !text.contains("bob"), "{text}");
+        assert_eq!(kind(mismatch), "TokenSubjectMismatch");
+        let missing = OAuthClientError::TokenResponseMissingSubject;
+        assert_eq!(kind(missing), "TokenResponseMissingSubject");
+        let refused = OAuthClientError::ServerRefused {
+            url: "https://bob.example.org/token".into(),
+            status: 400,
+            error: Some("bob\nbob".into()),
+            description: Some("bob".into()),
+            body: "bob".into(),
+        };
+        assert_eq!(kind(refused), "ServerRefused 400");
+        assert_eq!(super::kind(&anyhow::anyhow!("bob")), "Other");
     }
 }

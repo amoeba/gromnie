@@ -173,6 +173,13 @@ async fn callback<S: SignIn>(
     headers: HeaderMap,
     Query(callback): Query<Callback>,
 ) -> Response {
+    // Before the login is used up, so that the player can reload the page.
+    let Some(_place) = app.logins.place() else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Too busy. Reload this page soon.",
+        );
+    };
     let cookies = headers.get_all(header::COOKIE).iter();
     let mut cookies = cookies.filter_map(|it| it.to_str().ok()?.split("; ").find_map(cookie));
     let login = match cookies.next() {
@@ -199,7 +206,7 @@ async fn callback<S: SignIn>(
             launcher(&format!("code={code}"))
         }
         Err(err) => {
-            eprintln!("a sign-in failed: {}", oauth::anonymous(err));
+            eprintln!("a sign-in failed: {}", oauth::kind(&err));
             launcher("error=failed")
         }
     }

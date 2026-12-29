@@ -18,8 +18,9 @@ pub const SIGN_IN_TIME: Duration = Duration::from_secs(10 * 60);
 const CODE_TIME: Duration = Duration::from_secs(60);
 /// So that nobody can fill the memory. Each takes about 10 KB at most.
 const MAX_LOGINS: usize = 4_000;
-/// How many logins can begin at once. For each, this asks other servers.
-const MAX_STARTING: usize = 32;
+/// How many logins can begin or finish at once. For each, this asks other servers, which can
+/// take long and send a lot.
+pub const MAX_BUSY: usize = 32;
 
 /// What a launcher wants.
 #[derive(Clone, Debug, Deserialize)]
@@ -54,7 +55,7 @@ struct Timed<T> {
 }
 
 pub struct Logins<F> {
-    starting: Semaphore,
+    busy: Semaphore,
     /// By the `state` that comes back.
     started: Mutex<HashMap<String, Timed<(Request, F)>>>,
     /// Who signed in, by code.
@@ -64,7 +65,7 @@ pub struct Logins<F> {
 impl<F> Default for Logins<F> {
     fn default() -> Self {
         Self {
-            starting: Semaphore::new(MAX_STARTING),
+            busy: Semaphore::new(MAX_BUSY),
             started: Mutex::default(),
             done: Mutex::default(),
         }
@@ -98,9 +99,10 @@ fn take<T>(from: &Mutex<HashMap<String, Timed<T>>>, key: &str) -> Option<T> {
 }
 
 impl<F> Logins<F> {
-    /// Returns `None` if too many are starting. Keep it until the login started.
+    /// A place to begin or finish a login, to keep until that's done. `None` if there are
+    /// too many.
     pub fn place(&self) -> Option<SemaphorePermit<'_>> {
-        self.starting.try_acquire().ok()
+        self.busy.try_acquire().ok()
     }
 
     /// Returns whether there's room.
