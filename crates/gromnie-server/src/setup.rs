@@ -1,7 +1,7 @@
 //! Asks the operator what `gromnie-server run` has to know, and lists the server on a site if
 //! they want that.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::Duration;
@@ -260,6 +260,46 @@ async fn register(url: &str, registration: Registration, key: &Key) -> Result<Li
     Ok(listed)
 }
 
+/// List a server that will listen there. `was_there` is whether the site already knows it at
+/// that address.
+async fn list(
+    listing: &Listing,
+    listen: IpAddr,
+    port: u16,
+    was_there: bool,
+    key: &Key,
+    asker: &mut Asker<'_>,
+) -> Result<Listed, String> {
+    let registration = Registration {
+        site: listing.url.clone(),
+        name: listing.name.clone(),
+        host: listing.host.clone(),
+        port,
+        snapshot: now_secs() as u64,
+    };
+    let answer = register(&listing.url, registration, key);
+    match UdpSocket::bind((listen, port)).await {
+        Ok(socket) => {
+            asker.say(&format!(
+                "{} now asks your server at {}:{port} if it's there...",
+                listing.url, listing.host
+            ))?;
+            tokio::select! {
+                listed = answer => listed,
+                () = answer_challenges(&socket, key) => unreachable!("it never ends"),
+            }
+        }
+        // The site doesn't ask again, so the server can keep running.
+        Err(err) if err.kind() == ErrorKind::AddrInUse && was_there => answer.await,
+        Err(err) if err.kind() == ErrorKind::AddrInUse => Err(format!(
+            "Something is using UDP port {port}. If that's your server, stop it first"
+        )),
+        Err(err) => Err(format!(
+            "couldn't listen on {listen}, UDP port {port}: {err}"
+        )),
+    }
+}
+
 /// Returns what to tell the operator.
 pub async fn setup(dir: &Path, args: SetupArgs, asker: &mut Asker<'_>) -> Result<String, String> {
     let old = Config::load(dir)?;
@@ -288,37 +328,20 @@ pub async fn setup(dir: &Path, args: SetupArgs, asker: &mut Asker<'_>) -> Result
         write_key(&path, &Key::generate()?.secret())?;
     }
     let key = publisher::read_key(&path)?;
-    let registration = Registration {
-        site: listing.url.clone(),
-        name: listing.name.clone(),
-        host: listing.host.clone(),
-        port,
-        snapshot: now_secs() as u64,
-    };
-    let answer = register(&listing.url, registration, &key);
-    let listed = match UdpSocket::bind((listen, port)).await {
-        Ok(socket) => {
-            asker.say(&format!(
-                "{} now asks your server at {}:{port} if it's there...",
-                listing.url, listing.host
-            ))?;
-            tokio::select! {
-                listed = answer => listed?,
-                () = answer_challenges(&socket, &key) => unreachable!("it never ends"),
-            }
+    let was_there = old.as_ref().is_some_and(|it| it.port == port)
+        && old_listing.is_some_and(|it| it.url == listing.url && it.host == listing.host);
+    let listed = loop {
+        let why = match list(listing, listen, port, was_there, &key, asker).await {
+            Ok(listed) => break listed,
+            Err(why) => why,
+        };
+        // The answers would be lost.
+        if asker.input.is_none() {
+            return Err(why);
         }
-        // The site knows that it's there, so the server can keep running.
-        Err(_)
-            if old.as_ref().is_some_and(|it| it.port == port)
-                && old_listing
-                    .is_some_and(|it| it.url == listing.url && it.host == listing.host) =>
-        {
-            answer.await?
-        }
-        Err(err) => {
-            return Err(format!(
-                "couldn't listen on UDP port {port}: {err}. If your server is running, stop it first"
-            ));
+        asker.say(&why)?;
+        if !asker.yes("Try again?", "", None, true)? {
+            return Err("nothing was changed".into());
         }
     };
     listing.did = listed.did;

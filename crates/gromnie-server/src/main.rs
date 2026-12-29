@@ -453,7 +453,7 @@ fn logins(args: &RunArgs, listing: Option<&Listing>) -> Result<Logins, String> {
     if args.no_passwords && checker.is_none() {
         return Err("nobody could log in: --no-passwords needs --ticket-key, or `setup`".into());
     }
-    let passwords = listing.is_none_or(|it| it.passwords || args.ticket_server.is_some());
+    let passwords = listing.is_none_or(|it| it.passwords);
     Ok(Logins {
         passwords: passwords && !args.no_passwords,
         tickets: checker.map(Arc::new),
@@ -461,6 +461,12 @@ fn logins(args: &RunArgs, listing: Option<&Listing>) -> Result<Logins, String> {
 }
 
 async fn serve(args: RunArgs) -> Result<(), String> {
+    let filter =
+        EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
+
     let dir = data_dir();
     let config = Config::load(&dir)?;
     let listing = config.as_ref().and_then(|it| it.site.as_ref());
@@ -476,11 +482,6 @@ async fn serve(args: RunArgs) -> Result<(), String> {
     let chosen = config.as_ref().map(|it| (it.listen.to_string(), it.port));
     let (host, port) = chosen.unwrap_or_else(|| ("127.0.0.1".into(), 9000));
 
-    let filter =
-        EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-
-    tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
     let mode = if args.in_memory { " in memory" } else { "" };
     tracing::info!("storage: sqlite{mode} (DATA_DIR={})", dir.display());
     match listing {
@@ -575,7 +576,7 @@ mod tests {
         assert_eq!(logins("", Some(false)), Ok((false, true)));
         assert_eq!(logins("--no-passwords", Some(true)), Ok((false, true)));
         assert_eq!(logins(&own, None), Ok((true, true)));
-        assert_eq!(logins(&own, Some(false)), Ok((true, true)));
+        assert_eq!(logins(&own, Some(false)), Ok((false, true)));
         let only = format!("{own} --no-passwords");
         assert_eq!(logins(&only, None), Ok((false, true)));
         assert!(

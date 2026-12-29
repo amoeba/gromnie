@@ -29,8 +29,9 @@ fn operator(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
-/// List a server if it's there, as the site does. Returns the answer.
-fn list(registration: &[u8]) -> String {
+/// List a server if it's there, as the site does. It only asks one that it doesn't know, by its
+/// key and address. Returns the answer.
+fn list(registration: &[u8], known: &mut Vec<String>) -> String {
     let signed = serde_json::from_slice(registration).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().build();
     let checked = runtime.unwrap().block_on(Registration::check(&signed));
@@ -41,12 +42,15 @@ fn list(registration: &[u8]) -> String {
     socket.set_read_timeout(patience).unwrap();
     let address = (&*registration.host, registration.port);
     let mut buffer = [0; 256];
-    let is_there = (0..5).any(|_| {
-        socket.send_to(&challenge.question(), address).unwrap();
-        let length = socket.recv(&mut buffer).unwrap_or(0);
-        challenge.is_answer(&buffer[..length], &key)
-    });
+    let who = format!("{key} {}:{}", registration.host, registration.port);
+    let is_there = known.contains(&who)
+        || (0..5).any(|_| {
+            socket.send_to(&challenge.question(), address).unwrap();
+            let length = socket.recv(&mut buffer).unwrap_or(0);
+            challenge.is_answer(&buffer[..length], &key)
+        });
     let (status, body) = if is_there {
+        known.push(who);
         let ticket_key = "z1uPSXXN3rOlyHl7UeU-UKPvaDWy-K35UHaq0qnjUBw";
         let page = "https://site.example.org/servers/here";
         let body = json!({"did": SERVER, "ticket_key": ticket_key, "page": page});
@@ -61,7 +65,7 @@ fn list(registration: &[u8]) -> String {
 
 /// Read one HTTP request and accept it. Returns its first line and its body, or nothing if
 /// it's no POST: other programs can look at ports that open on a developer's computer.
-fn answer(mut stream: TcpStream) -> Option<(String, Vec<u8>)> {
+fn answer(mut stream: TcpStream, known: &mut Vec<String>) -> Option<(String, Vec<u8>)> {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
@@ -92,7 +96,7 @@ fn answer(mut stream: TcpStream) -> Option<(String, Vec<u8>)> {
             let first = head.lines().next().unwrap().to_string();
             let body = request[end + 4..].to_vec();
             let answer = if first == "POST /servers HTTP/1.1" {
-                list(&body)
+                list(&body, known)
             } else {
                 "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".into()
             };
@@ -123,8 +127,11 @@ fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
     // A thread of its own doesn't keep the test from ending.
     let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        for request in site.incoming().filter_map(|stream| answer(stream.unwrap())) {
-            let _ = tx.send(request);
+        let mut known = Vec::new();
+        for stream in site.incoming() {
+            if let Some(request) = answer(stream.unwrap(), &mut known) {
+                let _ = tx.send(request);
+            }
         }
     });
 
@@ -199,7 +206,7 @@ async fn the_server_reports_when_it_starts() {
     assert_eq!(report.accounts, None);
 }
 
-/// The name can change while the server runs, and the site still knows that it's the same one.
+/// The name can change while the server runs, but a new address has to be free.
 #[tokio::test]
 async fn a_server_can_be_set_up_again() {
     let (server, key, mut requests) = publishing("again", &["--passwords", "no"]);
@@ -221,7 +228,19 @@ async fn a_server_can_be_set_up_again() {
     );
     drop(taken);
 
-    // Everything else stays as it was.
+    // This computer doesn't have that address.
+    let output = setup(&["--listen", "192.0.2.1"]);
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && why.contains("192.0.2.1"),
+        "{why}"
+    );
+
+    // Everything else stays as it was. `TestServer` uses another port, so something else has to
+    // use the one from the setup.
+    let table: toml::Table = config.parse().unwrap();
+    let port = u16::try_from(table["port"].as_integer().unwrap()).unwrap();
+    let _running = UdpSocket::bind(("0.0.0.0", port)).unwrap();
     let output = setup(&["--name", "Other"]);
     assert!(output.status.success(), "{output:?}");
     let body = next(&mut requests, "/servers").await;

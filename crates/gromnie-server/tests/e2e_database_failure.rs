@@ -16,7 +16,7 @@ const DATABASES: [&str; 3] = ["auth.db", "shard.db", "world.db"];
 /// Start the server, which has to exit by itself.
 fn start(data_dir: &Path) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
-        .args(["--port", &next_port().to_string()])
+        .args(["run", "--port", &next_port().to_string()])
         .env("DATA_DIR", data_dir)
         .env("GROMNIE_LOG_LEVEL", "info")
         .stdout(Stdio::piped())
