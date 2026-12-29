@@ -2480,6 +2480,57 @@ async fn nobody_hears_the_end_of_a_dispelled_spell() {
     assert_eq!(mage.play_for(1850).await, []);
 }
 
+/// Someone else's spell can be stored while the dispel waits. The client has to hear that it began
+/// before it hears that it ended.
+#[tokio::test]
+async fn a_dispel_ends_a_spell_that_was_just_cast() {
+    let dispel = &DISPELS[2];
+    let mut has_ended_it = false;
+    for uses in 0.. {
+        let items = for_dispel(dispel.scarab);
+        let store = lossless(MemoryStore::new());
+        let mage = Mage::with(with_vitals([50, 50, 900]), store, &items).await;
+        let (mut mage, mut bo, _) = mage.meet_bo(wizard(), true).await;
+        let wand = mage.test.give_to("Bo", WAND, 1).await;
+        for (class, amount) in COMPONENTS {
+            mage.test.give_to("Bo", class, amount).await;
+        }
+        bo.send(wear(wand, EquipMask::WAND)).await;
+        bo.send(change_mode(CombatMode::MAGIC)).await;
+
+        // Bo turns around first, and makes the gesture.
+        bo.send(cast(WEAKNESS, mage.me)).await;
+        bo.wake().await;
+        mage.ari.pushed();
+        mage.cast(dispel.spell, mage.me).await;
+        mage.wait(1.87).await;
+        mage.wait(1.07).await;
+        mage.ari.pushed();
+        // Both are due now.
+        mage.test.server.wait_millis(430);
+        let Ok(casting) = mage.test.store.pause_after(uses, bo.woken()) else {
+            break;
+        };
+        let (_, received, _) = interrupt(casting, mage.ari.woken()).await;
+        let mut told = answers(&received);
+        told.extend(answers(&mage.ari.pushed()));
+        let begins = |it: &Answer| matches!(it, Enchanted(WEAKNESS, ..));
+        let begins = told.iter().position(begins);
+        let ends = told.iter().position(|it| matches!(it, Dispelled(..)));
+        assert!(begins.is_some(), "after {uses} uses: {told:?}");
+        assert!(
+            ends.is_none() || begins < ends,
+            "after {uses} uses: {told:?}"
+        );
+        has_ended_it |= ends.is_some();
+        let stats = mage.test.store.inner.get_stats(mage.me).await.unwrap();
+        let stored = serde_json::to_value(&stats.unwrap().enchantments).unwrap();
+        let left = stored["spells"].as_array().unwrap().len();
+        assert_eq!(left, usize::from(ends.is_none()), "after {uses} uses");
+    }
+    assert!(has_ended_it);
+}
+
 #[tokio::test]
 async fn dispels_also_take_a_diamond_scarab_and_chorizite() {
     let refused = [

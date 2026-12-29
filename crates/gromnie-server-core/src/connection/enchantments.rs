@@ -109,6 +109,9 @@ impl Connection {
             stats.enchantments.dispel(can_go, count, roll)
         };
         let (stats, ended) = self.update_stats(id, change).await?;
+        // Others may have cast some of them while this waited for the lock. The client has to hear
+        // first that those began.
+        let mut outputs = self.drain_mailbox();
         if let Some(presence) = &self.presence {
             presence.set_stats((self.now_fn)(), &stats);
         }
@@ -122,12 +125,13 @@ impl Connection {
             },
         };
         let suffix = match &names[..] {
-            [] => return Some((Vec::new(), ", but the dispel fails.".into())),
+            [] => return Some((outputs, ", but the dispel fails.".into())),
             [only] => format!(" and dispel: {only}."),
             [others @ .., last] => format!(" and dispel: {}, and {last}.", others.join(", ")),
         };
         let event = GameEvent::MagicDispelMultipleEnchantments;
-        Some((self.build_event(event, &content), suffix))
+        outputs.extend(self.build_event(event, &content));
+        Some((outputs, suffix))
     }
 
     /// Put a spell on another player's character, store that, and show it to everyone
