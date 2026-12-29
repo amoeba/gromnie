@@ -90,7 +90,11 @@ async fn an_item_leaves_the_ground_before_it_is_given_during_a_deal() {
     let (test, mut ari, mut bob, bread) = with_bo(BREAD, 4).await;
     let bo = test.store.find("Bo").await;
     tell(&mut bob, drop_item(bread)).await;
-    assert_eq!(hears(&mut ari), [Told::Appears(bread, 4, SPAWN)]);
+    let dropped = [
+        Told::Hears(bo, Sound::DropItem),
+        Told::Appears(bread, 4, SPAWN),
+    ];
+    assert_eq!(hears(&mut ari), dropped);
     tell(&mut bob, put(bread, bo, 0)).await;
     tell(&mut bob, give(test.ari, bread, 4)).await;
     let told = traded(&mut ari, buy(&[(APPLES, 1)])).await;

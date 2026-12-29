@@ -430,7 +430,13 @@ async fn taken_and_given() -> (Test, Player, u32, Player, u32) {
     let (test, mut alice, bo, mut bob) = two().await;
     let apples = test.give(APPLE, 5).await;
     tell(&mut alice, drop_item(apples)).await;
-    assert_eq!(hears(&mut bob), [Told::Appears(apples, 5, SPAWN)]);
+    assert_eq!(
+        hears(&mut bob),
+        [
+            Told::Hears(test.ari, Sound::DropItem),
+            Told::Appears(apples, 5, SPAWN)
+        ]
+    );
     tell(&mut alice, put(apples, test.ari, 0)).await;
     tell(&mut alice, give(bo, apples, 5)).await;
     (test, alice, bo, bob, apples)
@@ -487,6 +493,7 @@ async fn a_gift_can_be_dropped_at_once() {
             Told::Burden(0),
             Told::ContainerIs(apples, 0),
             Told::Dropped(apples),
+            Told::Hears(bo, Sound::DropItem),
             Told::Lies(apples, SPAWN),
         ]
     );
@@ -495,6 +502,7 @@ async fn a_gift_can_be_dropped_at_once() {
         hears(&mut alice),
         [
             Told::Hears(bo, Sound::ReceiveItem),
+            Told::Hears(bo, Sound::DropItem),
             Told::Appears(apples, 5, SPAWN)
         ]
     );

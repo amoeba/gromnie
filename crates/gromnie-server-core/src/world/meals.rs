@@ -6,7 +6,7 @@ use super::fights::Fight;
 use super::{Presence, Session, State};
 use crate::emotes::Pose;
 use crate::experience::VITALS_COUNT;
-use crate::movement::Snapshot;
+use crate::movement::{Position, Snapshot};
 
 impl Session {
     /// How much this vital can go up, by `amount` at most.
@@ -98,12 +98,12 @@ impl Presence {
         self.world()?.restore(now, self.character, vital, amount)
     }
 
-    /// Let everyone else who's near hear a sound from the character.
-    pub(crate) fn sound(&self, sound: Sound) {
+    /// Let everyone else who's near hear a sound from the character, or near where it was.
+    pub(crate) fn sound(&self, sound: Sound, was_at: Option<Position>) {
         if let Some(mut state) = self.world()
             && let Some(session) = state.sessions.get(&self.character)
         {
-            let here = *session.body.position();
+            let here = was_at.unwrap_or(*session.body.position());
             let by = self.character;
             state.show_fight(&here, Some(by), &Fight::Sound { by, sound });
         }

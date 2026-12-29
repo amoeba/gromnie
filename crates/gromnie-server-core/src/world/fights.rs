@@ -318,10 +318,15 @@ impl Fight {
             | Self::Health { target, .. }
             | Self::Words { by: target, .. }
             | Self::Effect { on: target, .. }
-            | Self::Shielded(target)
-            | Self::Sound { by: target, .. } => {
+            | Self::Shielded(target) => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
                 *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
+            }
+            // Their client still has whoever was just teleported away. They hear what someone who
+            // died loses, for example.
+            Self::Sound { by, .. } => {
+                let hears = |seen: &Seen| seen.gone_at.is_some() || knows(seen.shown.as_ref());
+                *by == me || knows(monsters.get(by)) || seen.get(by).is_some_and(hears)
             }
             Self::MonsterSwing(Strike { by: monster, .. })
             | Self::Casts { monster, .. }

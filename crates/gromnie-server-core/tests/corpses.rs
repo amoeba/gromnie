@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     AttackHeight, CombatMode, GameAction, GameEvent, MaterialType, PropertyFloat, PropertyInt,
-    PropertyString, S2CMessage, WeenieError,
+    PropertyString, S2CMessage, Sound, WeenieError,
 };
 use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::{Seen, appraise, examine};
@@ -440,8 +440,12 @@ async fn players_take_a_part_and_hold_what_they_find() {
     assert_eq!(told, [Told::Size(own, 115, 115), Told::Size(coins, 25, 25)]);
     let told = news(&ari.send(merge(coins, own, 25)).await);
     assert_eq!(told, [Told::Size(own, 140, 140), Told::Gone(coins)]);
-    let told = news(&ari.send(wear(dagger, HAND)).await);
-    assert_eq!(told[0], Told::Wears(dagger, HAND.bits()));
+    let received = ari.send(wear(dagger, HAND)).await;
+    assert_eq!(news(&received)[0], Told::Wears(dagger, HAND.bits()));
+    let mut heard = common::items::told(&received);
+    heard.retain(|told| matches!(told, Told::Hears(..)));
+    let sounds = [Sound::PickUpItem, Sound::WieldObject];
+    assert_eq!(heard, sounds.map(|sound| Told::Hears(test.ari, sound)));
     assert_eq!(test.store.inner.list_items(corpse).await.unwrap(), []);
     let amounts = test.has().await.iter().map(|it| it.1).sum::<u32>();
     assert_eq!(amounts, 100 + 50 + 1);

@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{CharacterOptions2, EquipMask, GameAction, ItemType, WeenieError};
+use asheron_rs::enums::{CharacterOptions2, EquipMask, GameAction, ItemType, Sound, WeenieError};
 use common::items::{
     APPLE, CAP, DAGGER, PANTS, SHIRT, Told, action, drop_item, give, put, shirt, tell, told, wear,
 };
@@ -292,7 +292,9 @@ async fn characters_without_looks_wear_clothes_too() {
     assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
     let head = EquipMask::HEAD.bits();
     assert_eq!(told(&received)[0], Told::Wears(cap, head));
-    assert_eq!(tell(&mut ari, put(cap, test.ari, 0)).await.len(), 4);
+    let told = tell(&mut ari, put(cap, test.ari, 0)).await;
+    assert_eq!(told[0], Told::Hears(test.ari, Sound::UnwieldObject));
+    assert_eq!(told.len(), 5);
 }
 
 /// Whoever agrees last has the store swap the items, but both looks can change.

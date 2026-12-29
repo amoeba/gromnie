@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    EquipMask, GameAction, GameEvent, PropertyInt, PropertyString, S2CMessage, WeenieError,
+    EquipMask, GameAction, GameEvent, PropertyInt, PropertyString, S2CMessage, Sound, WeenieError,
 };
-use asheron_rs::messages::s2c::{ItemCreateObject, QualitiesPrivateUpdateInt};
+use asheron_rs::messages::s2c::{EffectsSoundEvent, ItemCreateObject, QualitiesPrivateUpdateInt};
 use common::examining::{appraise, examine};
 use common::items::{
     APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, TRINKET, TRINKET_SLOT, Test, Told, action,
@@ -19,9 +19,9 @@ use common::items::{
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::own::Values;
-use gromnie_server_core::items::{ItemRecord, NewItem};
+use gromnie_server_core::items::{ItemRecord, NewItem, Position};
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
-use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::store::{MemoryStore, Played, Store};
 
 const DONE: Told = Told::Used(WeenieError::None);
 /// Where Ari dies, next to where characters enter the world.
@@ -100,6 +100,66 @@ async fn die(test: &Test, player: &mut Player) -> Vec<Received> {
         }
     }
     panic!("nobody died");
+}
+
+/// As in the captures, at the moment when the corpse appears. The character itself is far
+/// away by then, and may have vanished for others already.
+#[tokio::test]
+async fn others_hear_when_someone_loses_what_they_wore() {
+    for sees_them_vanish in [false, true] {
+        let store = MemoryStore::new().with_monsters(vec![killer()]);
+        let test = Test::with_store(store).await;
+        let mut stats = CharacterStats::new();
+        stats.level = 40;
+        test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+        let [x, y, z] = SPAWN;
+        // Another landblock, a long way off
+        let far = Position::from_text(&format!("{} {x} {y} {z} 1 0", 0x7D64_0019));
+        let played = Played {
+            lifestone: Some(far.unwrap()),
+            ..Played::default()
+        };
+        test.store.save_played(test.ari, played).await.unwrap();
+        let dagger = test.give(DAGGER, 1).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+        let bo = test.server.add("bo", "Bo").await;
+        let mut bo = test.server.enter("bo", bo).await;
+        bo.send(loaded()).await;
+        // Too far away for the drudge
+        bo.send(stand_at(1, [x - 15.0, y, z])).await;
+        ari.send(wear(dagger, HAND)).await;
+        ari.send(stand_at(1, DEATHBED)).await;
+        bo.pushed();
+
+        let (mut own, mut heard) = (Vec::new(), Vec::new());
+        for _ in 0..100 {
+            if sees_them_vanish {
+                heard.extend(pass(&test.server, &mut bo, 1).await);
+                // Only then does the server hear from Ari's connection.
+                if !opcodes(&heard).contains(&(S2CMessage::ItemSetState as u32)) {
+                    continue;
+                }
+            }
+            own.extend(pass(&test.server, &mut ari, 1).await);
+            if test.store.inner.corpses().await.unwrap().len() == 1 {
+                break;
+            }
+        }
+        heard.extend(bo.pushed());
+        let expected = [(test.ari, Sound::UnwieldObject)];
+        assert_eq!(taken_off(&own), expected);
+        assert_eq!(taken_off(&heard), expected, "{sees_them_vanish}");
+    }
+}
+
+/// Who makes the sound of taking something off.
+fn taken_off(received: &[Received]) -> Vec<(u32, Sound)> {
+    let sounds = received.iter();
+    let sounds = sounds.filter(|it| it.0 == S2CMessage::EffectsSoundEvent as u32);
+    let sounds = sounds.map(|it| read::<EffectsSoundEvent>(&it.1));
+    let sounds = sounds.map(|it| (it.object_id.0, it.sound_type));
+    sounds.filter(|it| it.1 == Sound::UnwieldObject).collect()
 }
 
 /// What the client is told about items and containers, and in text.

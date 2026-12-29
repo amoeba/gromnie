@@ -5,7 +5,8 @@
 mod common;
 
 use asheron_rs::enums::{
-    EquipMask, GameEvent, ParentLocation, PropertyString, WeaponType, WeenieError,
+    EquipMask, GameEvent, ParentLocation, PropertyString, S2CMessage, Sound, WeaponType,
+    WeenieError,
 };
 use asheron_rs::gameevents::LoginPlayerDescription;
 use common::examining::*;
@@ -65,7 +66,7 @@ async fn a_player_wears_and_holds_things_until_they_put_them_away() {
 
     for (item, is_held) in [(dagger, true), (shirt_id, false)] {
         let told = tell(&mut ari, put(item, me, 0)).await;
-        let mut expected = taken_off(item, is_held);
+        let mut expected = taken_off(item, me, is_held);
         expected.extend([Told::ContainerIs(item, me), Told::Contains(item, me, 0)]);
         assert_eq!(told, expected);
     }
@@ -86,9 +87,9 @@ async fn only_one_thing_fits_in_a_slot() {
     let reason = WeenieError::ConflictingInventoryLocation;
     assert_eq!(refused, [Told::Refused(other, reason)]);
     // The same again is fine.
-    assert_eq!(tell(&mut ari, wear(one, HAND)).await.len(), 5);
+    assert_eq!(tell(&mut ari, wear(one, HAND)).await.len(), 6);
     tell(&mut ari, put(one, test.ari, 0)).await;
-    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 5);
+    assert_eq!(tell(&mut ari, wear(other, HAND)).await.len(), 6);
 }
 
 /// Everyone near sees it in the right hand, as in the captures.
@@ -111,7 +112,7 @@ async fn a_weapon_for_two_hands_leaves_none_for_anything_else() {
         assert_eq!(told, worn(spadone, me, BOTH_HANDS, right));
         assert_eq!(tell(&mut ari, wear(other, slots)).await, [refused(other)]);
         tell(&mut ari, put(spadone, me, 0)).await;
-        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 5);
+        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 6);
         let told = tell(&mut ari, wear(spadone, BOTH_HANDS)).await;
         assert_eq!(told, [refused(spadone)]);
         tell(&mut ari, put(other, me, 0)).await;
@@ -142,7 +143,7 @@ async fn a_second_weapon_goes_into_the_left_hand() {
         let other = test.give(class, 1).await;
         assert_eq!(tell(&mut ari, wear(other, slots)).await, [refused(other)]);
         tell(&mut ari, put(left, me, 0)).await;
-        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 5, "{class}");
+        assert_eq!(tell(&mut ari, wear(other, slots)).await.len(), 6, "{class}");
         assert_eq!(tell(&mut ari, wear(left, SHIELD)).await, [refused(left)]);
         tell(&mut ari, put(other, me, 0)).await;
         let told = tell(&mut ari, wear(left, SHIELD)).await;
@@ -152,10 +153,14 @@ async fn a_second_weapon_goes_into_the_left_hand() {
     assert_eq!(told, worn(right, me, HAND, Some(ParentLocation::RightHand)));
     // From one hand to the other
     assert_eq!(tell(&mut ari, wear(right, SHIELD)).await, [refused(right)]);
+    tell(&mut ari, put(left, me, 0)).await;
+    let mut expected = worn(right, me, SHIELD, left_hand.clone());
+    expected.insert(1, Told::Hears(me, Sound::UnwieldObject));
+    assert_eq!(tell(&mut ari, wear(right, SHIELD)).await, expected);
     drop(ari);
 
     let (_ari, objects, _) = enter_again(&test).await;
-    assert!(objects.contains(&Told::Worn(left, me, SHIELD.bits(), left_hand)));
+    assert!(objects.contains(&Told::Worn(right, me, SHIELD.bits(), left_hand)));
 }
 
 /// Both take the abdomen's slot, but only one covers it. Many players in retail
@@ -230,23 +235,28 @@ async fn worn_items_can_be_dropped_and_given_away() {
     tell(&mut ari, wear(cap, EquipMask::HEAD)).await;
 
     let told = tell(&mut ari, drop_item(dagger)).await;
-    let mut expected = taken_off(dagger, true);
+    let mut expected = taken_off(dagger, test.ari, true);
     expected.extend([
         Told::Burden(23),
         Told::ContainerIs(dagger, 0),
         Told::Dropped(dagger),
+        Told::Hears(test.ari, Sound::DropItem),
         Told::Lies(dagger, SPAWN),
     ]);
     assert_eq!(told, expected);
     let told = tell(&mut ari, give(bo, cap, 1)).await;
-    let mut expected = taken_off(cap, false);
+    let mut expected = taken_off(cap, test.ari, false);
     expected.push(Told::Burden(0));
     assert!(told.starts_with(&expected), "{told:?}");
     assert_eq!(test.has().await, []);
 
     // From the ground, it can go straight to the hand.
     let told = tell(&mut ari, wear(dagger, HAND)).await;
-    let mut expected = vec![Told::Burden(135), Told::Taken(dagger)];
+    let mut expected = vec![
+        Told::Burden(135),
+        Told::Hears(test.ari, Sound::PickUpItem),
+        Told::Taken(dagger),
+    ];
     expected.extend(worn(
         dagger,
         test.ari,
@@ -324,6 +334,57 @@ async fn others_see_what_a_player_holds() {
     }
 }
 
+/// As in the captures. The client plays the sounds by these numbers.
+#[test]
+fn the_sounds_have_the_numbers_of_the_captures() {
+    let sounds = [Sound::WieldObject, Sound::UnwieldObject, Sound::DropItem];
+    assert_eq!(sounds.map(|it| it as u32), [0x8C, 0x8D, 0x90]);
+}
+
+/// The sounds from others that a player hears.
+fn sounds(player: &mut Player) -> Vec<Told> {
+    let mut received = player.pushed();
+    received.retain(|(opcode, _)| *opcode == S2CMessage::EffectsSoundEvent as u32);
+    told(&received)
+}
+
+#[tokio::test]
+async fn everyone_near_hears_what_a_player_does_with_items() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let dagger = test.give(DAGGER, 1).await;
+    let shirt_id = test.give(SHIRT, 1).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    assert_eq!(sounds(&mut bob), []);
+    let [on, off, dropped, taken] = [
+        Sound::WieldObject,
+        Sound::UnwieldObject,
+        Sound::DropItem,
+        Sound::PickUpItem,
+    ]
+    .map(|sound| Told::Hears(me, sound));
+    for (request, expected) in [
+        (wear(dagger, HAND), vec![on.clone()]),
+        (put(dagger, me, 0), vec![off.clone()]),
+        // Clothes too, even though they're only a part of how someone looks
+        (wear(shirt_id, shirt()), vec![on.clone()]),
+        (drop_item(shirt_id), vec![off.clone(), dropped.clone()]),
+        (drop_item(dagger), vec![dropped]),
+        (wear(dagger, HAND), vec![taken, on]),
+        (give(bo, dagger, 1), vec![off]),
+    ] {
+        test.server.wait(1);
+        let told = tell(&mut ari, request).await;
+        let mut heard = sounds(&mut bob);
+        // The gift has its own.
+        heard.retain(|it| *it != Told::Hears(bo, Sound::ReceiveItem));
+        assert_eq!(heard, expected, "{told:?}");
+    }
+}
+
 /// The client can't have the same item twice.
 #[tokio::test]
 async fn an_item_goes_from_a_hand_to_the_ground_or_to_someone_else() {
@@ -353,7 +414,7 @@ async fn an_item_goes_from_a_hand_to_the_ground_or_to_someone_else() {
     let told = hears(&mut bob);
     let gift = Told::New(dagger, bo, 1);
     assert_eq!(told.last(), Some(&gift), "{told:?}");
-    assert_eq!(tell(&mut bob, wear(dagger, HAND)).await.len(), 5);
+    assert_eq!(tell(&mut bob, wear(dagger, HAND)).await.len(), 6);
     assert_eq!(hears(&mut bob), []);
     let told = hears(&mut ari);
     let theirs = Told::Worn(dagger, bo, HAND.bits(), Some(ParentLocation::RightHand));

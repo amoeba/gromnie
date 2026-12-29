@@ -86,7 +86,7 @@ items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUs
 `QualitiesPrivateUpdateInt64` from Attribute training, `CommunicationWeenieError`,
 and `CommunicationWeenieErrorWithString` if an NPC doesn't take something. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
-`ItemObjDescEvent`, and the messages of Carrying items. Basic crafting also uses
+`ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
 `CommunicationWeenieError`, and the messages of Carrying items. Its option to see the
 chance first uses the same messages as the one to accept gifts, and

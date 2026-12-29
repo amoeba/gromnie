@@ -12,6 +12,7 @@ use crate::contracts::Tracker;
 use crate::experience::VITALS_COUNT;
 use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
+use crate::movement::Position;
 use crate::packet_keys::{FIRST_SEQUENCE, PacketKeys};
 use crate::received_packets::ReceivedPackets;
 use crate::sent_packets::SentPackets;
@@ -234,6 +235,8 @@ pub(crate) struct FlowState {
     pub(crate) nocked: Option<u32>,
     /// The stack to throw that the player wears, but that isn't in their hand right now.
     pub(crate) out_of_hand: Option<u32>,
+    /// Where the character died, while its items go into its corpse there.
+    pub(crate) died_at: Option<Position>,
     /// What the character wears and looks like.
     pub(crate) wardrobe: Wardrobe,
     /// Update sequence numbers of what all items weigh and are worth, by
@@ -304,6 +307,7 @@ impl FlowState {
             load: Load::default(),
             nocked: None,
             out_of_hand: None,
+            died_at: None,
             wardrobe: Wardrobe::default(),
             item_totals: HashMap::new(),
             roster: Vec::new(),

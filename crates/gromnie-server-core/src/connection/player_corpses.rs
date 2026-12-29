@@ -49,8 +49,10 @@ impl Connection {
             }
         };
         let planned = &lost.planned;
+        self.flow.died_at = Some(death.position);
         let changed = self.change_items(&locks, None, None, &inventory, planned);
         let changed = changed.await;
+        self.flow.died_at = None;
         let contents = changed.as_ref().map_or(0, |_| contents);
         let mut outputs = Vec::new();
         if let Ok((totals, _)) = changed {

@@ -87,6 +87,7 @@ async fn others_see_a_dropped_item_and_can_take_it() {
             Told::Burden(0),
             Told::ContainerIs(apples, 0),
             Told::Dropped(apples),
+            Told::Hears(test.ari, Sound::DropItem),
             Told::Lies(apples, SPAWN),
         ]
     );
@@ -127,7 +128,7 @@ async fn others_see_a_dropped_item_and_can_take_it() {
         assert_eq!(told, [Told::Refused(apples, gone)]);
     }
     // It goes round again, and the client believes it.
-    assert_eq!(tell(&mut bob, drop_item(apples)).await.len(), 4);
+    assert_eq!(tell(&mut bob, drop_item(apples)).await.len(), 5);
     assert_eq!(hears(&mut alice), [Told::Appears(apples, 5, SPAWN)]);
     assert_eq!(tell(&mut alice, put(apples, test.ari, 0)).await.len(), 5);
     assert_eq!(hears(&mut bob), [Told::Vanishes(apples)]);
@@ -304,7 +305,7 @@ async fn items_have_to_be_near() {
     assert_eq!(tell(&mut bob, put(apples, bo, 0)).await.len(), 5);
     let place = [x + 2.0, y, z];
     let told = tell(&mut bob, drop_item(apples)).await;
-    assert_eq!(told[3], Told::Lies(apples, place));
+    assert_eq!(told[4], Told::Lies(apples, place));
 }
 
 #[tokio::test]
@@ -423,7 +424,7 @@ async fn an_empty_pack_can_be_dropped() {
     let test = Test::new().await;
     let sack = test.give(SACK, 1).await;
     let mut alice = test.play().await;
-    assert_eq!(tell(&mut alice, drop_item(sack)).await.len(), 4);
+    assert_eq!(tell(&mut alice, drop_item(sack)).await.len(), 5);
     assert_eq!(
         tell(&mut alice, put(sack, test.ari, 0)).await,
         [
@@ -470,7 +471,7 @@ async fn an_area_only_holds_so_much() {
     assert_eq!(bob_sees.len(), 100);
     assert_eq!(tell(&mut bob, put(bob_sees[0].0, bo, 0)).await.len(), 5);
     test.server.wait(5);
-    assert_eq!(tell(&mut alice, drop_item(apples)).await.len(), 4);
+    assert_eq!(tell(&mut alice, drop_item(apples)).await.len(), 5);
 }
 
 #[tokio::test]
@@ -514,7 +515,7 @@ async fn nothing_is_lost_if_the_store_fails() {
         failing.store(false, Ordering::Relaxed);
         assert_eq!(test.has().await, [(apples, 5, 0)]);
     }
-    assert_eq!(tell(&mut alice, drop_item(apples)).await.len(), 4);
+    assert_eq!(tell(&mut alice, drop_item(apples)).await.len(), 5);
     let pick_up = put(apples, test.ari, 0);
     for failing in [&test.store.failing_items, &test.store.failing_moves] {
         failing.store(true, Ordering::Relaxed);

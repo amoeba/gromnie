@@ -206,7 +206,7 @@ impl Connection {
         let presence = self.presence.as_ref();
         let gained = presence.and_then(|it| it.restore(now, food.vital, food.amount));
         if let Some(presence) = presence {
-            presence.sound(food.sound.clone());
+            presence.sound(food.sound.clone(), None);
         }
         let (received, old) = self.settle_exchange("Meal", id, &inventory, &mut exchange, moved);
         let gained = gained.unwrap_or(0);
