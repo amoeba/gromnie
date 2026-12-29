@@ -11,7 +11,12 @@ use serde_json::{Value, json};
 
 /// Launch with these arguments and this standard input, with no client selected.
 fn launch(script: &str, args: &[&str], input: &str) -> Output {
-    launch_with(json!({ "version": 1 }), script, args, input)
+    launch_with(
+        json!({ "version": 1, "is_configured": true }),
+        script,
+        args,
+        input,
+    )
 }
 
 /// The same with this state. The settings have two clients, `first` and `second`, which
