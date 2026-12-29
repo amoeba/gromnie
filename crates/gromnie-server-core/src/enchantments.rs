@@ -13,7 +13,9 @@
 
 use std::collections::BTreeMap;
 
-use asheron_rs::enums::{DamageType, EnchantmentTypeFlags, PropertyFloat, PropertyInt};
+use asheron_rs::enums::{
+    DamageType, EnchantmentTypeFlags, PropertyFloat, PropertyInt, SpellCategory,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::armor;
@@ -207,6 +209,10 @@ pub struct Enchantment {
 
 /// See `Enchantment::layer`.
 pub(crate) const FIRST_LAYER: u16 = 1;
+/// Clients know a cooldown by its number with this bit, where others have the number of a spell.
+/// It's from the captures, and from the client of September 2013
+/// (`CEnchantmentRegistry::OnCooldown` in Mag-nus/acclient-AI-RE at 6d74cf5).
+const COOLDOWN: u16 = 0x8000;
 
 fn first_layer() -> u16 {
     FIRST_LAYER
@@ -234,6 +240,25 @@ impl Enchantment {
             let begun = until.saturating_sub(self.duration);
             age < until && begun <= age.saturating_add(1)
         })
+    }
+
+    /// What keeps a character that has been played for `age` seconds from using items with this
+    /// cooldown again. It isn't a spell, but clients get it like one.
+    pub(crate) fn cooldown(number: u16, seconds: u32, character: u32, age: u32) -> Self {
+        Self {
+            spell: COOLDOWN | number,
+            layer: first_layer(),
+            category: SpellCategory::Cooldown as u16,
+            power: 0,
+            caster: character,
+            duration: seconds,
+            until: Some(age.saturating_add(seconds)),
+            change: Change {
+                kind: EnchantmentTypeFlags::COOLDOWN.bits(),
+                key: 0,
+                points: 0.0,
+            },
+        }
     }
 
     /// A spell of an item that someone wears. It has no end of its own.
@@ -318,6 +343,9 @@ pub struct Enchantments {
     /// knows them.
     #[serde(skip)]
     worn: Vec<Enchantment>,
+    /// At most one for each number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cooldowns: Vec<Enchantment>,
 }
 
 impl Enchantments {
@@ -341,6 +369,7 @@ impl Enchantments {
             vitae: 0,
             spells: cast,
             worn: own,
+            cooldowns: Vec::new(),
         }
     }
 
@@ -377,6 +406,22 @@ impl Enchantments {
         (new, standing)
     }
 
+    pub(crate) fn cooldowns(&self) -> &[Enchantment] {
+        &self.cooldowns
+    }
+
+    /// Begin a cooldown.
+    pub(crate) fn cool_down(&mut self, new: Enchantment) {
+        self.cooldowns.retain(|it| it.spell != new.spell);
+        self.cooldowns.push(new);
+    }
+
+    /// When the cooldown with this number is over, as in `Enchantment::until`.
+    pub(crate) fn cooldown_end(&self, number: u16) -> Option<u32> {
+        let mut cooldowns = self.cooldowns.iter();
+        cooldowns.find(|it| it.spell == COOLDOWN | number)?.until
+    }
+
     /// Begin a spell of an item that the character puts on. Returns the same as `add`.
     pub(crate) fn wear(&mut self, mut new: Enchantment) -> (Enchantment, Standing) {
         new.layer = self.next_layer(new.spell);
@@ -409,11 +454,14 @@ impl Enchantments {
         top.saturating_add(1)
     }
 
-    /// Take away the spells that ran out by the time that the character has been played
+    /// Take away the spells and cooldowns that ran out by the time that the character has been played
     /// for `age` seconds. Returns them.
     pub(crate) fn expire(&mut self, age: u32) -> Vec<Enchantment> {
         let has_ended = |it: &mut Enchantment| it.until.is_some_and(|until| until <= age);
-        self.spells.extract_if(.., has_ended).collect()
+        let spells = self.spells.extract_if(.., has_ended);
+        spells
+            .chain(self.cooldowns.extract_if(.., has_ended))
+            .collect()
     }
 
     /// Only those for which `Enchantment::is_there` is true then.
@@ -423,16 +471,18 @@ impl Enchantments {
             vitae: self.vitae,
             spells: self.spells.iter().filter(is_there).cloned().collect(),
             worn: self.worn.clone(),
+            cooldowns: self.cooldowns.iter().filter(is_there).cloned().collect(),
         }
     }
 
-    /// When the next spell runs out, as in `Enchantment::until`.
+    /// When the next spell or cooldown runs out, as in `Enchantment::until`.
     pub(crate) fn next_end(&self) -> Option<u32> {
-        self.spells.iter().filter_map(|it| it.until).min()
+        let all = self.spells.iter().chain(&self.cooldowns);
+        all.filter_map(|it| it.until).min()
     }
 
     /// The character dies, which ends all spells that would have ended some time, but
-    /// leaves the vitae and the spells of items. Retail's client did the same by itself, and
+    /// leaves the vitae, the spells of items and the cooldowns. Retail's client did the same by itself, and
     /// in the captures, those of items weren't sent again until someone put these on again.
     /// Returns whether it ended any.
     pub(crate) fn purge(&mut self) -> bool {
@@ -907,6 +957,26 @@ mod tests {
         assert_eq!(enchantments.vitae(), 100);
         assert_eq!(enchantments.max_vital(100), 5);
         assert_eq!(enchantments.max_vital(4), 1);
+    }
+
+    #[test]
+    fn a_cooldown_is_over_after_its_time_but_not_by_dying() {
+        let mut enchantments = Enchantments::default();
+        enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 100));
+        enchantments.cool_down(Enchantment::cooldown(2, 60, 1, 100));
+        let ends = |it: &Enchantments| [3, 2, 1].map(|number| it.cooldown_end(number));
+        assert_eq!(ends(&enchantments), [Some(130), Some(160), None]);
+        // It isn't a spell.
+        assert_eq!(enchantments.spells().count(), 0);
+        assert!(!enchantments.purge());
+        enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 110));
+        assert_eq!(enchantments.next_end(), Some(140));
+        assert_eq!(ends(&enchantments.at(140)), [None, Some(160), None]);
+        assert!(enchantments.expire(139).is_empty());
+        let ended = enchantments.expire(140);
+        let ended: Vec<_> = ended.iter().map(|it| (it.spell, it.layer)).collect();
+        assert_eq!(ended, [(0x8003, 1)]);
+        assert_eq!(ends(&enchantments), [None, Some(160), None]);
     }
 
     #[test]

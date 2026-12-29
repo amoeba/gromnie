@@ -175,15 +175,17 @@ pub(super) fn with_floats(
     }
 }
 
-/// The same with this bool too, if there are none yet.
-pub(super) fn with_bool(
+/// The same with these bools too, if there are none yet.
+pub(super) fn with_more_bools(
     answer: ItemSetAppraiseInfo,
-    key: PropertyBool,
-    value: bool,
+    bools: Vec<(PropertyBool, bool)>,
 ) -> ItemSetAppraiseInfo {
+    if bools.is_empty() {
+        return answer;
+    }
     ItemSetAppraiseInfo {
         flags: answer.flags | BOOL_PROPERTIES,
-        bool_properties: Some(table(BOOL_BUCKETS, [(key, value)])),
+        bool_properties: Some(table(BOOL_BUCKETS, bools)),
         ..answer
     }
 }

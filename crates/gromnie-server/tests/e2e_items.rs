@@ -56,11 +56,12 @@ async fn enter(client: &GromnieClient, name: &str, count: usize) -> Vec<(String,
 }
 
 /// What Ari starts with, who is Aluvian.
-const FIRST_ITEMS: [(&str, u16); 6] = [
+const FIRST_ITEMS: [(&str, u16); 7] = [
     ("Sack", 1),
     ("Pyreal", 10_000),
     ("Ust", 1),
     ("Pathwarden Token", 1),
+    ("Blackmoor's Favor", 1),
     ("Bread", 1),
     ("Letter From Home", 1),
 ];

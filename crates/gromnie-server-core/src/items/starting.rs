@@ -18,6 +18,9 @@ pub(crate) const LETTER_FROM_VIAMONT: u32 = 30987;
 pub(crate) const LETTER_TO_A_SHADOW: u32 = 43019;
 pub(crate) const LETTER_TO_A_GEARKNIGHT: u32 = 43018;
 
+/// A gem that casts a spell. A few had Asheron's Benediction instead.
+pub(crate) const BLACKMOORS_FAVOR: u32 = 31000;
+
 pub(crate) const HEALING_TISSUE: u32 = 43701;
 pub(crate) const ACIDIC_INFUSION: u32 = 43634;
 
@@ -63,7 +66,7 @@ const FLOUR: u32 = 4761;
 ///
 /// TODO: What the server doesn't support yet:
 /// - the Calling Stone, which was only for someone in the Training Academy
-/// - Blackmoor's Favor or Asheron's Benediction, which is a gem that casts a spell
+/// - Asheron's Benediction, which a few had instead of Blackmoor's Favor
 /// - what Fletching, Alchemy, Summoning and Void Magic came with
 /// - the tools for the armor of Gearknights
 /// - what Olthoi spit with: Salivatory Goo and Saliva Invigorators
@@ -85,6 +88,7 @@ pub(crate) fn starting(heritage: u32, skills: &Skills) -> Vec<NewItem> {
         NewItem::new(PYREAL, 10_000),
         one(UST),
         one(PATHWARDEN_TOKEN),
+        one(BLACKMOORS_FAVOR),
     ];
     items.extend(from_home(&heritage).iter().copied().map(one));
 

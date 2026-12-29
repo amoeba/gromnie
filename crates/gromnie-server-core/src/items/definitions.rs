@@ -18,13 +18,13 @@ use asheron_rs::enums::{
 use serde::Deserialize;
 
 use super::starting::{
-    ACIDIC_INFUSION, HEALING_TISSUE, LETTER_FROM_ALUVIA, LETTER_FROM_GHARUN, LETTER_FROM_THE_SHO,
-    LETTER_FROM_VIAMONT, LETTER_TO_A_GEARKNIGHT, LETTER_TO_A_SHADOW, ROUND_SHIELD,
-    TRAINING_BASTONE, TRAINING_BATTLE_AXE, TRAINING_BROAD_SWORD, TRAINING_BUDIAQ, TRAINING_CESTUS,
-    TRAINING_CLUB, TRAINING_DABUS, TRAINING_DAGGER, TRAINING_DIRK, TRAINING_HAND_AXE,
-    TRAINING_HANDWRAPS, TRAINING_KEN, TRAINING_KNIFE, TRAINING_KNUCKLES, TRAINING_MACE,
-    TRAINING_SHORT_SWORD, TRAINING_SPADONE, TRAINING_SPEAR, TRAINING_STAFF, TRAINING_STICK,
-    TRAINING_TRIDENT, TRAINING_TUNGI, VIAMONT_TOAST,
+    ACIDIC_INFUSION, BLACKMOORS_FAVOR, HEALING_TISSUE, LETTER_FROM_ALUVIA, LETTER_FROM_GHARUN,
+    LETTER_FROM_THE_SHO, LETTER_FROM_VIAMONT, LETTER_TO_A_GEARKNIGHT, LETTER_TO_A_SHADOW,
+    ROUND_SHIELD, TRAINING_BASTONE, TRAINING_BATTLE_AXE, TRAINING_BROAD_SWORD, TRAINING_BUDIAQ,
+    TRAINING_CESTUS, TRAINING_CLUB, TRAINING_DABUS, TRAINING_DAGGER, TRAINING_DIRK,
+    TRAINING_HAND_AXE, TRAINING_HANDWRAPS, TRAINING_KEN, TRAINING_KNIFE, TRAINING_KNUCKLES,
+    TRAINING_MACE, TRAINING_SHORT_SWORD, TRAINING_SPADONE, TRAINING_SPEAR, TRAINING_STAFF,
+    TRAINING_STICK, TRAINING_TRIDENT, TRAINING_TUNGI, VIAMONT_TOAST,
 };
 use super::store::{quote, table};
 use super::{BOTH_HANDS, MUDSLINGER_TOKEN, PATHWARDEN_KEY, PATHWARDEN_TOKEN, TASTY_PUDDING};
@@ -127,13 +127,20 @@ pub struct Definition {
     /// How often it can be used, if that uses it up bit by bit. How often each still
     /// can is in `Stack`.
     pub max_uses: Option<u16>,
+    /// Items with the same number can't be used for this many seconds after one of them was,
+    /// see `connection::gems`. So far, that only works for gems that cast a spell.
+    pub cooldown_id: Option<u16>,
+    pub cooldown: Option<f32>,
+    /// 1 if using it doesn't use it up, which players see when they examine it.
+    pub unlimited_use: Option<u8>,
     /// What a healing kit adds to the skill of whoever uses it, and by how much it
     /// multiplies what they heal: see `healing`.
     pub healing_bonus: Option<u32>,
     pub healing_factor: Option<f32>,
     /// What a lockpick adds to the skill of whoever uses it. `None` if it isn't one.
     pub lockpick_bonus: Option<u32>,
-    /// The number of the spell that using it teaches: see `spells`.
+    /// The number of the spell that using it teaches, if it's a scroll, or casts, if it's a
+    /// gem: see `spells`, `teaches` and `casts`.
     pub spell: Option<u16>,
     /// The numbers of the spells that it casts on whoever wears it or on itself, with
     /// spaces between them, in the order in which players see them.
@@ -219,7 +226,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 76] = [
+const COLUMNS: [(&str, Column); 79] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -258,6 +265,9 @@ const COLUMNS: [(&str, Column); 76] = [
     ("restores", Column::OptionalNumber),
     ("use_sound", Column::OptionalNumber),
     ("max_uses", Column::OptionalAmount),
+    ("cooldown_id", Column::OptionalShort),
+    ("cooldown", Column::OptionalLength),
+    ("unlimited_use", Column::OptionalCapacity),
     ("healing_bonus", Column::OptionalNumber),
     ("healing_factor", Column::OptionalLength),
     ("lockpick_bonus", Column::OptionalNumber),
@@ -391,6 +401,26 @@ impl Definition {
         self.items_capacity.is_some() || self.behavior & REQUIRES_PACK_SLOT != 0
     }
 
+    /// The number of the spell that using it teaches, if it's a scroll.
+    pub(crate) fn teaches(&self) -> Option<u16> {
+        self.spell.filter(|_| self.kind != ItemType::GEM.bits())
+    }
+
+    /// The number of the spell that using it casts, if it's a gem.
+    ///
+    /// TODO: Those that are used up.
+    pub(crate) fn casts(&self) -> Option<u16> {
+        let is_eternal = self.unlimited_use == Some(1);
+        self.spell
+            .filter(|_| self.kind == ItemType::GEM.bits() && is_eternal)
+    }
+
+    /// The number of the cooldown that using it starts, and how many seconds that takes.
+    pub(crate) fn cooldown(&self) -> Option<(u16, u32)> {
+        let seconds = self.cooldown?.round() as u32;
+        self.cooldown_id.zip(Some(seconds).filter(|it| *it > 0))
+    }
+
     /// The numbers of its spells, see `spells`.
     pub(crate) fn spells(&self) -> Vec<u16> {
         let numbers = self.spells.iter().flat_map(|it| it.split_whitespace());
@@ -505,6 +535,9 @@ impl Definition {
             number(self.restores),
             number(self.use_sound),
             number(self.max_uses.map(Into::into)),
+            number(self.cooldown_id.map(Into::into)),
+            length(self.cooldown),
+            number(self.unlimited_use.map(Into::into)),
             number(self.healing_bonus),
             length(self.healing_factor),
             number(self.lockpick_bonus),
@@ -609,6 +642,9 @@ pub(crate) fn temporary() -> Vec<Definition> {
         restores: None,
         use_sound: None,
         max_uses: None,
+        cooldown_id: None,
+        cooldown: None,
+        unlimited_use: None,
         healing_bonus: None,
         healing_factor: None,
         lockpick_bonus: None,
@@ -3326,6 +3362,25 @@ pub(crate) fn temporary() -> Vec<Definition> {
                         0x0200_0A0E,
                     )
                 },
+            )
+        },
+        Definition {
+            kind: ItemType::GEM.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            value: 0,
+            burden: 0,
+            max_stack: 1,
+            hooks: Some(on_walls_and_ground.bits()),
+            spell: Some(3811),
+            cooldown_id: Some(3),
+            cooldown: Some(30.0),
+            unlimited_use: Some(1),
+            ..kept(
+                "A gift from the late Antius Blackmoor and his Page in Arwic. This gem is eternal. You can use it as often as you like.",
+                food(BLACKMOORS_FAVOR, "Blackmoor's Favor", None, 0x4D8D, 0x0200_0179),
             )
         },
         // The text is from ACE's world data (v0.9.296), as nobody examined one in the

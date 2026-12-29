@@ -1,0 +1,264 @@
+//! Integration tests for gems that cast a spell on whoever uses them. The messages, their
+//! order, the texts and all numbers are from retail captures of January 2017, where
+//! Blackmoor's Favor was used 1,187 times.
+
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use asheron_rs::enums::{
+    ChatFragmentType, EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipmentSet, GameAction,
+    GameEvent, PropertyBool, PropertyFloat, PropertyInt, PropertyString, S2CMessage, Sound,
+    SpellCategory, WeenieError,
+};
+use asheron_rs::gameevents::{
+    CommunicationTransientString, ItemUseDone, LoginPlayerDescription, MagicRemoveEnchantment,
+    MagicUpdateEnchantment,
+};
+use asheron_rs::messages::s2c::{
+    CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
+};
+use asheron_rs::types::{Enchantment, ObjectId};
+use common::allegiance::events;
+use common::examining::{appraise, examine};
+use common::items::*;
+use common::*;
+use gromnie_server_core::store::Store;
+
+const BLACKMOORS_FAVOR: u32 = 31000;
+/// The spell of the same name
+const FAVOR: u16 = 3811;
+/// What clients call a cooldown: 0x8000, and the number that such items share.
+const COOLDOWN: u16 = 0x8003;
+/// `ShieldUpGrey` in ACE's `PlayScript`
+const FAVOR_EFFECT: i32 = 0x37;
+const APPLE: u32 = 258;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Heard {
+    /// A spell or a cooldown, and how many seconds it lasts and has lasted
+    Begins(u16, f64, f64),
+    Ends(u16),
+    Says(ChatFragmentType, String),
+    Status(String),
+    Sounds(u32, Sound),
+    Shows(u32, i32, f32),
+    Done(WeenieError),
+}
+use Heard::*;
+
+fn check(enchantment: &Enchantment, me: u32) {
+    let (category, power, kind, points) = match enchantment.id.id.0 {
+        FAVOR => (
+            SpellCategory::ACTDPurchaseRewardSpell,
+            100,
+            EnchantmentTypeFlags::from_bits_retain(0x0200_A080),
+            50.0,
+        ),
+        COOLDOWN => (
+            SpellCategory::Cooldown,
+            0,
+            EnchantmentTypeFlags::COOLDOWN,
+            0.0,
+        ),
+        other => panic!("{other}"),
+    };
+    assert_eq!(enchantment.id.layer, 1);
+    assert_eq!(enchantment.spell_category, category);
+    assert_eq!(enchantment.power_level, power);
+    assert_eq!(enchantment.caster_id, ObjectId(me));
+    let degrades = (enchantment.degrade_modifier, enchantment.degrade_limit);
+    assert_eq!(degrades, (0.0, -666.0));
+    assert_eq!(enchantment.equipment_set, Some(EquipmentSet::None));
+    let change = &enchantment.stat_mod;
+    assert_eq!((change.type_, change.key, change.value), (kind, 0, points));
+}
+
+/// What the player is told about using something. Everything else is left out.
+fn told(received: &[Received], me: u32) -> Vec<Heard> {
+    let one = |(opcode, payload): &Received| {
+        let is = |message: S2CMessage| *opcode == message as u32;
+        if is(S2CMessage::CommunicationTextboxString) {
+            let text: CommunicationTextboxString = read(payload);
+            return Some(Says(text.type_, text.text));
+        }
+        if is(S2CMessage::EffectsSoundEvent) {
+            let sound: EffectsSoundEvent = read(payload);
+            return Some(Sounds(sound.object_id.0, sound.sound_type));
+        }
+        if is(S2CMessage::EffectsPlayScriptType) {
+            let effect: EffectsPlayScriptType = read(payload);
+            return Some(Shows(effect.object_id.0, effect.script_type, effect.speed));
+        }
+        if *opcode != GAME_EVENT {
+            return None;
+        }
+        let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+        let is = |other: GameEvent| event == other as u32;
+        let content = &payload[12..];
+        if is(GameEvent::MagicUpdateEnchantment) {
+            let it = read::<MagicUpdateEnchantment>(content).enchantment;
+            check(&it, me);
+            Some(Begins(it.id.id.0, it.duration, -it.start_time))
+        } else if is(GameEvent::MagicRemoveEnchantment) {
+            let id = read::<MagicRemoveEnchantment>(content).spell_id;
+            assert_eq!(id.layer, 1);
+            Some(Ends(id.id.0))
+        } else if is(GameEvent::CommunicationTransientString) {
+            let status = read::<CommunicationTransientString>(content);
+            Some(Status(status.message))
+        } else if is(GameEvent::ItemUseDone) {
+            Some(Done(read::<ItemUseDone>(content).failure_type))
+        } else {
+            None
+        }
+    };
+    received.iter().filter_map(one).collect()
+}
+
+fn use_it(id: u32) -> Vec<u8> {
+    action(GameAction::InventoryUseEvent, &[id])
+}
+
+fn loaded() -> Vec<u8> {
+    let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+    game_action(loaded, &[])
+}
+
+async fn play(test: &Test) -> Player {
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.pushed();
+    ari
+}
+
+fn casts(me: u32, suffix: &str) -> Vec<Heard> {
+    let text = format!("You cast Blackmoor’s Favor on yourself{suffix}");
+    vec![
+        Begins(COOLDOWN, 30.0, 0.0),
+        Begins(FAVOR, 86_400.0, 0.0),
+        Says(ChatFragmentType::Magic, text),
+        Done(WeenieError::None),
+        Shows(me, FAVOR_EFFECT, 0.0),
+    ]
+}
+
+fn wait_for(seconds: u32) -> Vec<Heard> {
+    let text = format!("You cannot use that item again for {seconds} seconds!");
+    vec![Status(text), Done(WeenieError::None)]
+}
+
+#[tokio::test]
+async fn a_gem_casts_its_spell_on_whoever_uses_it_and_stays() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let gem = test.give(BLACKMOORS_FAVOR, 1).await;
+    let before = test.has().await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    let mut ari = play(&test).await;
+    bo.pushed();
+
+    let received = ari.send(use_it(gem)).await;
+    assert_eq!(told(&received, me), casts(me, ""));
+    assert_eq!(test.has().await, before);
+    let stats = test.store.inner.get_stats(me).await.unwrap().unwrap();
+    assert_ne!(stats.enchantments, Default::default());
+    // Others only see the effect.
+    assert_eq!(told(&bo.pushed(), me), [Shows(me, FAVOR_EFFECT, 0.0)]);
+}
+
+#[tokio::test]
+async fn a_gem_has_to_wait_until_its_cooldown_is_over() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let gem = test.give(BLACKMOORS_FAVOR, 1).await;
+    let mut ari = play(&test).await;
+    ari.send(use_it(gem)).await;
+    assert_eq!(told(&ari.send(use_it(gem)).await, me), wait_for(30));
+    test.server.wait_millis(9_500);
+    // 20.5 seconds are left.
+    assert_eq!(told(&ari.send(use_it(gem)).await, me), wait_for(21));
+    test.server.wait_millis(20_000);
+    assert_eq!(told(&ari.send(use_it(gem)).await, me), wait_for(1));
+
+    test.server.wait(1);
+    let ends = [Ends(COOLDOWN), Sounds(me, Sound::SpellExpire)];
+    assert_eq!(told(&ari.woken().await, me), ends);
+    let again = casts(me, ", refreshing Blackmoor’s Favor");
+    assert_eq!(told(&ari.send(use_it(gem)).await, me), again);
+}
+
+/// In the captures, that was so all three times. ACE does the same.
+#[tokio::test]
+async fn using_a_gem_while_busy_only_starts_the_cooldown() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let gem = test.give(BLACKMOORS_FAVOR, 1).await;
+    let apple = test.give(APPLE, 1).await;
+    let mut ari = play(&test).await;
+    ari.send(use_it(apple)).await;
+    let received = ari.send(use_it(gem)).await;
+    let expected = [Begins(COOLDOWN, 30.0, 0.0), Done(WeenieError::YoureTooBusy)];
+    assert_eq!(told(&received, me), expected);
+}
+
+#[tokio::test]
+async fn a_cooldown_goes_on_after_the_player_comes_back() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let gem = test.give(BLACKMOORS_FAVOR, 1).await;
+    let mut ari = play(&test).await;
+    ari.send(use_it(gem)).await;
+    test.server.wait(10);
+    ari.log_off().await;
+    test.server.wait(1_000);
+    let received = ari.enter(me).await;
+    let login = events(&received, GameEvent::LoginPlayerDescription as u32);
+    let description: LoginPlayerDescription = read(&login[0]);
+    let registry = description.qualities.enchantments.unwrap();
+    assert!(registry.flags.contains(EnchantmentRegistryFlags::COOLDOWNS));
+    let cooldowns = registry.cooldowns.unwrap().list;
+    let [cooldown] = &cooldowns[..] else {
+        panic!("{cooldowns:?}");
+    };
+    check(cooldown, me);
+    assert_eq!(cooldown.duration, 30.0);
+    // It doesn't go on while the character isn't in the world, like all spells here.
+    assert!(
+        (-11.0..=-9.0).contains(&cooldown.start_time),
+        "{cooldown:?}"
+    );
+    let spells = registry.creature_spells.unwrap().list;
+    assert_eq!(spells.len(), 1);
+    check(&spells[0], me);
+}
+
+/// All 60 examinations in the captures showed this.
+#[tokio::test]
+async fn examining_the_gem_shows_its_spell_and_its_cooldown() {
+    let test = Test::new().await;
+    let gem = test.give(BLACKMOORS_FAVOR, 1).await;
+    let mut ari = play(&test).await;
+    let seen = examine(&mut ari, gem).await;
+    let ints = [
+        (PropertyInt::Bonded, 1),
+        (PropertyInt::Attuned, 1),
+        (PropertyInt::Value, 0),
+        (PropertyInt::EncumbranceVal, 0),
+        (PropertyInt::SharedCooldown, 3),
+    ];
+    assert_eq!(
+        seen.ints,
+        ints.map(|(key, value)| (key as u32, value)).into()
+    );
+    let floats = [(PropertyFloat::CooldownDuration as u32, 30.0)];
+    assert_eq!(seen.floats, floats.into());
+    let text = "A gift from the late Antius Blackmoor and his Page in Arwic. This gem is eternal. You can use it as often as you like.";
+    let strings = [(PropertyString::LongDesc as u32, text.to_string())];
+    assert_eq!(seen.strings, strings.into());
+    assert_eq!(seen.spells, [FAVOR]);
+    let bools = appraise(&mut ari, gem).await.bool_properties.unwrap().table;
+    let bools: Vec<_> = bools.into_iter().collect();
+    assert_eq!(bools, [(PropertyBool::UnlimitedUse, true)]);
+}

@@ -26,6 +26,7 @@ const SACK: u32 = 166;
 const APPLE: u32 = 258;
 const BREAD: u32 = 259;
 const PYREAL: u32 = 273;
+const FAVOR: u32 = 31000;
 const TOAST: u32 = 4745;
 const UST: u32 = 20646;
 const TOKEN: u32 = 33613;
@@ -71,7 +72,13 @@ async fn extra(heritage: HeritageGroup, skills: &'static [(u32, u32)]) -> Vec<(u
 
 #[tokio::test]
 async fn everyone_starts_with_money_and_what_their_people_have() {
-    let everyone = [(SACK, 1), (PYREAL, 10_000), (UST, 1), (TOKEN, 1)];
+    let everyone = [
+        (SACK, 1),
+        (PYREAL, 10_000),
+        (UST, 1),
+        (TOKEN, 1),
+        (FAVOR, 1),
+    ];
     for (heritage, own) in [
         (HeritageGroup::Aluvian, vec![(BREAD, 1), (30988, 1)]),
         (HeritageGroup::Gharundim, vec![(BREAD, 1), (30986, 1)]),
