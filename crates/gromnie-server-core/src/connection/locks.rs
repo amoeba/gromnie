@@ -59,7 +59,7 @@ impl Connection {
         let Some(skill) = lockpicks::skill(&stats) else {
             return Some(Err(WeenieError::YouArentTrainedInLockpicking));
         };
-        let lock = self.presence.as_ref()?.lock_of(on);
+        let lock = self.presence.as_ref()?.lock_of((self.now_fn)(), on);
         Some(lock.map(|lock| Attempt {
             inventory,
             skill: skill.saturating_add(bonus),

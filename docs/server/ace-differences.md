@@ -110,6 +110,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Using a lockpick on something that isn't locked | It tries to lock it: 3 times that worked, and 6 that didn't | Refused with the error 0x4AF (`LockAlreadyUnlocked`) | `WorldObjects/Lock.cs`, `Unlock` | #579 |
 | Stamina for using a lockpick | 2 in 717 of 787 tries, and 3 in the others | None | The same | #579 |
 | Picking a lock with a resistance of 9999 | Players can try, which takes a use of the lockpick: 2 of 2, and 29 of 29 for 5000 | Refused with the error 0x4B0 (`YouCannotLockOrUnlockThat`) | The same, `IsPickable` | #579 |
+| Weaken Lock on a lock with a resistance of 9999 | Works: Incantation of Weaken Lock made one 9749, the only time that the captures show it | Changes nothing from 9999 on | The same, `GetResistLockpick` | #612 |
 | Examining a door or a chest that isn't locked | Shows its resistance and the chance to pick it too | Leaves out both | `Network/Structure/AppraiseInfo.cs` | #579 |
 | When the account can buy a house again | Known to all of its characters: in 97 logins, one was told of a later purchase than its own, right after it had entered | Kept for each character. Another one of the account neither waits nor hears about it | `WorldObjects/Player_House.cs`, `HandleActionBuyHouse` | #472 |
 | Reaching the limit of hooks in use, and getting below it | The empty hooks are hidden (15 of 15 times), and shown again (21 of 21) | Only the texts about the limit | `WorldObjects/Player_Inventory.cs`, `DoHandleActionPutItemInContainer` | #506 |

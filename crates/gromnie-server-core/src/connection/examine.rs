@@ -479,8 +479,8 @@ impl Connection {
                 }
                 None => {
                     let contents = self.weigh_contents(&fixture, &tenancy).await;
-                    let chance = self.chance_to_pick(&fixture).await;
-                    describe_examined(&fixture, door, &tenancy, contents, chance)
+                    let lock = self.examine_lock(&fixture).await;
+                    describe_examined(&fixture, door, &tenancy, contents, lock)
                 }
             },
         };
@@ -489,15 +489,15 @@ impl Connection {
         self.build_ordered_game_event(id, GameEvent::ItemSetAppraiseInfo as u32, &payload)
     }
 
-    /// How likely the player is to pick the lock of this, in percent. 0 if it has none, or if
-    /// that fails.
-    async fn chance_to_pick(&self, fixture: &Fixture) -> u32 {
-        let Some(resistance) = fixture.lock() else {
-            return 0;
-        };
+    /// How hard it is to pick the lock of this, and how likely the player is to do it, in percent.
+    /// That's 0 if it fails to load what they can. `None` if it has no lock.
+    async fn examine_lock(&self, fixture: &Fixture) -> Option<[u32; 2]> {
+        let presence = self.presence.as_ref()?;
+        let resistance = presence.resistance_of((self.now_fn)(), fixture)?;
         let (character, _) = self.actor_identity();
         let stats = self.load_stats(character).await;
-        stats.map_or(0, |stats| lockpicks::shown_chance(&stats, resistance))
+        let chance = stats.map_or(0, |stats| lockpicks::shown_chance(&stats, resistance));
+        Some([resistance, chance])
     }
 
     /// How much what's in it weighs, if it's the chest of a house. What's left in one that

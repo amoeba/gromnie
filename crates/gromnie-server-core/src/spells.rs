@@ -89,10 +89,11 @@ pub struct SpellRecord {
     /// For how many seconds.
     pub lasts: u32,
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
-    /// number, for an attribute that of `AttributeId`, for the damage and the speed of a weapon,
-    /// that of `PropertyInt`, such as `WeaponAuraDamage`, and for what a weapon adds to attacks
-    /// and Melee Defense, what a wand adds to spells and Mana Conversion, a resistance, how fast
-    /// health comes back or how much experience someone earns, that of `PropertyFloat`.
+    /// number, for an attribute that of `AttributeId`, for the damage and the speed of a weapon
+    /// and how hard a lock is to pick, that of `PropertyInt`, such as `WeaponAuraDamage`, and for
+    /// what a weapon adds to attacks and Melee Defense, what a wand adds to spells and Mana
+    /// Conversion, a resistance, how fast health comes back or how much experience someone earns,
+    /// that of `PropertyFloat`.
     pub stat: u32,
     pub stat_key: u32,
     /// How much it adds, or takes if it's below 0. Or what it multiplies by. For experience,
@@ -142,16 +143,19 @@ pub(crate) enum SpellEffect {
     /// the portal of that tie does.
     SummonFirstPortal = 18,
     SummonSecondPortal = 19,
+    /// Changes how hard the lock of a door or a chest is to pick, for some time.
+    EnchantLock = 20,
 }
 
 /// The number of the last `SpellEffect`.
-pub(crate) const LAST_EFFECT: u32 = SpellEffect::SummonSecondPortal as u32;
+pub(crate) const LAST_EFFECT: u32 = SpellEffect::EnchantLock as u32;
 
 /// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
 /// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
 /// `EnchantUpOrange`, `EnchantUpYellow`, `EnchantUpGreen`, `EnchantUpPurple`,
+/// `EnchantDownOrange`,
 /// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red`, `SwapHealth_Yellow_To_Blue` and
 /// `EnchantUpWhite` in
 /// ACE's `PlayScript`. asheron-rs has no names for these.
@@ -176,6 +180,7 @@ const SHIELD_UP_GREY: u32 = 0x37;
 const SHIELD_DOWN_GREY: u32 = 0x38;
 const ENCHANT_UP_RED: u32 = 0x39;
 const ENCHANT_UP_ORANGE: u32 = 0x3B;
+const ENCHANT_DOWN_ORANGE: u32 = 0x3C;
 const ENCHANT_UP_YELLOW: u32 = 0x3D;
 const ENCHANT_UP_GREEN: u32 = 0x3F;
 const ENCHANT_UP_PURPLE: u32 = 0x43;
@@ -224,6 +229,11 @@ impl SpellEffect {
         )
     }
 
+    /// Whether it's for things such as doors and portals, and not for creatures.
+    pub(crate) fn is_for_objects(self) -> bool {
+        self.is_tie() || self == Self::EnchantLock
+    }
+
     /// Whether it does any player good.
     pub(crate) fn helps_others(self) -> bool {
         matches!(self, Self::RestoreOther | Self::StrengthenOther)
@@ -234,7 +244,7 @@ impl SpellRecord {
     /// What casting it does, and how that looks. `None` if no player can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         use SpellEffect::{
-            Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
+            Bolt, DrainHealth, DrainStamina, EnchantLock, EnchantOther, EnchantSelf, Harm, MoveOwn,
             RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
             RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal, TieFirstPortal,
             TieLifestone, TieSecondPortal,
@@ -258,6 +268,7 @@ impl SpellRecord {
             RecallLastPortal,
             SummonFirstPortal,
             SummonSecondPortal,
+            EnchantLock,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -271,6 +282,7 @@ impl SpellRecord {
                 is_known && self.lasts > 0
             }
             EnchantOther => self.change().works_on_monsters() && self.lasts > 0,
+            EnchantLock => self.change().is_of_lock() && self.lasts > 0,
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
             Harm | DrainHealth => true,
@@ -504,7 +516,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 84] {
+pub fn temporary() -> [SpellRecord; 87] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -596,6 +608,9 @@ pub fn temporary() -> [SpellRecord; 84] {
         (1614, "Aura of Blood Drinker Self IV", Item, Trained),
         (1475, "Aura of Hermetic Link Self I", Item, Trained),
         (3253, "Aura of Spirit Drinker Self I", Item, Trained),
+        (1575, "Strengthen Lock I", Item, Trained),
+        (1581, "Weaken Lock I", Item, Trained),
+        (1586, "Weaken Lock VI", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -651,7 +666,7 @@ pub fn temporary() -> [SpellRecord; 84] {
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
-        Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
+        Bolt, DrainHealth, DrainStamina, EnchantLock, EnchantOther, EnchantSelf, Harm, MoveOwn,
         RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
         RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal, TieFirstPortal,
         TieLifestone, TieSecondPortal,
@@ -967,6 +982,42 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             ..recalling(effect, words, spell)
         }
     };
+    // The times are medians of 41 casts of Item Enchantment at level I with this gesture. Those of
+    // Weaken Lock at levels VI to VIII fit: 0.6 to 0.7 after the gesture for the scarab, and then
+    // 0.97 to 1.
+    let on_lock =
+        |words: &str, category: SpellCategory, script, points, lasts, spell| SpellRecord {
+            effect: EnchantLock as u32,
+            mana: 10,
+            loss: 0.01,
+            power: 1,
+            range: 25.0,
+            words: words.into(),
+            gesture: Command::MagicEnchantItem as u32,
+            lands: 0.59,
+            recovers: 0.98,
+            script,
+            category: category as u16,
+            lasts,
+            stat: (EnchantmentTypeFlags::INT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE)
+                .bits(),
+            stat_key: PropertyInt::ResistLockpick as u32,
+            points,
+            ..spell
+        };
+    let weaken_lock = |points, lasts, spell| {
+        let category = SpellCategory::LockpickResistanceLowering;
+        on_lock(
+            "Equin Aeti",
+            category,
+            ENCHANT_DOWN_ORANGE,
+            points,
+            lasts,
+            spell,
+        )
+    };
     let like = |id| SpellRecord {
         id: spell.id,
         ..castable(SpellRecord {
@@ -1277,6 +1328,24 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 ),
             )
         },
+        // Nobody cast this one in the captures. It's from the client's table and ACE World.
+        1575 => on_lock(
+            "Malar Aeti",
+            SpellCategory::LockpickResistanceRaising,
+            ENCHANT_UP_ORANGE,
+            10.0,
+            780,
+            spell,
+        ),
+        1581 => weaken_lock(-10.0, 60, spell),
+        1586 => {
+            let spell = SpellRecord {
+                mana: 60,
+                power: 250,
+                ..weaken_lock(-150.0, 210, spell)
+            };
+            of_level(6, spell)
+        }
         IMPENETRABILITY => SpellRecord {
             scarab: 2,
             script: ENCHANT_UP_WHITE,

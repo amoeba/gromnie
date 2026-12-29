@@ -2845,6 +2845,34 @@ pub(crate) fn temporary() -> Vec<Definition> {
             )
         },
         scroll(
+            1894,
+            "Scroll of Strengthen Lock",
+            0x3446,
+            1575,
+            "Strengthen Lock I",
+            "Increases a lock's resistance to picking by 10 points.",
+        ),
+        scroll(
+            1898,
+            "Scroll of Weaken Lock",
+            0x3446,
+            1581,
+            "Weaken Lock I",
+            "Decreases a lock's resistance to picking by 10 points.",
+        ),
+        // Only the operator can give this one so far: vendors elsewhere sold it.
+        Definition {
+            value: 1000,
+            ..scroll(
+                2902,
+                "Scroll of Weaken Lock VI",
+                0x3446,
+                1586,
+                "Weaken Lock VI",
+                "Decreases a lock's resistance to picking by 150 points.",
+            )
+        },
+        scroll(
             1785,
             "Scroll of Revitalize Self",
             0x3542,

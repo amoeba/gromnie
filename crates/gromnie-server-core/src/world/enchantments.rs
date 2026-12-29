@@ -1,5 +1,5 @@
 //! What a character can do now, with its enchantments and what it lost by dying, and
-//! the spells on monsters. `connection::enchantments` stores the former.
+//! the spells on monsters. Those on locks are in `locks`. `connection::enchantments` stores the former.
 
 use super::deaths::Earned;
 use super::fights::Fight;
@@ -12,8 +12,8 @@ use crate::fellowship::Fellow;
 use crate::skills::STRENGTH;
 use crate::spells::SpellRecord;
 
-/// When something is for a monster's enchantments: in seconds, like the age of a character.
-fn clock(time: f64) -> u32 {
+/// When something is for the enchantments of a monster or a lock: in seconds, like the age of a character.
+pub(super) fn clock(time: f64) -> u32 {
     time as u32
 }
 

@@ -102,7 +102,7 @@ pub(crate) struct Cast {
 /// What the caster reads about the target's death.
 pub(crate) type Kill = String;
 
-/// Something that isn't a creature, so that only spells that tie someone to it can be cast on it.
+/// Something that isn't a creature, so that only spells for such things can be cast on it.
 enum Object {
     Fixture(Arc<Fixture>),
     Portal(Arc<Portal>),
@@ -123,11 +123,16 @@ impl Object {
         }
     }
 
-    fn can_be_tied_to_by(&self, effect: SpellEffect) -> bool {
+    /// As in ACE, the spells for locks also work on doors and chests without one
+    /// (`VerifyNonComponentTargetType` in `Player_Magic.cs`). In the captures, someone cast one on
+    /// such a door.
+    fn is_for(&self, effect: SpellEffect) -> bool {
         match self {
-            Self::Fixture(fixture) => {
-                effect == SpellEffect::TieLifestone && fixture.kind == Kind::Lifestone
-            }
+            Self::Fixture(fixture) => match fixture.kind {
+                Kind::Lifestone => effect == SpellEffect::TieLifestone,
+                Kind::Door | Kind::Chest(_) => effect == SpellEffect::EnchantLock,
+                _ => false,
+            },
             Self::Portal(_) => matches!(
                 effect,
                 SpellEffect::TieFirstPortal | SpellEffect::TieSecondPortal
@@ -159,6 +164,8 @@ pub(crate) enum Landing {
     Enchanted,
     /// It works on this monster, next to others of its category.
     Weakened(String, Standing),
+    /// It works on this door or chest, next to others of its category.
+    EnchantedLock(String, Standing),
     /// This other player got this much of this vital.
     Helped(String, u32, &'static str),
     /// It works on this other player once `connection::enchantments` has stored it.
@@ -215,10 +222,10 @@ impl Presence {
         if is_own && (is_for_self || cast.effect.helps_others()) {
             return Ok(0.0);
         }
-        if cast.effect.is_tie()
+        if cast.effect.is_for_objects()
             && let Some(object) = self.object_in_sight(state, &here, cast.target)
         {
-            if !object.can_be_tied_to_by(cast.effect) {
+            if !object.is_for(cast.effect) {
                 return Err(Refusal::WrongTarget(object.name().into()));
             }
             if !here.is_in_range(object.position(), cast.spell.reach(cast.skill)) {
@@ -242,7 +249,7 @@ impl Presence {
                 None => WeenieError::TargetNotAcquired.into(),
             });
         };
-        if is_for_self || cast.effect.is_tie() {
+        if is_for_self || cast.effect.is_for_objects() {
             return Err(Refusal::WrongTarget(name));
         }
         // As in ACE, only the end of the spell shows whether both are killers.
@@ -356,7 +363,10 @@ impl Presence {
             sound: Sound::ResistSpell,
         };
         // It can die now.
-        let there = state.place_of(cast.target);
+        let there = state.place_of(cast.target).or_else(|| {
+            let object = self.object_in_sight(state, &here, cast.target)?;
+            Some(*object.position())
+        });
         let landing = if cast.fizzles || !is_ready || !has_mana {
             Landing::Fizzled(roll() as f32)
         } else {
@@ -395,6 +405,19 @@ impl Presence {
         self.show_effect(cast.spell.script as i32, cast.spell.intensity());
     }
 
+    /// Change how hard it is to pick a lock that the character sees. Nothing resists that. In the
+    /// captures, only chests with this name did: Chorizite Chest.
+    fn enchant_lock(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
+        let session = state.sessions.get(&self.character);
+        let here = session.map(|session| *session.body.position());
+        let Some(fixture) = here.and_then(|here| self.fixture_in_sight(&here, cast.target)) else {
+            return Landing::Failed(WeenieError::TargetNotAcquired);
+        };
+        let spells = &mut state.lock_spells;
+        let standing = spells.enchant(now, fixture.id, &cast.spell, self.character);
+        Landing::EnchantedLock(fixture.name.clone(), standing)
+    }
+
     fn work(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
         match self.angle_to_target(state, cast) {
             Ok(_) => {}
@@ -405,6 +428,7 @@ impl Presence {
             return self.help(state, now, cast);
         }
         match cast.effect {
+            SpellEffect::EnchantLock => return self.enchant_lock(state, now, cast),
             SpellEffect::TieLifestone => return self.tie_to_lifestone(state, cast.target),
             SpellEffect::TieFirstPortal => return self.tie_to_portal(state, now, cast.target, 0),
             SpellEffect::TieSecondPortal => return self.tie_to_portal(state, now, cast.target, 1),

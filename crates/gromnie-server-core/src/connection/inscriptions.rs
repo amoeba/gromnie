@@ -408,6 +408,8 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
     if let Some(spells) = spells.filter(|spells| !spells.is_empty()) {
         // Those that work on the item now come again.
+        // Not the auras of whoever holds it: in the captures, none of 24,315 weapons and wands with
+        // changed numbers listed one.
         let working = sheet.working.iter().flat_map(|it| &it.spells);
         let working = working.map(|spell| LayeredSpellId {
             layer: WORKS,
