@@ -693,6 +693,62 @@ pub(crate) fn aun_akuarea() -> LooksRecord {
     }
 }
 
+/// Holtburg's Archmage Cindrue: the same all 1,349 times in the captures.
+pub(crate) fn cindrue() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B8),
+            (24, 8, 0x1FDF),
+            (32, 8, 0x04AE),
+            (40, 24, 0x094D),
+            (64, 8, 0x05D4),
+            (72, 8, 0x0473),
+            (92, 4, 0x0451),
+            (160, 8, 0x05D4),
+            (216, 24, 0x05D4),
+        ],
+        &[
+            (0, 0x0BB0, 0x0F5C),
+            (0, 0x0CBE, 0x0F5B),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CF),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CF),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D6, 0x0F5A),
+            (9, 0x03DE, 0x0F59),
+            (10, 0x03DD, 0x02BE),
+            (13, 0x03DD, 0x02BE),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1057),
+            (16, 0x025C, 0x10A9),
+            (16, 0x02F5, 0x1080),
+        ],
+        &[
+            (0, 0x1233),
+            (1, 0x04BE),
+            (2, 0x04C4),
+            (3, 0x0479),
+            (4, 0x04BA),
+            (5, 0x04C6),
+            (6, 0x04C5),
+            (7, 0x0478),
+            (8, 0x04BC),
+            (9, 0x04B9),
+            (10, 0x04BF),
+            (11, 0x04BD),
+            (12, 0x04B7),
+            (13, 0x04C2),
+            (14, 0x04B8),
+            (15, 0x04C3),
+            (16, 0x480E),
+        ],
+    )
+}
+
 /// A Lugian of the Tukal, with a body of its own.
 pub(crate) fn novedion() -> LooksRecord {
     LooksRecord {
@@ -741,7 +797,7 @@ mod tests {
 
     /// What retail sent, in its order.
     #[test]
-    fn scriveners_and_the_gem_seller_look_as_in_retail() {
+    fn vendors_look_as_in_retail() {
         let captured = [
             (
                 item_and_war(),
@@ -798,6 +854,10 @@ mod tests {
             (
                 scrivener_of_creature(),
                 "110910117E00B0020018E31F1808BF022008D40528184C045C04E40540088C064808F405D818E705A008109800FD11104C02631010F5027210105C02AC1005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC3041000800E4805C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                cindrue(),
+                "110912117E00B8020018DF1F1808AE042008D4054008730448084D09281851045C04D405D818D405A008109800FD11104C02571010F5028010105C02A91005D803A10001D803A10006DA03CF0302DA03CF030ADD03BE020DDD03BE0209DE03590F09D6035A0F00B00B5C0F00BE0C5B0F03C00CCE0307C00CCE0304DC03CE0308DC03CE030BBD040CB7040EB8040FC3041000800E4805C60401BE0406C50402C4040ABF040DC20409B90400331203790407780404BA0408BC04000000",
             ),
             (
                 novedion(),

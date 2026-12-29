@@ -108,8 +108,8 @@ async fn the_operator_decides_what_vendors_sell() {
     let changed = ShopRecord {
         sell_rate: 1.5,
         goods: vec![
-            273, 259, 4761, 4746, 4754, 377, 378, 379, 628, 691, 20631, 15268, 15269, 15270, 15271,
-            12741, 31717, 20646, 686, 688, 513, 514, 689, 8976, 166, 258,
+            273, 259, 4761, 4746, 4754, 377, 378, 379, 628, 15268, 15269, 15270, 15271, 12741,
+            31717, 20646, 513, 514, 166, 258,
         ],
         ..first.shop.unwrap()
     };
@@ -122,6 +122,28 @@ async fn the_operator_decides_what_vendors_sell() {
         goods: vec![],
     };
     assert_eq!(shops.collect::<Vec<_>>(), [changed, empty]);
+}
+
+/// Such as in a world database from before another vendor got them.
+#[tokio::test]
+async fn vendors_lose_the_goods_that_they_do_not_have_anymore() {
+    let dir = TempDir::new("old goods");
+    let [first, ..] = temporary();
+    let is_sold = |npcs: &[NpcRecord], item| {
+        let npc = npcs.iter().find(|npc| npc.id == first.id).unwrap();
+        npc.shop.as_ref().unwrap().goods.contains(&item)
+    };
+    drop(dir.open());
+    let world = dir.world();
+    let add = "INSERT INTO vendor_goods (vendor, item, place, temporary) VALUES (?1, ?2, 9, ?3)";
+    // A Lead Scarab, and what the operator added
+    for (item, temporary) in [(691, 1), (688, 0)] {
+        world.execute(add, (first.class, item, temporary)).unwrap();
+    }
+    drop(world);
+    let npcs = npcs(&dir.open()).await;
+    assert!(!is_sold(&npcs, 691));
+    assert!(is_sold(&npcs, 688));
 }
 
 #[test]

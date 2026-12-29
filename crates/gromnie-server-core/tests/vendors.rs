@@ -7,7 +7,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{GameAction, GameEvent, ItemType};
-use asheron_rs::gameevents::VendorVendorInfo;
+use asheron_rs::gameevents::{CommunicationHearDirectSpeech, VendorVendorInfo};
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1};
 use common::allegiance::{events, words};
@@ -120,23 +120,65 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_0007, 378, "Stamina Potion", Some(75), Some(1)),
             (0x7F00_0008, 379, "Mana Potion", Some(170), Some(1)),
             (0x7F00_0009, 628, "Handy Healing Kit", Some(10), None),
-            (0x7F00_000A, 691, "Lead Scarab", Some(10), Some(1)),
-            (0x7F00_000B, 20631, "Prismatic Taper", Some(22), Some(1)),
-            (0x7F00_000C, 15268, "Foci of Enchantment", Some(500), None),
-            (0x7F00_000D, 15269, "Foci of Artifice", Some(500), None),
-            (0x7F00_000E, 15270, "Foci of Verdancy", Some(500), None),
-            (0x7F00_000F, 15271, "Foci of Strife", Some(500), None),
-            (0x7F00_0010, 12741, "Training Shortbow", Some(25), None),
-            (0x7F00_0011, 31717, "Arrow", Some(1), Some(1)),
-            (0x7F00_0012, 20646, "Ust", Some(10), None),
-            (0x7F00_0013, 686, "Copper Scarab", Some(100), Some(1)),
-            (0x7F00_0014, 688, "Silver Scarab", Some(250), Some(1)),
-            (0x7F00_0015, 513, "Plain Lockpick", Some(200), None),
-            (0x7F00_0016, 514, "Excellent Lockpick", Some(750), None),
-            (0x7F00_0017, 689, "Iron Scarab", Some(50), Some(1)),
-            (0x7F00_0018, 8976, "Holtburg Portal Gem", Some(500), Some(1)),
+            (0x7F00_000A, 15268, "Foci of Enchantment", Some(500), None),
+            (0x7F00_000B, 15269, "Foci of Artifice", Some(500), None),
+            (0x7F00_000C, 15270, "Foci of Verdancy", Some(500), None),
+            (0x7F00_000D, 15271, "Foci of Strife", Some(500), None),
+            (0x7F00_000E, 12741, "Training Shortbow", Some(25), None),
+            (0x7F00_000F, 31717, "Arrow", Some(1), Some(1)),
+            (0x7F00_0010, 20646, "Ust", Some(10), None),
+            (0x7F00_0011, 513, "Plain Lockpick", Some(200), None),
+            (0x7F00_0012, 514, "Excellent Lockpick", Some(750), None),
         ]
     );
+}
+
+/// All 197 windows in the captures had these terms, and these wares in this order, among others
+/// that don't exist here yet. This greeting came 42 times.
+#[tokio::test]
+async fn archmage_cindrue_sells_what_spells_need() {
+    let cindrue = temporary().into_iter().find(|it| it.id == 0x7A9B_4033);
+    // Here the archmage stands where players arrive.
+    let there = vendor();
+    let cindrue = NpcRecord {
+        cell: there.cell,
+        x: there.x,
+        y: there.y,
+        z: there.z,
+        ..cindrue.unwrap()
+    };
+    let (_server, mut ari) = enter(vec![cindrue.clone()]).await;
+    let received = use_object(&mut ari, cindrue.id).await;
+    let shop = shop(&received);
+    let profile = &shop.profile;
+    let kinds = ItemType::SPELL_COMPONENTS
+        | ItemType::WRITABLE
+        | ItemType::CASTER
+        | ItemType::PROMISSORY_NOTE
+        | ItemType::MANA_STONE;
+    assert_eq!(kinds.bits(), 831_488);
+    assert_eq!(profile.categories, kinds);
+    assert_eq!((profile.min_value, profile.max_value), (0, 1_000_000));
+    assert_eq!((profile.buy_price, profile.sell_price), (0.9, 1.35));
+    let goods = goods(&shop);
+    let goods = goods.iter().map(|item| {
+        let weenie = &item.weenie_description;
+        let class = weenie.weenie_class_id.0;
+        (class, weenie.name.as_str(), weenie.value.unwrap())
+    });
+    assert_eq!(
+        goods.collect::<Vec<_>>(),
+        [
+            (691, "Lead Scarab", 10),
+            (689, "Iron Scarab", 50),
+            (686, "Copper Scarab", 100),
+            (688, "Silver Scarab", 250),
+            (20631, "Prismatic Taper", 22),
+            (8976, "Holtburg Portal Gem", 500),
+        ]
+    );
+    let greeting: CommunicationHearDirectSpeech = read(&events(&received, TOLD)[0]);
+    assert_eq!(greeting.message, "Welcome! What's your pleasure today?");
 }
 
 #[tokio::test]
