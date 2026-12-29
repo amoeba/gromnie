@@ -7,7 +7,9 @@ use gromnie_server_core::monsters::{
     MonsterRecord, PartRecord, TileRecord, all, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
-use gromnie_server_core::treasure::{ChanceRecord, TreasureItemRecord, TreasureRecord};
+use gromnie_server_core::treasure::{
+    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord,
+};
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
 
@@ -201,6 +203,58 @@ async fn the_operator_can_change_what_monsters_leave() {
     );
 }
 
+/// What's different about the items of treasure, also about one that the operator added.
+#[tokio::test]
+async fn the_operator_can_change_what_treasure_is_like() {
+    let dir = TempDir::new("treasure-details");
+    let mut expected = MemoryStore::new().treasure_details().await.unwrap();
+    assert!(!expected.is_empty());
+    let store = dir.open();
+    assert_eq!(store.treasure_details().await.unwrap(), expected);
+    drop(store);
+    dir.world()
+        .execute_batch(
+            "INSERT INTO treasure_chances (list, result, chance) VALUES ('steel', 64, 1.0);
+             INSERT INTO treasure_colors (list, material, palette, chance) VALUES ('red', 64, 14, 1.0);
+             INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter) VALUES
+                 (2, 415, 'steel', 'steel', 'red', '', 1.5, 0), (2, 416, 'steel', 'steel', '', 'steel', 1.5, 1);
+             UPDATE treasure_details SET worth = 2.5, temporary = 0 WHERE tier = 1;",
+        )
+        .unwrap();
+    let steel = vec![ChanceRecord {
+        result: 64,
+        chance: 1.0,
+    }];
+    let red = ColorRecord {
+        material: 64,
+        palette: 14,
+        chance: 1.0,
+    };
+    for details in &mut expected {
+        details.worth = 2.5;
+    }
+    let first = DetailsRecord {
+        tier: 2,
+        item: 415,
+        workmanships: steel.clone(),
+        materials: steel.clone(),
+        colors: Some(vec![red]),
+        armors: None,
+        worth: 1.5,
+        lighter: 0,
+    };
+    let second = DetailsRecord {
+        item: 416,
+        colors: None,
+        armors: Some(steel),
+        lighter: 1,
+        ..first.clone()
+    };
+    expected.extend([first, second]);
+    let found = dir.open().treasure_details().await.unwrap();
+    assert_eq!(found, expected);
+}
+
 /// A type of the operator's own, with a list of how many things there are and the same kinds, and
 /// another item for everyone.
 #[tokio::test]
@@ -211,7 +265,7 @@ async fn the_operator_can_change_the_treasure_of_monsters() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds) VALUES (9, 1, 'three', 'mundane 8');
+            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds, plain_amounts, plain_kinds) VALUES (9, 1, 'three', 'mundane 8', 'none', 'plain 8');
              INSERT INTO treasure_chances (list, result, chance) VALUES ('three', 3, 1.0);
              UPDATE monster_definitions SET treasure = 9, temporary = 0 WHERE class = {};
              UPDATE monster_definitions SET treasure = 10, temporary = 0 WHERE class = {};
@@ -222,8 +276,9 @@ async fn the_operator_can_change_the_treasure_of_monsters() {
         .unwrap();
     drop(world);
     let few = expected.iter().find(|it| it.treasure == 465).unwrap();
-    let few = few.mundane.clone();
+    let (few, plain) = (few.mundane.clone(), few.plain.clone());
     (expected[0].treasure, expected[0].mundane) = (9, few);
+    expected[0].plain = plain;
     expected[0].mundane.amounts = vec![ChanceRecord {
         result: 3,
         chance: 1.0,
@@ -232,6 +287,7 @@ async fn the_operator_can_change_the_treasure_of_monsters() {
     let class = expected[1].class;
     for monster in expected.iter_mut().filter(|it| it.class == class) {
         (monster.treasure, monster.mundane) = (10, TreasureRecord::default());
+        monster.plain = TreasureRecord::default();
     }
     for monster in &mut expected {
         let items = &mut monster.mundane.items;
@@ -259,14 +315,25 @@ async fn treasure_that_the_server_no_longer_has_goes() {
         let world = dir.world();
         let rows = format!(
             "INSERT INTO treasure_chances (list, result, chance, temporary) VALUES ('mundane 7', 99, 0.5, {temporary});
-             INSERT INTO treasure_items (tier, kind, item, least, most, chance, temporary) VALUES (1, 14, 691, 1, 1, 0.5, {temporary});"
+             INSERT INTO treasure_items (tier, kind, item, least, most, chance, temporary) VALUES (1, 14, 691, 1, 1, 0.5, {temporary});
+             INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter, temporary) VALUES (1, 691, 'one', 'one', '', '', 1.0, 0, {temporary});
+             INSERT INTO treasure_colors (list, material, palette, chance, temporary) VALUES ('metal armor', 64, 99, 0.5, {temporary});"
         );
         world.execute_batch(&rows).unwrap();
     };
     add(1);
-    assert_eq!(monsters(&dir.open()).await, all());
+    let store = dir.open();
+    assert_eq!(monsters(&store).await, all());
+    let known = MemoryStore::new().treasure_details().await.unwrap();
+    assert_eq!(store.treasure_details().await.unwrap(), known);
+    drop(store);
     add(0);
-    let changed = monsters(&dir.open()).await;
+    let store = dir.open();
+    let details = store.treasure_details().await.unwrap();
+    let has_color = |it: &DetailsRecord| it.colors.iter().flatten().any(|it| it.palette == 99);
+    assert!(details.iter().any(|it| it.item == 691));
+    assert!(details.iter().any(has_color));
+    let changed = monsters(&store).await;
     let skulker = &changed[0].mundane;
     assert!(skulker.kinds.iter().any(|it| it.result == 99));
     assert!(skulker.items.iter().any(|it| it.item == 691));
@@ -445,6 +512,21 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE treasure_items SET least = 0",
         "UPDATE treasure_items SET most = 65536",
         "UPDATE treasure_items SET chance = -0.1",
+        "UPDATE treasure_types SET plain_amounts = ''",
+        "UPDATE treasure_types SET plain_kinds = ''",
+        "UPDATE treasure_details SET tier = 9",
+        "UPDATE treasure_details SET item = -1",
+        "UPDATE treasure_details SET workmanships = ''",
+        "UPDATE treasure_details SET materials = ''",
+        "UPDATE treasure_details SET colors = NULL",
+        "UPDATE treasure_details SET armors = NULL",
+        "UPDATE treasure_details SET worth = -1.0",
+        "UPDATE treasure_details SET worth = 1000001.0",
+        "UPDATE treasure_details SET lighter = 2",
+        "UPDATE treasure_colors SET list = ''",
+        "UPDATE treasure_colors SET material = -1",
+        "UPDATE treasure_colors SET palette = -1",
+        "UPDATE treasure_colors SET chance = 1.1",
         "UPDATE monster_definitions SET peaceful = 2",
         "UPDATE monster_definitions SET idles_every = 1.0",
         "UPDATE monster_idles SET chance = 1.1",

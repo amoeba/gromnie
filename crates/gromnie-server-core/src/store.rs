@@ -74,6 +74,7 @@ use crate::skills::Skills;
 use crate::spells::{self, SpellRecord};
 use crate::stamps::{self, Stamp, StampChange};
 use crate::ties::Ties;
+use crate::treasure::{self, DetailsRecord};
 
 /// How many characters an account can have, as in retail. Deleted ones count
 /// until they're removed.
@@ -729,6 +730,12 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<MonsterRecord>, StoreError>> + Send + '_>>;
 
+    /// What's different about each item that treasure can be, in the order of the tiers and
+    /// classes.
+    fn treasure_details(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<DetailsRecord>, StoreError>> + Send + '_>>;
+
     /// All portals, in the order of their IDs.
     fn portals(
         &self,
@@ -1093,6 +1100,8 @@ pub struct MemoryStore {
     /// By ID.
     npcs: Arc<Vec<NpcRecord>>,
     monsters: Arc<Vec<MonsterRecord>>,
+    /// Those from `treasure::details`, unless there are others.
+    treasure_details: Option<Arc<Vec<DetailsRecord>>>,
     /// Those from `recipes::temporary`, unless there are others.
     recipes: Option<Arc<Vec<RecipeRecord>>>,
     /// Those from `spells::temporary`, unless there are others.
@@ -1157,6 +1166,12 @@ impl MemoryStore {
     pub fn with_monsters(mut self, mut monsters: Vec<MonsterRecord>) -> Self {
         monsters.sort_by_key(|monster| monster.id);
         self.monsters = Arc::new(monsters);
+        self
+    }
+
+    /// Have these instead of those that come with the server.
+    pub fn with_treasure_details(mut self, details: Vec<DetailsRecord>) -> Self {
+        self.treasure_details = Some(Arc::new(details));
         self
     }
 
@@ -2060,6 +2075,16 @@ impl Store for MemoryStore {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<MonsterRecord>, StoreError>> + Send + '_>> {
         Box::pin(async { Ok(self.monsters.to_vec()) })
+    }
+
+    fn treasure_details(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<DetailsRecord>, StoreError>> + Send + '_>> {
+        let details = match &self.treasure_details {
+            Some(details) => details.to_vec(),
+            None => treasure::details(),
+        };
+        Box::pin(std::future::ready(Ok(details)))
     }
 
     fn portals(

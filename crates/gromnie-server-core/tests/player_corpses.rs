@@ -272,18 +272,21 @@ async fn a_lost_item_keeps_its_own_values() {
     let (test, mut ari) = ari(40).await;
     let values = Values {
         value: Some(5000),
+        burden: Some(77),
         damage: Some(30),
         ..Values::default()
     };
     let dagger = test.fill(&[special(DAGGER, values)]).await[0];
     ari.send(wear(dagger, HAND)).await;
-    let id = corpse(&die(&test, &mut ari).await);
+    let received = die(&test, &mut ari).await;
+    let id = corpse(&received);
+    assert_eq!(burden_of(&received), 6000 + 77);
     let own = async |owner| {
         let items = test.store.inner.list_items(owner).await.unwrap();
         let items = items.into_iter().map(|it| (it.id, it.own));
         items.collect::<Vec<_>>()
     };
-    let expected = [(dagger, Some("value=5000;damage=30".into()))];
+    let expected = [(dagger, Some("value=5000;burden=77;damage=30".into()))];
     assert_eq!(own(test.ari).await, []);
     assert_eq!(own(id).await, expected);
 

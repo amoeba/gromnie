@@ -10,11 +10,12 @@ use asheron_rs::enums::MaterialType;
 use super::Definition;
 use super::enchanted::Enchanted;
 
-/// These values are its own. The first three, and those of its color, replace those of its
+/// These values are its own. The first four, and those of its color, replace those of its
 /// definition.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
     pub value: Option<u32>,
+    pub burden: Option<u32>,
     pub armor: Option<u32>,
     pub damage: Option<u32>,
     /// By how many percent it raises Melee Defense in the hand of whoever fights with it.
@@ -54,9 +55,10 @@ const SHADE: &str = "shade";
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 13] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 14] {
         [
             ("value", &mut self.value),
+            ("burden", &mut self.burden),
             ("armor", &mut self.armor),
             ("damage", &mut self.damage),
             ("melee_defense", &mut self.melee_defense),
@@ -193,6 +195,7 @@ impl Own {
                 None => definition.name.clone(),
             },
             value: own.value.unwrap_or(definition.value),
+            burden: Self::burden_of(Some(self), definition),
             armor: own.armor.or(definition.armor),
             damage: own.damage.or(definition.damage),
             palette_template: own.palette.or(definition.palette_template),
@@ -200,6 +203,13 @@ impl Own {
             icon: own.icon.unwrap_or(definition.icon),
             ..definition.clone()
         })
+    }
+
+    /// What one item of this definition weighs that has these values, if it has any.
+    pub(crate) fn burden_of(own: Option<&Self>, definition: &Definition) -> u32 {
+        let own = own.filter(|_| definition.max_stack == 1);
+        let burden = own.and_then(|own| own.values.burden);
+        burden.unwrap_or(definition.burden)
     }
 
     /// `None` for one that the client doesn't know, too.

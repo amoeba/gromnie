@@ -40,7 +40,7 @@ use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
-use crate::treasure::{self, Amounts, Treasure, TreasureRecord};
+use crate::treasure::{self, AllDetails, Amounts, Treasure, TreasureRecord};
 use crate::world::chases::{STROLL_SPACE, WALKING_RANGE};
 pub(crate) use floors::Floor;
 pub use floors::TileRecord;
@@ -194,6 +194,8 @@ pub struct MonsterRecord {
     pub treasure: u32,
     /// What the mundane part of that can be.
     pub mundane: TreasureRecord,
+    /// The same for the plain items, such as weapons, that have no spells.
+    pub plain: TreasureRecord,
     /// How long it takes until it does one of `idles`, in seconds. It's up to a second more
     /// or less.
     pub idles_every: f32,
@@ -628,7 +630,8 @@ pub(crate) struct Monster {
     pub(crate) attacks: Vec<Attack>,
     pub(crate) spells: Vec<KnownSpellRecord>,
     drops: Vec<Drop>,
-    treasure: Option<Treasure>,
+    /// The mundane part and the plain items
+    treasure: Option<[Treasure; 2]>,
     /// Each with how likely it is
     idles: Vec<(f32, Idle)>,
     /// `MonsterRecord::idles_every`
@@ -730,7 +733,7 @@ impl MonsterRecord {
         let drops = drops?;
         let treasure = match self.treasure {
             0 => None,
-            _ => Some(self.mundane.treasure()?),
+            _ => Some([self.mundane.treasure()?, self.plain.treasure()?]),
         };
         let idles = self.idles.iter().map(IdleRecord::idle);
         let idles: Option<Vec<(f32, Idle)>> = idles.collect();
@@ -1012,6 +1015,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ],
         treasure: 453,
         mundane: treasure::mundane(453),
+        plain: treasure::plain(453),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch4, 0.025),
@@ -1091,6 +1095,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         drops: vec![DropRecord::trophy(TAN_RAT_TAIL, 0.15)],
         treasure: 459,
         mundane: treasure::mundane(459),
+        plain: treasure::plain(459),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch1, 0.1),
@@ -1177,6 +1182,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ],
         treasure: 465,
         mundane: treasure::mundane(465),
+        plain: treasure::plain(465),
         idles_every: 5.0,
         idles: numbered(vec![gesture(Command::Twitch1, 0.075)]),
         icon: 0x1224,
@@ -1258,6 +1264,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         drops: vec![DropRecord::trophy(CHICKEN, 0.75)],
         treasure: 0,
         mundane: TreasureRecord::default(),
+        plain: TreasureRecord::default(),
         idles_every: 5.0,
         idles: numbered(wandering(gesture)),
         holds: Vec::new(),
@@ -1337,6 +1344,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         drops: vec![DropRecord::trophy(DARK_SPECK, 7.0 / 45.0)],
         treasure: 453,
         mundane: treasure::mundane(453),
+        plain: treasure::plain(453),
         idles: Vec::new(),
         holds: [YUMI, TRAINING_ARROW]
             .map(|item| HoldRecord { item })
@@ -1473,13 +1481,17 @@ impl Monster {
 
     /// Find out what the items weigh that can be in its corpse. Unknown ones weigh nothing,
     /// and nobody will see them.
-    pub(crate) fn weigh_drops(&mut self, definitions: &HashMap<u32, Arc<Definition>>) {
+    pub(crate) fn weigh_drops(
+        &mut self,
+        definitions: &HashMap<u32, Arc<Definition>>,
+        details: &AllDetails,
+    ) {
         for drop in &mut self.drops {
             let definition = definitions.get(&drop.item);
-            drop.burden = definition.map_or(0, |it| it.burden);
+            drop.burden = definition.map_or(0, |it| Own::burden_of(drop.own.as_ref(), it));
         }
-        if let Some(treasure) = &mut self.treasure {
-            treasure.weigh(definitions);
+        for treasure in self.treasure.iter_mut().flatten() {
+            treasure.weigh(definitions, details);
         }
     }
 
@@ -1494,7 +1506,8 @@ impl Monster {
                 left.push(item);
             }
         }
-        let treasure = self.treasure.iter().flat_map(|it| it.roll(&mut roll));
+        let treasure = self.treasure.iter().flatten();
+        let treasure = treasure.flat_map(|it| it.roll(&mut roll));
         for (item, weight) in treasure {
             burden = burden.saturating_add(weight);
             left.push(item);
@@ -1977,7 +1990,11 @@ pub fn list(prefix: Option<&str>) -> String {
         ("holds", holds),
         ("tiles", tiles),
         ("quests", quests),
-        ("mundane", treasure::mundane_of(prefix, "d.treasure")),
+        (
+            "mundane",
+            treasure::part_of(prefix, "d.treasure", "mundane"),
+        ),
+        ("plain", treasure::part_of(prefix, "d.treasure", "plain")),
     ];
     let lists = lists.map(|(name, rows)| format!("'{name}', {rows}"));
     let monster = json_object(&fields.chain(lists).collect::<Vec<_>>());
@@ -2401,6 +2418,7 @@ mod tests {
             let number = known[&*monster.name];
             assert_eq!(monster.treasure, number, "{}", monster.name);
             assert_eq!(monster.mundane, treasure::mundane(number));
+            assert_eq!(monster.plain, treasure::plain(number));
         }
         let names: BTreeSet<_> = monsters.iter().map(|it| &*it.name).collect();
         assert_eq!(names.len(), known.len());
@@ -2414,7 +2432,7 @@ mod tests {
         let find = |name: &str| {
             let record = all().into_iter().find(|it| it.name == name).unwrap();
             let mut monster = record.monster().unwrap();
-            monster.weigh_drops(&known);
+            monster.weigh_drops(&known, &AllDetails::new());
             monster
         };
         // Even steps through all rolls: how many, and then the kind of the first and the second
@@ -2461,6 +2479,7 @@ mod tests {
         let [drudge, ..] = temporary();
         let unknown = MonsterRecord {
             mundane: TreasureRecord::default(),
+            plain: TreasureRecord::default(),
             ..drudge.clone()
         };
         assert_eq!(unknown.clone().monster(), None);

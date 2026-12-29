@@ -174,7 +174,7 @@ It also takes the class instead of the name. That tells the two items called Sta
 wand, and 45550 the training weapon.
 
 One item can also differ from others of its class: put that in its `own_values`, such as
-`value=697;armor=87;material=57;workmanship=4`. It can have any of those and `damage`, all
+`value=697;armor=87;material=57;workmanship=4`. It can have any of those, `burden` and `damage`, all
 whole numbers. `material` is retail's number for it, such as 57 for brass. `mana` is how much
 mana it has left, if its definition has a `max_mana`: without it, the item has
 as much as a new one.
@@ -323,16 +323,26 @@ corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its c
 and `home_radius` is how far away a player can get before it gives them up, as it never
 leaves its place.
 `treasure` is the number of its random treasure, which is `type` in `treasure_types`, or 0. That has the `tier`, and
-names two lists in `treasure_chances`: `mundane_amounts` for how many mundane things there are, and
-`mundane_kinds` for what each of them is. In `treasure_chances`, `list` is the name of a list, and `chance` how likely
+names four lists in `treasure_chances`: `mundane_amounts` for how many mundane things there are,
+`mundane_kinds` for what each of them is, and `plain_amounts` and `plain_kinds` for items such as armor. In `treasure_chances`, `list` is the name of a list, and `chance` how likely
 `result` is, from 0 to 1. In a list of the first sort, `result` is how many things there are, and in one of the second,
-it's a kind: 1 is pyreals, 10 mana stones, 11 food and potions, 12 healing kits, 13 lockpicks and 14 peas.
+it's a kind: 1 is pyreals, 2 gems, 3 jewelry, 4 tableware, 5 weapons, 6 armor, 7 clothing, 8 scrolls,
+10 mana stones, 11 food and potions, 12 healing kits, 13 lockpicks, 14 peas and 26 pet devices.
 `treasure_items` has what each `kind` can be in each `tier`: from `least` to `most` of the class `item`, with
 this `chance` among those of the kind. In each list, and
 among the items of a kind, the chances have to add up to 1. There can be at most 32 things, and
 `least` can't be more than `most`. Otherwise, all monsters with that type are
 left out, and the server logs the type (`UNUSABLE_TREASURE`) and each of them (`UNUSABLE_MONSTER`).
-An item without a definition is no error: there's nothing instead.
+An item without a definition is no error: there's nothing instead. The `item` 0 is all those of a kind that
+the server doesn't have.
+`treasure_details` makes each item of a class different when it comes as treasure of this `tier`. There's always
+a single one then. `workmanships`, `materials` and `armors` name lists in `treasure_chances`, whose results are the
+workmanship from 1 to 10, the number of the material, and the armor level, which is up to 5 more or less
+then. `colors` names a list in `treasure_colors`: for each `material`, the `palette`s in the clothing file of the item, whose
+chances add up to 1. `armors` and `colors` can be empty, and then the item has its usual ones. The value is around
+`worth`, from 0.56 to 1.5 times that. If `lighter` is 1, half of them are 5 to 15% lighter than usual. If a row
+makes no sense, there's nothing instead of the item, and the server logs its tier and class
+(`UNUSABLE_TREASURE_ITEM`).
 Rows that came with the server are there again after a restart if you delete them. To take one out of a list,
 set its `chance` to 0 and spread its share over the others. Set `temporary` to 0 in each row that you change, or
 the server changes it back.

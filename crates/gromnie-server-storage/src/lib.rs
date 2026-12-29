@@ -65,6 +65,7 @@ use gromnie_server_core::store::{
     vitals_text, world_schema,
 };
 use gromnie_server_core::ties::Ties;
+use gromnie_server_core::treasure::{self, DetailsRecord};
 use rusqlite::backup::Backup;
 use rusqlite::limits::Limit;
 use rusqlite::types::Value as SqlValue;
@@ -1688,6 +1689,21 @@ impl Store for SqliteStore {
             // One that can't be read must not hide the others.
             let monsters = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(monsters.collect())
+        })
+    }
+
+    fn treasure_details(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<DetailsRecord>, StoreError>> + Send + '_>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let list = treasure::list_details(Some("world"));
+            let mut stmt = conn.prepare(&list).map_err(err)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
+            let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
+            // One that can't be read must not hide the others.
+            let details = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
+            Ok(details.collect())
         })
     }
 

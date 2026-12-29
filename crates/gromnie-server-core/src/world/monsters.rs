@@ -15,11 +15,13 @@ use super::monster_magic::{KnownSpell, Plan};
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
 use crate::enchantments::Enchantments;
-use crate::items::definitions::by_class;
+use crate::items::definitions::{Definition, by_class};
+use crate::looks::clothing::ClothingTables;
 use crate::monsters::Monster;
 use crate::movement::Position;
 use crate::regeneration::Regeneration;
 use crate::store::{Store, StoreError};
+use crate::treasure::AllDetails;
 
 /// A monster in the world, and what happened to it.
 pub(super) struct Living {
@@ -195,6 +197,25 @@ impl Living {
 }
 
 impl World {
+    /// What's different about each item that treasure can be, for those that are in
+    /// `definitions`. Their icons depend on what items look like.
+    async fn treasure_details(
+        &self,
+        store: &dyn Store,
+        definitions: &HashMap<u32, Arc<Definition>>,
+    ) -> Result<AllDetails, StoreError> {
+        self.load_item_looks(store).await?;
+        let nothing = ClothingTables::new();
+        let looks = self.item_looks.tables().unwrap_or(&nothing);
+        let records = store.treasure_details().await?.into_iter();
+        let details = records.filter_map(|record| {
+            let definition = definitions.get(&record.item)?;
+            let details = record.details(definition, looks).map(Arc::new);
+            Some(((record.tier, record.item), details))
+        });
+        Ok(details.collect())
+    }
+
     /// Load the monsters unless the world has them already. Without the NPCs, this
     /// does nothing, as it isn't clear which IDs are free then. Returns what's
     /// wrong with those that are left out, as lines for the log.
@@ -208,7 +229,8 @@ impl World {
         let records = store.monsters().await?;
         let items = records.iter().flat_map(|record| {
             let drops = record.drops.iter().map(|drop| drop.item);
-            drops.chain(record.mundane.items.iter().map(|it| it.item))
+            let treasure = record.mundane.items.iter().chain(&record.plain.items);
+            drops.chain(treasure.map(|it| it.item))
         });
         let mut dropped: Vec<u32> = items.collect();
         dropped.sort_unstable();
@@ -219,9 +241,20 @@ impl World {
         };
         // Many monsters share a type, so one wrong row leaves out all of them.
         let types = records.iter().filter(|it| it.treasure != 0);
-        let unusable = types.filter(|it| it.mundane.treasure().is_none());
+        let unusable = types.filter(|it| {
+            let parts = [&it.mundane, &it.plain];
+            parts.iter().any(|part| part.treasure().is_none())
+        });
         let unusable: BTreeSet<u32> = unusable.map(|it| it.treasure).collect();
         problems.extend(unusable.iter().map(|it| format!("UNUSABLE_TREASURE {it}")));
+        let details = match records.iter().any(|it| it.treasure != 0) {
+            true => self.treasure_details(store, &dropped).await?,
+            false => AllDetails::new(),
+        };
+        let unusable = details.iter().filter(|(_, it)| it.is_none());
+        problems.extend(
+            unusable.map(|((tier, item), _)| format!("UNUSABLE_TREASURE_ITEM {tier} {item}")),
+        );
         for record in records {
             let id = record.id;
             let monster = record.monster().filter(|_| self.npcs.get(id).is_none());
@@ -229,7 +262,7 @@ impl World {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;
             };
-            monster.weigh_drops(&dropped);
+            monster.weigh_drops(&dropped, &details);
             let Some(spells) = self.spells.known_by(store, &monster).await? else {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;

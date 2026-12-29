@@ -11,6 +11,7 @@ use crate::corpses::CorpseRecord;
 use crate::items::definitions::by_class;
 use crate::items::losses::losses;
 use crate::items::moves::{Inventory, Lost};
+use crate::items::own::Own;
 use crate::store::{Store, StoreError};
 
 /// How long a corpse lasts at least, in seconds, and how long for each level, as in ACE
@@ -79,7 +80,8 @@ impl World {
         let theirs = lost.planned.changed.iter().filter(|it| it.theirs);
         let burdens = theirs.filter_map(|it| {
             let definition = definitions.get(&it.class)?;
-            Some(definition.burden.saturating_mul(it.amount))
+            let own = it.own.as_ref().and_then(Own::parse);
+            Some(Own::burden_of(own.as_ref(), definition).saturating_mul(it.amount))
         });
         Ok(Some(Prepared {
             death,
