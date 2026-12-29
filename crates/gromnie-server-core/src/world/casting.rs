@@ -205,7 +205,7 @@ pub(crate) enum Landing {
     Moved([(u32, &'static str); 2]),
     Harmed(String, u32, Option<Kill>),
     /// It's on its way now.
-    Launched(Flying),
+    Launched(Vec<Flying>),
     /// It works on the caster once `connection::enchantments` has stored it.
     Enchanted,
     /// It ends spells on the caster once `connection::enchantments` has stored that.
@@ -614,7 +614,7 @@ impl Presence {
         }
         if cast.effect == SpellEffect::Bolt {
             let here = *session.body.position();
-            let launched = cast.spell.bolt().and_then(|bolt| {
+            let launched = cast.spell.bolt().map(|bolt| {
                 let throw = Throw {
                     by: self.character,
                     target: cast.target,
@@ -625,8 +625,10 @@ impl Presence {
                 };
                 state.launch(now, &here, Load::Bolt(throw))
             });
-            let gone = Landing::Failed(WeenieError::TargetNotAcquired);
-            return launched.map_or(gone, Landing::Launched);
+            return match launched {
+                Some(all) if !all.is_empty() => Landing::Launched(all),
+                _ => Landing::Failed(WeenieError::TargetNotAcquired),
+            };
         }
         let me = self.character;
         if let Err(refusal) = state.may_attack(me, cast.target) {

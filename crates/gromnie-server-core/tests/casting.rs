@@ -123,6 +123,7 @@ const FLAME_ARC: u32 = 2739;
 const NETHER_BOLT: u32 = 5349;
 const DESTRUCTIVE_CURSE: u32 = 5339;
 const CORROSION: u32 = 5387;
+const CORRUPTION: u32 = 5395;
 const NETHER_STREAK: u32 = 5357;
 const NETHER_ARC: u32 = 5369;
 const HEAL_OTHER: u32 = 5;
@@ -459,10 +460,16 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyInt::NetherOverTime as u32,
             CORRODES,
         ),
+        CORRUPTION => (
+            SpellCategory::NetherDamageOverTimeRaising3,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::NetherOverTime as u32,
+            8.0 * 2.999 * 1.05,
+        ),
         other => panic!("{other}"),
     };
     let is_good = !WEAKENING.contains(&spell)
-        && ![DESTRUCTIVE_CURSE, CORROSION].contains(&spell)
+        && ![DESTRUCTIVE_CURSE, CORROSION, CORRUPTION].contains(&spell)
         && harder_imperil(spell).is_none();
     assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
@@ -626,6 +633,7 @@ fn warlock() -> CharacterStats {
         NETHER_ARC,
         DESTRUCTIVE_CURSE,
         CORROSION,
+        CORRUPTION,
     ] {
         assert!(stats.spells.learn(spell as u16));
     }
@@ -7649,8 +7657,8 @@ impl Mage {
     }
 }
 
-/// In the captures, it had an object of its own, which was called like that of Nether Bolt: 145
-/// times. The caster read this when it hit, and no damage.
+/// In the captures, it shared an object with Corruption, which was called like that of Nether Bolt:
+/// 145 times. The caster read this when it hit, and no damage.
 #[tokio::test]
 async fn corrosion_flies_and_then_hurts_a_monster_again_and_again() {
     // It has four ticks of 60.
@@ -7820,5 +7828,173 @@ async fn corrosion_counts_as_a_fight_when_it_hits() {
     for player in [&mut mage.ari, &mut bo] {
         let told = answers(&player.send(recall()).await);
         assert!(told.contains(&refused), "{told:?}");
+    }
+}
+
+/// Three bolts that fly for the first time, as the objects that the caster is told about. In the
+/// captures, they started 0.89 m from the caster, at the target and at 45 degrees to both sides, the
+/// left one first.
+#[tokio::test]
+async fn corruption_flies_in_three_directions() {
+    let monster = far_dummy();
+    let mut mage = Mage::ready(warlock(), std::slice::from_ref(&monster)).await;
+    let mut bo = mage.watcher().await;
+    let begins = [
+        Words(mage.me, "Jevak Bor".into()),
+        Gesture(mage.me, Command::MagicRecoilMissile),
+    ];
+    assert_eq!(mage.cast(CORRUPTION, monster.id).await, begins);
+    let received = mage.ari.wake().await;
+    let told = answers(&received);
+    assert!(
+        told.contains(&Vital(CurVitalId::CurrentMana, 890)),
+        "{told:?}"
+    );
+    let seen = bo.pushed();
+    for received in [&received, &seen] {
+        let is_object = |it: &&Received| it.0 == S2CMessage::ItemCreateObject as u32;
+        let objects = received.iter().filter(is_object);
+        let ways = objects.map(|(_, payload)| {
+            let object: ItemCreateObject = read(payload);
+            assert_eq!(object.weenie_description.weenie_class_id.0, 43344);
+            let body = object.physics_description;
+            let start = body.position.unwrap().frame.origin;
+            let speed = body.velocity.unwrap();
+            let degrees = |x: f32, y: f32| x.atan2(y).to_degrees().round() as i32;
+            let [x, y] = [start.x - SPAWN[0], start.y - SPAWN[1]];
+            assert!((x.hypot(y) - 0.89).abs() < 0.001, "{x} {y}");
+            assert_eq!(degrees(x, y), degrees(speed.x, speed.y));
+            (degrees(x, y), speed.x.hypot(speed.y))
+        });
+        let ways: Vec<_> = ways.collect();
+        assert_eq!(ways.iter().map(|it| it.0).collect::<Vec<_>>(), [0, -45, 45]);
+        assert!(
+            ways.iter().all(|it| (it.1 - ways[0].1).abs() < 0.001),
+            "{ways:?}"
+        );
+        let launches = answers(received);
+        let launches = launches.iter().filter(|it| matches!(it, Effect(_, 4, _)));
+        assert_eq!(launches.count(), 3);
+    }
+}
+
+/// In the captures, a cast of Corruption often had a text for each of several targets.
+#[tokio::test]
+async fn corruption_curses_whoever_is_in_the_way_of_each_bolt() {
+    let at = |id: u32, name: &str, x: f32, y: f32| MonsterRecord {
+        id: dummy().id + id,
+        name: name.into(),
+        x: SPAWN[0] + x,
+        y: SPAWN[1] + y,
+        ..dummy()
+    };
+    let monsters = [
+        at(0, "Ahead", 0.0, 12.0),
+        at(1, "Left", -6.0, 6.0),
+        // The first one stops the bolt.
+        at(2, "Behind Left", -12.0, 12.0),
+        at(3, "Right", 7.2, 7.0),
+        at(4, "Between", 3.0, 8.0),
+        at(5, "Back", 0.0, -6.0),
+    ];
+    let mut mage = Mage::ready(warlock(), &monsters).await;
+    mage.cast(CORRUPTION, monsters[0].id).await;
+    let mut told = Vec::new();
+    for _ in 0..24 {
+        mage.test.server.wait_millis(100);
+        mage.test.server.world.expire(mage.test.server.now());
+        told.extend(answers(&mage.ari.pushed()));
+        while mage.ari.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+            told.extend(answers(&mage.ari.woken().await));
+        }
+    }
+    let texts = told.iter().filter_map(|it| match it {
+        Says(MAGIC, text) => Some(text.as_str()),
+        _ => None,
+    });
+    // The nearest first
+    let expected = ["Left", "Right", "Ahead"].map(|it| format!("You cast Corruption I on {it}"));
+    assert_eq!(texts.collect::<Vec<_>>(), expected, "{told:?}");
+    // Some may have had their first tick already.
+    for _ in 0..450 {
+        mage.test.server.wait_millis(100);
+        mage.test.server.world.expire(mage.test.server.now());
+        told.extend(answers(&mage.ari.pushed()));
+    }
+    let mut hurt = std::collections::BTreeMap::new();
+    for it in &told {
+        if let Effect(on, TICK, _) = it {
+            *hurt.entry(*on).or_insert(0) += 1;
+        }
+    }
+    let ids = [0, 1, 3].map(|it| (monsters[it].id, 7));
+    assert_eq!(hurt.into_iter().collect::<Vec<_>>(), ids);
+}
+
+/// A bolt that hits nobody bursts after 5 seconds, as in the captures.
+#[tokio::test]
+async fn bolts_that_hit_nobody_are_gone_in_the_end() {
+    let monster = far_dummy();
+    let mut mage = Mage::ready(warlock(), std::slice::from_ref(&monster)).await;
+    mage.cast(CORRUPTION, monster.id).await;
+    let told = answers(&mage.ari.wake().await);
+    let bolts = told.iter().filter_map(|it| match it {
+        Flies(bolt) => Some(*bolt),
+        _ => None,
+    });
+    let bolts: Vec<u32> = bolts.collect();
+    assert_eq!(bolts.len(), 3, "{told:?}");
+    let mut told = Vec::new();
+    for _ in 0..4 {
+        told.extend(mage.pass(1));
+    }
+    assert!(told.contains(&Bursts(bolts[0])), "{told:?}");
+    assert!(!told.iter().any(|it| matches!(it, Gone(_))), "{told:?}");
+    for bolt in &bolts[1..] {
+        assert!(!told.contains(&Bursts(*bolt)), "{told:?}");
+    }
+    told = Vec::new();
+    for _ in 0..10 {
+        told.extend(mage.pass(1));
+    }
+    for bolt in &bolts[1..] {
+        assert!(told.contains(&Bursts(*bolt)), "{told:?}");
+        assert!(told.contains(&Gone(*bolt)), "{told:?}");
+    }
+    let is_text = |it: &&Answer| matches!(it, Says(..));
+    assert_eq!(told.iter().find(is_text), None);
+}
+
+/// They pass through players whom the caster can't harm, without a word.
+#[tokio::test]
+async fn corruption_only_hits_players_whom_the_caster_can_harm() {
+    for are_killers in [true, false] {
+        let mage = Mage::with(
+            warlock(),
+            lossless(MemoryStore::new().with_monsters(vec![far_dummy()])),
+            &COMPONENTS,
+        )
+        .await;
+        let (mut mage, mut bo, _) = mage.meet_bo(healthy(400), are_killers).await;
+        let [x, y, z] = SPAWN;
+        bo.send(stand_at(2, [x + 4.0, y + 4.0, z])).await;
+        mage.ari.pushed();
+        mage.cast(CORRUPTION, far_dummy().id).await;
+        mage.ari.wake().await;
+        let mut told = Vec::new();
+        for _ in 0..3 {
+            told.extend(mage.pass(1));
+            told.extend(answers(&mage.ari.wake().await));
+        }
+        let text = Says(MAGIC, "You cast Corruption I on Bo".into());
+        assert_eq!(told.contains(&text), are_killers, "{told:?}");
+        // The one in the middle always hits.
+        let hits = told.iter().filter(|it| matches!(it, Says(MAGIC, _)));
+        assert_eq!(hits.count(), if are_killers { 2 } else { 1 }, "{told:?}");
+        let seen = answers(&bo.pushed());
+        let is_curse = |it: &Answer| matches!(it, Enchanted(CORRUPTION, ..));
+        let is_cursed = seen.iter().any(is_curse);
+        assert_eq!(is_cursed, are_killers, "{seen:?}");
+        assert!(!seen.iter().any(|it| matches!(it, Error(_))), "{seen:?}");
     }
 }
