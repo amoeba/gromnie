@@ -355,14 +355,17 @@ fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
         (PropertyInt::Level, int(npc.level)),
         (PropertyInt::PlayerKillerStatus, CANNOT_BE_ATTACKED),
     ];
-    match &npc.looks.body {
-        // ACE World has no heritage or gender for these.
-        Some(body) => ints.push((PropertyInt::CreatureType, int(body.kind))),
-        None => ints.extend([
-            (PropertyInt::CreatureType, creature_type(heritage) as i32),
+    let kind = match &npc.looks.body {
+        Some(body) => int(body.kind),
+        None => creature_type(heritage) as i32,
+    };
+    ints.push((PropertyInt::CreatureType, kind));
+    // ACE World has no heritage or gender for some with a body of their own.
+    if npc.looks.body.is_none() || npc.has_heritage {
+        ints.extend([
             (PropertyInt::Gender, int(npc.setup.gender)),
             (PropertyInt::HeritageGroup, int(heritage)),
-        ]),
+        ]);
     }
     let strings = [(PropertyString::Template, npc.template.clone())];
     ItemSetAppraiseInfo {

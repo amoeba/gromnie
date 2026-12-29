@@ -24,6 +24,7 @@ use gromnie_server_core::protocol::encode_message;
 const CREATURE_ENCHANTMENT: u32 = 31;
 const LIFE_MAGIC: u32 = 33;
 const WAR_MAGIC: u32 = 34;
+const VOID_MAGIC: u32 = 43;
 const TRAINED: u32 = SkillAdvancementClass::Trained as u32;
 const SPECIALIZED: u32 = SkillAdvancementClass::Specialized as u32;
 
@@ -173,7 +174,7 @@ async fn new_characters_know_the_spells_that_retail_gave_them() {
     let life_specialized = (LIFE_MAGIC, SPECIALIZED);
     let war = (WAR_MAGIC, TRAINED);
     let war_specialized = (WAR_MAGIC, SPECIALIZED);
-    let cases: [(Vec<_>, &[u16]); 7] = [
+    let cases: [(Vec<_>, &[u16]); 9] = [
         (vec![], &[]),
         (vec![war], &[27, 86, 28, 64]),
         (vec![creature], &[1421, 18, 17]),
@@ -187,6 +188,12 @@ async fn new_characters_know_the_spells_that_retail_gave_them() {
             &[5, 24, 6, 23, 25, 1421, 18, 17, 1445, 653],
         ),
         (vec![life], &[5, 24, 6, 23, 25]),
+        // Four logins were of someone with Void Magic. Their other spells don't work yet.
+        (vec![life, (VOID_MAGIC, TRAINED)], &[5, 24, 6, 23, 25, 5349]),
+        (
+            vec![life, (VOID_MAGIC, SPECIALIZED)],
+            &[5, 24, 6, 23, 25, 5349, 5357, 5369],
+        ),
     ];
     for (skills, expected) in cases {
         let skills = skills.leak();

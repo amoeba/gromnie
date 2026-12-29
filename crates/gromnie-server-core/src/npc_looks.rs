@@ -5,10 +5,11 @@
 //! rows are bare. Those that aren't like a player's character have their body in
 //! `npc_bodies`. The IDs are without the first byte, which says what they're for.
 
-use asheron_rs::enums::CreatureType;
+use asheron_rs::enums::{CreatureType, Gender, HeritageGroup};
 use asheron_rs::types::{AnimPartChange, ObjDesc, Subpalette, TextureMapChange};
 use serde::Deserialize;
 
+use crate::appearance::body_for;
 use crate::looks::tables::{plain_description, without_type};
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, table, table_name};
 
@@ -674,7 +675,75 @@ const AUN: u32 = 0x0200_0A7D;
 ///
 /// TODO: a vendor needs this, or its shop doesn't open for some: see `world::errands`.
 pub(crate) fn setup_width(setup: u32) -> Option<f64> {
-    (setup == AUN).then_some(0.650_538)
+    match setup {
+        AUN => Some(0.650_538),
+        UMBRAEN => Some(body_for(HeritageGroup::Shadowbound as u32, Gender::Male as u32).width()),
+        _ => None,
+    }
+}
+
+/// The setup of a male Umbraen.
+const UMBRAEN: u32 = 0x0200_196F;
+
+/// The Scrivener of Void Magic, with the body of a male Umbraen, but other motions than players.
+pub(crate) fn scrivener_of_void() -> LooksRecord {
+    LooksRecord {
+        body: Some(BodyRecord {
+            kind: CreatureType::Shadow as u32,
+            icon: 0x1036,
+            setup: UMBRAEN,
+            motions: 0x0900_0001,
+            sounds: 0x2000_0001,
+            scale: 1.0,
+            palette: BASE_PALETTE,
+        }),
+        ..scrivener_of_voids_clothes()
+    }
+}
+
+fn scrivener_of_voids_clothes() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x1F30),
+            (24, 8, 0x1FE3),
+            (32, 8, 0x1F3A),
+            (40, 24, 0x05BE),
+            (64, 8, 0x05C4),
+            (72, 8, 0x068C),
+            (92, 4, 0x044C),
+            (160, 8, 0x05E7),
+            (216, 24, 0x1124),
+        ],
+        &[
+            (0, 0x0BB0, 0x0F5C),
+            (0, 0x0CBE, 0x0F5B),
+            (9, 0x03D4, 0x0F5A),
+            (9, 0x03D5, 0x0F59),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1152),
+            (16, 0x025C, 0x11D6),
+            (16, 0x02F5, 0x1175),
+        ],
+        &[
+            (0, 0x120B),
+            (1, 0x01EC),
+            (2, 0x01EC),
+            (3, 0x01EC),
+            (4, 0x01EC),
+            (5, 0x01EC),
+            (6, 0x01EC),
+            (7, 0x01EC),
+            (8, 0x01EC),
+            (9, 0x0054),
+            (10, 0x0055),
+            (11, 0x0056),
+            (12, 0x0058),
+            (13, 0x0057),
+            (14, 0x0059),
+            (15, 0x005B),
+            (16, 0x4802),
+        ],
+    )
 }
 
 /// Aun Akuarea, a Tumerok: 17 times in the captures.
@@ -858,6 +927,10 @@ mod tests {
             (
                 cindrue(),
                 "110912117E00B8020018DF1F1808AE042008D4054008730448084D09281851045C04D405D818D405A008109800FD11104C02571010F5028010105C02A91005D803A10001D803A10006DA03CF0302DA03CF030ADD03BE020DDD03BE0209DE03590F09D6035A0F00B00B5C0F00BE0C5B0F03C00CCE0307C00CCE0304DC03CE0308DC03CE030BBD040CB7040EB8040FC3041000800E4805C60401BE0406C50402C4040ABF040DC20409B90400331203790407780404BA0408BC04000000",
+            ),
+            (
+                scrivener_of_void(),
+                "110908117E00301F0018E31F18083A1F2008BE0528184C045C04C40540088C0648082411D818E705A008109800FD11104C02521110F5027511105C02D61109D503590F09D4035A0F00B00B5C0F00BE0C5B0F01EC0102EC0105EC0106EC010A55000B56000C58000D57000E59000F5B0003EC0107EC0104EC0108EC011000800248095400000B1200",
             ),
             (
                 novedion(),

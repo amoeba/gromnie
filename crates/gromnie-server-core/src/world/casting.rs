@@ -4,7 +4,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use asheron_rs::enums::{DamageType, Sound, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{DamageType, SkillId, Sound, WeenieError, WeenieErrorWithString};
 use tokio::sync::OnceCell;
 
 use super::deaths::Earned;
@@ -69,6 +69,14 @@ impl World {
     }
 }
 
+/// How long War Magic makes Void Magic fail after it worked, and the other way round, in seconds.
+/// It's between these two, at random each time: `GetCastingPreCheckStatus` in ACE's
+/// `Player_Magic.cs`. The texts are from there too. ACE doesn't say where it has this from, and no
+/// player did it in the 46 captures with curses of Void Magic.
+const CLASH: [f64; 2] = [3.0, 5.0];
+const WAR_MAGIC: u32 = SkillId::WarMagic as u32;
+const VOID_MAGIC: u32 = SkillId::VoidMagic as u32;
+
 /// What these spells do to health: `Health` in ACE's `DamageType`, which asheron-rs
 /// doesn't have.
 pub(super) const LOST_HEALTH: DamageType = DamageType::from_bits_retain(0x80);
@@ -123,6 +131,8 @@ pub(crate) struct Cast {
     pub(crate) fizzles: bool,
     /// How much of the caster's mana it takes this time.
     pub(crate) mana: u32,
+    /// The same if War and Void Magic get in each other's way: see `Presence::clash`.
+    pub(crate) mana_if_fizzled: u32,
 }
 
 impl Cast {
@@ -403,6 +413,24 @@ impl Presence {
         Ok(body)
     }
 
+    /// What the caster reads if this spell of War or Void Magic fails, as one of the other school
+    /// worked a moment ago. As in ACE, a spell of a third school since then helps.
+    pub(crate) fn clash(&self, now: f64, cast: &Cast) -> Option<&'static str> {
+        let state = self.world()?;
+        let (last, worked) = state.sessions.get(&self.character)?.last_school?;
+        let text = match (last, cast.spell.skill) {
+            (WAR_MAGIC, VOID_MAGIC) => {
+                "The Elemental energies permeating your blood cause this Void magic to fail."
+            }
+            (VOID_MAGIC, WAR_MAGIC) => {
+                "The Nether energies permeating your blood cause this War magic to fail."
+            }
+            _ => return None,
+        };
+        let [least, most] = CLASH;
+        (now - worked < least + roll() * (most - least)).then_some(text)
+    }
+
     /// A gesture is over, so begin the one with this number, as in `Cast::gesture`. Returns how the
     /// character moves, for its own client. `None` if they can't cast anything now: then the spell
     /// fizzles once it would have worked.
@@ -438,7 +466,19 @@ impl Presence {
         let landing = if cast.fizzles || !is_ready || !has_mana {
             Landing::Fizzled(roll() as f32)
         } else {
-            self.work(state, now, cast)
+            let landing = self.work(state, now, cast);
+            // As in ACE (`DoCastSpell_Inner` in `Player_Magic.cs`), a spell doesn't count if the
+            // target is gone, or is a player whom the caster can't harm. A bolt still flies at those.
+            let may_attack = state.may_attack(self.character, cast.target);
+            let counts = match landing {
+                Landing::Failed(_) | Landing::Refused => false,
+                Landing::Launched(_) => !matches!(may_attack, Err(fights::Refusal::Mismatch(_))),
+                _ => true,
+            };
+            if let Some(session) = state.sessions.get_mut(&self.character).filter(|_| counts) {
+                session.last_school = Some((cast.spell.skill, now));
+            }
+            landing
         };
         let seen = match &landing {
             // `State::launch` told everyone, and `show_enchanted` or others do once

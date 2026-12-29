@@ -13,7 +13,7 @@ use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
 use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, path};
-use crate::combat::splatter;
+use crate::combat::{NETHER, splatter};
 use crate::items::{Definition, LAST_ITEM_ID};
 use crate::movement::Position;
 use crate::spells::SpellRecord;
@@ -74,6 +74,13 @@ pub(super) struct Throw {
 /// the same in ACE (`GetCasterElementalDamageModifier` in `WorldObject_Weapon.cs`).
 fn against_players(boost: f32) -> f32 {
     1.0 + (boost - 1.0) / 2.0
+}
+
+/// What's left of a bolt of this kind from one player to another, before the target's own
+/// resistance. For nether, that's ACE's `void_pvp_modifier`, which `SpellProjectile.cs` says
+/// brings it closer to retail. The captures don't show it.
+fn between_players(kind: DamageType) -> f32 {
+    if kind == NETHER { 0.5 } else { 1.0 }
 }
 
 /// What someone sends on its way.
@@ -276,7 +283,11 @@ impl State {
         } else {
             throw.boost
         };
-        let factor = boost * hit.resistance;
+        let share = match is_player && self.sessions.contains_key(&by) {
+            true => between_players(kind),
+            false => 1.0,
+        };
+        let factor = boost * share * hit.resistance;
         let damage = throw.spell.damage(roll(), extra, throw.skill, factor);
         // Whatever the spell was, the effect was in the middle, at this speed.
         let blood = Fight::Effect {
@@ -348,9 +359,14 @@ mod tests {
     use crate::store::Played;
     use crate::world::World;
 
-    /// How much health someone with this much endurance loses to a wave if they're at this
-    /// place when it arrives.
+    /// How much health someone with this much endurance loses to a bolt of flame if they're at
+    /// this place when it arrives.
     fn lost_at(place: Position, endurance: u32) -> u32 {
+        lost_to(27, place, endurance)
+    }
+
+    /// The same for the bolt of this spell.
+    fn lost_to(spell: u16, place: Position, endurance: u32) -> u32 {
         let world = Arc::new(World::new());
         let players = [(1, "Ari"), (2, "Bo")].map(|(id, name)| {
             let mut stats = CharacterStats::new();
@@ -368,8 +384,8 @@ mod tests {
             session.avatar.killer_status = KillerStatus::Lite;
         }
         let mut spells = temporary().into_iter();
-        let spell = spells.find_map(|it| Some((it.bolt()?, it)));
-        let (bolt, spell) = spell.unwrap();
+        let spell = spells.find(|it| it.id == spell).unwrap();
+        let bolt = spell.bolt().unwrap();
         let throw = Throw {
             by: 1,
             target: 2,
@@ -406,5 +422,18 @@ mod tests {
         // Most of it is from the caster's skill, so chance hardly matters.
         let share = f64::from(lost_at(near, 1000)) / f64::from(lost_at(near, 10));
         assert!((share - 0.5).abs() < 0.01, "{share}");
+    }
+
+    /// Half of it for any player, whatever their endurance is, and half of that from another one.
+    #[test]
+    fn players_take_a_quarter_of_each_others_nether() {
+        let mut near = Position::HOLTBURG;
+        near.origin[1] += 10.0;
+        // Most of it is from the caster's skill, and that adds a part of the least damage.
+        let whole = f64::from(lost_at(near, 10)) * 21.0 / 16.0;
+        for endurance in [10, 1000] {
+            let share = f64::from(lost_to(5349, near, endurance)) / whole;
+            assert!((share - 0.25).abs() < 0.01, "{endurance}: {share}");
+        }
     }
 }

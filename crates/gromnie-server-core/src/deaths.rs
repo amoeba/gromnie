@@ -2,7 +2,7 @@
 
 use asheron_rs::enums::DamageType;
 
-use crate::combat::pick;
+use crate::combat::{NETHER, pick};
 
 /// What the killer reads, what the victim reads, and what everyone else near does. `{0}`
 /// is the victim, and `{1}` the killer.
@@ -185,6 +185,24 @@ const ELECTRIC: &[Texts] = &[
         "{1}'s lightning coruscates over {0}'s mortal remains!",
     ],
 ];
+/// For `NETHER`. What killers read is in the captures, and the others are ACE's.
+const VOID: &[Texts] = &[
+    [
+        "{0} is dessicated by your attack!",
+        "You are dessicated by {1}'s attack!",
+        "{0} is dessicated by {1}'s attack!",
+    ],
+    [
+        "{0}'s last strength withers before you!",
+        "Your last strength withers before {1}!",
+        "{0}'s last strength withers before {1}!",
+    ],
+    [
+        "You reduce {0} to a drained, twisted corpse!",
+        "{1} reduces you to a drained, twisted corpse!",
+        "{1} reduces {0} to a drained, twisted corpse!",
+    ],
+];
 /// For everything else.
 const OTHER: Texts = [
     "You killed {0}!",
@@ -219,6 +237,7 @@ pub(crate) fn describe_death(
         DamageType::COLD => COLD,
         DamageType::ACID => ACID,
         DamageType::ELECTRIC => ELECTRIC,
+        NETHER => VOID,
         _ => &[OTHER],
     };
     let texts = pick(texts, roll).unwrap_or(&OTHER);
@@ -254,6 +273,10 @@ mod tests {
         assert_eq!(
             text(DamageType::SLASHING, true, 0.2),
             "You smite Tan Rat mightily!"
+        );
+        assert_eq!(
+            text(NETHER, false, 0.99),
+            "You reduce Tan Rat to a drained, twisted corpse!"
         );
         let unknown = DamageType::from_bits_retain(0x80);
         assert_eq!(text(unknown, false, 0.9), "You killed Tan Rat!");

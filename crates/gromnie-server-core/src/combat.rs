@@ -9,6 +9,9 @@ use asheron_rs::enums::{AttackHeight, AttackType, Command, DamageLocation, Damag
 
 use crate::movement::Stance;
 
+/// What Void Magic does: `Nether` in ACE's `DamageType`, which asheron-rs doesn't have.
+pub(crate) const NETHER: DamageType = DamageType::from_bits_retain(0x400);
+
 /// What bare hands do. The variance is ACE's (`WorldObjects/Player_Combat.cs`,
 /// `GetBaseDamageMod`). ACE has 2 for the most, but in the captures, new players
 /// with nothing in or on their hands did more: about 2.4 to 2.7 fits their hits.

@@ -67,7 +67,7 @@ const FLOUR: u32 = 4761;
 /// TODO: What the server doesn't support yet:
 /// - the Calling Stone, which was only for someone in the Training Academy
 /// - Asheron's Benediction, which a few had instead of Blackmoor's Favor
-/// - what Fletching, Alchemy, Summoning and Void Magic came with
+/// - what Fletching, Alchemy and Summoning came with
 /// - the tools for the armor of Gearknights
 /// - what Olthoi spit with: Salivatory Goo and Saliva Invigorators
 ///

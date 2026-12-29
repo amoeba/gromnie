@@ -26,7 +26,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use crate::bows::{TRAINING_ARROW, YUMI};
-use crate::combat::{Damage, Swing};
+use crate::combat::{Damage, NETHER, Swing};
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
 use crate::items::definitions::{
@@ -1442,6 +1442,11 @@ impl Monster {
             DamageType::COLD => self.cold,
             DamageType::ACID => self.acid,
             DamageType::ELECTRIC => self.electric,
+            // TODO: In ACE World, some monsters elsewhere have something against it.
+            NETHER => Protection {
+                armor: 1.0,
+                resistance: 1.0,
+            },
             _ => self.bludgeon,
         }
     }

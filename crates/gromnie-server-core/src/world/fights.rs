@@ -28,7 +28,7 @@ use crate::armor::{Armor, hit_sound};
 use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
 use crate::combat::{
-    CRITICAL_CHANCE, Damage, Hand, PUNCHES, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME,
+    CRITICAL_CHANCE, Damage, Hand, NETHER, PUNCHES, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME,
     armor_factor, blood, cry, free_defense_chance, hit_chance, hit_location, natural_resistance,
     points, points_by_player, stamina_cost, strength_factor, swing, swing_damage, swing_speed,
     whole_damage,
@@ -725,11 +725,16 @@ impl Session {
     }
 
     /// What's left of any damage of this kind. As in ACE, spells on attributes don't matter
-    /// for this.
+    /// for this, and everyone takes half of any nether, whatever their attributes are:
+    /// `GetNaturalResistance` in `Player_Combat.cs`, which quotes Turbine's announcement of Void
+    /// Magic for that.
     fn resistance(&self, kind: DamageType) -> f32 {
         let stats = &self.details.stats;
         let attributes = stats.base_attributes();
-        let own = natural_resistance(attributes[STRENGTH], attributes[ENDURANCE]);
+        let own = match kind {
+            NETHER => 0.5,
+            _ => natural_resistance(attributes[STRENGTH], attributes[ENDURANCE]),
+        };
         stats.enchantments.resistance(kind, own)
     }
 
