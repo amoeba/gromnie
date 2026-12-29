@@ -115,7 +115,7 @@ use crate::protocol::{
 };
 use crate::received_packets::Held;
 use crate::store::{CharacterRecord, Store, StoreError};
-use crate::tickets::{MAX_SECONDS, TicketChecker};
+use crate::tickets::{MAX_SECONDS, Ticket, TicketChecker};
 use crate::world::{Avatar, Presence, World};
 
 /// The account that launchers and server lists log in as, without a password,
@@ -350,16 +350,10 @@ impl Connection {
         }
         self.log_in(account).await?;
         // Last, so that the client can send it again if the store failed before.
-        let now = (self.now_fn)();
-        // Another login with it can still be under way when a ticket expires, so remember it
-        // for longer.
-        let forget = now - MAX_SECONDS as f64;
-        let is_new = match ticket.expires() > now {
-            true => {
-                let (id, expires) = (ticket.id(), ticket.expires());
-                self.store.use_ticket(&id, expires, forget).await
-            }
-            false => Ok(false),
+        let is_new = if self.flow.used_ticket == Some(ticket.id()) {
+            Ok(true)
+        } else {
+            self.use_up_ticket(&ticket).await
         };
         if !matches!(is_new, Ok(true)) {
             self.log_out();
@@ -369,6 +363,19 @@ impl Connection {
         } else {
             Err(refused("used before, or expired meanwhile"))
         }
+    }
+
+    /// Use a ticket up. Returns whether it was still good.
+    async fn use_up_ticket(&self, ticket: &Ticket) -> Result<bool, StoreError> {
+        let now = (self.now_fn)();
+        if ticket.expires() <= now {
+            return Ok(false);
+        }
+        // Another login with it can still be under way when a ticket expires, so remember it
+        // for longer.
+        let forget = now - MAX_SECONDS as f64;
+        let id = ticket.id();
+        self.store.use_ticket(&id, ticket.expires(), forget).await
     }
 
     /// Log in with a password. Returns what the account is called.
@@ -424,6 +431,19 @@ impl Connection {
         outputs
     }
 
+    /// End the session, so that the player can log in again.
+    async fn start_over(&mut self) {
+        self.log("the player logs in again");
+        self.finish_session().await;
+        self.leave_world().await;
+        self.login = None;
+        self.flow = FlowState {
+            cookie: self.flow.cookie,
+            has_world_port: self.flow.has_world_port,
+            ..FlowState::new()
+        };
+    }
+
     async fn answer_datagram(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
         self.trusts_sender = false;
         // This comes first, so that nobody can do anything once they're booted.
@@ -435,15 +455,20 @@ impl Connection {
         let packet = match self.admit(datagram) {
             Admission::Accepted(packet) => packet,
             Admission::Again(packet) => {
-                self.log("the player logs in again");
-                self.finish_session().await;
-                self.leave_world().await;
-                self.login = None;
-                self.flow = FlowState {
-                    cookie: self.flow.cookie,
-                    has_world_port: self.flow.has_world_port,
-                    ..FlowState::new()
-                };
+                self.start_over().await;
+                packet
+            }
+            Admission::AgainWithTicket(packet, ticket) => {
+                match self.use_up_ticket(&ticket).await {
+                    Ok(true) => {}
+                    Ok(false) => return outputs,
+                    Err(err) => {
+                        self.log(&format!("STORE_ERROR use_ticket: {err}"));
+                        return outputs;
+                    }
+                }
+                self.start_over().await;
+                self.flow.used_ticket = Some(ticket.id());
                 packet
             }
             Admission::Answered(answer) => {

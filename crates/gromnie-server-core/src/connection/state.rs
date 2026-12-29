@@ -140,6 +140,8 @@ pub(crate) struct FlowState {
     /// Whether the client's `ConnectResponse` can reach this connection.
     pub(crate) has_world_port: bool,
     pub(crate) account: Option<String>,
+    /// The id of a ticket that was used up to start over, before the login itself.
+    pub(crate) used_ticket: Option<String>,
     /// What the account could do when it logged in, which is the most that this
     /// connection can.
     pub(crate) role: Role,
@@ -272,6 +274,7 @@ impl FlowState {
             sent: SentPackets::new(),
             acknowledgments: Acknowledgments::new(),
             received: ReceivedPackets::new(),
+            used_ticket: None,
             credentials: None,
             mistake: None,
             last_heard: 0.0,

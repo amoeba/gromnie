@@ -11,6 +11,7 @@ use super::state::Phase;
 use crate::protocol::{
     ClientPacket, ParsedLoginRequest, Secret, parse_connect_response, read_c2s_packet,
 };
+use crate::tickets::Ticket;
 
 /// How long a client that says goodbye with a plain checksum, as retail clients
 /// did when they quit, has to prove that it wasn't. Those that are still there
@@ -27,6 +28,8 @@ pub(super) enum Admission {
     Accepted(ClientPacket),
     /// It's a login that replaces the current session, which the player lost.
     Again(ClientPacket),
+    /// The same, if nobody used its ticket before.
+    AgainWithTicket(ClientPacket, Ticket),
     /// It must not do anything. At most, it gets an answer.
     Answered(Vec<Vec<u8>>),
 }
@@ -128,18 +131,33 @@ impl Connection {
     ///
     /// Once the client has it, a login can only mean that the player is back
     /// after losing the session, so it starts a new one. That takes the
-    /// password, or anyone could do it, and some silence, as a repeat can also
-    /// arrive late. A ticket isn't enough, as it only works once.
+    /// password or another ticket, or anyone could do it, and some silence, as a
+    /// repeat can also arrive late.
     fn log_in_again(&self, datagram: &[u8], packet: ClientPacket) -> Admission {
-        let same = ParsedLoginRequest::parse(datagram).is_some_and(|l| self.is_logged_in_as(&l));
-        let Some(credentials) = self.flow.credentials.as_ref().filter(|_| same) else {
+        let login = ParsedLoginRequest::parse(datagram);
+        let (Some(login), Some(credentials)) = (login, &self.flow.credentials) else {
             return Admission::Answered(Vec::new());
         };
-        let is_ticket = matches!(credentials.secret, Some(Secret::Ticket(_)));
-        if credentials.reply.is_empty() && !is_ticket && self.is_silent() {
-            return Admission::Again(packet);
+        let same = self.is_logged_in_as(&login);
+        if credentials.reply.is_empty() && self.is_silent() {
+            if let Some(Secret::Ticket(ticket)) = &login.secret {
+                let ticket = self.ticket_for_session(ticket, &login.account);
+                if let Some(ticket) = ticket.filter(|_| !same) {
+                    return Admission::AgainWithTicket(packet, ticket);
+                }
+            } else if same {
+                return Admission::Again(packet);
+            }
         }
-        Admission::Answered(credentials.reply.clone())
+        let reply = same.then(|| credentials.reply.clone());
+        Admission::Answered(reply.unwrap_or_default())
+    }
+
+    /// Read a ticket, if it's good for the account that's logged in here.
+    fn ticket_for_session(&self, ticket: &str, account: &str) -> Option<Ticket> {
+        let checker = self.tickets.as_ref()?;
+        let ticket = checker.check(ticket, account, (self.now_fn)()).ok()?;
+        (self.flow.account.as_deref() == Some(ticket.account())).then_some(ticket)
     }
 
     /// Whether nothing came from the client for so long that it's probably gone.

@@ -188,6 +188,49 @@ async fn a_used_ticket_does_not_end_a_silent_session() {
     assert!(!ready.is_empty(), "the session goes on");
 }
 
+/// The player lost the session, and came back from the same port with another ticket.
+#[tokio::test]
+async fn a_new_ticket_replaces_a_silent_session() {
+    let store = Arc::new(FlakyStore::default());
+    let mut it = Tickets::new().await;
+    it.server = Server::with_store(store.clone());
+    it.server.add("bob", "Bob").await;
+    let mut bob = it.connect("bob");
+    bob.send(login("bob", &it.sign(&it.ticket("bob")))).await;
+    bob.send(connect_response()).await;
+    go_on(&mut bob).await;
+
+    let new = login("bob", &it.sign(&it.ticket("bob")));
+    it.server.wait(4);
+    assert!(bob.send(new.clone()).await.is_empty(), "not silent yet");
+    it.server.wait(5);
+    let used = it.sign(&it.ticket("bob"));
+    assert!(!it.is_refused("bob", &used).await);
+    let forged = TicketKey::generate().unwrap().sign(&it.ticket("bob"));
+    let others = [
+        login("bob", &used),
+        login("bob", &forged.unwrap()),
+        login("ann", &it.sign(&it.ticket("ann"))),
+    ];
+    for other in others {
+        assert!(bob.send(other).await.is_empty());
+    }
+    store.failing.store(true, Ordering::Relaxed);
+    assert!(bob.send(new.clone()).await.is_empty());
+    store.failing.store(false, Ordering::Relaxed);
+    let ready = bob.send(message(ENTER_WORLD_REQUEST, &[])).await;
+    assert!(!ready.is_empty(), "the session goes on");
+
+    it.server.wait(5);
+    let request = bob.sealer.seal(&new);
+    let answer = bob.conn.handle_datagram(&request).await;
+    assert_eq!(answer.len(), 1);
+    assert_eq!(bob.conn.handle_datagram(&request).await, answer);
+    bob.sealer.receive(&answer[0]);
+    bob.send(connect_response()).await;
+    go_on(&mut bob).await;
+}
+
 /// As with a password. But nobody knows one for it.
 #[tokio::test]
 async fn a_ticket_can_make_a_new_account() {
