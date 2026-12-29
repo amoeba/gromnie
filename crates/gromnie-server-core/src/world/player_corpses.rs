@@ -52,7 +52,7 @@ impl World {
         let (mut inventory, _) = Inventory::new(records, &definitions);
         // They can have left the world since.
         if let Some(age) = death.age {
-            inventory.count_mana(age);
+            inventory.count_down(age, now);
         }
         let losses = losses(level, death.looter.is_some(), inventory.items(), roll);
         if losses.is_empty() {

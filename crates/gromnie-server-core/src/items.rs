@@ -14,6 +14,7 @@
 pub mod books;
 pub mod deals;
 pub mod definitions;
+pub mod enchanted;
 pub mod inscriptions;
 pub(crate) mod losses;
 pub(crate) mod mana;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{DamageType, EquipMask, ItemType, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
+use enchanted::Enchanted;
 pub(crate) use mana::Mana;
 pub use moves::Move;
 pub use own::Own;
@@ -312,6 +314,34 @@ impl Stack {
         Self::with_own(&self.definition, self.amount.into(), self.uses, Some(own))
     }
 
+    /// The spells that someone cast on it.
+    pub(crate) fn enchanted(&self) -> Option<&Enchanted> {
+        self.own.as_ref()?.values().spells.as_ref()
+    }
+
+    /// The same item with these spells that someone cast on it. `None` if such items can be in
+    /// stacks.
+    pub(crate) fn with_enchanted(&self, spells: Option<Enchanted>) -> Option<Self> {
+        let own = self.own.as_ref().map(|own| own.values().clone());
+        let values = Values {
+            spells,
+            ..own.unwrap_or_default()
+        };
+        let own = match values == Values::default() {
+            true => None,
+            false => Some(Own::new(values)?),
+        };
+        Self::with_own(&self.definition, self.amount.into(), self.uses, own)
+    }
+
+    /// Change the spells that someone cast on it, if there are any.
+    fn change_enchanted(&mut self, change: impl FnOnce(Enchanted) -> Option<Enchanted>) {
+        let changed = self.enchanted().map(|it| change(it.clone()));
+        if let Some(changed) = changed.and_then(|spells| self.with_enchanted(spells)) {
+            *self = changed;
+        }
+    }
+
     /// The same item with this much more mana. If it had none left, its spells only work again
     /// once someone puts it on. `None` if it can't have any.
     pub(crate) fn filled(&self, more: u32) -> Option<Self> {
@@ -328,8 +358,17 @@ impl Stack {
         self.with_mana(left, Some(since))
     }
 
-    /// Whether this is still what `before` was, apart from the mana that its spells used.
+    /// Whether this is still what `before` was, apart from the mana that its spells used and
+    /// the spells that someone cast on it.
     pub(crate) fn is_still(&self, before: &Self) -> bool {
+        let without = |stack: &Self| stack.with_enchanted(None);
+        let (Some(now), Some(before)) = (without(self), without(before)) else {
+            return false;
+        };
+        now.is_as(&before)
+    }
+
+    fn is_as(&self, before: &Self) -> bool {
         let since = self.mana_in_use().map(|mana| mana.points_and_since().1);
         let counted = since.and_then(|since| before.counted(since));
         self == counted.as_ref().unwrap_or(before)

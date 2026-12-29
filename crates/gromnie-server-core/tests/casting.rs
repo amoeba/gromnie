@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Waker};
 
 use asheron_rs::enums::{
-    AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command, CurVitalId,
-    EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent,
-    ItemType, MovementOption, PhysicsState, PropertyFloat, PropertyInt, PropertyString,
-    ResistHighlightMask, S2CMessage, SkillId, Sound, SpellCategory, StanceMode,
+    ArmorHighlightMask, AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command,
+    CurVitalId, EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet,
+    GameAction, GameEvent, ItemType, MovementOption, PhysicsState, PropertyFloat, PropertyInt,
+    PropertyString, ResistHighlightMask, S2CMessage, SkillId, Sound, SpellCategory, StanceMode,
     WeaponHighlightMask, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
@@ -126,6 +126,8 @@ const SUMMON_SECONDARY_III: u32 = 2650;
 const STRENGTHEN_LOCK: u32 = 1575;
 const WEAKEN_LOCK: u32 = 1581;
 const WEAKEN_LOCK_VI: u32 = 1586;
+const IMPENETRABILITY: u32 = 51;
+const BLADE_BANE: u32 = 37;
 /// Mana Conversion Mastery Self I, which nobody can cast yet.
 const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -542,6 +544,8 @@ fn wizard() -> CharacterStats {
         STRENGTHEN_LOCK,
         WEAKEN_LOCK,
         WEAKEN_LOCK_VI,
+        IMPENETRABILITY,
+        BLADE_BANE,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -635,12 +639,16 @@ impl Mage {
     }
 
     async fn watcher(&mut self) -> Player {
-        let id = self.test.server.add("bo", "Bo").await;
-        let mut bo = self.test.server.enter("bo", id).await;
-        bo.send(loaded()).await;
-        bo.pushed();
+        self.watcher_named("bo", "Bo").await
+    }
+
+    async fn watcher_named(&mut self, account: &str, name: &str) -> Player {
+        let id = self.test.server.add(account, name).await;
+        let mut watcher = self.test.server.enter(account, id).await;
+        watcher.send(loaded()).await;
+        watcher.pushed();
         self.ari.pushed();
-        bo
+        watcher
     }
 }
 
@@ -5395,4 +5403,437 @@ async fn spells_for_locks_work_on_all_doors_and_chests_alone() {
     assert_eq!(stone, wrong("Life Stone"));
     let nothing = [Done(WeenieError::TargetNotAcquired)];
     assert_eq!(mage.cast(WEAKEN_LOCK, 0x7000_0001).await, nothing);
+}
+
+/// A Buckler's armor against slashing, without spells
+const BUCKLER_FACTOR: f32 = 1.0;
+
+/// What a player sees of an item's armor: its level, what it multiplies that by against slashing,
+/// the spells that work on it, and which numbers are better because of these.
+async fn armor_of(
+    player: &mut Player,
+    item: u32,
+) -> (
+    Option<i32>,
+    Option<f32>,
+    Vec<u16>,
+    Option<ArmorHighlightMask>,
+) {
+    let info = appraise(player, item).await;
+    assert_eq!(info.armor_highlight, info.armor_color);
+    let level = info.int_properties.unwrap().table;
+    let spells = info.spell_book.map_or(Vec::new(), |book| book.list);
+    // The highest bit is for those that work on the item.
+    let works = spells.iter().filter(|spell| spell.layer == 0x8000);
+    (
+        level.get(&PropertyInt::ArmorLevel).copied(),
+        info.armor_profile.map(|armor| armor.prot_slashing),
+        works.map(|spell| spell.id.0).collect(),
+        info.armor_highlight,
+    )
+}
+
+impl Mage {
+    /// Ari in a cap and a shirt, whose IDs come next, ready to cast spells.
+    async fn dressed() -> (Self, [u32; 2]) {
+        let mut mage = Self::new(traveler(), &[]).await;
+        let mut worn = [0; 2];
+        for (index, (class, slots)) in [(CAP, EquipMask::HEAD), (SHIRT, shirt())]
+            .into_iter()
+            .enumerate()
+        {
+            worn[index] = mage.test.give(class, 1).await;
+            mage.ari.send(wear(worn[index], slots)).await;
+        }
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        (mage, worn)
+    }
+
+    /// Cast a spell, and wait until the next one is possible. Returns what the client is told.
+    async fn cast_whole(&mut self, spell: u32, target: u32) -> Vec<Answer> {
+        let mut told = self.cast(spell, target).await;
+        while !told.iter().any(|it| matches!(it, Done(_))) {
+            assert!(self.ari.conn.wakes_in().is_some(), "{told:?}");
+            told.extend(answers(&self.ari.wake().await));
+        }
+        told
+    }
+}
+
+/// What the player reads about spells.
+fn magic_texts(told: &[Answer]) -> Vec<&str> {
+    let texts = told.iter().filter_map(|it| match it {
+        Says(MAGIC, text) => Some(&**text),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// The order, the texts and that clothes get the spells too are those of about 10,000 captured
+/// casts of higher levels, and the times those of 41 at level I. Each piece costs 2 more mana.
+#[tokio::test]
+async fn spells_protect_everything_that_the_caster_wears() {
+    for (spell, name, words, script) in [
+        (IMPENETRABILITY, "Impenetrability I", "Malar Quasith", 0x8E),
+        (BLADE_BANE, "Blade Bane I", "Malar Quaguz", 0x3D),
+    ] {
+        let (mut mage, [cap, shirt]) = Mage::dressed().await;
+        let me = mage.me;
+        for (mana, suffix) in [(486, String::new()), (472, format!(", refreshing {name}"))] {
+            let begins = [
+                Words(me, words.into()),
+                Gesture(me, Command::MagicEnchantItem),
+            ];
+            assert_eq!(mage.cast(spell, me).await, begins);
+            let lands = [
+                Stands(me, StanceMode::Magic),
+                Vital(CurVitalId::CurrentMana, mana),
+                Effect(cap, script, 0.0),
+                Effect(shirt, script, 0.0),
+                Says(MAGIC, format!("You cast {name} on Cloth Cap{suffix}")),
+                Says(MAGIC, format!("You cast {name} on Shirt{suffix}")),
+            ];
+            assert_eq!(mage.wait(0.59).await, lands);
+            assert_eq!(mage.wait(0.98).await, [Done(WeenieError::None)]);
+        }
+    }
+}
+
+/// The highlights and the second entry in the spellbook are as captured at higher levels.
+#[tokio::test]
+async fn examining_shows_what_spells_do_to_armor() {
+    let (mut mage, [cap, _]) = Mage::dressed().await;
+    let me = mage.me;
+    let (level, factor, works, better) = armor_of(&mut mage.ari, cap).await;
+    let (level, factor) = (level.unwrap(), factor.unwrap());
+    assert_eq!((works, better), (vec![], None));
+
+    mage.cast_whole(IMPENETRABILITY, me).await;
+    let mask = ArmorHighlightMask::ARMOR_LEVEL;
+    let expected = (Some(level + 20), Some(factor), vec![51], Some(mask));
+    assert_eq!(armor_of(&mut mage.ari, cap).await, expected);
+
+    mage.cast_whole(BLADE_BANE, me).await;
+    let mask = mask | ArmorHighlightMask::SLASHING_PROTECTION;
+    let (new_level, new_factor, works, better) = armor_of(&mut mage.ari, cap).await;
+    assert_eq!((new_level, works), (Some(level + 20), vec![51, 37]));
+    assert!((new_factor.unwrap() - factor - 0.111).abs() < 1e-5);
+    assert_eq!(better, Some(mask));
+}
+
+/// In the captures, that took as long as the spell says, as long as the owner was in the world.
+#[tokio::test]
+async fn spells_on_items_run_out_while_their_owner_plays() {
+    let (mut mage, [cap, shirt]) = Mage::dressed().await;
+    let me = mage.me;
+    let before = armor_of(&mut mage.ari, cap).await;
+    mage.cast_whole(IMPENETRABILITY, me).await;
+    let after = armor_of(&mut mage.ari, cap).await;
+    let told = mage.play_for(1000).await;
+    assert_eq!(magic_texts(&told), [""; 0]);
+
+    // Nothing runs out while they're away.
+    let Mage { test, ari, .. } = mage;
+    drop(ari);
+    test.server.wait(100_000);
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    assert_eq!(armor_of(&mut ari, cap).await, after);
+    let mut mage = Mage {
+        test,
+        ari,
+        me,
+        wand: 0,
+    };
+    let told = mage.play_for(700).await;
+    assert_eq!(magic_texts(&told), [""; 0]);
+    let told = mage.play_for(100).await;
+    let expired = |name| {
+        let text = format!("The spell Impenetrability I on {name} has expired.");
+        [Says(MAGIC, text), Sound(me, Sound::SpellExpire)]
+    };
+    let ends = [expired("Cloth Cap"), expired("Shirt")].concat();
+    assert!(told.windows(4).any(|it| *it == ends), "{told:?}");
+    assert_eq!(armor_of(&mut mage.ari, cap).await, before);
+    assert_eq!(armor_of(&mut mage.ari, shirt).await.2, [0; 0]);
+    // They only read it once.
+    assert_eq!(magic_texts(&mage.play_for(100).await), [""; 0]);
+}
+
+/// The helm has Impenetrability II itself, which works while someone wears it.
+#[tokio::test]
+async fn the_stronger_spell_works_on_an_item() {
+    let mut stats = traveler();
+    // Coordination is all that Arcane Lore still needs.
+    stats.attributes[3].innate = 1000;
+    let mut mage = Mage::new(stats, &[]).await;
+    let helm = mage.test.give(HELM, 1).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let told = mage.cast_whole(IMPENETRABILITY, helm).await;
+    assert_eq!(
+        magic_texts(&told),
+        ["You cast Impenetrability I on Pathwarden Helm"]
+    );
+    assert_eq!(armor_of(&mut mage.ari, helm).await.0, Some(140));
+    mage.ari.send(wear(helm, EquipMask::HEAD)).await;
+    assert_eq!(armor_of(&mut mage.ari, helm).await.0, Some(170));
+    let told = mage.cast_whole(IMPENETRABILITY, mage.me).await;
+    let text = "You cast Impenetrability I on Pathwarden Helm, but it is surpassed by \
+                Impenetrability II";
+    assert_eq!(magic_texts(&told), [text]);
+    assert_eq!(armor_of(&mut mage.ari, helm).await.0, Some(170));
+}
+
+/// As in ACE, it has to be armor, clothes or a shield. The text is ACE's too.
+#[tokio::test]
+async fn armor_spells_work_on_a_single_item_in_the_pack() {
+    let mut mage = Mage::new(traveler(), &[]).await;
+    let me = mage.me;
+    let cap = mage.test.give(CAP, 1).await;
+    let dagger = mage.test.give(DAGGER, 1).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.cast(IMPENETRABILITY, cap).await;
+    let lands = [
+        Stands(me, StanceMode::Magic),
+        // One item costs nothing more.
+        Vital(CurVitalId::CurrentMana, 490),
+        Effect(cap, 0x8E, 0.0),
+        Says(MAGIC, "You cast Impenetrability I on Cloth Cap".into()),
+    ];
+    assert_eq!(mage.wait(0.59).await, lands);
+    mage.wait(0.98).await;
+
+    let refused = [
+        Status("Impenetrability I cannot be cast on Dagger.".into()),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(mage.cast(IMPENETRABILITY, dagger).await, refused);
+    let nothing = mage.cast(IMPENETRABILITY, 0x8000_FFFF).await;
+    assert_eq!(nothing, [Done(WeenieError::TargetNotAcquired)]);
+    // Spells for creatures still don't work on items.
+    let nothing = mage.cast(ARMOR_OTHER, cap).await;
+    assert_eq!(nothing, [Done(WeenieError::TargetNotAcquired)]);
+}
+
+/// An item can be gone before the spell works, but it can also lie on the ground then.
+#[tokio::test]
+async fn armor_spells_do_nothing_to_what_the_caster_does_not_have_anymore() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    for (is_given, works) in [(false, vec![51]), (true, vec![])] {
+        let cap = mage.test.give(CAP, 1).await;
+        mage.cast(IMPENETRABILITY, cap).await;
+        let goes = match is_given {
+            true => give(id, cap, 1),
+            false => drop_item(cap),
+        };
+        mage.ari.send(goes).await;
+        bo.pushed();
+        let told = answers(&mage.ari.wake().await);
+        let error = Error(WeenieError::ActionCancelled);
+        assert_eq!(told.contains(&error), is_given, "{told:?}");
+        assert_eq!(magic_texts(&told).is_empty(), is_given);
+        assert_eq!(armor_of(&mut bo, cap).await.2, works);
+        mage.ari.wake().await;
+    }
+}
+
+/// In the captures, 18 casts on other players worked on their shields alone. Without a shield, both
+/// got these errors.
+#[tokio::test]
+async fn armor_spells_work_on_the_shields_of_others() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    let me = mage.me;
+    let told = mage.ari.send(cast(IMPENETRABILITY, id)).await;
+    assert_eq!(refusals(&told), []);
+    let told = mage.ari.wake().await;
+    let expected = (WeenieErrorWithString::HasNoSpellTargets, "Bo".to_string());
+    assert_eq!(expected.0.clone() as u32, 0x509);
+    assert_eq!(refusals(&told), [expected]);
+    assert_eq!(magic_texts(&answers(&told)), [""; 0]);
+    let expected = WeenieErrorWithString::YouHaveNoTargetsForSpellOf;
+    assert_eq!(expected.clone() as u32, 0x50A);
+    assert_eq!(refusals(&bo.pushed()), [(expected, "Ari".to_string())]);
+    mage.ari.wake().await;
+
+    let shield = mage.test.give_to("Bo", BUCKLER, 1).await;
+    let cap = mage.test.give_to("Bo", CAP, 1).await;
+    bo.send(wear(shield, EquipMask::SHIELD)).await;
+    bo.send(wear(cap, EquipMask::HEAD)).await;
+    mage.ari.pushed();
+    let mut cass = mage.watcher_named("cass", "Cass").await;
+    let (level, _, _, _) = armor_of(&mut mage.ari, shield).await;
+    let name = "Impenetrability I";
+    // Also when the caster selected the shield itself.
+    for (target, suffix) in [(id, ""), (shield, ", refreshing Impenetrability I")] {
+        mage.cast(IMPENETRABILITY, target).await;
+        bo.pushed();
+        cass.pushed();
+        let told = answers(&mage.ari.wake().await);
+        let effect = Effect(shield, 0x8E, 0.0);
+        let text = format!("You cast {name} on Buckler{suffix}");
+        assert_eq!(told[0], Stands(me, StanceMode::Magic));
+        assert_eq!(told[2..], [effect.clone(), Says(MAGIC, text)]);
+        let text = format!("Ari cast {name} on your Buckler{suffix}");
+        let told = answers(&bo.pushed());
+        assert_eq!(told[..2], [effect.clone(), Says(MAGIC, text)], "{told:?}");
+        assert!(answers(&cass.pushed()).contains(&effect));
+        mage.ari.wake().await;
+    }
+    let works = armor_of(&mut mage.ari, shield).await;
+    let mask = Some(ArmorHighlightMask::ARMOR_LEVEL);
+    let expected = (
+        level.map(|it| it + 20),
+        Some(BUCKLER_FACTOR),
+        vec![51],
+        mask,
+    );
+    assert_eq!(works, expected);
+    assert_eq!(armor_of(&mut bo, shield).await, expected);
+    assert_eq!(armor_of(&mut bo, cap).await.2, [0; 0]);
+}
+
+/// The time belongs to the item, as in ACE: it goes on with the new owner, and on the ground. For
+/// chests and corpses, see `the_time_of_spells_goes_on_with_whoever_has_the_item`.
+#[tokio::test]
+async fn spells_stay_on_items_that_change_hands() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    // So that the two haven't been played for the same time
+    mage.play_for(5000).await;
+    let cap = mage.test.give(CAP, 1).await;
+    mage.cast_whole(IMPENETRABILITY, cap).await;
+    let after = armor_of(&mut mage.ari, cap).await;
+    assert_eq!(after.2, [51]);
+    mage.play_for(600).await;
+
+    let given = give(id, cap, 1);
+    mage.ari.send(given).await;
+    bo.pushed();
+    assert_eq!(armor_of(&mut bo, cap).await, after);
+    // It lies there for 600 seconds more, a few of which Bo played.
+    bo.send(drop_item(cap)).await;
+    assert_eq!(armor_of(&mut bo, cap).await, after);
+    mage.test.server.wait(100);
+    assert_eq!(armor_of(&mut bo, cap).await, after);
+    bo.send(put(cap, id, 0)).await;
+    assert_eq!(armor_of(&mut bo, cap).await, after);
+
+    // About 1100 of the 1800 seconds are left.
+    let mut told = Vec::new();
+    let mut waited = 0;
+    while magic_texts(&told).is_empty() {
+        mage.test.server.wait(50);
+        waited += 50;
+        assert!(waited < 2000);
+        told.extend(answers(&bo.send(loaded()).await));
+        if bo.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+            told.extend(answers(&bo.woken().await));
+        }
+    }
+    assert!((1000..=1150).contains(&waited), "{waited}");
+    assert_eq!(
+        magic_texts(&told),
+        ["The spell Impenetrability I on Cloth Cap has expired."]
+    );
+    assert_eq!(armor_of(&mut bo, cap).await.2, [0; 0]);
+}
+
+/// That's from ACE, whose `IsInvalidTarget` only asks what kind of item it is. The order and the
+/// effect are as for other single items.
+#[tokio::test]
+async fn armor_on_the_ground_gets_better_too() {
+    let (mut mage, mut bo, _) = Mage::facing_bo(healthy(400), false).await;
+    let me = mage.me;
+    let cap = mage.test.give(CAP, 1).await;
+    let dagger = mage.test.give(DAGGER, 1).await;
+    for item in [cap, dagger] {
+        mage.ari.send(drop_item(item)).await;
+    }
+    bo.pushed();
+    let name = "Impenetrability I";
+    let told = mage.cast(IMPENETRABILITY, dagger).await;
+    let text = format!("{name} cannot be cast on Dagger.");
+    assert_eq!(told, [Status(text), Done(WeenieError::None)]);
+
+    let (level, ..) = armor_of(&mut bo, cap).await;
+    for suffix in ["", ", refreshing Impenetrability I"] {
+        mage.cast(IMPENETRABILITY, cap).await;
+        bo.pushed();
+        let told = answers(&mage.ari.wake().await);
+        let effect = Effect(cap, 0x8E, 0.0);
+        let text = format!("You cast {name} on Cloth Cap{suffix}");
+        assert_eq!(told[0], Stands(me, StanceMode::Magic), "{told:?}");
+        assert_eq!(told[2..], [effect.clone(), Says(MAGIC, text)]);
+        // Bo sees it, reads nothing, and the cap doesn't come into sight again.
+        assert_eq!(answers(&bo.pushed())[..1], [effect]);
+        mage.ari.wake().await;
+        bo.pushed();
+    }
+    for player in [&mut mage.ari, &mut bo] {
+        let (better, _, works, _) = armor_of(player, cap).await;
+        assert_eq!((better, works), (level.map(|it| it + 20), vec![51]));
+    }
+
+    // It can be gone before the spell works.
+    mage.cast(IMPENETRABILITY, cap).await;
+    bo.send(put(cap, mage.test.ari + 1, 0)).await;
+    let told = answers(&mage.ari.wake().await);
+    assert!(magic_texts(&told).is_empty(), "{told:?}");
+    assert_eq!(armor_of(&mut bo, cap).await.2, [51]);
+}
+
+/// Their client may not say that they did.
+#[tokio::test]
+async fn casters_turn_to_what_lies_behind_them_once() {
+    let (mut mage, ..) = Mage::facing_bo(healthy(400), false).await;
+    let cap = mage.test.give(CAP, 1).await;
+    mage.ari.send(drop_item(cap)).await;
+    let [x, y, z] = SPAWN;
+    mage.ari.send(stand_at(2, [x, y + 1.0, z])).await;
+    assert_eq!(mage.cast(IMPENETRABILITY, cap).await, [Turns(mage.me, cap)]);
+    while mage.ari.conn.wakes_in().is_some() {
+        mage.ari.wake().await;
+    }
+    let told = mage.cast(IMPENETRABILITY, cap).await;
+    assert!(matches!(told[0], Words(..)), "{told:?}");
+}
+
+/// Also if they do nothing else with their items.
+#[tokio::test]
+async fn spells_run_out_on_items_that_someone_just_got() {
+    for is_traded in [false, true] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+        let cap = mage.test.give(CAP, 1).await;
+        mage.cast_whole(IMPENETRABILITY, cap).await;
+        if is_traded {
+            let told = tell(&mut mage.ari, trading::open(id)).await;
+            let [Told::TradeStarts(_, _, stamp)] = told[..] else {
+                panic!("{told:?}");
+            };
+            mage.ari.send(trading::offer(cap)).await;
+            mage.test.server.wait(2);
+            mage.ari.send(trading::accept(stamp, &[cap], &[])).await;
+            bo.pushed();
+            bo.send(trading::accept(stamp, &[], &[cap])).await;
+        } else {
+            mage.ari.send(give(id, cap, 1)).await;
+            bo.pushed();
+        }
+        assert_eq!(armor_of(&mut bo, cap).await.2, [51], "{is_traded}");
+
+        let mut told = Vec::new();
+        for _ in 0..37 {
+            mage.test.server.wait(50);
+            told.extend(answers(&bo.send(loaded()).await));
+            if bo.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+                told.extend(answers(&bo.woken().await));
+            }
+        }
+        assert_eq!(
+            magic_texts(&told),
+            ["The spell Impenetrability I on Cloth Cap has expired."],
+            "{is_traded}"
+        );
+        assert_eq!(armor_of(&mut bo, cap).await.2, [0; 0], "{is_traded}");
+    }
 }

@@ -65,7 +65,7 @@ enum News {
     Experience(u32),
     /// What the NPC gave, as in "500 Pyreals", and where that is, if the player still
     /// has it.
-    Gift(String, Option<Item>),
+    Gift(String, Option<Box<Item>>),
     Contract(Arc<Contract>),
     /// The number of a title that the player didn't have.
     Title(u32),
@@ -161,7 +161,7 @@ fn lines(
                 News::Experience(u32::try_from(earned).unwrap_or(amount))
             }
             Action::Give(stack) => match gifts.next().flatten() {
-                Some(item) => News::Gift(stack.label(), Some(item)),
+                Some(item) => News::Gift(stack.label(), Some(item.into())),
                 None => News::Text(format!("{} tries to give you {}.", npc.name, stack.label())),
             },
             Action::Contract(contract) => News::Contract(contract),
@@ -554,7 +554,7 @@ impl Connection {
                 }
                 Some(News::Gift(label, Some(item))) => {
                     let inventory = self.load_items(character_id).await;
-                    let now = inventory.map(|has| has.carried(item.id).ok().cloned());
+                    let now = inventory.map(|has| has.carried(item.id).ok().cloned().map(Box::new));
                     let news = News::Gift(label, now.unwrap_or(Some(item)));
                     if let Some(line) = self.flow.talks[index].lines.front_mut() {
                         line.news = news;
@@ -603,7 +603,9 @@ impl Connection {
                 let old_level = stats.without_experience(amount.into(), granted).level;
                 self.build_experience(amount.into(), old_level, &stats)
             }
-            Some(News::Gift(label, item)) => self.build_npc_gift(&npc, &label, item),
+            Some(News::Gift(label, item)) => {
+                self.build_npc_gift(&npc, &label, item.map(|item| *item))
+            }
             Some(News::Contract(contract)) => self.build_new_contract(contract),
             Some(News::Title(title)) => self.build_new_title(title),
             Some(News::Stamp(quest, times)) => self.build_stamped(quest, times),

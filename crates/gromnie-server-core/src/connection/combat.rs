@@ -199,6 +199,11 @@ impl Connection {
             } => self.build_approach(by, &state, target, &at, manner),
             Fight::Turn { by, state, target } => self.build_turn(by, &state, target),
             Fight::Words { by, name, text } => self.build_spell_words(by, &name, &text),
+            Fight::EffectOnItem {
+                item,
+                script,
+                speed,
+            } => self.build_script(item, script, speed),
             Fight::Effect { on, script, speed } => self.build_script(on, script, speed),
             Fight::Swing(strike) | Fight::MonsterSwing(strike) => self.build_swing(&strike),
             Fight::Casts { monster, state } => {

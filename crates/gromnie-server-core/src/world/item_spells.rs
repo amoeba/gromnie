@@ -2,19 +2,19 @@
 
 use std::collections::BTreeSet;
 
-use super::{Presence, World};
-use crate::enchantments::{Enchantment, Standing};
-use crate::items::Mana;
+use super::enchantments::clock;
+use super::{Presence, Session, World};
+use crate::enchantments::{Enchantment, Enchantments, Standing};
+use crate::items::enchanted::Enchanted;
+use crate::items::{Item, Mana, Stack};
 
 /// An item whose spells work.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ItemSpells {
     /// The item's name.
     pub(crate) name: String,
-    /// How much its spells add to the level of its armor.
-    pub(crate) armor: u32,
-    /// The numbers of those that do something to the item itself.
-    pub(crate) spells: Vec<u16>,
+    /// Those of its spells that do something to the item itself.
+    pub(crate) on_item: Vec<Enchantment>,
     /// Those that work on whoever wears it.
     pub(crate) on_wearer: Vec<Enchantment>,
     pub(crate) mana: Mana,
@@ -29,6 +29,35 @@ impl ItemSpells {
     fn next_news(&self) -> Option<u32> {
         let low = self.mana.is_low_at().filter(|_| !self.knows_low);
         low.or(self.mana.runs_out_at())
+    }
+}
+
+/// The spells that someone cast on an item, and its name.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct OnItem {
+    name: String,
+    spells: Enchanted,
+}
+
+impl OnItem {
+    /// With the item's ID. `None` if there are no such spells.
+    pub(super) fn of(item: &Item) -> Option<(u32, Self)> {
+        let on_item = Self {
+            name: item.stack.definition.name.clone(),
+            spells: item.stack.enchanted()?.clone(),
+        };
+        Some((item.id, on_item))
+    }
+}
+
+impl Session {
+    /// What works on one of the character's items: its own spells while they work, and those that
+    /// someone cast on it.
+    pub(super) fn spells_on(&self, now: f64, item: u32) -> Enchantments {
+        let cast = self.enchanted.get(&item).zip(self.details.age(now));
+        let cast = cast.map_or(Vec::new(), |(it, age)| it.spells.at(age));
+        let own = self.item_spells.get(&item);
+        Enchantments::of_item(cast, own.map_or(Vec::new(), |it| it.on_item.clone()))
     }
 }
 
@@ -104,17 +133,81 @@ impl Presence {
         ended
     }
 
-    /// The spells of an item, if the character wears it, or if someone in sight has it in
-    /// their hand. `None` if they don't work.
-    pub(crate) fn item_spells(&self, id: u32) -> Option<ItemSpells> {
-        let state = self.world()?;
-        let own = state.sessions.get(&self.character)?;
-        let own_spells = own.item_spells.get(&id);
-        let theirs = || {
-            let held = self.held_in_sight(&state.sessions, own.body.position(), id);
-            held.and_then(|(holder, _)| holder.item_spells.get(&id))
+    /// What works on an item that the player may examine, whoever has it.
+    pub(crate) fn spells_on(&self, now: f64, id: u32, stack: &Stack) -> Enchantments {
+        let state = self.world();
+        let mut sessions = state.iter().flat_map(|state| state.sessions.values());
+        let has_it = |session: &&Session| {
+            session.item_spells.contains_key(&id) || session.enchanted.contains_key(&id)
         };
-        own_spells.or_else(theirs).cloned()
+        match sessions.find(has_it) {
+            Some(owner) => owner.spells_on(now, id),
+            // Nobody carries it.
+            None => {
+                let cast = stack.enchanted().map_or(Vec::new(), |it| it.at(clock(now)));
+                Enchantments::of_item(cast, Vec::new())
+            }
+        }
+    }
+
+    /// The spells that the item of a character has itself, and that work on it now.
+    pub(crate) fn own_spells_on(&self, owner: u32, item: u32) -> Vec<Enchantment> {
+        let state = self.world();
+        let owner = state.as_ref().and_then(|it| it.sessions.get(&owner));
+        let spells = owner.and_then(|it| it.item_spells.get(&item));
+        spells.map_or(Vec::new(), |it| it.on_item.clone())
+    }
+
+    /// Someone cast a spell on these items of a character, which is stored now.
+    pub(crate) fn enchant_items(&self, owner: u32, items: &[Item]) {
+        let mut state = self.world();
+        let owner = state.as_mut().and_then(|it| it.sessions.get_mut(&owner));
+        let Some(owner) = owner else {
+            return;
+        };
+        for item in items {
+            owner.enchanted.extend(OnItem::of(item));
+            owner.update_held(item);
+        }
+    }
+
+    /// How many pieces of armor and clothes someone wears, and shields. `None` if they aren't a
+    /// player in the world.
+    pub(crate) fn pieces_worn_by(&self, player: u32) -> Option<u32> {
+        let state = self.world()?;
+        Some(state.sessions.get(&player)?.vestments.len() as u32)
+    }
+
+    /// How many seconds until a spell runs out that someone cast on an item of the character.
+    pub(crate) fn item_enchantment_left(&self, now: f64) -> Option<f64> {
+        let state = self.world()?;
+        let session = state.sessions.get(&self.character)?;
+        let ends = session.enchanted.values();
+        let ends = ends.filter_map(|it| it.spells.next_end(session.heard_until));
+        session.details.time_until(now, ends.min()?)
+    }
+
+    /// The numbers of those that ran out since the player last heard of that, and the names of
+    /// the items. The store forgets them once something else about the item changes.
+    pub(crate) fn take_ended_on_items(&self, now: f64) -> Vec<(u16, String)> {
+        let mut state = self.world();
+        let session = state
+            .as_mut()
+            .and_then(|it| it.sessions.get_mut(&self.character));
+        let Some((session, age)) = session.and_then(|it| {
+            let age = it.details.age(now)?;
+            Some((it, age))
+        }) else {
+            return Vec::new();
+        };
+        let from = session.heard_until;
+        session.heard_until = from.max(age);
+        let items = session.enchanted.values();
+        let ended = items.flat_map(|it| {
+            let spells = it.spells.ended(from, age).into_iter();
+            spells.map(|spell| (spell, it.name.clone()))
+        });
+        ended.collect()
     }
 
     /// How much mana an item has left that the character wears, and how much a new one has.

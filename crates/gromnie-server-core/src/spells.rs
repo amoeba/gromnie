@@ -44,6 +44,9 @@ pub struct SpellRecord {
     /// nothing, apart from what it changes if an item has the spell.
     pub effect: u32,
     pub mana: u32,
+    /// How much more it takes for each piece of armor or clothes and each shield that its target
+    /// wears, if that's a player: `ManaMod` in ACE.
+    pub mana_per_piece: u32,
     /// How likely a component is used up, at most: see `burns`.
     pub loss: f32,
     /// The scarab that it takes, by its number in the client's table of components: 1 is for
@@ -145,10 +148,13 @@ pub(crate) enum SpellEffect {
     SummonSecondPortal = 19,
     /// Changes how hard the lock of a door or a chest is to pick, for some time.
     EnchantLock = 20,
+    /// Changes how well items protect whoever wears them, for some time: all that the caster
+    /// wears, one of the caster's items, or the shield of another player.
+    EnchantArmor = 21,
 }
 
 /// The number of the last `SpellEffect`.
-pub(crate) const LAST_EFFECT: u32 = SpellEffect::EnchantLock as u32;
+pub(crate) const LAST_EFFECT: u32 = SpellEffect::EnchantArmor as u32;
 
 /// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
@@ -236,7 +242,10 @@ impl SpellEffect {
 
     /// Whether it does any player good.
     pub(crate) fn helps_others(self) -> bool {
-        matches!(self, Self::RestoreOther | Self::StrengthenOther)
+        matches!(
+            self,
+            Self::RestoreOther | Self::StrengthenOther | Self::EnchantArmor
+        )
     }
 }
 
@@ -244,10 +253,10 @@ impl SpellRecord {
     /// What casting it does, and how that looks. `None` if no player can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         use SpellEffect::{
-            Bolt, DrainHealth, DrainStamina, EnchantLock, EnchantOther, EnchantSelf, Harm, MoveOwn,
-            RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
-            RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal, TieFirstPortal,
-            TieLifestone, TieSecondPortal,
+            Bolt, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther, EnchantSelf,
+            Harm, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
+            RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal,
+            SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
         };
         let effects = [
             RestoreSelf,
@@ -269,6 +278,7 @@ impl SpellRecord {
             SummonFirstPortal,
             SummonSecondPortal,
             EnchantLock,
+            EnchantArmor,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -283,6 +293,7 @@ impl SpellRecord {
             }
             EnchantOther => self.change().works_on_monsters() && self.lasts > 0,
             EnchantLock => self.change().is_of_lock() && self.lasts > 0,
+            EnchantArmor => self.change().is_of_protection() && self.lasts > 0,
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
             Harm | DrainHealth => true,
@@ -516,7 +527,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 87] {
+pub fn temporary() -> [SpellRecord; 89] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -611,6 +622,8 @@ pub fn temporary() -> [SpellRecord; 87] {
         (1575, "Strengthen Lock I", Item, Trained),
         (1581, "Weaken Lock I", Item, Trained),
         (1586, "Weaken Lock VI", Item, Trained),
+        (51, "Impenetrability I", Item, Trained),
+        (37, "Blade Bane I", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -666,10 +679,10 @@ pub fn temporary() -> [SpellRecord; 87] {
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
-        Bolt, DrainHealth, DrainStamina, EnchantLock, EnchantOther, EnchantSelf, Harm, MoveOwn,
-        RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
-        RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal, TieFirstPortal,
-        TieLifestone, TieSecondPortal,
+        Bolt, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther, EnchantSelf,
+        Harm, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal,
+        RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal,
+        TieFirstPortal, TieLifestone, TieSecondPortal,
     };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
@@ -985,9 +998,9 @@ fn castable(spell: SpellRecord) -> SpellRecord {
     // The times are medians of 41 casts of Item Enchantment at level I with this gesture. Those of
     // Weaken Lock at levels VI to VIII fit: 0.6 to 0.7 after the gesture for the scarab, and then
     // 0.97 to 1.
-    let on_lock =
-        |words: &str, category: SpellCategory, script, points, lasts, spell| SpellRecord {
-            effect: EnchantLock as u32,
+    let on_item =
+        |effect: SpellEffect, words: &str, category: SpellCategory, script, spell| SpellRecord {
+            effect: effect as u32,
             mana: 10,
             loss: 0.01,
             power: 1,
@@ -998,6 +1011,10 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             recovers: 0.98,
             script,
             category: category as u16,
+            ..spell
+        };
+    let on_lock =
+        |words: &str, category: SpellCategory, script, points, lasts, spell| SpellRecord {
             lasts,
             stat: (EnchantmentTypeFlags::INT
                 | EnchantmentTypeFlags::SINGLE_STAT
@@ -1005,8 +1022,17 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 .bits(),
             stat_key: PropertyInt::ResistLockpick as u32,
             points,
-            ..spell
+            ..on_item(EnchantLock, words, category, script, spell)
         };
+    let on_armor = |words: &str, category, script, spell| SpellRecord {
+        mana_per_piece: 2,
+        lasts: 1800,
+        ..on_item(EnchantArmor, words, category, script, spell)
+    };
+    // What the spells for the level of an item's armor change.
+    let armor_level = EnchantmentTypeFlags::INT
+        | EnchantmentTypeFlags::SINGLE_STAT
+        | EnchantmentTypeFlags::ADDITIVE;
     let weaken_lock = |points, lasts, spell| {
         let category = SpellCategory::LockpickResistanceLowering;
         on_lock(
@@ -1346,15 +1372,38 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             };
             of_level(6, spell)
         }
+        51 => SpellRecord {
+            loss: 0.0,
+            stat: armor_level.bits(),
+            stat_key: PropertyInt::ArmorLevel as u32,
+            points: 20.0,
+            ..on_armor(
+                "Malar Quasith",
+                SpellCategory::ArmorValueRaising,
+                ENCHANT_UP_WHITE,
+                spell,
+            )
+        },
+        37 => SpellRecord {
+            stat: (EnchantmentTypeFlags::FLOAT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE)
+                .bits(),
+            stat_key: PropertyFloat::ArmorModVsSlash as u32,
+            points: 0.111,
+            ..on_armor(
+                "Malar Quaguz",
+                SpellCategory::SlashResistanceRaising,
+                ENCHANT_UP_YELLOW,
+                spell,
+            )
+        },
         IMPENETRABILITY => SpellRecord {
             scarab: 2,
             script: ENCHANT_UP_WHITE,
             power: 50,
             category: SpellCategory::ArmorValueRaising as u16,
-            stat: (EnchantmentTypeFlags::INT
-                | EnchantmentTypeFlags::SINGLE_STAT
-                | EnchantmentTypeFlags::ADDITIVE)
-                .bits(),
+            stat: armor_level.bits(),
             stat_key: PropertyInt::ArmorLevel as u32,
             points: 50.0,
             ..spell
@@ -1447,7 +1496,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 30] = [
+const COLUMNS: [(&str, Column); 31] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -1461,6 +1510,7 @@ const COLUMNS: [(&str, Column); 30] = [
     ("place", Column::Number(0, u32::MAX)),
     ("effect", Column::Number(0, LAST_EFFECT)),
     ("mana", ANY),
+    ("mana_per_piece", ANY),
     ("loss", Column::Real(0, 1)),
     ("scarab", ANY),
     ("quick", Column::Number(0, 1)),
@@ -1495,13 +1545,14 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
             spell.place,
             spell.effect,
             spell.mana,
+            spell.mana_per_piece,
             spell.loss,
             spell.scarab,
             spell.quick,

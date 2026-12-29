@@ -444,7 +444,7 @@ impl State {
         let defense = session.melee_defense();
         let location = hit_location(&attack.target_height, roll());
         let [armor, shield, resistance] =
-            session.protection(&location, attack.kind, &monster.position);
+            session.protection(now, &location, attack.kind, &monster.position);
         self.tire_target(now, target, MELEE_DEFENSE);
         if roll() >= hit_chance(skill, defense) {
             self.tell_evaded(target, attacker);
@@ -877,13 +877,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_monster_without_strength_hits_less_and_not_as_hard() {
-        // All of its skill is from its strength.
+        // All of its skill is from its strength. That's so much that it can't miss by chance.
         let world = world(|monster| {
-            monster.melee_attack = 333;
-            (monster.strength, monster.coordination) = (1000, 0);
+            monster.melee_attack = 1000;
+            (monster.strength, monster.coordination) = (3000, 0);
         });
         let world = world.await;
         let mut player = play(&world, 0.0, 1);
+        {
+            // Enough to survive the first fight.
+            let mut state = world.lock();
+            let details = &mut state.sessions.get_mut(&1).unwrap().details;
+            details.stats.vitals[0].innate = 100_000;
+            details.stats.vitals[0].current = 100_000;
+            details.traits = Traits::of(&details.stats);
+        }
         let mut fight = |from: f64| {
             let seen = pass(&world, &mut player, from, from + 30.0, 0.2);
             let evaded = seen.iter().filter(|it| matches!(it, Fight::Evaded(_)));
@@ -900,7 +908,7 @@ mod tests {
             .into_iter()
             .find(|it| it.id == 3)
             .unwrap();
-        weakness.points = -990.0;
+        weakness.points = -2990.0;
         for living in world.lock().monsters.all_mut() {
             living.enchant(30.0, &weakness, 2);
         }

@@ -527,6 +527,12 @@ struct Session {
     armor: BTreeMap<u32, Armor>,
     /// Those of the items that it wears whose spells work, by the ID of the item.
     item_spells: BTreeMap<u32, ItemSpells>,
+    /// The spells that someone cast on its items, by the ID of the item.
+    enchanted: BTreeMap<u32, item_spells::OnItem>,
+    /// Its player knows which of these ran out until then, as how long it has been played.
+    heard_until: u32,
+    /// The armor, shield and clothes that it wears.
+    vestments: BTreeSet<u32>,
     ignores_trades: bool,
     /// Whether others can let the player loot their corpses, and who does.
     accepts_permits: bool,
@@ -903,6 +909,9 @@ impl World {
                 held: Vec::new(),
                 armor: BTreeMap::new(),
                 item_spells: BTreeMap::new(),
+                enchanted: BTreeMap::new(),
+                heard_until: age,
+                vestments: BTreeSet::new(),
                 ignores_trades: stats.ignores_trades,
                 shows_chance: stats.shows_chance,
                 has_allegiance_news: false,
@@ -1029,6 +1038,9 @@ impl Session {
     }
 
     fn deliver(&mut self, delivery: Delivery) {
+        let came = delivery.changes().1.iter();
+        self.enchanted
+            .extend(came.filter_map(item_spells::OnItem::of));
         self.deliveries.push(delivery);
         self.tell_about_players();
     }
@@ -1516,7 +1528,8 @@ impl Presence {
         // These come first, as whoever swings can move on afterwards.
         let fights = fights.into_iter().filter(|it| {
             let (monsters, fixtures) = (&self.seen_monsters, &self.seen_fixtures);
-            it.is_seen_by(self.character, now, &mut self.seen, monsters, fixtures)
+            let (me, items) = (self.character, &self.seen_items);
+            it.is_seen_by(me, now, &mut self.seen, monsters, fixtures, items)
         });
         let gestures = &mut self.seen_gestures;
         let counted = fights.map(|fight| fight.counted(gestures));

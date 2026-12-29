@@ -370,6 +370,12 @@ impl Definition {
         self.attuned.is_some_and(|status| status > 0)
     }
 
+    /// Whether spells for armor work on it: it's armor, a shield or clothes. In the captures, they
+    /// worked on shirts too.
+    pub(crate) fn is_vestment(&self) -> bool {
+        self.kind & (ItemType::ARMOR | ItemType::CLOTHING).bits() != 0
+    }
+
     /// Whether it takes the place of a pack in the main one. That's so for packs, and for
     /// what casters focus with. Then it doesn't fit in others.
     pub(crate) fn takes_pack_slot(&self) -> bool {
@@ -2844,6 +2850,22 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Increases a weapon's damage value by 12 points.",
             )
         },
+        scroll(
+            1552,
+            "Scroll of Blade Bane",
+            0x3429,
+            37,
+            "Blade Bane I",
+            "Increases a shield or piece of armor's resistance to slashing damage by 10%. Target yourself to cast this spell on all of your equipped armor.",
+        ),
+        scroll(
+            1887,
+            "Scroll of Impenetrability",
+            0x3435,
+            51,
+            "Impenetrability I",
+            "Improves a shield or piece of armor's armor value by 20 points. Target yourself to cast this spell on all of your equipped armor.",
+        ),
         scroll(
             1894,
             "Scroll of Strengthen Lock",

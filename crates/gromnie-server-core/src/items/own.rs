@@ -8,6 +8,7 @@ use std::sync::Arc;
 use asheron_rs::enums::MaterialType;
 
 use super::Definition;
+use super::enchanted::Enchanted;
 
 /// These values are its own. The first three, and those of its color, replace those of its
 /// definition.
@@ -40,8 +41,14 @@ pub struct Values {
     pub icon: Option<u32>,
     /// The name of the player who did it last.
     pub tinkerer: Option<Arc<str>>,
+    /// The spells that someone cast on it.
+    pub spells: Option<Enchanted>,
 }
 
+/// The spells that someone cast on it have one of two names, which say whether someone carries
+/// it, or their ends are by the clock: see `Enchanted`.
+const CARRIED: &str = "spells";
+const BY_CLOCK: &str = "clock_spells";
 const TINKERER: &str = "tinkerer";
 const SHADE: &str = "shade";
 
@@ -76,6 +83,13 @@ impl Values {
                 }
                 continue;
             }
+            if [CARRIED, BY_CLOCK].contains(&name) {
+                let spells = Enchanted::parse(number, name == CARRIED)?;
+                if values.spells.replace(spells).is_some() {
+                    return None;
+                }
+                continue;
+            }
             if name == SHADE {
                 let shade = number.parse().ok();
                 let shade = shade.filter(|shade| (0.0..=1.0).contains(shade))?;
@@ -102,6 +116,13 @@ impl Values {
         }
         if let Some(name) = &self.tinkerer {
             there.push(format!("{TINKERER}={name}"));
+        }
+        if let Some(spells) = &self.spells {
+            let name = match spells.is_carried() {
+                true => CARRIED,
+                false => BY_CLOCK,
+            };
+            there.push(format!("{name}={}", spells.text()));
         }
         there.join(";")
     }
@@ -130,17 +151,26 @@ impl Own {
         })
     }
 
-    /// The same for an item that nobody wears anymore. `None` if there's nothing else.
-    pub(crate) fn taken_off(text: &Arc<str>) -> Option<Arc<str>> {
-        let own = Self::parse(text).filter(|own| own.values.since.is_some());
-        let Some(own) = own else {
+    /// The same text with other values. `None` if there are none anymore.
+    pub(super) fn change(text: &Arc<str>, change: impl FnOnce(&mut Values)) -> Option<Arc<str>> {
+        let Some(own) = Self::parse(text) else {
             return Some(text.clone());
         };
-        let own = Self::new(Values {
-            since: None,
-            ..own.values
-        })?;
-        Some(own.text)
+        let mut values = own.values.clone();
+        change(&mut values);
+        if values == own.values {
+            return Some(text.clone());
+        }
+        Some(Self::new(values)?.text)
+    }
+
+    /// The same without what changes by itself, or depends on who has the item. `None` if
+    /// there's nothing else.
+    pub(super) fn lasting(text: &Arc<str>) -> Option<Arc<str>> {
+        Self::change(text, |values| {
+            values.since = None;
+            values.spells = None;
+        })
     }
 
     pub(crate) fn text(&self) -> &Arc<str> {
@@ -214,6 +244,9 @@ mod tests {
             "shade=NaN",
             "shade=1.1",
             "shade=0;shade=1",
+            "spells=",
+            "clock_spells=51,160,1,7,1800,900,36868,28",
+            "spells=51,160,1,7,1800,900,36868,28,NaN",
         ] {
             assert_eq!(Own::parse(&text.into()), None, "{text}");
         }
