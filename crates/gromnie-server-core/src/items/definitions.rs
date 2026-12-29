@@ -2878,8 +2878,9 @@ pub(crate) fn temporary() -> Vec<Definition> {
         ),
         // The scrolls of levels II to VIII. In the captures, those up to VI were for sale, and
         // players found the others: that of Flame Bolt at level VIII 4 times, and that of Focus
-        // Self once. Nobody examined the former, so its text is that of the client's spell. Only
-        // the operator can give these so far.
+        // Self once. Nobody examined the former, so its text is that of the client's spell.
+        // Scriveners near Holtburg sell those up to IV, see `npcs`, and only the operator can give
+        // the others so far.
         Definition {
             value: 5,
             ..scroll(

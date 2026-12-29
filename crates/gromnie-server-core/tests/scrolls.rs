@@ -483,6 +483,16 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         ),
         // The one of level IV
         (0x7A9B_301B, vec![15269, 2904, 20622]),
+        // Those of levels II to IV, for the other schools
+        (0x7A9B_300D, vec![15269, 15271, 5998]),
+        (0x7A9B_300C, vec![15270, 2702]),
+        (0x7A9B_300B, vec![15268, 1782]),
+        (0x7A9B_3019, vec![15271, 5999]),
+        (0x7A9B_3014, vec![15270, 2703]),
+        (0x7A9B_3016, vec![15268, 1783]),
+        (0x7A9B_3018, vec![15271, 6000]),
+        (0x7A9B_3015, vec![15270, 2704]),
+        (0x7A9B_3017, vec![15268, 2679]),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {
@@ -507,6 +517,9 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
             let value = match scroll.weenie_class_id.0 {
                 1565 | 20619 | 2904 | 20622 => 100, // Ties to portals, and summoning them
                 _ if id == 0x7A9B_301A => 20,
+                5998 | 1782 | 2702 => 5,
+                5999 | 1783 | 2703 => 20,
+                6000 | 2679 | 2704 => 100,
                 _ => 1,
             };
             assert_eq!((scroll.value, scroll.burden), (Some(value), Some(30)));
@@ -525,8 +538,9 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         .map(|it| it.id)
         // Acid Stream II, Shock Wave II and Drain Stamina Other I, which only monsters cast so far
         .filter(|id| ![59, 65, 1249].contains(id))
-        // Only the operator gives those so far, and nothing teaches Incantation of Imperil Other.
-        .filter(|id| *id != 4312 && !HARDER.iter().any(|it| it.1 == *id))
+        // Only the operator gives those from level V on, and nothing teaches Incantation of Imperil
+        // Other.
+        .filter(|id| *id != 4312 && !HARDER.iter().any(|it| it.1 == *id && it.2 >= 200))
         .collect();
     taught.sort_unstable();
     castable.sort_unstable();

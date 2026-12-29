@@ -19,6 +19,8 @@ const BASE_PALETTE: u32 = 0x007E;
 const MAX_CHANGES: usize = 255;
 /// The biggest that an NPC can be, compared to its setup.
 const MAX_SCALE: i32 = 10;
+/// The part of the body with the face, for characters.
+const HEAD: u8 = 16;
 
 /// Colors that replace others, as they're stored: a row of `npc_palettes`. Both numbers
 /// count in steps of 8 colors.
@@ -417,6 +419,134 @@ pub(crate) fn scrivener_of_item() -> LooksRecord {
 const BYTE: Column = Column::Number(0, 0xFF);
 const ID: Column = Column::Number(0, 0xFF_FFFF);
 
+/// Someone with the clothes of `other`, but in other colors, and with another face and head. In
+/// the captures, that's all that the scriveners differ in, apart from their gender.
+fn dressed_like(
+    mut other: LooksRecord,
+    palettes: [u32; 9],
+    face: [u32; 4],
+    head: u32,
+) -> LooksRecord {
+    for (it, palette) in other.palettes.iter_mut().zip(palettes) {
+        it.palette = palette;
+    }
+    let on_face = other.textures.iter_mut().filter(|it| it.part == HEAD);
+    for (it, new) in on_face.zip(face) {
+        it.new = new;
+    }
+    let heads = other.parts.iter_mut().filter(|it| it.part == HEAD);
+    heads.for_each(|it| it.model = head);
+    other
+}
+
+/// The second Apprentice Scrivener of Item and War Magic.
+pub(crate) fn apprentice_of_item_and_war() -> LooksRecord {
+    dressed_like(
+        creature(),
+        [
+            0x02B8, 0x1FB5, 0x04B1, 0x05C1, 0x05EC, 0x068C, 0x044C, 0x05BD, 0x05BE,
+        ],
+        [0x11FD, 0x104F, 0x10AE, 0x108B],
+        0x4807,
+    )
+}
+
+/// The second Apprentice Scrivener of Life Magic.
+pub(crate) fn apprentice_of_life() -> LooksRecord {
+    dressed_like(
+        creature(),
+        [
+            0x049D, 0x1FDF, 0x02BD, 0x05D4, 0x05DC, 0x068C, 0x044C, 0x05E7, 0x05D8,
+        ],
+        [0x11FD, 0x1058, 0x1090, 0x1074],
+        0x481B,
+    )
+}
+
+/// The second Apprentice Scrivener of Creature Magic.
+pub(crate) fn apprentice_of_creature() -> LooksRecord {
+    dressed_like(
+        life(),
+        [
+            0x04A0, 0x1FDF, 0x04AE, 0x05D4, 0x05E4, 0x068C, 0x044C, 0x05E7, 0x05F4,
+        ],
+        [0x11FD, 0x111A, 0x118C, 0x1162],
+        0x4802,
+    )
+}
+
+/// The Journeyman Scrivener of War Magic.
+pub(crate) fn journeyman_of_war() -> LooksRecord {
+    dressed_like(
+        life(),
+        [
+            0x02B3, 0x1FC3, 0x02BF, 0x05D4, 0x05C5, 0x068C, 0x044C, 0x05E7, 0x05C1,
+        ],
+        [0x11FD, 0x112B, 0x11BA, 0x1155],
+        0x4806,
+    )
+}
+
+/// The Journeyman Scrivener of Life Magic.
+pub(crate) fn journeyman_of_life() -> LooksRecord {
+    dressed_like(
+        creature(),
+        [
+            0x02B3, 0x1FDF, 0x04AE, 0x05D4, 0x05DC, 0x068C, 0x044C, 0x05E7, 0x05D8,
+        ],
+        [0x11FD, 0x106C, 0x10AF, 0x1087],
+        0x47F8,
+    )
+}
+
+/// The Journeyman Scrivener of Creature Magic.
+pub(crate) fn journeyman_of_creature() -> LooksRecord {
+    dressed_like(
+        creature(),
+        [
+            0x02AF, 0x1FC6, 0x04AE, 0x05D4, 0x05E4, 0x068C, 0x044C, 0x05E7, 0x05F4,
+        ],
+        [0x11FD, 0x1067, 0x10A8, 0x1074],
+        0x47FF,
+    )
+}
+
+/// The Scrivener of War Magic.
+pub(crate) fn scrivener_of_war() -> LooksRecord {
+    dressed_like(
+        creature(),
+        [
+            0x02B6, 0x2011, 0x02BC, 0x05D4, 0x05C5, 0x068C, 0x044C, 0x05E7, 0x05C1,
+        ],
+        [0x11FD, 0x1054, 0x10B2, 0x1083],
+        0x47F9,
+    )
+}
+
+/// The Scrivener of Life Magic.
+pub(crate) fn scrivener_of_life() -> LooksRecord {
+    dressed_like(
+        life(),
+        [
+            0x02B7, 0x1FE4, 0x02BE, 0x05D4, 0x05DC, 0x068C, 0x044C, 0x05E7, 0x05D8,
+        ],
+        [0x10B7, 0x1121, 0x11B6, 0x1182],
+        0x47F6,
+    )
+}
+
+/// The Scrivener of Creature Magic.
+pub(crate) fn scrivener_of_creature() -> LooksRecord {
+    dressed_like(
+        creature(),
+        [
+            0x02B0, 0x1FE3, 0x02BF, 0x05D4, 0x05E4, 0x068C, 0x044C, 0x05E7, 0x05F4,
+        ],
+        [0x11FD, 0x1063, 0x10AC, 0x1072],
+        0x480E,
+    )
+}
+
 /// The tables with their columns, apart from `temporary`, and how many of these are the key.
 const PALETTES: (&str, &[(&str, Column)], usize) = (
     "npc_palettes",
@@ -594,6 +724,42 @@ mod tests {
             (
                 scrivener_of_item(),
                 "110910117E009D040018DA1F1808AF042008D40528184C045C04EC0540088C064808BE05D818E705A008109800FD11104C024E1110F5025811105C02861105D803A10001D803A10009D503590F09D4035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B001000801B48055300014F00095400000B12022A12062812031112071012040E12080F1200",
+            ),
+            (
+                apprentice_of_item_and_war(),
+                "110910117E00B8020018B51F1808B1042008C10528184C045C04EC0540088C064808BE05D818BD05A008109800FD11104C024F1010F5028B10105C02AE1005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC304100080074805C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                apprentice_of_life(),
+                "110910117E009D040018DF1F1808BD022008D40528184C045C04DC0540088C064808D805D818E705A008109800FD11104C02581010F5027410105C02901005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC3041000801B4805C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                apprentice_of_creature(),
+                "110910117E00A0040018DF1F1808AE042008D40528184C045C04E40540088C064808F405D818E705A008109800FD11104C021A1110F5026211105C028C1105D803A10001D803A10009D503590F09D4035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B001000800248055300014F00095400000B12022A12062812031112071012040E12080F1200",
+            ),
+            (
+                journeyman_of_war(),
+                "110910117E00B3020018C31F1808BF022008D40528184C045C04C50540088C064808C105D818E705A008109800FD11104C022B1110F5025511105C02BA1105D803A10001D803A10009D503590F09D4035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B001000800648055300014F00095400000B12022A12062812031112071012040E12080F1200",
+            ),
+            (
+                journeyman_of_life(),
+                "110910117E00B3020018DF1F1808AE042008D40528184C045C04DC0540088C064808D805D818E705A008109800FD11104C026C1010F5028710105C02AF1005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC304100080F84705C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                journeyman_of_creature(),
+                "110910117E00AF020018C61F1808AE042008D40528184C045C04E40540088C064808F405D818E705A008109800FD11104C02671010F5027410105C02A81005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC304100080FF4705C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                scrivener_of_war(),
+                "110910117E00B602001811201808BC022008D40528184C045C04C50540088C064808C105D818E705A008109800FD11104C02541010F5028310105C02B21005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC304100080F94705C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                scrivener_of_life(),
+                "110910117E00B7020018E41F1808BE022008D40528184C045C04DC0540088C064808D805D818E705A008109800B710104C02211110F5028211105C02B61105D803A10001D803A10009D503590F09D4035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B00100080F647055300014F00095400000B12022A12062812031112071012040E12080F1200",
+            ),
+            (
+                scrivener_of_creature(),
+                "110910117E00B0020018E31F1808BF022008D40528184C045C04E40540088C064808F405D818E705A008109800FD11104C02631010F5027210105C02AC1005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC3041000800E4805C60401BE0409B904003312025412065512031112071012047D18087F1800",
             ),
         ];
         for (looks, captured) in captured {

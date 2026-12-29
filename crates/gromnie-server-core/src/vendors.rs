@@ -170,10 +170,12 @@ pub(crate) fn temporary() -> ShopRecord {
     }
 }
 
-/// What the five scriveners near Holtburg sell, in retail's order. In the captures from
+/// What the first five scriveners near Holtburg sell, in retail's order. In the captures from
 /// January 2017, the first three had a focus or two and all scrolls of level I of their schools: 57,
 /// 55 and 131. The Journeyman had those of level III, and some without a level. The others can be
-/// added here once their spells work.
+/// added here once their spells work. What the nine for levels II to IV sell is in `npcs`: they had
+/// 45 scrolls of Item and War Magic, 35 of War Magic, 55 of Life Magic or 131 of Creature
+/// Enchantment.
 pub(crate) const ITEM_AND_WAR: [u32; 12] = [
     15269, // Foci of Artifice
     15271, // Foci of Strife
