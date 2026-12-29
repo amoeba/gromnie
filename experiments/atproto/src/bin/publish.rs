@@ -81,22 +81,26 @@ async fn main() -> Result<()> {
     .await?;
     println!("Signed in, with the scope {:?}", tokens.scope);
 
-    // A server does this for as long as the player stays linked.
-    let refresh_token = tokens.refresh_token.context("no refresh token")?;
-    let tokens = oauth_refresh(&http, &client, &dpop_key, &refresh_token, &player).await?;
-    println!("Renewed the session without the player");
-
-    let auth = Auth::DPoP(DPoPAuth {
-        dpop_private_key_data: dpop_key.clone(),
-        oauth_access_token: tokens.access_token,
-    });
-    let published = publish(&http, &auth, &pds, &player.id, &server, level).await;
+    let mut refresh_token = tokens.refresh_token.context("no refresh token")?;
+    let done = async {
+        // A server does this for as long as the player stays linked.
+        let renewed = oauth_refresh(&http, &client, &dpop_key, &refresh_token, &player).await?;
+        println!("Renewed the session without the player");
+        if let Some(newer) = renewed.refresh_token {
+            refresh_token = newer;
+        }
+        let auth = Auth::DPoP(DPoPAuth {
+            dpop_private_key_data: dpop_key.clone(),
+            oauth_access_token: renewed.access_token,
+        });
+        publish(&http, &auth, &pds, &player.id, &server, level).await
+    }
+    .await;
 
     // Also if that failed, or the permission would stay.
-    let token = tokens.refresh_token.context("no refresh token")?;
     let hint = Some(TokenTypeHint::RefreshToken);
-    let revoked = oauth_revoke(&http, &client, &dpop_key, &token, hint, &authority).await;
-    published?;
+    let revoked = oauth_revoke(&http, &client, &dpop_key, &refresh_token, hint, &authority).await;
+    done?;
     revoked?;
     println!("Signed out");
     Ok(())
