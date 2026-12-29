@@ -156,8 +156,10 @@ pub struct Account<'a> {
     pub private_left: bool,
     pub characters: &'a [Character],
     pub servers: &'a [Server],
-    /// Whether something didn't work.
+    /// Whether not all choices worked.
     pub unsaved: bool,
+    /// Whether not everything could be deleted.
+    pub undeleted: bool,
 }
 
 pub fn account(account: &Account) -> String {
@@ -166,6 +168,10 @@ pub fn account(account: &Account) -> String {
         "<p class=\"error\">Your provider didn't do all of that. Some records can still be where \
          they were. Save once more to try again, or sign in again if this site isn't allowed to \
          write them anymore.</p>\n"
+    } else if account.undeleted {
+        "<p class=\"error\">Your provider didn't delete all of it. Until it does, this site doesn't \
+         write new records. Press Delete everything again to try once more, or sign in again if \
+         this site isn't allowed to change your records anymore.</p>\n"
     } else {
         ""
     };
@@ -257,7 +263,8 @@ pub fn account(account: &Account) -> String {
          have copied it before.</p>\n\
          <h2>Stop</h2>\n\
          <form method=\"post\" action=\"/account/delete\"><p>This deletes all records that this \
-         site wrote for you, and it can't write any more.</p>\n\
+         site wrote for you, and it can't write any more. If you allow it again later, nothing is \
+         uploaded until you choose that here.</p>\n\
          <p><button>Delete everything</button></p></form>\n{sign_out}"
     );
     page("Your characters", &body)

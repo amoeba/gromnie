@@ -90,7 +90,7 @@ private is uploaded, and nothing is made public instead. If there are private re
 sign-in that allowed them, they stay until another one does.
 
 **Stopping:** "Delete everything" deletes all records that the service wrote, and ends its
-permission. The last sign-in also counts: without the tick, the service stops writing records and
+permission. If they allow it again, nothing is uploaded until they choose that. The last sign-in also counts: without the tick, the service stops writing records and
 showing characters, but those at the provider stay.
 
 To let a server send sheets, make a key with `gromnie-server make-record-key FILE`, and add the public

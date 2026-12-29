@@ -67,9 +67,12 @@ fn sender<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<String, Respon
 
 #[derive(Deserialize)]
 pub struct Shown {
-    /// Whether something didn't work.
+    /// Whether not all choices worked.
     #[serde(default)]
     unsaved: bool,
+    /// Whether not everything could be deleted.
+    #[serde(default)]
+    undeleted: bool,
 }
 
 pub async fn show<S: SignIn>(
@@ -96,6 +99,7 @@ pub async fn show<S: SignIn>(
             characters: &all,
             servers: &app.servers,
             unsaved: shown.unsaved,
+            undeleted: shown.undeleted,
         }))
     };
     match page() {
@@ -171,7 +175,7 @@ pub async fn save<S: SignIn>(
         }
         settle_all(&app, &did).await
     });
-    back(saved.await)
+    back(saved.await, "/account?unsaved=true")
 }
 
 /// Delete all that this wrote, and stop writing more.
@@ -180,7 +184,8 @@ pub async fn delete<S: SignIn>(State(app): Shared<S>, headers: HeaderMap) -> Res
         Ok(did) => did,
         Err(answer) => return answer,
     };
-    back(tokio::spawn(delete_all(app, did)).await)
+    let deleted = tokio::spawn(delete_all(app, did)).await;
+    back(deleted, "/account?undeleted=true")
 }
 
 async fn delete_all<S: SignIn>(app: Arc<App<S>>, did: String) -> Result<(), Unsettled> {
@@ -189,27 +194,24 @@ async fn delete_all<S: SignIn>(app: Arc<App<S>>, did: String) -> Result<(), Unse
     for it in characters.of(&did)? {
         characters.move_to(&did, &it.server, it.id, Place::Nowhere)?;
     }
+    // Also if the rest fails, or if they allow it again.
+    let player = characters.player(&did)?;
+    let new = Place::Nowhere;
+    characters.save_player(&did, &Player { new, ..player })?;
     settle_all(&app, &did).await?;
     let grant = characters.grant(&did)?;
     characters.forbid(&did)?;
     if let Some(grant) = grant {
         app.sign_in.end(&did, &grant).await;
     }
-    let all = characters.of(&did)?;
-    if all.iter().any(|it| !it.traces.is_empty()) {
-        // They are private, and the grant wasn't for those.
-        return Err(Unsettled::Over);
-    }
     Ok(())
 }
 
-/// Return to the account page.
-fn back(done: Result<Result<(), Unsettled>, tokio::task::JoinError>) -> Response {
+/// Return to the account page, or to `failed` if the provider didn't do it all.
+fn back(done: Result<Result<(), Unsettled>, tokio::task::JoinError>, failed: &str) -> Response {
     match done {
         Ok(Ok(())) => Redirect::to(PATH).into_response(),
-        Ok(Err(Unsettled::Over | Unsettled::Unreachable)) => {
-            Redirect::to("/account?unsaved=true").into_response()
-        }
+        Ok(Err(Unsettled::Over | Unsettled::Unreachable)) => Redirect::to(failed).into_response(),
         Ok(Err(Unsettled::Broken(err))) => broken_page("change an account", &err),
         Err(err) => broken_page("change an account", &err),
     }

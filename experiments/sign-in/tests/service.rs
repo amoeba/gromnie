@@ -550,7 +550,11 @@ fn now() -> u64 {
 }
 
 async fn submit(service: &Router, key: &Key, level: u32, snapshot: u64) -> StatusCode {
-    let submission = Submission::sign(sheet(level), DID, HERE, snapshot, key).unwrap();
+    submit_sheet(service, key, sheet(level), snapshot).await
+}
+
+async fn submit_sheet(service: &Router, key: &Key, sheet: Sheet, snapshot: u64) -> StatusCode {
+    let submission = Submission::sign(sheet, DID, HERE, snapshot, key).unwrap();
     let request = Request::post("/characters").header(header::CONTENT_TYPE, "application/json");
     let body = serde_json::to_string(&submission).unwrap();
     send(service, request.body(Body::from(body)).unwrap())
@@ -858,9 +862,11 @@ async fn private_records_that_are_out_of_reach_do_not_block_the_rest() {
 
     let ended = fake.lock().ended.len();
     let deleted = post(&service, "/account/delete", &bob, "").await;
-    assert_eq!(deleted.headers["location"], "/account?unsaved=true");
+    assert_eq!(deleted.headers["location"], "/account");
     assert_eq!(fake.levels(), [None, Some(1)]);
     assert_eq!(fake.lock().ended.len(), ended + 1);
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(page.contains(left), "{page}");
 
     fake.lock().has_private_storage = true;
     let bob = visit(&service, true).await;
@@ -914,11 +920,19 @@ async fn players_can_delete_it_all() {
 
     fake.lock().is_down = true;
     let failed = post(&service, "/account/delete", &bob, "").await;
-    assert_eq!(failed.headers["location"], "/account?unsaved=true");
+    assert_eq!(failed.headers["location"], "/account?undeleted=true");
+    let page = get(&service, "/account?undeleted=true", &bob).await.body;
+    assert!(page.contains("Delete everything again"), "{page}");
     assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
     assert!(fake.lock().ended.is_empty(), "it's still needed");
 
     fake.lock().is_down = false;
+    // They wanted to stop, so nothing new comes before that worked.
+    let mut other = sheet(1);
+    other.character_id = 8;
+    submit_sheet(&service, &key, other, now()).await;
+    let new = (Place::Public, format!("{HERE}:8"));
+    assert!(!fake.lock().records.contains_key(&new));
     let done = post(&service, "/account/delete", &bob, "").await;
     assert_eq!(done.headers["location"], "/account");
     assert_eq!(fake.levels(), [None, None]);
@@ -927,6 +941,14 @@ async fn players_can_delete_it_all() {
     assert_eq!(fake.levels(), [None, None]);
     let page = get(&service, "/account", &bob).await.body;
     assert!(!page.contains("Bob &lt;b&gt;"), "{page}");
+
+    // Allowing it again isn't enough to publish anything.
+    let bob = visit(&service, true).await;
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(
+        page.contains(r#"<option value="public" selected>"#),
+        "{page}"
+    );
 }
 
 /// Whoever signs in without the tick keeps their records, but may want them gone later.
