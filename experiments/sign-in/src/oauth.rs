@@ -90,7 +90,12 @@ pub trait SignIn: Send + Sync + 'static {
     /// What `finish` needs from `begin`.
     type Flow: Send + 'static;
 
-    fn begin(&self, handle: &str) -> impl Future<Output = Result<Started<Self::Flow>>> + Send;
+    /// With `publish`, also ask if this can write their character records.
+    fn begin(
+        &self,
+        handle: &str,
+        publish: bool,
+    ) -> impl Future<Output = Result<Started<Self::Flow>>> + Send;
 
     /// Returns whoever signed in.
     fn finish(
@@ -217,7 +222,7 @@ impl Atproto {
         }))
     }
 
-    async fn start(&self, handle: &str) -> Result<Started<Flow>> {
+    async fn start(&self, handle: &str, publish: bool) -> Result<Started<Flow>> {
         let player = self.identities.resolve_verified(handle).await?;
         ensure!(player.id.len() <= 255, "the DID is too long for a ticket");
         let pds = (*player.pds_endpoints_validated().first().context("no PDS")?).to_owned();
@@ -227,7 +232,7 @@ impl Atproto {
         let state = OAuthRequestState {
             state: generate_state(),
             code_challenge,
-            scope: if self.testers.contains(&player.id) {
+            scope: if publish && self.testers.contains(&player.id) {
                 format!("{SCOPE} {PUBLISH}")
             } else {
                 SCOPE.to_owned()
@@ -273,8 +278,8 @@ impl Atproto {
 impl SignIn for Atproto {
     type Flow = Flow;
 
-    async fn begin(&self, handle: &str) -> Result<Started<Flow>> {
-        tokio::time::timeout(PATIENCE, self.start(handle)).await?
+    async fn begin(&self, handle: &str, publish: bool) -> Result<Started<Flow>> {
+        tokio::time::timeout(PATIENCE, self.start(handle, publish)).await?
     }
 
     async fn finish(&self, flow: Flow, code: &str, issuer: Option<&str>) -> Result<Signed> {

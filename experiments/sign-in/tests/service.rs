@@ -41,8 +41,7 @@ const DID: &str = "did:web:bob.example.org";
 /// Logins with the code "slow" wait for one of these.
 static SLOW: Semaphore = Semaphore::const_new(0);
 
-/// Everyone is bob, if their code is "good". With "grant", this can also publish his
-/// characters.
+/// Everyone is bob, if their code is "good".
 #[derive(Default)]
 struct Fake(Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<String>>>);
 
@@ -55,9 +54,9 @@ fn grant(refresh_token: &str) -> Grant {
 }
 
 impl SignIn for Fake {
-    type Flow = String;
+    type Flow = (String, bool);
 
-    async fn begin(&self, handle: &str) -> Result<Started<String>> {
+    async fn begin(&self, handle: &str, publish: bool) -> Result<Started<Self::Flow>> {
         if !handle.to_lowercase().ends_with("bob.example.org") {
             bail!("nobody");
         }
@@ -67,19 +66,24 @@ impl SignIn for Fake {
                 None => "state".into(),
             },
             page: "https://provider.example.org/authorize".into(),
-            flow: DID.into(),
+            flow: (DID.into(), publish),
         })
     }
 
-    async fn finish(&self, did: String, code: &str, _: Option<&str>) -> Result<Signed> {
+    async fn finish(
+        &self,
+        (did, publish): Self::Flow,
+        code: &str,
+        _: Option<&str>,
+    ) -> Result<Signed> {
         if code == "slow" {
             SLOW.acquire().await?.forget();
-        } else if code != "good" && code != "grant" {
+        } else if code != "good" {
             bail!("a wrong code");
         }
         Ok(Signed {
             did,
-            grant: (code == "grant").then(|| grant("a")),
+            grant: publish.then(|| grant("a")),
         })
     }
 
@@ -293,6 +297,9 @@ async fn on_another_computer_the_page_shows_a_code() {
     };
     let path = format!("/sign-in?{}", query());
     assert!(!box_of(&get(&service, &path, "").await.body));
+    let page = get(&service, &path, "").await.body;
+    let publish = r#"<input type="checkbox" name="publish" value="true" checked>"#;
+    assert!(page.contains(publish), "the default: {page}");
     let path = format!("{path}&elsewhere=true");
     assert!(box_of(&get(&service, &path, "").await.body));
 
@@ -479,8 +486,9 @@ async fn submit(service: &Router, key: &Key, level: u32, snapshot: u64) -> Statu
 
 /// Bob signs in, and lets the service publish his characters.
 async fn allow(service: &Router) {
-    begin(service, "bob.example.org").await;
-    let callback = "/callback?state=state&code=grant";
+    let form = format!("{}&publish=true&handle=bob.example.org", query());
+    begin_with(service, form).await;
+    let callback = "/callback?state=state&code=good";
     let back = get(service, callback, "__Host-login=state").await;
     assert!(back.headers["location"].contains("code="));
 }

@@ -124,7 +124,7 @@ async fn metadata<S: SignIn>(State(app): Shared<S>) -> Json<Value> {
 
 async fn ask(Query(request): Query<Request>) -> Response {
     match request.check() {
-        Ok(()) => Html(pages::sign_in(&request, "", None)).into_response(),
+        Ok(()) => Html(pages::sign_in(&request, "", true, None)).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, why),
     }
 }
@@ -137,6 +137,9 @@ struct Begin {
     challenge: String,
     #[serde(default)]
     elsewhere: bool,
+    /// Whether their characters may be published.
+    #[serde(default)]
+    publish: bool,
 }
 
 async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Response {
@@ -152,13 +155,13 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
     let Some(_place) = app.logins.place() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
     };
-    let started = match app.sign_in.begin(handle).await {
+    let started = match app.sign_in.begin(handle, form.publish).await {
         Ok(started) => started,
         Err(err) => {
             // It may name the player, so it isn't logged.
             drop(err);
             let why = "Couldn't reach the provider of that handle. Is it spelled right?";
-            let page = pages::sign_in(&request, handle, Some(why));
+            let page = pages::sign_in(&request, handle, form.publish, Some(why));
             return (StatusCode::BAD_GATEWAY, Html(page)).into_response();
         }
     };

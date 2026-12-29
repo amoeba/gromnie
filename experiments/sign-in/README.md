@@ -69,7 +69,7 @@ of its own. If the player allowed it, the service writes the record to their rep
 at `/servers/ID/characters/NAME`. If not, it keeps nothing of it.
 
 **Only testers are asked for that so far,** because players can't choose yet which characters are
-public. The last sign-in counts: whoever doesn't allow it then isn't published anymore, and
+public. The last sign-in counts: whoever unticks "Publish my characters" then isn't published anymore, and
 their pages are gone. Their records stay in their repository until they delete them. The
 variable `TESTERS` has their DIDs, with spaces between them.
 

@@ -74,6 +74,16 @@ async fn a_lost_connection_hands_out_the_sheet() {
 }
 
 #[tokio::test]
+async fn a_connection_that_is_lost_while_logging_off_hands_out_one_sheet() {
+    let (server, id) = linked().await;
+    let (mut bob, sheets) = enter(&server, "bob", id).await;
+    let started = bob.start_log_off().await;
+    assert!(opcodes(&started).contains(&MOTION), "it is under way");
+    bob.conn.close().await;
+    assert_eq!(sheets.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn nobody_gets_the_sheet_of_an_account_that_is_not_linked() {
     let server = Server::new();
     let id = server.add("ann", "Ann").await;

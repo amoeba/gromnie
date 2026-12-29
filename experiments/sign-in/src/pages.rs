@@ -133,13 +133,14 @@ pub fn character(server: &Server, sheet: &Sheet, address: &str, day: &str) -> St
 }
 
 /// Ask for the player's handle. `error` is what went wrong with it before.
-pub fn sign_in(request: &Request, handle: &str, error: Option<&str>) -> String {
+pub fn sign_in(request: &Request, handle: &str, publish: bool, error: Option<&str>) -> String {
     let error = error.map_or(String::new(), |error| {
         format!("<p class=\"error\">{}</p>\n", escape(error))
     });
     let [challenge, handle] = [&request.challenge, handle].map(escape);
     let port = request.port;
-    let checked = if request.elsewhere { " checked" } else { "" };
+    let [checked, publish] =
+        [request.elsewhere, publish].map(|it| if it { " checked" } else { "" });
     let body = format!(
         r#"<p>Your launcher can then log in to Asheron's Call servers as you, until you log out there. Only go on if you just started this yourself.</p>
 {error}<form method="post" action="/sign-in">
@@ -148,10 +149,11 @@ pub fn sign_in(request: &Request, handle: &str, error: Option<&str>) -> String {
 <label for="handle">Your handle</label>
 <input id="handle" name="handle" value="{handle}" placeholder="you.bsky.social" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
 <label class="box"><input type="checkbox" name="elsewhere" value="true"{checked}>I started this on another computer</label>
+<label class="box"><input type="checkbox" name="publish" value="true"{publish}>Publish my characters. So far, this only does something for testers</label>
 <button>Sign in</button>
 </form>
 <p>You sign in at your own provider. This site never sees your password. It learns who you are, and the operators of servers that you play on can see that too.</p>
-<p>Your provider may also ask if this site can write your character records. So far, that's only for testers. If you allow it, the sheets of all your characters are public, here and at your provider. Everyone can then see which characters are yours, and roughly when you last played. You can refuse and still play. If you allowed it before, that hides them here, but the records at your provider stay until you delete them.</p>"#
+<p>If you publish your characters, your provider asks if this site can write their records. Their sheets are then public, here and at your provider: everyone can see which characters are yours, and roughly when you last played. To stop that, sign in again without the tick. That hides them here, but the records at your provider stay until you delete them.</p>"#
     );
     page("Sign in to play", &body)
 }
