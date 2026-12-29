@@ -445,6 +445,18 @@ fn scrivener(id: u32) -> NpcRecord {
     }
 }
 
+/// In the captures, they had 150 of 150 in all 63 examinations. ACE World has 40.
+#[tokio::test]
+async fn the_scriveners_outside_have_as_much_health_as_in_retail() {
+    for id in [0x7A9B_301A, 0x7A9B_301B] {
+        let test = Test::with_npcs(vec![scrivener(id)]).await;
+        let mut ari = play(&test).await;
+        let info = appraise(&mut ari, id).await;
+        let creature = info.creature_profile.unwrap();
+        assert_eq!((creature.health, creature.health_max), (150, 150), "{id:X}");
+    }
+}
+
 /// Their terms, their greeting and the order of their wares are from the captures, where
 /// they were used 29 times. Each has the scrolls of all spells that work here.
 #[tokio::test]
@@ -469,6 +481,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
             0x7A9B_301A,
             vec![15269, 2903, 20618, 1564, 1565, 20619, 20620, 20621],
         ),
+        // The one of level IV
+        (0x7A9B_301B, vec![15269, 2904, 20622]),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {
@@ -491,7 +505,7 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         assert_eq!(classes, expected);
         for scroll in goods.iter().filter(|it| it.type_ == ItemType::WRITABLE) {
             let value = match scroll.weenie_class_id.0 {
-                1565 | 20619 => 100, // Ties to portals
+                1565 | 20619 | 2904 | 20622 => 100, // Ties to portals, and summoning them
                 _ if id == 0x7A9B_301A => 20,
                 _ => 1,
             };
@@ -619,6 +633,12 @@ async fn scrolls_about_ties_and_recalls_say_what_they_teach() {
         )
     };
     let [first, second] = ["Primary", "Secondary"].map(last);
+    let summons = |tie| {
+        format!(
+            "Summons a portal that goes to the destination of the caster's linked portal, set with {tie} Portal Tie."
+        )
+    };
+    let [summons_first, summons_second] = ["Primary", "Secondary"].map(summons);
     for (class, spell, value, name, does) in [
         (
             20618,
@@ -657,6 +677,14 @@ async fn scrolls_about_ties_and_recalls_say_what_they_teach() {
         ),
         (20620, 48, 20, "Primary Portal Recall", &*first),
         (20621, 2647, 20, "Secondary Portal Recall", &*second),
+        (2904, 157, 100, "Summon Primary Portal I", &*summons_first),
+        (
+            20622,
+            2648,
+            100,
+            "Summon Secondary Portal I",
+            &*summons_second,
+        ),
     ] {
         let test = Test::new().await;
         let scroll = test.give(class, 1).await;

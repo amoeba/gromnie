@@ -133,10 +133,14 @@ pub(crate) enum SpellEffect {
     RecallSecondPortal = 16,
     /// Takes the caster to where the portal leads that they went through last.
     RecallLastPortal = 17,
+    /// Opens a gateway in front of the caster for as long as `lasts` says, which leads where
+    /// the portal of that tie does.
+    SummonFirstPortal = 18,
+    SummonSecondPortal = 19,
 }
 
 /// The number of the last `SpellEffect`.
-pub(crate) const LAST_EFFECT: u32 = SpellEffect::RecallLastPortal as u32;
+pub(crate) const LAST_EFFECT: u32 = SpellEffect::SummonSecondPortal as u32;
 
 /// `AttribDownRed`, `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
@@ -190,6 +194,8 @@ impl SpellEffect {
                 | Self::RecallFirstPortal
                 | Self::RecallSecondPortal
                 | Self::RecallLastPortal
+                | Self::SummonFirstPortal
+                | Self::SummonSecondPortal
         )
     }
 
@@ -213,7 +219,8 @@ impl SpellRecord {
         use SpellEffect::{
             Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
             RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
-            RestoreSelf, StrengthenOther, TieFirstPortal, TieLifestone, TieSecondPortal,
+            RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal, TieFirstPortal,
+            TieLifestone, TieSecondPortal,
         };
         let effects = [
             RestoreSelf,
@@ -232,6 +239,8 @@ impl SpellRecord {
             RecallFirstPortal,
             RecallSecondPortal,
             RecallLastPortal,
+            SummonFirstPortal,
+            SummonSecondPortal,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -250,6 +259,7 @@ impl SpellRecord {
             Harm | DrainHealth => true,
             TieLifestone | TieFirstPortal | TieSecondPortal => true,
             RecallLifestone | RecallFirstPortal | RecallSecondPortal | RecallLastPortal => true,
+            SummonFirstPortal | SummonSecondPortal => self.lasts > 0,
             DrainStamina => false,
         };
         // Nobody has the components for others.
@@ -469,10 +479,10 @@ impl Spellbook {
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II and Drain Stamina Other I: only monsters cast that and the two bolts, and only items
 /// have the others. The ties and recalls have no level in their names, but take what those of
-/// level III take.
+/// level III take. Those that summon portals take what others of level IV take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 50] {
+pub fn temporary() -> [SpellRecord; 52] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -519,6 +529,8 @@ pub fn temporary() -> [SpellRecord; 50] {
         (2646, "Secondary Portal Tie", Item, Trained),
         (48, "Primary Portal Recall", Item, Trained),
         (2647, "Secondary Portal Recall", Item, Trained),
+        (157, "Summon Primary Portal I", Item, Trained),
+        (2648, "Summon Secondary Portal I", Item, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
         (1328, "Strength Self II", Creature, Trained),
         (1350, "Endurance Self II", Creature, Trained),
@@ -568,7 +580,8 @@ pub fn temporary() -> [SpellRecord; 50] {
 /// the gesture that players make first.
 ///
 /// The times of the ties are from the captured spells that tied someone to a lifestone (9) or a
-/// portal (59), and those of the recalls from 2,366 that took someone somewhere.
+/// portal (59), and those of the recalls from 2,366 that took someone somewhere. The
+/// spells that summon portals make the same gesture as the recalls: 238 of them opened one.
 ///
 /// Those of the spells for other players are from fewer than ten casts of Heal Other I, 4 of Armor
 /// Other I, and 46 of any level with the gesture of Invulnerability Other I.
@@ -581,7 +594,8 @@ fn castable(spell: SpellRecord) -> SpellRecord {
     use SpellEffect::{
         Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
         RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
-        RestoreSelf, StrengthenOther, TieFirstPortal, TieLifestone, TieSecondPortal,
+        RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal, TieFirstPortal,
+        TieLifestone, TieSecondPortal,
     };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
@@ -748,6 +762,18 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         lands: 0.43,
         recovers: 1.09,
         ..traveling(effect, words, spell)
+    };
+    // TODO: Level II (158 and 2649) takes 90 mana, scarab 5 and a power of 225 and lasts 180
+    // seconds, and level III (1637 and 2650) takes 110 mana, scarab 6 and a power of 250 and
+    // lasts 300. The components are used up more easily at level III: `loss` is 1. The words
+    // are the same.
+    let summoning = |effect, words, spell| SpellRecord {
+        mana: 70,
+        loss: 0.5,
+        scarab: 4,
+        power: 200,
+        lasts: 60,
+        ..recalling(effect, words, spell)
     };
     let like = |id| SpellRecord {
         id: spell.id,
@@ -1027,6 +1053,8 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         2646 => tying(TieSecondPortal, "Quavosh Thiril", spell),
         48 => recalling(RecallFirstPortal, "Shurov Thiloi", spell),
         2647 => recalling(RecallSecondPortal, "Shurov Thiril", spell),
+        157 => summoning(SummonFirstPortal, "Roiga Thiloi", spell),
+        2648 => summoning(SummonSecondPortal, "Roiga Thiril", spell),
         2645 => recalling(RecallLastPortal, "Shurov Thipaj", spell),
         27 => throwing(1499, "Zojak Quaguz", spell),
         28 => SpellRecord {

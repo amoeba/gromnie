@@ -347,7 +347,7 @@ impl Connection {
         let passes = matches!(followed.passage, Some((_, Ok(_))));
         if let Some((portal, passage)) = followed.passage {
             if self.arrives_in(portal) {
-                outputs.extend(self.build_portal_used(Some(passage)).await);
+                outputs.extend(self.build_portal_used(Some(passage), false).await);
                 return outputs;
             }
             outputs.extend(self.build_passage(passage));

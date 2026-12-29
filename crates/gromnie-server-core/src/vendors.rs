@@ -156,6 +156,8 @@ pub(crate) fn temporary() -> ShopRecord {
             UST,
             // For spells of level III
             686, // Copper Scarab
+            // For those of level IV
+            688, // Silver Scarab
             // Shopkeeper Renald the Elder sells the first of these in ACE-World, and Gemm the
             // Smith both.
             513, // Plain Lockpick
@@ -164,7 +166,7 @@ pub(crate) fn temporary() -> ShopRecord {
     }
 }
 
-/// What the four scriveners near Holtburg sell, in retail's order. In the captures from
+/// What the five scriveners near Holtburg sell, in retail's order. In the captures from
 /// January 2017, the first three had a focus or two and all scrolls of level I of their schools: 57,
 /// 55 and 131. The Journeyman had those of level III, and some without a level. The others can be
 /// added here once their spells work.
@@ -220,6 +222,13 @@ pub(crate) const ITEM: [u32; 8] = [
     20619, // Scroll of Secondary Portal Tie
     20620, // Scroll of Primary Portal Recall
     20621, // Scroll of Secondary Portal Recall
+];
+
+/// For the Scrivener of Item Magic, who had those of level IV.
+pub(crate) const SUMMONING: [u32; 3] = [
+    15269, // Foci of Artifice
+    2904,  // Scroll of Summon Primary Portal I
+    20622, // Scroll of Summon Secondary Portal I
 ];
 
 /// The shop of one of them, who sells `goods`. All of them had these terms, whenever their

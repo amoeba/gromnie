@@ -1733,7 +1733,7 @@ fn a_world_database_from_before_portal_ties_is_refused() {
     let world = rusqlite::Connection::open(dir.0.join("world.db")).unwrap();
     let find = "SELECT sql FROM sqlite_master WHERE name = 'spells'";
     let schema: String = world.query_row(find, [], |row| row.get(0)).unwrap();
-    let old = schema.replace("effect BETWEEN 0 AND 17", "effect BETWEEN 0 AND 12");
+    let old = schema.replace("effect BETWEEN 0 AND 19", "effect BETWEEN 0 AND 12");
     assert_ne!(old, schema);
     world.execute_batch("DROP TABLE spells").unwrap();
     world.execute_batch(&old).unwrap();

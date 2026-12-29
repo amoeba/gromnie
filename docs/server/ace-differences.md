@@ -126,6 +126,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What the client is told after Lifestone Tie | The error 0x49D (`YouSuccessfullyLinkWithLifestone`), for which it has its own text: 9 of 9 | The text "You have successfully linked with the life stone." | `WorldObjects/WorldObject_Magic.cs`, `HandleCastSpell_PortalLink` | #572 |
 | The same after a tie to a portal | The error 0x4A1 (`YouSuccessfullyLinkWithPortal`): 59 of 59 | The text "You have successfully linked with the portal." | The same | #577 |
 | Tying to a portal with too low a level for it | Only the error 0x4AB (`YouAreNotPowerfulEnoughToUsePortal`): 2 of 2 | The same, and then 0x43D (`YouCannotLinkToThatPortal`) | The same | #577 |
+| Where a summoned portal opens | 5.0 m in front of the caster: 184 of 198 | 3 m | `WorldObjects/WorldObject_Magic.cs`, `HandleCastSpell_PortalSummon` | #584 |
 | Type of the text about too little skill to learn a spell from a scroll | 7 (`Magic`): 104 of 104 | 0 (`Broadcast`) | `WorldObjects/Scroll.cs` | #572 |
 | Experience for Mana Conversion | Only if the easier chance worked, as much as its difficulty: 175 for a power of 300, 25 for a power of 1 | For each cast, as much as the spell's power, but at least 25 | The same | #529 |
 | Putting on an item with too little Arcane Lore for its spells | The error 0x4C7 (`YourArcaneLoreIsTooLowToUseMagic`), just before the message that the item is worn: 1,411 times | Another error, with the name of the skill in it, after that message | `WorldObjects/WorldObject_Use.cs`, `CheckUseRequirements` | #476 |
@@ -153,6 +154,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Damage modifier of the Light Training Crossbow and the Training Atlatl | 0.8, in 10 and 13 examinations on 5 servers | 1.0 | #455 |
 | Burden of the Light Training Crossbow and the Training Atlatl | 300 and 100, in the same examinations | 850 and 400 | #455 |
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
+| Health of the two scriveners of Item Magic outside the building south of Holtburg | 150: 63 of 63 examinations | 40 | #584 |
 | How often a Small Shadow Child leaves a Dark Speck | 7 of 45 corpses, on 2 servers | 1 of 100 | #555 |
 | What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |

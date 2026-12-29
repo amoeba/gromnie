@@ -13,13 +13,14 @@ use std::task::{Context, Waker};
 use asheron_rs::enums::{
     AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command, CurVitalId,
     EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet, GameAction, GameEvent,
-    ItemType, MovementOption, PhysicsState, PropertyFloat, PropertyInt, S2CMessage, SkillId, Sound,
-    SpellCategory, StanceMode, WeaponHighlightMask, WeenieError, WeenieErrorWithString,
+    ItemType, MovementOption, PhysicsState, PropertyFloat, PropertyInt, PropertyString, S2CMessage,
+    SkillId, Sound, SpellCategory, StanceMode, WeaponHighlightMask, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleVictimNotificationEventOther, CommunicationTransientString,
-    CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemUseDone,
+    CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemSetAppraiseInfo, ItemUseDone,
     LoginPlayerDescription, MagicPurgeEnchantments, MagicRemoveEnchantment, MagicUpdateEnchantment,
 };
 use asheron_rs::messages::s2c::{
@@ -49,13 +50,14 @@ const ORB: u32 = 9064;
 const SEARING_ORB: u32 = 27881;
 const LEAD_SCARAB: u32 = 691;
 const COPPER_SCARAB: u32 = 686;
+const SILVER_SCARAB: u32 = 688;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
 const FOCI_OF_ARTIFICE: u32 = 15269;
 const FOCI_OF_VERDANCY: u32 = 15270;
 const FOCI_OF_STRIFE: u32 = 15271;
 /// What it takes for all spells here.
-const COMPONENTS: [(u32, u32); 7] = [
+const COMPONENTS: [(u32, u32); 8] = [
     (LEAD_SCARAB, 5),
     (PRISMATIC_TAPER, 25),
     (FOCI_OF_ENCHANTMENT, 1),
@@ -63,6 +65,7 @@ const COMPONENTS: [(u32, u32); 7] = [
     (FOCI_OF_VERDANCY, 1),
     (FOCI_OF_STRIFE, 1),
     (COPPER_SCARAB, 5),
+    (SILVER_SCARAB, 5),
 ];
 const HEAL_SELF: u32 = 6;
 const HARM_OTHER: u32 = 7;
@@ -104,6 +107,8 @@ const PRIMARY_RECALL: u32 = 48;
 const SECONDARY_TIE: u32 = 2646;
 const SECONDARY_RECALL: u32 = 2647;
 const PORTAL_RECALL: u32 = 2645;
+const SUMMON_PRIMARY: u32 = 157;
+const SUMMON_SECONDARY: u32 = 2648;
 /// Mana Conversion Mastery Self I, which nobody can cast yet.
 const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -451,6 +456,8 @@ fn wizard() -> CharacterStats {
         SECONDARY_TIE,
         SECONDARY_RECALL,
         PORTAL_RECALL,
+        SUMMON_PRIMARY,
+        SUMMON_SECONDARY,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -3751,10 +3758,14 @@ const IN_CAVE_CELL: u32 = IN_CAVE.0;
 impl Mage {
     /// Ready to cast spells near these portals.
     async fn near(portals: &[PortalRecord]) -> Self {
+        Self::near_as(traveler(), portals).await
+    }
+
+    async fn near_as(stats: CharacterStats, portals: &[PortalRecord]) -> Self {
         let store = MemoryStore::new()
             .with_portals(portals.to_vec())
             .with_fixtures(fixtures::temporary());
-        let mut mage = Self::lossless(traveler(), store).await;
+        let mut mage = Self::lossless(stats, store).await;
         mage.send(change_mode(CombatMode::MAGIC)).await;
         mage.ari.pushed();
         mage
@@ -3762,7 +3773,11 @@ impl Mage {
 
     /// The same, but tied to something already.
     async fn tied(portals: &[PortalRecord], ties: Ties) -> Self {
-        let mut mage = Self::near(portals).await;
+        Self::tied_as(traveler(), portals, ties).await
+    }
+
+    async fn tied_as(stats: CharacterStats, portals: &[PortalRecord], ties: Ties) -> Self {
+        let mut mage = Self::near_as(stats, portals).await;
         let me = mage.me;
         drop(mage.ari);
         let played = Played {
@@ -4117,4 +4132,341 @@ async fn casters_turn_to_the_portal() {
     assert_eq!(mage.cast(PRIMARY_TIE, cave.id).await, [Turns(me, cave.id)]);
     let told = mage.wait(std::f64::consts::PI / 1.5).await;
     assert!(told.contains(&Gesture(me, Command::MagicPowerUp04)));
+}
+
+/// The gateways that the client is told about.
+fn gateways(received: &[Received]) -> Vec<ItemCreateObject> {
+    let objects = received
+        .iter()
+        .filter(|it| it.0 == S2CMessage::ItemCreateObject as u32);
+    objects
+        .map(|(_, payload)| read::<ItemCreateObject>(payload))
+        .filter(|object| object.weenie_description.name == "Gateway")
+        .collect()
+}
+
+impl Mage {
+    /// Tied to the Cave of Alabree with both ties, which is 10 m to the north.
+    async fn tied_to_cave() -> Self {
+        let ties = Ties {
+            portals: [Some(CAVE), Some(CAVE)],
+            ..Ties::default()
+        };
+        Self::tied(&[portal(CAVE, 10.0)], ties).await
+    }
+
+    /// Summon a portal, which has to work. Returns the gateway's ID.
+    async fn summon(&mut self, spell: u32) -> u32 {
+        let received = self.cast_all(spell, self.me).await;
+        let [gateway] = &gateways(&received)[..] else {
+            panic!("{:?}", answers(&received));
+        };
+        gateway.object_id.0
+    }
+
+    /// Use something and wait until that's done.
+    async fn use_all(&mut self, id: u32) -> Vec<Received> {
+        let mut received = self
+            .ari
+            .send(action(GameAction::InventoryUseEvent, &[id]))
+            .await;
+        while self.ari.conn.wakes_in().is_some() {
+            received.extend(self.ari.wake().await);
+        }
+        received
+    }
+}
+
+/// The words, the gestures, the times and the order are those of 238 captured casts that opened
+/// a gateway, and so is where that stands: 5 m ahead, as high as the caster.
+#[tokio::test]
+async fn summoning_opens_a_gateway_in_front_of_the_caster() {
+    assert_eq!(Command::MagicPowerUp06 as u32, 0x74);
+    for (spell, words) in [
+        (SUMMON_PRIMARY, "Roiga Thiloi"),
+        (SUMMON_SECONDARY, "Roiga Thiril"),
+    ] {
+        let mut mage = Mage::tied_to_cave().await;
+        let me = mage.me;
+        let mut bo = mage.watcher().await;
+        let begins = [
+            Words(me, words.into()),
+            Gesture(me, Command::MagicPowerUp06),
+        ];
+        assert_eq!(mage.cast(spell, me).await, begins);
+        let goes_on = [Gesture(me, Command::MagicSelfHead)];
+        assert_eq!(mage.wait(1.5).await, goes_on);
+        let mana = |answers: &[Answer]| match answers[0] {
+            Vital(CurVitalId::CurrentMana, mana) => mana,
+            _ => panic!("{answers:?}"),
+        };
+        bo.pushed();
+        let received = mage.ari.wake().await;
+        let told = answers(&received);
+        assert!(mana(&told) <= 430);
+        let last = [
+            Effect(me, 0x10, 0.6),
+            Stands(me, StanceMode::Magic),
+            Other(S2CMessage::ItemCreateObject as u32),
+        ];
+        assert_eq!(told[1..], last);
+        assert_eq!(mage.wait(1.09).await, [Done(WeenieError::None)]);
+        for received in [received, bo.pushed()] {
+            let [gateway] = &gateways(&received)[..] else {
+                panic!("{:?}", answers(&received));
+            };
+            let place = gateway.physics_description.position.as_ref().unwrap();
+            let there = &place.frame.origin;
+            let [x, y, z] = SPAWN;
+            assert_eq!(place.landcell.0, SPAWN_CELL);
+            assert_eq!([there.x, there.y, there.z], [x, y + 5.0, z]);
+        }
+    }
+}
+
+/// These were in all 6,709 captured messages of the common length: apart from its ID, its place
+/// and the numbers of its changes, it's always the same.
+#[tokio::test]
+async fn a_gateway_looks_as_in_retail() {
+    let mut mage = Mage::tied_to_cave().await;
+    let received = mage.cast_all(SUMMON_PRIMARY, mage.me).await;
+    let [gateway] = &gateways(&received)[..] else {
+        panic!("no gateway");
+    };
+    let physics = &gateway.physics_description;
+    assert_eq!(physics.state.bits(), 0x804);
+    assert_eq!(physics.setup_id.as_ref().unwrap().0, 0x0200_06F4);
+    let weenie = &gateway.weenie_description;
+    assert_eq!(weenie.weenie_class_id.0, 1955);
+    assert_eq!(weenie.use_radius, Some(0.75));
+}
+
+/// In the captures, gateways of level I were there for 60.03 seconds.
+#[tokio::test]
+async fn a_gateway_is_gone_after_a_minute() {
+    let mut mage = Mage::tied_to_cave().await;
+    let gateway = mage.summon(SUMMON_PRIMARY).await;
+    // It was there for 1 second already.
+    let told = mage.pass(58);
+    assert!(!told.contains(&Gone(gateway)), "{told:?}");
+    let told = mage.pass(2);
+    assert!(told.contains(&Gone(gateway)), "{told:?}");
+}
+
+#[tokio::test]
+async fn one_player_can_have_several_gateways() {
+    let mut mage = Mage::tied_to_cave().await;
+    let one = mage.summon(SUMMON_PRIMARY).await;
+    let two = mage.summon(SUMMON_PRIMARY).await;
+    assert_ne!(one, two);
+    let told = mage.pass(50);
+    assert!(!told.contains(&Gone(one)), "{told:?}");
+}
+
+/// The client walks up to 0.75 m, as in the captures. After the teleport, it's only told that
+/// this is done, in all of 1,283 captured uses.
+#[tokio::test]
+async fn others_can_use_a_gateway() {
+    let mut mage = Mage::tied_to_cave().await;
+    let gateway = mage.summon(SUMMON_PRIMARY).await;
+    let [x, y, z] = SPAWN;
+    let mut bo = mage.watcher().await;
+    // Standing right in it does nothing.
+    let mut received = Vec::new();
+    for (number, north) in [(1, 2.5), (2, 5.0)] {
+        mage.test.server.wait(2);
+        received.extend(bo.send(stand_at(number, [x, y + north, z])).await);
+    }
+    assert_eq!(arrival(&received), None);
+    let used = action(GameAction::InventoryUseEvent, &[gateway]);
+    let mut received = bo.send(used).await;
+    while bo.conn.wakes_in().is_some() {
+        received.extend(bo.wake().await);
+    }
+    assert_eq!(arrival(&received), Some(IN_CAVE));
+    let told = answers(&received);
+    assert!(told.contains(&Done(WeenieError::None)), "{told:?}");
+    let is_error = |it: &Answer| matches!(it, Error(_));
+    assert!(!told.iter().any(is_error), "{told:?}");
+}
+
+/// The gateway takes no one whom the portal wouldn't take.
+#[tokio::test]
+async fn a_gateway_has_the_limits_of_its_portal() {
+    let cave = PortalRecord {
+        min_level: 100,
+        ..portal(CAVE, 10.0)
+    };
+    let ties = Ties {
+        portals: [Some(CAVE), None],
+        ..Ties::default()
+    };
+    let mut mage = Mage::tied(std::slice::from_ref(&cave), ties).await;
+    // The caster is one of them.
+    let told = answers(&mage.cast_all(SUMMON_PRIMARY, mage.me).await);
+    let too_weak = Error(WeenieError::YouAreNotPowerfulEnoughToUsePortal);
+    assert!(told.contains(&too_weak), "{told:?}");
+}
+
+/// The error is from the captures. Like after a teleport, only the end of the use comes after it.
+#[tokio::test]
+async fn a_gateway_refuses_others_with_too_low_a_level() {
+    let cave = PortalRecord {
+        min_level: 20,
+        ..portal(CAVE, 10.0)
+    };
+    let ties = Ties {
+        portals: [Some(CAVE), None],
+        ..Ties::default()
+    };
+    let stats = CharacterStats {
+        level: 20,
+        total_experience: 1, // Not a new one, who gets a level
+        ..traveler()
+    };
+    let mut mage = Mage::tied_as(stats, std::slice::from_ref(&cave), ties).await;
+    let gateway = mage.summon(SUMMON_PRIMARY).await;
+    let mut bo = mage.watcher().await;
+    let [x, y, z] = SPAWN;
+    mage.test.server.wait(2);
+    bo.send(stand_at(1, [x, y + 5.0, z])).await;
+    let used = action(GameAction::InventoryUseEvent, &[gateway]);
+    let mut received = bo.send(used).await;
+    while bo.conn.wakes_in().is_some() {
+        received.extend(bo.wake().await);
+    }
+    assert_eq!(arrival(&received), None);
+    let refused = [
+        Error(WeenieError::YouAreNotPowerfulEnoughToUsePortal),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(answers(&received), refused);
+}
+
+/// Ties to gateways worked in the captures. They're ties to the portal behind it, as in ACE.
+#[tokio::test]
+async fn players_can_tie_themselves_to_a_gateway() {
+    let mut mage = Mage::tied_to_cave().await;
+    let gateway = mage.summon(SUMMON_SECONDARY).await;
+    let told = answers(&mage.cast_all(PRIMARY_TIE, gateway).await);
+    let linked = Error(WeenieError::YouSuccessfullyLinkWithPortal);
+    assert!(told.contains(&linked), "{told:?}");
+    assert_eq!(mage.ties().await.unwrap().portals[0], Some(CAVE));
+    mage.summon(SUMMON_PRIMARY).await;
+}
+
+#[tokio::test]
+async fn going_through_a_gateway_counts_as_going_through_its_portal() {
+    let mut mage = Mage::tied_to_cave().await;
+    let gateway = mage.summon(SUMMON_PRIMARY).await;
+    let [x, y, z] = SPAWN;
+    mage.walk(2, [x, y + 5.0, z]).await;
+    assert_eq!(arrival(&mage.use_all(gateway).await), Some(IN_CAVE));
+    mage.ari.log_off().await;
+    assert_eq!(mage.ties().await.unwrap().last_portal, Some(CAVE));
+}
+
+/// The first came 3 times in the captures and the second 18 times, in the same place as the
+/// error for a recall that doesn't work.
+#[tokio::test]
+async fn some_portals_cannot_be_summoned() {
+    assert_eq!(WeenieError::YouMustLinkToPortalToSummonIt as u32, 0x4A5);
+    assert_eq!(WeenieError::YouCannotSummonPortal as u32, 0x4AE);
+    for (class, error) in [
+        (None, WeenieError::YouMustLinkToPortalToSummonIt),
+        (Some(HOTEL), WeenieError::YouCannotSummonPortal),
+        // The operator removed it.
+        (Some(1), WeenieError::YouCannotSummonPortal),
+    ] {
+        for (spell, portals) in [
+            (SUMMON_PRIMARY, [class, None]),
+            (SUMMON_SECONDARY, [None, class]),
+        ] {
+            let ties = Ties {
+                lifestone: Some(LIFESTONE),
+                portals,
+                last_portal: Some(CAVE),
+            };
+            let mut mage = Mage::tied(&[portal(HOTEL, 10.0)], ties).await;
+            let me = mage.me;
+            mage.cast(spell, me).await;
+            mage.wait(1.5).await;
+            let told = mage.wait(0.43).await;
+            let refused = [
+                Error(error.clone()),
+                Effect(me, 0x10, 0.6),
+                Stands(me, StanceMode::Magic),
+            ];
+            assert_eq!(told[1..], refused);
+            assert_eq!(mage.wait(1.09).await, [Done(WeenieError::None)]);
+        }
+    }
+}
+
+/// That came once in the captures, for a spell that would have worked.
+#[tokio::test]
+async fn nobody_summons_a_portal_after_a_fight_with_a_player() {
+    let free = spells(|spell| (spell.loss, spell.mana) = (0.0, 0));
+    let store = MemoryStore::new()
+        .with_spells(free)
+        .with_portals(vec![portal(CAVE, 10.0)]);
+    let (mut mage, _bo, id) = Mage::facing_bo_in(store, healthy(500), true).await;
+    mage.cast_all(HARM_OTHER, id).await;
+    let told = answers(&mage.cast_all(SUMMON_PRIMARY, mage.me).await);
+    let refused = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+    assert!(told.contains(&refused), "{told:?}");
+}
+
+/// The numbers, the texts and their keys are those of about 3,000 captured answers: -1 is for no
+/// limit. The one for a place in a dungeon says no coordinates.
+#[tokio::test]
+async fn examining_a_gateway_shows_what_its_portal_does() {
+    let using =
+        "You must use this portal to activate it. Walking through the portal will not activate it.";
+    let about = "This is a good adventure for someone who is newly arrived in Dereth.";
+    for (class, levels, strings) in [
+        (
+            CAVE,
+            [1, 20],
+            vec![
+                (PropertyString::Use, using),
+                (PropertyString::LongDesc, about),
+                (PropertyString::AppraisalPortalDestination, "Gateway"),
+            ],
+        ),
+        (
+            SURFACE,
+            [-1, -1],
+            vec![
+                (PropertyString::Use, using),
+                (
+                    PropertyString::AppraisalPortalDestination,
+                    "Gateway (41.8N, 32.0E).",
+                ),
+            ],
+        ),
+    ] {
+        let ties = Ties {
+            portals: [Some(class), None],
+            ..Ties::default()
+        };
+        let mut mage = Mage::tied(&[portal(class, 10.0)], ties).await;
+        let gateway = mage.summon(SUMMON_PRIMARY).await;
+        let received = mage.ari.send(action(GameAction::ItemAppraise, &[gateway]));
+        let received = received.await;
+        let info = &events(&received, GameEvent::ItemSetAppraiseInfo as u32)[0];
+        let info: ItemSetAppraiseInfo = read(info);
+        let ints = [
+            (PropertyInt::MinLevel, levels[0]),
+            (PropertyInt::MaxLevel, levels[1]),
+            (PropertyInt::AccountRequirements, 0),
+            (PropertyInt::PortalBitmask, 0x11),
+        ];
+        assert_eq!(
+            info.int_properties.unwrap().table,
+            ints.into_iter().collect()
+        );
+        let strings = strings.into_iter().map(|(key, text)| (key, text.into()));
+        assert_eq!(info.string_properties.unwrap().table, strings.collect());
+    }
 }

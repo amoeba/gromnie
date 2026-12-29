@@ -16,7 +16,7 @@ use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::npc_emotes::{MAX_DURATION, reactions};
 use crate::npcs::Npc;
-use crate::portals::{self, Portal};
+use crate::portals::Portal;
 use crate::store::{Store, StoreError};
 use crate::vendors::GoodsIds;
 
@@ -249,8 +249,8 @@ impl Presence {
     pub(crate) fn use_object(&self, target: u32) -> Option<Used> {
         let state = self.world()?;
         let here = *state.sessions.get(&self.character)?.body.position();
-        if let Some(portal) = self.portal_in_sight(&here, target) {
-            return Some(match here.can_use(&portal.position, portals::USE_RADIUS) {
+        if let Some(portal) = self.portal_in_sight(&state, &here, target) {
+            return Some(match here.can_use(&portal.position, portal.use_radius()) {
                 true => Used::Portal(portal),
                 false => Used::TooFar,
             });

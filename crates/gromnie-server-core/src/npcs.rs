@@ -147,13 +147,15 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// level and health are ACE's.
 ///
 /// The next three are in a building south of Holtburg. All about them is from the captures,
-/// where each appeared 1,400 times. The last stands outside, next to them. Her health and her
-/// greeting are ACE's.
+/// where each appeared 1,400 times. The two after them stand outside, next to that building. All
+/// about them is from the captures too, where each appeared 107 times. Which way they looked
+/// differed between servers, so this is how they stood on some of them. Retail's said one of
+/// several lines, and these always say the same one.
 ///
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 11] {
+pub fn temporary() -> [NpcRecord; 12] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -332,7 +334,6 @@ pub fn temporary() -> [NpcRecord; 11] {
         name: "Journeyman Scrivener of Item Magic".into(),
         heritage: 3, // Sho
         gender: 2,
-        health: 40,
         cell: 0xA9B3_003C,
         x: 183.232,
         y: 76.6786,
@@ -341,6 +342,19 @@ pub fn temporary() -> [NpcRecord; 11] {
         looks: npc_looks::journeyman_of_item(),
         shop: Some(vendors::scrivener(&vendors::ITEM)),
         ..item_and_war.clone()
+    };
+    let scrivener_of_item = NpcRecord {
+        id: 0x7A9B_301B,
+        class: 20214,
+        name: "Scrivener of Item Magic".into(),
+        gender: 1,
+        x: 187.288,
+        y: 86.7918,
+        qw: 0.67627,
+        qz: -0.736654,
+        looks: npc_looks::scrivener_of_item(),
+        shop: Some(vendors::scrivener(&vendors::SUMMONING)),
+        ..journeyman_of_item.clone()
     };
     [
         greeter,
@@ -354,6 +368,7 @@ pub fn temporary() -> [NpcRecord; 11] {
         life,
         creature,
         journeyman_of_item,
+        scrivener_of_item,
     ]
 }
 

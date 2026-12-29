@@ -57,7 +57,8 @@ pub struct PortalRecord {
     pub min_level: u32,
     pub max_level: u32,
     /// What it doesn't allow, as the bits of `PortalBitmask`. Clients show that. The server
-    /// itself only knows `NoRecall` so far, which also keeps players from tying to it.
+    /// itself only knows `NoSummon` and `NoRecall` so far. The latter also keeps players from
+    /// tying to it.
     pub restrictions: u32,
     /// What it looks like: one of `SETUPS`.
     pub setup: u32,
@@ -93,7 +94,16 @@ pub(crate) struct Portal {
     pub(crate) setup: u32,
     pub(crate) destination: Position,
     pub(crate) position: Position,
+    /// If a spell summoned it: the class of the portal that it stands for.
+    pub(crate) original: Option<u32>,
 }
+
+/// What a summoned portal is called, its class and its setup.
+const GATEWAY: &str = "Gateway";
+const GATEWAY_CLASS: u32 = 1955;
+const GATEWAY_SETUP: u32 = 0x0200_06F4;
+/// How close players have to be to use one, in meters.
+const GATEWAY_USE_RADIUS: f32 = 0.75;
 
 impl PortalRecord {
     /// `None` if clients couldn't be told about it, or it leads nowhere.
@@ -122,6 +132,7 @@ impl PortalRecord {
             setup: self.setup,
             destination,
             position,
+            original: None,
         })
     }
 }
@@ -146,6 +157,51 @@ impl Portal {
         } else {
             None
         }
+    }
+
+    /// The gateway that a spell summons to lead players where this does, from the captures.
+    pub(crate) fn gateway(&self, id: u32, position: Position) -> Self {
+        let place = self.destination.coordinates();
+        Self {
+            id,
+            class: GATEWAY_CLASS,
+            name: GATEWAY.into(),
+            description: self.description.clone(),
+            leads_to: match place {
+                Some(place) => format!("{GATEWAY} ({place})."),
+                None => GATEWAY.into(),
+            },
+            min_level: self.min_level,
+            max_level: self.max_level,
+            restrictions: self.restrictions | PortalBitmask::NoSummon as u32,
+            setup: GATEWAY_SETUP,
+            destination: self.destination,
+            position,
+            original: Some(self.lasting_class()),
+        }
+    }
+
+    /// Whether a spell summoned it. Players have to use those: walking into them does nothing.
+    pub(crate) fn is_gateway(&self) -> bool {
+        self.original.is_some()
+    }
+
+    /// The class of the portal that's still there when a gateway is gone, for the ties of
+    /// players.
+    pub(crate) fn lasting_class(&self) -> u32 {
+        self.original.unwrap_or(self.class)
+    }
+
+    pub(crate) fn use_radius(&self) -> f32 {
+        if self.is_gateway() {
+            GATEWAY_USE_RADIUS
+        } else {
+            USE_RADIUS
+        }
+    }
+
+    pub(crate) fn can_be_summoned(&self) -> bool {
+        self.restrictions & PortalBitmask::NoSummon as u32 == 0
     }
 
     /// Whether spells can tie someone to it, and take them where it leads.

@@ -54,6 +54,7 @@ Casting spells also uses `QualitiesPrivateUpdateSkill`, `ItemUseDone`, `Communic
 `QualitiesPrivateUpdateInt` for the components. Bolts also use `ItemCreateObject`,
 `ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
 Recalling with a spell also uses the messages of Recall commands.
+Summoning a portal also uses `ItemCreateObject` and `ItemDeleteObject`.
 Bows, crossbows, atlatls and thrown weapons also use the messages of Wearing and holding items, those of Fighting monsters in melee
 apart from `CombatTargetedMeleeAttack`, `MovementSetObjectMovement`, `InventoryPickupEvent`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and `EffectsPlayScriptType`, and those of
