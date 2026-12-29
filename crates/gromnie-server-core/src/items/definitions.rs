@@ -2980,7 +2980,7 @@ mod tests {
     #[test]
     fn all_items_need_little_of_the_stack() {
         let thread = std::thread::Builder::new().stack_size(400 * 1024);
-        let count = thread.spawn(|| temporary().into_iter().count()).unwrap();
+        let count = thread.spawn(|| temporary().len()).unwrap();
         assert!(count.join().unwrap() > 100);
     }
 

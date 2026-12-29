@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn recipes_that_would_not_work_are_left_out() {
-        let definitions = by_class(definitions().into());
+        let definitions = by_class(definitions());
         let recipe = |change: fn(&mut RecipeRecord)| {
             let [mut record, ..] = temporary();
             change(&mut record);
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn recipes_without_a_skill_or_a_difficulty_always_work() {
-        let definitions = by_class(definitions().into());
+        let definitions = by_class(definitions());
         let [record, ..] = temporary();
         for (skill, difficulty, can_fail) in [(39, 1, true), (39, 0, false), (0, 1, false)] {
             let record = RecipeRecord {
@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn better_cooks_have_better_chances() {
-        let definitions = by_class(definitions().into());
+        let definitions = by_class(definitions());
         let texts = temporary().map(|record| {
             let risk = record.recipe(&definitions).unwrap().risk.unwrap();
             [0, 20, 200, u32::MAX].map(|level| describe(risk.chance(level)))

@@ -584,11 +584,11 @@ mod tests {
     const BREAD: u32 = 259;
 
     fn definition(class: u32) -> Arc<Definition> {
-        by_class(temporary().into())[&class].clone()
+        by_class(temporary())[&class].clone()
     }
 
     fn has(items: &Items) -> Inventory {
-        let (inventory, _) = Inventory::new(items.list(OWNER), &by_class(temporary().into()));
+        let (inventory, _) = Inventory::new(items.list(OWNER), &by_class(temporary()));
         inventory
     }
 
@@ -743,7 +743,7 @@ mod tests {
             uses: None,
             own: None,
         }];
-        let (inventory, _) = Inventory::new(records.clone(), &by_class(temporary().into()));
+        let (inventory, _) = Inventory::new(records.clone(), &by_class(temporary()));
         let one = [(definition(APPLE), 1)];
         assert_eq!(inventory.buy(1.0, &one), Err(NoDeal::TooExpensive));
         let coins = ItemRecord {
@@ -757,14 +757,14 @@ mod tests {
             class: 12_345,
             ..coins.clone()
         }));
-        let (inventory, _) = Inventory::new(records, &by_class(temporary().into()));
+        let (inventory, _) = Inventory::new(records, &by_class(temporary()));
         assert_eq!(inventory.buy(1.0, &one), Err(NoDeal::NoRoom));
     }
 
     /// A vendor pays for what an item is worth, whatever others of its class are.
     #[test]
     fn an_items_own_value_counts() {
-        let known = by_class(temporary().into());
+        let known = by_class(temporary());
         let coins = |own: Option<&str>| {
             let shield = ItemRecord {
                 id: 1,
@@ -1009,7 +1009,7 @@ mod tests {
             container: 1,
             ..sack.clone()
         };
-        let (inventory, _) = Inventory::new(vec![sack, hidden], &by_class(temporary().into()));
+        let (inventory, _) = Inventory::new(vec![sack, hidden], &by_class(temporary()));
         let sale = inventory.sell(&terms(0.9), &[(1, 1)], &definition(PYREAL));
         assert_eq!(sale.unsold, [Unsold::NotEmpty]);
     }
