@@ -253,8 +253,14 @@ mod tests {
             assert_eq!(go_on(2.0, at(0.0).heading_to(180.0)), None);
             assert_eq!(go_on(2.0 + first, at(steps)), None, "{first}");
             // A run of about 4 m/s
-            assert_eq!(go_on(3.0 + first, at(steps + 4.0)), None, "{first}");
+            assert_eq!(go_on(3.1 + first, at(steps + 4.4)), None, "{first}");
         }
+        // A slow one is still fast enough, but wouldn't be if the time of the turn counted.
+        let mut charge = Charge::new(0.0, at(0.0), &there, false);
+        let turned = at(0.0).heading_to(180.0);
+        assert_eq!(charge.go_on(2.0, turned, &there), None);
+        assert_eq!(charge.go_on(3.2, at(0.02), &there), None);
+        assert_eq!(charge.go_on(4.3, at(0.34), &there), None);
         // It may not say anything during a short turn.
         let mut charge = Charge::new(0.0, at(0.0), &there, false);
         assert_eq!(charge.go_on(1.1, at(0.1), &there), None);

@@ -45,8 +45,9 @@ const ATTUNING_RANGE: f64 = 5.1;
 /// How close a player has to be to a monster to hit it, in meters. It's ACE's
 /// `StickyDistance` (`Player_Melee.cs`), but between their centers.
 const STRIKING_RANGE: f64 = 4.0;
-/// From how far away a player walks up to what they attack, in meters. It's how far
-/// retail let clients walk for that before they gave up.
+/// How far a player with the option to charge runs up to what they attack, in meters. It's how
+/// far retail let clients run for that before they gave up. Attacks that repeat by themselves
+/// also only go on if the target is at most this far away.
 pub(crate) const CHARGING_RANGE: f32 = 15.0;
 /// How near someone has to come to be seen. It's the size of a landblock.
 const SIGHT_RANGE: f64 = 192.0;
