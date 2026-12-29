@@ -525,8 +525,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         .map(|it| it.id)
         // Acid Stream II, Shock Wave II and Drain Stamina Other I, which only monsters cast so far
         .filter(|id| ![59, 65, 1249].contains(id))
-        // Only the operator gives those so far.
-        .filter(|id| !HARDER.iter().any(|it| it.1 == *id))
+        // Only the operator gives those so far, and nothing teaches Incantation of Imperil Other.
+        .filter(|id| *id != 4312 && !HARDER.iter().any(|it| it.1 == *id))
         .collect();
     taught.sort_unstable();
     castable.sort_unstable();
@@ -632,7 +632,7 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 /// All of that is from the captures. Vendors sold those up to level VI, and players found the
 /// others. Only the text of the last bolt is the client's, as nobody examined that scroll.
 #[rustfmt::skip]
-const HARDER: [(u32, u16, u32, u32, &str, &str); 14] = [
+const HARDER: [(u32, u16, u32, u32, &str, &str); 20] = [
     (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
     (5999, 82, 100, 20, "Flame Bolt III", "42-84"),
     (6000, 83, 150, 100, "Flame Bolt IV", "52-105"),
@@ -647,6 +647,12 @@ const HARDER: [(u32, u16, u32, u32, &str, &str); 14] = [
     (2681, 1426, 250, 1000, "Focus Self VI", "35"),
     (20241, 2067, 300, 2000, "Inner Calm", "40"),
     (37787, 4305, 400, 60_000, "Incantation of Focus Self", "45"),
+    (2702, 1323, 75, 5, "Imperil Other II", "50"),
+    (2703, 1324, 125, 20, "Imperil Other III", "75"),
+    (2704, 1325, 175, 100, "Imperil Other IV", "100"),
+    (2705, 1326, 225, 200, "Imperil Other V", "150"),
+    (2706, 1327, 275, 1000, "Imperil Other VI", "200"),
+    (20246, 2074, 325, 2000, "Gossamer Flesh", "225"),
 ];
 
 #[tokio::test]
@@ -655,11 +661,14 @@ async fn harder_scrolls_say_what_they_teach() {
         let test = Test::new().await;
         let scroll = test.give(class, 1).await;
         let mut ari = play(&test).await;
-        let does = match points.contains('-') {
-            true => format!(
+        let does = match spell {
+            1323..=1327 | 2074 => {
+                format!("Decreases the target's natural armor by {points} points.")
+            }
+            81..=85 | 2128 | 4439 => format!(
                 "Shoots a bolt of flame at the target.  The bolt does {points} points of fire damage to the first thing it hits."
             ),
-            false => format!("Increases the caster's Focus by {points} points."),
+            _ => format!("Increases the caster's Focus by {points} points."),
         };
         let text = format!("Inscribed spell: {name}\n{does}");
         let using = "Use this item to attempt to learn its spell.";
