@@ -44,7 +44,7 @@ static SLOW: Semaphore = Semaphore::const_new(0);
 /// Everyone is bob, if their code is "good". With "grant", this can also publish his
 /// characters.
 #[derive(Default)]
-struct Fake(Arc<Mutex<Vec<(String, Value)>>>);
+struct Fake(Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<String>>>);
 
 /// Each works once, and the next one has one more letter.
 fn grant(refresh_token: &str) -> Grant {
@@ -95,6 +95,11 @@ impl SignIn for Fake {
             dpop_key: String::new(),
         };
         Ok((grant(&format!("{}a", old.refresh_token)), access))
+    }
+
+    async fn end(&self, did: &str, grant: &Grant) {
+        assert_eq!(did, DID);
+        self.1.lock().unwrap().push(grant.refresh_token.clone());
     }
 
     async fn write(&self, access: &Access, rkey: &str, record: Value) -> Result<String> {
@@ -501,8 +506,9 @@ async fn a_sheet_is_published_if_the_player_allowed_it() {
     assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
 
     allow(&service).await;
+    let first = now() - 50;
     assert_eq!(
-        submit(&service, &key, 42, now()).await,
+        submit(&service, &key, 42, first).await,
         StatusCode::NO_CONTENT
     );
     {
@@ -526,15 +532,39 @@ async fn a_sheet_is_published_if_the_player_allowed_it() {
     }
     assert!(!page.body.contains("<b>"));
 
-    // Someone sends an old one again.
-    let old = submit(&service, &key, 41, now() - 60).await;
-    assert_eq!(old, StatusCode::NO_CONTENT);
-    assert_eq!(written.lock().unwrap().len(), 1);
+    // Anyone can send one again, as they're public. That must not use up the grant, or bring
+    // back a record that the player deleted.
+    for (level, snapshot) in [(41, first - 10), (42, first), (42, first)] {
+        let again = submit(&service, &key, level, snapshot).await;
+        assert_eq!(again, StatusCode::NO_CONTENT);
+        assert_eq!(written.lock().unwrap().len(), 1);
+    }
     // The grant changed each time, and is over after the second.
-    for (level, expected) in [(43, 2), (44, 2), (45, 2)] {
-        submit(&service, &key, level, now()).await;
+    for (level, expected) in [(1, 2), (2, 2), (3, 2)] {
+        submit(&service, &key, level, first + u64::from(level)).await;
         assert_eq!(written.lock().unwrap().len(), expected, "{level}");
     }
+}
+
+/// The last answer counts.
+#[tokio::test]
+async fn signing_in_without_allowing_it_ends_the_grant() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let (written, ended) = (fake.0.clone(), fake.1.clone());
+    let service = service_with(&key, fake);
+    allow(&service).await;
+    // This one doesn't get that far.
+    begin(&service, "bob.example.org").await;
+    let refused = "/callback?state=state&error=access_denied";
+    get(&service, refused, "__Host-login=state").await;
+    submit(&service, &key, 1, now() - 9).await;
+    assert_eq!(written.lock().unwrap().len(), 1);
+
+    sign_in(&service, "bob.example.org").await;
+    submit(&service, &key, 2, now()).await;
+    assert_eq!(written.lock().unwrap().len(), 1);
+    assert_eq!(*ended.lock().unwrap(), ["aa"], "the provider hears of it");
 }
 
 #[tokio::test]

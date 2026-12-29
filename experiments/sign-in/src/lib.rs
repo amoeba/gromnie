@@ -240,12 +240,9 @@ async fn callback<S: SignIn>(
         .await
     {
         Ok(Signed { did, grant }) => {
-            if let Some(grant) = grant {
-                let _publishing = app.characters.lock(&did).await;
-                if let Err(err) = app.characters.allow(&did, &grant) {
-                    eprintln!("couldn't keep a grant: {err}");
-                    return failed("failed");
-                }
+            if let Err(err) = publishing::replace_grant(&app, &did, grant).await {
+                eprintln!("couldn't change a grant: {err}");
+                return failed("failed");
             }
             let player = Player { did, handle };
             let code = app.logins.make_code(player, request.clone());

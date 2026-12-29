@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Result;
 use axum::{
     Json,
     extract::{Path, State},
@@ -20,7 +21,7 @@ use crate::{
     App, Shared, broken,
     characters::Published,
     error,
-    oauth::{NotRenewed, SignIn, kind},
+    oauth::{Grant, NotRenewed, SignIn, kind},
     pages, refuse,
     sessions::now,
 };
@@ -73,6 +74,27 @@ pub async fn character<S: SignIn>(
     Html(pages::character(server, &it.sheet, &it.address, &day)).into_response()
 }
 
+/// Keep what someone who just signed in allowed, in place of what they did before.
+pub async fn replace_grant<S: SignIn>(
+    app: &Arc<App<S>>,
+    did: &str,
+    grant: Option<Grant>,
+) -> Result<()> {
+    let characters = &app.characters;
+    let _lock = characters.lock(did).await;
+    let old = characters.grant(did)?;
+    match grant {
+        Some(grant) => characters.allow(did, &grant)?,
+        None => characters.forbid(did)?,
+    }
+    if let Some(old) = old {
+        // The player doesn't have to wait for that.
+        let (app, did) = (app.clone(), did.to_owned());
+        tokio::spawn(async move { app.sign_in.end(&did, &old).await });
+    }
+    Ok(())
+}
+
 /// Take a sheet from a game server. The signature shows that it's from there.
 pub async fn take<S: SignIn>(
     State(app): Shared<S>,
@@ -121,8 +143,8 @@ async fn publish<S: SignIn>(
         Err(err) => return broken("find a grant", &err),
     };
     match characters.snapshot(&server, &did, sheet.character_id) {
-        // Someone sent an old one again.
-        Ok(Some(newer)) if newer > snapshot => return StatusCode::NO_CONTENT.into_response(),
+        // Someone sent it again, or an old one. Anyone can, as they're public.
+        Ok(Some(newest)) if newest >= snapshot => return StatusCode::NO_CONTENT.into_response(),
         Ok(_) => {}
         Err(err) => return broken("find a character", &err),
     }

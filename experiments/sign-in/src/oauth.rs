@@ -107,6 +107,9 @@ pub trait SignIn: Send + Sync + 'static {
         grant: &Grant,
     ) -> impl Future<Output = Result<(Grant, Access), NotRenewed>> + Send;
 
+    /// Tell the provider that a grant won't be used anymore, if it can be reached.
+    fn end(&self, did: &str, grant: &Grant) -> impl Future<Output = ()> + Send;
+
     /// Write a character record to the repository of whom `access` is from, in place of the
     /// one with that key. Returns its address.
     fn write(
@@ -346,6 +349,22 @@ impl SignIn for Atproto {
             dpop_key,
         };
         Ok((grant, access))
+    }
+
+    async fn end(&self, did: &str, grant: &Grant) {
+        let revoke = async {
+            let dpop_key = identify_key(&grant.dpop_key).map_err(|_| anyhow!("a damaged key"))?;
+            let player = self.identities.resolve(did).await?;
+            let pds = *player.pds_endpoints_validated().first().context("no PDS")?;
+            let (_, authority) = pds_resources(&self.http, pds).await?;
+            let hint = Some(TokenTypeHint::RefreshToken);
+            let (http, client, token) = (&self.http, &self.client, &grant.refresh_token);
+            oauth_revoke(http, client, &dpop_key, token, hint, &authority).await?;
+            anyhow::Ok(())
+        };
+        if let Err(err) = revoke.await {
+            eprintln!("couldn't end a grant: {}", kind(&err));
+        }
     }
 
     async fn write(&self, access: &Access, rkey: &str, record: Value) -> Result<String> {

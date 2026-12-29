@@ -116,7 +116,7 @@ pub fn character(server: &Server, sheet: &Sheet, address: &str, day: &str) -> St
     let title = sheet.title.as_deref().map(escape);
     let title = title.map_or(String::new(), |title| format!("<p>{title}</p>\n"));
     let [gender, heritage, server, address] =
-        [&sheet.gender, &sheet.heritage, &server.name, address].map(|it| escape(it));
+        [&sheet.gender, &sheet.heritage, &server.name, address].map(escape);
     let body = format!(
         "{title}<p>Level {} {gender} {heritage} on {server}</p>\n\
          <h2>Attributes</h2>\n<table>\n{}</table>\n\

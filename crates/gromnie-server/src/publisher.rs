@@ -33,9 +33,12 @@ pub fn start(site: &str, server: String, key: &Path) -> Result<Sheets, String> {
 
     let (tx, mut rx) = mpsc::channel::<Owned>(MAX_WAITING);
     tokio::spawn(async move {
+        let mut last = 0;
         while let Some(owned) = rx.recv().await {
+            // The site only takes newer ones, so two can't have the same time.
+            last = now_secs().max(last + 1);
             let id = owned.sheet.character_id;
-            if let Err(err) = send(&http, &url, &server, &key, owned).await {
+            if let Err(err) = send(&http, &url, &server, &key, last, owned).await {
                 warn!("couldn't send the sheet of character {id}: {err}");
             }
         }
@@ -47,15 +50,21 @@ pub fn start(site: &str, server: String, key: &Path) -> Result<Sheets, String> {
     }))
 }
 
+fn now_secs() -> u64 {
+    SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs()
+}
+
 async fn send(
     http: &reqwest::Client,
     url: &reqwest::Url,
     server: &str,
     key: &Key,
+    snapshot: u64,
     Owned { did, sheet }: Owned,
 ) -> Result<(), String> {
-    let now = SystemTime::UNIX_EPOCH.elapsed();
-    let snapshot = now.map_err(|err| err.to_string())?.as_secs();
     let submission = Submission::sign(sheet, &did, server, snapshot, key);
     let submission = submission.map_err(|err| err.to_string())?;
     let answer = http.post(url.clone()).json(&submission).send();
