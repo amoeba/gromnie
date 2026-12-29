@@ -64,7 +64,8 @@ All servers share the key, but a ticket only counts on the server that it names.
 
 ## Character sheets
 
-A game server can send the sheet of each linked character that leaves the world, signed with a key
+A game server can send the sheet of each linked character when it leaves the world, and now and then
+before that, signed with a key
 of its own. If the player allowed it, the service writes the record to their repository and shows it
 at `/servers/ID/characters/NAME`. If not, it keeps nothing of it.
 

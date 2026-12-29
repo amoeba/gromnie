@@ -54,8 +54,39 @@ pub struct Owned {
     pub sheet: Sheet,
 }
 
-/// Gets the sheet of each linked character that leaves the world. It mustn't block.
+/// How long someone who stays in the world plays between two sheets, in seconds.
+const INTERVAL: f64 = 15.0 * 60.0;
+
+/// Gets the sheet of each linked character when it leaves the world, and now and then before
+/// that. It mustn't block.
 pub type Sheets = Arc<dyn Fn(Owned) + Send + Sync>;
+
+/// When a character that stays in the world hands out its next sheet.
+#[derive(Default)]
+pub(crate) struct Schedule {
+    due: Option<f64>,
+    last: Option<Sheet>,
+}
+
+impl Schedule {
+    /// Whether it's time. The first call begins to count.
+    pub(crate) fn is_due(&mut self, now: f64) -> bool {
+        let is_due = self.due.is_some_and(|due| now >= due);
+        if is_due || self.due.is_none() {
+            self.due = Some(now + INTERVAL);
+        }
+        is_due
+    }
+
+    /// Whether the sheet isn't the same as the last time.
+    pub(crate) fn is_new(&mut self, sheet: &Sheet) -> bool {
+        let is_new = self.last.as_ref() != Some(sheet);
+        if is_new {
+            self.last = Some(sheet.clone());
+        }
+        is_new
+    }
+}
 
 /// In the order of `CharacterStats`.
 const ATTRIBUTES: [&str; 6] = [

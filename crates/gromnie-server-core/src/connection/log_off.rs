@@ -124,7 +124,25 @@ impl Connection {
         }
     }
 
+    /// The same for a character that stays, if it's time and something changed.
+    pub(super) async fn hand_out_changed_sheet(&mut self) {
+        let Some(sheets) = self.sheets.clone().filter(|_| self.is_in_world()) else {
+            return;
+        };
+        if !self.sheet_schedule.is_due((self.now_fn)()) {
+            return;
+        }
+        let account = self.flow.account.clone().unwrap_or_default();
+        let (id, _) = self.actor_identity();
+        match sheets::load(&*self.store, &account, id).await {
+            Ok(Some(owned)) if self.sheet_schedule.is_new(&owned.sheet) => sheets(owned),
+            Ok(_) => {}
+            Err(err) => self.log(&format!("STORE_ERROR sheet of {id}: {err}")),
+        }
+    }
+
     fn forget_character(&mut self) {
+        self.sheet_schedule = sheets::Schedule::default();
         self.logging_off = None;
         self.backlog = None;
         self.waiting = None;

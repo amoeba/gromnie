@@ -116,7 +116,7 @@ use crate::protocol::{
     name_of_c2s_opcode,
 };
 use crate::received_packets::Held;
-use crate::sheets::Sheets;
+use crate::sheets::{self, Sheets};
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker};
 use crate::world::backlogs::Backlog;
@@ -139,6 +139,7 @@ pub struct Connection {
     logins: Logins,
     /// Whether anyone wants the sheets of characters.
     sheets: Option<Sheets>,
+    sheet_schedule: sheets::Schedule,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
     /// While messages from the client wait for a lost packet.
@@ -204,6 +205,7 @@ impl Connection {
             passwords: Arc::new(Passwords::inline()),
             logins: Logins::default(),
             sheets: None,
+            sheet_schedule: sheets::Schedule::default(),
             presence: None,
             backlog: None,
             logging_off: None,
@@ -264,8 +266,8 @@ impl Connection {
         self
     }
 
-    /// Give `sheets` the sheet of each linked character that leaves the world. Without this,
-    /// nobody gets them.
+    /// Give `sheets` the sheet of each linked character when it leaves the world, and
+    /// every 15 minutes before that if it changed. Without this, nobody gets them.
     pub fn with_sheets(mut self, sheets: Option<Sheets>) -> Self {
         self.sheets = sheets;
         self
@@ -565,6 +567,7 @@ impl Connection {
             let (id, _) = self.actor_identity();
             self.save_played(id, self.take_played()).await;
         }
+        self.hand_out_changed_sheet().await;
         outputs
     }
 

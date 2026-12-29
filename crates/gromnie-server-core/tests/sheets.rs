@@ -1,4 +1,4 @@
-//! The sheets of characters that leave the world.
+//! The sheets of characters that leave the world, or stay in it for long.
 
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
@@ -81,6 +81,42 @@ async fn a_connection_that_is_lost_while_logging_off_hands_out_one_sheet() {
     assert!(opcodes(&started).contains(&MOTION), "it is under way");
     bob.conn.close().await;
     assert_eq!(sheets.lock().unwrap().len(), 1);
+}
+
+/// Some players hardly ever leave.
+#[tokio::test]
+async fn whoever_stays_hands_out_a_sheet_every_15_minutes_if_it_changed() {
+    let (server, id) = linked().await;
+    let (mut bob, sheets) = enter(&server, "bob", id).await;
+    let count = || sheets.lock().unwrap().len();
+    let play = async |bob: &mut Player, minutes: u64| {
+        for _ in 0..minutes {
+            server.wait(60);
+            bob.send(talk("hi")).await;
+        }
+    };
+    play(&mut bob, 14).await;
+    assert_eq!(count(), 0);
+    play(&mut bob, 2).await;
+    assert_eq!(count(), 1, "nobody has seen this one yet");
+    play(&mut bob, 40).await;
+    assert_eq!(count(), 1, "nothing changed");
+
+    let mut stats = server.store.get_stats(id).await.unwrap().unwrap();
+    stats.gain_experience(1_000_000);
+    server.store.save_stats(id, &stats).await.unwrap();
+    play(&mut bob, 16).await;
+    assert_eq!(count(), 2);
+    let newest = sheets.lock().unwrap()[1].sheet.level;
+    assert_eq!(newest, stats.level);
+
+    // It counts from when a character enters.
+    play(&mut bob, 10).await;
+    bob.log_off().await;
+    assert_eq!(count(), 3);
+    assert!(entered(&bob.enter(id).await));
+    play(&mut bob, 14).await;
+    assert_eq!(count(), 3);
 }
 
 #[tokio::test]
