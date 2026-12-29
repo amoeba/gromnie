@@ -7,7 +7,9 @@ use std::time::Duration;
 use asheron_rs::enums::{
     EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipmentSet, GameEvent, Sound, SpellCategory,
 };
-use asheron_rs::gameevents::{MagicRemoveEnchantment, MagicUpdateEnchantment};
+use asheron_rs::gameevents::{
+    MagicDispelMultipleEnchantments, MagicRemoveEnchantment, MagicUpdateEnchantment,
+};
 use asheron_rs::types::{
     Enchantment as EnchantmentData, EnchantmentRegistry, LayeredSpellId, ObjectId, PackableList,
     SpellId, StatMod,
@@ -20,6 +22,7 @@ use crate::enchantments::{Change, Enchantment, Enchantments, Standing};
 use crate::experience::CharacterStats;
 use crate::spells::SpellRecord;
 use crate::world::casting::Cast;
+use crate::world::examine::roll;
 
 /// What retail sent as the limit for spells that don't degrade.
 const NO_LIMIT: f32 = -666.0;
@@ -75,6 +78,56 @@ impl Connection {
             presence.set_stats((self.now_fn)(), &stats);
         }
         Some(outcome)
+    }
+
+    /// End spells on the player's own character by casting this one, and store that. Returns what
+    /// the client is told, and how the text about it goes on. `None` if that fails.
+    pub(super) async fn dispel(&mut self, spell: &SpellRecord) -> Option<(Vec<Vec<u8>>, String)> {
+        let _locks = self.lock_items(None).await?;
+        let world = self.world.clone();
+        let known = world.spells(&*self.store).await;
+        let known = known.map_err(|err| self.log(&format!("STORE_ERROR spells: {err}")));
+        let known = known.ok()?;
+        let presence = self.presence.as_ref()?;
+        // A death has to be stored first, as that ends all spells.
+        if presence.has_unstored_death() {
+            return None;
+        }
+        let (id, _) = self.actor_identity();
+        let age = presence.age((self.now_fn)())?;
+        let find = |id: u16| known.iter().find(|it| it.id == id);
+        // The client is told about those that ran out in another way.
+        let can_go = |it: &Enchantment| {
+            let is_of_school = |found: &SpellRecord| [0, found.skill].contains(&spell.dispels);
+            it.is_there(age)
+                && !it.change.is_beneficial()
+                && it.power <= spell.dispel_limit
+                && find(it.spell).is_some_and(is_of_school)
+        };
+        let change = |stats: &mut CharacterStats| {
+            let count = (spell.most > 0).then(|| spell.points(roll()) as usize);
+            stats.enchantments.dispel(can_go, count, roll)
+        };
+        let (stats, ended) = self.update_stats(id, change).await?;
+        if let Some(presence) = &self.presence {
+            presence.set_stats((self.now_fn)(), &stats);
+        }
+        let names = ended.iter().filter_map(|it| Some(&*find(it.spell)?.name));
+        let names: Vec<_> = names.collect();
+        // In the captures, this came even for a single one, 678 times.
+        let content = MagicDispelMultipleEnchantments {
+            enchantments: PackableList {
+                count: ended.len() as u32,
+                list: ended.iter().map(|it| layered(it.spell, it.layer)).collect(),
+            },
+        };
+        let suffix = match &names[..] {
+            [] => return Some((Vec::new(), ", but the dispel fails.".into())),
+            [only] => format!(" and dispel: {only}."),
+            [others @ .., last] => format!(" and dispel: {}, and {last}.", others.join(", ")),
+        };
+        let event = GameEvent::MagicDispelMultipleEnchantments;
+        Some((self.build_event(event, &content), suffix))
     }
 
     /// Put a spell on another player's character, store that, and show it to everyone

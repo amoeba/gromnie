@@ -14,7 +14,7 @@ use asheron_rs::enums::{
 use serde::{Deserialize, Serialize};
 
 use crate::bolts;
-use crate::components::Scarab;
+use crate::components::{self, Scarab};
 use crate::emotes::Pose;
 use crate::enchantments::Change;
 use crate::experience::{CharacterStats, find_vital};
@@ -54,6 +54,11 @@ pub struct SpellRecord {
     /// lead. It says how many tapers the spell takes, too, which gesture comes first, and how
     /// strong the effect looks: see `components`. 0 is for spells that nobody can cast.
     pub scarab: u32,
+    /// The scarab that it takes besides, in the same way: 110 is for diamond. Its gesture is the
+    /// second one. 0 for none.
+    pub second_scarab: u32,
+    /// How many Chorizites it takes.
+    pub chorizite: u32,
     /// 1 if casting it begins with the spell's own gesture, whatever the scarab. That's the flag
     /// 0x4000 in the client's spell table, and `FastCast` in ACE's `SpellFlags`. 0 for others.
     pub quick: u32,
@@ -75,9 +80,14 @@ pub struct SpellRecord {
     /// The number of ACE's `PlayScript` for what everyone sees on the target.
     pub script: u32,
     /// How many points it gives or takes. If it moves them from one vital to another, the
-    /// second is the limit for both what one loses and what the other gets.
+    /// second is the limit for both what one loses and what the other gets. If it dispels
+    /// others, it's how many of them, and 0 for all.
     pub least: u32,
     pub most: u32,
+    /// If it dispels others: the number of the skill that these belong to, or 0 for any, and the
+    /// `power` that they can have at most.
+    pub dispels: u32,
+    pub dispel_limit: u32,
     /// `CurVitalId`: which vital of the caster gets something, and which one it's taken
     /// from. 0 for spells that don't need this.
     pub vital: u32,
@@ -155,10 +165,12 @@ pub(crate) enum SpellEffect {
     /// Makes an item worse for some time: the shield, weapon or wand in the hands of someone else, or
     /// a single item of the caster or on the ground.
     HarmItem = 22,
+    /// Ends spells on the caster that do them no good.
+    DispelSelf = 23,
 }
 
 /// The number of the last `SpellEffect`.
-pub(crate) const LAST_EFFECT: u32 = SpellEffect::HarmItem as u32;
+pub(crate) const LAST_EFFECT: u32 = SpellEffect::DispelSelf as u32;
 
 /// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
@@ -201,6 +213,9 @@ const ENCHANT_UP_WHITE: u32 = 0x8E;
 const ENCHANT_DOWN_RED: u32 = 0x3A;
 const ENCHANT_DOWN_YELLOW: u32 = 0x3E;
 const ENCHANT_DOWN_WHITE: u32 = 0x8F;
+/// `DispelLife` and `DispelCreature` there.
+const DISPEL_LIFE: u32 = 0x92;
+const DISPEL_CREATURE: u32 = 0x93;
 
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
@@ -225,6 +240,7 @@ impl SpellEffect {
             Self::RestoreSelf
                 | Self::EnchantSelf
                 | Self::MoveOwn
+                | Self::DispelSelf
                 | Self::RecallLifestone
                 | Self::RecallFirstPortal
                 | Self::RecallSecondPortal
@@ -232,6 +248,11 @@ impl SpellEffect {
                 | Self::SummonFirstPortal
                 | Self::SummonSecondPortal
         )
+    }
+
+    /// Whether it ends other spells.
+    pub(crate) fn dispels(self) -> bool {
+        self == Self::DispelSelf
     }
 
     /// Whether it ties the caster to its target.
@@ -265,17 +286,18 @@ impl SpellRecord {
     /// What casting it does, and how that looks. `None` if no player can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         // Nobody has the components for others.
-        let effect = self.does().filter(|_| self.scarab().is_some())?;
+        let effect = self.does();
+        let effect = effect.filter(|_| components::needed(self).is_some())?;
         Some((effect, Pose::casting(self.gesture)?))
     }
 
     /// What it does, also if only items cast it. `None` if that doesn't work yet.
     pub(crate) fn does(&self) -> Option<SpellEffect> {
         use SpellEffect::{
-            Bolt, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther, EnchantSelf,
-            Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
-            RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal,
-            SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
+            Bolt, DispelSelf, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther,
+            EnchantSelf, Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal,
+            RecallLifestone, RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther,
+            SummonFirstPortal, SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
         };
         let effects = [
             RestoreSelf,
@@ -299,6 +321,7 @@ impl SpellRecord {
             EnchantLock,
             EnchantArmor,
             HarmItem,
+            DispelSelf,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -323,7 +346,7 @@ impl SpellRecord {
             }
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
-            Harm | DrainHealth => true,
+            Harm | DrainHealth | DispelSelf => true,
             TieLifestone | TieFirstPortal | TieSecondPortal => true,
             RecallLifestone | RecallFirstPortal | RecallSecondPortal | RecallLastPortal => true,
             SummonFirstPortal | SummonSecondPortal => self.lasts > 0,
@@ -347,11 +370,13 @@ impl SpellRecord {
         Scarab::find(self.scarab)
     }
 
-    /// The gesture before the spell's own, and how long that takes, in seconds. Spells of
-    /// level I and quick ones have none. In the captures, 18,139 spells of level VIII with the
-    /// gesture of Focus Self came without it, and 24 with it.
-    pub(crate) fn power_up(&self) -> Option<(Pose, f32)> {
-        self.scarab().filter(|_| self.quick == 0)?.power_up()
+    /// The gestures before the spell's own, one for each scarab, and how long they take, in
+    /// seconds. Spells of level I and quick ones have none. In the captures, 18,139 spells of level
+    /// VIII with the gesture of Focus Self came without it, and 24 with it.
+    pub(crate) fn power_ups(&self) -> Vec<(Pose, f32)> {
+        let scarabs = [self.scarab(), Scarab::find(self.second_scarab)];
+        let scarabs = scarabs.into_iter().flatten().filter(|_| self.quick == 0);
+        scarabs.filter_map(Scarab::power_up).collect()
     }
 
     /// What a player reads who can't learn it from a scroll (ACE's `CanReadScroll` in
@@ -556,12 +581,12 @@ impl Spellbook {
 /// items have the others, but players can cast Focus Self II too. Flame Bolt, Focus Self and
 /// Imperil Other are the examples for all higher levels, and Aura of Blood Drinker Self at levels II
 /// to IV for spells on weapons. No scroll teaches Imperil Other at level VIII, see
-/// `items::definitions`. The ties and recalls have no level in their names, but take
+/// `items::definitions`. The dispels are at levels VII and VIII. The ties and recalls have no level in their names, but take
 /// what those of level III take. Those that summon portals at levels I, II and III take what others
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 95] {
+pub fn temporary() -> [SpellRecord; 99] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -664,6 +689,20 @@ pub fn temporary() -> [SpellRecord; 95] {
         (3811, "Blackmoor’s Favor", Life, Trained),
         (2393, "Force Armor", Life, Trained),
         (2400, "Slashing Shield", Life, Trained),
+        (3194, "Eradicate Life Magic Self", Life, Trained),
+        (
+            4346,
+            "Incantation of Nullify Life Magic Self",
+            Life,
+            Trained,
+        ),
+        (3185, "Eradicate Creature Magic Self", Creature, Trained),
+        (
+            4337,
+            "Incantation of Nullify Creature Magic Self",
+            Creature,
+            Trained,
+        ),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -719,8 +758,8 @@ pub fn temporary() -> [SpellRecord; 95] {
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
-        Bolt, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther, EnchantSelf,
-        Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
+        Bolt, DispelSelf, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther,
+        EnchantSelf, Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
         RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal,
         SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
     };
@@ -1088,6 +1127,33 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             lasts,
             spell,
         )
+    };
+    // The limits are ACE's. They fit the captures, where level VII ended spells with a power of
+    // 332 and left one of 400, and level VIII ended one of 410 and left one of 500. The times are
+    // medians of 229 casts.
+    let dispelling = |level, words: &str, script, spell: SpellRecord| {
+        let [mana, power, dispel_limit] = match level {
+            7 => [280, 350, 335],
+            _ => [320, 400, 435],
+        };
+        SpellRecord {
+            effect: DispelSelf as u32,
+            mana,
+            loss: 0.35,
+            second_scarab: components::DIAMOND,
+            chorizite: 1,
+            power,
+            words: words.into(),
+            gesture: Command::MagicSelfHead as u32,
+            lands: 0.43,
+            recovers: 1.05,
+            script,
+            least: 3,
+            most: 6,
+            dispels: spell.skill,
+            dispel_limit,
+            ..of_level(level, spell)
+        }
     };
     let like = |id| SpellRecord {
         id: spell.id,
@@ -1525,6 +1591,10 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 spell,
             )
         },
+        3194 => dispelling(7, "Equin Zhachor", DISPEL_LIFE, spell),
+        4346 => dispelling(8, "Equin Zhachor", DISPEL_LIFE, spell),
+        3185 => dispelling(7, "Equin Ochor", DISPEL_CREATURE, spell),
+        4337 => dispelling(8, "Equin Ochor", DISPEL_CREATURE, spell),
         IMPENETRABILITY => SpellRecord {
             scarab: 2,
             script: ENCHANT_UP_WHITE,
@@ -1623,7 +1693,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 31] = [
+const COLUMNS: [(&str, Column); 35] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -1640,6 +1710,8 @@ const COLUMNS: [(&str, Column); 31] = [
     ("mana_per_piece", ANY),
     ("loss", Column::Real(0, 1)),
     ("scarab", ANY),
+    ("second_scarab", ANY),
+    ("chorizite", Column::Number(0, 1)),
     ("quick", Column::Number(0, 1)),
     ("power", ANY),
     ("range", Column::Real(0, FARTHEST)),
@@ -1651,6 +1723,8 @@ const COLUMNS: [(&str, Column); 31] = [
     ("script", Column::Number(0, i32::MAX as u32)),
     ("least", Column::Number(0, MOST)),
     ("most", Column::Number(0, MOST)),
+    ("dispels", ANY),
+    ("dispel_limit", ANY),
     ("vital", Column::Number(0, CurVitalId::CurrentMana as u32)),
     (
         "from_vital",
@@ -1672,7 +1746,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -1682,6 +1756,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.mana_per_piece,
             spell.loss,
             spell.scarab,
+            spell.second_scarab,
+            spell.chorizite,
             spell.quick,
             spell.power,
             spell.range,
@@ -1692,6 +1768,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.script,
             spell.least,
             spell.most,
+            spell.dispels,
+            spell.dispel_limit,
             spell.vital,
             spell.from_vital,
             spell.share,
@@ -1832,7 +1910,10 @@ mod tests {
     fn the_scarab_says_how_a_spell_looks() {
         let looks = |id| {
             let spell = spell(id);
-            let first = spell.power_up().map(|(pose, time)| (pose.command(), time));
+            let first = spell
+                .power_ups()
+                .first()
+                .map(|(pose, time)| (pose.command(), *time));
             (first, spell.intensity())
         };
         assert_eq!(looks(64), (None, 0.0));

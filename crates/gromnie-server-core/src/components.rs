@@ -1,7 +1,7 @@
 //! What it takes to cast spells: components, some of which are used up, and the focus of
 //! the spell's school.
 //!
-//! With the focus, a spell only takes scarabs and Prismatic Tapers. How many tapers depends
+//! With the focus, a spell only takes scarabs, Prismatic Tapers and sometimes Chorizite. How many tapers depends
 //! on the first scarab: see `Scarab`. This is what the retail client looks for
 //! (`InqScarabOnlyFormula`), and it finds the focus only among the character's packs
 //! (`MagicPackIsOwned`). It doesn't ask for a spell without all of that.
@@ -29,12 +29,18 @@ pub(crate) struct Component {
     fragility: f64,
 }
 
+/// What dispels take besides.
+const CHORIZITE: Component = Component {
+    class: 7581,
+    fragility: 1.0,
+};
+
 const PRISMATIC_TAPER: Component = Component {
     class: 20631,
     fragility: 1.0,
 };
 
-/// The first component of a spell. It's what the level of a spell comes down to.
+/// The first component of a spell. It's what the level of a spell comes down to. Some have a second one.
 #[derive(Debug)]
 pub(crate) struct Scarab {
     /// Its number in the client's table of components.
@@ -51,6 +57,7 @@ pub(crate) struct Scarab {
 }
 
 /// The scarabs of levels I to VIII: lead, iron, copper, silver, gold, pyreal, platinum and mana.
+/// The last one is diamond, which only comes second here.
 ///
 /// How long the gestures take is the median of the captured spells: 537 with iron, 4,024 with
 /// copper, 3,204 with silver, 3,172 with gold, 4,208 with pyreal, 58,168 with platinum and 108,476
@@ -59,8 +66,8 @@ pub(crate) struct Scarab {
 ///
 /// How strong the effects look is from about 85,000 captured effects on casters.
 ///
-/// TODO: Some spells have more than one scarab, or others, such as those of dark and diamond.
-static SCARABS: [Scarab; 8] = [
+/// TODO: Spells with other scarabs, such as those of dark, or with diamond as the first.
+static SCARABS: [Scarab; 9] = [
     scarab(1, 691, 1, None, 0.0),
     scarab(2, 689, 2, Some((Command::MagicPowerUp02, 0.6)), 0.2),
     scarab(3, 686, 3, Some((Command::MagicPowerUp04, 1.07)), 0.4),
@@ -81,7 +88,21 @@ static SCARABS: [Scarab; 8] = [
         Some((Command::MagicPowerUp08Purple, 1.87)),
         1.0,
     )),
+    Scarab {
+        number: DIAMOND,
+        component: Component {
+            class: 7299,
+            fragility: 0.01,
+        },
+        // These two depend on the first one.
+        tapers: 0,
+        intensity: 0.0,
+        power_up: Some((Command::MagicPowerUp04, 1.07)),
+    },
 ];
+
+/// The number of the Diamond Scarab in the client's table of components.
+pub(crate) const DIAMOND: u32 = 110;
 
 const fn scarab(
     number: u32,
@@ -137,12 +158,19 @@ impl Scarab {
         let (command, time) = self.power_up.as_ref()?;
         Some((Pose::casting(command.clone() as u32)?, *time))
     }
+}
 
-    /// Everything that a spell with this scarab takes, one by one, in the order in which retail
-    /// listed them.
-    pub(crate) fn components(&self) -> impl Iterator<Item = Component> {
-        iter::once(self.component).chain(iter::repeat_n(PRISMATIC_TAPER, self.tapers))
+/// Everything that a spell takes, one by one, in the order in which retail listed them. `None` if
+/// nobody has it.
+pub(crate) fn needed(spell: &SpellRecord) -> Option<Vec<Component>> {
+    let scarab = Scarab::find(spell.scarab).filter(|it| it.number != DIAMOND)?;
+    let mut needed = vec![scarab.component];
+    if spell.second_scarab != 0 {
+        needed.push(Scarab::find(spell.second_scarab)?.component);
     }
+    needed.extend(iter::repeat_n(CHORIZITE, spell.chorizite as usize));
+    needed.extend(iter::repeat_n(PRISMATIC_TAPER, scarab.tapers));
+    Some(needed)
 }
 
 impl Component {
@@ -161,10 +189,10 @@ pub(crate) fn has_all(inventory: &Inventory, spell: &SpellRecord) -> bool {
         .iter()
         .find(|(skill, _)| skill.clone() as u32 == spell.skill);
     let has_focus = focus.is_some_and(|(_, class)| inventory.usable_amount(*class) > 0);
-    let Some(scarab) = spell.scarab().filter(|_| has_focus) else {
+    let Some(needed) = needed(spell).filter(|_| has_focus) else {
         return false;
     };
-    let needed: Vec<u32> = scarab.components().map(|it| it.class).collect();
+    let needed: Vec<u32> = needed.iter().map(|it| it.class).collect();
     needed.iter().all(|class| {
         let count = needed.iter().filter(|it| *it == class).count();
         inventory.usable_amount(*class) as usize >= count
@@ -233,13 +261,45 @@ mod tests {
             (193, 37155, 4, Some(0x132)),
         ] {
             let scarab = Scarab::find(number).unwrap();
-            let classes: Vec<_> = scarab.components().map(|it| it.class).collect();
+            let spell = SpellRecord {
+                scarab: number,
+                ..SpellRecord::default()
+            };
+            let classes: Vec<_> = needed(&spell).unwrap().iter().map(|it| it.class).collect();
             assert_eq!(classes[0], class);
             assert_eq!(classes[1..], vec![20631; tapers]);
             let command = scarab.power_up().map(|it| it.0.command() as u32);
             assert_eq!(command, gesture);
         }
         assert!(Scarab::find(0).is_none());
+    }
+
+    /// In 237 captured dispels with a focus, 332 tapers, 94 Chorizites and 2 Mana Scarabs were used up,
+    /// and no Diamond Scarab.
+    #[test]
+    fn dispels_take_a_second_scarab_and_chorizite() {
+        let mut spell = SpellRecord {
+            scarab: 193,
+            second_scarab: DIAMOND,
+            chorizite: 1,
+            power: 400,
+            loss: 0.35,
+            ..SpellRecord::default()
+        };
+        let components = needed(&spell).unwrap();
+        let classes: Vec<_> = components.iter().map(|it| it.class).collect();
+        assert_eq!(classes, [37155, 7299, 7581, 20631, 20631, 20631, 20631]);
+        for (component, chance) in components.iter().zip([0.0105, 0.0035, 0.35, 0.35]) {
+            assert!(component.burns(&spell, 400, chance * 0.99));
+            assert!(!component.burns(&spell, 400, chance * 1.01));
+        }
+        let gestures: Vec<_> = spell.power_ups().iter().map(|it| it.1).collect();
+        assert_eq!(gestures, [1.87, 1.07]);
+        // Nobody has others.
+        spell.second_scarab = 1000;
+        assert_eq!(needed(&spell), None);
+        (spell.scarab, spell.second_scarab) = (DIAMOND, 0);
+        assert_eq!(needed(&spell), None);
     }
 
     #[test]
@@ -269,8 +329,8 @@ mod tests {
         // What the spells take that players can learn
         for spell in spells::temporary() {
             let is_taught = temporary().iter().any(|it| it.spell == Some(spell.id));
-            if let Some(scarab) = spell.scarab().filter(|_| is_taught) {
-                assert!(scarab.components().all(|it| find(it.class).is_some()));
+            if let Some(needed) = needed(&spell).filter(|_| is_taught) {
+                assert!(needed.iter().all(|it| find(it.class).is_some()));
             }
         }
         assert!(find(TRAINING_WAND).is_some());

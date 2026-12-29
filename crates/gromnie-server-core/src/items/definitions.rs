@@ -1052,6 +1052,29 @@ pub(crate) fn temporary() -> Vec<Definition> {
         description: Some(format!("Inscribed spell: {spell_name}\n{does}")),
         ..food(class, name, None, icon, 0x0200_018A)
     };
+    // What they do is the client's text.
+    let dispel_scroll = |class, name: &str, icon, spell| {
+        let (school, level) = match spell {
+            3194 => ("Life", 7),
+            4346 => ("Life", 8),
+            3185 => ("Creature", 7),
+            _ => ("Creature", 8),
+        };
+        let does = format!(
+            "Dispels 3-6 negative {school} Magic enchantments of level {level} or lower from the caster."
+        );
+        let (value, spell_name) = match level {
+            7 => (1000, format!("Eradicate {school} Magic Self")),
+            _ => (
+                60_000,
+                format!("Incantation of Nullify {school} Magic Self"),
+            ),
+        };
+        Definition {
+            value,
+            ..scroll(class, name, icon, spell, &spell_name, &does)
+        }
+    };
     // What monsters leave sometimes, see `monsters`. Nobody has a use for them here yet.
     let trophy = |class, name: &str, icon, setup_id, scale, value, burden| Definition {
         kind: ItemType::MISC.bits(),
@@ -2461,6 +2484,16 @@ pub(crate) fn temporary() -> Vec<Definition> {
             ..colored(0x1000_0109, 24, component(37155, "Mana Scarab", 0x67A5, 0x0200_030B))
         },
         Definition {
+            value: 100,
+            burden: 4,
+            ..colored(0x1000_0109, 61, component(7299, "Diamond Scarab", 0x1CE9, 0x0200_030B))
+        },
+        Definition {
+            value: 5,
+            burden: 4,
+            ..colored(0x1000_0107, 82, component(7581, "Chorizite", 0x1D0F, 0x0200_0309))
+        },
+        Definition {
             value: 22,
             burden: 6,
             max_stack: 1000,
@@ -2985,6 +3018,13 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Decreases a lock's resistance to picking by 150 points.",
             )
         },
+        // Nobody is known to have sold these four, so only the operator can give them. In the
+        // captures, players had the first and the third about 150 times each, the last one once and the
+        // second never: that's from ACE World.
+        dispel_scroll(27237, "Scroll of Eradicate Life Magic Self", 0x3547, 3194),
+        dispel_scroll(37724, "Inscription of Nullify Life Magic Self", 0x3427, 4346),
+        dispel_scroll(27234, "Scroll of Eradicate Creature Magic Self", 0x3427, 3185),
+        dispel_scroll(37721, "Inscription of Nullify Creature Magic Self", 0x3427, 4337),
         scroll(
             1785,
             "Scroll of Revitalize Self",
