@@ -11,7 +11,8 @@
 //! different each time: see `DetailsRecord`.
 //!
 //! The types are in `treasure_types`, the lists in `treasure_chances`, the items in
-//! `treasure_items`, and what's different about those in `treasure_details` and `treasure_colors`.
+//! `treasure_items`, and what's different about those in `treasure_details`, `treasure_weapons` and
+//! `treasure_colors`.
 //! A monster comes with all that it needs of the first three: see `MonsterRecord::mundane`.
 //!
 //! The numbers are those of the retail captures from January 2017, 4,514 corpses of monsters
@@ -33,7 +34,9 @@ use std::sync::Arc;
 
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
-use crate::items::definitions::{CHAINMAIL_GIRTH, Definition};
+use crate::items::definitions::{
+    CHAINMAIL_GIRTH, Definition, LIGHT_CROSSBOW, SPINE_GLAIVE, WAR_AXE,
+};
 use crate::items::own::{Own, Values};
 use crate::looks::clothing::ClothingTables;
 use crate::npcs::{ANY, Column, table, table_name};
@@ -48,6 +51,11 @@ const TOLERANCE: f64 = 0.0001;
 const ARMOR_SPREAD: u32 = 5;
 /// The most that armor can have before that. It's far more than any had.
 const MAX_ARMOR: u32 = 10_000;
+/// The same for the damage of a weapon, for its bonuses in percent, and for the factor of a bow in
+/// hundredths.
+const MAX_DAMAGE: u32 = 10_000;
+const MAX_BONUS: u32 = 100;
+const MAX_FACTOR: u32 = 1_000;
 /// The best workmanship.
 const MAX_WORKMANSHIP: u32 = 10;
 
@@ -104,6 +112,26 @@ pub struct DetailsRecord {
     pub worth: f32,
     /// Whether it can weigh less than usual: 0 or 1.
     pub lighter: u32,
+    /// Only weapons have this.
+    pub weapon: Option<WeaponRecord>,
+}
+
+/// What's different each time about a weapon, as it's stored: a row of `treasure_weapons`, with
+/// the lists that it names. `None` is what always is as usual.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct WeaponRecord {
+    /// The most damage that it does.
+    pub damages: Option<Vec<ChanceRecord>>,
+    /// Its damage variance, in hundredths.
+    pub variances: Option<Vec<ChanceRecord>>,
+    /// By how many percent it raises the skill that someone attacks with.
+    pub attacks: Option<Vec<ChanceRecord>>,
+    /// The same for Melee Defense.
+    pub defenses: Option<Vec<ChanceRecord>>,
+    /// What a bow or the like multiplies the damage by, in hundredths.
+    pub factors: Option<Vec<ChanceRecord>>,
+    /// Whether it can be faster than usual: 0 or 1.
+    pub faster: u32,
 }
 
 /// A color that things of one material can have, as it's stored: a row of `treasure_colors`.
@@ -127,6 +155,19 @@ pub(crate) struct Details {
     worth: f32,
     /// What it weighs usually, if it can weigh less.
     burden: Option<u32>,
+    weapon: Option<WeaponDetails>,
+}
+
+/// The same as `WeaponRecord`. A list without anything is what always is as usual.
+#[derive(Clone, Debug, PartialEq)]
+struct WeaponDetails {
+    damages: Vec<ChanceRecord>,
+    variances: Vec<ChanceRecord>,
+    attacks: Vec<ChanceRecord>,
+    defenses: Vec<ChanceRecord>,
+    factors: Vec<ChanceRecord>,
+    /// How fast it is usually, if it can be faster.
+    time: Option<u32>,
 }
 
 /// A color, with the icon that goes with it if it has one.
@@ -326,6 +367,14 @@ impl DetailsRecord {
                 .all(|it| (ARMOR_SPREAD..=MAX_ARMOR).contains(&it.result))
             && (0.0..=1_000_000.0).contains(&self.worth)
             && self.lighter <= 1;
+        let weapon = match &self.weapon {
+            Some(weapon) => {
+                let mut materials = self.materials.iter().filter(|it| it.chance > 0.0);
+                let has_worth = materials.all(|it| material_worth(it.result).is_some());
+                Some(weapon.details(definition).filter(|_| has_worth)?)
+            }
+            None => None,
+        };
         let look = definition.clothing_id.and_then(|id| looks.get(&id));
         let tint = |color: &ColorRecord| {
             let look = look?.colors.get(&color.palette)?;
@@ -346,7 +395,55 @@ impl DetailsRecord {
             armors: self.armors.clone().unwrap_or_default(),
             worth: self.worth,
             burden: (self.lighter == 1).then_some(definition.burden),
+            weapon,
         })
+    }
+}
+
+impl WeaponRecord {
+    /// `None` if it makes no sense, or if the class is no weapon.
+    fn details(&self, definition: &Definition) -> Option<WeaponDetails> {
+        // The results of a list are at most this.
+        let list = |list: &Option<Vec<ChanceRecord>>, most| {
+            let Some(list) = list else {
+                return Some(Vec::new());
+            };
+            let fits =
+                are_all(list.iter().map(|it| it.chance)) && list.iter().all(|it| it.result <= most);
+            fits.then(|| list.clone())
+        };
+        let usual = definition.weapon_time?;
+        (self.faster <= 1).then_some(WeaponDetails {
+            damages: list(&self.damages, MAX_DAMAGE)?,
+            variances: list(&self.variances, 100)?,
+            attacks: list(&self.attacks, MAX_BONUS)?,
+            defenses: list(&self.defenses, MAX_BONUS)?,
+            factors: list(&self.factors, MAX_FACTOR)?,
+            time: (self.faster == 1).then_some(usual),
+        })
+    }
+}
+
+impl WeaponDetails {
+    /// Only what's different about a weapon.
+    fn roll(&self, mut roll: impl FnMut() -> f64) -> Values {
+        let mut one = |list: &[ChanceRecord]| {
+            let is_there = !list.is_empty();
+            let picked = is_there.then(|| pick(list.iter(), |it| it.chance, roll()));
+            picked.flatten().map(|it| it.result)
+        };
+        Values {
+            damage: one(&self.damages),
+            damage_variance: one(&self.variances),
+            attack: one(&self.attacks),
+            melee_defense: one(&self.defenses),
+            damage_factor: one(&self.factors),
+            weapon_time: self
+                .time
+                .filter(|_| roll() >= KEEP_TIME)
+                .map(|it| (f64::from(it) * between(FASTER, roll())) as u32),
+            ..Values::default()
+        }
     }
 }
 
@@ -368,17 +465,27 @@ impl Details {
             let numbers = 2 * ARMOR_SPREAD + 1;
             Some(armor - ARMOR_SPREAD + (roll() * f64::from(numbers)) as u32)
         });
+        let weapon = self.weapon.as_ref().map(|it| it.roll(&mut roll));
         let burden = self.burden.filter(|_| roll() >= KEEP_BURDEN);
+        let burden = burden.map(|it| (f64::from(it) * between(LIGHTER, roll())) as u32);
+        let workmanship = workmanship.map(|it| it.result);
+        let value = match weapon {
+            Some(_) => {
+                let made = (workmanship.unwrap_or(0), material.and_then(material_worth));
+                weapon_value(self.worth, made, roll())
+            }
+            None => value(self.worth, roll(), roll()),
+        };
         Values {
-            workmanship: workmanship.map(|it| it.result),
+            workmanship,
             material,
             palette: tint.map(|(tint, _)| tint.color.palette),
             shade: tint.map(|(_, shade)| shade),
             icon: tint.and_then(|(tint, _)| tint.icon),
             armor: armor.flatten(),
-            burden: burden.map(|it| (f64::from(it) * between(LIGHTER, roll())) as u32),
-            value: Some(value(self.worth, roll(), roll())),
-            ..Values::default()
+            burden,
+            value: Some(value),
+            ..weapon.unwrap_or_default()
         }
     }
 }
@@ -389,6 +496,12 @@ const KEEP_BURDEN: f64 = 0.5;
 /// What the burden of the others is multiplied by. They were evenly spread over this in the
 /// captures. ACE takes off 6% from armor at most, and 4% from weapons.
 const LIGHTER: (f64, f64) = (0.85, 0.95);
+
+/// The same for how fast weapons are: 72 of 134 captured ones of the classes here had the usual speed.
+/// The times of the others are our own fit: for a crossbow, whose usual one is 60, they were 55 to
+/// 58. ACE makes all weapons 0 to 5% faster, so 57 at least.
+const KEEP_TIME: f64 = 0.5;
+const FASTER: (f64, f64) = (0.925, 0.975);
 
 /// A number between these for a roll, each as likely.
 fn between((least, most): (f64, f64), roll: f64) -> f64 {
@@ -406,6 +519,35 @@ fn value(worth: f32, first: f64, second: f64) -> u32 {
     (f64::from(worth) * share).round().max(1.0) as u32
 }
 
+/// The value of a weapon without spells, for a roll. `made` is its workmanship, and what its
+/// material is worth: see `material_worth`.
+///
+/// No source has how retail did this either. It's ACE's formula (`MutateValue_Generic` in
+/// `LootGenerationFactory.cs`) with our own numbers for the material and the constant, 3 instead of 25,
+/// and 40. That holds 43 of the 46 captured weapons of the classes here: 31 of 32 Light Crossbows, 5
+/// of 6 War Axes and 7 of 8 Spine Glaives.
+fn weapon_value(usual: f32, made: (u32, Option<f64>), roll: f64) -> u32 {
+    let (workmanship, material) = made;
+    let usual = f64::from(usual);
+    let good = 1.0 + f64::from(workmanship) / 9.0;
+    let more = (usual / 3.0 + 3.0 * material.unwrap_or(0.0) + 40.0) * good;
+    (more * between((0.7, 1.25), roll) + usual * 2.0 / 3.0).ceil() as u32
+}
+
+/// What a material adds to the value of a weapon, compared to the others. As in ACE
+/// (`MaterialTable.cs`). `None` for those that no weapon here can be of.
+fn material_worth(material: u32) -> Option<f64> {
+    Some(match MaterialType::try_from(material).ok()? {
+        MaterialType::Pine | MaterialType::Bronze | MaterialType::Iron => 0.0,
+        MaterialType::Oak | MaterialType::Brass => 0.5,
+        MaterialType::Copper | MaterialType::Steel => 1.0,
+        MaterialType::Mahogany => 1.5,
+        MaterialType::Silver => 2.0,
+        MaterialType::Gold => 3.0,
+        _ => return None,
+    })
+}
+
 /// Lists of how many things there are.
 const NONE_OR_ONE: &str = "none or one";
 const ONE_OR_TWO: &str = "one or two";
@@ -421,6 +563,16 @@ const WORKMANSHIPS: &str = "workmanship";
 const BODY_ARMOR: &str = "body armor";
 const METALS: &str = "metals";
 const METAL_ARMOR: &str = "metal armor";
+const WOOD_AND_METAL: &str = "wood and metal";
+const WEAPON_COLORS: &str = "weapons";
+const AXE_DAMAGE: &str = "heavy axe damage";
+const AXE_VARIANCE: &str = "heavy axe variance";
+const SPEAR_DAMAGE: &str = "heavy spear damage";
+const SPEAR_VARIANCE: &str = "heavy spear variance";
+const BONUS: &str = "bonus";
+const AXE_DEFENSE: &str = "axe defense";
+const SPEAR_DEFENSE: &str = "spear defense";
+const CROSSBOW_FACTOR: &str = "crossbow factor";
 
 /// The kinds, with the numbers of GDLE's table and of ACE's `TreasureItemType`.
 const PYREALS: u32 = 1;
@@ -462,7 +614,11 @@ const TYPES: [(u32, u32, [&str; 2], [&str; 2]); 3] = [
 /// The kinds of plain items, the workmanships and the armor levels are ACE's (`TreasureProfile_Item.cs`,
 /// `WorkmanshipChance.cs` and `armor_level_non_extremity.txt`), and the metals ACE World's. The
 /// captures fit all of those. Of 9,371 items, 4.8%, 15.3%, 30.7%, 29.8% and 19.3% had workmanship 1 to 5.
-const CHANCES: [(&str, u32, f32); 51] = [
+///
+/// The numbers of weapons are ACE's (`Entity/Mutations/MeleeWeapons` and `MissileWeapons`), and their materials
+/// ACE World's: 29% metal and 71% wood. There were only 25 Spine Glaives and 23 War Axes in the captures,
+/// which is enough to see that all of theirs are in these lists, but not to see how likely each is.
+const CHANCES: [(&str, u32, f32); 108] = [
     (NONE_OR_ONE, 0, 0.5),
     (NONE_OR_ONE, 1, 0.5),
     (ONE_OR_TWO, 1, 0.5),
@@ -514,6 +670,63 @@ const CHANCES: [(&str, u32, f32); 51] = [
     (METALS, MaterialType::Iron as u32, 0.06),
     (METALS, MaterialType::Silver as u32, 0.22),
     (METALS, MaterialType::Steel as u32, 0.04),
+    (WOOD_AND_METAL, MaterialType::Brass as u32, 0.0435),
+    (WOOD_AND_METAL, MaterialType::Bronze as u32, 0.0754),
+    (WOOD_AND_METAL, MaterialType::Copper as u32, 0.0754),
+    (WOOD_AND_METAL, MaterialType::Gold as u32, 0.0029),
+    (WOOD_AND_METAL, MaterialType::Iron as u32, 0.0174),
+    (WOOD_AND_METAL, MaterialType::Silver as u32, 0.0638),
+    (WOOD_AND_METAL, MaterialType::Steel as u32, 0.0116),
+    (WOOD_AND_METAL, MaterialType::Mahogany as u32, 0.0355),
+    (WOOD_AND_METAL, MaterialType::Oak as u32, 0.2343),
+    (WOOD_AND_METAL, MaterialType::Pine as u32, 0.4402),
+    (AXE_DAMAGE, 13, 0.03),
+    (AXE_DAMAGE, 14, 0.07),
+    (AXE_DAMAGE, 15, 0.1),
+    (AXE_DAMAGE, 16, 0.3),
+    (AXE_DAMAGE, 18, 0.15),
+    (AXE_DAMAGE, 20, 0.15),
+    (AXE_DAMAGE, 22, 0.1),
+    (AXE_DAMAGE, 24, 0.07),
+    (AXE_DAMAGE, 26, 0.03),
+    (AXE_VARIANCE, 90, 0.1),
+    (AXE_VARIANCE, 93, 0.2),
+    (AXE_VARIANCE, 95, 0.4),
+    (AXE_VARIANCE, 97, 0.2),
+    (AXE_VARIANCE, 99, 0.1),
+    (SPEAR_DAMAGE, 11, 0.03),
+    (SPEAR_DAMAGE, 12, 0.07),
+    (SPEAR_DAMAGE, 13, 0.1),
+    (SPEAR_DAMAGE, 15, 0.3),
+    (SPEAR_DAMAGE, 17, 0.15),
+    (SPEAR_DAMAGE, 19, 0.15),
+    (SPEAR_DAMAGE, 21, 0.1),
+    (SPEAR_DAMAGE, 23, 0.07),
+    (SPEAR_DAMAGE, 25, 0.03),
+    (SPEAR_VARIANCE, 59, 0.1),
+    (SPEAR_VARIANCE, 63, 0.2),
+    (SPEAR_VARIANCE, 68, 0.4),
+    (SPEAR_VARIANCE, 72, 0.2),
+    (SPEAR_VARIANCE, 75, 0.1),
+    (BONUS, 0, 0.05),
+    (BONUS, 1, 0.15),
+    (BONUS, 2, 0.3),
+    (BONUS, 3, 0.3),
+    (BONUS, 4, 0.15),
+    (BONUS, 5, 0.05),
+    (AXE_DEFENSE, 0, 0.5),
+    (AXE_DEFENSE, 1, 0.3),
+    (AXE_DEFENSE, 2, 0.15),
+    (AXE_DEFENSE, 3, 0.05),
+    (SPEAR_DEFENSE, 0, 0.95),
+    (SPEAR_DEFENSE, 1, 0.05),
+    (CROSSBOW_FACTOR, 180, 0.1),
+    (CROSSBOW_FACTOR, 190, 0.1),
+    (CROSSBOW_FACTOR, 200, 0.1),
+    (CROSSBOW_FACTOR, 210, 0.2),
+    (CROSSBOW_FACTOR, 220, 0.25),
+    (CROSSBOW_FACTOR, 230, 0.15),
+    (CROSSBOW_FACTOR, 240, 0.1),
 ];
 
 /// Palettes, each with its chance.
@@ -586,19 +799,50 @@ const METAL_COLORS: [(&[MaterialType], Palettes); 4] = [
     ),
 ];
 
+/// The color of weapons: in the captures, all 162 of the classes here had the one of their material. Gold
+/// is ACE World's, as none of them was of that.
+const COLORS_OF_WEAPONS: [(&[MaterialType], Palettes); 3] = [
+    (&[MaterialType::Brass, MaterialType::Gold], &[(21, 1.0)]),
+    (
+        &[
+            MaterialType::Silver,
+            MaterialType::Iron,
+            MaterialType::Steel,
+        ],
+        &[(20, 1.0)],
+    ),
+    (
+        &[
+            MaterialType::Bronze,
+            MaterialType::Copper,
+            MaterialType::Mahogany,
+            MaterialType::Oak,
+            MaterialType::Pine,
+        ],
+        &[(4, 1.0)],
+    ),
+];
+
 /// The colors of all lists, each with its list, in the order of the materials and palettes.
 fn colors() -> Vec<(&'static str, ColorRecord)> {
-    let colors = METAL_COLORS.iter().flat_map(|(materials, colors)| {
-        materials.iter().flat_map(|material| {
-            let material = material.clone() as u32;
-            colors.iter().map(move |(palette, chance)| ColorRecord {
-                material,
-                palette: *palette,
-                chance: *chance,
+    let armor = METAL_COLORS.iter().map(|it| (METAL_ARMOR, it));
+    let weapons = COLORS_OF_WEAPONS.iter().map(|it| (WEAPON_COLORS, it));
+    let colors = armor
+        .chain(weapons)
+        .flat_map(|(list, (materials, colors))| {
+            materials.iter().flat_map(move |material| {
+                let material = material.clone() as u32;
+                colors.iter().map(move |(palette, chance)| {
+                    let color = ColorRecord {
+                        material,
+                        palette: *palette,
+                        chance: *chance,
+                    };
+                    (list, color)
+                })
             })
-        })
-    });
-    let mut colors: Vec<_> = colors.map(|color| (METAL_ARMOR, color)).collect();
+        });
+    let mut colors: Vec<_> = colors.collect();
     colors.sort_by_key(|(list, color)| (*list, color.material, color.palette));
     colors
 }
@@ -607,18 +851,55 @@ fn colors() -> Vec<(&'static str, ColorRecord)> {
 /// colors of that and its armor level, what its value is around, and whether it can be lighter.
 ///
 /// What armor for the body is worth is our own fit, not a source: 2,482 times the size that ACE World
-/// has for the class, which is 1.5 here. See `value`.
-const DETAILS: [(u32, [&str; 4], f32, u32); 1] = [(
-    CHAINMAIL_GIRTH,
-    [WORKMANSHIPS, METALS, METAL_ARMOR, BODY_ARMOR],
-    3723.0,
-    1,
-)];
+/// has for the class, which is 1.5 here. See `value`. For weapons, it's the usual value of the class
+/// in ACE World, see `weapon_value`. That doesn't fit the Spine Glaive, so 360 is our own fit there, to
+/// only eight of them.
+const DETAILS: [(u32, [&str; 4], f32, u32); 4] = [
+    (LIGHT_CROSSBOW, OF_WEAPONS, 275.0, 1),
+    (
+        CHAINMAIL_GIRTH,
+        [WORKMANSHIPS, METALS, METAL_ARMOR, BODY_ARMOR],
+        3723.0,
+        1,
+    ),
+    (WAR_AXE, OF_WEAPONS, 360.0, 1),
+    (SPINE_GLAIVE, OF_WEAPONS, 360.0, 1),
+];
+const OF_WEAPONS: [&str; 4] = [WORKMANSHIPS, WOOD_AND_METAL, WEAPON_COLORS, ""];
+
+/// The weapons among them: the lists for the damage, its variance, the bonuses for attacks and for
+/// Melee Defense, and the factor of a bow, and whether it can be faster.
+const WEAPON_DETAILS: [(u32, [&str; 5], u32); 3] = [
+    (LIGHT_CROSSBOW, ["", "", "", BONUS, CROSSBOW_FACTOR], 1),
+    (
+        WAR_AXE,
+        [AXE_DAMAGE, AXE_VARIANCE, BONUS, AXE_DEFENSE, ""],
+        1,
+    ),
+    (
+        SPINE_GLAIVE,
+        [SPEAR_DAMAGE, SPEAR_VARIANCE, BONUS, SPEAR_DEFENSE, ""],
+        1,
+    ),
+];
 
 /// Those that come with the server, in the order of the tiers and classes.
 pub(crate) fn details() -> Vec<DetailsRecord> {
     let records = DETAILS.map(|(item, lists, worth, lighter)| {
         let [workmanships, materials, colors_of, armors] = lists;
+        let some = |name: &str| (!name.is_empty()).then(|| list(name));
+        let weapon = WEAPON_DETAILS.into_iter().find(|it| it.0 == item);
+        let weapon = weapon.map(|(_, lists, faster)| {
+            let [damages, variances, attacks, defenses, factors] = lists.map(some);
+            WeaponRecord {
+                damages,
+                variances,
+                attacks,
+                defenses,
+                factors,
+                faster,
+            }
+        });
         let of_list = colors().into_iter().filter(|it| it.0 == colors_of);
         DetailsRecord {
             tier: 1,
@@ -626,9 +907,10 @@ pub(crate) fn details() -> Vec<DetailsRecord> {
             workmanships: list(workmanships),
             materials: list(materials),
             colors: (!colors_of.is_empty()).then(|| of_list.map(|it| it.1).collect()),
-            armors: (!armors.is_empty()).then(|| list(armors)),
+            armors: some(armors),
             worth,
             lighter,
+            weapon,
         }
     });
     records.into()
@@ -645,16 +927,21 @@ const NOTHING: u32 = 0;
 /// potion, 26% were Health Draughts, 23% Mana Draughts, 14% Stamina Potions, 11% Potions of Healing,
 /// 9% Mana Potions, 8% Stamina Tinctures and 9% the ten kinds of food together.
 ///
-/// Of 2,875 captured pieces of armor, 78 were Chainmail Girths. Plain and magic ones count
-/// here, as they're of the same classes.
+/// Of 2,875 captured pieces of armor, 78 were Chainmail Girths, and of 2,849 weapons, 114 were Light
+/// Crossbows, 25 Spine Glaives and 23 War Axes. Plain and magic ones count here, as they're of the
+/// same classes. The last two are few, so their real chances can easily be a fifth more or less.
 ///
 /// TODO: The draughts, the tincture and seven kinds of food have no definition yet, and neither
-/// have the other plain items: those are `NOTHING`.
-const ITEMS: [(u32, u32, f32); 32] = [
+/// have the other plain items: those are `NOTHING`. So are Staffs, 55 of the weapons: the one that the
+/// server has is a Staff of Frost, whose spells belong to the class rather than to the single item.
+const ITEMS: [(u32, u32, f32); 35] = [
     (GEMS, NOTHING, 1.0),
     (JEWELRY, NOTHING, 1.0),
     (TABLEWARE, NOTHING, 1.0),
-    (WEAPONS, NOTHING, 1.0),
+    (WEAPONS, NOTHING, 0.94314),
+    (WEAPONS, LIGHT_CROSSBOW, 0.04001),
+    (WEAPONS, WAR_AXE, 0.00807),
+    (WEAPONS, SPINE_GLAIVE, 0.00878),
     (ARMOR, NOTHING, 0.97287),
     (ARMOR, CHAINMAIL_GIRTH, 0.02713),
     (CLOTHING, NOTHING, 1.0),
@@ -778,6 +1065,18 @@ const DETAIL_COLUMNS: [(&str, Column); 8] = [
     ("lighter", Column::Number(0, 1)),
 ];
 
+/// The columns of `treasure_weapons`, apart from `temporary`. A list that isn't needed is empty.
+const WEAPON_COLUMNS: [(&str, Column); 8] = [
+    ("tier", Column::Number(1, 8)),
+    ("item", ANY),
+    ("damages", Column::Text),
+    ("variances", Column::Text),
+    ("attacks", Column::Text),
+    ("defenses", Column::Text),
+    ("factors", Column::Text),
+    ("faster", Column::Number(0, 1)),
+];
+
 /// The columns of `treasure_colors`, apart from `temporary`.
 const COLOR_COLUMNS: [(&str, Column); 4] = [
     ("list", Column::Name),
@@ -795,9 +1094,16 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         "treasure_items",
         "treasure_details",
         "treasure_colors",
+        "treasure_weapons",
     ];
-    let [of_types, of_chances, of_items, of_details, of_colors] =
-        names.map(|it| table_name(prefix, it));
+    let [
+        of_types,
+        of_chances,
+        of_items,
+        of_details,
+        of_colors,
+        of_weapons,
+    ] = names.map(|it| table_name(prefix, it));
     let types = TYPES.map(|(number, tier, mundane, plain)| {
         let lists = [mundane, plain].concat();
         format!("{number}, {tier}, '{}'", lists.join("', '"))
@@ -822,6 +1128,9 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         format!("1, {item}, '{}', {worth:?}, {lighter}", lists.join("', '"))
     });
     let details = table(&of_details, &DETAIL_COLUMNS, 2, &details);
+    let weapons = WEAPON_DETAILS
+        .map(|(item, lists, faster)| format!("1, {item}, '{}', {faster}", lists.join("', '")));
+    let weapons = table(&of_weapons, &WEAPON_COLUMNS, 2, &weapons);
     let rows = colors().into_iter().map(|(list, color)| {
         let ColorRecord {
             material,
@@ -838,27 +1147,45 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let known_items = items().map(|it| format!("({}, {}, {})", it.tier, it.kind, it.item));
     let known_items = known_items.collect::<Vec<_>>().join(", ");
     let known_details = DETAILS.map(|(item, ..)| format!("(1, {item})")).join(", ");
+    let known_weapons = WEAPON_DETAILS.map(|(item, ..)| format!("(1, {item})"));
+    let known_weapons = known_weapons.join(", ");
     let known_colors = colors().into_iter();
     let known_colors =
         known_colors.map(|(list, it)| format!("('{list}', {}, {})", it.material, it.palette));
     let known_colors = known_colors.collect::<Vec<_>>().join(", ");
     format!(
-        "{types} {chances} {items_table} {details} {colors_table} DELETE FROM {of_chances} WHERE temporary = 1 AND (list, result) NOT IN (VALUES {known_chances}); DELETE FROM {of_items} WHERE temporary = 1 AND (tier, kind, item) NOT IN (VALUES {known_items}); DELETE FROM {of_details} WHERE temporary = 1 AND (tier, item) NOT IN (VALUES {known_details}); DELETE FROM {of_colors} WHERE temporary = 1 AND (list, material, palette) NOT IN (VALUES {known_colors});"
+        "{types} {chances} {items_table} {details} {weapons} {colors_table} DELETE FROM {of_chances} WHERE temporary = 1 AND (list, result) NOT IN (VALUES {known_chances}); DELETE FROM {of_items} WHERE temporary = 1 AND (tier, kind, item) NOT IN (VALUES {known_items}); DELETE FROM {of_details} WHERE temporary = 1 AND (tier, item) NOT IN (VALUES {known_details}); DELETE FROM {of_weapons} WHERE temporary = 1 AND (tier, item) NOT IN (VALUES {known_weapons}); DELETE FROM {of_colors} WHERE temporary = 1 AND (list, material, palette) NOT IN (VALUES {known_colors});"
     )
 }
 
 /// Selects `details`: each `DetailsRecord` as JSON, in the order of the tiers and classes.
 pub fn list_details(prefix: Option<&str>) -> String {
-    let [details, chances, colors] = ["treasure_details", "treasure_chances", "treasure_colors"]
-        .map(|name| table_name(prefix, name));
+    let [details, chances, colors, weapons] = [
+        "treasure_details",
+        "treasure_chances",
+        "treasure_colors",
+        "treasure_weapons",
+    ]
+    .map(|name| table_name(prefix, name));
     let list = |column: &str| {
         format!(
-            "json(CASE d.{column} WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('result', r.result, 'chance', r.chance)) FROM (SELECT c.* FROM {chances} c WHERE c.list = d.{column} ORDER BY c.result) r) END)"
+            "json(CASE {column} WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('result', r.result, 'chance', r.chance)) FROM (SELECT c.* FROM {chances} c WHERE c.list = {column} ORDER BY c.result) r) END)"
         )
     };
-    let [workmanships, materials, armors] = ["workmanships", "materials", "armors"].map(list);
+    let [workmanships, materials, armors] = ["d.workmanships", "d.materials", "d.armors"].map(list);
+    let [damages, variances, attacks, defenses, factors] = [
+        "w.damages",
+        "w.variances",
+        "w.attacks",
+        "w.defenses",
+        "w.factors",
+    ]
+    .map(list);
+    let weapon = format!(
+        "json(CASE WHEN w.item IS NULL THEN 'null' ELSE json_object('damages', {damages}, 'variances', {variances}, 'attacks', {attacks}, 'defenses', {defenses}, 'factors', {factors}, 'faster', w.faster) END)"
+    );
     format!(
-        "SELECT json_object('tier', d.tier, 'item', d.item, 'workmanships', {workmanships}, 'materials', {materials}, 'colors', json(CASE d.colors WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('material', r.material, 'palette', r.palette, 'chance', r.chance)) FROM (SELECT c.* FROM {colors} c WHERE c.list = d.colors ORDER BY c.material, c.palette) r) END), 'armors', {armors}, 'worth', d.worth, 'lighter', d.lighter) AS details FROM {details} d ORDER BY d.tier, d.item"
+        "SELECT json_object('tier', d.tier, 'item', d.item, 'workmanships', {workmanships}, 'materials', {materials}, 'colors', json(CASE d.colors WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('material', r.material, 'palette', r.palette, 'chance', r.chance)) FROM (SELECT c.* FROM {colors} c WHERE c.list = d.colors ORDER BY c.material, c.palette) r) END), 'armors', {armors}, 'worth', d.worth, 'lighter', d.lighter, 'weapon', {weapon}) AS details FROM {details} d LEFT JOIN {weapons} w ON w.tier = d.tier AND w.item = d.item ORDER BY d.tier, d.item"
     )
 }
 
@@ -959,8 +1286,12 @@ mod tests {
     }
 
     fn girth() -> DetailsRecord {
+        known_details(CHAINMAIL_GIRTH)
+    }
+
+    fn known_details(class: u32) -> DetailsRecord {
         let mut details = details().into_iter();
-        details.find(|it| it.item == CHAINMAIL_GIRTH).unwrap()
+        details.find(|it| it.item == class).unwrap()
     }
 
     /// The clothing file of the girth, with an icon for each color but 39.
@@ -982,10 +1313,10 @@ mod tests {
         [(0x1000_0041, girth)].into()
     }
 
-    /// What a girth is like if these are the rolls.
+    /// What such an item is like if these are the rolls.
     fn rolled(details: &DetailsRecord, looks: &ClothingTables, rolls: &[f64]) -> Values {
         let known = known();
-        let details = details.details(&known[&CHAINMAIL_GIRTH], looks).unwrap();
+        let details = details.details(&known[&details.item], looks).unwrap();
         let mut rolls = rolls.iter().copied();
         let values = details.roll(|| rolls.next().unwrap());
         assert_eq!(rolls.next(), None);
@@ -1036,6 +1367,91 @@ mod tests {
             ..Values::default()
         };
         assert_eq!(rolled(&girth(), &looks(), &middle), expected);
+    }
+
+    /// The rolls are for the workmanship, the material, the damage, its variance, both bonuses,
+    /// whether it's faster and by how much, whether it's lighter and by how much, and the value.
+    /// Without looks, there are none for the color.
+    #[test]
+    fn a_weapon_is_different_each_time() {
+        let none = ClothingTables::new();
+        let first = Values {
+            // 240, and 0.7 x (120 + 3 x 0.5 + 40) x 10/9, rounded up
+            value: Some(366),
+            damage: Some(13),
+            damage_variance: Some(90),
+            attack: Some(0),
+            melee_defense: Some(0),
+            material: Some(MaterialType::Brass as u32),
+            workmanship: Some(1),
+            ..Values::default()
+        };
+        let axe = known_details(WAR_AXE);
+        assert_eq!(rolled(&axe, &none, &[0.0; 9]), first);
+        let last = Values {
+            // 240, and 1.25 x 160 x 14/9, rounded up
+            value: Some(552),
+            burden: Some(760),
+            damage: Some(26),
+            damage_variance: Some(99),
+            weapon_time: Some(58),
+            attack: Some(5),
+            melee_defense: Some(3),
+            material: Some(MaterialType::Pine as u32),
+            workmanship: Some(5),
+            ..Values::default()
+        };
+        assert_eq!(rolled(&axe, &none, &[LAST; 11]), last);
+
+        // A bow has a factor instead of damage, and no bonus for attacks.
+        let first = Values {
+            // 183.3, and 0.7 x (91.7 + 1.5 + 40) x 10/9, rounded up
+            value: Some(287),
+            damage_factor: Some(180),
+            melee_defense: Some(0),
+            material: Some(MaterialType::Brass as u32),
+            workmanship: Some(1),
+            ..Values::default()
+        };
+        let crossbow = known_details(LIGHT_CROSSBOW);
+        assert_eq!(rolled(&crossbow, &none, &[0.0; 7]), first);
+    }
+
+    /// Of 25 captured Spine Glaives, those that were faster than usual had 32, 33 and 34 for it, and
+    /// of 91 Light Crossbows, 55 to 58.
+    #[test]
+    fn a_weapon_can_be_faster_than_usual() {
+        let speeds = |class| {
+            let faster = |roll| {
+                let rolls = match class {
+                    LIGHT_CROSSBOW => vec![0.0, 0.0, 0.0, 0.0, 0.5, roll, 0.0, 0.0],
+                    _ => vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, roll, 0.0, 0.0],
+                };
+                let details = known_details(class);
+                rolled(&details, &ClothingTables::new(), &rolls).weapon_time
+            };
+            [0.0, 0.5, LAST].map(|roll| faster(roll).unwrap())
+        };
+        assert_eq!(speeds(SPINE_GLAIVE), [32, 33, 34]);
+        assert_eq!(speeds(LIGHT_CROSSBOW), [55, 57, 58]);
+    }
+
+    /// The color of a weapon only depends on its material: the captures show these three icons.
+    #[test]
+    fn each_material_gives_a_weapon_one_color() {
+        let crossbow = known_details(LIGHT_CROSSBOW);
+        let colors = crossbow.colors.as_ref().unwrap();
+        for material in &crossbow.materials {
+            let mut of_it = colors.iter().filter(|it| it.material == material.result);
+            let expected = match MaterialType::try_from(material.result).unwrap() {
+                MaterialType::Brass | MaterialType::Gold => 21,
+                MaterialType::Silver | MaterialType::Iron | MaterialType::Steel => 20,
+                _ => 4,
+            };
+            let color = of_it.next().unwrap();
+            assert_eq!((color.palette, color.chance), (expected, 1.0));
+            assert_eq!(of_it.next(), None);
+        }
     }
 
     #[test]
@@ -1115,7 +1531,14 @@ mod tests {
     /// none. That's 542 girths in 100,000 for skulkers.
     #[test]
     fn corpses_have_plain_items_as_often_as_in_retail() {
-        for (number, expected) in [(453, 0.2 * 0.02713), (459, 0.125 * 0.02713), (465, 0.0)] {
+        // How many of the 2,875 pieces of armor or 2,849 weapons in the captures they were
+        let classes = [
+            (ARMOR, CHAINMAIL_GIRTH, 78.0 / 2875.0),
+            (WEAPONS, LIGHT_CROSSBOW, 114.0 / 2849.0),
+            (WEAPONS, SPINE_GLAIVE, 25.0 / 2849.0),
+            (WEAPONS, WAR_AXE, 23.0 / 2849.0),
+        ];
+        for (number, of_kind) in [(453, 0.2), (459, 0.125), (465, 0.0)] {
             let treasure = plain(number);
             let chance = |list: &[ChanceRecord], result: u32| {
                 let found = list.iter().find(|it| it.result == result);
@@ -1123,13 +1546,14 @@ mod tests {
             };
             let one = chance(&treasure.amounts, 1);
             assert_eq!(one + chance(&treasure.amounts, 0), 1.0);
-            let mut girths = treasure
-                .items
-                .iter()
-                .filter(|it| it.item == CHAINMAIL_GIRTH);
-            let of_armor = girths.next().unwrap().chance;
-            let all = one * chance(&treasure.kinds, ARMOR) * of_armor;
-            assert!((all - expected).abs() < 0.000_01, "{number}: {all}");
+            for (kind, class, share) in classes {
+                let mut items = treasure.items.iter().filter(|it| it.item == class);
+                let item = items.next().unwrap();
+                assert_eq!(item.kind, kind);
+                let all = one * chance(&treasure.kinds, kind) * item.chance;
+                let expected: f32 = of_kind * share;
+                assert!((all - expected).abs() < 0.000_01, "{number}: {class} {all}");
+            }
         }
     }
 
@@ -1163,6 +1587,30 @@ mod tests {
             let details = bad.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());
             assert_eq!(details, None, "change {i}");
         }
+        let axe = known_details(WAR_AXE);
+        let changes: [fn(&mut WeaponRecord); 7] = [
+            |it| it.damages.as_mut().unwrap().clear(),
+            |it| it.damages.as_mut().unwrap()[0].result = MAX_DAMAGE + 1,
+            |it| it.variances.as_mut().unwrap()[0].result = 101,
+            |it| it.attacks.as_mut().unwrap()[0].result = MAX_BONUS + 1,
+            |it| it.defenses.as_mut().unwrap()[0].chance = 0.9,
+            |it| it.factors = Some(vec![]),
+            |it| it.faster = 2,
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut bad = axe.clone();
+            change(bad.weapon.as_mut().unwrap());
+            let details = bad.details(&known[&WAR_AXE], &ClothingTables::new());
+            assert_eq!(details, None, "change {i}");
+        }
+        // Nobody knows what weapons of this are worth, and armor is no weapon.
+        let mut silk = axe.clone();
+        silk.colors = None;
+        silk.materials[0].result = MaterialType::Silk as u32;
+        let details = silk.details(&known[&WAR_AXE], &ClothingTables::new());
+        assert_eq!(details, None);
+        let details = axe.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());
+        assert_eq!(details, None);
         // That's how to take a material out, as deleted rows come back.
         let mut no_brass = girth.clone();
         (no_brass.materials[0].chance, no_brass.materials[1].chance) = (0.0, 0.41);

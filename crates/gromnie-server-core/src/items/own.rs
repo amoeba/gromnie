@@ -10,7 +10,7 @@ use asheron_rs::enums::MaterialType;
 use super::Definition;
 use super::enchanted::Enchanted;
 
-/// These values are its own. The first four, and those of its color, replace those of its
+/// These values are its own. The first seven, and those of its color, replace those of its
 /// definition.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
@@ -18,6 +18,10 @@ pub struct Values {
     pub burden: Option<u32>,
     pub armor: Option<u32>,
     pub damage: Option<u32>,
+    /// The next two are in hundredths.
+    pub damage_variance: Option<u32>,
+    pub damage_factor: Option<u32>,
+    pub weapon_time: Option<u32>,
     /// By how many percent it raises Melee Defense in the hand of whoever fights with it.
     pub melee_defense: Option<u32>,
     /// The same for the skill that they attack with, if it's no bow or the like.
@@ -55,12 +59,15 @@ const SHADE: &str = "shade";
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 14] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 17] {
         [
             ("value", &mut self.value),
             ("burden", &mut self.burden),
             ("armor", &mut self.armor),
             ("damage", &mut self.damage),
+            ("damage_variance", &mut self.damage_variance),
+            ("damage_factor", &mut self.damage_factor),
+            ("weapon_time", &mut self.weapon_time),
             ("melee_defense", &mut self.melee_defense),
             ("attack", &mut self.attack),
             ("material", &mut self.material),
@@ -187,6 +194,7 @@ impl Own {
     /// items can be in stacks.
     pub(super) fn apply(&self, definition: &Definition, uses: Option<u16>) -> Option<Definition> {
         let own = &self.values;
+        let hundredths = |number: Option<u32>| Some(number? as f32 / 100.0);
         let units = uses.or(definition.max_uses).unwrap_or_default();
         (definition.max_stack == 1).then(|| Definition {
             name: match own.items {
@@ -198,6 +206,9 @@ impl Own {
             burden: Self::burden_of(Some(self), definition),
             armor: own.armor.or(definition.armor),
             damage: own.damage.or(definition.damage),
+            damage_variance: hundredths(own.damage_variance).or(definition.damage_variance),
+            damage_factor: hundredths(own.damage_factor).or(definition.damage_factor),
+            weapon_time: own.weapon_time.or(definition.weapon_time),
             palette_template: own.palette.or(definition.palette_template),
             shade: own.shade.or(definition.shade),
             icon: own.icon.unwrap_or(definition.icon),
@@ -221,6 +232,7 @@ impl Own {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::definitions::{SPINE_GLAIVE, by_class, temporary};
 
     #[test]
     fn values_are_read_as_they_were_written() {
@@ -240,6 +252,32 @@ mod tests {
             "armor=150;attack=4;mana=0;tinkers=1;palette=14;shade=0.2611469;tinkerer=Ari Al'Dun"
         );
         assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
+    }
+
+    #[test]
+    fn a_weapon_has_numbers_of_its_own() {
+        let values = Values {
+            damage: Some(18),
+            damage_variance: Some(63),
+            damage_factor: Some(220),
+            weapon_time: Some(33),
+            ..Values::default()
+        };
+        let own = Own::new(values).unwrap();
+        let text = "damage=18;damage_variance=63;damage_factor=220;weapon_time=33";
+        assert_eq!(&**own.text(), text);
+        let mut usual = Definition::clone(&by_class(temporary())[&SPINE_GLAIVE]);
+        usual.damage_factor = Some(1.8);
+        let numbers = |it: &Definition| {
+            let factors = (it.damage_variance, it.damage_factor);
+            (it.damage, factors, it.weapon_time)
+        };
+        let better = own.apply(&usual, None).unwrap();
+        let expected = (Some(18), (Some(0.63), Some(2.2)), Some(33));
+        assert_eq!(numbers(&better), expected);
+        let other = Own::parse(&"value=1".into()).unwrap();
+        let same = other.apply(&usual, None).unwrap();
+        assert_eq!(numbers(&same), numbers(&usual));
     }
 
     #[test]

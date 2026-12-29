@@ -944,6 +944,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
     };
     let axe = Values {
         value: Some(583),
+        burden: Some(700),
         damage: Some(16),
         melee_defense: Some(2),
         attack: Some(4),
