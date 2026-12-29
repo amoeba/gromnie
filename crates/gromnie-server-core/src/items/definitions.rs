@@ -3103,6 +3103,52 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Decreases the target's natural armor by 225 points.",
             )
         },
+        // Only the operator can give these four so far. Nobody examined them in the captures, so
+        // their texts are those of the client's spells.
+        Definition {
+            value: 200,
+            ..scroll(
+                2905,
+                "Scroll of Summon Primary Portal II",
+                0x3441,
+                158,
+                "Summon Primary Portal II",
+                "Summons a portal that goes to the destination of the caster's linked portal, set with Primary Portal Tie.",
+            )
+        },
+        Definition {
+            value: 1000,
+            ..scroll(
+                2906,
+                "Scroll of Summon Primary Portal III",
+                0x3441,
+                1637,
+                "Summon Primary Portal III",
+                "Summons a portal that goes to the destination of the caster's linked portal, set with Primary Portal Tie.",
+            )
+        },
+        Definition {
+            value: 200,
+            ..scroll(
+                20623,
+                "Scroll of Summon Secondary Portal II",
+                0x3441,
+                2649,
+                "Summon Secondary Portal II",
+                "Summons a portal that goes to the destination of the caster's linked portal, set with Secondary Portal Tie.",
+            )
+        },
+        Definition {
+            value: 1000,
+            ..scroll(
+                20624,
+                "Scroll of Summon Secondary Portal III",
+                0x3441,
+                2650,
+                "Summon Secondary Portal III",
+                "Summons a portal that goes to the destination of the caster's linked portal, set with Secondary Portal Tie.",
+            )
+        },
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.
         Definition {

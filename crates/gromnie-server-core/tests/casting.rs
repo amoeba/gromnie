@@ -114,6 +114,10 @@ const SECONDARY_RECALL: u32 = 2647;
 const PORTAL_RECALL: u32 = 2645;
 const SUMMON_PRIMARY: u32 = 157;
 const SUMMON_SECONDARY: u32 = 2648;
+const SUMMON_PRIMARY_II: u32 = 158;
+const SUMMON_PRIMARY_III: u32 = 1637;
+const SUMMON_SECONDARY_II: u32 = 2649;
+const SUMMON_SECONDARY_III: u32 = 2650;
 /// Mana Conversion Mastery Self I, which nobody can cast yet.
 const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -479,6 +483,10 @@ fn wizard() -> CharacterStats {
         PORTAL_RECALL,
         SUMMON_PRIMARY,
         SUMMON_SECONDARY,
+        SUMMON_PRIMARY_II,
+        SUMMON_PRIMARY_III,
+        SUMMON_SECONDARY_II,
+        SUMMON_SECONDARY_III,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -4073,6 +4081,10 @@ impl Mage {
         let mut mage = Self::near_as(stats, portals).await;
         let me = mage.me;
         drop(mage.ari);
+        // For the portals that stay longer
+        for scarab in [GOLD_SCARAB, PYREAL_SCARAB] {
+            mage.test.give(scarab, 1).await;
+        }
         let played = Played {
             ties: Some(ties),
             ..Played::default()
@@ -4471,24 +4483,31 @@ impl Mage {
 }
 
 /// The words, the gestures, the times and the order are those of 238 captured casts that opened
-/// a gateway, and so is where that stands: 5 m ahead, as high as the caster.
+/// a gateway, and so is where that stands: 5 m ahead, as high as the caster. The levels only
+/// differ in the first gesture, the mana, and how strong the effect looks.
 #[tokio::test]
 async fn summoning_opens_a_gateway_in_front_of_the_caster() {
     assert_eq!(Command::MagicPowerUp06 as u32, 0x74);
-    for (spell, words) in [
-        (SUMMON_PRIMARY, "Roiga Thiloi"),
-        (SUMMON_SECONDARY, "Roiga Thiril"),
+    assert_eq!(Command::MagicPowerUp08 as u32, 0x76);
+    assert_eq!(Command::MagicPowerUp10 as u32, 0x78);
+    let one = (Command::MagicPowerUp06, 1.5, 70, 0.6);
+    let two = (Command::MagicPowerUp08, 1.88, 90, 0.8);
+    let three = (Command::MagicPowerUp10, 1.8, 110, 1.0);
+    for (spell, words, (power_up, takes, cost, intensity)) in [
+        (SUMMON_PRIMARY, "Roiga Thiloi", one.clone()),
+        (SUMMON_SECONDARY, "Roiga Thiril", one),
+        (SUMMON_PRIMARY_II, "Roiga Thiloi", two.clone()),
+        (SUMMON_SECONDARY_II, "Roiga Thiril", two),
+        (SUMMON_PRIMARY_III, "Roiga Thiloi", three.clone()),
+        (SUMMON_SECONDARY_III, "Roiga Thiril", three),
     ] {
         let mut mage = Mage::tied_to_cave().await;
         let me = mage.me;
         let mut bo = mage.watcher().await;
-        let begins = [
-            Words(me, words.into()),
-            Gesture(me, Command::MagicPowerUp06),
-        ];
+        let begins = [Words(me, words.into()), Gesture(me, power_up)];
         assert_eq!(mage.cast(spell, me).await, begins);
         let goes_on = [Gesture(me, Command::MagicSelfHead)];
-        assert_eq!(mage.wait(1.5).await, goes_on);
+        assert_eq!(mage.wait(takes).await, goes_on);
         let mana = |answers: &[Answer]| match answers[0] {
             Vital(CurVitalId::CurrentMana, mana) => mana,
             _ => panic!("{answers:?}"),
@@ -4496,9 +4515,9 @@ async fn summoning_opens_a_gateway_in_front_of_the_caster() {
         bo.pushed();
         let received = mage.ari.wake().await;
         let told = answers(&received);
-        assert!(mana(&told) <= 430);
+        assert!(mana(&told) <= 500 - cost);
         let last = [
-            Effect(me, 0x10, 0.6),
+            Effect(me, 0x10, intensity),
             Stands(me, StanceMode::Magic),
             Other(S2CMessage::ItemCreateObject as u32),
         ];
@@ -4534,16 +4553,24 @@ async fn a_gateway_looks_as_in_retail() {
     assert_eq!(weenie.use_radius, Some(0.75));
 }
 
-/// In the captures, gateways of level I were there for 60.03 seconds.
+/// In the captures, those of levels I to III were there for 60.03, 180.07 and 300.05 seconds.
 #[tokio::test]
-async fn a_gateway_is_gone_after_a_minute() {
-    let mut mage = Mage::tied_to_cave().await;
-    let gateway = mage.summon(SUMMON_PRIMARY).await;
-    // It was there for 1 second already.
-    let told = mage.pass(58);
-    assert!(!told.contains(&Gone(gateway)), "{told:?}");
-    let told = mage.pass(2);
-    assert!(told.contains(&Gone(gateway)), "{told:?}");
+async fn gateways_of_higher_levels_stay_longer() {
+    for (spell, lasts) in [
+        (SUMMON_PRIMARY, 60),
+        (SUMMON_PRIMARY_II, 180),
+        (SUMMON_SECONDARY_II, 180),
+        (SUMMON_PRIMARY_III, 300),
+        (SUMMON_SECONDARY_III, 300),
+    ] {
+        let mut mage = Mage::tied_to_cave().await;
+        let gateway = mage.summon(spell).await;
+        // It was there for 1 second already.
+        let told = mage.pass(lasts - 2);
+        assert!(!told.contains(&Gone(gateway)), "{spell}: {told:?}");
+        let told = mage.pass(2);
+        assert!(told.contains(&Gone(gateway)), "{spell}: {told:?}");
+    }
 }
 
 #[tokio::test]
