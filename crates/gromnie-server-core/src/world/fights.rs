@@ -501,6 +501,8 @@ pub(super) struct Attack {
     pub(super) stance: Stance,
     /// Whether the player already swung.
     pub(super) is_repeated: bool,
+    /// Whether the player asked for this one, so it doesn't just go on by itself.
+    is_asked: bool,
     pub(super) is_cancelled: bool,
 }
 
@@ -856,6 +858,7 @@ impl Session {
         let has_begun = attack.stage.has_begun();
         attack.stage = Stage::Waiting(at.max(full));
         attack.order = next;
+        attack.is_asked = true;
         if has_begun {
             // The client hears that each one is over before the next one begins. In the
             // captures, it did 950,000 times, and 874 times it didn't, or that was lost.
@@ -947,6 +950,7 @@ impl Session {
             let stance = attack.stance;
             let next = attack.next.take();
             let next = next.filter(|next| !is_over || next.target != target);
+            let is_asked = next.is_some();
             let next = next.or(again);
             self.attack = next.filter(|_| !attack.is_cancelled).map(|order| Attack {
                 stage: Stage::Waiting(at + self.refill(order.power)),
@@ -954,6 +958,7 @@ impl Session {
                 next: None,
                 stance,
                 is_repeated: true,
+                is_asked,
                 is_cancelled: false,
             });
         }
@@ -1188,7 +1193,7 @@ impl State {
         }
         let there = there.filter(|there| match attack.stage {
             // Those who go on by themselves don't go after everything.
-            Stage::Waiting(_) if attack.is_repeated => here.can_charge(there),
+            Stage::Waiting(_) if !attack.is_asked => here.can_charge(there),
             _ => here.can_see(there, true),
         });
         let Some(there) = there else {
@@ -1660,6 +1665,7 @@ impl Presence {
                     && attack.order.target == target =>
             {
                 attack.order = order;
+                attack.next = None;
             }
             Some(attack)
                 if attack.stage.has_begun()
@@ -1678,6 +1684,7 @@ impl Presence {
                     stage: Stage::Waiting(full.max(now).max(holds_at)),
                     stance: body.motion.stance,
                     is_repeated: false,
+                    is_asked: true,
                     is_cancelled: false,
                 });
             }
@@ -2530,6 +2537,7 @@ mod tests {
         let body = &mut state.sessions.get_mut(&1).unwrap().body;
         let walks_on = body.walks_on();
         body.teleport(now, there);
+        body.finish_loading();
         if walks_on {
             body.approach(now);
         }
@@ -2585,6 +2593,63 @@ mod tests {
             panic!("{seen:?}");
         };
         assert_eq!([first, end], [&Fight::Done(None), &stuck]);
+    }
+
+    /// The first approach or the first attack that ends for some reason, from then on.
+    fn first_answer(world: &World, player: &mut Presence, from: f64) -> Option<Fight> {
+        (0..20).find_map(|tick| {
+            let now = from + f64::from(tick) * 0.2;
+            world.expire(now);
+            let mut seen = fights(player, now).into_iter();
+            seen.find(|it| matches!(it, Fight::Approach { .. } | Fight::Done(Some(_))))
+        })
+    }
+
+    #[tokio::test]
+    async fn who_asks_for_something_far_away_during_a_fight_runs_there() {
+        // During a swing at something else
+        let (world, mut player, [_, far, _]) = on_the_way(20.0).await;
+        let answer = first_answer(&world, &mut player, 0.2);
+        let runs = matches!(answer, Some(Fight::Approach { target, .. }) if target == far);
+        assert!(runs, "{answer:?}");
+
+        // While the power bar fills, and the target is that far away by now
+        for asks in [true, false] {
+            let (world, mut player, id) = ready(|_| {}).await;
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
+            world.expire(1.4);
+            fights(&mut player, 1.4);
+            step(&player, 1.4, -20.0);
+            if asks {
+                player.attack(1.4, CombatMode::MELEE, id, AttackHeight::High, 0.0);
+            }
+            let answer = first_answer(&world, &mut player, 1.4);
+            let runs = matches!(answer, Some(Fight::Approach { .. }));
+            assert_eq!(runs, asks, "{answer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn asking_again_on_the_way_replaces_what_was_asked_before() {
+        let (world, mut player, [first, _, near]) = on_the_way(10.0).await;
+        player.attack(0.2, CombatMode::MELEE, first, AttackHeight::High, 1.0);
+        world.expire(1.4);
+        fights(&mut player, 1.4);
+        player.attack(1.4, CombatMode::MELEE, near, AttackHeight::High, 0.0);
+        step(&player, 1.4, -6.0);
+        let answer = first_answer(&world, &mut player, 1.4);
+        let runs = matches!(answer, Some(Fight::Approach { target, .. }) if target == first);
+        assert!(runs, "{answer:?}");
+        player.attack(2.6, CombatMode::MELEE, first, AttackHeight::High, 0.0);
+        step(&player, 2.6, 0.0);
+        let mut seen = Vec::new();
+        for tick in 0..20 {
+            let now = 2.6 + f64::from(tick) * 0.2;
+            world.expire(now);
+            seen.extend(swings_at(&mut player, now));
+        }
+        assert!(seen.len() > 1, "{seen:?}");
+        assert!(seen.iter().all(|target| *target == first), "{seen:?}");
     }
 
     #[tokio::test]
