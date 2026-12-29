@@ -28,11 +28,6 @@ pub const MAX_BUSY: usize = 32;
 /// What a launcher wants.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Request {
-    /// The `id` of a server.
-    pub server: String,
-    /// If it's empty, the account has the player's handle as its name.
-    #[serde(default)]
-    pub account: String,
     /// Where the launcher listens, on the player's computer.
     pub port: u16,
     /// The SHA-256 of the launcher's secret, as base64url.
@@ -46,10 +41,6 @@ pub struct Request {
 impl Request {
     /// Fails with why it makes no sense.
     pub fn check(&self) -> Result<(), &'static str> {
-        let account = &self.account;
-        if account.len() > 255 || account.contains(char::is_control) {
-            return Err("The launcher sent an account name that can't be right.");
-        }
         let hash = Base64UrlUnpadded::decode_vec(&self.challenge);
         if self.port < 1024 || !hash.is_ok_and(|hash| hash.len() == 32) {
             return Err("Start this from your launcher.");
@@ -58,17 +49,32 @@ impl Request {
     }
 }
 
+/// Who signed in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Player {
+    pub did: String,
+    /// What they typed, if that was a handle. It was theirs then.
+    pub handle: Option<String>,
+}
+
 struct Timed<T> {
     until: Instant,
     value: T,
 }
 
+pub struct Started<F> {
+    pub request: Request,
+    pub handle: Option<String>,
+    /// What the provider's answer needs.
+    pub flow: F,
+}
+
 pub struct Logins<F> {
     busy: Semaphore,
     /// By the `state` that comes back.
-    started: Mutex<HashMap<String, Timed<(Request, F)>>>,
+    started: Mutex<HashMap<String, Timed<Started<F>>>>,
     /// Who signed in, by code.
-    done: Mutex<HashMap<String, Timed<(String, Request)>>>,
+    done: Mutex<HashMap<String, Timed<(Player, Request)>>>,
 }
 
 impl<F> Default for Logins<F> {
@@ -130,31 +136,31 @@ impl<F> Logins<F> {
     }
 
     /// Returns whether there's room.
-    pub fn start(&self, state: &str, request: Request, flow: F) -> bool {
-        add(&self.started, state, (request, flow), SIGN_IN_TIME)
+    pub fn start(&self, state: &str, started: Started<F>) -> bool {
+        add(&self.started, state, started, SIGN_IN_TIME)
     }
 
-    pub fn finish(&self, state: &str) -> Option<(Request, F)> {
+    pub fn finish(&self, state: &str) -> Option<Started<F>> {
         take(&self.started, state)
     }
 
     /// Returns a code for the launcher, such as `K7QM-4XWP`. If there are too many, it won't
     /// work.
-    pub fn make_code(&self, did: String, request: Request) -> String {
+    pub fn make_code(&self, player: Player, request: Request) -> String {
         let code = random_code();
-        add(&self.done, &code, (did, request), CODE_TIME);
+        add(&self.done, &code, (player, request), CODE_TIME);
         let (start, end) = code.split_at(CODE_LENGTH / 2);
         format!("{start}-{end}")
     }
 
     /// Returns who signed in, if `secret` is that of the launcher that asked. The code is
     /// used up either way. Players can type it in any case, with or without the dash.
-    pub fn trade(&self, code: &str, secret: &str) -> Option<(String, Request)> {
+    pub fn trade(&self, code: &str, secret: &str) -> Option<Player> {
         let code = code.chars().filter(char::is_ascii_alphanumeric);
         let code: String = code.map(|c| c.to_ascii_uppercase()).collect();
-        let (did, request) = take(&self.done, &code)?;
+        let (player, request) = take(&self.done, &code)?;
         let hash = Base64UrlUnpadded::encode_string(&Sha256::digest(secret));
-        (hash == request.challenge).then_some((did, request))
+        (hash == request.challenge).then_some(player)
     }
 }
 
@@ -164,21 +170,26 @@ mod tests {
 
     fn request() -> Request {
         Request {
-            server: "here".into(),
-            account: "bob".into(),
             port: 5000,
             challenge: Base64UrlUnpadded::encode_string(&Sha256::digest("secret")),
             elsewhere: false,
         }
     }
 
+    fn bob() -> Player {
+        Player {
+            did: "did:web:bob".into(),
+            handle: None,
+        }
+    }
+
     #[test]
     fn a_code_works_once_and_only_with_the_secret() {
         let logins = Logins::<()>::default();
-        let code = logins.make_code("did:web:bob".into(), request());
-        assert_eq!(logins.trade(&code, "secret").unwrap().0, "did:web:bob");
+        let code = logins.make_code(bob(), request());
+        assert_eq!(logins.trade(&code, "secret"), Some(bob()));
         assert!(logins.trade(&code, "secret").is_none());
-        let code = logins.make_code("did:web:bob".into(), request());
+        let code = logins.make_code(bob(), request());
         assert!(logins.trade(&code, "guess").is_none());
         assert!(logins.trade(&code, "secret").is_none(), "one guess");
     }
@@ -202,12 +213,8 @@ mod tests {
     #[test]
     fn requests_that_make_no_sense_are_refused() {
         assert_eq!(request().check(), Ok(()));
-        let changes: [fn(&mut Request); 4] = [
-            |it| it.account = "a".repeat(256),
-            |it| it.account = "a\nb".into(),
-            |it| it.port = 80,
-            |it| it.challenge = "secret".into(),
-        ];
+        let changes: [fn(&mut Request); 2] =
+            [|it| it.port = 80, |it| it.challenge = "secret".into()];
         for change in changes {
             let mut wrong = request();
             change(&mut wrong);

@@ -178,8 +178,10 @@ enum Command {
         /// linked to them
         #[arg(long)]
         did: String,
-        /// The exact name, in the same case. If there's no such account, logging in
-        /// creates and links it
+        /// Create the account if there's none with that name, and link it to them
+        #[arg(long)]
+        create: bool,
+        /// The exact name, in the same case
         account: String,
     },
 }
@@ -336,11 +338,16 @@ fn make_ticket(
     did: &str,
     account: &str,
     seconds: u64,
+    create: bool,
 ) -> Result<String, String> {
     let key = std::fs::read_to_string(key)
         .map_err(|err| format!("couldn't read {}: {err}", key.display()))?;
     let expires = now_secs() as u64 + seconds;
-    TicketKey::from_secret(&key)?.sign(&Ticket::new(server, account, did, expires)?)
+    let mut ticket = Ticket::new(server, account, did, expires)?;
+    if create {
+        ticket = ticket.creating();
+    }
+    TicketKey::from_secret(&key)?.sign(&ticket)
 }
 
 fn now_secs() -> f64 {
@@ -394,8 +401,9 @@ fn run(command: Command) -> Result<String, String> {
             server,
             seconds,
             did,
+            create,
             account,
-        } => make_ticket(&key, &server, &did, &account, seconds),
+        } => make_ticket(&key, &server, &did, &account, seconds, create),
     }
 }
 

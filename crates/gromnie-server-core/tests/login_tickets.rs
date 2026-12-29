@@ -14,6 +14,8 @@ use gromnie_server_core::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker, T
 const BOOTED: u32 = 0xF7DC;
 const REFUSED: &str = " because the login ticket isn't valid, has expired or was used before";
 const NOT_LINKED: &str = " because the account name is taken, and isn't linked to your identity";
+const NO_ACCOUNT: &str =
+    " because this server has no account with that name. Create it with your launcher first";
 const NO_PASSWORDS: &str =
     " because this server doesn't take passwords. Start the game with its launcher instead";
 const HERE: &str = "play.example.org";
@@ -102,7 +104,7 @@ impl Tickets {
         let mut player = self.connect(account);
         player.send(login(account, ticket)).await;
         let told = player.send(connect_response()).await;
-        for why in [REFUSED, NOT_LINKED] {
+        for why in [REFUSED, NOT_LINKED, NO_ACCOUNT] {
             if told == [(BOOTED, string_bytes(why))] {
                 assert!(player.conn.is_over());
                 return Some(why);
@@ -268,8 +270,10 @@ async fn a_new_ticket_replaces_a_silent_session() {
 #[tokio::test]
 async fn a_ticket_can_make_a_new_account() {
     let it = Tickets::new().await;
-    assert!(!it.is_refused("new", &it.sign(&it.ticket("new"))).await);
-    assert!(!it.is_refused("new", &it.sign(&it.ticket("new"))).await);
+    let create = || it.sign(&it.ticket("new").creating());
+    assert_eq!(it.refusal("new", &create()).await, None);
+    assert_eq!(it.refusal("new", &create()).await, None, "it's theirs");
+    assert_eq!(it.refusal("new", &it.sign(&it.ticket("new"))).await, None);
     let account = it.server.store.get_account("new").await.unwrap().unwrap();
     assert!(account.password_hash.starts_with("$argon2id$"));
 
@@ -277,6 +281,18 @@ async fn a_ticket_can_make_a_new_account() {
     other.send(login_request("new")).await;
     let told = other.send(connect_response()).await;
     assert_eq!(opcodes(&told), [BOOTED], "the password is wrong");
+}
+
+/// Or a typo would.
+#[tokio::test]
+async fn a_ticket_to_play_makes_no_account() {
+    let it = Tickets::new().await;
+    let play = it.sign(&it.ticket("new"));
+    assert_eq!(it.refusal("new", &play).await, Some(NO_ACCOUNT));
+    assert!(it.store.get_account("new").await.unwrap().is_none());
+    let create = it.sign(&it.ticket("new").creating());
+    assert_eq!(it.refusal("new", &create).await, None);
+    assert_eq!(it.refusal("new", &play).await, None, "not used up");
 }
 
 /// Whoever has the key can't get into other accounts.
@@ -288,6 +304,8 @@ async fn a_ticket_is_only_for_linked_accounts() {
     assert_eq!(it.refusal("ann", &ticket).await, Some(NOT_LINKED));
     let someone = it.sign(&it.ticket_of(SOMEONE, "bob"));
     assert_eq!(it.refusal("bob", &someone).await, Some(NOT_LINKED));
+    let taken = it.sign(&it.ticket_of(SOMEONE, "bob").creating());
+    assert_eq!(it.refusal("bob", &taken).await, Some(NOT_LINKED));
 
     let store = &it.store.inner;
     assert!(store.link_account("ann", BOB).unwrap());
@@ -305,7 +323,7 @@ async fn a_ticket_is_only_for_linked_accounts() {
 #[tokio::test]
 async fn a_new_account_is_for_whoever_was_first() {
     let it = Tickets::new().await;
-    let [mine, theirs] = [BOB, SOMEONE].map(|did| it.sign(&it.ticket_of(did, "new")));
+    let [mine, theirs] = [BOB, SOMEONE].map(|did| it.sign(&it.ticket_of(did, "new").creating()));
     let mut slow = it.connect("new");
     let login = it.store.start_after(2, slow.send(login("new", &mine)));
     assert_eq!(it.refusal("new", &theirs).await, None);

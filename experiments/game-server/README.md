@@ -4,12 +4,13 @@ A gromnie-server that anyone with an AT Protocol identity can try, at `server.tr
 9000 and 9001. It doesn't take passwords, only tickets from the [sign-in service](../sign-in):
 
 ```bash
-alembic account login server.treestats.net
+alembic account login                                  # once
+alembic account create server.treestats.net NAME
+alembic launch --server server.treestats.net --account NAME
 ```
 
-The account has your handle as its name, and is created the first time. To use another name, add
-`--account NAME`. Everything is only in memory, so **accounts and
-characters are gone whenever the server restarts**, such as after most changes to it on main.
+Everything is only in memory, so **accounts and characters are gone whenever the server
+restarts**, such as after most changes to it on main. Create the account again then.
 That also means that nobody is a moderator: roles belong to accounts.
 
 ## Deploy

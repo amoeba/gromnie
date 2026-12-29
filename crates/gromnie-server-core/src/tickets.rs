@@ -4,11 +4,11 @@
 //! them with its private key, and the server only has the public one. So the server doesn't
 //! have to ask anybody, and nobody can make tickets with what's on it.
 //!
-//! A ticket says who someone is, by their DID, and which account they asked for. Whether
-//! that's theirs is up to the server, see `links`.
+//! A ticket says who someone is, by their DID, and which account they want to play on or
+//! create. Whether that's theirs is up to the server, see `links`.
 //!
 //! A ticket is base64url, without padding, of all this:
-//!   version (1 byte) | when it expires (8, big-endian Unix time in seconds) | id (16 random
+//!   version (1 byte) | 1 to create the account, or else 0 (1 byte) | when it expires (8, big-endian Unix time in seconds) | id (16 random
 //!   bytes) | server (length in 1 byte, UTF-8) | account (the same) | DID (the same) |
 //!   Ed25519 signature (64)
 //! The signature is of `CONTEXT` and everything before it.
@@ -22,7 +22,7 @@ use crate::links::check_did;
 
 /// Keeps a signature for something else from counting as a ticket.
 const CONTEXT: &[u8] = b"gromnie login ticket\0";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const ID_BYTES: usize = 16;
 
 /// The furthest that a ticket's end can be from now. Whoever makes them decides, but the
@@ -37,10 +37,12 @@ pub struct Ticket {
     account: String,
     did: String,
     expires: u64,
+    /// Whether it makes the account if there's none.
+    creates: bool,
 }
 
 impl Ticket {
-    /// Let `did` log in to `account` on `server` once, until `expires`, in seconds since
+    /// Let `did` log in to their `account` on `server` once, until `expires`, in seconds since
     /// 1970.
     pub fn new(server: &str, account: &str, did: &str, expires: u64) -> Result<Self, String> {
         for (what, name) in [("server", server), ("account", account)] {
@@ -57,7 +59,21 @@ impl Ticket {
             account: account.into(),
             did: did.into(),
             expires,
+            creates: false,
         })
+    }
+
+    /// Also create the account, if there's none with that name. If it's theirs already, this
+    /// changes nothing.
+    pub fn creating(self) -> Self {
+        Self {
+            creates: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn creates(&self) -> bool {
+        self.creates
     }
 
     pub fn account(&self) -> &str {
@@ -79,7 +95,7 @@ impl Ticket {
 
     /// Fails if a name is too long.
     fn to_bytes(&self) -> Option<Vec<u8>> {
-        let mut bytes = vec![VERSION];
+        let mut bytes = vec![VERSION, self.creates.into()];
         bytes.extend(self.expires.to_be_bytes());
         bytes.extend(self.id);
         for name in [&self.server, &self.account, &self.did] {
@@ -90,10 +106,15 @@ impl Ticket {
     }
 
     fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let (&version, rest) = bytes.split_first()?;
+        let (&[version, creates], rest) = bytes.split_first_chunk()?;
         if version != VERSION {
             return None;
         }
+        let creates = match creates {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
         let (expires, rest) = rest.split_first_chunk()?;
         let (id, rest) = rest.split_first_chunk()?;
         let (server, rest) = split_name(rest)?;
@@ -106,6 +127,7 @@ impl Ticket {
             account,
             did,
             expires: u64::from_be_bytes(*expires),
+            creates,
         })
     }
 }
@@ -335,10 +357,11 @@ mod tests {
             account: "bob".into(),
             did: DID.into(),
             expires: 1_700_000_060,
+            creates: true,
         };
         let signed = key.sign(&ticket).unwrap();
         let bytes = Base64UrlUnpadded::decode_vec(&signed).unwrap();
-        let start = b"\x01\0\0\0\0\x65\x53\xf1\x3c\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x04here\x03bob\x17did:web:bob.example.org";
+        let start = b"\x02\x01\0\0\0\0\x65\x53\xf1\x3c\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x04here\x03bob\x17did:web:bob.example.org";
         assert_eq!(bytes[..bytes.len() - 64], start[..]);
         let checker = TicketChecker::new("here", [key.public()]).unwrap();
         assert_eq!(checker.check(&signed, "bob", NOW), Ok(ticket));

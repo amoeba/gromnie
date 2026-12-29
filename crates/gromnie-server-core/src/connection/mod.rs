@@ -330,9 +330,9 @@ impl Connection {
         }
     }
 
-    /// Log in to the account of a ticket, and use the ticket up. If there's no such account,
-    /// this creates and links it, with a password that nobody knows. Returns what the account
-    /// is called.
+    /// Log in to the account of a ticket, and use the ticket up. If there's no such account and
+    /// the ticket is for creating it, this does and links it, with a password that nobody
+    /// knows. Returns what the account is called.
     async fn log_in_with_ticket(
         &mut self,
         checker: &TicketChecker,
@@ -345,6 +345,10 @@ impl Connection {
         let account = ticket.account();
         let mut is_linked = self.is_linked(&ticket).await?;
         if !is_linked && self.store.get_account(account).await?.is_none() {
+            if !ticket.creates() {
+                let why = format!("no account {account:?}");
+                return Err(Refusal::Mistake(Mistake::NoAccount, why));
+            }
             let (hash, now) = (self.passwords.hash_unknown().await?, (self.now_fn)());
             let added = self
                 .store

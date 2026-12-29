@@ -117,6 +117,9 @@ impl Connection {
             Mistake::BadTicket => self.build_account_booted(
                 " because the login ticket isn't valid, has expired or was used before",
             ),
+            Mistake::NoAccount => self.build_account_booted(
+                " because this server has no account with that name. Create it with your launcher first",
+            ),
             Mistake::NotLinked => self.build_account_booted(
                 " because the account name is taken, and isn't linked to your identity",
             ),
