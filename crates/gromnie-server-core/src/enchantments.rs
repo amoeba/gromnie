@@ -774,11 +774,11 @@ impl Enchantments {
         rating.max(0) as u64
     }
 
-    /// What's left of the damage of someone's hits and bolts: ACE's `GetDamageRating` and
-    /// `GetNegativeRatingMod` in `Creature_Rating.cs`.
-    pub(crate) fn damage_share(&self) -> f32 {
+    /// What spells take off the damage rating of someone's hits and bolts (`GetDamageRating` in
+    /// ACE's `Creature_Rating.cs`).
+    pub(crate) fn weakness(&self) -> i32 {
         let rating = self.total(|it| it.is_of_number(PropertyInt::WeaknessRating));
-        100.0 / (100.0 + rating.max(0.0))
+        rating.max(0.0) as i32
     }
 
     /// What a character gets for experience that a kill or an NPC gives. In the captures, the
@@ -873,9 +873,9 @@ mod tests {
 
     /// That of damage is ACE's.
     #[test]
-    fn ratings_leave_less_of_healing_and_damage() {
+    fn ratings_leave_less_of_healing_and_of_the_damage_rating() {
         let mut enchantments = Enchantments::default();
-        assert_eq!(enchantments.damage_share(), 1.0);
+        assert_eq!(enchantments.weakness(), 0);
         assert_eq!(enchantments.healed(25), 25);
         for (id, points) in [(5371, 5.0), (5379, 1.0)] {
             let spell = temporary().into_iter().find(|it| it.id == id).unwrap();
@@ -885,7 +885,7 @@ mod tests {
         assert_eq!(enchantments.healed_by_food(25), 23);
         // 23.8, 0.95 and 42.9 to the nearest number
         assert_eq!([25, 1, 45].map(|it| enchantments.healed(it)), [24, 1, 43]);
-        assert_eq!(enchantments.damage_share(), 100.0 / 101.0);
+        assert_eq!(enchantments.weakness(), 1);
     }
 
     /// Two that the captures had for level VII and VIII, less what those players had that made their

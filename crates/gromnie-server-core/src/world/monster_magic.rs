@@ -486,6 +486,7 @@ mod tests {
                 most: 1.0,
                 variance: 0.0,
             },
+            is_armed: true,
             kind: DamageType::BLUDGEONING,
             power: 0.5,
             attribute: 1.0,

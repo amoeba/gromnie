@@ -28,6 +28,39 @@ pub(crate) const UNARMED_TIME: u32 = 0;
 /// `GetWeaponCriticalChance`).
 pub(crate) const CRITICAL_CHANCE: f32 = 0.1;
 
+/// The damage rating that every player has with any weapon or wand in their hands.
+///
+/// In the captures, players with no other rating did 5% more with bolts of War Magic, and those
+/// with 2 points did 7% more. Their critical hits with weapons fit 2 to 11 points that nothing
+/// else explains. ACE says that it's the mastery of a weapon, which everyone had for all of them
+/// at the end of retail, and not for bare hands (`GetHeritageBonus` in `Player_Skills.cs`). It has
+/// it for hits, shots and bolts (`DamageEvent.cs` and `SpellProjectile.cs`), also between players,
+/// but not for monsters.
+pub(crate) const MASTERY: i32 = 5;
+
+/// What a damage rating multiplies the damage by (`GetRatingMod` in ACE's `Creature_Rating.cs`).
+pub(crate) fn rating_factor(rating: i32) -> f32 {
+    let points = rating.unsigned_abs() as f32;
+    if rating >= 0 {
+        (100.0 + points) / 100.0
+    } else {
+        100.0 / (100.0 + points)
+    }
+}
+
+/// The same for whole points, rounded down. An `f32` isn't exact enough: 120 points with a rating
+/// of 5 are 126.
+pub(crate) fn rated(points: u32, rating: i32) -> u32 {
+    let more = 100 + u64::from(rating.unsigned_abs());
+    let points = u64::from(points);
+    let rated = if rating >= 0 {
+        points * more / 100
+    } else {
+        points * 100 / more
+    };
+    u32::try_from(rated).unwrap_or(u32::MAX)
+}
+
 /// What an attack does before anything changes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Damage {
@@ -636,6 +669,15 @@ pub(crate) fn pick<T>(from: &[T], roll: f64) -> Option<&T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Below 0, it's a division, as in ACE.
+    #[test]
+    fn a_damage_rating_is_a_percentage() {
+        assert_eq!([5, 0, -1].map(|it| rated(120, it)), [126, 120, 118]);
+        assert_eq!(rated(19, 5), 19);
+        let factors = [5, 0, -100].map(rating_factor);
+        assert_eq!(factors, [1.05, 1.0, 0.5]);
+    }
 
     /// All of these are hits from retail captures, but for the last two of each.
     #[test]

@@ -361,8 +361,15 @@ impl State {
             true => between_players(kind),
             false => 1.0,
         };
-        let factor = boost * share * hit.resistance * self.damage_share(now, by);
-        let damage = throw.spell.damage(roll(), extra, throw.skill, factor);
+        // Players always hold a wand when they cast.
+        let rating = self.damage_rating(now, by, true);
+        let resistance = share * hit.resistance;
+        let spell = &throw.spell;
+        let damage = if self.sessions.contains_key(&by) {
+            spell.damage(roll(), extra, boost, rating, resistance)
+        } else {
+            spell.damage_by_monster(roll(), extra, rating, resistance)
+        };
         // Whatever the spell was, the effect was in the middle, at this speed.
         let blood = Fight::Effect {
             on: target,
@@ -459,6 +466,8 @@ impl Presence {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
@@ -472,11 +481,12 @@ mod tests {
     /// How much health someone with this much endurance loses to a bolt of flame if they're at
     /// this place when it arrives.
     fn lost_at(place: Position, endurance: u32) -> u32 {
-        lost_to(27, place, endurance)
+        let spell = temporary().into_iter().find(|it| it.id == 27).unwrap();
+        lost_to_bolt(&spell, 1.0, place, endurance)
     }
 
-    /// The same for the bolt of this spell.
-    fn lost_to(spell: u16, place: Position, endurance: u32) -> u32 {
+    /// The same for this spell and wand.
+    fn lost_to_bolt(spell: &SpellRecord, boost: f32, place: Position, endurance: u32) -> u32 {
         let world = Arc::new(World::new());
         let players = [(1, "Ari"), (2, "Bo")].map(|(id, name)| {
             let mut stats = CharacterStats::new();
@@ -493,16 +503,13 @@ mod tests {
         for session in state.sessions.values_mut() {
             session.avatar.killer_status = KillerStatus::Lite;
         }
-        let mut spells = temporary().into_iter();
-        let spell = spells.find(|it| it.id == spell).unwrap();
-        let bolt = spell.bolt().unwrap();
         let throw = Throw {
             by: 1,
             target: 2,
-            spell,
-            bolt,
+            spell: spell.clone(),
+            bolt: spell.bolt().unwrap(),
             skill: 1_000_000,
-            boost: 1.0,
+            boost,
         };
         let here = *state.sessions[&1].body.position();
         assert_eq!(state.launch(0.0, &here, Load::Bolt(throw)).len(), 1);
@@ -527,11 +534,73 @@ mod tests {
 
     #[test]
     fn bolts_hurt_the_enduring_less() {
+        assert_eq!(taken(27, 1.0, 1000), [525, 788]);
+    }
+
+    /// What bolts of 1,000 points with this spell and wand take from Bo, critical or not.
+    fn taken(spell: u16, boost: f32, endurance: u32) -> Vec<u32> {
         let mut near = Position::HOLTBURG;
         near.origin[1] += 10.0;
-        // Most of it is from the caster's skill, so chance hardly matters.
-        let share = f64::from(lost_at(near, 1000)) / f64::from(lost_at(near, 10));
-        assert!((share - 0.5).abs() < 0.01, "{share}");
+        let spell = temporary().into_iter().find(|it| it.id == spell).unwrap();
+        let spell = SpellRecord {
+            least: 1000,
+            most: 1000,
+            ..spell
+        };
+        let lost = (0..150).map(|_| lost_to_bolt(&spell, boost, near, endurance));
+        Vec::from_iter(lost.collect::<BTreeSet<_>>())
+    }
+
+    /// As in ACE, they have no damage rating of their own, and what they do is rounded once.
+    #[tokio::test]
+    async fn bolts_of_monsters_do_no_more_than_the_spell() {
+        let [mut drudge, ..] = crate::monsters::temporary();
+        let start = Position::HOLTBURG;
+        drudge.cell = start.cell;
+        [drudge.x, drudge.y, drudge.z] = start.origin;
+        let by = drudge.id;
+        let store = MemoryStore::new().with_monsters(vec![drudge]);
+        let world = Arc::new(World::new());
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        let mut stats = CharacterStats::new();
+        stats.vitals[0].innate = 1_000_000;
+        stats.vitals[0].current = 1_000_000;
+        let fellow = Fellow::new(1, "Ari", &stats);
+        let setup = CharacterSetup::default();
+        let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
+        player.finish_loading(0.0);
+        let spell = temporary().into_iter().find(|it| it.id == 27).unwrap();
+        let throw = Throw {
+            by,
+            target: 1,
+            bolt: spell.bolt().unwrap(),
+            spell: SpellRecord {
+                least: 1001,
+                most: 1001,
+                ..spell
+            },
+            skill: 1_000_000,
+            boost: 1.0,
+        };
+        let mut state = world.lock();
+        let health = |state: &State| state.sessions[&1].details.traits.vitals[0];
+        let mut taken = BTreeSet::new();
+        for _ in 0..150 {
+            let before = health(&state);
+            state.hit(0.0, &throw, &start);
+            taken.insert(before - health(&state));
+        }
+        // A critical hit adds half of the least.
+        assert_eq!(Vec::from_iter(taken), [1001, 1502]);
+    }
+
+    /// However good the caster is: their skill adds nothing. A wand adds half as much against
+    /// players, and a critical hit half of the least.
+    #[test]
+    fn bolts_of_players_have_5_points_of_damage_rating() {
+        assert_eq!(taken(27, 1.0, 10), [1050, 1575]);
+        assert_eq!(taken(27, 1.2, 10), [1155, 1732]);
     }
 
     /// Hosts can be late, and the new curse replaces the old one. That tick can also kill the
@@ -620,13 +689,8 @@ mod tests {
     /// Half of it for any player, whatever their endurance is, and half of that from another one.
     #[test]
     fn players_take_a_quarter_of_each_others_nether() {
-        let mut near = Position::HOLTBURG;
-        near.origin[1] += 10.0;
-        // Most of it is from the caster's skill, and that adds a part of the least damage.
-        let whole = f64::from(lost_at(near, 10)) * 21.0 / 16.0;
         for endurance in [10, 1000] {
-            let share = f64::from(lost_to(5349, near, endurance)) / whole;
-            assert!((share - 0.25).abs() < 0.01, "{endurance}: {share}");
+            assert_eq!(taken(5349, 1.0, endurance), [263, 394], "{endurance}");
         }
     }
 }
