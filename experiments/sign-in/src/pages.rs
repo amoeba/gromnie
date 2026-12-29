@@ -5,6 +5,8 @@ use gromnie_server_core::{
     skills::Advancement,
 };
 
+use url::Url;
+
 use crate::{
     characters::{Character, Place, Player},
     logins::{CODE_TIME, Request},
@@ -50,7 +52,8 @@ output {{ display: block; font: 700 2rem/1.5 ui-monospace, monospace; letter-spa
 code {{ overflow-wrap: anywhere; }}
 table {{ border-collapse: collapse; width: 100%; }}
 td {{ padding: .25rem 0; border-bottom: 1px solid #8884; }}
-td + td {{ text-align: right; }}
+th {{ text-align: left; }}
+td + td, th + th {{ text-align: right; }}
 .error {{ border-left: .25rem solid #c33; padding-left: .75rem; }}
 </style>
 </head>
@@ -86,12 +89,78 @@ pub fn code(code: &str) -> String {
     page("You're signed in", &body)
 }
 
-pub fn home(servers: &[Server], key: &str) -> String {
+/// Such as "1 account".
+fn count(number: u64, one: &str) -> String {
+    let more = if number == 1 { "" } else { "s" };
+    format!("{number} {one}{more}")
+}
+
+/// What's known about a server.
+pub struct Numbers {
+    /// `None` if it doesn't tell.
+    pub accounts: Option<u64>,
+    /// Only public ones.
+    pub characters: u32,
+    /// The day of its last report.
+    pub heard: Option<String>,
+}
+
+impl std::fmt::Display for Numbers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(accounts) = self.accounts {
+            write!(f, "{}, ", count(accounts, "account"))?;
+        }
+        f.write_str(&count(self.characters.into(), "public character"))
+    }
+}
+
+/// The path of a page below `/servers`, with these parts.
+fn path(parts: &[&str]) -> String {
+    let mut url = Url::parse("https://site/servers").expect("it's a URL");
+    if let Ok(mut path) = url.path_segments_mut() {
+        path.extend(parts);
+    }
+    escape(url.path())
+}
+
+pub fn server(server: &Server, numbers: &Numbers, characters: &[(String, u32)]) -> String {
+    let row = |(name, level): &(String, u32)| {
+        let link = path(&[&server.id, "characters", name]);
+        let name = escape(name);
+        format!("<tr><td><a href=\"{link}\">{name}</a></td><td>{level}</td></tr>\n")
+    };
+    let rows: String = characters.iter().map(row).collect();
+    let list = if rows.is_empty() {
+        "<p>None yet.</p>".into()
+    } else {
+        format!("<table>\n<tr><th>Name</th><th>Level</th></tr>\n{rows}</table>")
+    };
+    let first = if characters.len() < numbers.characters as usize {
+        format!("<p>These are the first {}.</p>\n", characters.len())
+    } else {
+        String::new()
+    };
+    let heard = numbers.heard.as_ref().map_or(String::new(), |day| {
+        format!("<p>It last reported on {day}.</p>\n")
+    });
+    let (host, port) = (escape(&server.host), server.port);
+    let body = format!(
+        "<p><code>{host}:{port}</code></p>\n<p>{numbers}</p>\n{heard}\
+         <h2>Public characters</h2>\n{first}{list}\n<p><a href=\"/\">All servers</a></p>"
+    );
+    page(&escape(&server.name), &body)
+}
+
+pub fn home(servers: &[(&Server, Numbers)], key: &str) -> String {
     let servers: String = servers
         .iter()
-        .map(|server| {
+        .map(|(server, numbers)| {
             let (id, name) = (escape(&server.id), escape(&server.name));
-            format!("<li>{name} (<code>{id}</code>)</li>\n")
+            let link = path(&[&server.id]);
+            format!(
+                "<li><a href=\"{link}\">{name}</a> (<code>{id}</code>)<br>\
+                 <small>{numbers}</small></li>\n"
+            )
         })
         .collect();
     let body = format!(

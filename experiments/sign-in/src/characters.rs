@@ -109,6 +109,15 @@ pub struct Player {
     pub new: Place,
 }
 
+/// Whether a row of `characters` is from before its server started over.
+const IS_OLD: &str =
+    "(snapshot < coalesce((SELECT since FROM reports WHERE server = characters.server), 0))";
+
+/// Those of the server ?1 that everyone can see.
+fn public() -> String {
+    format!("server = ?1 AND place = 'public' AND record <> '' AND NOT {IS_OLD}")
+}
+
 /// Nothing in here can be left half done by a panic.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -320,13 +329,30 @@ impl Characters {
 
     /// The newest public one with this name, in any case, and whose it is.
     pub fn find(&self, server: &str, name: &str) -> Result<Option<(String, Character)>> {
-        let wanted = "server = ?1 AND name = ?2 AND place = 'public' AND record <> '' AND NOT is_old ORDER BY snapshot DESC LIMIT 1";
-        Ok(self.select(wanted, (server, name))?.pop())
+        let wanted = format!("{} AND name = ?2 ORDER BY snapshot DESC LIMIT 1", public());
+        Ok(self.select(&wanted, (server, name))?.pop())
+    }
+
+    pub fn count_public(&self, server: &str) -> Result<u32> {
+        let sql = format!("SELECT count(*) FROM characters WHERE {}", public());
+        Ok(lock(&self.database).query_row(&sql, [server], |row| row.get(0))?)
+    }
+
+    /// The names and levels of the public ones with the highest levels.
+    pub fn list_public(&self, server: &str, most: u32) -> Result<Vec<(String, u32)>> {
+        let sql = format!(
+            "SELECT name, json_extract(record, '$.level') AS level FROM characters WHERE {} ORDER BY level DESC, name LIMIT ?2",
+            public()
+        );
+        let database = lock(&self.database);
+        let mut query = database.prepare(&sql)?;
+        let found = query.query_map((server, most), |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     fn select(&self, wanted: &str, values: impl Params) -> Result<Vec<(String, Character)>> {
         let sql = format!(
-            "SELECT did, server, id, name, snapshot, record, place, is_saved, is_public, is_private, snapshot < coalesce((SELECT since FROM reports WHERE server = characters.server), 0) AS is_old FROM characters WHERE {wanted}"
+            "SELECT did, server, id, name, snapshot, record, place, is_saved, is_public, is_private, {IS_OLD} AS is_old FROM characters WHERE {wanted}"
         );
         let database = lock(&self.database);
         let mut query = database.prepare(&sql)?;

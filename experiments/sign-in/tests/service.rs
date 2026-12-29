@@ -1132,3 +1132,65 @@ async fn only_reports_that_the_server_signed_now_are_taken() {
     assert_eq!(old, StatusCode::NO_CONTENT);
     assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn everyone_can_see_the_servers_and_their_public_characters() {
+    let key = Key::generate().unwrap();
+    let service = service_with(&key, Fake::default());
+    let home = get(&service, "/", "").await.body;
+    assert!(
+        home.contains(r#"<a href="/servers/here">&lt;Here&gt;</a>"#),
+        "{home}"
+    );
+    let page = get(&service, "/servers/here", "").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("None yet"), "{}", page.body);
+    let missing = get(&service, "/servers/there", "").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let bob = visit(&service, true).await;
+    let start = now() - 50;
+    report(&service, &key, start, start).await;
+    for (id, name, level) in [
+        (7, "Bob <b>", 9),
+        (8, "Bob's Mule / 2", 21),
+        (9, "Hidden", 5),
+    ] {
+        let mut sheet = sheet(level);
+        (sheet.character_id, sheet.name) = (id, name.into());
+        submit_sheet(&service, &key, sheet, start + 1).await;
+    }
+    post(&service, "/account", &bob, "here%2F9=private").await;
+
+    let home = get(&service, "/", "").await.body;
+    assert!(home.contains("3 accounts, 2 public characters"), "{home}");
+    let page = get(&service, "/servers/here", "").await.body;
+    assert!(page.contains("play.example.org") && page.contains("3 accounts"));
+    assert!(!page.contains("Hidden"), "{page}");
+    let links: Vec<_> = page.split("href=\"").skip(1).collect();
+    let links = links.iter().map(|it| it.split('"').next().unwrap());
+    let links: Vec<_> = links.filter(|it| it.contains("/characters/")).collect();
+    assert_eq!(links.len(), 2, "{page}");
+    for (link, level) in links.iter().zip([21, 9]) {
+        // As browsers do.
+        let link = link.replace("&#39;", "'");
+        let sheet = get(&service, &link, "").await;
+        assert_eq!(sheet.status, StatusCode::OK, "{link}");
+        assert!(sheet.body.contains(&format!("Level {level} ")), "{link}");
+    }
+
+    // After it starts over, or without the number.
+    let report = Report {
+        since: start + 5,
+        accounts: None,
+        snapshot: start + 5,
+    };
+    let body = report.sign(HERE, &key).unwrap().to_string();
+    let request = Request::post("/reports").header(header::CONTENT_TYPE, "application/json");
+    send(&service, request.body(Body::from(body)).unwrap()).await;
+    let home = get(&service, "/", "").await.body;
+    assert!(
+        home.contains("0 public characters") && !home.contains("accounts,"),
+        "{home}"
+    );
+}
