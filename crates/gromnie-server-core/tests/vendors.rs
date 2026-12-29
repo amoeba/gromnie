@@ -96,7 +96,7 @@ async fn using_a_vendor_opens_the_shop() {
     let goods = goods(&shop);
     let summary = goods.iter().map(|item| {
         let weenie = &item.weenie_description;
-        assert_eq!(item.packed_amount, u32::MAX, "unlimited");
+        assert_eq!(item.packed_amount, -1, "unlimited");
         assert_eq!(weenie.container_id.unwrap().0, vendor.id);
         (
             item.object_id.0,

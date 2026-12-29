@@ -62,7 +62,9 @@ type Items = PackableList<ItemProfile>;
 /// else. The upper bits of the amount say so.
 fn wanted(items: &Items) -> Option<Vec<(u32, u32)>> {
     let items = items.list.iter().map(|item| match item {
-        ItemProfile::Type0(item) => Some((item.object_id.0, item.packed_amount)),
+        ItemProfile::Type0(item) => {
+            Some((item.object_id.0, u32::try_from(item.packed_amount).ok()?))
+        }
         _ => None,
     });
     items.collect()
@@ -70,7 +72,7 @@ fn wanted(items: &Items) -> Option<Vec<(u32, u32)>> {
 
 /// The amount of what a vendor never runs out of, as retail sent it for nearly
 /// all goods. The upper 8 bits also say that a `PublicWeenieDesc` follows.
-const UNLIMITED: u32 = u32::MAX;
+const UNLIMITED: i32 = -1;
 
 fn profile(good: &Good, vendor: u32) -> ItemProfile {
     // One of it, as the client works out what more of them cost.
