@@ -112,9 +112,48 @@ fn two_players_can_be_driven_at_once() {
     wait_for_log(&dir, "Talk from Bob (1342177282): hello from bob");
 
     // Stopping one leaves the other and the server alone.
-    client(&["stop", "--as", "ann"]);
+    client(&["stop", "--as", "ann", "--clean"]);
+    assert!(!dir.join("prefixes/ann").exists());
     client(&["chat", "still here", "--as", "bob"]);
     wait_for_log(&dir, "Talk from Bob (1342177282): still here");
+}
+
+/// Only this checkout's clones go. Its accounts and characters stay.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn stop_can_delete_the_clones() {
+    let name = format!("gromnie-harness-clean-{}", std::process::id());
+    let project = std::env::temp_dir().join(name);
+    let _ = fs::remove_dir_all(&project);
+    let dir = project.join("target/client-harness");
+    for folder in ["prefixes/ann", "prefixes/bob", "data"] {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    fs::create_dir_all(project.join("crates/xtask")).unwrap();
+    let stop = |args: &[&str]| {
+        let status = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(["client", "stop"])
+            .args(args)
+            .env("CARGO_MANIFEST_DIR", project.join("crates/xtask"))
+            .status();
+        status.unwrap().success()
+    };
+    let left = |args: &[&str]| {
+        assert!(stop(args));
+        ["prefixes/ann", "prefixes/bob", "data"].map(|folder| dir.join(folder).exists())
+    };
+    assert_eq!(left(&[]), [true, true, true]);
+    // Others still play, but ann stopped earlier.
+    let session = dir.join("session.json");
+    let playing = r#"{"server_pid": 0, "port": 9100, "wine": "wine", "clients": {}}"#;
+    fs::write(&session, playing).unwrap();
+    assert_eq!(left(&["--as", "ann", "--clean"]), [false, true, true]);
+    assert!(!stop(&["--as", "bbo", "--clean"]), "nobody has that name");
+    fs::remove_file(&session).unwrap();
+    assert_eq!(left(&["--clean"]), [false, false, true]);
+    // There can be nothing to delete.
+    assert_eq!(left(&["--clean"]), [false, false, true]);
+    fs::remove_dir_all(&project).unwrap();
 }
 
 /// Stand-ins for the programs that `start` needs. This cargo has its target

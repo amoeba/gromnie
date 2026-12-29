@@ -88,7 +88,11 @@ enum ClientCommand {
     /// Start a client at the character screen, and a server if there isn't one
     Start(StartArgs),
     /// Stop one player's client, or every client and the server without --as
-    Stop,
+    Stop {
+        /// Delete the clones of the Wine prefix too, to save disk space
+        #[arg(long)]
+        clean: bool,
+    },
     /// Show whether the server and the clients are running
     Status,
     /// Save a PNG of the client. Its pixels are the coordinates `click` takes
@@ -192,7 +196,7 @@ pub fn run(args: ClientArgs) -> Result<()> {
 
     match args.command {
         ClientCommand::Start(args) => start(args, &player),
-        ClientCommand::Stop => stop(named.as_deref()),
+        ClientCommand::Stop { clean } => stop(named.as_deref(), clean),
         ClientCommand::Status => status(),
         ClientCommand::Screenshot { path } => {
             let path = match path {
@@ -391,20 +395,32 @@ fn check_ports(port: u16) -> Result<()> {
     Ok(())
 }
 
-fn stop(player: Option<&str>) -> Result<()> {
+fn stop(player: Option<&str>, clean: bool) -> Result<()> {
     if !session_file()?.exists() {
         println!("Nothing to stop.");
-        return Ok(());
-    }
-    let mut session = Session::load()?;
-    if let Some(player) = player {
-        session.client(player)?.stop()?;
-        session.clients.remove(player);
-        session.save()?;
-        println!("Stopped {player}.");
+    } else if let Some(player) = player {
+        let mut session = Session::load()?;
+        let has_clone = dir()?.join("prefixes").join(player).exists();
+        if clean && has_clone && !session.clients.contains_key(player) {
+            println!("{player} stopped earlier.");
+        } else {
+            session.client(player)?.stop()?;
+            session.clients.remove(player);
+            session.save()?;
+            println!("Stopped {player}.");
+        }
     } else {
-        session.stop()?;
+        Session::load()?.stop()?;
         println!("Stopped everything.");
+    }
+    if clean {
+        let prefixes = dir()?.join("prefixes");
+        let clones = player.map_or(prefixes.clone(), |player| prefixes.join(player));
+        if clones.exists() {
+            fs::remove_dir_all(&clones)
+                .with_context(|| format!("couldn't delete {}", clones.display()))?;
+            println!("Deleted {}.", clones.display());
+        }
     }
     Ok(())
 }

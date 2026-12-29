@@ -53,6 +53,7 @@ cargo xtask client create-character Bob --as bob
 cargo xtask client chat "hi Bob" --as ann
 cargo xtask client screenshot --as bob
 cargo xtask client stop --as ann           # without --as, stops everything
+cargo xtask client stop --clean            # also deletes the Wine prefixes
 ```
 
 Without `--as`, the player is `harness`.
@@ -124,9 +125,12 @@ cargo build --release -p cli
   each takes only about 50 MB more. That only works if the checkout is on the same
   disk as `~/.cache`. Otherwise, each clone is a full copy.
 
-  `stop` leaves the clones and the shared files there. To get the space back, stop
-  every checkout's clients, and then delete `target/client-harness/prefixes` in each
-  checkout and `~/.cache/gromnie/client-files`. The next `start` copies them again.
+  `stop` leaves the clones and the shared files there. `stop --clean` deletes this
+  checkout's clones too, or with `--as`, only that player's. The server keeps its
+  accounts and characters, but the game's own settings are lost, as with every
+  `start`. The shared files stay for the next `start`. To delete those as well, first
+  run `stop --clean` in every checkout, and then delete
+  `~/.cache/gromnie/client-files`.
 
   Your own prefix isn't changed, so you can play while the harness runs. On macOS,
   links in the prefix stay as they are. If its Documents folder is a link to yours,
