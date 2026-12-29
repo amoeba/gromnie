@@ -13,10 +13,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 event-listener = "5.4"
-flume = "0.11"
+flume = "0.12"
 futures = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
-gloo-timers = { version = "0.3", features = ["futures"] }
+gloo-timers = { version = "0.4", features = ["futures"] }
 gromnie-client = { path = "../gromnie-client", version = "0.3.0", default-features = false, features = ["wasm"] }
 js-sys = "0.3"
 send_wrapper = { version = "0.6", features = ["futures"] }
