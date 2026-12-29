@@ -178,7 +178,12 @@ async fn a_login_ends_in_the_browser_that_it_began_in() {
 
 #[tokio::test]
 async fn the_launcher_hears_that_it_did_not_work() {
-    for (callback, error) in [("error=access_denied", "refused"), ("code=wrong", "failed")] {
+    for (callback, error) in [
+        ("error=access_denied", "refused"),
+        ("error=server_error", "failed"),
+        ("", "failed"),
+        ("code=wrong", "failed"),
+    ] {
         let service = service();
         begin(&service, "bob.example.org").await;
         let path = format!("/callback?state=state&{callback}");

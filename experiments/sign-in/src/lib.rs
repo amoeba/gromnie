@@ -165,6 +165,7 @@ struct Callback {
     #[serde(default)]
     state: String,
     code: Option<String>,
+    error: Option<String>,
     iss: Option<String>,
 }
 
@@ -194,7 +195,11 @@ async fn callback<S: SignIn>(
         Redirect::to(&format!("http://127.0.0.1:{}/?{query}", request.port)).into_response()
     };
     let Some(code) = callback.code else {
-        return launcher("error=refused");
+        if callback.error.as_deref() == Some("access_denied") {
+            return launcher("error=refused");
+        }
+        eprintln!("a provider didn't sign someone in, but they didn't refuse");
+        return launcher("error=failed");
     };
     match app
         .sign_in
