@@ -507,7 +507,7 @@ mod tests {
         assert!(player.open(0.0, corpse).is_some());
         world.expire(0.2);
         assert!(world.lock().opened.has(corpse));
-        let [apple, ..] = temporary();
+        let apple = temporary().swap_remove(0);
         let apple = Item {
             id: 5,
             stack: Stack::new(apple, 1).unwrap(),

@@ -539,7 +539,7 @@ pub(crate) const MORE_GREEN_SEEDS: u32 = 11689;
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
-pub(crate) fn temporary() -> [Definition; 169] {
+pub(crate) fn temporary() -> Vec<Definition> {
     let food = |class, name: &str, plural: Option<&str>, icon, setup_id| Definition {
         class,
         name: name.into(),
@@ -1025,7 +1025,7 @@ pub(crate) fn temporary() -> [Definition; 169] {
             food(class, name, None, icon, 0x0200_0151),
         )
     };
-    [
+    vec![
         restoring(
             CurVitalId::CurrentStamina,
             4,
@@ -2974,6 +2974,15 @@ pub fn names(prefix: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests and tokio's workers have 2 MB for everything, and most of the items' share
+    /// grows with each one that's added.
+    #[test]
+    fn all_items_need_little_of_the_stack() {
+        let thread = std::thread::Builder::new().stack_size(400 * 1024);
+        let count = thread.spawn(|| temporary().into_iter().count()).unwrap();
+        assert!(count.join().unwrap() > 100);
+    }
 
     #[test]
     fn only_some_weapons_can_be_used() {

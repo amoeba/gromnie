@@ -607,7 +607,7 @@ mod tests {
     use crate::items::definitions::temporary;
 
     fn item(id: u32) -> Item {
-        let [apple, ..] = temporary();
+        let apple = temporary().swap_remove(0);
         Item {
             id,
             stack: Stack::new(apple, 1).unwrap(),
