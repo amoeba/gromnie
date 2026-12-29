@@ -7,11 +7,16 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-/// Launch with these arguments and this standard input. The settings have two clients,
-/// `first` and `second`. Neither is selected.
+/// Launch with these arguments and this standard input, with no client selected.
 fn launch(script: &str, args: &[&str], input: &str) -> Output {
+    launch_with(json!({ "version": 1 }), script, args, input)
+}
+
+/// The same with this state. The settings have two clients, `first` and `second`, which
+/// each have a DLL of that name.
+fn launch_with(state: Value, script: &str, args: &[&str], input: &str) -> Output {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("Alembic");
     fs::create_dir(&folder).unwrap();
@@ -21,7 +26,11 @@ fn launch(script: &str, args: &[&str], input: &str) -> Output {
             "name": name,
             "client_path": format!(r"C:\{name}\acclient.exe"),
             "launch_command": { "program": "sh", "args": ["-c", script, "sh"], "env": {} },
-            "dlls": [],
+            "dlls": [{
+                "dll_path": format!(r"C:\{name}.dll"),
+                "dll_type": "Decal",
+                "startup_function": null,
+            }],
         })
     };
     let config = json!({
@@ -31,6 +40,7 @@ fn launch(script: &str, args: &[&str], input: &str) -> Output {
         "accounts": [],
     });
     fs::write(folder.join("config.json"), config.to_string()).unwrap();
+    fs::write(folder.join("state.json"), state.to_string()).unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ticket-launcher"))
         .args([
@@ -68,6 +78,28 @@ fn launches_the_client_with_the_ticket() {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text, "Launched the client (process 32).\n");
+}
+
+#[test]
+fn launches_the_selected_client_with_its_own_dll() {
+    let dll = |client: &str| {
+        json!({
+            "client_name": client,
+            "client_path": format!(r"C:\{client}\acclient.exe"),
+            "selected_dll": 0,
+        })
+    };
+    let state = json!({
+        "version": 1,
+        "is_configured": true,
+        "selected_client": 1,
+        "selected_dlls": [dll("first"), dll("second")],
+    });
+    for (args, client) in [(&[][..], "second"), (&["--client", "first"], "first")] {
+        let script = expect(client, "9000", &format!(r"abc --dll C:\{client}.dll"));
+        let output = launch_with(state.clone(), &script, args, "abc");
+        assert!(output.status.success(), "{output:?}");
+    }
 }
 
 #[test]

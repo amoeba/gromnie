@@ -1,6 +1,6 @@
 //! Launches the real game client with a login ticket in place of a password.
 
-use std::{io::Read, path::PathBuf};
+use std::{io::IsTerminal, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -47,7 +47,10 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let cork = match args.cork {
         Some(cork) => cork,
-        None => find_cork().or_else(|error| cork_on_path().ok_or(error))?,
+        None => find_cork().ok().or_else(cork_on_path).context(
+            "There's no cork.exe beside this program or on the PATH. Install alembic, which \
+             comes with it, or say where it is with --cork",
+        )?,
     };
     let mut settings = AlembicSettings::new();
     settings
@@ -56,7 +59,7 @@ fn main() -> Result<()> {
     let index = choose(&settings, args.client.as_deref())?;
     let ticket = match args.ticket {
         Some(ticket) => ticket,
-        None => read_ticket(std::io::stdin())?,
+        None => read_ticket()?,
     };
 
     let pid = Launch {
@@ -95,11 +98,15 @@ fn choose(settings: &AlembicSettings, name: Option<&str>) -> Result<usize> {
     Ok(index)
 }
 
-/// Without the end of the line, which `echo` adds.
-fn read_ticket(mut input: impl Read) -> Result<String> {
+/// The first line of standard input.
+fn read_ticket() -> Result<String> {
+    let input = std::io::stdin();
+    if input.is_terminal() {
+        eprint!("Ticket: ");
+    }
     let mut ticket = String::new();
     input
-        .read_to_string(&mut ticket)
+        .read_line(&mut ticket)
         .context("Couldn't read the ticket")?;
     Ok(ticket.trim_end_matches(['\r', '\n']).into())
 }
