@@ -2795,6 +2795,22 @@ pub(crate) fn temporary() -> Vec<Definition> {
             "Aura of Swift Killer Self I",
             "Improves a weapon's speed by 10 points.",
         ),
+        scroll(
+            1896,
+            "Aura of Hermetic Link Self",
+            0x3440,
+            1475,
+            "Aura of Hermetic Link Self I",
+            "Increases a magic casting implement's mana conversion bonus by 10%.",
+        ),
+        scroll(
+            28002,
+            "Aura of Spirit Drinker Self",
+            0x3442,
+            3253,
+            "Aura of Spirit Drinker Self I",
+            "Increases the elemental damage bonus of an elemental magic caster by 1%.",
+        ),
         Definition {
             value: 5,
             ..scroll(

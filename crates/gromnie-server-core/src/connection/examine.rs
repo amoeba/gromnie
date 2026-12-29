@@ -39,8 +39,9 @@ pub(super) const SPELL_BOOK: u32 = 0x0010;
 pub(super) const WEAPON_PROFILE: u32 = 0x0020;
 pub(super) const ARMOR_PROFILE: u32 = 0x0080;
 const CREATURE_PROFILE: u32 = 0x0100;
-/// Which numbers of armor spells change, and of a weapon.
+/// Which numbers of armor spells change, of a wand and of a weapon.
 pub(super) const ARMOR_HIGHLIGHT: u32 = 0x0200;
+pub(super) const RESIST_HIGHLIGHT: u32 = 0x0400;
 pub(super) const WEAPON_HIGHLIGHT: u32 = 0x0800;
 /// The creature's profile has more than its health: the mask for that in
 /// protocol.xml, and ACE's CreatureProfileFlags.ShowAttributes.

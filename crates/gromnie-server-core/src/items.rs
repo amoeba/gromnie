@@ -36,6 +36,7 @@ pub use own::Own;
 use own::Values;
 
 use crate::bows::Launcher;
+use crate::enchantments::WeaponAura;
 pub use crate::movement::Position;
 use crate::salvage;
 
@@ -249,17 +250,21 @@ impl Stack {
         (100.0 + f64::from(own.unwrap_or_default())) / 100.0
     }
 
-    /// What it multiplies the Mana Conversion of whoever holds it by.
-    pub(crate) fn mana_conversion(&self) -> f64 {
-        1.0 + f64::from(self.definition.mana_conversion.unwrap_or(0.0))
+    /// What it multiplies the Mana Conversion of whoever holds it by, with their spells on it.
+    pub(crate) fn mana_conversion(&self, aura: &WeaponAura) -> f64 {
+        let bonus = self.definition.mana_conversion.unwrap_or(0.0);
+        1.0 + f64::from(bonus) * f64::from(aura.mana_conversion)
     }
 
     /// What it multiplies the damage of war spells of this kind by, if whoever casts them holds
-    /// it. Against players, it's less: see `world::flights`.
-    pub(crate) fn spell_damage(&self, kind: DamageType) -> f32 {
-        let is_its_kind = self.definition.damage_type == Some(kind.bits());
-        let factor = self.definition.spell_damage.filter(|_| is_its_kind);
-        factor.unwrap_or(1.0)
+    /// it. Against players, it's less: see `world::flights`. As in ACE
+    /// (`GetCasterElementalDamageModifier` in `WorldObject_Weapon.cs`), spells on the holder only
+    /// add to that for the wand's own kind.
+    pub(crate) fn spell_damage(&self, kind: DamageType, aura: &WeaponAura) -> f32 {
+        if self.definition.damage_type != Some(kind.bits()) {
+            return 1.0;
+        }
+        (self.definition.spell_damage.unwrap_or(1.0) + aura.spell_damage).max(0.0)
     }
 
     /// What players see, which is the average in a bag of salvage.

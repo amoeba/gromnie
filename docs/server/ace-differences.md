@@ -68,6 +68,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | How much a healing kit heals | GDLE's amounts fit the heals in 90 captures | Other amounts, which don't fit. A comment there says that they still have to be found | `WorldObjects/Healer.cs`, `GetHealAmount` | #346 |
 | Time between dying and being back | 1.1 seconds in the middle, from 0.3 to 1.9 (84 deaths) | The whole animation and another second | `WorldObjects/Player_Death.cs` | #348 |
 | What Heart Seeker does to bows, when someone examines them | The bow's attack bonus is higher and shown as better: 195 examinations of 37 bows, crossbows and the like. Whether it helps shots, the captures don't show. We follow ACE there: it doesn't, as Turbine also wrote in a letter to players in July 2002, which ACE quotes in `GetWeaponOffenseModifier` | Left out for everything that shoots | `Network/Structure/WeaponProfile.cs`, `GetWeaponOffense` | #607 |
+| What Spirit Drinker does to wands without a kind of damage, when someone examines them | They get its bonus to the damage of war spells, such as 1.08 at level VIII, shown as better: 1,946 examinations of 48 wands. Whether it helps any spell, the captures don't show. We follow ACE there: it doesn't | Left out for wands that don't add to war spells by themselves | `Network/Structure/AppraiseInfo.cs` | #609 |
 
 ## Players and fellowships
 
