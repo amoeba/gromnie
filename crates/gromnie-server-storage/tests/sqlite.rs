@@ -719,6 +719,7 @@ async fn a_store_knows_since_when_it_exists() {
     let again = store.summary().unwrap();
     assert_eq!(again.since, first.since);
     assert_eq!(again.accounts, 2);
+    drop(store); // Windows can't delete open files.
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -737,5 +738,6 @@ fn an_older_store_is_as_old_as_its_first_character() {
     drop(shard);
     let store = SqliteStore::open_file(&dir).unwrap();
     assert_eq!(store.summary().unwrap().since, 2000);
+    drop(store); // Windows can't delete open files.
     std::fs::remove_dir_all(&dir).unwrap();
 }
