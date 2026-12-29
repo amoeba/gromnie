@@ -61,10 +61,15 @@ the listing, or to make it again, stop the server and run `setup` in its place:
 ```bash
 ssh -t znc.treestats.net
 dokku ps:stop gromnie-server
+sudo ufw allow in on docker0 to any port 9000 proto udp
 docker run --rm -it --init -p 9000:9000/udp -e DATA_DIR=/data \
   -v /var/lib/dokku/data/storage/gromnie-server:/data dokku/gromnie-server:latest setup --in-memory yes
+sudo ufw delete allow in on docker0 to any port 9000 proto udp
 dokku ps:start gromnie-server
 ```
+
+The firewall rule is only needed because the sign-in service runs on the same computer: its
+container can't reach the public address of another one otherwise.
 
 It asks for everything. The answers for this one: list it, `gromnie test server`,
 `server.treestats.net`, show the number of accounts, and no passwords.
