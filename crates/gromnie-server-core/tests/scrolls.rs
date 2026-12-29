@@ -163,6 +163,24 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Increases a weapon's damage value by 2 points.",
         ),
         (
+            1885,
+            1587,
+            "Aura of Heart Seeker Self I",
+            "Increases a weapon's Attack Skill modifier by 2.5 percentage points.",
+        ),
+        (
+            1880,
+            1599,
+            "Aura of Defender Self I",
+            "Increases the Melee Defense skill modifier of a weapon or magic caster by 3%.",
+        ),
+        (
+            1895,
+            49,
+            "Aura of Swift Killer Self I",
+            "Improves a weapon's speed by 10 points.",
+        ),
+        (
             1785,
             1177,
             "Revitalize Self I",
@@ -465,7 +483,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         (
             0x7A9B_3008,
             vec![
-                15269, 15271, 1588, 1638, 1569, 8920, 21302, 1639, 1573, 1640, 1641, 1642,
+                15269, 15271, 1588, 1880, 1885, 1895, 1638, 1569, 8920, 21302, 1639, 1573, 1640,
+                1641, 1642,
             ],
         ),
         (
@@ -479,12 +498,12 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         // The one of level III, who also has some scrolls that say no level.
         (
             0x7A9B_301A,
-            vec![15269, 2903, 20618, 1564, 1565, 20619, 20620, 20621],
+            vec![15269, 2783, 2903, 20618, 1564, 1565, 20619, 20620, 20621],
         ),
         // The one of level IV
-        (0x7A9B_301B, vec![15269, 2904, 20622]),
+        (0x7A9B_301B, vec![15269, 2784, 2904, 20622]),
         // Those of levels II to IV, for the other schools
-        (0x7A9B_300D, vec![15269, 15271, 5998]),
+        (0x7A9B_300D, vec![15269, 15271, 2782, 5998]),
         (0x7A9B_300C, vec![15270, 2702]),
         (0x7A9B_300B, vec![15268, 1782]),
         (0x7A9B_3019, vec![15271, 5999]),
@@ -517,9 +536,9 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
             let value = match scroll.weenie_class_id.0 {
                 1565 | 20619 | 2904 | 20622 => 100, // Ties to portals, and summoning them
                 _ if id == 0x7A9B_301A => 20,
-                5998 | 1782 | 2702 => 5,
+                5998 | 1782 | 2702 | 2782 => 5,
                 5999 | 1783 | 2703 => 20,
-                6000 | 2679 | 2704 => 100,
+                6000 | 2679 | 2704 | 2784 => 100,
                 _ => 1,
             };
             assert_eq!((scroll.value, scroll.burden), (Some(value), Some(30)));
@@ -647,7 +666,7 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 /// others. Only the texts of the last bolt and of Summon Portal are the client's, as nobody examined
 /// those scrolls.
 #[rustfmt::skip]
-const HARDER: [(u32, u16, u32, u32, &str, &str); 24] = [
+const HARDER: [(u32, u16, u32, u32, &str, &str); 27] = [
     (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
     (5999, 82, 100, 20, "Flame Bolt III", "42-84"),
     (6000, 83, 150, 100, "Flame Bolt IV", "52-105"),
@@ -672,6 +691,9 @@ const HARDER: [(u32, u16, u32, u32, &str, &str); 24] = [
     (2906, 1637, 250, 1000, "Summon Primary Portal III", "Primary"),
     (20623, 2649, 225, 200, "Summon Secondary Portal II", "Secondary"),
     (20624, 2650, 250, 1000, "Summon Secondary Portal III", "Secondary"),
+    (2782, 1612, 50, 5, "Aura of Blood Drinker Self II", "4"),
+    (2783, 1613, 100, 20, "Aura of Blood Drinker Self III", "8"),
+    (2784, 1614, 150, 100, "Aura of Blood Drinker Self IV", "12"),
 ];
 
 #[tokio::test]
@@ -684,6 +706,7 @@ async fn harder_scrolls_say_what_they_teach() {
             1323..=1327 | 2074 => {
                 format!("Decreases the target's natural armor by {points} points.")
             }
+            1612..=1614 => format!("Increases a weapon's damage value by {points} points."),
             81..=85 | 2128 | 4439 => format!(
                 "Shoots a bolt of flame at the target.  The bolt does {points} points of fire damage to the first thing it hits."
             ),

@@ -176,10 +176,13 @@ pub(crate) fn temporary() -> ShopRecord {
 /// added here once their spells work. What the nine for levels II to IV sell is in `npcs`: they had
 /// 45 scrolls of Item and War Magic, 35 of War Magic, 55 of Life Magic or 131 of Creature
 /// Enchantment.
-pub(crate) const ITEM_AND_WAR: [u32; 12] = [
+pub(crate) const ITEM_AND_WAR: [u32; 15] = [
     15269, // Foci of Artifice
     15271, // Foci of Strife
     1588,  // Aura of Blood Drinker Self
+    1880,  // Aura of Defender Self
+    1885,  // Aura of Heartseeker Self
+    1895,  // Aura of Swift Killer Self
     1638,  // Scroll of Acid Stream
     1569,  // Scroll of Flame Bolt
     8920,  // Scroll of Flame Streak
@@ -219,8 +222,9 @@ pub(crate) const CREATURE: [u32; 7] = [
 ];
 
 /// For the Journeyman Scrivener of Item Magic.
-pub(crate) const ITEM: [u32; 8] = [
+pub(crate) const ITEM: [u32; 9] = [
     15269, // Foci of Artifice
+    2783,  // Aura of Blood Drinker Self III
     2903,  // Scroll of Lifestone Recall
     20618, // Scroll of Lifestone Tie
     1564,  // Scroll of Portal Recall
@@ -231,8 +235,9 @@ pub(crate) const ITEM: [u32; 8] = [
 ];
 
 /// For the Scrivener of Item Magic, who had those of level IV.
-pub(crate) const SUMMONING: [u32; 3] = [
+pub(crate) const ITEM_IV: [u32; 4] = [
     15269, // Foci of Artifice
+    2784,  // Aura of Blood Drinker Self IV
     2904,  // Scroll of Summon Primary Portal I
     20622, // Scroll of Summon Secondary Portal I
 ];

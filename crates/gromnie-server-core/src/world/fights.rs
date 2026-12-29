@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, ItemType, Sound,
-    WeenieError, WeenieErrorWithString,
+    AttackHeight, CombatMode, Command, DamageLocation, DamageType, EquipMask, ItemType,
+    ParentLocation, Sound, WeenieError, WeenieErrorWithString,
 };
 
 use super::chases::Course;
@@ -484,6 +484,12 @@ pub(super) fn since(at: f64, now: f64) -> f64 {
     if is_recent { at } else { now }
 }
 
+/// A skill with the factor of a weapon and its spells. The precision and the rounding are those of
+/// ACE's `GetEffectiveAttackSkill` and `GetTargetEffectiveDefenseSkill` (`Player_Combat.cs`).
+fn multiplied(skill: u32, factor: f32) -> u32 {
+    (skill as f32 * factor).round_ties_even() as u32
+}
+
 impl Session {
     /// Something in a fight that the player's client has to know.
     ///
@@ -604,8 +610,9 @@ impl Session {
             Hand::Right => traits.melee_attack(skill_used),
             Hand::Left => traits.left_attack(skill_used),
         };
-        let factor = self.best_in_hands(Stack::attack);
-        (f64::from(skill) * factor).round() as u32
+        let aura = traits.aura.attack;
+        let factor = self.best_in_hands(|weapon| weapon.attack() as f32 + aura);
+        multiplied(skill, factor)
     }
 
     /// How good the character is at evading melee attacks now. In the captures, those
@@ -615,23 +622,28 @@ impl Session {
             return 0;
         }
         let skill = self.details.traits.melee_defense;
-        (f64::from(skill) * self.weapon_defense()).round() as u32
+        multiplied(skill, self.weapon_defense())
     }
 
     /// What the weapon in the character's hand multiplies that by, which it only does in
     /// a fighting stance, as in ACE.
-    fn weapon_defense(&self) -> f64 {
+    fn weapon_defense(&self) -> f32 {
         if !self.body.state().motion.stance.fights() {
             return 1.0;
         }
-        self.best_in_hands(Stack::melee_defense)
+        let aura = self.details.traits.aura.defense;
+        self.best_in_hands(|weapon| weapon.melee_defense() as f32 + aura)
     }
 
-    /// The highest factor of what the character has in its hands, but at least 1.
-    fn best_in_hands(&self, factor: impl Fn(&Stack) -> f64) -> f64 {
-        let held = self.held.iter();
-        let held = held.filter(|item| item.worn_in().and_then(hand).is_some());
-        held.map(|item| factor(&item.stack)).fold(1.0, f64::max)
+    /// The highest factor of the weapons and the wand in the character's hands. 1 without any.
+    fn best_in_hands(&self, factor: impl Fn(&Stack) -> f32) -> f32 {
+        let is_weapon = |item: &&Item| {
+            let place = item.hand().map(|(place, _)| place);
+            place.is_some_and(|place| place != ParentLocation::Shield)
+        };
+        let held = self.held.iter().filter(is_weapon);
+        let factors = held.map(|item| factor(&item.stack));
+        factors.reduce(f32::max).unwrap_or(1.0)
     }
 
     /// The same for arrows, as in ACE.
@@ -1086,6 +1098,9 @@ impl State {
         // 1,850 pairs of swings. ACE takes the weapon that swings.
         let fast = session.weapon(Hand::Right);
         let weapon_time = fast.map_or(UNARMED_TIME, |weapon| weapon.time);
+        // Also for bare hands, as in ACE (`GetWeaponSpeed` in `WorldObject_Weapon.cs`). They can't
+        // get any faster.
+        let weapon_time = session.details.traits.aura.time(weapon_time);
         let Some(attack) = &mut session.attack else {
             return false;
         };
@@ -1220,7 +1235,7 @@ impl State {
         let attribute = traits.attributes[attribute];
         // Spells add to weapons only, and before the variance (ACE's `BaseDamageMod.cs`).
         // TODO: Weapons that no spell can change (`ResistMagic`). There are none yet.
-        let bonus = traits.weapon_damage;
+        let bonus = traits.aura.damage;
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
             let most = (weapon.damage.most + bonus).max(0.0);
             (
@@ -1594,11 +1609,12 @@ mod tests {
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::combat::{SLASHES_AND_PIERCES, THRUSTS_AND_SLASHES};
-    use crate::enchantments::Enchantment;
+    use crate::enchantments::{Enchantment, WeaponAura};
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::items::Own;
     use crate::items::own::Values;
+    use crate::items::starting::ROUND_SHIELD;
     use crate::monsters::{MonsterRecord, PartRecord, temporary};
     use crate::movement::Jump;
     use crate::store::MemoryStore;
@@ -1767,6 +1783,111 @@ mod tests {
         assert_eq!(attack(Hand::Right), u32::MAX);
     }
 
+    /// Change what spells do to the player's weapons.
+    fn enchant(world: &World, change: impl FnOnce(&mut WeaponAura)) {
+        let mut state = world.lock();
+        change(&mut state.sessions.get_mut(&1).unwrap().details.traits.aura);
+    }
+
+    /// Defender also works on wands, as the client's text says. What's added to what is from the
+    /// captures. That bare hands get nothing is from ACE.
+    #[tokio::test]
+    async fn auras_help_to_hit_and_to_evade_with_a_weapon() {
+        let (world, player, _) = ready(|_| {}).await;
+        let skills = |skill| {
+            let mut state = world.lock();
+            let traits = &mut state.sessions.get_mut(&1).unwrap().details.traits;
+            (traits.one_handed, traits.melee_defense) = ([skill; 3], skill);
+            traits.missile_defense = skill;
+        };
+        let current = || {
+            let session = &world.lock().sessions[&1];
+            let attack = session.melee_attack(Hand::Right);
+            (attack, session.melee_defense(), session.missile_defense())
+        };
+        skills(200);
+        enchant(&world, |aura| (aura.attack, aura.defense) = (0.03, 0.05));
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(current(), (200, 200, 200), "bare hands");
+
+        let mut dagger = held_dagger();
+        let mut shield = dagger.clone();
+        shield.place = EquipMask::SHIELD.bits();
+        let round = crate::items::definitions::temporary();
+        let round = round.into_iter().find(|it| it.class == ROUND_SHIELD);
+        shield.stack = Stack::new(round.unwrap(), 1).unwrap();
+        player.hold(&[shield]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(current(), (200, 200, 200), "only a shield");
+
+        player.hold(std::slice::from_ref(&dagger));
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(current(), (206, 210, 200));
+        // Halves go to the even number, as in ACE: 154.5 and 257.5.
+        enchant(&world, |aura| aura.defense = 0.03);
+        for (skill, better) in [(150, 154), (250, 258)] {
+            skills(skill);
+            assert_eq!(current(), (better, better, skill));
+        }
+        skills(200);
+        // Nothing of ours does that yet.
+        enchant(&world, |aura| (aura.attack, aura.defense) = (-0.03, -0.05));
+        assert_eq!(current(), (194, 190, 200), "worse");
+        enchant(&world, |aura| (aura.attack, aura.defense) = (0.03, 0.05));
+        dagger.stack.own = Own::new(Values {
+            attack: Some(4),
+            melee_defense: Some(2),
+            ..Values::default()
+        });
+        player.hold(std::slice::from_ref(&dagger));
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(current(), (214, 214, 200), "added to the weapon's own");
+        let mut left = dagger.clone();
+        left.place = EquipMask::SHIELD.bits(); // The slot for shields too
+        player.hold(&[left]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(current(), (214, 214, 200), "only in the left hand");
+        player.hold(std::slice::from_ref(&dagger));
+        player.change_stance(0.0, CombatMode::MELEE);
+        player.change_stance(0.0, CombatMode::NON_COMBAT);
+        assert_eq!(current().1, 200, "at peace");
+
+        let mut wand = held_dagger();
+        wand.place = EquipMask::WAND.bits();
+        Arc::make_mut(&mut wand.stack.definition).kind = ItemType::CASTER.bits();
+        player.hold(&[wand]);
+        player.change_stance(0.0, CombatMode::MAGIC);
+        assert_eq!(current().1, 210);
+    }
+
+    #[tokio::test]
+    async fn auras_make_swings_faster() {
+        let speed = async |haste: f32, held: &[Item]| {
+            let (world, mut player, id) = ready(|_| {}).await;
+            enchant(&world, |aura| aura.haste = haste);
+            player.hold(held);
+            player.change_stance(0.0, CombatMode::MELEE);
+            player.attack(0.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
+            let quickness = world.lock().sessions[&1].details.traits.attributes[QUICKNESS];
+            let swings = fights(&mut player, 0.0);
+            let speed = swings.iter().find_map(|it| match it {
+                Fight::Swing(strike) => Some(strike.speed),
+                _ => None,
+            });
+            (speed.unwrap(), quickness)
+        };
+        let mut dagger = held_dagger();
+        Arc::make_mut(&mut dagger.stack.definition).weapon_time = Some(35);
+        let dagger = std::slice::from_ref(&dagger);
+        for (haste, time) in [(0.0, 35), (10.0, 25), (80.0, 0)] {
+            let (speed, quickness) = speed(haste, dagger).await;
+            assert_eq!(speed, swing_speed(quickness, time), "{haste}");
+        }
+        assert_eq!(speed(10.0, &[]).await, speed(0.0, &[]).await, "bare hands");
+        let (slower, quickness) = speed(-10.0, &[]).await;
+        assert_eq!(slower, swing_speed(quickness, 10), "bare hands");
+    }
+
     #[tokio::test]
     async fn whoever_changes_what_they_hold_can_get_or_lose_other_items_meanwhile() {
         let stance = |world: &World| world.lock().sessions[&1].body.state().motion.stance;
@@ -1787,8 +1908,9 @@ mod tests {
             .unwrap()
             .details
             .traits
-            .weapon_damage = 2.0;
-        assert_eq!(player.weapon_bonus(dagger.id), 0.0);
+            .aura
+            .damage = 2.0;
+        assert_eq!(player.weapon_aura(dagger.id).damage, 0.0);
         // Something else changed.
         player.let_go(std::slice::from_ref(&in_pack));
         player.hold(std::slice::from_ref(&in_pack));
@@ -1803,7 +1925,7 @@ mod tests {
         assert!(player.change_hands(5.0, &[in_pack.clone()]).is_some());
         assert_eq!(stance(&world), Stance::BareHands);
         assert!(player.holds(dagger.id));
-        assert_eq!(player.weapon_bonus(dagger.id), 2.0);
+        assert_eq!(player.weapon_aura(dagger.id).damage, 2.0);
         player.keep_hands();
         assert_eq!(stance(&world), Stance::OneHanded);
         assert!(player.holds(dagger.id));

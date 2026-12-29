@@ -88,6 +88,9 @@ const WEAKNESS: u32 = 3;
 /// Spells that last for a minute, and do someone else no good.
 const WEAKENING: [u32; 5] = [IMPERIL, FIRE_VULNERABILITY, FESTER, MAGIC_YIELD, WEAKNESS];
 const BLOOD_DRINKER: u32 = 35;
+const HEART_SEEKER: u32 = 1587;
+const DEFENDER: u32 = 1599;
+const SWIFT_KILLER: u32 = 49;
 const FOCUS: u32 = 1421;
 const WILLPOWER: u32 = 1445;
 const REVITALIZE: u32 = 1177;
@@ -295,6 +298,30 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyInt::WeaponAuraDamage as u32,
             2.0,
         ),
+        _ if harder_blood_drinker(spell).is_some() => (
+            SpellCategory::DamageRaising,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::WeaponAuraDamage as u32,
+            harder_blood_drinker(spell).unwrap().points,
+        ),
+        SWIFT_KILLER => (
+            SpellCategory::WeaponTimeRaising,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::WeaponAuraSpeed as u32,
+            10.0,
+        ),
+        HEART_SEEKER => (
+            SpellCategory::AttackModRaising,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::WeaponAuraOffense as u32,
+            0.03,
+        ),
+        DEFENDER => (
+            SpellCategory::DefenseModRaising,
+            EnchantmentTypeFlags::FLOAT,
+            PropertyFloat::WeaponAuraDefense as u32,
+            0.03,
+        ),
         FOCUS => (
             SpellCategory::FocusRaising,
             EnchantmentTypeFlags::ATTRIBUTE,
@@ -377,7 +404,8 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
         _ => {
             let focus = harder_focus(spell).map(|it| it.power);
             let imperil = harder_imperil(spell).map(|it| it.power);
-            focus.or(imperil).unwrap_or(1)
+            let aura = harder_blood_drinker(spell).map(|it| it.power);
+            focus.or(imperil).or(aura).unwrap_or(1)
         }
     };
     assert_eq!(enchantment.power_level, power);
@@ -390,7 +418,7 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
         EnchantmentTypeFlags::BODY_ARMOR_VALUE => {
             EnchantmentTypeFlags::MULTIPLE_STAT | EnchantmentTypeFlags::ADDITIVE
         }
-        EnchantmentTypeFlags::FLOAT => {
+        EnchantmentTypeFlags::FLOAT if ![HEART_SEEKER, DEFENDER].contains(&spell) => {
             EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::MULTIPLICATIVE
         }
         _ => EnchantmentTypeFlags::SINGLE_STAT | EnchantmentTypeFlags::ADDITIVE,
@@ -461,6 +489,9 @@ fn wizard() -> CharacterStats {
         INVULNERABILITY,
         IMPERIL,
         BLOOD_DRINKER,
+        HEART_SEEKER,
+        DEFENDER,
+        SWIFT_KILLER,
         FOCUS,
         WILLPOWER,
         REVITALIZE,
@@ -493,6 +524,7 @@ fn wizard() -> CharacterStats {
         .chain(others)
         .chain(HARDER_BOLTS.iter().map(|it| it.spell))
         .chain(HARDER_FOCUS.iter().map(|it| it.spell))
+        .chain(HARDER_BLOOD_DRINKER.iter().map(|it| it.spell))
         .chain(HARDER_IMPERIL.iter().map(|it| it.spell))
     {
         assert!(stats.spells.learn(spell as u16));
@@ -3187,6 +3219,8 @@ async fn casters_read_how_their_spells_get_along_with_those_of_items() {
 
 /// Brogord's Axe
 const AXE: u32 = 5027;
+/// Training Shortbow
+const BOW: u32 = 12741;
 
 impl Mage {
     /// Hit the monster until a hit is critical. Returns the damage of the others, and
@@ -3264,6 +3298,174 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     let (hits, critical) = mage.strike(monster.id).await;
     assert!(hits.iter().all(|it| (9..=17).contains(it)), "{hits:?}");
     assert_eq!(critical, 34);
+}
+
+/// What they change is from the captured enchantments, and the rest from the client. The effects
+/// were the same in the 42 captured casts of these three.
+#[tokio::test]
+async fn auras_change_the_attack_defense_and_speed_of_weapons() {
+    for (spell, name, words, script) in [
+        (HEART_SEEKER, "Heart Seeker", "Malar Aereth", 0x3B),
+        (DEFENDER, "Defender", "Malar Aeguz", 0x3D),
+        (SWIFT_KILLER, "Swift Killer", "Malar Aetak", 0x3F),
+    ] {
+        let mut mage = Mage::ready(wizard(), &[]).await;
+        let me = mage.me;
+        let begins = [Words(me, words.into()), Gesture(me, Command::MagicSelfHead)];
+        assert_eq!(mage.cast(spell, me).await, begins, "{name}");
+        let lands = [
+            Vital(CurVitalId::CurrentMana, 40),
+            Enchanted(spell, 1800.0, 0.0),
+            Says(MAGIC, format!("You cast Aura of {name} Self I on yourself")),
+            Effect(me, script, 0.0),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.wait(0.45).await, lands, "{name}");
+        assert_eq!(mage.wait(1.08).await, [Done(WeenieError::None)]);
+    }
+}
+
+/// Aura of Blood Drinker Self at level II or higher.
+struct HarderAura {
+    spell: u32,
+    level: &'static str,
+    scarab: u32,
+    tapers: u32,
+    mana: u32,
+    power: u32,
+    points: f32,
+    /// The gesture for the scarab, and how long that takes
+    power_up: Command,
+    takes: f64,
+    intensity: f32,
+}
+
+/// The numbers are the client's. What it adds and how strong it looks were the same in the
+/// captures, where these three were cast 3, 12 and 10 times.
+#[rustfmt::skip]
+static HARDER_BLOOD_DRINKER: [HarderAura; 3] = [
+    HarderAura {
+        spell: 1612, level: "II", scarab: IRON_SCARAB, tapers: 2, mana: 20, power: 50, points: 4.0,
+        power_up: Command::MagicPowerUp02, takes: 0.6, intensity: 0.2,
+    },
+    HarderAura {
+        spell: 1613, level: "III", scarab: COPPER_SCARAB, tapers: 3, mana: 30, power: 100, points: 8.0,
+        power_up: Command::MagicPowerUp04, takes: 1.07, intensity: 0.4,
+    },
+    HarderAura {
+        spell: 1614, level: "IV", scarab: SILVER_SCARAB, tapers: 3, mana: 40, power: 150, points: 12.0,
+        power_up: Command::MagicPowerUp06, takes: 1.5, intensity: 0.6,
+    },
+];
+
+fn harder_blood_drinker(spell: u32) -> Option<&'static HarderAura> {
+    HARDER_BLOOD_DRINKER.iter().find(|it| it.spell == spell)
+}
+
+/// Unlike Focus Self, they have a gesture for their scarab: the client's table doesn't have the
+/// flag 0x4000 for them, and 24 of these 25 casts showed it.
+#[tokio::test]
+async fn harder_auras_make_weapons_hurt_more() {
+    for aura in &HARDER_BLOOD_DRINKER {
+        let items = just_enough(aura.scarab, aura.tapers);
+        let mut mage = Mage::with(wizard(), lossless(MemoryStore::new()), &items).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let axe = mage.test.give(AXE, 1).await;
+        let (me, level) = (mage.me, aura.level);
+        let begins = [
+            Words(me, "Malar Aeril".into()),
+            Gesture(me, aura.power_up.clone()),
+        ];
+        assert_eq!(mage.cast(aura.spell, me).await, begins, "{level}");
+        let goes_on = [Gesture(me, Command::MagicSelfHead)];
+        assert_eq!(mage.wait(aura.takes).await, goes_on, "{level}");
+        let text = format!("You cast Aura of Blood Drinker Self {level} on yourself");
+        let lands = [
+            Vital(CurVitalId::CurrentMana, 50 - aura.mana),
+            Enchanted(aura.spell, 1800.0, 0.0),
+            Says(MAGIC, text),
+            Effect(me, 0x39, aura.intensity),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.wait(0.45).await, lands, "{level}");
+        mage.wait(1.08).await;
+
+        for change in [put(mage.wand, me, 0), wear(axe, HAND)] {
+            mage.ari.send(change).await;
+            mage.ari.wake().await;
+        }
+        let info = appraise(&mut mage.ari, axe).await;
+        let damage = info.weapon_profile.unwrap().damage;
+        assert_eq!(damage, 13 + aura.points as u32, "{level}");
+    }
+}
+
+/// In the captures, what someone with these spells held showed all four changes, and that they
+/// were better. That was also so for bows, which ACE leaves out for Heart Seeker, and for the
+/// Melee Defense of wands.
+#[tokio::test]
+async fn examining_a_weapon_shows_what_all_auras_of_its_holder_change() {
+    let all = WeaponHighlightMask::ATTACK_SKILL
+        | WeaponHighlightMask::MELEE_DEFENSE
+        | WeaponHighlightMask::SPEED
+        | WeaponHighlightMask::DAMAGE;
+    let is_near = |value: f64, expected: f64| (value - expected).abs() < 1e-6;
+    let defense = |info: &ItemSetAppraiseInfo| {
+        info.float_properties.as_ref().unwrap().table[&PropertyFloat::WeaponDefense]
+    };
+    let cheap = |spell: &mut SpellRecord| (spell.loss, spell.mana) = (0.0, 1);
+    let store = MemoryStore::new().with_spells(spells(cheap));
+    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let axe = mage.test.give(AXE, 1).await;
+    let bow = mage.test.give(BOW, 1).await;
+    let bo_id = mage.test.server.add("bob", "Bo").await;
+    let mut bo = mage.test.server.enter("bob", bo_id).await;
+    let me = mage.me;
+    let mut plain = Vec::new();
+    for weapon in [axe, bow] {
+        let info = appraise(&mut mage.ari, weapon).await;
+        assert_eq!(info.weapon_highlight, None, "in the pack");
+        plain.push((defense(&info), info.weapon_profile.unwrap()));
+    }
+    for spell in [BLOOD_DRINKER, HEART_SEEKER, DEFENDER, SWIFT_KILLER] {
+        mage.cast(spell, me).await;
+        mage.wait(0.45).await;
+        mage.wait(1.08).await;
+    }
+
+    let wand = mage.wand;
+    let info = appraise(&mut mage.ari, wand).await;
+    let only = Some(WeaponHighlightMask::MELEE_DEFENSE);
+    assert!(is_near(defense(&info), 1.03));
+    assert!(info.weapon_profile.is_none());
+    assert_eq!((info.weapon_highlight, info.weapon_color), (only, only));
+
+    let mut held = wand;
+    for ((weapon, slot), (defended, before)) in [(axe, HAND), (bow, EquipMask::MISSILE_WEAPON)]
+        .into_iter()
+        .zip(plain)
+    {
+        for change in [put(held, me, 0), wear(weapon, slot)] {
+            mage.ari.send(change).await;
+            mage.ari.wake().await;
+        }
+        held = weapon;
+        mage.ari.pushed();
+        bo.pushed();
+        for player in [&mut mage.ari, &mut bo] {
+            let info = appraise(player, weapon).await;
+            assert_eq!(
+                (info.weapon_highlight, info.weapon_color),
+                (Some(all), Some(all))
+            );
+            assert!(is_near(defense(&info), defended + 0.03));
+            let after = info.weapon_profile.unwrap();
+            assert!(is_near(after.offsense, before.offsense + 0.03));
+            assert_eq!(after.damage, before.damage + 2);
+            assert_eq!(after.speed, before.speed - 10);
+        }
+    }
 }
 
 /// In the captures, an axe that someone with such spells held had their damage, and showed

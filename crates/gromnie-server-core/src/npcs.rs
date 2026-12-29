@@ -358,7 +358,7 @@ pub fn temporary() -> [NpcRecord; 21] {
         qw: 0.67627,
         qz: -0.736654,
         looks: npc_looks::scrivener_of_item(),
-        shop: Some(vendors::scrivener(&vendors::SUMMONING)),
+        shop: Some(vendors::scrivener(&vendors::ITEM_IV)),
         ..journeyman_of_item.clone()
     };
     let apprentice_of_item_and_war = NpcRecord {
@@ -377,6 +377,7 @@ pub fn temporary() -> [NpcRecord; 21] {
         shop: Some(vendors::scrivener(&[
             15269, // Foci of Artifice
             15271, // Foci of Strife
+            2782,  // Aura of Blood Drinker Self II
             5998,  // Scroll of Flame Bolt II
         ])),
         ..item_and_war.clone()

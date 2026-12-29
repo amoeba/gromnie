@@ -41,6 +41,13 @@ impl Session {
         self.worn_in(EquipMask::MISSILE_WEAPON)
     }
 
+    /// How long that takes to use, with the spells on the character. In ACE, bows get faster by
+    /// these like other weapons do (`GetAnimSpeed` in `Creature_Combat.cs`).
+    pub(super) fn bow_time(&self) -> Option<u32> {
+        let time = self.bow()?.stack.definition.weapon_time?;
+        Some(self.details.traits.aura.time(time))
+    }
+
     /// The arrows for that bow, or the same if it's something to throw.
     pub(super) fn arrows(&self) -> Option<&Item> {
         let bow = self.bow()?;
@@ -166,9 +173,11 @@ impl Session {
             && is_due(at, now)
         {
             let body = self.body.state();
-            let bow = self.bow().and_then(|bow| bow.stack.definition.weapon_time);
             // Nobody does that in the air, or before the client has loaded the place.
-            let Some(time) = bow.filter(|_| body.jump.is_none() && !body.hidden) else {
+            let Some(time) = self
+                .bow_time()
+                .filter(|_| body.jump.is_none() && !body.hidden)
+            else {
                 return false;
             };
             if launcher == Launcher::Thrown {
@@ -329,6 +338,46 @@ pub(super) mod tests {
                 assert!(!nocks(&mut archer, now), "{died_at}");
             }
         }
+    }
+
+    #[test]
+    fn auras_make_bows_faster() {
+        let speed = |haste| {
+            let world = Arc::new(World::new());
+            let _archer = archer(&world);
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.details.traits.aura.haste = haste;
+            drop(state);
+            world.expire(RELOADING);
+            match forward(&world) {
+                Some(Forward::Reload(speed)) => speed,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(speed(10.0) > speed(0.0));
+    }
+
+    #[test]
+    fn auras_bring_bows_into_the_hand_sooner() {
+        let seconds = |haste| {
+            let world = Arc::new(World::new());
+            let archer = enter(&world, 1);
+            archer.change_stance(0.0, CombatMode::MELEE);
+            let mut state = world.lock();
+            let traits = &mut state.sessions.get_mut(&1).unwrap().details.traits;
+            traits.aura.haste = haste;
+            let quickness = traits.attributes[QUICKNESS];
+            drop(state);
+            let bow = worn(0x8000_0001, TRAINING_SHORTBOW, EquipMask::MISSILE_WEAPON);
+            let time = bow.stack.definition.weapon_time.unwrap() - haste as u32;
+            let arrows = worn(ARROWS, TRAINING_ARROW, EquipMask::AMMUNITION);
+            let seconds = archer.change_hands(5.0, &[bow, arrows]).unwrap();
+            (seconds, Launcher::Bow.load(quickness, time).1)
+        };
+        let [(slow, loads_slowly), (fast, loads_fast)] = [0.0, 10.0].map(seconds);
+        assert!(fast < slow);
+        assert!((slow - fast - (loads_slowly - loads_fast)).abs() < 1e-9);
     }
 
     /// Healing and crafting have gestures of their own, which end other poses.
