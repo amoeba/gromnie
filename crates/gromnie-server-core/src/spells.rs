@@ -125,7 +125,18 @@ pub(crate) enum SpellEffect {
     TieLifestone = 11,
     /// Takes the caster to the lifestone that they're tied to.
     RecallLifestone = 12,
+    /// Ties the caster to a portal. They can have two such ties.
+    TieFirstPortal = 13,
+    TieSecondPortal = 14,
+    /// Takes the caster to where the portal of that tie leads.
+    RecallFirstPortal = 15,
+    RecallSecondPortal = 16,
+    /// Takes the caster to where the portal leads that they went through last.
+    RecallLastPortal = 17,
 }
+
+/// The number of the last `SpellEffect`.
+pub(crate) const LAST_EFFECT: u32 = SpellEffect::RecallLastPortal as u32;
 
 /// `AttribDownRed`, `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
@@ -172,7 +183,21 @@ impl SpellEffect {
     pub(crate) fn is_for_self(self) -> bool {
         matches!(
             self,
-            Self::RestoreSelf | Self::EnchantSelf | Self::MoveOwn | Self::RecallLifestone
+            Self::RestoreSelf
+                | Self::EnchantSelf
+                | Self::MoveOwn
+                | Self::RecallLifestone
+                | Self::RecallFirstPortal
+                | Self::RecallSecondPortal
+                | Self::RecallLastPortal
+        )
+    }
+
+    /// Whether it ties the caster to its target.
+    pub(crate) fn is_tie(self) -> bool {
+        matches!(
+            self,
+            Self::TieLifestone | Self::TieFirstPortal | Self::TieSecondPortal
         )
     }
 
@@ -187,7 +212,8 @@ impl SpellRecord {
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         use SpellEffect::{
             Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
-            RecallLifestone, RestoreOther, RestoreSelf, StrengthenOther, TieLifestone,
+            RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
+            RestoreSelf, StrengthenOther, TieFirstPortal, TieLifestone, TieSecondPortal,
         };
         let effects = [
             RestoreSelf,
@@ -201,6 +227,11 @@ impl SpellRecord {
             StrengthenOther,
             TieLifestone,
             RecallLifestone,
+            TieFirstPortal,
+            TieSecondPortal,
+            RecallFirstPortal,
+            RecallSecondPortal,
+            RecallLastPortal,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -216,7 +247,9 @@ impl SpellRecord {
             EnchantOther => self.change().works_on_monsters() && self.lasts > 0,
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
-            Harm | DrainHealth | TieLifestone | RecallLifestone => true,
+            Harm | DrainHealth => true,
+            TieLifestone | TieFirstPortal | TieSecondPortal => true,
+            RecallLifestone | RecallFirstPortal | RecallSecondPortal | RecallLastPortal => true,
             DrainStamina => false,
         };
         // Nobody has the components for others.
@@ -435,11 +468,11 @@ impl Spellbook {
 /// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II and Drain Stamina Other I: only monsters cast that and the two bolts, and only items
-/// have the others. The two about lifestones have no level in their names, but are as hard as those
-/// of level III.
+/// have the others. The ties and recalls have no level in their names, but take what those of
+/// level III take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 45] {
+pub fn temporary() -> [SpellRecord; 50] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -481,6 +514,11 @@ pub fn temporary() -> [SpellRecord; 45] {
         (3, "Weakness Other I", Creature, Trained),
         (2644, "Lifestone Tie", Item, Trained),
         (1635, "Lifestone Recall", Item, Trained),
+        (2645, "Portal Recall", Item, Trained),
+        (47, "Primary Portal Tie", Item, Trained),
+        (2646, "Secondary Portal Tie", Item, Trained),
+        (48, "Primary Portal Recall", Item, Trained),
+        (2647, "Secondary Portal Recall", Item, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
         (1328, "Strength Self II", Creature, Trained),
         (1350, "Endurance Self II", Creature, Trained),
@@ -529,8 +567,8 @@ pub fn temporary() -> [SpellRecord; 45] {
 /// The bolts of level II have the times of level I, as none can learn them. Monsters don't make
 /// the gesture that players make first.
 ///
-/// The times of Lifestone Tie are from the captured spells that tied someone to a lifestone (9) or
-/// a portal (59), and those of Lifestone Recall from 2,366 that took someone to either.
+/// The times of the ties are from the captured spells that tied someone to a lifestone (9) or a
+/// portal (59), and those of the recalls from 2,366 that took someone somewhere.
 ///
 /// Those of the spells for other players are from fewer than ten casts of Heal Other I, 4 of Armor
 /// Other I, and 46 of any level with the gesture of Invulnerability Other I.
@@ -541,8 +579,9 @@ pub fn temporary() -> [SpellRecord; 45] {
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
-        Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn, RecallLifestone,
-        RestoreOther, RestoreSelf, StrengthenOther, TieLifestone,
+        Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
+        RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther,
+        RestoreSelf, StrengthenOther, TieFirstPortal, TieLifestone, TieSecondPortal,
     };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
@@ -685,22 +724,31 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         recovers: times[1],
         ..spell
     };
-    // What the spells that have to do with where the caster comes back have in common. They're as
-    // hard as others of level III.
-    let traveling =
-        |effect: SpellEffect, words: &str, gesture: Command, times: [f32; 2], spell| SpellRecord {
-            effect: effect as u32,
-            mana: 50,
-            loss: 0.25,
-            scarab: 3,
-            power: 100,
-            words: words.into(),
-            gesture: gesture as u32,
-            lands: times[0],
-            recovers: times[1],
-            script: ATTRIBUTE_UP_BLUE,
-            ..spell
-        };
+    // What ties and recalls have in common.
+    let traveling = |effect: SpellEffect, words: &str, spell| SpellRecord {
+        effect: effect as u32,
+        mana: 50,
+        loss: 0.25,
+        scarab: 3,
+        power: 100,
+        words: words.into(),
+        script: ATTRIBUTE_UP_PURPLE,
+        ..spell
+    };
+    let tying = |effect, words, spell| SpellRecord {
+        power: 150,
+        range: 30.0,
+        gesture: Command::MagicPortal as u32,
+        lands: 0.38,
+        recovers: 1.38,
+        ..traveling(effect, words, spell)
+    };
+    let recalling = |effect, words, spell| SpellRecord {
+        gesture: Command::MagicSelfHead as u32,
+        lands: 0.43,
+        recovers: 1.09,
+        ..traveling(effect, words, spell)
+    };
     let like = |id| SpellRecord {
         id: spell.id,
         ..castable(SpellRecord {
@@ -966,22 +1014,20 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             ..spell
         },
         2644 => SpellRecord {
+            power: 100,
             range: 10.0,
-            ..traveling(
-                TieLifestone,
-                "Quavosh Thiguz",
-                Command::MagicPortal,
-                [0.38, 1.38],
-                spell,
-            )
+            script: ATTRIBUTE_UP_BLUE,
+            ..tying(TieLifestone, "Quavosh Thiguz", spell)
         },
-        1635 => traveling(
-            RecallLifestone,
-            "Shurov Thiguz",
-            Command::MagicSelfHead,
-            [0.43, 1.09],
-            spell,
-        ),
+        1635 => SpellRecord {
+            script: ATTRIBUTE_UP_BLUE,
+            ..recalling(RecallLifestone, "Shurov Thiguz", spell)
+        },
+        47 => tying(TieFirstPortal, "Quavosh Thiloi", spell),
+        2646 => tying(TieSecondPortal, "Quavosh Thiril", spell),
+        48 => recalling(RecallFirstPortal, "Shurov Thiloi", spell),
+        2647 => recalling(RecallSecondPortal, "Shurov Thiril", spell),
+        2645 => recalling(RecallLastPortal, "Shurov Thipaj", spell),
         27 => throwing(1499, "Zojak Quaguz", spell),
         28 => SpellRecord {
             loss: 0.01,
@@ -1053,10 +1099,7 @@ const COLUMNS: [(&str, Column); 29] = [
         ),
     ),
     ("place", Column::Number(0, u32::MAX)),
-    (
-        "effect",
-        Column::Number(0, SpellEffect::RecallLifestone as u32),
-    ),
+    ("effect", Column::Number(0, LAST_EFFECT)),
     ("mana", ANY),
     ("loss", Column::Real(0, 1)),
     ("scarab", ANY),

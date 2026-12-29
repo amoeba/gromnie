@@ -1681,6 +1681,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("monster_definitions", "war_magic"),
         ("spells", "loss"),
         ("spells", "scarab"),
+        ("portal_definitions", "restrictions"),
         ("monster_definitions", "falls_for"),
         ("monster_definitions", "idles_every"),
         ("monster_definitions", "coordination"),
@@ -1717,6 +1718,25 @@ fn a_world_database_from_before_lifestones_is_refused() {
     ] {
         dir.execute_in("world.db", change).unwrap();
     }
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("world database"), "{error}");
+}
+
+/// The table refuses spells about portals.
+#[test]
+fn a_world_database_from_before_portal_ties_is_refused() {
+    let dir = TempDir::new("no-portal-ties");
+    drop(dir.open());
+    let world = rusqlite::Connection::open(dir.0.join("world.db")).unwrap();
+    let find = "SELECT sql FROM sqlite_master WHERE name = 'spells'";
+    let schema: String = world.query_row(find, [], |row| row.get(0)).unwrap();
+    let old = schema.replace("effect BETWEEN 0 AND 17", "effect BETWEEN 0 AND 12");
+    assert_ne!(old, schema);
+    world.execute_batch("DROP TABLE spells").unwrap();
+    world.execute_batch(&old).unwrap();
+    drop(world);
     let Err(error) = SqliteStore::open_file(&dir.0) else {
         panic!("opened it");
     };

@@ -4,7 +4,7 @@
 //! `portal_definitions` and `portal_placements`. The server reads them once, so
 //! changes need a restart.
 
-use asheron_rs::enums::WeenieError;
+use asheron_rs::enums::{PortalBitmask, WeenieError};
 use serde::Deserialize;
 
 use crate::appearance::HeritageBody;
@@ -56,6 +56,9 @@ pub struct PortalRecord {
     /// The levels that a player can have to pass. 0 for no limit.
     pub min_level: u32,
     pub max_level: u32,
+    /// What it doesn't allow, as the bits of `PortalBitmask`. Clients show that. The server
+    /// itself only knows `NoRecall` so far, which also keeps players from tying to it.
+    pub restrictions: u32,
     /// What it looks like: one of `SETUPS`.
     pub setup: u32,
     /// Where it leads: as for its own place below.
@@ -86,6 +89,7 @@ pub(crate) struct Portal {
     pub(crate) leads_to: String,
     pub(crate) min_level: u32,
     pub(crate) max_level: u32,
+    pub(crate) restrictions: u32,
     pub(crate) setup: u32,
     pub(crate) destination: Position,
     pub(crate) position: Position,
@@ -114,6 +118,7 @@ impl PortalRecord {
             leads_to: self.leads_to,
             min_level: self.min_level,
             max_level: self.max_level,
+            restrictions: self.restrictions,
             setup: self.setup,
             destination,
             position,
@@ -141,6 +146,11 @@ impl Portal {
         } else {
             None
         }
+    }
+
+    /// Whether spells can tie someone to it, and take them where it leads.
+    pub(crate) fn can_be_recalled(&self) -> bool {
+        self.restrictions & PortalBitmask::NoRecall as u32 == 0
     }
 
     /// Whether someone who went this way came to touch the portal. Whoever did
@@ -195,6 +205,8 @@ fn height_in(jump: &Jump, from: &Position, [east, north]: [f64; 2]) -> Option<f6
 /// last client's (see the test in `fixtures`), and for the way in: nobody knows
 /// where it stood, so the place in Holtburg is this server's own choice.
 ///
+/// The restrictions of all four are from ACE-World.
+///
 /// TODO: These are temporary, until there's data for all of them.
 pub fn temporary() -> [PortalRecord; 4] {
     let cave = PortalRecord {
@@ -205,6 +217,7 @@ pub fn temporary() -> [PortalRecord; 4] {
         leads_to: "Cave of Alabree".into(),
         min_level: 1,
         max_level: 20,
+        restrictions: PortalBitmask::Unrestricted as u32,
         setup: 0x0200_05D2,
         to_cell: 0x0162_01D1,
         to_x: 60.0,
@@ -227,6 +240,7 @@ pub fn temporary() -> [PortalRecord; 4] {
         leads_to: "Surface (41.8N, 32.0E).".into(),
         min_level: 0,
         max_level: 0,
+        restrictions: PortalBitmask::Unrestricted as u32,
         setup: 0x0200_01B3,
         to_cell: 0xA7B3_001E,
         to_x: 92.3,
@@ -241,6 +255,7 @@ pub fn temporary() -> [PortalRecord; 4] {
         qw: -std::f32::consts::FRAC_1_SQRT_2,
         qz: -std::f32::consts::FRAC_1_SQRT_2,
     };
+    let no_summoning = PortalBitmask::Unrestricted as u32 | PortalBitmask::NoSummon as u32;
     let hotel = PortalRecord {
         id: 0x7A9B_4F00,
         class: 6827,
@@ -249,6 +264,7 @@ pub fn temporary() -> [PortalRecord; 4] {
         leads_to: String::new(),
         min_level: 0,
         max_level: 0,
+        restrictions: no_summoning,
         setup: 0x0200_01B3,
         to_cell: 0x018A_0273,
         to_x: 120.0,
@@ -268,6 +284,7 @@ pub fn temporary() -> [PortalRecord; 4] {
         class: 22760,
         name: "Surface".into(),
         leads_to: "Surface (88.8N, 0.1E).".into(),
+        restrictions: no_summoning | PortalBitmask::NoRecall as u32,
         to_cell: 0x7FEE_0024,
         to_x: 102.3,
         to_y: 73.5,
@@ -286,13 +303,14 @@ pub fn temporary() -> [PortalRecord; 4] {
 }
 
 /// The columns of `portal_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 13] = [
+const DEFINITIONS: [(&str, Column); 14] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("description", Column::Text),
     ("leads_to", Column::Text),
     ("min_level", ANY),
     ("max_level", ANY),
+    ("restrictions", ANY),
     ("setup", ANY),
     ("to_cell", ANY),
     ("to_x", LENGTH),
@@ -311,11 +329,12 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let definitions = portals.each_ref().map(|portal| {
         let texts = [&portal.name, &portal.description, &portal.leads_to];
         format!(
-            "{}, {}, {}, {}, {}, {}, {}",
+            "{}, {}, {}, {}, {}, {}, {}, {}",
             portal.class,
             texts.map(|t| text(t)).join(", "),
             portal.min_level,
             portal.max_level,
+            portal.restrictions,
             portal.setup,
             portal.to_cell,
             place([

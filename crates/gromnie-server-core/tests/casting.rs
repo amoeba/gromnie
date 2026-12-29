@@ -37,6 +37,7 @@ use gromnie_server_core::enchantments::Enchantments;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
+use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::skills;
 use gromnie_server_core::spells::SpellRecord;
 use gromnie_server_core::store::{MemoryStore, Played, Store};
@@ -98,6 +99,11 @@ const INVULNERABILITY_OTHER: u32 = 17;
 const ARMOR_OTHER: u32 = 23;
 const LIFESTONE_TIE: u32 = 2644;
 const LIFESTONE_RECALL: u32 = 1635;
+const PRIMARY_TIE: u32 = 47;
+const PRIMARY_RECALL: u32 = 48;
+const SECONDARY_TIE: u32 = 2646;
+const SECONDARY_RECALL: u32 = 2647;
+const PORTAL_RECALL: u32 = 2645;
 /// Mana Conversion Mastery Self I, which nobody can cast yet.
 const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -440,6 +446,11 @@ fn wizard() -> CharacterStats {
         WEAKNESS,
         LIFESTONE_TIE,
         LIFESTONE_RECALL,
+        PRIMARY_TIE,
+        PRIMARY_RECALL,
+        SECONDARY_TIE,
+        SECONDARY_RECALL,
+        PORTAL_RECALL,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -3711,4 +3722,399 @@ async fn whoever_puts_the_wand_away_first_does_not_make_the_gesture() {
     let gesture = Gesture(me, Command::MagicSelfHead);
     assert!(!told.contains(&gesture), "{told:?}");
     assert!(told.contains(&Error(WeenieError::YourSpellFizzled)));
+}
+
+/// The way into the Cave of Alabree, out of it, into Hotel Swank and out of that. They stand
+/// this far north of where players arrive, so that nobody has to turn to them.
+fn portal(class: u32, north: f32) -> PortalRecord {
+    let mut portals = portals::temporary().into_iter();
+    let portal = portals.find(|portal| portal.class == class).unwrap();
+    let [x, y, z] = SPAWN;
+    PortalRecord {
+        cell: SPAWN_CELL,
+        x,
+        y: y + north,
+        z,
+        ..portal
+    }
+}
+
+const CAVE: u32 = 4937;
+const SURFACE: u32 = 4938;
+const HOTEL: u32 = 6827;
+/// Nobody can tie to this one or recall to it.
+const WAY_OUT: u32 = 22760;
+/// Where the Cave of Alabree's portal leads.
+const IN_CAVE: (u32, [f32; 3], [f32; 2]) = (0x0162_01D1, [60.0, -10.0, 12.0], [0.0, -1.0]);
+const IN_CAVE_CELL: u32 = IN_CAVE.0;
+
+impl Mage {
+    /// Ready to cast spells near these portals.
+    async fn near(portals: &[PortalRecord]) -> Self {
+        let store = MemoryStore::new()
+            .with_portals(portals.to_vec())
+            .with_fixtures(fixtures::temporary());
+        let mut mage = Self::lossless(traveler(), store).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        mage
+    }
+
+    /// The same, but tied to something already.
+    async fn tied(portals: &[PortalRecord], ties: Ties) -> Self {
+        let mut mage = Self::near(portals).await;
+        let me = mage.me;
+        drop(mage.ari);
+        let played = Played {
+            ties: Some(ties),
+            ..Played::default()
+        };
+        let store = &mage.test.store.inner;
+        store.save_played(me, played).await.unwrap();
+        let restarted = Server::with_store(mage.test.store.clone());
+        mage.ari = restarted.enter("alice", me).await;
+        mage.test.server = restarted;
+        mage.ari.send(loaded()).await;
+        mage.ari.send(stand_at(1, SPAWN)).await;
+        mage.ari.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        mage
+    }
+
+    /// Cast this and wait until nothing more comes of it.
+    async fn cast_all(&mut self, spell: u32, target: u32) -> Vec<Received> {
+        let mut received = self.ari.send(cast(spell, target)).await;
+        while self.ari.conn.wakes_in().is_some() {
+            received.extend(self.ari.wake().await);
+        }
+        received
+    }
+
+    /// What it says about ties once it's stored.
+    async fn ties(&self) -> Option<Ties> {
+        let store = &self.test.store.inner;
+        let stored = store.save_played(self.me, Played::default()).await;
+        stored.unwrap().ties
+    }
+}
+
+/// The words, the gestures, the times, the order and the error, which says that it worked,
+/// are those of 59 captured casts.
+#[tokio::test]
+async fn portal_ties_link_the_caster_to_a_portal() {
+    assert_eq!(WeenieError::YouSuccessfullyLinkWithPortal as u32, 0x4A1);
+    for (spell, words, portals) in [
+        (PRIMARY_TIE, "Quavosh Thiloi", [Some(CAVE), None]),
+        (SECONDARY_TIE, "Quavosh Thiril", [None, Some(CAVE)]),
+    ] {
+        let cave = portal(CAVE, 10.0);
+        let mut mage = Mage::near(std::slice::from_ref(&cave)).await;
+        let me = mage.me;
+        let begins = [
+            Words(me, words.into()),
+            Gesture(me, Command::MagicPowerUp04),
+        ];
+        assert_eq!(mage.cast(spell, cave.id).await, begins);
+        let ties = [Gesture(me, Command::MagicPortal)];
+        assert_eq!(mage.wait(1.07).await, ties);
+        let worked = [
+            Vital(CurVitalId::CurrentMana, 450),
+            Error(WeenieError::YouSuccessfullyLinkWithPortal),
+            Stands(me, StanceMode::Magic),
+            Effect(me, 0x10, 0.4),
+        ];
+        assert_eq!(mage.wait(0.38).await, worked);
+        assert_eq!(mage.wait(1.38).await, [Done(WeenieError::None)]);
+        let ties = Ties {
+            portals,
+            ..Ties::default()
+        };
+        assert_eq!(mage.ties().await, Some(ties));
+    }
+}
+
+/// Each recall leads through the portal of its own tie, as if the caster had gone into it.
+#[tokio::test]
+async fn portal_recalls_lead_to_where_the_tied_portal_leads() {
+    let portals = [portal(CAVE, 10.0), portal(SURFACE, 14.0)];
+    let [cave, surface] = &portals;
+    let out = (surface.to_cell, [surface.to_x, surface.to_y, surface.to_z]);
+    for (spell, words, to) in [
+        (PRIMARY_RECALL, "Shurov Thiloi", (IN_CAVE.0, IN_CAVE.1)),
+        (SECONDARY_RECALL, "Shurov Thiril", out),
+    ] {
+        let mut mage = Mage::near(&portals).await;
+        let me = mage.me;
+        mage.cast_all(PRIMARY_TIE, cave.id).await;
+        mage.cast_all(SECONDARY_TIE, surface.id).await;
+        let begins = [
+            Words(me, words.into()),
+            Gesture(me, Command::MagicPowerUp04),
+        ];
+        assert_eq!(mage.cast(spell, me).await, begins);
+        assert_eq!(mage.wait(1.07).await, [Gesture(me, Command::MagicSelfHead)]);
+        let worked = [
+            Vital(CurVitalId::CurrentMana, 350),
+            Effect(me, 0x10, 0.4),
+            Effect(me, HIDE, 1.0),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.wait(0.43).await, worked);
+        assert_eq!(mage.wait(1.09).await, [Done(WeenieError::None)]);
+        let (cell, place, heading) = arrival(&mage.ari.wake().await).expect("they're still here");
+        assert_eq!((cell, place), to);
+        if cell == IN_CAVE_CELL {
+            assert_eq!(heading, IN_CAVE.2);
+        }
+        // Recalling isn't going through a portal, so it's not the last one.
+        assert_eq!(mage.ties().await.unwrap().last_portal, None);
+    }
+}
+
+/// One tie replaces only the same one.
+#[tokio::test]
+async fn each_tie_is_kept_on_its_own() {
+    let portals = [portal(CAVE, 10.0), portal(SURFACE, 14.0)];
+    let mut mage = Mage::near(&portals).await;
+    mage.cast_all(LIFESTONE_TIE, LIFESTONE).await;
+    mage.cast_all(PRIMARY_TIE, portals[0].id).await;
+    mage.cast_all(SECONDARY_TIE, portals[0].id).await;
+    mage.cast_all(PRIMARY_TIE, portals[1].id).await;
+    let ties = Ties {
+        lifestone: Some(LIFESTONE),
+        portals: [Some(SURFACE), Some(CAVE)],
+        last_portal: None,
+    };
+    assert_eq!(mage.ties().await, Some(ties));
+}
+
+/// The client says that it takes them to "the last recallable portal the caster traveled
+/// through".
+#[tokio::test]
+async fn portal_recall_leads_through_the_last_portal_again() {
+    let mut mage = Mage::near(&[portal(CAVE, 6.0)]).await;
+    let me = mage.me;
+    let mut received = Vec::new();
+    for (number, north) in [(2, 3.0), (3, 6.0)] {
+        mage.test.server.wait(2);
+        let [x, y, z] = SPAWN;
+        received.extend(mage.ari.send(stand_at(number, [x, y + north, z])).await);
+    }
+    assert_eq!(arrival(&received).unwrap().0, IN_CAVE_CELL);
+    mage.ari.send(loaded()).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let received = mage.cast_all(PORTAL_RECALL, me).await;
+    assert!(answers(&received).contains(&Words(me, "Shurov Thipaj".into())));
+    assert_eq!(arrival(&received), Some(IN_CAVE));
+
+    // It's kept across logins.
+    mage.ari.log_off().await;
+    assert_eq!(mage.ties().await.unwrap().last_portal, Some(CAVE));
+}
+
+#[tokio::test]
+async fn a_portal_that_nobody_can_recall_to_is_not_the_last_one() {
+    let ties = Ties {
+        last_portal: Some(CAVE),
+        ..Ties::default()
+    };
+    let mut way_out = portal(WAY_OUT, 3.0);
+    let [cave, ..] = portals::temporary();
+    // It leads to where they stood, so that they can go on.
+    let [x, y, z] = SPAWN;
+    (way_out.to_cell, way_out.to_x, way_out.to_y, way_out.to_z) = (SPAWN_CELL, x, y - 5.0, z);
+    let mut mage = Mage::tied(&[cave, way_out.clone()], ties).await;
+    mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+    let used = action(GameAction::InventoryUseEvent, &[way_out.id]);
+    let mut received = mage.ari.send(used).await;
+    while mage.ari.conn.wakes_in().is_some() {
+        received.extend(mage.ari.wake().await);
+    }
+    assert_eq!(arrival(&received).unwrap().0, SPAWN_CELL);
+    mage.ari.send(loaded()).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let received = mage.cast_all(PORTAL_RECALL, mage.me).await;
+    assert_eq!(arrival(&received), Some(IN_CAVE));
+}
+
+/// In the captures, each of these came twice when a tie failed, once the spell worked
+/// otherwise, and nothing else came with it.
+#[tokio::test]
+async fn some_portals_cannot_be_tied_to() {
+    assert_eq!(WeenieError::YouCannotLinkToThatPortal as u32, 0x43D);
+    assert_eq!(
+        WeenieError::YouAreNotPowerfulEnoughToUsePortal as u32,
+        0x4AB
+    );
+    let hard = |class| PortalRecord {
+        min_level: 100,
+        ..portal(class, 10.0)
+    };
+    for (portal, error) in [
+        (
+            portal(WAY_OUT, 10.0),
+            WeenieError::YouCannotLinkToThatPortal,
+        ),
+        (hard(CAVE), WeenieError::YouAreNotPowerfulEnoughToUsePortal),
+        // The level comes first, and alone. ACE also says the other.
+        (
+            hard(WAY_OUT),
+            WeenieError::YouAreNotPowerfulEnoughToUsePortal,
+        ),
+    ] {
+        let mut mage = Mage::near(std::slice::from_ref(&portal)).await;
+        let me = mage.me;
+        mage.cast(PRIMARY_TIE, portal.id).await;
+        mage.wait(1.07).await;
+        let refused = [
+            Vital(CurVitalId::CurrentMana, 450),
+            Error(error),
+            Stands(me, StanceMode::Magic),
+            Effect(me, 0x10, 0.4),
+        ];
+        assert_eq!(mage.wait(0.38).await, refused);
+        assert_eq!(mage.wait(1.38).await, [Done(WeenieError::None)]);
+        let ties = mage.ties().await.unwrap_or_default();
+        assert_eq!(ties, Ties::default());
+    }
+}
+
+/// The way into Hotel Swank only keeps others from summoning it.
+#[tokio::test]
+async fn a_portal_that_nobody_can_summon_can_be_tied_to() {
+    let hotel = portal(HOTEL, 10.0);
+    let mut mage = Mage::near(std::slice::from_ref(&hotel)).await;
+    mage.cast_all(PRIMARY_TIE, hotel.id).await;
+    let received = mage.cast_all(PRIMARY_RECALL, mage.me).await;
+    assert_eq!(arrival(&received).unwrap().0, hotel.to_cell);
+}
+
+/// Without a tie, that's from the captures, and so is the order. The rest is as in ACE.
+#[tokio::test]
+async fn some_portals_cannot_be_recalled_to() {
+    assert_eq!(WeenieError::YouMustLinkToPortalToRecall as u32, 0x4A3);
+    assert_eq!(WeenieError::YouCannotRecallPortal as u32, 0x4AD);
+    let hard = PortalRecord {
+        min_level: 100,
+        ..portal(CAVE, 10.0)
+    };
+    let portals = [hard, portal(WAY_OUT, 14.0)];
+    for (class, error) in [
+        (None, WeenieError::YouMustLinkToPortalToRecall),
+        (Some(WAY_OUT), WeenieError::YouCannotRecallPortal),
+        // The operator removed it.
+        (Some(1), WeenieError::YouCannotRecallPortal),
+        (Some(CAVE), WeenieError::YouAreNotPowerfulEnoughToUsePortal),
+    ] {
+        for (spell, ties) in [
+            (PRIMARY_RECALL, ([class, None], None)),
+            (SECONDARY_RECALL, ([None, class], None)),
+            (PORTAL_RECALL, ([None, None], class)),
+        ] {
+            let ties = Ties {
+                lifestone: Some(LIFESTONE),
+                portals: ties.0,
+                last_portal: ties.1,
+            };
+            let mut mage = Mage::tied(&portals, ties).await;
+            let me = mage.me;
+            mage.cast(spell, me).await;
+            mage.wait(1.07).await;
+            let told = mage.wait(0.43).await;
+            let refused = [
+                Error(error.clone()),
+                Effect(me, 0x10, 0.4),
+                Stands(me, StanceMode::Magic),
+            ];
+            assert!(matches!(told[0], Vital(CurVitalId::CurrentMana, _)));
+            assert_eq!(told[1..], refused);
+            assert_eq!(mage.wait(1.09).await, [Done(WeenieError::None)]);
+            assert_eq!(mage.ari.conn.wakes_in(), None);
+        }
+    }
+}
+
+/// As in ACE.
+#[tokio::test]
+async fn nobody_ties_to_a_portal_after_a_fight_with_a_player() {
+    let free = spells(|spell| (spell.loss, spell.mana) = (0.0, 0));
+    let cave = portal(CAVE, 10.0);
+    let store = MemoryStore::new()
+        .with_spells(free)
+        .with_portals(vec![cave.clone()]);
+    let (mut mage, _bo, id) = Mage::facing_bo_in(store, healthy(500), true).await;
+    let me = mage.me;
+    mage.cast_all(HARM_OTHER, id).await;
+    for (spell, target) in [
+        (PRIMARY_TIE, cave.id),
+        (SECONDARY_TIE, cave.id),
+        (PRIMARY_RECALL, me),
+        (SECONDARY_RECALL, me),
+        (PORTAL_RECALL, me),
+    ] {
+        let told = answers(&mage.cast_all(spell, target).await);
+        let refused = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        let errors: Vec<_> = told.iter().filter(|it| matches!(it, Error(_))).collect();
+        assert_eq!(errors, [&refused], "{spell}");
+        assert!(told.contains(&Effect(me, 0x10, 0.4)), "{told:?}");
+    }
+    assert_eq!(mage.ties().await.unwrap_or_default(), Ties::default());
+}
+
+#[tokio::test]
+async fn ties_are_only_for_what_they_are_about() {
+    let monster = dummy();
+    let store = MemoryStore::new()
+        .with_portals(vec![portal(CAVE, 10.0)])
+        .with_fixtures(fixtures::temporary())
+        .with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::lossless(traveler(), store).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let me = mage.me;
+    let cave = portal(CAVE, 10.0).id;
+    for (spell, target, text) in [
+        (
+            LIFESTONE_TIE,
+            cave,
+            "Lifestone Tie cannot be cast on Cave of Alabree.",
+        ),
+        (
+            PRIMARY_TIE,
+            LIFESTONE,
+            "Primary Portal Tie cannot be cast on Life Stone.",
+        ),
+        (
+            SECONDARY_TIE,
+            monster.id,
+            "Secondary Portal Tie cannot be cast on Drudge Skulker.",
+        ),
+        (PRIMARY_TIE, me, "Primary Portal Tie cannot be cast on Ari."),
+    ] {
+        let wrong = [Status(text.into()), Done(WeenieError::None)];
+        assert_eq!(mage.cast(spell, target).await, wrong);
+    }
+}
+
+/// Skill doesn't help: it's 30 m for everyone.
+#[tokio::test]
+async fn portals_can_be_tied_to_from_30_m() {
+    for (north, is_near) in [(29.5, true), (30.5, false)] {
+        let cave = portal(CAVE, north);
+        let mut mage = Mage::near(std::slice::from_ref(&cave)).await;
+        let told = mage.cast(PRIMARY_TIE, cave.id).await;
+        let too_far = [Done(WeenieError::MissileOutOfRange)];
+        assert_eq!(told != too_far, is_near, "{told:?}");
+        assert_eq!(mage.ari.conn.wakes_in().is_some(), is_near);
+    }
+}
+
+/// They look at the portal when the spell begins, as with other targets.
+#[tokio::test]
+async fn casters_turn_to_the_portal() {
+    let cave = portal(CAVE, -5.0);
+    let mut mage = Mage::near(std::slice::from_ref(&cave)).await;
+    let me = mage.me;
+    assert_eq!(mage.cast(PRIMARY_TIE, cave.id).await, [Turns(me, cave.id)]);
+    let told = mage.wait(std::f64::consts::PI / 1.5).await;
+    assert!(told.contains(&Gesture(me, Command::MagicPowerUp04)));
 }
