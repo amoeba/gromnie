@@ -2,16 +2,14 @@
 //!
 //! Usage: `publish HANDLE LEVEL`
 
-use std::collections::HashMap;
-
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use atproto_client::{
     client::{Auth, DPoPAuth},
     com::atproto::repo::{PutRecordRequest, PutRecordResponse, put_record},
 };
 use atproto_identity::key::{KeyType, generate_key, to_public};
 use atproto_oauth::{
-    pkce,
+    pkce, reqwest,
     resources::pds_resources,
     workflow::{
         OAuthRequest, OAuthRequestState, TokenTypeHint, generate_state, oauth_complete, oauth_init,
@@ -20,14 +18,12 @@ use atproto_oauth::{
 };
 use chrono::{SecondsFormat, Utc};
 use gromnie_atproto_experiment::{
+    callback::wait_for_callback,
     profile::{COLLECTION, Profile, record_key, sign},
     server::{CALLBACK_PORT, Server, did, http_client, identities, scope},
 };
-use serde_json::Value;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
 use url::Url;
 
 #[tokio::main]
@@ -92,8 +88,29 @@ async fn main() -> Result<()> {
 
     let auth = Auth::DPoP(DPoPAuth {
         dpop_private_key_data: dpop_key.clone(),
-        oauth_access_token: tokens.access_token.clone(),
+        oauth_access_token: tokens.access_token,
     });
+    let published = publish(&http, &auth, &pds, &player.id, &server, level).await;
+
+    // Also if that failed, or the permission would stay.
+    let token = tokens.refresh_token.context("no refresh token")?;
+    let hint = Some(TokenTypeHint::RefreshToken);
+    let revoked = oauth_revoke(&http, &client, &dpop_key, &token, hint, &authority).await;
+    published?;
+    revoked?;
+    println!("Signed out");
+    Ok(())
+}
+
+async fn publish(
+    http: &reqwest::Client,
+    auth: &Auth,
+    pds: &str,
+    player: &str,
+    server: &Server,
+    level: u32,
+) -> Result<()> {
+    let now = Utc::now();
     let profile = Profile {
         character_id: 1342177281,
         name: "Drudge Tester".to_owned(),
@@ -104,61 +121,34 @@ async fn main() -> Result<()> {
         snapshot: now.timestamp().try_into()?,
         taken_at: now.to_rfc3339_opts(SecondsFormat::Secs, true),
     };
-    let record = sign(&profile, &player.id, &did(), &server.record_key()?)?;
-    let put = |collection: &str| PutRecordRequest {
-        repo: player.id.clone(),
-        collection: collection.to_owned(),
-        record_key: record_key(&did(), profile.character_id),
-        validate: false,
-        record: record.clone(),
-        swap_commit: None,
-        swap_record: None,
+    let put = async |collection: &str, record: Value| {
+        let request = PutRecordRequest {
+            repo: player.to_owned(),
+            collection: collection.to_owned(),
+            record_key: record_key(&did(), profile.character_id),
+            validate: false,
+            record,
+            swap_commit: None,
+            swap_record: None,
+        };
+        put_record(http, auth, pds, request).await
     };
-    match put_record::<Value>(&http, &auth, &pds, put(COLLECTION)).await? {
+
+    let record = sign(&profile, player, &did(), &server.record_key()?)?;
+    match put(COLLECTION, record).await? {
         PutRecordResponse::StrongRef { uri, .. } => println!("Published {uri}"),
         PutRecordResponse::Error(error) => bail!("couldn't publish: {error:?}"),
     }
 
-    let other = put_record::<Value>(&http, &auth, &pds, put("net.treestats.ac.other")).await;
-    ensure!(
-        !matches!(other, Ok(PutRecordResponse::StrongRef { .. })),
-        "the PDS also let the server write records of another type"
-    );
-    println!("Another type of record was refused, as it should be: {other:?}");
-
-    let token = tokens.refresh_token.context("no refresh token")?;
-    let hint = Some(TokenTypeHint::RefreshToken);
-    oauth_revoke(&http, &client, &dpop_key, &token, hint, &authority).await?;
-    println!("Signed out");
-    Ok(())
-}
-
-/// Wait for the player's browser to come back, with the `state` of this login.
-async fn wait_for_callback(listener: &TcpListener, state: &str) -> Result<HashMap<String, String>> {
-    loop {
-        let (mut stream, _) = listener.accept().await?;
-        let mut buffer = vec![0; 8192];
-        let length = stream.read(&mut buffer).await?;
-        let request = String::from_utf8_lossy(&buffer[..length]);
-        let query = request
-            .split_whitespace()
-            .nth(1)
-            .and_then(|path| Url::parse("http://localhost").ok()?.join(path).ok())
-            .filter(|url| url.path() == "/callback")
-            .map(|url| url.query_pairs().into_owned().collect::<HashMap<_, _>>())
-            .filter(|query| query.get("state").is_some_and(|found| found == state));
-        let (status, text) = match query {
-            Some(_) => ("200 OK", "Done. You can close this page."),
-            None => ("400 Bad Request", "This isn't the login that was started."),
-        };
-        let answer = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-            text.len()
-        );
-        // The browser may be gone already.
-        let _ = stream.write_all(answer.as_bytes()).await;
-        if let Some(query) = query {
-            return Ok(query);
+    let other = "net.treestats.ac.other";
+    match put(other, json!({"$type": other})).await? {
+        PutRecordResponse::Error(error) if error.error.as_deref() == Some("ScopeMissingError") => {
+            println!("The PDS refused another type of record, as it should");
+            Ok(())
+        }
+        PutRecordResponse::Error(error) => bail!("refused, but not for the scope: {error:?}"),
+        PutRecordResponse::StrongRef { uri, .. } => {
+            bail!("the PDS also let the server write {uri}. Delete that record")
         }
     }
 }

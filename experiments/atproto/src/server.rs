@@ -121,13 +121,14 @@ impl Server {
 }
 
 /// Players choose which hosts this talks to, so it refuses private addresses
-/// and redirects.
+/// and redirects. A proxy would look the addresses up itself.
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent("gromnie-atproto-experiment")
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(public_resolver()))
+        .no_proxy()
         .build()?)
 }
 
