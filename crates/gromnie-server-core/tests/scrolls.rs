@@ -644,7 +644,8 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 /// the spell and its points, or which tie it's about.
 ///
 /// All of that is from the captures. Vendors sold those up to level VI, and players found the
-/// others. Only the text of the last bolt is the client's, as nobody examined that scroll.
+/// others. Only the texts of the last bolt and of Summon Portal are the client's, as nobody examined
+/// those scrolls.
 #[rustfmt::skip]
 const HARDER: [(u32, u16, u32, u32, &str, &str); 24] = [
     (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
