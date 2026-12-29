@@ -1,4 +1,5 @@
-//! Lists the server of anyone who asks for it. `gromnie-server setup` does.
+//! Lists the server of anyone who asks for it. gromnie-server has no command
+//! for that yet.
 
 use axum::{
     Json,

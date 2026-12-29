@@ -192,7 +192,8 @@ pub struct Servers {
     database: Mutex<Connection>,
 }
 
-const COLUMNS: &str = "id, name, host, port, key";
+/// The address is NULL if another server has it now.
+const COLUMNS: &str = "id, name, COALESCE(host, ''), COALESCE(port, 0), key";
 
 fn read_row(row: &Row) -> rusqlite::Result<Server> {
     Ok(Server {
@@ -219,7 +220,8 @@ impl Servers {
         database.busy_timeout(Duration::from_secs(5))?;
         // Unlike the other files, nobody can make this one again: it says who has which DID.
         database.execute_batch(
-            "CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, name TEXT NOT NULL, same_name TEXT NOT NULL UNIQUE, host TEXT NOT NULL, port INTEGER NOT NULL, key TEXT NOT NULL UNIQUE, snapshot INTEGER NOT NULL, UNIQUE (host, port));",
+            "CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, name TEXT NOT NULL, same_name TEXT UNIQUE, host TEXT, port INTEGER, key TEXT NOT NULL UNIQUE, snapshot INTEGER NOT NULL, UNIQUE (host, port));
+            CREATE TABLE IF NOT EXISTS players (server TEXT NOT NULL, did TEXT NOT NULL, PRIMARY KEY (server, did)) WITHOUT ROWID;",
         )?;
         Ok(Self {
             built_in,
@@ -235,7 +237,8 @@ impl Servers {
     /// Those that come with this program, and then the others by name.
     pub fn all(&self) -> Result<Vec<Server>> {
         let database = self.lock();
-        let sql = format!("SELECT {COLUMNS} FROM servers ORDER BY same_name");
+        let sql =
+            format!("SELECT {COLUMNS} FROM servers WHERE host IS NOT NULL ORDER BY same_name");
         let mut query = database.prepare(&sql)?;
         let found = query.query_map([], read_row)?;
         let mut all = self.built_in.clone();
@@ -244,6 +247,13 @@ impl Servers {
     }
 
     pub fn find(&self, id: &str) -> Result<Option<Server>> {
+        let found = self.find_even_unlisted(id)?;
+        Ok(found.filter(|it| !it.host.is_empty()))
+    }
+
+    /// Also finds one whose address another server has now. It's still the same if it registers
+    /// again, but until then, only what it signed before counts.
+    pub fn find_even_unlisted(&self, id: &str) -> Result<Option<Server>> {
         if let Some(server) = self.built_in.iter().find(|it| it.id == id) {
             return Ok(Some(server.clone()));
         }
@@ -279,6 +289,20 @@ impl Servers {
         })
     }
 
+    /// Remember that someone wants to play there.
+    pub fn add_player(&self, server: &Server, did: &str) -> Result<()> {
+        let sql = "INSERT OR IGNORE INTO players VALUES (?1, ?2)";
+        self.lock().execute(sql, [&server.id, did])?;
+        Ok(())
+    }
+
+    /// Whether someone wanted to play there. The servers that come with this program are
+    /// trusted to say so themselves.
+    pub fn has_player(&self, server: &Server, did: &str) -> Result<bool> {
+        let sql = "SELECT 1 FROM players WHERE server = ?1 AND did = ?2";
+        Ok(server.is_built_in || self.lock().prepare(sql)?.exists([&server.id, did])?)
+    }
+
     /// Whether `key` could be registered like this, and whether it has to show that it's at
     /// this address. Changes nothing.
     pub fn needs_challenge(
@@ -297,7 +321,8 @@ impl Servers {
         let database = self.lock();
         let sql = "SELECT host, port, snapshot FROM servers WHERE key = ?1";
         let known = database.query_row(sql, [&key], |row| {
-            let columns: (String, u16, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let columns: (Option<String>, Option<u16>, i64) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
             Ok(columns)
         });
         let known = known.optional()?;
@@ -312,12 +337,15 @@ impl Servers {
         if database.prepare(sql)?.exists(taken)? {
             return because("another server has that name");
         }
-        Ok(known.is_none_or(|(host, port, _)| !is_there(&host, port)))
+        Ok(match known {
+            Some((Some(host), Some(port), _)) => !is_there(&host, port),
+            _ => true,
+        })
     }
 
     /// Add a server, or change it. `was_challenged` is whether it showed that it's at its
-    /// address. Another server that had this address is gone: its operator lost the key, or someone else has the address
-    /// now.
+    /// address. Another server that had this address isn't listed anymore: its operator lost
+    /// the key, or someone else has the address now.
     pub fn save(
         &self,
         registration: &Registration,
@@ -331,7 +359,7 @@ impl Servers {
             name, host, port, ..
         } = registration;
         // Any of this can have changed since `needs_challenge`.
-        let sql = "SELECT host = ?2 AND port = ?3, snapshot < ?4 FROM servers WHERE key = ?1";
+        let sql = "SELECT COALESCE(host = ?2 AND port = ?3, 0), snapshot < ?4 FROM servers WHERE key = ?1";
         let snapshot = i64::try_from(registration.snapshot)?;
         let known = change.query_row(sql, (&key, host, port, snapshot), |row| {
             let columns: (bool, bool) = (row.get(0)?, row.get(1)?);
@@ -341,7 +369,7 @@ impl Servers {
         if !is_newer || !(is_there || was_challenged) {
             return because("this server was changed at the same time, try again");
         }
-        let gone = "DELETE FROM servers WHERE host = ?1 AND port = ?2 AND key <> ?3";
+        let gone = "UPDATE servers SET same_name = NULL, host = NULL, port = NULL WHERE host = ?1 AND port = ?2 AND key <> ?3";
         change.execute(gone, (host, port, &key))?;
         let taken = "SELECT 1 FROM servers WHERE same_name = ?1 AND key <> ?2";
         if change.prepare(taken)?.exists((same_name(name), &key))? {
@@ -460,6 +488,29 @@ mod tests {
         servers.save(&first, &new, true).unwrap();
         assert!(servers.save(&renamed, &old, false).is_err());
         assert_eq!(servers.all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_server_that_lost_its_address_is_still_itself() {
+        let servers = Servers::in_memory(Vec::new()).unwrap();
+        let old = Key::generate().unwrap().public().unwrap();
+        let new = Key::generate().unwrap().public().unwrap();
+        let first = registration("A", "a.example.org", 9000);
+        let id = servers.save(&first, &old, true).unwrap().id;
+        // The name is free too.
+        assert_ne!(servers.save(&first, &new, true).unwrap().id, id);
+        assert!(servers.find(&id).unwrap().is_none());
+        // What it signed can still be checked.
+        let known = servers.find_even_unlisted(&id).unwrap().unwrap();
+        assert_eq!(known.record_key, Some(old.to_string()));
+
+        let moved = Registration {
+            snapshot: 2,
+            ..registration("B", "b.example.org", 9000)
+        };
+        assert!(servers.needs_challenge(&moved, &old).unwrap());
+        assert_eq!(servers.save(&moved, &old, true).unwrap().id, id);
+        assert_eq!(servers.all().unwrap().len(), 2);
     }
 
     #[test]

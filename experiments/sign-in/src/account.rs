@@ -123,7 +123,7 @@ pub async fn character<S: SignIn>(
         let Some(it) = found.filter(|it| !it.is_old) else {
             return Ok(None);
         };
-        let name = app.servers.find(&server)?.map(|it| it.name);
+        let name = app.servers.find_even_unlisted(&server)?.map(|it| it.name);
         let name = name.unwrap_or_else(|| server.clone());
         anyhow::Ok(it.sheet()?.map(|sheet| (it.snapshot, sheet, name)))
     };

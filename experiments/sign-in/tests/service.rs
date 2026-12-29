@@ -1249,6 +1249,16 @@ async fn register(service: &Router, key: &Key, it: Registration) -> (StatusCode,
     (answer.status, body)
 }
 
+/// Send a sheet of bob's from the server with this DID.
+async fn submit_as(service: &Router, key: &Key, server: &str, snapshot: u64) -> StatusCode {
+    let submission = Submission::sign(sheet(5), DID, server, snapshot, key).unwrap();
+    let request = Request::post("/characters").header(header::CONTENT_TYPE, "application/json");
+    let body = serde_json::to_string(&submission).unwrap();
+    send(service, request.body(Body::from(body)).unwrap())
+        .await
+        .status
+}
+
 #[tokio::test]
 async fn anyone_can_register_their_server() {
     let service = service();
@@ -1276,6 +1286,13 @@ async fn anyone_can_register_their_server() {
     let page = get(&service, &format!("/servers/{id}"), "").await.body;
     assert!(page.contains(did), "{page}");
 
+    // It could make up characters of anyone, so only its players count. It doesn't hear that.
+    allow(&service).await;
+    let answer = submit_as(&service, &key, did, now() - 10).await;
+    assert_eq!(answer, StatusCode::NO_CONTENT);
+    let page = get(&service, &format!("/servers/{id}"), "").await.body;
+    assert!(page.contains("0 public characters"), "{page}");
+
     // However a player calls it, the ticket is for its DID.
     let session = sign_in(&service, "bob.example.org").await["session"].clone();
     let address = format!("127.0.0.1:{port}");
@@ -1290,12 +1307,10 @@ async fn anyone_can_register_their_server() {
         assert!(ticket.windows(did.len()).any(|it| it == did.as_bytes()));
     }
 
-    // It sends sheets with the same key.
+    // It sends sheets with the same key. The launcher's sign-in was without the tick.
     allow(&service).await;
-    let submission = Submission::sign(sheet(5), DID, did, now(), &key).unwrap();
-    let request = Request::post("/characters").header(header::CONTENT_TYPE, "application/json");
-    let body = serde_json::to_string(&submission).unwrap();
-    send(&service, request.body(Body::from(body)).unwrap()).await;
+    let answer = submit_as(&service, &key, did, now() - 5).await;
+    assert_eq!(answer, StatusCode::NO_CONTENT);
     let page = get(&service, &format!("/servers/{id}"), "").await.body;
     assert!(page.contains("1 public character<"), "{page}");
 

@@ -491,6 +491,9 @@ async fn ticket<S: SignIn>(
         }
         app.ticket_key.sign(&ticket)
     };
+    if let Err(err) = app.servers.add_player(&server, &did) {
+        return broken("keep who plays there", &err);
+    }
     match make() {
         Ok(ticket) => {
             let server = Listed::new(&server, &app.host);

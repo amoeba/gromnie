@@ -73,14 +73,18 @@ No server can pass for another:
 - Only whoever has its key can change what's listed, or send sheets for it.
 - An address belongs to one server. To get one, a server has to be there: the site sends random
   bytes to that UDP port, and the server signs them. If there was another server at that address, it's
-  not listed anymore, since that one isn't there now.
+  not listed anymore, since that one isn't there now. It keeps its DID, and is listed again once it
+  registers with another address.
 - A name also belongs to one server. Capitals and spaces make no difference. Names can still
   look alike, so the site always shows the address too.
+- A server can only send sheets of players who got a ticket for it here at least once. Otherwise,
+  it could make up characters of anyone. The site doesn't tell the server if it ignored one.
 
 The site doesn't check who runs a server, or what it does. If an operator loses the key, they
 register again, as a new server.
 
-`POST /servers` takes a [registration](../../crates/gromnie-server-sheets/src/registration.rs): the
+gromnie-server can't register itself yet: `gromnie-server setup` comes next. `POST /servers` takes a
+[registration](../../crates/gromnie-server-sheets/src/registration.rs): the
 name, address and time, signed with the key. It returns `{"did", "ticket_key", "page"}`, or
 `{"error"}` with what to tell the operator. To change the name or address, send another one with the
 same key. The site only asks the server again if the address is new. It has to be a public IPv4
@@ -173,7 +177,7 @@ starts, and each operator needs the new public key.
 used. If that's lost, everyone has to sign in again. Deleting it signs everyone out. `visits.db`
 is the same for browsers.
 
-**Servers** that registered are in `servers.db` there. **Keep a copy of it:** if it's lost, they get
+**Servers** that registered are in `servers.db` there, and who got a ticket for which. **Keep a copy of it:** if it's lost, they get
 new DIDs when they register again. Until then, nobody can log in there
 with a ticket. Sheets from before still name the old DID, and nobody can check those anymore.
 

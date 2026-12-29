@@ -36,7 +36,7 @@ const AHEAD: u64 = 5 * 60;
 
 /// The DID document of a game server, which has no website of its own.
 pub async fn document<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Response {
-    let server = match app.servers.find(&id) {
+    let server = match app.servers.find_even_unlisted(&id) {
         Ok(server) => server,
         Err(err) => return broken("find a server", &err),
     };
@@ -309,6 +309,13 @@ pub async fn take<S: SignIn>(
     };
     if is_ahead(checked.snapshot) {
         return refuse(StatusCode::BAD_REQUEST, "the server's clock is ahead");
+    }
+    // Anyone can register a server, and could make up characters of others.
+    match app.servers.has_player(&server, &submission.did) {
+        Ok(true) => {}
+        // The server doesn't have to know that.
+        Ok(false) => return StatusCode::NO_CONTENT.into_response(),
+        Err(err) => return broken("find a player", &err),
     }
     // This goes on if the server hangs up, or a grant could be used without keeping the next.
     match tokio::spawn(publish(app, server.id, submission, checked)).await {
