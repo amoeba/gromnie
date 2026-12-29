@@ -585,7 +585,8 @@ Only the operator can hand these out. All four were like this in retail captures
 Players see "Wield requires" and what it is when they examine the item: their client makes that
 text. If they try to wield it anyway, they read "The Lugian Axe can't be wielded", without a
 reason, and the item stays where it was. That's what retail sent in all 6,429 cases, also for
-levels, which have an error of their own in ACE. An item can need up to four things, and all of
+levels, which have an error of their own in ACE. None of these was for an item that's clearly in a corpse
+or chest: gromnie-server treats those like carried ones. An item can need up to four things, and all of
 them count. In the captures, that was so for up to three.
 
 It only matters at the moment when someone puts the item on. Whoever loses what they need, such as

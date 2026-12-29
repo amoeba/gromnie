@@ -344,13 +344,18 @@ impl Inventory {
         self.after_with(planned, new_ids, &[])
     }
 
-    /// What has the items that are `ELSEWHERE`, and those after a move.
+    /// What has the items that are `ELSEWHERE`.
+    pub(crate) fn reached(&self) -> Option<u32> {
+        self.from.as_ref().map(|from| from.id)
+    }
+
+    /// The same, and those items after a move.
     pub(crate) fn elsewhere_after(
         &self,
         planned: &Move,
         new_ids: &[u32],
     ) -> Option<(u32, Vec<Item>)> {
-        let id = self.from.as_ref()?.id;
+        let id = self.reached()?;
         let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
         let there = self.items.iter();
         let there = there.filter(|item| self.is_elsewhere(item.container));

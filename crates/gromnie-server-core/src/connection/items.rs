@@ -919,7 +919,8 @@ impl Connection {
 
     /// The character can't wear or hold this. Retail had the same error for all kinds of
     /// requirements, also for levels, which isn't so in ACE. It also told the client where the
-    /// item still is.
+    /// item still is. No capture shows that for one in a corpse or chest, so it's done as for
+    /// those that the character has.
     fn build_not_wielded(
         &mut self,
         character_id: u32,
@@ -930,10 +931,13 @@ impl Connection {
         let item = inventory.items().iter().find(|item| item.id == id);
         if item.is_some_and(|item| item.container == ON_GROUND) {
             outputs.extend(self.build_item_container(id, 0));
-        } else if let Ok(item) = inventory.carried(id)
+        } else if let Some(item) = item
             && let Some(position) = inventory.position(item)
         {
-            let is_in = container_id(item.container, character_id);
+            let is_in = match item.container {
+                ELSEWHERE => inventory.reached().unwrap_or_default(),
+                container => container_id(container, character_id),
+            };
             outputs.extend(self.build_item_position(id, is_in, position, container_type(item)));
             outputs.extend(self.build_item_container(id, is_in));
         }
