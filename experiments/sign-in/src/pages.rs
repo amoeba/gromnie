@@ -1,0 +1,102 @@
+//! The few pages that there are.
+
+use crate::{logins::Request, servers::Server};
+
+/// For text and for attributes in double quotes.
+fn escape(text: &str) -> String {
+    let mut escaped = String::new();
+    for c in text.chars() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+/// `body` is HTML.
+fn page(title: &str, body: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+:root {{ color-scheme: light dark; }}
+body {{ font: 1rem/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; }}
+h1 {{ font-size: 1.5rem; }}
+label {{ display: block; font-weight: 600; }}
+input, button {{ font: inherit; padding: .5rem .75rem; box-sizing: border-box; }}
+input {{ width: 100%; margin: .25rem 0 1rem; }}
+code {{ overflow-wrap: anywhere; }}
+.error {{ border-left: .25rem solid #c33; padding-left: .75rem; }}
+</style>
+</head>
+<body>
+<h1>{title}</h1>
+{body}
+</body>
+</html>
+"#
+    )
+}
+
+pub fn error(text: &str) -> String {
+    let text = escape(text);
+    page("That didn't work", &format!("<p>{text}</p>"))
+}
+
+pub fn home(servers: &[Server], key: &str) -> String {
+    let servers: String = servers
+        .iter()
+        .map(|server| {
+            let (id, name) = (escape(&server.id), escape(&server.name));
+            format!("<li>{name} (<code>{id}</code>)</li>\n")
+        })
+        .collect();
+    let body = format!(
+        "<p>Log in to Asheron's Call servers with your AT Protocol identity, such as a \
+         Bluesky account, instead of a password. Your launcher opens this site when it \
+         needs it.</p>\n<h2>Servers</h2>\n<ul>\n{servers}</ul>\n\
+         <h2>For operators</h2>\n<p>Your server takes these logins with this public \
+         key:</p>\n<p><code>{key}</code></p>\n\
+         <p>This is an experiment. It can change or disappear at any time.</p>"
+    );
+    page("Asheron's Call sign-in", &body)
+}
+
+/// Ask for the player's handle. `error` is what went wrong with it before.
+pub fn sign_in(server: &Server, request: &Request, handle: &str, error: Option<&str>) -> String {
+    let error = error.map_or(String::new(), |error| {
+        format!("<p class=\"error\">{}</p>\n", escape(error))
+    });
+    let [name, id, account, challenge, handle] = [
+        &server.name,
+        &request.server,
+        &request.account,
+        &request.challenge,
+        handle,
+    ]
+    .map(escape);
+    let port = request.port;
+    let body = format!(
+        r#"<p>To play on <strong>{name}</strong> as <strong>{account}</strong>. Only go on if you just started this from your launcher.</p>
+{error}<form method="post" action="/sign-in">
+<input type="hidden" name="server" value="{id}">
+<input type="hidden" name="account" value="{account}">
+<input type="hidden" name="port" value="{port}">
+<input type="hidden" name="challenge" value="{challenge}">
+<label for="handle">Your handle</label>
+<input id="handle" name="handle" value="{handle}" placeholder="you.bsky.social" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+<button>Sign in</button>
+</form>
+<p>You sign in at your own provider. This site never sees your password, and only learns who you are. The server's operator can see that too.</p>"#
+    );
+    page("Sign in to play", &body)
+}

@@ -1,0 +1,189 @@
+//! Finds out who someone is, by having them sign in at their own provider.
+
+use std::{future::Future, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result};
+use atproto_identity::{
+    egress::public_resolver,
+    key::{KeyData, KeyType, generate_key, to_public},
+    resolve::{HickoryDnsResolver, InnerIdentityResolver},
+};
+use atproto_oauth::{
+    jwk, pkce, reqwest,
+    resources::{AuthorizationServer, pds_resources},
+    workflow::{
+        OAuthClient, OAuthRequest, OAuthRequestState, TokenTypeHint, generate_state,
+        oauth_complete, oauth_init, oauth_revoke,
+    },
+};
+use chrono::Utc;
+use serde_json::{Value, json};
+use url::Url;
+
+/// Only who they are. This can't read or write anything of theirs.
+const SCOPE: &str = "atproto";
+
+/// How long a provider can take to answer all that beginning a login asks.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub struct Started<F> {
+    /// Comes back with the browser.
+    pub state: String,
+    /// Where the player signs in.
+    pub page: String,
+    pub flow: F,
+}
+
+pub trait SignIn: Send + Sync + 'static {
+    /// What `finish` needs from `begin`.
+    type Flow: Send + 'static;
+
+    fn begin(&self, handle: &str) -> impl Future<Output = Result<Started<Self::Flow>>> + Send;
+
+    /// Returns the DID of whoever signed in.
+    fn finish(
+        &self,
+        flow: Self::Flow,
+        code: &str,
+        issuer: Option<&str>,
+    ) -> impl Future<Output = Result<String>> + Send;
+}
+
+pub struct Atproto {
+    client: OAuthClient,
+    http: reqwest::Client,
+    identities: InnerIdentityResolver,
+}
+
+pub struct Flow {
+    request: OAuthRequest,
+    dpop_key: KeyData,
+    authority: AuthorizationServer,
+}
+
+impl Atproto {
+    /// `host` is the public name of this service.
+    pub fn new(host: &str, key: KeyData) -> Result<Self> {
+        // Players choose which hosts this talks to, so it refuses private addresses and
+        // redirects. A proxy would look the addresses up itself.
+        let http = reqwest::Client::builder()
+            .user_agent("atproto-sign-in")
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(public_resolver()))
+            .no_proxy()
+            .build()?;
+        Ok(Self {
+            client: OAuthClient {
+                redirect_uri: format!("https://{host}/callback"),
+                client_id: format!("https://{host}/client-metadata.json"),
+                private_signing_key_data: key,
+            },
+            identities: InnerIdentityResolver {
+                dns_resolver: Arc::new(HickoryDnsResolver::create_resolver(&[])),
+                http_client: http.clone(),
+                plc_hostname: "plc.directory".to_owned(),
+            },
+            http,
+        })
+    }
+
+    /// What providers read about this service.
+    pub fn metadata(&self) -> Result<Value> {
+        let client = &self.client;
+        let home = client.client_id.trim_end_matches("client-metadata.json");
+        Ok(json!({
+            "client_id": client.client_id,
+            "client_name": "Asheron's Call sign-in",
+            "client_uri": home,
+            "application_type": "web",
+            "redirect_uris": [client.redirect_uri],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "scope": SCOPE,
+            "dpop_bound_access_tokens": true,
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_signing_alg": "ES256",
+            "jwks": {"keys": [jwk::generate(&to_public(&client.private_signing_key_data)?)?]},
+        }))
+    }
+
+    async fn start(&self, handle: &str) -> Result<Started<Flow>> {
+        let player = self.identities.resolve_verified(handle).await?;
+        let pds = (*player.pds_endpoints_validated().first().context("no PDS")?).to_owned();
+        let (_, authority) = pds_resources(&self.http, &pds).await?;
+        let dpop_key = generate_key(KeyType::P256Private)?;
+        let (pkce_verifier, code_challenge) = pkce::generate();
+        let state = OAuthRequestState {
+            state: generate_state(),
+            code_challenge,
+            scope: SCOPE.to_owned(),
+        };
+        let hint = Some(handle);
+        let par = oauth_init(
+            &self.http,
+            &self.client,
+            &dpop_key,
+            hint,
+            &authority,
+            &state,
+        )
+        .await?;
+        let mut page = Url::parse(&authority.authorization_endpoint)?;
+        page.query_pairs_mut()
+            .append_pair("client_id", &self.client.client_id)
+            .append_pair("request_uri", &par.request_uri);
+        let now = Utc::now();
+        let request = OAuthRequest {
+            oauth_state: state.state.clone(),
+            subject: player.id,
+            issuer: authority.issuer.clone(),
+            pkce_verifier,
+            signing_public_key: to_public(&self.client.private_signing_key_data)?.to_string(),
+            dpop_private_key: dpop_key.to_string(),
+            created_at: now,
+            expires_at: now + crate::logins::SIGN_IN_TIME,
+        };
+        Ok(Started {
+            state: state.state,
+            page: page.into(),
+            flow: Flow {
+                request,
+                dpop_key,
+                authority,
+            },
+        })
+    }
+}
+
+impl SignIn for Atproto {
+    type Flow = Flow;
+
+    async fn begin(&self, handle: &str) -> Result<Started<Flow>> {
+        tokio::time::timeout(PATIENCE, self.start(handle)).await?
+    }
+
+    async fn finish(&self, flow: Flow, code: &str, issuer: Option<&str>) -> Result<String> {
+        let Flow {
+            request,
+            dpop_key,
+            authority,
+        } = flow;
+        let did = request.subject.clone();
+        let (http, client) = (&self.http, &self.client);
+        // This fails if someone else signed in.
+        let tokens = oauth_complete(
+            http, client, &dpop_key, code, &did, issuer, &request, &authority,
+        )
+        .await?;
+        // Who they are is all that this wanted, so sign out again.
+        if let Some(token) = tokens.refresh_token {
+            let hint = Some(TokenTypeHint::RefreshToken);
+            if let Err(err) = oauth_revoke(http, client, &dpop_key, &token, hint, &authority).await
+            {
+                eprintln!("couldn't sign out: {err}");
+            }
+        }
+        Ok(did)
+    }
+}
