@@ -148,7 +148,7 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
         let store = MemoryStore::new()
             .with_npcs(npcs::temporary().to_vec())
             .with_monsters(monsters::all())
-            .with_portals(portals::temporary().to_vec())
+            .with_portals([&portals::temporary()[..], &portals::unplaced()].concat())
             .with_fixtures(fixtures::temporary())
             .with_placements(placements::temporary().to_vec());
         return Ok(Arc::new(store));

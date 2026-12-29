@@ -133,6 +133,9 @@ pub struct Definition {
     pub cooldown: Option<f32>,
     /// 1 if using it doesn't use it up, which players see when they examine it.
     pub unlimited_use: Option<u8>,
+    /// The class of the portal that using it opens a way to, if it's a gem with a spell that
+    /// summons portals: see `portals`.
+    pub portal: Option<u32>,
     /// What a healing kit adds to the skill of whoever uses it, and by how much it
     /// multiplies what they heal: see `healing`.
     pub healing_bonus: Option<u32>,
@@ -228,7 +231,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 80] = [
+const COLUMNS: [(&str, Column); 81] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -270,6 +273,7 @@ const COLUMNS: [(&str, Column); 80] = [
     ("cooldown_id", Column::OptionalShort),
     ("cooldown", Column::OptionalLength),
     ("unlimited_use", Column::OptionalCapacity),
+    ("portal", Column::OptionalNumber),
     ("healing_bonus", Column::OptionalNumber),
     ("healing_factor", Column::OptionalLength),
     ("lockpick_bonus", Column::OptionalNumber),
@@ -537,6 +541,7 @@ impl Definition {
             number(self.cooldown_id.map(Into::into)),
             length(self.cooldown),
             number(self.unlimited_use.map(Into::into)),
+            number(self.portal),
             number(self.healing_bonus),
             length(self.healing_factor),
             number(self.lockpick_bonus),
@@ -645,6 +650,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         cooldown_id: None,
         cooldown: None,
         unlimited_use: None,
+        portal: None,
         healing_bonus: None,
         healing_factor: None,
         lockpick_bonus: None,
@@ -3443,6 +3449,30 @@ pub(crate) fn temporary() -> Vec<Definition> {
             ..kept(
                 "A gift from the late Antius Blackmoor and his Page in Arwic. This gem is eternal. You can use it as often as you like.",
                 food(BLACKMOORS_FAVOR, "Blackmoor's Favor", None, 0x4D8D, 0x0200_0179),
+            )
+        },
+        // All of this is from the captures, except for how it looks on the ground. That's from ACE
+        // World, and fits.
+        Definition {
+            kind: ItemType::GEM.bits(),
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            value: 500,
+            burden: 10,
+            max_stack: 25,
+            hooks: Some(HookType::WALL.bits()),
+            spell: Some(157),
+            spellcraft: Some(210),
+            max_mana: Some(50),
+            cooldown_id: Some(1000),
+            cooldown: Some(15.0),
+            portal: Some(8989),
+            description: Some("Use this gem to summon a short-lived portal to Holtburg. This gem works best if used outside in a relatively flat area.".into()),
+            ..colored(
+                0x1000_010B,
+                82,
+                food(8976, "Holtburg Portal Gem", None, 0x2D29, 0x0200_0921),
             )
         },
         magic_gem(9426, "Armor Diamond", 0x13CD, 61, 2393, "A gem of armor."),

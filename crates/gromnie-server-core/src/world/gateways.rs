@@ -94,7 +94,8 @@ impl State {
 
 impl Presence {
     /// Open a gateway in front of the character for so many seconds, which leads where
-    /// `portal` does.
+    /// `portal` does. In the captures, someone in the middle of a jump got one in front of where
+    /// they had been before it, on the ground.
     pub(crate) fn summon(&self, now: f64, portal: &Portal, lasts: f64) {
         let Some(mut state) = self.world() else {
             return;
@@ -104,7 +105,7 @@ impl Presence {
         };
         // Indoors, this keeps the room of the caster, as the server doesn't know where the
         // rooms are. The client looks for the right one itself.
-        let place: Position = session.body.position().ahead(DISTANCE, 0.0);
+        let place: Position = session.body.ground().ahead(DISTANCE, 0.0);
         let Some(id) = state.gateways.next_id() else {
             return;
         };

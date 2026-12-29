@@ -110,7 +110,8 @@ contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying ite
 spell use `InventoryUseEvent`, `ItemUseDone`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`,
 `CommunicationTextboxString`, `CommunicationTransientString`, `EffectsPlayScriptType`,
 `EffectsSoundEvent`, `LoginPlayerDescription` for cooldowns that aren't over, and the messages of
-Carrying items for gems that are used up. Food and drink
+Carrying items for gems that are used up. Those that open portals also use
+`MovementSetObjectMovement` and the messages of Portals. Food and drink
 uses those of items that give a contract too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and
 `QualitiesPrivateUpdateAttribute2ndLevel`. Healing kits use `InventoryUseWithTargetEvent`,

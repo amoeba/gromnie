@@ -1,8 +1,9 @@
-//! Gems that cast a spell on whoever uses them. The character doesn't move or say anything,
-//! and it takes no mana and no skill.
+//! Gems that cast a spell on whoever uses them, or open a portal. The character says nothing and
+//! makes no gesture, and it takes no mana and no skill.
 //!
 //! The messages, their order, the texts and all numbers are from retail captures of January
-//! 2017, where Blackmoor's Favor was used 1,187 times, and gems that are used up 8 times.
+//! 2017, where Blackmoor's Favor was used 1,187 times, and gems that are used up 8
+//! times. The Holtburg Portal Gem opened a portal 38 times.
 
 use asheron_rs::enums::{ChatFragmentType, WeenieError};
 
@@ -12,7 +13,8 @@ use super::examine::is_olthoi;
 use crate::enchantments::{Enchantment, Enchantments};
 use crate::items::is_item_id;
 use crate::items::moves::Inventory;
-use crate::spells::SpellEffect;
+use crate::portals::Portal;
+use crate::spells::{SpellEffect, SpellRecord};
 
 impl Connection {
     /// Use a gem. Returns `None` if it isn't one that the character has.
@@ -59,18 +61,29 @@ impl Connection {
             self.log(&format!("STORE_ERROR spells: {err}"));
             failed.clone()
         })?;
-        let spell = spell.filter(|it| it.does() == Some(SpellEffect::EnchantSelf));
+        // Where the gateway leads, for a gem that opens one.
+        let portal = definition.portal;
+        let portal = portal.and_then(|class| self.world.portal_for_gem(class));
+        let spell = spell.filter(|it| match it.does() {
+            Some(SpellEffect::EnchantSelf) => true,
+            Some(SpellEffect::SummonFirstPortal) => portal.is_some(),
+            _ => false,
+        });
         let Some(spell) = spell else {
             let class = item.stack.class();
-            self.log(&format!("UNKNOWN_SPELL {number} of item {class}"));
+            self.log(&format!("UNUSABLE_SPELL {number} of item {class}"));
             return Err(failed);
         };
 
         // The cooldown also starts for those who do something else, who get nothing for it. In
         // the captures, that was so 3 of 3 times, and ACE does the same (`WorldObject_Use.cs`).
         // A gem that would be used up stays, which the captures don't show.
+        //
+        // Gems also work in the middle of a jump, unlike in ACE (`Gem.ActOnUse`): in the
+        // captures, one that opens a portal did. They don't show it for others.
         let is_busy = self.is_busy();
-        if is_busy && cooldown.is_none() {
+        let enchants = !is_busy && spell.does() == Some(SpellEffect::EnchantSelf);
+        if cooldown.is_none() && is_busy {
             return Err(WeenieError::YoureTooBusy);
         }
         let begin = |enchantments: &mut Enchantments, age| {
@@ -80,7 +93,7 @@ impl Connection {
                 cooldown
             });
             let cast = Enchantment::cast(&spell, character_id, age);
-            (cooldown, (!is_busy).then(|| enchantments.add(cast)))
+            (cooldown, enchants.then(|| enchantments.add(cast)))
         };
         let is_kept = is_busy || definition.unlimited_use == Some(1);
         let (mut used, (cooldown, cast)) = if is_kept {
@@ -96,8 +109,12 @@ impl Connection {
         if let Some(cooldown) = cooldown {
             outputs.extend(self.build_enchantment(&cooldown));
         }
-        let Some((enchantment, standing)) = cast else {
+        if is_busy {
             outputs.extend(self.build_use_done(WeenieError::YoureTooBusy));
+            return Ok(Some(outputs));
+        }
+        let Some((enchantment, standing)) = cast else {
+            outputs.extend(self.build_opening(&spell, portal.as_deref(), used.as_ref()));
             return Ok(Some(outputs));
         };
         outputs.extend(self.build_enchantment(&enchantment));
@@ -117,6 +134,36 @@ impl Connection {
             outputs.extend(self.build_used_up(&used.items));
         }
         Ok(Some(outputs))
+    }
+
+    /// Open the gateway of a gem. The order is that of 27 of the 38 captured uses. In 34, the
+    /// character was told to stand still.
+    ///
+    /// Nothing keeps the gem from working, not even a fight with another player. That's as in ACE,
+    /// where only spells that players cast can be refused (`HandleCastSpell_PortalSummon` in
+    /// `WorldObject_Magic.cs`).
+    fn build_opening(
+        &mut self,
+        spell: &SpellRecord,
+        portal: Option<&Portal>,
+        used: Option<&UsedUp>,
+    ) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_use_done(WeenieError::None);
+        if let Some(used) = used {
+            outputs.extend(self.build_new_burden(used));
+        }
+        outputs.extend(self.halt());
+        // What the character was on its way to is off. In ACE, using any item does that
+        // (`HandleActionUseItem` in `Player_Use.cs`). The captures don't show it.
+        outputs.extend(self.forget_errand());
+        if let Some(used) = used {
+            outputs.extend(self.build_used_up(&used.items));
+        }
+        if let (Some(presence), Some(portal)) = (&self.presence, portal) {
+            presence.summon((self.now_fn)(), portal, f64::from(spell.lasts));
+        }
+        outputs.extend(self.drain_mailbox());
+        outputs
     }
 
     /// Use up one of an item, and change the enchantments of the player's own character as in

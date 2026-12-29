@@ -44,7 +44,8 @@ const GRAVITY: f64 = 9.8;
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct PortalRecord {
     /// The object's ID, which clients name it by. It's one of those for NPCs, but
-    /// no NPC or monster can have the same.
+    /// no NPC or monster can have the same. 0 if it stands nowhere, so that only gems lead
+    /// where it does. Then its place doesn't matter.
     pub id: u32,
     /// Which definition it has.
     pub class: u32,
@@ -111,9 +112,12 @@ impl PortalRecord {
         let to = [self.to_x, self.to_y, self.to_z];
         let destination = Position::new(self.to_cell, to, [self.to_qw, 0.0, 0.0, self.to_qz])?;
         let origin = [self.x, self.y, self.z];
-        let position = Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?;
+        let position = match self.id {
+            0 => destination,
+            _ => Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?,
+        };
         let texts = [&self.name, &self.description, &self.leads_to];
-        let fits = (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id)
+        let fits = (self.id == 0 || (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id))
             && self.class <= MAX_CLASS
             && SETUPS.contains(&self.setup)
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
@@ -402,6 +406,41 @@ pub fn temporary() -> [PortalRecord; 6] {
     [cave, surface, hotel, way_out, dungeon, out_of_dungeon]
 }
 
+/// Portals that stand nowhere, for gems that open gateways.
+///
+/// The Holtburg Portal Gem's leads exactly where all did that someone went through in the captures. What examining it
+/// shows is from there too, apart from its class, its name and its setup, which nobody sees. Those
+/// are ACE World's.
+///
+/// TODO: These are temporary, too.
+pub fn unplaced() -> [PortalRecord; 1] {
+    [PortalRecord {
+        id: 0,
+        class: 8989,
+        name: "Portal to Holtburg".into(),
+        description: "This portal goes to Holtburg, an Aluvian town where many new adventurers enter Dereth. This is a good town for characters of all levels.".into(),
+        leads_to: String::new(),
+        min_level: 0,
+        max_level: 0,
+        restrictions: PortalBitmask::Unrestricted as u32
+            | PortalBitmask::NoSummon as u32
+            | PortalBitmask::NoRecall as u32,
+        setup: 0x0200_01B3,
+        to_cell: 0xA9B4_0019,
+        to_x: 84.0,
+        to_y: 7.1,
+        to_z: 94.0,
+        to_qw: 0.996917,
+        to_qz: -0.078459,
+        cell: 0,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        qw: 0.0,
+        qz: 0.0,
+    }]
+}
+
 /// The columns of `portal_definitions`, apart from `temporary`.
 const DEFINITIONS: [(&str, Column); 14] = [
     ("class", CLASS),
@@ -425,8 +464,8 @@ const DEFINITIONS: [(&str, Column); 14] = [
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
     let place = |place: [f32; 5]| place.map(|number| format!("{number:?}")).join(", ");
-    let portals = temporary();
-    let definitions = portals.each_ref().map(|portal| {
+    let portals = [&temporary()[..], &unplaced()].concat();
+    let definitions = portals.iter().map(|portal| {
         let texts = [&portal.name, &portal.description, &portal.leads_to];
         format!(
             "{}, {}, {}, {}, {}, {}, {}, {}",
@@ -446,7 +485,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             ]),
         )
     });
-    let placements = portals.each_ref().map(|portal| {
+    let placed = portals.iter().filter(|portal| portal.id != 0);
+    let placements = placed.map(|portal| {
         let place = place([portal.x, portal.y, portal.z, portal.qw, portal.qz]);
         format!("{}, {}, {}, {place}", portal.id, portal.class, portal.cell)
     });
@@ -454,31 +494,30 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         &table_name(prefix, "portal_definitions"),
         &DEFINITIONS,
         1,
-        &definitions,
+        &definitions.collect::<Vec<_>>(),
     );
     let placements = table(
         &table_name(prefix, "portal_placements"),
         &PLACEMENTS,
         1,
-        &placements,
+        &placements.collect::<Vec<_>>(),
     );
     format!("{definitions} {placements}")
 }
 
 /// Selects `portal`: a `PortalRecord` as JSON. Leaves out placements of a class
-/// that has no definition.
+/// that has no definition. A definition without any has 0 for the ID and the place.
 pub fn list(prefix: Option<&str>) -> String {
     let [definitions, placements] =
         ["portal_definitions", "portal_placements"].map(|name| table_name(prefix, name));
-    let of_placement = PLACEMENTS.iter().map(|(name, _)| ("p", *name));
-    let of_definition = DEFINITIONS[1..].iter().map(|(name, _)| ("d", *name));
-    let fields: Vec<String> = of_placement
-        .chain(of_definition)
-        .map(|(table, name)| format!("'{name}', {table}.{name}"))
-        .collect();
+    let of_placement = PLACEMENTS.iter().filter(|(name, _)| *name != "class");
+    let of_placement = of_placement.map(|(name, _)| format!("'{name}', COALESCE(p.{name}, 0)"));
+    let of_definition = DEFINITIONS.iter();
+    let of_definition = of_definition.map(|(name, _)| format!("'{name}', d.{name}"));
+    let fields: Vec<String> = of_placement.chain(of_definition).collect();
     let fields = fields.join(", ");
     format!(
-        "SELECT json_object({fields}) AS portal FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT json_object({fields}) AS portal FROM {definitions} d LEFT JOIN {placements} p ON p.class = d.class ORDER BY COALESCE(p.id, 0), d.class"
     )
 }
 

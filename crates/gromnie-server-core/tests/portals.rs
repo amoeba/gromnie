@@ -693,8 +693,14 @@ async fn portals_that_make_no_sense_are_left_out() {
         to_cell: 0,
         ..portal(4.0)
     };
+    // One that stands nowhere
+    let unplaced = PortalRecord {
+        id: 0,
+        class: 77,
+        ..bad.clone()
+    };
     let taken = [npc.id, monster.id].map(|id| PortalRecord { id, ..portal(4.0) });
-    let portals = [&[portal(4.0), bad.clone()], &taken[..]].concat();
+    let portals = [&[portal(4.0), bad.clone(), unplaced], &taken[..]].concat();
     let store = MemoryStore::new()
         .with_npcs(vec![npc])
         .with_monsters(vec![monster])
@@ -705,6 +711,8 @@ async fn portals_that_make_no_sense_are_left_out() {
         let line = format!("UNUSABLE_PORTAL 0x{id:08X}");
         assert_eq!(ari.player.log().matches(&line).count(), 1, "{line}");
     }
+    let line = "UNUSABLE_PORTAL of class 77";
+    assert_eq!(ari.player.log().matches(line).count(), 1);
     assert_eq!(teleports(&ari.use_portal().await), 1);
 }
 
