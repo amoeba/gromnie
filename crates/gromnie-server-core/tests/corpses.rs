@@ -21,6 +21,7 @@ use common::items::{
 use common::*;
 use gromnie_server_core::monsters::{DropRecord, MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::treasure::{ChanceRecord, TreasureItemRecord, TreasureRecord};
 
 /// A drudge that stands 1 m north of where characters enter the world. It dies of a
 /// single hit, doesn't fight back, and doesn't come back.
@@ -28,6 +29,8 @@ fn prey() -> MonsterRecord {
     let [mut drudge, ..] = temporary();
     drudge.idles.clear();
     MonsterRecord {
+        treasure: 0,
+        mundane: TreasureRecord::default(),
         cell: 0xA9B4_0019,
         z: SPAWN[2],
         x: SPAWN[0],
@@ -136,9 +139,7 @@ const DONE: Told = Told::Used(WeenieError::None);
 
 #[tokio::test]
 async fn a_player_loots_what_they_killed() {
-    let mut monster = prey();
-    monster.drops.truncate(1); // The coins
-    monster.drops[0].chance = 1.0;
+    let monster = with_drops(&[(PYREAL, 30)]);
     let test = world(vec![monster.clone()]).await;
     let mut ari = test.play().await;
     enter(&mut ari).await;
@@ -629,6 +630,89 @@ async fn a_monster_leaves_some_items_only_sometimes() {
         test.store.inner.list_items(corpse).await.unwrap()[0].class,
         APPLE
     );
+}
+
+/// Treasure of exactly these: how many things, and what each of them is.
+fn hoard(things: u32, item: u32, amount: u32) -> TreasureRecord {
+    let always = |result| {
+        vec![ChanceRecord {
+            result,
+            chance: 1.0,
+        }]
+    };
+    TreasureRecord {
+        amounts: always(things),
+        kinds: always(1),
+        items: vec![TreasureItemRecord {
+            kind: 1,
+            item,
+            least: amount,
+            most: amount,
+            chance: 1.0,
+        }],
+    }
+}
+
+/// Random treasure is there on top of the trophies, each thing by itself. Something that the
+/// server has no item for isn't there.
+#[tokio::test]
+async fn a_corpse_has_random_treasure() {
+    const NOTHING: u32 = u32::MAX; // No item has this class.
+    const LEAD_PEA: u32 = 8329;
+    // The item, how many of it are in each stack, and what the corpse has
+    for (item, amount, expected) in [
+        (PYREAL, 7, vec![(APPLE, 1), (PYREAL, 7), (PYREAL, 7)]),
+        (LEAD_PEA, 3, vec![(APPLE, 1), (LEAD_PEA, 3), (LEAD_PEA, 3)]),
+        (NOTHING, 7, vec![(APPLE, 1)]),
+    ] {
+        let monster = MonsterRecord {
+            treasure: 1,
+            mundane: hoard(2, item, amount),
+            ..with_drops(&[(APPLE, 1)])
+        };
+        let test = world(vec![monster.clone()]).await;
+        let mut ari = test.play().await;
+        enter(&mut ari).await;
+        let corpse = slay(&test, &mut ari, monster.id).await;
+        let [apple, pea] = burdens(&test, [APPLE, LEAD_PEA]).await;
+        let peas = if item == LEAD_PEA { 6 * pea } else { 0 };
+        let shown = corpse.weenie_description.burden.map(i32::from);
+        assert_eq!(shown, Some(6000 + apple + peas));
+        let corpse = corpse.object_id.0;
+        assert_eq!(open(&mut ari, corpse).await.len(), expected.len());
+        let items = test.store.inner.list_items(corpse).await.unwrap();
+        let mut items: Vec<_> = items.iter().map(|it| (it.class, it.amount)).collect();
+        items.sort_unstable();
+        assert_eq!(items, expected);
+    }
+}
+
+/// Many monsters share a type, so a single wrong row leaves out all of them. The log says which
+/// type that was, once.
+#[tokio::test]
+async fn the_log_names_a_treasure_type_that_makes_no_sense() {
+    let mut mundane = hoard(1, PYREAL, 7);
+    mundane.kinds[0].chance = 0.9;
+    let bad = MonsterRecord {
+        treasure: 453,
+        mundane,
+        ..prey()
+    };
+    let another = MonsterRecord {
+        id: bad.id + 1,
+        ..bad.clone()
+    };
+    let good = MonsterRecord {
+        id: bad.id + 2,
+        ..prey()
+    };
+    let test = world(vec![bad.clone(), another.clone(), good.clone()]).await;
+    let log = test.play().await.log();
+    assert_eq!(log.matches("UNUSABLE_TREASURE 453").count(), 1, "{log}");
+    for (id, count) in [(bad.id, 1), (another.id, 1), (good.id, 0)] {
+        let line = format!("UNUSABLE_MONSTER 0x{id:08X}");
+        assert_eq!(log.matches(&line).count(), count, "{log}");
+    }
 }
 
 /// Retail rolled what they left. These two are from captures, and always there.

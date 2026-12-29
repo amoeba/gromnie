@@ -16,9 +16,9 @@
 //! World has them come back after 90 seconds, and up to 60 more until its generator looks.
 //! TODO: Here, it's always the middle of that.
 //!
-//! Of the 185 corpses that players opened in the captures, 16 had pyreals. 4 had one kind of
-//! Little Green Seeds and 4 the other, and ACE World has each in 1 of 100. TODO: Nearly all had
-//! two items or more, but the rest is random treasure.
+//! Of the 185 corpses that players opened in the captures, 4 had one kind of Little Green Seeds
+//! and 4 the other, and ACE World has each in 1 of 100. The rest was random treasure. TODO: Nearly
+//! all had two items or more, but plain and magic ones aren't here yet.
 //!
 //! In retail, they ran after players from room to room, up to 71 m from home. TODO: Here,
 //! each only leaves its home for players on the same piece of open floor, as the server
@@ -32,6 +32,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 use super::{AttackRecord, DropRecord, IdleRecord, MonsterRecord, TileRecord, bodies, numbered};
 use crate::items::definitions::{LITTLE_GREEN_SEEDS, MORE_GREEN_SEEDS};
+use crate::treasure;
 
 /// Where one lives: the room, `x`, `y`, `qw`, `qz` and the number of its floor in `floors`.
 type Home = (u32, [f32; 2], [f32; 2], u32);
@@ -249,10 +250,11 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         attacks: attacks([5.0, 10.0]),
         spells: Vec::new(),
         drops: vec![
-            DropRecord::coins(16.0 / 185.0, [7, 50]),
             DropRecord::trophy(LITTLE_GREEN_SEEDS, 0.01),
             DropRecord::trophy(MORE_GREEN_SEEDS, 0.01),
         ],
+        treasure: 459,
+        mundane: treasure::mundane(459),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::ChestBeat, 0.025),

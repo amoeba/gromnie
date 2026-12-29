@@ -141,6 +141,7 @@ mod time_played;
 mod tinkering;
 pub mod titles;
 mod towns;
+pub mod treasure;
 pub mod vendors;
 pub mod vitae;
 pub mod world;

@@ -1,4 +1,4 @@
-//! Filling up the mana of items with a mana charge.
+//! Filling up the mana of items with a mana charge, and what players hear about empty mana stones.
 //!
 //! The texts and their order are from retail captures of January 2017, unless it says otherwise.
 
@@ -6,6 +6,7 @@ use asheron_rs::enums::{PropertyInt, WeenieError};
 
 use super::Connection;
 use crate::items::mana::share;
+use crate::items::moves::Inventory;
 use crate::items::{Item, grouped, is_item_id};
 
 /// Who or what the player uses a charge on.
@@ -15,6 +16,10 @@ enum Target {
     Own,
     Item(u32),
 }
+
+/// What the player reads when they use any mana stone on an item that never has mana. In the
+/// captures, it says this for all kinds of stones, 11 times for empty ones.
+const NOT_ON_THAT: &str = "You can't use a Mana Stone on that!";
 
 /// How much mana an item has, and how much it can have.
 fn mana(item: &Item) -> (u32, u32) {
@@ -42,16 +47,21 @@ fn describe(charge: u32, target: Target, names: &[&str], lacks: u32) -> String {
 }
 
 impl Connection {
-    /// Use a mana charge on the player, for everything that they wear, or on one item. `None` if
-    /// it isn't a charge that they have. As in ACE, they can do that while they fight.
-    pub(super) async fn use_charge(&mut self, charge: u32, on: u32) -> Option<Vec<Vec<u8>>> {
-        if !self.has_character() || !is_item_id(charge) {
+    /// Use a mana charge or an empty mana stone on the player or on an item. `None` if it's neither,
+    /// if the player doesn't have it, or if retail's answer isn't here. As in ACE, they can do that
+    /// while they fight.
+    pub(super) async fn use_mana_stone(&mut self, stone: u32, on: u32) -> Option<Vec<Vec<u8>>> {
+        if !self.has_character() || !is_item_id(stone) {
             return None;
         }
         let (character_id, _) = self.actor_identity();
         // Whoever uses something else finds out about a failure there.
         let inventory = self.load_items(character_id).await?;
-        let gives = inventory.carried(charge).ok()?.stack.charge()?;
+        let used = &inventory.carried(stone).ok()?.stack;
+        let charge = used.charge();
+        if charge.is_none() && !used.is_empty_stone() {
+            return None;
+        }
         if self.is_busy() {
             // Retail said so in 100 of 100 cases, and that it's done.
             let mut outputs = self.build_error(WeenieError::YoureTooBusy);
@@ -62,8 +72,39 @@ impl Connection {
             true => Target::Own,
             false => Target::Item(on),
         };
-        let filled = self.fill(charge, gives, target).await;
+        let Some(gives) = charge else {
+            return self.use_empty_stone(&inventory, stone, target);
+        };
+        let filled = self.fill(stone, gives, target).await;
         Some(filled.unwrap_or_else(|reason| self.build_use_done(reason)))
+    }
+
+    /// `None` if it's used on something that has mana, or that the player doesn't have.
+    ///
+    /// TODO: In retail, it took the mana of an item that had some, which destroyed the item. Here,
+    /// that's answered like any two items that don't go together.
+    fn use_empty_stone(
+        &mut self,
+        inventory: &Inventory,
+        stone: u32,
+        target: Target,
+    ) -> Option<Vec<Vec<u8>>> {
+        if self.is_traded(stone) || matches!(target, Target::Item(id) if self.is_traded(id)) {
+            return Some(self.build_use_done(WeenieError::TradeItemBeingTraded));
+        }
+        // In the captures, it said this 11 times about the player, and once about an item.
+        const NO_MANA: &str = "That item has no Mana to drain.";
+        let text = match target {
+            Target::Own => NO_MANA,
+            Target::Item(id) => match inventory.carried(id).ok()?.stack.mana() {
+                None => NOT_ON_THAT,
+                Some((0, _)) => NO_MANA,
+                Some(_) => return None,
+            },
+        };
+        let mut outputs = self.build_textbox_string(text);
+        outputs.extend(self.build_use_done(WeenieError::None));
+        Some(outputs)
     }
 
     async fn fill(
@@ -93,7 +134,7 @@ impl Connection {
         let useless = match (target, items.first()) {
             (Target::Own, None) => Some("No wielded items require mana.".into()),
             (Target::Item(_), Some(item)) => match item.stack.mana() {
-                None => Some("You can't use a Mana Stone on that!".into()),
+                None => Some(NOT_ON_THAT.into()),
                 // This text is from ACE.
                 Some((left, max)) if left >= max => {
                     let name = &item.stack.definition.name;

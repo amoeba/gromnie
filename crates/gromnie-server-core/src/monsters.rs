@@ -3,7 +3,9 @@
 //! They're in the world database, as two tables like those of NPCs:
 //! `monster_definitions` and `monster_placements`. How they attack is in a third one,
 //! `monster_attacks`, what protects each part of their bodies in `monster_parts`, which
-//! spells they cast in `monster_spells`, what their corpses hold in `monster_drops`, what they hold in `monster_holds`, which textures they have instead of
+//! spells they cast in `monster_spells`, the trophies and other fixed items in their corpses in
+//! `monster_drops`, and the random treasure there in `treasure_types`, `treasure_chances` and
+//! `treasure_items` (see `treasure`), what they hold in `monster_holds`, which textures they have instead of
 //! their setup's in `monster_textures`, what they do while they're calm in
 //! `monster_idles`, and which quests count how many of them someone killed in
 //! `monster_quests`. Where those in dungeons can go is in `monster_floors`. The server
@@ -28,7 +30,6 @@ use std::sync::Arc;
 use crate::bows::{TRAINING_ARROW, YUMI};
 use crate::combat::{Damage, NETHER, Swing};
 use crate::items::NewItem;
-use crate::items::deals::PYREAL;
 use crate::items::definitions::{
     ACADEMY_STAMP, CHAINMAIL_GIRTH, CHICKEN, DARK_SPECK, DRUDGE_CHARM, Definition, MUD_GOLEM_HEART,
     PEPPERMINT_STICK, PYREAL_MOTE, TAN_RAT_TAIL, WAR_AXE, json_object,
@@ -39,6 +40,7 @@ use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
+use crate::treasure::{self, Amounts, Treasure, TreasureRecord};
 use crate::world::chases::{STROLL_SPACE, WALKING_RANGE};
 pub(crate) use floors::Floor;
 pub use floors::TileRecord;
@@ -187,6 +189,11 @@ pub struct MonsterRecord {
     pub spells: Vec<KnownSpellRecord>,
     /// What its corpse holds, in the order of the classes.
     pub drops: Vec<DropRecord>,
+    /// The number of its treasure type, or 0 if its corpse has no random treasure. See
+    /// `treasure`.
+    pub treasure: u32,
+    /// What the mundane part of that can be.
+    pub mundane: TreasureRecord,
     /// How long it takes until it does one of `idles`, in seconds. It's up to a second more
     /// or less.
     pub idles_every: f32,
@@ -460,8 +467,7 @@ pub struct HoldRecord {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Drop {
     item: u32,
-    least: u16,
-    most: u16,
+    amounts: Amounts,
     chance: f32,
     own: Option<Own>,
     /// What one of them weighs. 0 until `Monster::weigh_drops`.
@@ -480,33 +486,18 @@ impl DropRecord {
         }
     }
 
-    /// Pyreals: from the least to the most that players found in the corpses of that monster
-    /// in the captures. ACE has 5 to 50 for the weakest monsters (`coinRanges` in
-    /// `LootGenerationFactory.cs`), which fits all of them. TODO: They're part of retail's
-    /// random treasure.
-    fn coins(chance: f32, [least, most]: [u32; 2]) -> Self {
-        Self {
-            least,
-            most,
-            ..Self::trophy(PYREAL, chance)
-        }
-    }
-
     /// `None` if it makes no sense.
     fn drop(&self) -> Option<Drop> {
-        let [least, most] = [self.least, self.most].map(|amount| u16::try_from(amount).ok());
-        let (least, most) = (least?, most?);
+        let amounts = Amounts::new(self.least, self.most)?;
         let own = match &*self.own_values {
             "" => None,
             // Items in stacks can't have any.
-            _ if most > 1 => return None,
+            _ if self.most > 1 => return None,
             text => Some(Own::parse(&text.into())?),
         };
-        let fits = (1..=most).contains(&least) && (0.0..=1.0).contains(&self.chance);
-        fits.then_some(Drop {
+        (0.0..=1.0).contains(&self.chance).then_some(Drop {
             item: self.item,
-            least,
-            most,
+            amounts,
             chance: self.chance,
             own,
             burden: 0,
@@ -517,10 +508,9 @@ impl DropRecord {
 impl Drop {
     /// `roll` is from 0 to 1, without 1.
     fn item(&self, roll: f64) -> NewItem {
-        let kinds = f64::from(self.most - self.least) + 1.0;
         NewItem {
             own: self.own.clone(),
-            ..NewItem::new(self.item, self.least + (roll * kinds) as u16)
+            ..NewItem::new(self.item, self.amounts.roll(roll))
         }
     }
 }
@@ -638,6 +628,7 @@ pub(crate) struct Monster {
     pub(crate) attacks: Vec<Attack>,
     pub(crate) spells: Vec<KnownSpellRecord>,
     drops: Vec<Drop>,
+    treasure: Option<Treasure>,
     /// Each with how likely it is
     idles: Vec<(f32, Idle)>,
     /// `MonsterRecord::idles_every`
@@ -737,6 +728,10 @@ impl MonsterRecord {
         let drops = self.drops.iter().map(DropRecord::drop);
         let drops: Option<Vec<Drop>> = drops.collect();
         let drops = drops?;
+        let treasure = match self.treasure {
+            0 => None,
+            _ => Some(self.mundane.treasure()?),
+        };
         let idles = self.idles.iter().map(IdleRecord::idle);
         let idles: Option<Vec<(f32, Idle)>> = idles.collect();
         let idles = idles?;
@@ -796,6 +791,7 @@ impl MonsterRecord {
             attacks,
             spells: self.spells,
             drops,
+            treasure,
             idles,
             idles_every: self.idles_every.into(),
             is_peaceful: self.peaceful == 1,
@@ -839,18 +835,18 @@ impl MonsterRecord {
 /// back after a minute is the maintainer's choice, for testing. In ACE World, that takes
 /// from 10 seconds to 40 minutes, and most often half an hour.
 ///
-/// How often a corpse has a trophy is from ACE World, unless there's a note, and how often it has
-/// pyreals is from the captures, from the first look into each corpse there. For Drudge
-/// Skulkers, that's 14 of 107, and 36 of 307 when all servers were counted later. Of those 307,
-/// 29 had a Peppermint Stick, 7 a Drudge Charm and 6 an Academy Stamp, which fits ACE World. 300
+/// How often a corpse has a trophy is from ACE World, unless there's a note. Pyreals and other
+/// mundane things are part of the random treasure, see `treasure`. The treasure types are ACE
+/// World's too, unless there's a note. Of 307 corpses of Drudge Skulkers in the captures, 29 had a
+/// Peppermint Stick, 7 a Drudge Charm and 6 an Academy Stamp, which fits ACE World. 300
 /// had one to three items with workmanship. TODO: Here, all have the same two of those, as
-/// there's no random treasure yet. Only one corpse of a Tan Rat was opened, and had two such
-/// items.
+/// there are no random ones yet. Only one corpse of a Tan Rat was opened, and had two such
+/// items, so its treasure type isn't confirmed.
 ///
 /// The Mud Golem lives about 1.8 km west-southwest of there, where retail captures show
 /// one. The trees and rocks around it are 13.8 m away or more, and up to 12 m away, the
-/// ground is at most 0.75 m higher or lower. 27 of the 54 corpses that players opened had
-/// pyreals, 4 had a Mud Golem Heart, and none a Pyreal Mote, which is much rarer. TODO: One had
+/// ground is at most 0.75 m higher or lower. Of the 54 corpses that players opened,
+/// 4 had a Mud Golem Heart, and none a Pyreal Mote, which is much rarer. TODO: One had
 /// a Muddy Towel, which 3 of 100 have in ACE World. It isn't here yet, as only a part of its
 /// palette changes, which `Clothing::describe` can't do for such items.
 ///
@@ -900,8 +896,9 @@ impl MonsterRecord {
 /// From how far away it notices players is from ACE World: 17 m. In the captures, most of
 /// them went on until the player was 25 to 30 m away. TODO: Some of them had an elemental bow,
 /// or only fists, and took to those after their arrows had hit something else. Of the 45 corpses
-/// that players opened, one had pyreals and 7 a Dark Speck. ACE World has the speck in 1 of 100,
-/// which doesn't fit that.
+/// that players opened, 7 had a Dark Speck. ACE World has the speck in 1 of 100, which doesn't
+/// fit that. The treasure type isn't ACE World's 465 either: 44 of them had two or three random
+/// items instead of one, and 17 of their 23 mundane things can't come from that type. All fit 453.
 ///
 /// All 334 in the captures were half transparent. They cast these five bolts, and ACE World has 3%
 /// for each. Their War Magic is from there too: 34, and a quarter of 80 for their focus and self.
@@ -1007,13 +1004,14 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ],
         spells: Vec::new(),
         drops: vec![
-            DropRecord::coins(14.0 / 107.0, [8, 48]),
             always(CHAINMAIL_GIRTH, girth),
             DropRecord::trophy(DRUDGE_CHARM, 0.02),
             DropRecord::trophy(PEPPERMINT_STICK, 0.1),
             DropRecord::trophy(ACADEMY_STAMP, 0.03),
             always(WAR_AXE, axe),
         ],
+        treasure: 453,
+        mundane: treasure::mundane(453),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch4, 0.025),
@@ -1091,6 +1089,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
             bite(Command::AttackLow1, low),
         ],
         drops: vec![DropRecord::trophy(TAN_RAT_TAIL, 0.15)],
+        treasure: 459,
+        mundane: treasure::mundane(459),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch1, 0.1),
@@ -1172,10 +1172,11 @@ pub fn temporary() -> [MonsterRecord; 6] {
             })
             .to_vec(),
         drops: vec![
-            DropRecord::coins(27.0 / 54.0, [8, 48]),
             DropRecord::trophy(PYREAL_MOTE, 0.005),
             DropRecord::trophy(MUD_GOLEM_HEART, 0.05),
         ],
+        treasure: 465,
+        mundane: treasure::mundane(465),
         idles_every: 5.0,
         idles: numbered(vec![gesture(Command::Twitch1, 0.075)]),
         icon: 0x1224,
@@ -1255,6 +1256,8 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ],
         spells: Vec::new(),
         drops: vec![DropRecord::trophy(CHICKEN, 0.75)],
+        treasure: 0,
+        mundane: TreasureRecord::default(),
         idles_every: 5.0,
         idles: numbered(wandering(gesture)),
         holds: Vec::new(),
@@ -1331,11 +1334,9 @@ pub fn temporary() -> [MonsterRecord; 6] {
                 lasts: 4.36,
             })
             .to_vec(),
-        drops: vec![
-            // There was only one stack, of 19, so this is how many all monsters here had.
-            DropRecord::coins(1.0 / 45.0, [7, 50]),
-            DropRecord::trophy(DARK_SPECK, 7.0 / 45.0),
-        ],
+        drops: vec![DropRecord::trophy(DARK_SPECK, 7.0 / 45.0)],
+        treasure: 453,
+        mundane: treasure::mundane(453),
         idles: Vec::new(),
         holds: [YUMI, TRAINING_ARROW]
             .map(|item| HoldRecord { item })
@@ -1477,6 +1478,9 @@ impl Monster {
             let definition = definitions.get(&drop.item);
             drop.burden = definition.map_or(0, |it| it.burden);
         }
+        if let Some(treasure) = &mut self.treasure {
+            treasure.weigh(definitions);
+        }
     }
 
     /// What's in its corpse, by chance, and what all of that weighs. `roll` gives numbers
@@ -1489,6 +1493,11 @@ impl Monster {
                 burden = burden.saturating_add(drop.burden.saturating_mul(item.amount.into()));
                 left.push(item);
             }
+        }
+        let treasure = self.treasure.iter().flat_map(|it| it.roll(&mut roll));
+        for (item, weight) in treasure {
+            burden = burden.saturating_add(weight);
+            left.push(item);
         }
         (left, burden)
     }
@@ -1513,7 +1522,7 @@ impl Monster {
 const FACTOR: Column = Column::Real(0, MAX_RESISTANCE as i32);
 
 /// The columns of `monster_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 50] = [
+const DEFINITIONS: [(&str, Column); 51] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("kind", ANY),
@@ -1564,6 +1573,7 @@ const DEFINITIONS: [(&str, Column); 50] = [
     ("base_palette", ANY),
     ("palette", ANY),
     ("translucency", Column::Real(0, 1)),
+    ("treasure", ANY),
 ];
 
 /// The columns of `monster_placements` that those of NPCs don't have.
@@ -1718,7 +1728,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.electric_resistance,
         ];
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {}, {:?}, {}, {:?}, {:?}, {}, {}, {:?}, {}",
             monster.class,
             monster.kind,
             monster.level,
@@ -1746,6 +1756,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             monster.base_palette,
             monster.palette,
             monster.translucency,
+            monster.treasure,
         )
     });
     let placements = placed.iter().map(|monster| {
@@ -1890,8 +1901,9 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         1,
         &placements.collect::<Vec<_>>(),
     );
+    let treasure = treasure::schema(prefix);
     format!(
-        "{definitions} {placements} {attacks} {parts} {spells} {textures} {drops} {idles} {holds} {floors} {quests}"
+        "{definitions} {placements} {attacks} {parts} {spells} {textures} {drops} {idles} {holds} {floors} {quests} {treasure}"
     )
 }
 
@@ -1965,6 +1977,7 @@ pub fn list(prefix: Option<&str>) -> String {
         ("holds", holds),
         ("tiles", tiles),
         ("quests", quests),
+        ("mundane", treasure::mundane_of(prefix, "d.treasure")),
     ];
     let lists = lists.map(|(name, rows)| format!("'{name}', {rows}"));
     let monster = json_object(&fields.chain(lists).collect::<Vec<_>>());
@@ -2226,8 +2239,8 @@ mod tests {
             |monster| monster.drops[0].chance = -0.1,
             |monster| monster.drops[0].chance = 1.1,
             |monster| monster.drops[0].chance = f32::NAN,
-            |monster| monster.drops[1].own_values = "armor=many".into(),
-            |monster| monster.drops[1].most = 2, // Only single items have their own values
+            |monster| monster.drops[0].own_values = "armor=many".into(),
+            |monster| monster.drops[0].most = 2, // Only single items have their own values
             |monster| monster.turn_speed = 0.0,
             |monster| monster.peaceful = 2,
             |monster| monster.idles[0].kind = 1,
@@ -2315,22 +2328,9 @@ mod tests {
         assert_eq!(chicken.idles.len(), 2 + 10 + 37);
     }
 
-    #[test]
-    fn a_corpse_has_each_amount_equally_often() {
-        let [drudge, ..] = temporary().map(|record| record.monster().unwrap());
-        let coins = |amount: f64| {
-            // The coins are there, and then it's about how many.
-            let mut rolls = [0.0, amount].into_iter().chain(repeat(0.5));
-            let (left, _) = drudge.leaves(|| rolls.next().unwrap());
-            assert_eq!(left[0].class, PYREAL);
-            left[0].amount
-        };
-        assert_eq!([0.0, 0.5, 1.0f64.next_down()].map(coins), [8, 28, 48]);
-    }
-
     /// Retail's chances: those of the captures if there are enough corpses, or else ACE World's.
     #[test]
-    fn corpses_have_coins_and_trophies_as_often_as_in_retail() {
+    fn corpses_have_trophies_as_often_as_in_retail() {
         let monsters = all().into_iter().map(|record| record.monster().unwrap());
         let monsters: Vec<_> = monsters.collect();
         // What's there if each of them rolls this
@@ -2348,35 +2348,26 @@ mod tests {
             left.retain(|class| !always.contains(class));
             left
         };
-        let rare = [PYREAL, DRUDGE_CHARM, PEPPERMINT_STICK, ACADEMY_STAMP];
+        let rare = [DRUDGE_CHARM, PEPPERMINT_STICK, ACADEMY_STAMP];
         assert_eq!(skulker(0.019), rare);
-        assert_eq!(skulker(0.021), [PYREAL, PEPPERMINT_STICK, ACADEMY_STAMP]);
-        assert_eq!(skulker(0.031), [PYREAL, PEPPERMINT_STICK]);
-        assert_eq!(skulker(0.101), [PYREAL]);
-        assert_eq!(skulker(14.0 / 107.0 - 0.001), [PYREAL]);
-        assert_eq!(skulker(14.0 / 107.0 + 0.001), [0; 0]);
+        assert_eq!(skulker(0.021), [PEPPERMINT_STICK, ACADEMY_STAMP]);
+        assert_eq!(skulker(0.031), [PEPPERMINT_STICK]);
+        assert_eq!(skulker(0.101), [0; 0]);
         assert_eq!(classes("Drudge Skulker", 0.999), always);
 
         // Each class, and how likely it is.
-        let half = (PYREAL, 0.5);
-        let golem = [half, (PYREAL_MOTE, 0.005), (MUD_GOLEM_HEART, 0.05)];
-        let shreth = [
-            (PYREAL, 16.0 / 185.0),
-            (LITTLE_GREEN_SEEDS, 0.01),
-            (MORE_GREEN_SEEDS, 0.01),
-        ];
-        let expected: [(&str, &[(u32, f64)]); 8] = [
+        let golem = [(PYREAL_MOTE, 0.005), (MUD_GOLEM_HEART, 0.05)];
+        let shreth = [(LITTLE_GREEN_SEEDS, 0.01), (MORE_GREEN_SEEDS, 0.01)];
+        let expected: [(&str, &[(u32, f64)]); 9] = [
             ("Tan Rat", &[(TAN_RAT_TAIL, 0.15)]),
             ("Mud Golem", &golem),
             ("Mud Golem Sludge Lord", &golem),
             ("Chicken", &[(CHICKEN, 0.75)]),
-            (
-                "Small Shadow Child",
-                &[(PYREAL, 1.0 / 45.0), (DARK_SPECK, 7.0 / 45.0)],
-            ),
+            ("The Chicken", &[]),
+            ("Small Shadow Child", &[(DARK_SPECK, 7.0 / 45.0)]),
             ("Blood Shreth", &shreth),
             ("Hunter Shreth", &shreth),
-            ("Small Fledgling Mukkir", &[(PYREAL, 1.0 / 31.0)]),
+            ("Small Fledgling Mukkir", &[]),
         ];
         for (name, drops) in expected {
             for (class, chance) in drops {
@@ -2385,33 +2376,99 @@ mod tests {
             }
             assert_eq!(classes(name, 0.0).len(), drops.len(), "{name}");
         }
-        assert_eq!(classes("The Chicken", 0.0), [0; 0]);
-        // At least and at most how many pyreals, from the captures
-        let amounts = |name: &str| {
-            let monster = monsters
-                .iter()
-                .find(|monster| monster.name == name)
-                .unwrap();
-            let coins = monster.drops.iter().find(|drop| drop.item == PYREAL);
-            coins.map(|coins| (coins.least, coins.most))
-        };
-        for name in ["Drudge Skulker", "Mud Golem", "Mud Golem Sludge Lord"] {
-            assert_eq!(amounts(name), Some((8, 48)), "{name}");
-        }
-        for name in [
-            "Blood Shreth",
-            "Hunter Shreth",
-            "Small Shadow Child",
-            "Small Fledgling Mukkir",
-        ] {
-            assert_eq!(amounts(name), Some((7, 50)), "{name}");
-        }
-        for name in ["Tan Rat", "Chicken"] {
-            assert_eq!(amounts(name), None, "{name}");
-        }
         // It has a bow, but that isn't for players.
         let child = monsters.iter().find(|it| it.name == "Small Shadow Child");
         assert_eq!(child.unwrap().holds, [YUMI, TRAINING_ARROW]);
+    }
+
+    /// Those that ACE World 0.9.296 has, apart from the last three, which are captured.
+    #[test]
+    fn monsters_have_the_treasure_types_of_retail() {
+        let known = BTreeMap::from([
+            ("Drudge Skulker", 453),
+            ("Tan Rat", 459),
+            ("Mud Golem", 465),
+            ("Chicken", 0),
+            ("The Chicken", 0),
+            ("Blood Shreth", 459),
+            ("Hunter Shreth", 459),
+            ("Mud Golem Sludge Lord", 465),
+            ("Small Shadow Child", 453),
+            ("Small Fledgling Mukkir", 453),
+        ]);
+        let monsters = all();
+        for monster in &monsters {
+            let number = known[&*monster.name];
+            assert_eq!(monster.treasure, number, "{}", monster.name);
+            assert_eq!(monster.mundane, treasure::mundane(number));
+        }
+        let names: BTreeSet<_> = monsters.iter().map(|it| &*it.name).collect();
+        assert_eq!(names.len(), known.len());
+    }
+
+    /// How often a kind is there: 17 or 16 of 200 corpses, or half as often again as 34 or 33 of
+    /// 100. That fits the captures, see `treasure`.
+    #[test]
+    fn corpses_hold_treasure_as_often_as_in_retail() {
+        let known = definitions::by_class(definitions::temporary());
+        let find = |name: &str| {
+            let record = all().into_iter().find(|it| it.name == name).unwrap();
+            let mut monster = record.monster().unwrap();
+            monster.weigh_drops(&known);
+            monster
+        };
+        // Even steps through all rolls: how many, and then the kind of the first and the second
+        let count = |name: &str, class: u32| {
+            let monster = find(name);
+            let steps = || (0..100).map(|step| (f64::from(step) + 0.5) / 100.0);
+            let mut found = 0;
+            for (amount, kind) in [0.25, 0.75]
+                .iter()
+                .flat_map(|it| steps().map(move |k| (*it, k)))
+            {
+                let trophies = std::iter::repeat_n(0.9999, monster.drops.len());
+                let always = monster.drops.iter().filter(|it| it.chance == 1.0).count();
+                let trophies = trophies.chain(std::iter::repeat_n(0.0, always));
+                let thing = [kind, 0.0, 0.0];
+                let rolls = trophies.chain([amount]).chain(thing).chain(thing);
+                let mut rolls = rolls.chain(repeat(0.0));
+                let (left, _) = monster.leaves(|| rolls.next().unwrap());
+                found += left.iter().filter(|it| it.class == class).count();
+            }
+            found
+        };
+        // Pyreals, Handy Healing Kits, Plain Lockpicks and Lead Peas
+        let kinds = [273, 628, 513, 8329];
+        for name in ["Drudge Skulker", "Hunter Shreth", "Small Shadow Child"] {
+            assert_eq!(
+                kinds.map(|class| count(name, class)),
+                [17, 16, 16, 17],
+                "{name}"
+            );
+        }
+        for name in ["Mud Golem", "Mud Golem Sludge Lord"] {
+            assert_eq!(
+                kinds.map(|class| count(name, class)),
+                [102, 0, 0, 99],
+                "{name}"
+            );
+        }
+        assert_eq!(kinds.map(|class| count("Chicken", class)), [0; 4]);
+    }
+
+    #[test]
+    fn a_monster_needs_a_treasure_type_that_exists() {
+        let [drudge, ..] = temporary();
+        let unknown = MonsterRecord {
+            mundane: TreasureRecord::default(),
+            ..drudge.clone()
+        };
+        assert_eq!(unknown.clone().monster(), None);
+        let none = MonsterRecord {
+            treasure: 0,
+            ..unknown
+        };
+        assert!(none.monster().is_some());
     }
 
     /// Otherwise, a corpse would have something that nobody can see or take.

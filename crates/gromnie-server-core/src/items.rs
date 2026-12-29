@@ -276,10 +276,18 @@ impl Stack {
         average.or_else(|| self.workmanship().map(|it| it as f32))
     }
 
+    fn is_mana_stone(&self) -> bool {
+        self.definition.kind & ItemType::MANA_STONE.bits() != 0
+    }
+
     /// How much mana it gives to other items. `None` if it isn't a mana charge.
     pub(crate) fn charge(&self) -> Option<u32> {
-        let is_stone = self.definition.kind & ItemType::MANA_STONE.bits() != 0;
-        self.definition.max_mana.filter(|_| is_stone)
+        self.definition.max_mana.filter(|_| self.is_mana_stone())
+    }
+
+    /// Whether it's a mana stone that has no mana to give.
+    pub(crate) fn is_empty_stone(&self) -> bool {
+        self.is_mana_stone() && self.charge().is_none()
     }
 
     /// How much mana it has left for its spells, and how much a new one has. `None` if

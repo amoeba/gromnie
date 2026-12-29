@@ -7,8 +7,10 @@ mod common;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    EquipMask, GameAction, PropertyFloat, PropertyInt, PropertyString, WeenieError,
+    EquipMask, GameAction, GameEvent, PropertyFloat, PropertyInt, PropertyString, WeenieError,
 };
+use asheron_rs::gameevents::CommunicationTransientString;
+use common::allegiance::events;
 use common::examining::{examine, mana_of, query, share};
 use common::items::*;
 use common::trading::{offer, open};
@@ -18,6 +20,8 @@ use gromnie_server_core::items::own::Values;
 
 const CHARGE: u32 = 4616;
 const GAUNTLETS: u32 = 33606;
+const MINOR_MANA_STONE: u32 = 27331;
+const LESSER_MANA_STONE: u32 = 2434;
 const DONE: Told = Told::Used(WeenieError::None);
 
 fn use_on(charge: u32, target: u32) -> Vec<u8> {
@@ -114,6 +118,86 @@ async fn a_charge_is_not_used_up_for_nothing() {
     }
     assert_eq!(tell(&mut ari, use_on(charge, 0x8123_4567)).await, [DONE]);
     assert_eq!(test.has().await.len(), 4);
+}
+
+/// The texts are from the captures, where the player didn't clap either.
+#[tokio::test]
+async fn an_empty_stone_finds_no_mana() {
+    let (test, mut ari, charge, armor) = ari(&[(GAUNTLETS, 0)]).await;
+    let dagger = test.give(DAGGER, 1).await;
+    for class in [MINOR_MANA_STONE, LESSER_MANA_STONE] {
+        let stone = test.give(class, 1).await;
+        let before = test.has().await;
+        for (target, says) in [
+            (dagger, "You can't use a Mana Stone on that!"),
+            (charge, "You can't use a Mana Stone on that!"),
+            (stone, "You can't use a Mana Stone on that!"),
+            (test.ari, "That item has no Mana to drain."),
+            (armor[0], "That item has no Mana to drain."),
+        ] {
+            let received = ari.send(use_on(stone, target)).await;
+            assert_eq!(received.len(), 2, "there's no clap");
+            assert_eq!(told(&received), [text(says), DONE]);
+        }
+        let nobody = tell(&mut ari, use_on(stone, 0x8123_4567)).await;
+        assert_eq!(nobody, [DONE]);
+        assert_eq!(test.has().await, before);
+    }
+}
+
+/// Retail drained the item and destroyed it. That isn't here yet, so the player reads what they
+/// do about any two items that don't go together.
+#[tokio::test]
+async fn an_empty_stone_does_not_drain_an_item_yet() {
+    let (test, mut ari, _, armor) = ari(&[(HELM, 5)]).await;
+    let stone = test.give(MINOR_MANA_STONE, 1).await;
+    let before = test.has().await;
+    ari.send(use_on(stone, armor[0])).await;
+    let received = ari.wake().await;
+    let texts = events(&received, GameEvent::CommunicationTransientString as u32);
+    let reads: CommunicationTransientString = read(&texts[0]);
+    let cannot = "You cannot use Minor Mana Stone on Pathwarden Helm.";
+    assert_eq!(reads.message, cannot);
+    let done = events(&received, GameEvent::ItemUseDone as u32);
+    assert_eq!(done.len(), 1);
+    assert_eq!(test.has().await, before);
+    assert_eq!(mana_of(&mut ari, armor[0]).await, 5);
+}
+
+/// Clients wait until they hear that it's done. No capture shows what retail said about a pea.
+#[tokio::test]
+async fn using_a_stone_or_a_pea_by_itself_does_nothing() {
+    const LEAD_PEA: u32 = 8329;
+    let (test, mut ari, ..) = ari(&[]).await;
+    for class in [MINOR_MANA_STONE, LEAD_PEA] {
+        let item = test.give(class, 1).await;
+        let using = action(GameAction::InventoryUseEvent, &[item]);
+        assert_eq!(tell(&mut ari, using).await, [DONE]);
+    }
+    assert_eq!(test.has().await.len(), 3);
+}
+
+#[tokio::test]
+async fn empty_stones_wait_for_trades_and_crafts() {
+    let (test, mut ari, ..) = ari(&[]).await;
+    let stone = test.give(MINOR_MANA_STONE, 1).await;
+    let dagger = test.give(DAGGER, 1).await;
+    let (flour, water) = (test.give(FLOUR, 1).await, test.give(WATER, 1).await);
+    ari.send(use_on(flour, water)).await;
+    let busy = [Told::Mistake(WeenieError::YoureTooBusy), DONE];
+    assert_eq!(tell(&mut ari, use_on(stone, test.ari)).await, busy);
+    ari.wake().await;
+
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    bob.pushed();
+    let told = tell(&mut ari, open(bo)).await;
+    assert!(matches!(told[..], [.., Told::TradeStarts(..)]), "{told:?}");
+    let traded = [Told::Used(WeenieError::TradeItemBeingTraded)];
+    ari.send(offer(dagger)).await;
+    assert_eq!(tell(&mut ari, use_on(stone, dagger)).await, traded);
+    ari.send(offer(stone)).await;
+    assert_eq!(tell(&mut ari, use_on(stone, test.ari)).await, traded);
 }
 
 /// The spells of what still had some go on, and use what's there now.
