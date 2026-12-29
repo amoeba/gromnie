@@ -3,11 +3,17 @@
 //! The client's own rule for that is `CheckProgressMade` in `CMoveToManager.c` of the client from
 //! September 2013, in Mag-nus/acclient-AI-RE at 59679b5: once more than a second has passed,
 //! someone has to have come closer by a quarter of a meter per second, both since the last check
-//! and since they began to run. It fits when retail ended such attacks: mostly 1.2 or 2.3 seconds
+//! and since they began to run (`BeginMoveForward`), so turning to the target first doesn't count. The
+//! client counts how often that fails, but its `MoveToManager` does nothing with the number. Once is
+//! enough here, which fits when retail ended such attacks: mostly 1.2 or 2.3 seconds
 //! after it told the client to run.
 //!
 //! Unlike retail, this server only knows where clients say that their characters are. They do
 //! that once a second, and not at all while a character stays where it is, see `STANDING`.
+//!
+//! Someone who both ran too far and came no closer is told that they charged too far. The client
+//! looks for progress first, but between those checks, it notices at once when someone has run too
+//! far. In the captures, all 33 long charges at players who moved away ended that way.
 
 use super::errands::STANDING;
 use crate::movement::{CHARGING_RANGE, Position};
@@ -46,6 +52,10 @@ pub(super) struct Charge {
     from: Position,
     /// Whether they only run so far, as they were told.
     is_limited: bool,
+    /// Whether they're known to have left that place.
+    has_left: bool,
+    /// When they began to run. That's when a client first says that they're somewhere else: they
+    /// can't have begun any later, and before that, they may still have been turning.
     began: Mark,
     checked: Mark,
     here: Position,
@@ -62,6 +72,7 @@ impl Charge {
         Self {
             from: here,
             is_limited,
+            has_left: false,
             began: mark,
             checked: mark,
             here,
@@ -78,16 +89,29 @@ impl Charge {
         let turned = here != self.here;
         let has_moved = !here.is_same_place(&self.here);
         self.here = here;
-        // The client only begins to count once it has turned to the target. The host's clock may
-        // also have been set back.
-        if now < self.arrived.at || turned && !has_moved && here.is_same_place(&self.from) {
-            *self = Self::new(now, here, there, self.is_limited);
+        // The host's clock may have been set back.
+        if now < self.arrived.at || turned && !has_moved && !self.has_left {
+            *self = Self {
+                from: self.from,
+                has_left: self.has_left,
+                ..Self::new(now, here, there, self.is_limited)
+            };
             return None;
+        }
+        if has_moved && !self.has_left {
+            self.has_left = true;
+            self.began = mark;
+            self.checked = mark;
+            self.arrived = mark;
+            return self.is_too_far();
+        }
+        if let Some(failure) = self.is_too_far() {
+            return Some(failure);
         }
         let since = if has_moved {
             self.arrived = mark;
             if now - self.checked.at <= INTERVAL {
-                return self.is_too_far();
+                return None;
             }
             self.checked
         } else if now - self.arrived.at < STANDING {
@@ -100,7 +124,7 @@ impl Charge {
         }
         self.checked = mark;
         self.arrived = mark;
-        self.is_too_far()
+        None
     }
 
     fn is_too_far(&self) -> Option<Failure> {
@@ -164,7 +188,7 @@ mod tests {
             place.origin[1] += now.floor() as f32 * 0.1;
             place
         };
-        assert_eq!(ends(true, slides, |_| 9.0), Some((2.0, Failure::Stuck)));
+        assert_eq!(ends(true, slides, |_| 9.0), Some((3.0, Failure::Stuck)));
     }
 
     #[test]
@@ -183,7 +207,7 @@ mod tests {
     fn nobody_runs_after_someone_faster() {
         let flees = |now: f64| 9.0 + 6.0 * now as f32;
         let end = ends(false, runs(5.0, 200.0), flees);
-        assert_eq!(end, Some((2.0, Failure::Stuck)));
+        assert_eq!(end, Some((3.0, Failure::Stuck)));
     }
 
     #[test]
@@ -196,6 +220,18 @@ mod tests {
         );
     }
 
+    /// Seen in the real client: a player ran away as fast as the one behind them.
+    #[test]
+    fn whoever_charges_too_far_is_told_so_even_if_they_came_no_closer() {
+        let end = |limited| {
+            let mut charge = Charge::new(0.0, at(0.0), &at(6.0), limited);
+            assert_eq!(charge.go_on(1.1, at(7.0), &at(13.0)), None);
+            charge.go_on(2.2, at(15.75), &at(21.75))
+        };
+        assert_eq!(end(true), Some(Failure::TooFar));
+        assert_eq!(end(false), Some(Failure::Stuck));
+    }
+
     #[test]
     fn turning_around_first_does_not_count() {
         let turns = |now: f64| match now {
@@ -203,6 +239,30 @@ mod tests {
             _ => at(((now - 2.4) * 3.0) as f32),
         };
         assert_eq!(ends(false, turns, |_| 70.0), None);
+    }
+
+    /// In the real client, the first report after a turn of 2 seconds came 1.00 seconds after the last
+    /// one of the turn, 0.24 m further on. The client only counts from when it began to run.
+    #[test]
+    fn the_first_steps_after_turning_around_do_not_count() {
+        let there = at(12.0);
+        for (first, steps) in [(1.001, 0.24), (1.2, 0.02), (0.8, 0.1)] {
+            let mut charge = Charge::new(0.0, at(0.0), &there, false);
+            let mut go_on = |now, here| charge.go_on(now, here, &there);
+            assert_eq!(go_on(1.0, at(0.0).heading_to(90.0)), None);
+            assert_eq!(go_on(2.0, at(0.0).heading_to(180.0)), None);
+            assert_eq!(go_on(2.0 + first, at(steps)), None, "{first}");
+            // A run of about 4 m/s
+            assert_eq!(go_on(3.0 + first, at(steps + 4.0)), None, "{first}");
+        }
+        // It may not say anything during a short turn.
+        let mut charge = Charge::new(0.0, at(0.0), &there, false);
+        assert_eq!(charge.go_on(1.1, at(0.1), &there), None);
+        assert_eq!(charge.go_on(2.2, at(4.0), &there), None);
+        // Whoever doesn't get any further is still stuck.
+        assert_eq!(charge.go_on(4.0, at(4.0), &there), None);
+        let end = charge.go_on(4.2, at(4.0), &there);
+        assert_eq!(end, Some(Failure::Stuck));
     }
 
     #[test]
