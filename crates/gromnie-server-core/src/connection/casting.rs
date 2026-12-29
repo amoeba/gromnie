@@ -327,7 +327,10 @@ impl Connection {
         // own health, stamina or mana stand first, and see the effect before they read
         // about it. That's how most of 900 captured casts were.
         // So were 7,664 casts with the gesture of Heal Other I.
-        let helps = cast.effect.helps_others() && cast.target != self.actor_identity().0;
+        // Dispels were as harmful spells there.
+        let helps = cast.effect.helps_others()
+            && !cast.effect.dispels()
+            && cast.target != self.actor_identity().0;
         // So were those that protect what the caster wears.
         let on_vitals = matches!(landing, Landing::Restored(..) | Landing::Moved(_))
             || landing == Landing::Protects
@@ -355,6 +358,12 @@ impl Connection {
                     outputs.extend(ended);
                     suffix = text;
                 }
+                None => landing = Landing::Failed(WeenieError::ActionCancelled),
+            }
+        }
+        if let Landing::DispelsOther(_) = &landing {
+            match self.dispel_other(cast).await {
+                Some(text) => suffix = text,
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
@@ -430,6 +439,7 @@ impl Connection {
             )),
             Landing::Weakened(name, _)
             | Landing::EnchantedOther(name)
+            | Landing::DispelsOther(name)
             | Landing::EnchantedLock(name, _)
             | Landing::WeakenedItem(_, name, _) => {
                 Some(format!("You cast {spell} on {name}{suffix}"))

@@ -576,6 +576,7 @@ fn wizard() -> CharacterStats {
         .chain(HARDER_BLOOD_DRINKER.iter().map(|it| it.spell))
         .chain(HARDER_IMPERIL.iter().map(|it| it.spell))
         .chain(DISPELS.iter().map(|it| it.spell))
+        .chain(DISPELS_FOR_OTHERS.iter().map(|it| it.spell))
     {
         assert!(stats.spells.learn(spell as u16));
     }
@@ -2570,6 +2571,178 @@ async fn nobody_dispels_after_a_fight_with_a_player() {
         Done(WeenieError::None),
     ];
     assert_eq!(mage.cast(DISPELS[0].spell, mage.me).await, refused);
+    let told = mage.cast(DISPELS_FOR_OTHERS[0].spell, id).await;
+    assert_eq!(told, refused);
+}
+
+/// What the two spells for another player end of `AFFLICTIONS`.
+static DISPELS_FOR_OTHERS: [Dispel; 2] = [
+    Dispel {
+        spell: 3193,
+        name: "Eradicate Life Magic Other",
+        ..DISPELS[0]
+    },
+    Dispel {
+        spell: 4345,
+        name: "Incantation of Nullify Life Magic Other",
+        ..DISPELS[1]
+    },
+];
+
+impl Mage {
+    /// Ari can dispel this once, and Bo is as in `facing_bo`.
+    async fn dispelling_bo(dispel: &Dispel, theirs: CharacterStats) -> (Self, Player, u32) {
+        let store = lossless(MemoryStore::new());
+        let stats = with_vitals([50, 50, 900]);
+        let mage = Self::with(stats, store, &for_dispel(dispel.scarab)).await;
+        mage.meet_bo(theirs, false).await
+    }
+
+    /// The same as `dispel`, on something else.
+    async fn dispel_other(&mut self, dispel: &Dispel, target: u32) -> Vec<Answer> {
+        let me = self.me;
+        let begins = [
+            Words(me, dispel.words.into()),
+            Gesture(me, Command::MagicPowerUp08Purple),
+        ];
+        assert_eq!(self.cast(dispel.spell, target).await, begins);
+        let diamond = [Gesture(me, Command::MagicPowerUp04)];
+        assert_eq!(self.wait(1.87).await, diamond);
+        assert_eq!(self.wait(1.07).await, [Gesture(me, Command::MagicClap)]);
+        self.wait(0.93).await
+    }
+}
+
+/// The order and the texts are those of 7 casts in the captures, and what the target sees that of
+/// all others who dispelled something on a player.
+#[tokio::test]
+async fn casters_can_end_harmful_spells_on_others() {
+    for dispel in &DISPELS_FOR_OTHERS {
+        let name = dispel.name;
+        let theirs = afflicted(healthy(400), &AFFLICTIONS);
+        let (mut mage, mut bo, id) = Mage::dispelling_bo(dispel, theirs).await;
+        let ends = listed(dispel.ends);
+        let ended = dispel.ends.iter().map(|spell| (*spell, 1)).collect();
+        for (mana, ended, own, theirs) in [
+            (
+                900 - dispel.mana,
+                Some(Dispelled(ended)),
+                format!(" and dispel: {ends}."),
+                format!(" and dispels: {ends}."),
+            ),
+            (
+                900 - 2 * dispel.mana,
+                None,
+                ", but the dispel fails.".into(),
+                ", but the dispel fails.".into(),
+            ),
+        ] {
+            let told = mage.dispel_other(dispel, id).await;
+            let effect = Effect(id, dispel.script, 1.0);
+            let expected = [
+                Vital(CurVitalId::CurrentMana, mana),
+                Says(MAGIC, format!("You cast {name} on Bo{own}")),
+                Stands(mage.me, StanceMode::Magic),
+                effect.clone(),
+            ];
+            assert_eq!(told, expected);
+            let seen = answers(&bo.pushed());
+            let text = Says(MAGIC, format!("Ari casts {name} on you{theirs}"));
+            let expected: Vec<_> = ended.into_iter().chain([text, effect]).collect();
+            let is_expected = |it: &[Answer]| it == expected;
+            assert!(
+                seen.windows(expected.len()).any(is_expected),
+                "{expected:?} {seen:?}"
+            );
+            let is_dispelled = |it: &&Answer| matches!(it, Dispelled(..));
+            assert_eq!(
+                seen.iter().filter(is_dispelled).count(),
+                expected.len() - 2,
+                "{seen:?}"
+            );
+            assert_eq!(mage.wait(0.61).await, [Done(WeenieError::None)]);
+        }
+        let stats = mage.test.store.inner.get_stats(id).await.unwrap().unwrap();
+        let stored = serde_json::to_value(&stats.enchantments).unwrap();
+        let left = stored["spells"].as_array().unwrap().len();
+        assert_eq!(left, AFFLICTIONS.len() - dispel.ends.len());
+    }
+}
+
+#[tokio::test]
+async fn others_see_a_dispel_but_do_not_read_about_it() {
+    let dispel = &DISPELS_FOR_OTHERS[0];
+    let theirs = afflicted(healthy(400), &AFFLICTIONS);
+    let (mut mage, mut bo, id) = Mage::dispelling_bo(dispel, theirs).await;
+    let mut cy = mage.watcher_named("cy", "Cy").await;
+    bo.pushed();
+    mage.dispel_other(dispel, id).await;
+    let seen = answers(&cy.pushed());
+    let effect = Effect(id, dispel.script, 1.0);
+    let effects = seen.iter().filter(|it| **it == effect).count();
+    assert_eq!(effects, 1, "{seen:?}");
+    let is_private = |it: &Answer| matches!(it, Dispelled(..) | Says(..));
+    assert!(!seen.iter().any(is_private), "{seen:?}");
+}
+
+/// As in ACE, targets can resist this, though it only does them good. None of 8 did in the
+/// captures.
+#[tokio::test]
+async fn targets_can_resist_a_dispel() {
+    let dispel = &DISPELS_FOR_OTHERS[0];
+    let mut theirs = afflicted(healthy(400), &AFFLICTIONS);
+    // Magic Defense comes from focus and self.
+    for attribute in [4, 5] {
+        theirs.attributes[attribute].innate = 100_000;
+    }
+    let (mut mage, mut bo, id) = Mage::dispelling_bo(dispel, theirs.clone()).await;
+    let told = mage.dispel_other(dispel, id).await;
+    let text = Says(MAGIC, "Bo resists your spell".into());
+    assert!(told.contains(&text), "{told:?}");
+    let seen = answers(&bo.pushed());
+    let text = Says(MAGIC, "You resist the spell cast by Ari".into());
+    assert!(seen.contains(&text), "{seen:?}");
+    assert!(!seen.iter().any(|it| matches!(it, Dispelled(..))));
+    let stats = mage.test.store.inner.get_stats(id).await.unwrap().unwrap();
+    assert_eq!(stats.enchantments, theirs.enchantments);
+}
+
+/// As for other helpful spells. The captures have none on a monster.
+#[tokio::test]
+async fn nobody_dispels_the_spells_on_a_monster() {
+    let dispel = &DISPELS_FOR_OTHERS[0];
+    let monster = dummy();
+    let store = lossless(MemoryStore::new().with_monsters(vec![monster.clone()]));
+    let stats = with_vitals([50, 50, 900]);
+    let mut mage = Mage::with(stats, store, &for_dispel(dispel.scarab)).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    mage.cast(dispel.spell, monster.id).await;
+    mage.wait(1.87).await;
+    mage.wait(1.07).await;
+    let told = mage.ari.wake().await;
+    let reason = WeenieErrorWithString::YouFailToAffectWithBeneficialSpells;
+    assert_eq!(refusals(&told), [(reason, "Drudge Skulker".into())]);
+    assert_eq!(texts(&told), Vec::<String>::new());
+}
+
+/// As in ACE.
+#[tokio::test]
+async fn dispels_for_others_work_on_the_caster_too() {
+    let dispel = &DISPELS_FOR_OTHERS[0];
+    let stats = afflicted(with_vitals([50, 50, 900]), &AFFLICTIONS);
+    let mut mage = Mage::with(
+        stats,
+        lossless(MemoryStore::new()),
+        &for_dispel(dispel.scarab),
+    )
+    .await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let told = mage.dispel_other(dispel, mage.me).await;
+    let ended = dispel.ends.iter().map(|spell| (*spell, 1)).collect();
+    assert_eq!(told[1], Dispelled(ended), "{told:?}");
+    let ends = listed(dispel.ends);
+    let text = format!("You cast {} on yourself and dispel: {ends}.", dispel.name);
+    assert_eq!(told[2], Says(MAGIC, text));
 }
 
 /// As in ACE, a fight that begins during the cast also counts. The captures don't show it.

@@ -1061,19 +1061,22 @@ pub(crate) fn temporary() -> Vec<Definition> {
     // What they do is the client's text.
     let dispel_scroll = |class, name: &str, icon, spell| {
         let (school, level) = match spell {
-            3194 => ("Life", 7),
-            4346 => ("Life", 8),
+            3193 | 3194 => ("Life", 7),
+            4345 | 4346 => ("Life", 8),
             3185 => ("Creature", 7),
             _ => ("Creature", 8),
         };
+        let is_for_other = [3193, 4345].contains(&spell);
+        let whom = if is_for_other { "Other" } else { "Self" };
         let does = format!(
-            "Dispels 3-6 negative {school} Magic enchantments of level {level} or lower from the caster."
+            "Dispels 3-6 negative {school} Magic enchantments of level {level} or lower from the {}.",
+            if is_for_other { "target" } else { "caster" },
         );
         let (value, spell_name) = match level {
-            7 => (1000, format!("Eradicate {school} Magic Self")),
+            7 => (1000, format!("Eradicate {school} Magic {whom}")),
             _ => (
                 60_000,
-                format!("Incantation of Nullify {school} Magic Self"),
+                format!("Incantation of Nullify {school} Magic {whom}"),
             ),
         };
         Definition {
@@ -3024,13 +3027,15 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Decreases a lock's resistance to picking by 150 points.",
             )
         },
-        // Nobody is known to have sold these four, so only the operator can give them. In the
-        // captures, players had the first and the third about 150 times each, the last one once and the
-        // second never: that's from ACE World.
+        // Nobody is known to have sold these six, so only the operator can give them. In the
+        // captures, players had those of level VII about 150 times each, and that for Creature Magic of
+        // level VIII once. The other two are from ACE World.
         dispel_scroll(27237, "Scroll of Eradicate Life Magic Self", 0x3547, 3194),
         dispel_scroll(37724, "Inscription of Nullify Life Magic Self", 0x3427, 4346),
         dispel_scroll(27234, "Scroll of Eradicate Creature Magic Self", 0x3427, 3185),
         dispel_scroll(37721, "Inscription of Nullify Creature Magic Self", 0x3427, 4337),
+        dispel_scroll(27236, "Scroll of Eradicate Life Magic Other", 0x3547, 3193),
+        dispel_scroll(37723, "Inscription of Nullify Life Magic Other", 0x3427, 4345),
         scroll(
             1785,
             "Scroll of Revitalize Self",

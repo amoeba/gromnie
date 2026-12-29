@@ -167,10 +167,12 @@ pub(crate) enum SpellEffect {
     HarmItem = 22,
     /// Ends spells on the caster that do them no good.
     DispelSelf = 23,
+    /// The same for a player.
+    DispelOther = 24,
 }
 
 /// The number of the last `SpellEffect`.
-pub(crate) const LAST_EFFECT: u32 = SpellEffect::DispelSelf as u32;
+pub(crate) const LAST_EFFECT: u32 = SpellEffect::DispelOther as u32;
 
 /// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
@@ -252,7 +254,7 @@ impl SpellEffect {
 
     /// Whether it ends other spells.
     pub(crate) fn dispels(self) -> bool {
-        self == Self::DispelSelf
+        matches!(self, Self::DispelSelf | Self::DispelOther)
     }
 
     /// Whether it ties the caster to its target.
@@ -277,7 +279,7 @@ impl SpellEffect {
     pub(crate) fn helps_others(self) -> bool {
         matches!(
             self,
-            Self::RestoreOther | Self::StrengthenOther | Self::EnchantArmor
+            Self::RestoreOther | Self::StrengthenOther | Self::EnchantArmor | Self::DispelOther
         )
     }
 }
@@ -294,10 +296,11 @@ impl SpellRecord {
     /// What it does, also if only items cast it. `None` if that doesn't work yet.
     pub(crate) fn does(&self) -> Option<SpellEffect> {
         use SpellEffect::{
-            Bolt, DispelSelf, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther,
-            EnchantSelf, Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal,
-            RecallLifestone, RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther,
-            SummonFirstPortal, SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
+            Bolt, DispelOther, DispelSelf, DrainHealth, DrainStamina, EnchantArmor, EnchantLock,
+            EnchantOther, EnchantSelf, Harm, HarmItem, MoveOwn, RecallFirstPortal,
+            RecallLastPortal, RecallLifestone, RecallSecondPortal, RestoreOther, RestoreSelf,
+            StrengthenOther, SummonFirstPortal, SummonSecondPortal, TieFirstPortal, TieLifestone,
+            TieSecondPortal,
         };
         let effects = [
             RestoreSelf,
@@ -322,6 +325,7 @@ impl SpellRecord {
             EnchantArmor,
             HarmItem,
             DispelSelf,
+            DispelOther,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -346,7 +350,7 @@ impl SpellRecord {
             }
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
-            Harm | DrainHealth | DispelSelf => true,
+            Harm | DrainHealth | DispelSelf | DispelOther => true,
             TieLifestone | TieFirstPortal | TieSecondPortal => true,
             RecallLifestone | RecallFirstPortal | RecallSecondPortal | RecallLastPortal => true,
             SummonFirstPortal | SummonSecondPortal => self.lasts > 0,
@@ -586,7 +590,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 99] {
+pub fn temporary() -> [SpellRecord; 101] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -703,6 +707,13 @@ pub fn temporary() -> [SpellRecord; 99] {
             Creature,
             Trained,
         ),
+        (3193, "Eradicate Life Magic Other", Life, Trained),
+        (
+            4345,
+            "Incantation of Nullify Life Magic Other",
+            Life,
+            Trained,
+        ),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -758,10 +769,10 @@ pub fn temporary() -> [SpellRecord; 99] {
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
-        Bolt, DispelSelf, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther,
-        EnchantSelf, Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
-        RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal,
-        SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
+        Bolt, DispelOther, DispelSelf, DrainHealth, DrainStamina, EnchantArmor, EnchantLock,
+        EnchantOther, EnchantSelf, Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal,
+        RecallLifestone, RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther,
+        SummonFirstPortal, SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
     };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
@@ -1154,6 +1165,16 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             dispel_limit,
             ..of_level(level, spell)
         }
+    };
+    // The times are medians of 6 casts.
+    let dispelling_other = |level, spell| SpellRecord {
+        effect: DispelOther as u32,
+        range: 5.0,
+        range_per_skill: 0.25,
+        gesture: Command::MagicClap as u32,
+        lands: 0.93,
+        recovers: 0.61,
+        ..dispelling(level, "Equin Zhachor", DISPEL_LIFE, spell)
     };
     let like = |id| SpellRecord {
         id: spell.id,
@@ -1593,6 +1614,8 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         },
         3194 => dispelling(7, "Equin Zhachor", DISPEL_LIFE, spell),
         4346 => dispelling(8, "Equin Zhachor", DISPEL_LIFE, spell),
+        3193 => dispelling_other(7, spell),
+        4345 => dispelling_other(8, spell),
         3185 => dispelling(7, "Equin Ochor", DISPEL_CREATURE, spell),
         4337 => dispelling(8, "Equin Ochor", DISPEL_CREATURE, spell),
         IMPENETRABILITY => SpellRecord {

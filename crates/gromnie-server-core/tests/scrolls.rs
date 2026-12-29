@@ -720,10 +720,10 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 ///
 /// All of that is from the captures. Vendors sold those up to level VI, and players found the
 /// others. Only the texts of the last bolt, of Summon Portal and of the dispels are the client's, as
-/// nobody examined those scrolls. That for Incantation of Nullify Life Magic Self is from ACE World,
-/// as nobody had it.
+/// nobody examined those scrolls. Those for Incantation of Nullify Life Magic are from ACE
+/// World, as nobody had them.
 #[rustfmt::skip]
-const HARDER: [(u32, u16, u32, u32, &str, &str); 32] = [
+const HARDER: [(u32, u16, u32, u32, &str, &str); 34] = [
     (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
     (5999, 82, 100, 20, "Flame Bolt III", "42-84"),
     (6000, 83, 150, 100, "Flame Bolt IV", "52-105"),
@@ -756,6 +756,8 @@ const HARDER: [(u32, u16, u32, u32, &str, &str); 32] = [
     (37724, 4346, 400, 60_000, "Incantation of Nullify Life Magic Self", "Life Magic|8"),
     (27234, 3185, 350, 1000, "Eradicate Creature Magic Self", "Creature Magic|7"),
     (37721, 4337, 400, 60_000, "Incantation of Nullify Creature Magic Self", "Creature Magic|8"),
+    (27236, 3193, 350, 1000, "Eradicate Life Magic Other", "Life Magic|7"),
+    (37723, 4345, 400, 60_000, "Incantation of Nullify Life Magic Other", "Life Magic|8"),
 ];
 
 #[tokio::test]
@@ -778,10 +780,14 @@ async fn harder_scrolls_say_what_they_teach() {
             158 | 1637 | 2649 | 2650 => format!(
                 "Summons a portal that goes to the destination of the caster's linked portal, set with {points} Portal Tie."
             ),
-            3185 | 3194 | 4337 | 4346 => {
+            3185 | 3193 | 3194 | 4337 | 4345 | 4346 => {
                 let (school, level) = points.split_once('|').unwrap();
+                let whom = match spell {
+                    3193 | 4345 => "target",
+                    _ => "caster",
+                };
                 format!(
-                    "Dispels 3-6 negative {school} enchantments of level {level} or lower from the caster."
+                    "Dispels 3-6 negative {school} enchantments of level {level} or lower from the {whom}."
                 )
             }
             _ => format!("Increases the caster's Focus by {points} points."),
