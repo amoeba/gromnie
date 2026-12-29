@@ -271,6 +271,9 @@ async fn spells_of_an_item_can_need_another_skill() {
         if !works {
             let error = WeenieErrorWithString::YourIsTooLowToUseItemMagic;
             expected.insert(0, Told::Error(error, "War Magic".into()));
+        } else {
+            // `AttribUpPurple` in ACE's `PlayScript`
+            expected.insert(1, Told::Effect(me, 0x10, 1.0));
         }
         assert_eq!(told, expected);
         let left = if works { 1499 } else { 1500 };

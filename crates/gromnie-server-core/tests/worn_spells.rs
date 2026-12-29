@@ -13,7 +13,8 @@ use asheron_rs::gameevents::{
     LoginPlayerDescription, MagicDispelEnchantment, MagicUpdateEnchantment,
 };
 use asheron_rs::messages::s2c::{
-    CommunicationTextboxString, EffectsSoundEvent, QualitiesPrivateUpdateAttribute2ndLevel,
+    CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
+    QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::types::{Enchantment, ObjectId};
 use common::allegiance::events;
@@ -28,6 +29,13 @@ use gromnie_server_core::store::Store;
 const FOCUS: u16 = 1422;
 const WILLPOWER: u16 = 1446;
 const UNDERSTANDING: u16 = 5154;
+/// `AttribUpRed`, `AttribUpBlue`, `AttribUpPurple`, `HealthUpYellow` and `EnchantUpWhite` in ACE's
+/// `PlayScript`. The client's table of spells has them for these.
+const STRENGTH_EFFECT: i32 = 0x06;
+const WILLPOWER_EFFECT: i32 = 0x0E;
+const FOCUS_EFFECT: i32 = 0x10;
+const UNDERSTANDING_EFFECT: i32 = 0x23;
+const IMPENETRABILITY_EFFECT: i32 = 0x8E;
 /// Its place in `CharacterStats::attributes`
 const FOCUS_INDEX: usize = 4;
 /// The same in `CharacterStats::vitals`
@@ -40,6 +48,8 @@ enum Heard {
     Ends(u16, u16),
     Says(String),
     Sounds(String),
+    /// An effect on this character or item, and how strong it is
+    Shows(u32, i32, f32),
     Wears,
     Moves,
 }
@@ -56,6 +66,11 @@ fn heard(received: &[Received]) -> Vec<Heard> {
         if is(S2CMessage::EffectsSoundEvent) {
             let sound: EffectsSoundEvent = read(payload);
             return Some(Heard::Sounds(format!("{:?}", sound.sound_type)));
+        }
+        if is(S2CMessage::EffectsPlayScriptType) {
+            let effect: EffectsPlayScriptType = read(payload);
+            let ObjectId(on) = effect.object_id;
+            return Some(Heard::Shows(on, effect.script_type, effect.speed));
         }
         if *opcode != GAME_EVENT {
             return None;
@@ -121,6 +136,9 @@ async fn spells_of_an_item_work_on_whoever_wears_it() {
             Heard::Begins(WILLPOWER, 1),
             says("Pathwarden Helm cast Willpower Self II on you"),
             Heard::Wears,
+            Heard::Shows(test.ari, FOCUS_EFFECT, 0.2),
+            Heard::Shows(test.ari, WILLPOWER_EFFECT, 0.2),
+            Heard::Shows(helm, IMPENETRABILITY_EFFECT, 0.2),
         ];
         assert_eq!(heard(&received), expected);
         for begins in events(&received, GameEvent::MagicUpdateEnchantment as u32) {
@@ -137,6 +155,37 @@ async fn spells_of_an_item_work_on_whoever_wears_it() {
     }
 }
 
+/// They see the effects on whoever wears it, but not the one on the item, which their clients
+/// don't know. Taking it off shows nothing.
+#[tokio::test]
+async fn others_see_the_effects_on_the_wearer() {
+    let test = Test::new().await;
+    let hauberk = test.fill(&[NewItem::new(HAUBERK, 1)]).await[0];
+    let bo = test.server.add("bob", "Bo").await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+    for player in [&mut ari, &mut bob] {
+        player.send(game_action(loaded, &[])).await;
+    }
+    ari.pushed();
+    bob.pushed();
+    let effects = |received: &[Received]| {
+        let mut heard = heard(received);
+        heard.retain(|it| matches!(it, Heard::Shows(..)));
+        heard
+    };
+    let on_ari = || Heard::Shows(test.ari, STRENGTH_EFFECT, 0.2);
+    let received = ari.send(wear(hauberk, HAUBERK_SLOTS)).await;
+    let on_item = Heard::Shows(hauberk, IMPENETRABILITY_EFFECT, 0.2);
+    assert_eq!(effects(&received), [on_ari(), on_item]);
+    assert_eq!(effects(&bob.pushed()), [on_ari()]);
+
+    let received = ari.send(take_off(&test, hauberk)).await;
+    assert_eq!(effects(&received), []);
+    assert_eq!(effects(&bob.pushed()), []);
+}
+
 #[tokio::test]
 async fn the_trinket_has_a_spell_for_more_experience() {
     let test = Test::new().await;
@@ -148,6 +197,7 @@ async fn the_trinket_has_a_spell_for_more_experience() {
         Heard::Begins(UNDERSTANDING, 1),
         says("Pathwarden Trinket cast Augmented Understanding II on you"),
         Heard::Wears,
+        Heard::Shows(test.ari, UNDERSTANDING_EFFECT, 1.0),
     ];
     assert_eq!(heard(&received), expected);
     let begun = events(&received, GameEvent::MagicUpdateEnchantment as u32);

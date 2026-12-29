@@ -17,6 +17,7 @@ use crate::experience::CharacterStats;
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack};
 use crate::skills;
+use crate::spells::SpellRecord;
 use crate::store::StoreError;
 use crate::world::{ItemSpells, ManaNews};
 
@@ -98,6 +99,20 @@ impl PutOn {
         let works = check(&stack, stats)?;
         Some(Self { stack, works })
     }
+}
+
+/// A script and its speed, which is how strong it looks.
+type Effect = (i32, f32);
+
+/// What there is to see once the spells of an item begin to work.
+#[derive(Default)]
+pub(super) struct Effects {
+    pub(super) on_wearer: Vec<Effect>,
+    pub(super) on_item: Vec<Effect>,
+}
+
+fn effect_of(spell: &SpellRecord) -> Effect {
+    (spell.script as i32, spell.intensity())
 }
 
 impl Connection {
@@ -241,9 +256,21 @@ impl Connection {
     }
 
     /// The spells of an item that the character just put on work from now on. Returns what the
-    /// client is told about those that work on the character.
-    pub(super) async fn begin_item_spells(&mut self, id: u32, spells: ItemSpells) -> Vec<Vec<u8>> {
+    /// client is told about those that work on the character, and what there is to see
+    /// afterwards. A spell that a stronger one surpasses shows its effect too, as in retail.
+    pub(super) async fn begin_item_spells(
+        &mut self,
+        id: u32,
+        spells: ItemSpells,
+    ) -> (Vec<Vec<u8>>, Effects) {
         let now = (self.now_fn)();
+        let mut effects = Effects::default();
+        for id in &spells.spells {
+            match self.world.spell(&*self.store, *id).await {
+                Ok(spell) => effects.on_item.extend(spell.as_ref().map(effect_of)),
+                Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
+            }
+        }
         let (name, on_wearer) = (spells.name.clone(), spells.on_wearer.clone());
         let mut begun = Vec::new();
         if let Some(presence) = &self.presence {
@@ -262,6 +289,7 @@ impl Connection {
             outputs.extend(self.build_event(GameEvent::MagicUpdateEnchantment, &content));
             match self.world.spell(&*self.store, enchantment.spell).await {
                 Ok(Some(spell)) => {
+                    effects.on_wearer.push(effect_of(&spell));
                     let suffix = self.describe_standing(&spell, standing).await;
                     let text = format!("{name} cast {} on you{suffix}", spell.name);
                     outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
@@ -271,7 +299,30 @@ impl Connection {
                 Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
             }
         }
+        (outputs, effects)
+    }
+
+    /// Show the effects of an item's spells on whoever put it on, to everyone near too. In the
+    /// captures, they came right after the message that the item is worn: 8,126 of 8,779
+    /// times.
+    pub(super) fn show_on_wearer(&mut self, effects: &Effects) -> Vec<Vec<u8>> {
+        let (character_id, _) = self.actor_identity();
+        let mut outputs = Vec::new();
+        for (script, speed) in &effects.on_wearer {
+            outputs.extend(self.build_script(character_id, *script, *speed));
+            if let Some(presence) = &self.presence {
+                presence.show_effect(*script, *speed);
+            }
+        }
         outputs
+    }
+
+    /// Show those on the item itself. Only its owner's client was told in the captures.
+    pub(super) fn build_effects_on_item(&mut self, id: u32, effects: &Effects) -> Vec<Vec<u8>> {
+        let scripts = effects.on_item.iter();
+        scripts
+            .flat_map(|(script, speed)| self.build_script(id, *script, *speed))
+            .collect()
     }
 
     /// End the spells of items that the character doesn't wear anymore, or that have no mana

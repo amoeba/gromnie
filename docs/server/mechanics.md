@@ -613,6 +613,12 @@ If another
 spell already changes the same attribute, only the stronger one works, and the text says so. Dying
 doesn't end them, as in retail.
 
+Each of these spells also shows its effect once on whoever put the item on, right after the client
+hears that the item is worn, and everyone near sees that. It's also there if a stronger spell already
+works. Its color is the spell's own, and how strong it looks depends on the
+spell's level. Impenetrability shows a white one on the item itself, of which only the wearer's client
+is told. Taking an item off, its mana running out, and entering the world with it on show nothing.
+
 Hieromancer's Orb has three spells. Focus Self VI works, and adds 35 points while someone holds the
 orb. Willpower Self VI and War Magic Mastery Self VI don't work yet. Players see all three when
 they examine it, and they use its mana, a point every 20 seconds while someone holds it. They need a War Magic of 200, which examining
