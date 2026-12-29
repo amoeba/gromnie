@@ -54,6 +54,7 @@ mod clinging;
 pub(crate) mod containers;
 mod contracts;
 pub(crate) mod corpses;
+mod curses;
 pub(crate) mod deaths;
 mod enchantments;
 pub(crate) mod errands;
@@ -728,8 +729,8 @@ impl World {
     pub(crate) fn take_played(&self, character: u32, now: f64) -> Played {
         let mut state = self.lock();
         let mut progress = state.unsaved.remove(&character).unwrap_or_default();
+        state.count_time(now, character);
         if let Some(session) = state.sessions.get_mut(&character) {
-            session.clock.advance(now);
             let played = session.take_played();
             progress.seconds = progress.seconds.saturating_add(played.seconds);
             progress.place = played.place;
@@ -1079,8 +1080,23 @@ impl State {
         }
     }
 
+    /// Count the time until `now` as played by this character. Returns whether it's time to store
+    /// it.
+    fn count_time(&mut self, now: f64, character: u32) -> bool {
+        let session = self.sessions.get(&character);
+        if session.is_some_and(|it| it.details.uncounted(now) > 0.0) {
+            // Curses can't tell afterwards that the clock jumped.
+            self.regenerate(now);
+        }
+        self.sessions.get_mut(&character).is_some_and(|session| {
+            session.details.count_time(now);
+            session.clock.advance(now)
+        })
+    }
+
     /// Take those out of the world who asked for it long enough ago.
     fn finish_leaving(&mut self, now: f64) {
+        self.regenerate_the_frozen(now);
         self.thaw(now);
         // It's never further ahead, unless the clock was set back.
         let is_due = |at: f64| at <= now || at > now + waits::FREEZING_TIME + LEAVING_TIME;
@@ -1216,11 +1232,12 @@ impl Presence {
     /// Count the time until `now` as played. Returns whether it's time to store
     /// it.
     pub(crate) fn count_time(&self, now: f64) -> bool {
-        let mut state = self.world();
-        let session = state
-            .as_mut()
-            .and_then(|s| s.sessions.get_mut(&self.character));
-        session.is_some_and(|session| session.leaves_at.is_none() && session.clock.advance(now))
+        let Some(mut state) = self.world() else {
+            return false;
+        };
+        let session = state.sessions.get(&self.character);
+        session.is_some_and(|session| session.leaves_at.is_none())
+            && state.count_time(now, self.character)
     }
 
     /// Leave the world at once, even while logging off.

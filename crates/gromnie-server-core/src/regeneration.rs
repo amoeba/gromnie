@@ -14,7 +14,7 @@ use crate::movement::{Forward, Motion};
 use crate::skills::{ENDURANCE, STRENGTH};
 
 /// The time between two gains, in seconds.
-const BEAT: f64 = 5.0;
+pub(crate) const BEAT: f64 = 5.0;
 /// What players gain each time: health, stamina and mana.
 const PLAYERS: [f64; VITALS_COUNT] = [0.3, 3.0, 1.0];
 /// What monsters gain each time.
@@ -47,6 +47,23 @@ impl Regeneration {
         };
         self.next_at = Some(next_at + beats * BEAT);
         beats as u32
+    }
+
+    /// When it's due the next times, up to now. This doesn't count as asking.
+    pub(crate) fn due(&self, now: f64) -> impl Iterator<Item = f64> {
+        let next = self.next_at.filter(|at| *at <= now);
+        std::iter::successors(next, |at| Some(at + BEAT)).take_while(move |at| *at <= now)
+    }
+
+    /// When it was due last, or `None` if it doesn't count yet.
+    pub(crate) fn last(&self) -> Option<f64> {
+        Some(self.next_at? - BEAT)
+    }
+
+    /// Begin to count, if it doesn't yet, as if that had begun up to a `BEAT` ago: `roll` is from
+    /// 0 to 1.
+    pub(crate) fn start(&mut self, now: f64, roll: f64) {
+        self.next_at.get_or_insert(now + BEAT * roll);
     }
 
     /// The new value of a vital that gets this much each time.

@@ -215,6 +215,8 @@ const ENCHANT_UP_WHITE: u32 = 0x8E;
 const ENCHANT_DOWN_RED: u32 = 0x3A;
 const ENCHANT_DOWN_YELLOW: u32 = 0x3E;
 const ENCHANT_DOWN_WHITE: u32 = 0x8F;
+/// `HealthDownVoid` there. Everyone near also sees it at each tick of a curse.
+pub(crate) const HEALTH_DOWN_VOID: u32 = 0xA7;
 /// `DispelLife` and `DispelCreature` there.
 const DISPEL_LIFE: u32 = 0x92;
 const DISPEL_CREATURE: u32 = 0x93;
@@ -229,7 +231,7 @@ const BLOOD_DRINKER: u16 = 35;
 /// Impenetrability II, which makes an item's armor better while someone wears it.
 const IMPENETRABILITY: u16 = 1482;
 /// How many of the spells in `temporary` a new character can know. They come first.
-const STARTING: u32 = 22;
+const STARTING: u32 = 23;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -581,8 +583,8 @@ impl Spellbook {
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
 /// Those of Void Magic are from four new characters, two of whom had specialized it.
-/// TODO: They also had Destructive Curse I, Corrosion I and Corruption I before the first of these,
-/// and those who specialized it Festering Curse I and Weakening Curse I after it.
+/// TODO: They also had Corrosion I and Corruption I after Destructive Curse I, and those who
+/// specialized it Festering Curse I and Weakening Curse I after Nether Bolt I.
 /// Item Enchantment had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
@@ -594,7 +596,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 105] {
+pub fn temporary() -> [SpellRecord; 106] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -621,6 +623,7 @@ pub fn temporary() -> [SpellRecord; 105] {
         (17, "Invulnerability Other I", Creature, Trained),
         (1445, "Willpower Self I", Creature, Specialized),
         (653, "Mana Conversion Mastery Self I", Creature, Specialized),
+        (5339, "Destructive Curse I", Void, Trained),
         (5349, "Nether Bolt I", Void, Trained),
         (5357, "Nether Streak I", Void, Specialized),
         (5369, "Nether Arc I", Void, Specialized),
@@ -1138,8 +1141,8 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         lasts: 60,
         ..on_item(HarmItem, words, category, script, spell)
     };
-    // What the spells for the level of an item's armor change.
-    let armor_level = EnchantmentTypeFlags::INT
+    // For what changes a number of an item or a creature by some points.
+    let whole_points = EnchantmentTypeFlags::INT
         | EnchantmentTypeFlags::SINGLE_STAT
         | EnchantmentTypeFlags::ADDITIVE;
     let weaken_lock = |points, lasts, spell| {
@@ -1572,7 +1575,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         }
         51 => SpellRecord {
             loss: 0.0,
-            stat: armor_level.bits(),
+            stat: whole_points.bits(),
             stat_key: PropertyInt::ArmorLevel as u32,
             points: 20.0,
             ..on_armor(
@@ -1597,7 +1600,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             )
         },
         1487 => SpellRecord {
-            stat: armor_level.bits(),
+            stat: whole_points.bits(),
             stat_key: PropertyInt::ArmorLevel as u32,
             points: -20.0,
             ..harming(
@@ -1610,7 +1613,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         36 => SpellRecord {
             loss: 0.05,
             // The same kind of number as the level of armor
-            stat: armor_level.bits(),
+            stat: whole_points.bits(),
             stat_key: PropertyInt::Damage as u32,
             points: -2.0,
             ..harming(
@@ -1645,7 +1648,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             script: ENCHANT_UP_WHITE,
             power: 50,
             category: SpellCategory::ArmorValueRaising as u16,
-            stat: armor_level.bits(),
+            stat: whole_points.bits(),
             stat_key: PropertyInt::ArmorLevel as u32,
             points: 50.0,
             ..spell
@@ -1707,6 +1710,26 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         2739 => SpellRecord {
             most: 30,
             ..throwing(20974, "Zojak Quaguz", spell)
+        },
+        // The captures show the change at higher levels, times a bonus of 5%. For level I, the points
+        // are ACE World's, and the client says that the target loses 56 points in 30 seconds, which
+        // are seven times 8. The gesture is that of Fester Other, and so are the times.
+        5339 => SpellRecord {
+            effect: EnchantOther as u32,
+            mana: 10,
+            power: 25,
+            range: 10.0,
+            words: "Slavu Bor".into(),
+            gesture: Command::MagicHarm as u32,
+            lands: 0.49,
+            recovers: 1.25,
+            script: HEALTH_DOWN_VOID,
+            category: SpellCategory::NetherDamageOverTimeRaising as u16,
+            lasts: 30,
+            stat: whole_points.bits(),
+            stat_key: PropertyInt::NetherOverTime as u32,
+            points: 8.0,
+            ..spell
         },
         5349 => nether(43230, "Zojak Ves", spell),
         5357 => SpellRecord {

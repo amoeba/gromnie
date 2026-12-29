@@ -664,7 +664,12 @@ impl Presence {
             if is_player {
                 return Landing::EnchantedOther(name);
             }
-            let Some(living) = state.monsters.get_mut(cast.target) else {
+            if cast.spell.change().is_curse() {
+                // It can replace one that still has a tick due. That can kill the target.
+                state.regenerate(now);
+            }
+            let living = state.monsters.get_mut(cast.target);
+            let Some(living) = living.filter(|it| it.is_alive()) else {
                 return Landing::Failed(WeenieError::TargetNotAcquired);
             };
             let standing = living.enchant(now, &cast.spell, me);
@@ -927,9 +932,9 @@ impl Presence {
         }
     }
 
-    /// How long the other player whom a lasting spell is for has been played, in seconds, if
-    /// the spell can still work.
-    pub(crate) fn age_of_target(&self, now: f64, cast: &Cast) -> Option<u32> {
+    /// How long the other player whom a lasting spell is for has been played, in seconds and
+    /// parts of them, if the spell can still work.
+    pub(crate) fn age_of_target(&self, now: f64, cast: &Cast) -> Option<f64> {
         let state = self.world()?;
         // A death has to be stored first, as that ends all spells.
         let earned = state.earned.get(&cast.target);
@@ -944,7 +949,7 @@ impl Presence {
         } else {
             state.may_attack(self.character, cast.target).ok()?;
         }
-        target.details.age(now)
+        target.details.exact_age(now)
     }
 
     /// A lasting spell on another player is stored now, with these stats. It works, and
@@ -954,13 +959,30 @@ impl Presence {
         now: f64,
         cast: &Cast,
         stats: &CharacterStats,
-        enchantment: Enchantment,
+        mut enchantment: Enchantment,
         text: String,
     ) {
         let Some(mut state) = self.world() else {
             return;
         };
-        state.set_stats(now, cast.target, stats);
+        if enchantment.change.is_curse() {
+            // It can replace one that still has a tick due. That can kill the target, which ends all
+            // of them.
+            state.regenerate(now);
+            let has_died = |earned: &Earned| earned.has_died();
+            if state.earned.get(&cast.target).is_some_and(has_died) {
+                return;
+            }
+            // Storing it took some time, in which it didn't have any ticks yet.
+            let mut stats = stats.clone();
+            let session = state.sessions.get(&cast.target);
+            if let Some(age) = session.and_then(|it| it.details.exact_age(now)) {
+                enchantment = stats.enchantments.begin_curse(&enchantment, age);
+            }
+            state.set_stats(now, cast.target, &stats);
+        } else {
+            state.set_stats(now, cast.target, stats);
+        }
         if !cast.effect.helps_others() {
             state.note_harm(now, self.character, cast.target);
         }

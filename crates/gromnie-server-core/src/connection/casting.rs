@@ -690,7 +690,7 @@ impl Connection {
         let presence = self.presence.as_ref()?;
         let age = match is_own {
             true => presence.age(now),
-            false => presence.age_of_target(now, cast),
+            false => presence.age_of_target(now, cast).map(|age| age as u32),
         }?;
         let items = match harmed {
             // They can have put it away since.

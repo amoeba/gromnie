@@ -104,13 +104,24 @@ impl State {
         })
     }
 
+    /// Do what was due until then for those who stood frozen for long enough: they still take ticks
+    /// of curses, and hosts can be late.
+    pub(super) fn regenerate_the_frozen(&mut self, now: f64) {
+        let mut ends = self.sessions.values().filter_map(|it| it.frozen_until);
+        if ends.any(|at| at <= now) {
+            self.regenerate(now);
+        }
+    }
+
     /// Start the animation for those who stood frozen for long enough.
     pub(super) fn thaw(&mut self, now: f64) {
         // It's never further ahead, unless the clock was set back.
         let is_due = |at: &mut f64| *at <= now || *at > now + FREEZING_TIME;
         let mut thawed = Vec::new();
+        let mut waited = Vec::new();
         for (id, session) in &mut self.sessions {
             if session.frozen_until.take_if(is_due).is_some() {
+                waited.push(*id);
                 // As in ACE, there's no animation then.
                 if let Life::Falling(until) = session.life {
                     session.leaves_at = Some(until);
@@ -126,6 +137,10 @@ impl State {
                 thawed.push(*id);
             }
         }
+        // As in ACE, that time counts as played. So spells go on, and curses don't get more ticks.
+        for id in waited {
+            self.keep_played(id, Played::for_seconds(FREEZING_TIME as u32));
+        }
         for id in thawed {
             self.announce(id, now);
         }
@@ -133,10 +148,10 @@ impl State {
 }
 
 impl Presence {
-    /// Start to log off. The character is gone after `LEAVING_TIME`, or later after a
-    /// fight with another player, even if this is dropped, and time doesn't count as
-    /// played anymore. Returns what to tell the client, unless the character was leaving
-    /// already or another connection plays it now.
+    /// Start to log off. The character is gone after `LEAVING_TIME`, or later after a fight with
+    /// another player, even if this is dropped. Time doesn't count as played anymore, except while
+    /// it stands frozen after such a fight. Returns what to tell the client, unless the character
+    /// was leaving already or another connection plays it now.
     pub(crate) fn log_off(&self, now: f64) -> Option<LogOff> {
         self.world()?.log_off(now, self.character)
     }
@@ -158,7 +173,7 @@ impl World {
         let state = &mut *state;
         // Hosts may not call `expire` while nobody is connected.
         state.finish_leaving(now);
-        let Some(session) = state.sessions.get_mut(&character) else {
+        let Some(session) = state.sessions.get(&character) else {
             return false;
         };
         if session.leaves_at.is_some() {
@@ -167,12 +182,15 @@ impl World {
         if !session.fought_within(now, CALM_AFTER) {
             return false;
         }
+        // The connection before can't store this anymore.
+        state.count_time(now, character);
+        let Some(session) = state.sessions.get_mut(&character) else {
+            return false;
+        };
         state.last_token += 1;
         session.token = state.last_token;
         // Nobody listens to this one, so the other connection finds out.
         session.mailbox = mpsc::channel(1).0;
-        // That one can't store this anymore.
-        session.clock.advance(now);
         let played = session.take_played();
         state.keep_played(character, played);
         state.log_off(now, character);
@@ -303,6 +321,44 @@ mod tests {
         assert!(!world.has(2));
     }
 
+    /// Otherwise, curses would do nothing whenever that takes long, as if the clock had jumped.
+    #[test]
+    fn a_character_goes_on_getting_older_until_its_time_is_stored() {
+        let world = Arc::new(World::new());
+        let bo = enter(&world, 2);
+        bo.set_age(0.0, 50);
+        for now in 0..400 {
+            bo.count_time(f64::from(now));
+        }
+        let age = world.lock().sessions[&2].details.exact_age(400.5);
+        assert_eq!(age, Some(450.5));
+    }
+
+    /// The same for one whose connection ended.
+    #[test]
+    fn a_character_that_is_kept_out_goes_on_getting_older() {
+        let world = Arc::new(World::new());
+        let [_ari, bo] = [1, 2].map(|id| enter(&world, id));
+        bo.count_time(0.0);
+        bo.set_age(0.0, 50);
+        bo.count_time(290.0);
+        hurt(&world, 290.0, 1, 2, 1);
+        assert!(world.keeps_out(290.0, 2));
+        let age = |now| world.lock().sessions[&2].details.exact_age(now);
+        assert_eq!([age(290.0), age(309.0)], [Some(340.0), Some(359.0)]);
+    }
+
+    /// Its connection can end meanwhile, and stores how long it was played until it logged off.
+    #[test]
+    fn a_frozen_player_goes_on_getting_older_without_a_client() {
+        let (world, _ari, bo) = frozen();
+        world.keep_age(2, 1.0, 50);
+        drop(bo);
+        world.keep_age(2, 15.0, 50);
+        let age = |now| world.lock().sessions[&2].details.exact_age(now);
+        assert_eq!([age(15.0), age(20.0)], [Some(64.0), Some(69.0)]);
+    }
+
     /// What the connection before didn't get to store isn't lost.
     #[test]
     fn a_character_that_is_kept_out_keeps_its_time_and_lifestone() {
@@ -323,7 +379,7 @@ mod tests {
         assert!(world.has(2));
         world.expire(39.0);
         let left = world.take_played(2, 39.0);
-        assert_eq!(left.seconds, 14);
+        assert_eq!(left.seconds, 14 + 20, "with the time that it stood frozen");
         assert!(left.place.is_some() && left.vitals.is_some());
     }
 }
