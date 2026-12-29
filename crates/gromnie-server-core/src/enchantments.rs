@@ -137,6 +137,11 @@ impl Change {
         self.is_of_number(PropertyInt::ArmorLevel)
     }
 
+    /// Whether it changes how hard a lock is to pick.
+    pub(crate) fn is_of_lock(&self) -> bool {
+        self.is_of_number(PropertyInt::ResistLockpick)
+    }
+
     fn is_of_number(&self, key: PropertyInt) -> bool {
         const NUMBER: EnchantmentTypeFlags = EnchantmentTypeFlags::INT
             .union(EnchantmentTypeFlags::SINGLE_STAT)
@@ -403,6 +408,14 @@ impl Enchantments {
             mana_conversion: self.factor(|it| it.multiplies(PropertyFloat::WeaponAuraManaConv)),
             spell_damage: self.total(|it| it.is_of_factor(PropertyFloat::WeaponAuraElemental)),
         }
+    }
+
+    /// How hard a lock with them is to pick that has this resistance without them. As in ACE, that's
+    /// never below 0. ACE doesn't change those of 9,999 and more (`GetResistLockpick` in
+    /// `Lock.cs`), but in the captures, one had 9,749 after a spell that takes 250.
+    pub(crate) fn lock(&self, resistance: u32) -> u32 {
+        let changed = i64::from(resistance).saturating_add(self.sum(Change::is_of_lock));
+        u32::try_from(changed.max(0)).unwrap_or(u32::MAX)
     }
 
     /// What they add to the armor everywhere, or take from it.
@@ -698,6 +711,30 @@ mod tests {
         assert_eq!(time(-10.0, 35), 45);
         assert_eq!(time(0.0, u32::MAX), u32::MAX);
         assert_eq!(time(f32::MIN, 1), u32::MAX);
+    }
+
+    #[test]
+    fn spells_on_a_lock_do_not_take_more_than_there_is() {
+        let spell = |id| temporary().into_iter().find(|it| it.id == id).unwrap();
+        let mut enchantments = Enchantments::default();
+        enchantments.add(cast(&invulnerability(), 1, 0));
+        assert_eq!(enchantments.lock(122), 122);
+        // Weaken Lock I and VI: only the stronger one works.
+        for (id, left) in [(1581, 112), (1586, 0)] {
+            enchantments.add(cast(&spell(id), 1, 0));
+            assert_eq!(enchantments.lock(122), left);
+        }
+        assert_eq!(enchantments.lock(9999), 9849);
+        enchantments.add(cast(&spell(1575), 1, 0));
+        assert_eq!(enchantments.lock(150), 10);
+        assert_eq!(
+            enchantments.skill(PropertyInt::ResistLockpick as u32, 100),
+            100
+        );
+        let mut hardest = spell(1575);
+        hardest.points = f32::MAX;
+        enchantments.add(cast(&hardest, 2, 0));
+        assert_eq!(enchantments.lock(u32::MAX), u32::MAX);
     }
 
     #[test]

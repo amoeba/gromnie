@@ -176,7 +176,7 @@ pub(crate) fn temporary() -> ShopRecord {
 /// added here once their spells work. What the nine for levels II to IV sell is in `npcs`: they had
 /// 45 scrolls of Item and War Magic, 35 of War Magic, 55 of Life Magic or 131 of Creature
 /// Enchantment.
-pub(crate) const ITEM_AND_WAR: [u32; 17] = [
+pub(crate) const ITEM_AND_WAR: [u32; 19] = [
     15269, // Foci of Artifice
     15271, // Foci of Strife
     1588,  // Aura of Blood Drinker Self
@@ -185,6 +185,8 @@ pub(crate) const ITEM_AND_WAR: [u32; 17] = [
     1896,  // Aura of Hermetic Link Self
     28002, // Aura of Spirit Drinker Self
     1895,  // Aura of Swift Killer Self
+    1894,  // Scroll of Strengthen Lock
+    1898,  // Scroll of Weaken Lock
     1638,  // Scroll of Acid Stream
     1569,  // Scroll of Flame Bolt
     8920,  // Scroll of Flame Streak

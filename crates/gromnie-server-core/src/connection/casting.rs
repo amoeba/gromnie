@@ -325,7 +325,7 @@ impl Connection {
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
-        if let Landing::Weakened(_, standing) = &landing {
+        if let Landing::Weakened(_, standing) | Landing::EnchantedLock(_, standing) = &landing {
             suffix = self.describe_standing(&cast.spell, *standing).await;
         }
         if let Some(presence) = &self.presence
@@ -366,7 +366,9 @@ impl Connection {
                 "With {spell} you restore {} of {vital} to {name}.",
                 count(*points)
             )),
-            Landing::Weakened(name, _) | Landing::EnchantedOther(name) => {
+            Landing::Weakened(name, _)
+            | Landing::EnchantedOther(name)
+            | Landing::EnchantedLock(name, _) => {
                 Some(format!("You cast {spell} on {name}{suffix}"))
             }
             Landing::Harmed(name, points, _) => Some(format!(
@@ -383,7 +385,9 @@ impl Connection {
                 count(*points)
             )),
         };
-        if on_vitals {
+        // In the captures, the effect on a lock also came before the text.
+        let is_on_lock = matches!(landing, Landing::EnchantedLock(..));
+        if on_vitals || is_on_lock {
             outputs.extend(self.build_effect(cast, &landing));
         }
         if let Some(text) = text {
@@ -404,7 +408,9 @@ impl Connection {
             outputs.extend(self.build_end_of_gesture(now));
         } else if !on_vitals {
             outputs.extend(self.build_end_of_gesture(now));
-            outputs.extend(self.build_effect(cast, &landing));
+            if !is_on_lock {
+                outputs.extend(self.build_effect(cast, &landing));
+            }
         }
         // In the captures, the gateway came last, 235 of 235 times.
         if let Landing::Summons(portal) = &landing

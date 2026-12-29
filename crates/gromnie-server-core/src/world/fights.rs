@@ -321,7 +321,11 @@ impl Fight {
             | Self::Effect { on: target, .. }
             | Self::Shielded(target) => {
                 let sees = |seen: &Seen| seen.gone_at.is_none() && knows(seen.shown.as_ref());
-                *target == me || knows(monsters.get(target)) || seen.get(target).is_some_and(sees)
+                *target == me
+                    || knows(monsters.get(target))
+                    // Spells on locks
+                    || knows(fixtures.get(target).map(fixtures::Seen::shown))
+                    || seen.get(target).is_some_and(sees)
             }
             // Their client still has whoever was just teleported away. They hear what someone who
             // died loses, for example.

@@ -300,21 +300,21 @@ pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
 }
 
 /// `contents` is how much what's in it weighs. In the retail captures of January 2017, chests
-/// in cottages had 6,000 units and that. `chance` is how likely the player is to pick its lock,
-/// in percent, if it has one.
+/// in cottages had 6,000 units and that. `lock` is how hard it is to pick its lock now, if it
+/// has one, and how likely the player is to do it, in percent.
 pub(super) fn describe_examined(
     fixture: &Fixture,
     door: Door,
     tenancy: &Tenancy,
     contents: u32,
-    chance: u32,
+    lock: Option<[u32; 2]>,
 ) -> ItemSetAppraiseInfo {
-    let lock = |resistance| {
+    let lock = lock.map(|[resistance, chance]| {
         [
             (PropertyInt::ResistLockpick, int(resistance)),
             (PropertyInt::AppraisalLockpickSuccessPercent, int(chance)),
         ]
-    };
+    });
     let worth = || {
         vec![
             (PropertyInt::Value, int(fixture.value)),
@@ -353,11 +353,11 @@ pub(super) fn describe_examined(
             ];
             let usage = format!("Use this item to {does} it.");
             let answer = with_bools(fixture.id, bools, vec![(PropertyString::Use, usage)]);
-            let Some(resistance) = fixture.lock() else {
+            let Some(lock) = lock else {
                 return answer;
             };
             let mut ints = vec![(PropertyInt::Value, int(fixture.value))];
-            ints.extend(lock(resistance));
+            ints.extend(lock);
             let others = properties(fixture.id, ints, vec![]);
             ItemSetAppraiseInfo {
                 flags: answer.flags | others.flags,
@@ -404,9 +404,9 @@ pub(super) fn describe_examined(
                 ..answer
             }
         }
-        Kind::Chest(Chest::Treasure(chest)) => {
+        Kind::Chest(Chest::Treasure(_)) => {
             let mut ints = worth();
-            ints.extend(lock(chest.resistance));
+            ints.extend(lock.into_iter().flatten());
             let bools = [
                 (PropertyBool::Open, door.is_open),
                 (PropertyBool::Locked, door.is_locked),

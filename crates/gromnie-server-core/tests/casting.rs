@@ -123,6 +123,9 @@ const SUMMON_PRIMARY_II: u32 = 158;
 const SUMMON_PRIMARY_III: u32 = 1637;
 const SUMMON_SECONDARY_II: u32 = 2649;
 const SUMMON_SECONDARY_III: u32 = 2650;
+const STRENGTHEN_LOCK: u32 = 1575;
+const WEAKEN_LOCK: u32 = 1581;
+const WEAKEN_LOCK_VI: u32 = 1586;
 /// Mana Conversion Mastery Self I, which nobody can cast yet.
 const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -536,6 +539,9 @@ fn wizard() -> CharacterStats {
         SUMMON_PRIMARY_III,
         SUMMON_SECONDARY_II,
         SUMMON_SECONDARY_III,
+        STRENGTHEN_LOCK,
+        WEAKEN_LOCK,
+        WEAKEN_LOCK_VI,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -5149,4 +5155,244 @@ async fn examining_a_gateway_shows_what_its_portal_does() {
         let strings = strings.into_iter().map(|(key, text)| (key, text.into()));
         assert_eq!(info.string_properties.unwrap().table, strings.collect());
     }
+}
+
+/// A door and a chest in the Holtburg Dungeon, and a door without a lock
+const LOCKED_DOOR: u32 = 0x701F_6006;
+const LOCKED_CHEST: u32 = 0x701F_609B;
+const ARMORY_DOOR: u32 = 0x7016_2012;
+
+/// Those three near where characters enter the world, with locks that are this hard to pick.
+fn locks(resistance: u32) -> Vec<fixtures::FixtureRecord> {
+    let mut north = 0.0;
+    let all = [LOCKED_DOOR, LOCKED_CHEST, ARMORY_DOOR].map(|id| {
+        let mut fixture = fixtures::temporary()
+            .into_iter()
+            .find(|it| it.id == id)
+            .unwrap();
+        north += 1.0;
+        let [x, y, z] = SPAWN;
+        (fixture.cell, fixture.x, fixture.y, fixture.z) = (SPAWN_CELL, x, y + north, z);
+        match &mut fixture.chest {
+            Some(chest) => chest.resistance = resistance,
+            None if id == LOCKED_DOOR => fixture.resistance = resistance,
+            None => {}
+        }
+        fixture
+    });
+    all.into()
+}
+
+impl Mage {
+    /// Ready to cast spells on such locks.
+    async fn burglar(resistance: u32) -> Self {
+        Self::burglar_as(traveler(), resistance).await
+    }
+
+    async fn burglar_as(stats: CharacterStats, resistance: u32) -> Self {
+        let store = MemoryStore::new().with_fixtures(locks(resistance));
+        let mut mage = Self::lossless(stats, store).await;
+        mage.test.give(PYREAL_SCARAB, 1).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+        mage
+    }
+
+    /// Cast a spell on a lock. Returns what the player reads.
+    async fn enchant_lock(&mut self, spell: u32, lock: u32) -> String {
+        let mut told = self.cast(spell, lock).await;
+        while !told.contains(&Done(WeenieError::None)) {
+            assert!(self.ari.conn.wakes_in().is_some(), "{told:?}");
+            told.extend(answers(&self.ari.wake().await));
+        }
+        let mut texts = told.into_iter().filter_map(|it| match it {
+            Says(MAGIC, text) => Some(text),
+            _ => None,
+        });
+        let text = texts.next().unwrap();
+        assert_eq!(texts.next(), None);
+        text
+    }
+
+    /// How hard to pick the client shows a lock.
+    async fn resistance(&mut self, lock: u32) -> Option<i32> {
+        let info = appraise(&mut self.ari, lock).await;
+        let ints = info.int_properties?.table;
+        ints.get(&PropertyInt::ResistLockpick).copied()
+    }
+}
+
+/// The words, the times and the order are those of 14 captured casts of Weaken Lock VI and 53 of
+/// the levels above it. Nobody cast Strengthen Lock in the captures, so that's from the client's
+/// table and ACE. In the captures, those near saw the effect on the lock too.
+#[tokio::test]
+async fn spells_change_how_hard_a_lock_is_to_pick() {
+    assert_eq!(Command::MagicEnchantItem as u32, 0x37);
+    for (spell, name, words, mana, power_up, script, intensity, points) in [
+        (
+            WEAKEN_LOCK,
+            "Weaken Lock I",
+            "Equin Aeti",
+            10,
+            None,
+            0x3C,
+            0.0,
+            -10,
+        ),
+        (
+            WEAKEN_LOCK_VI,
+            "Weaken Lock VI",
+            "Equin Aeti",
+            60,
+            Some(1.8),
+            0x3C,
+            1.0,
+            -150,
+        ),
+        (
+            STRENGTHEN_LOCK,
+            "Strengthen Lock I",
+            "Malar Aeti",
+            10,
+            None,
+            0x3B,
+            0.0,
+            10,
+        ),
+    ] {
+        let mut mage = Mage::burglar(500).await;
+        let mut bo = mage.watcher().await;
+        let me = mage.me;
+        let mut left = 500;
+        for (lock, what) in [(LOCKED_DOOR, "Door"), (LOCKED_CHEST, "Sarcophagus")] {
+            left -= mana;
+            let gesture = Gesture(me, Command::MagicEnchantItem);
+            let first = match power_up {
+                Some(_) => Gesture(me, Command::MagicPowerUp10),
+                None => gesture.clone(),
+            };
+            let begins = [Words(me, words.into()), first];
+            assert_eq!(mage.cast(spell, lock).await, begins, "{name}");
+            if let Some(takes) = power_up {
+                assert_eq!(mage.wait(takes).await, [gesture], "{name}");
+            }
+            bo.pushed();
+            let effect = Effect(lock, script, intensity);
+            let lands = [
+                Vital(CurVitalId::CurrentMana, left),
+                effect.clone(),
+                Says(MAGIC, format!("You cast {name} on {what}")),
+                Stands(me, StanceMode::Magic),
+            ];
+            assert_eq!(mage.wait(0.59).await, lands);
+            let seen = answers(&bo.pushed());
+            assert!(seen.contains(&effect), "{name}: {seen:?}");
+            assert_eq!(mage.wait(0.98).await, [Done(WeenieError::None)]);
+            assert_eq!(mage.resistance(lock).await, Some(500 + points));
+        }
+    }
+}
+
+/// In the captures, a lock was as hard to pick as before about when the time of the spell was
+/// over, and the same spell again was refreshed. As in ACE, one spell that makes it easier and one
+/// that makes it harder both work.
+#[tokio::test]
+async fn spells_on_a_lock_add_up_and_run_out() {
+    let mut mage = Mage::burglar(500).await;
+    let text = mage.enchant_lock(WEAKEN_LOCK, LOCKED_DOOR).await;
+    assert_eq!(text, "You cast Weaken Lock I on Door");
+    let text = mage.enchant_lock(WEAKEN_LOCK, LOCKED_DOOR).await;
+    let refreshing = "You cast Weaken Lock I on Door, refreshing Weaken Lock I";
+    assert_eq!(text, refreshing);
+    let text = mage.enchant_lock(WEAKEN_LOCK_VI, LOCKED_DOOR).await;
+    let surpassing = "You cast Weaken Lock VI on Door, surpassing Weaken Lock I";
+    assert_eq!(text, surpassing);
+    assert_eq!(mage.resistance(LOCKED_DOOR).await, Some(350));
+    let text = mage.enchant_lock(STRENGTHEN_LOCK, LOCKED_DOOR).await;
+    assert_eq!(text, "You cast Strengthen Lock I on Door");
+    assert_eq!(mage.resistance(LOCKED_DOOR).await, Some(360));
+    assert_eq!(mage.resistance(LOCKED_CHEST).await, Some(500));
+
+    // Weaken Lock VI lasts for 210 seconds, and Strengthen Lock I for 780.
+    mage.pass(200);
+    assert_eq!(mage.resistance(LOCKED_DOOR).await, Some(360));
+    mage.pass(12);
+    assert_eq!(mage.resistance(LOCKED_DOOR).await, Some(510));
+    mage.pass(550);
+    assert_eq!(mage.resistance(LOCKED_DOOR).await, Some(510));
+    mage.pass(20);
+    assert_eq!(mage.resistance(LOCKED_DOOR).await, Some(500));
+}
+
+/// What someone learns from picking a lock is how hard it was, which shows that the spell counts.
+#[tokio::test]
+async fn a_weakened_lock_is_easier_to_pick() {
+    let mut stats = traveler();
+    let lockpick = skills::info(SkillId::Lockpick as u32).unwrap();
+    stats.gain_experience(1_000_000);
+    let price = lockpick.training_cost;
+    stats.train_skill(lockpick, price, 1).unwrap();
+    for attribute in &mut stats.attributes[3..5] {
+        attribute.innate = 4000;
+    }
+    for (spell, learned) in [(None, 500), (Some(WEAKEN_LOCK_VI), 350)] {
+        let mut mage = Mage::burglar_as(stats.clone(), 500).await;
+        let pick = mage.test.give(513, 1).await; // Plain Lockpick
+        if let Some(spell) = spell {
+            mage.enchant_lock(spell, LOCKED_DOOR).await;
+        }
+        mage.send(change_mode(CombatMode::NON_COMBAT)).await;
+        let on = [pick, LOCKED_DOOR];
+        mage.send(action(GameAction::InventoryUseWithTargetEvent, &on))
+            .await;
+        mage.pass(5);
+        while mage.ari.conn.wakes_in().is_some() {
+            mage.ari.wake().await;
+        }
+        let stats = mage.test.store.inner.get_stats(mage.me).await.unwrap();
+        let skill = stats.unwrap().skills.get(lockpick.id).unwrap().clone();
+        assert_eq!(skill.experience_spent, learned, "{spell:?}");
+    }
+}
+
+/// The captures show the second one with 250 off. ACE leaves such locks as they are.
+#[tokio::test]
+async fn weaken_lock_works_on_the_easiest_and_the_hardest_locks() {
+    for (before, after) in [(122, 0), (9999, 9849)] {
+        let mut mage = Mage::burglar(before).await;
+        for lock in [LOCKED_DOOR, LOCKED_CHEST] {
+            mage.enchant_lock(WEAKEN_LOCK_VI, lock).await;
+            assert_eq!(mage.resistance(lock).await, Some(after));
+        }
+    }
+}
+
+/// The captures have such a cast on a door without a lock.
+#[tokio::test]
+async fn spells_for_locks_work_on_all_doors_and_chests_alone() {
+    let mut mage = Mage::burglar(500).await;
+    let text = mage.enchant_lock(WEAKEN_LOCK, ARMORY_DOOR).await;
+    assert_eq!(text, "You cast Weaken Lock I on Armory Door");
+    assert_eq!(mage.resistance(ARMORY_DOOR).await, None);
+
+    let monster = dummy();
+    let store = MemoryStore::new()
+        .with_fixtures(fixtures::temporary())
+        .with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::lossless(traveler(), store).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let wrong = |name: &str| {
+        let text = format!("Weaken Lock I cannot be cast on {name}.");
+        [Status(text), Done(WeenieError::None)]
+    };
+    let me = mage.me;
+    let drudge = mage.cast(WEAKEN_LOCK, monster.id).await;
+    assert_eq!(drudge, wrong("Drudge Skulker"));
+    assert_eq!(mage.cast(WEAKEN_LOCK, me).await, wrong("Ari"));
+    mage.walk(2, BEFORE_LIFESTONE).await;
+    mage.ari.pushed();
+    let stone = mage.cast(WEAKEN_LOCK, LIFESTONE).await;
+    assert_eq!(stone, wrong("Life Stone"));
+    let nothing = [Done(WeenieError::TargetNotAcquired)];
+    assert_eq!(mage.cast(WEAKEN_LOCK, 0x7000_0001).await, nothing);
 }
