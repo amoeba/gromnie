@@ -147,6 +147,30 @@ async fn a_ticket_works_once() {
     assert!(!it.is_refused("bob", &another).await);
 }
 
+/// Someone could time it so that the ticket expires while the server looks at it.
+#[tokio::test]
+async fn a_ticket_that_expires_during_the_login_does_not_count() {
+    let store = Arc::new(FlakyStore::default());
+    let mut it = Tickets::new().await;
+    it.server = Server::with_store(store.clone());
+    it.server.add("bob", "Bob").await;
+    let ticket = it.sign(&it.ticket("bob"));
+    let mut bob = it.connect("bob");
+    bob.send(login("bob", &ticket)).await;
+
+    it.server.wait(59);
+    let unused = it.sign(&Ticket::new(HERE, "bob", it.server.now() as u64 + 1).unwrap());
+    for ticket in [ticket, unused] {
+        let mut thief = it.connect("bob");
+        let slow = store.start(thief.send(login("bob", &ticket)));
+        it.server.wait(1);
+        slow.await;
+        let told = thief.send(connect_response()).await;
+        assert_eq!(told, [(BOOTED, string_bytes(REFUSED))]);
+        it.server.set_back(1);
+    }
+}
+
 /// Someone who saw the ticket could send it again. With a password, that's how a player
 /// who lost the session comes back.
 #[tokio::test]

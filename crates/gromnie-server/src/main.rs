@@ -49,7 +49,12 @@ struct Args {
 
     /// Also take login tickets that were signed with this public key, from
     /// `make-ticket-key`. Without this, only passwords count
-    #[arg(long, value_name = "PUBLIC_KEY", requires = "ticket_server")]
+    #[arg(
+        long,
+        value_name = "PUBLIC_KEY",
+        requires = "ticket_server",
+        allow_hyphen_values = true
+    )]
     ticket_key: Option<String>,
 
     /// The name that those tickets have for this server, such as its address. A ticket for
@@ -374,4 +379,17 @@ async fn main() -> std::io::Result<()> {
         tickets,
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One in 64 does.
+    #[test]
+    fn keys_can_start_with_a_dash() {
+        let args = "gromnie-server --ticket-server here --ticket-key -AbC";
+        let args = Args::try_parse_from(args.split(' ')).unwrap();
+        assert_eq!(args.ticket_key.as_deref(), Some("-AbC"));
+    }
 }

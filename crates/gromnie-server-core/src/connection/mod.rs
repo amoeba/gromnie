@@ -115,7 +115,7 @@ use crate::protocol::{
 };
 use crate::received_packets::Held;
 use crate::store::{CharacterRecord, Store, StoreError};
-use crate::tickets::TicketChecker;
+use crate::tickets::{MAX_SECONDS, TicketChecker};
 use crate::world::{Avatar, Presence, World};
 
 /// The account that launchers and server lists log in as, without a password,
@@ -350,17 +350,24 @@ impl Connection {
         }
         self.log_in(account).await?;
         // Last, so that the client can send it again if the store failed before.
-        let used = self
-            .store
-            .use_ticket(&ticket.id(), ticket.expires(), (self.now_fn)())
-            .await;
-        if !matches!(used, Ok(true)) {
+        let now = (self.now_fn)();
+        // Another login with it can still be under way when a ticket expires, so remember it
+        // for longer.
+        let forget = now - MAX_SECONDS as f64;
+        let is_new = match ticket.expires() > now {
+            true => {
+                let (id, expires) = (ticket.id(), ticket.expires());
+                self.store.use_ticket(&id, expires, forget).await
+            }
+            false => Ok(false),
+        };
+        if !matches!(is_new, Ok(true)) {
             self.log_out();
         }
-        if used? {
+        if is_new? {
             Ok(account.to_string())
         } else {
-            Err(refused("used before"))
+            Err(refused("used before, or expired meanwhile"))
         }
     }
 

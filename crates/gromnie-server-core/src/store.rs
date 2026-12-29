@@ -362,13 +362,13 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Use a login ticket up. Returns whether it wasn't used before, which has to be atomic,
-    /// or two connections could use the same one. Tickets that expired by `now` can be
-    /// forgotten. Both are in seconds since 1970.
+    /// or two connections could use the same one. Tickets that expired by `forget` can be
+    /// forgotten. Both times are in seconds since 1970.
     fn use_ticket<'a>(
         &'a self,
         id: &'a str,
         expires: f64,
-        now: f64,
+        forget: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
     /// Add a character with its stats and `items` to `account`, unless any account has one
@@ -1274,11 +1274,11 @@ impl Store for MemoryStore {
         &'a self,
         id: &'a str,
         expires: f64,
-        now: f64,
+        forget: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let mut used = lock(&self.used_tickets)?;
-            used.retain(|_, expires| *expires > now);
+            used.retain(|_, expires| *expires > forget);
             Ok(used.insert(id.to_string(), expires).is_none())
         })
     }

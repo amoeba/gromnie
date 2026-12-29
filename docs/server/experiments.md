@@ -74,9 +74,10 @@ gromnie-server make-ticket --key ticket.key --server localhost ACCOUNT    # for 
   same key.
 - **Time:** the server refuses tickets that last for more than 5 minutes, and those from
   `make-ticket` last for one. So both computers need the right time.
-- **Once:** used tickets are in the database until they expire, as a Worker forgets everything
-  when it stops. A repeat from the same address and port gets the same answer again, as clients
-  send those. Unlike a password, a used ticket can't start a silent session over.
+- **Once:** used tickets stay in the database until 5 minutes after they expire, as a
+  Worker forgets everything when it stops. A repeat from the same address and port gets the
+  same answer again, as clients send those. Unlike a password, a used
+  ticket can't start a silent session over.
 - **New accounts:** a ticket for an account that doesn't exist creates it, as a password does.
   Nobody knows a password for it.
 - **Accounts that exist:** the server trusts the key for every account, also for those with

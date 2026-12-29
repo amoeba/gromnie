@@ -755,15 +755,15 @@ impl Store for D1Store {
         &'a self,
         id: &'a str,
         expires: f64,
-        now: f64,
+        forget: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
         Box::pin(async move {
-            let forget = self
+            let old = self
                 .auth
                 .prepare("DELETE FROM used_tickets WHERE expires <= ?")
-                .bind(&[JsValue::from_f64(now)])
+                .bind(&[JsValue::from_f64(forget)])
                 .map_err(err)?;
-            SendFuture::new(forget.run()).await.map_err(err)?;
+            SendFuture::new(old.run()).await.map_err(err)?;
             let stmt = self
                 .auth
                 .prepare(
