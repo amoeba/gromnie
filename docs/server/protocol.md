@@ -151,7 +151,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Spellbook, spell bars and scrolls | Action | `CharacterAddSpellFavorite`, `CharacterRemoveSpellFavorite`, `CharacterSpellbookFilterEvent` |
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |
-| Casting spells | Event | `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicPurgeEnchantments` |
+| Casting spells | Event | `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicPurgeEnchantments`, `MagicDispelMultipleEnchantments` (for spells that dispel others, also a single one) |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -269,7 +269,7 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
-| Spellcasting | Event | `MagicDispelEnchantment` (for spells that dispel others), `MagicDispelMultipleEnchantments`, `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
+| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
 | Housing | Action | `HouseListAvailableHouses` |
 | Housing | Event | `HouseAvailableHouses` |
 

@@ -21,7 +21,8 @@ use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
     CombatHandleVictimNotificationEventOther, CommunicationTransientString,
     CommunicationWeenieError, CommunicationWeenieErrorWithString, ItemSetAppraiseInfo, ItemUseDone,
-    LoginPlayerDescription, MagicPurgeEnchantments, MagicRemoveEnchantment, MagicUpdateEnchantment,
+    LoginPlayerDescription, MagicDispelMultipleEnchantments, MagicPurgeEnchantments,
+    MagicRemoveEnchantment, MagicUpdateEnchantment,
 };
 use asheron_rs::messages::s2c::{
     CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
@@ -58,6 +59,8 @@ const GOLD_SCARAB: u32 = 687;
 const PYREAL_SCARAB: u32 = 690;
 const PLATINUM_SCARAB: u32 = 8897;
 const MANA_SCARAB: u32 = 37155;
+const DIAMOND_SCARAB: u32 = 7299;
+const CHORIZITE: u32 = 7581;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
 const FOCI_OF_ARTIFICE: u32 = 15269;
@@ -173,6 +176,8 @@ enum Answer {
     Expired(u32),
     /// The same for one that replaced others, with its layer
     RecastExpired(u32, u16),
+    /// These spells were dispelled. Each has a layer.
+    Dispelled(Vec<(u32, u16)>),
     /// The character lost some of its abilities by dying.
     Weakened,
     /// All enchantments ended.
@@ -290,6 +295,10 @@ fn answer((opcode, payload): &Received) -> Answer {
             1 => Expired(spell.id.0.into()),
             layer => RecastExpired(spell.id.0.into(), layer),
         }
+    } else if is(GameEvent::MagicDispelMultipleEnchantments) {
+        let spells = read::<MagicDispelMultipleEnchantments>(payload).enchantments;
+        let spells = spells.list.iter().map(|it| (it.id.0.into(), it.layer));
+        Dispelled(spells.collect())
     } else if is(GameEvent::MagicPurgeEnchantments) {
         read::<MagicPurgeEnchantments>(payload);
         Purged
@@ -566,6 +575,7 @@ fn wizard() -> CharacterStats {
         .chain(HARDER_FOCUS.iter().map(|it| it.spell))
         .chain(HARDER_BLOOD_DRINKER.iter().map(|it| it.spell))
         .chain(HARDER_IMPERIL.iter().map(|it| it.spell))
+        .chain(DISPELS.iter().map(|it| it.spell))
     {
         assert!(stats.spells.learn(spell as u16));
     }
@@ -2283,6 +2293,325 @@ async fn the_spell_of_another_caster_is_replaced() {
     let stored = stored["spells"].as_array().unwrap();
     let layers: Vec<_> = stored.iter().map(|it| it["layer"].as_u64()).collect();
     assert_eq!(layers, [Some(3)]);
+}
+
+/// How these four spells go: their number, name, scarab, mana, words, script, and what they end
+/// of `AFFLICTIONS`, in the order of the client's lists.
+struct Dispel {
+    spell: u32,
+    name: &'static str,
+    scarab: u32,
+    mana: u32,
+    words: &'static str,
+    script: i32,
+    ends: &'static [u32],
+}
+
+/// Incantation of Imperil Other
+const IMPERIL_VIII: u32 = 4312;
+/// The oldest comes first. Imperil at level VIII is too strong for dispels of level VII, and
+/// Armor Self does good.
+const AFFLICTIONS: [u32; 6] = [
+    FESTER,
+    WEAKNESS,
+    ARMOR,
+    IMPERIL_VIII,
+    MAGIC_YIELD,
+    FIRE_VULNERABILITY,
+];
+/// Those that multiply come first, and of each kind the newest.
+static DISPELS: [Dispel; 4] = [
+    Dispel {
+        spell: 3194,
+        name: "Eradicate Life Magic Self",
+        scarab: PLATINUM_SCARAB,
+        mana: 280,
+        words: "Equin Zhachor",
+        script: 0x92,
+        ends: &[FIRE_VULNERABILITY, FESTER],
+    },
+    Dispel {
+        spell: 4346,
+        name: "Incantation of Nullify Life Magic Self",
+        scarab: MANA_SCARAB,
+        mana: 320,
+        words: "Equin Zhachor",
+        script: 0x92,
+        ends: &[FIRE_VULNERABILITY, FESTER, IMPERIL_VIII],
+    },
+    Dispel {
+        spell: 3185,
+        name: "Eradicate Creature Magic Self",
+        scarab: PLATINUM_SCARAB,
+        mana: 280,
+        words: "Equin Ochor",
+        script: 0x93,
+        ends: &[MAGIC_YIELD, WEAKNESS],
+    },
+    Dispel {
+        spell: 4337,
+        name: "Incantation of Nullify Creature Magic Self",
+        scarab: MANA_SCARAB,
+        mana: 320,
+        words: "Equin Ochor",
+        script: 0x93,
+        ends: &[MAGIC_YIELD, WEAKNESS],
+    },
+];
+
+/// Someone cast these spells on the character, one after the other.
+fn afflicted(mut stats: CharacterStats, by: &[u32]) -> CharacterStats {
+    let all = spells(|_| {});
+    let cast = by.iter().map(|id| {
+        let spell = all.iter().find(|it| u32::from(it.id) == *id).unwrap();
+        serde_json::json!({
+            "spell": spell.id, "layer": 1, "category": spell.category, "power": spell.power,
+            "caster": 0x5000_1234, "duration": 1800, "until": 1800,
+            "change": { "kind": spell.stat, "key": spell.stat_key, "points": spell.points },
+        })
+    });
+    let cast: Vec<_> = cast.collect();
+    let enchantments = serde_json::json!({ "vitae": 0, "spells": cast });
+    stats.enchantments = serde_json::from_value(enchantments).unwrap();
+    stats
+}
+
+/// What a dispel takes, once.
+fn for_dispel(scarab: u32) -> Vec<(u32, u32)> {
+    [
+        &just_enough(scarab, 4)[..],
+        &[(DIAMOND_SCARAB, 1), (CHORIZITE, 1)],
+    ]
+    .concat()
+}
+
+/// What players read about these spells ending.
+fn listed(ends: &[u32]) -> String {
+    let all = spells(|_| {});
+    let name = |id: &u32| all.iter().find(|it| u32::from(it.id) == *id).unwrap();
+    let names: Vec<_> = ends.iter().map(|id| name(id).name.clone()).collect();
+    match &names[..] {
+        [only] => only.clone(),
+        [others @ .., last] => format!("{}, and {last}", others.join(", ")),
+        [] => panic!("nothing"),
+    }
+}
+
+impl Mage {
+    /// The three gestures of a dispel, until it works.
+    async fn dispel(&mut self, dispel: &Dispel) -> Vec<Answer> {
+        let me = self.me;
+        let begins = [
+            Words(me, dispel.words.into()),
+            Gesture(me, Command::MagicPowerUp08Purple),
+        ];
+        assert_eq!(self.cast(dispel.spell, me).await, begins);
+        let diamond = [Gesture(me, Command::MagicPowerUp04)];
+        assert_eq!(self.wait(1.87).await, diamond);
+        assert_eq!(self.wait(1.07).await, [Gesture(me, Command::MagicSelfHead)]);
+        self.wait(0.43).await
+    }
+}
+
+/// The order and the texts are those of 229 casts in the captures.
+#[tokio::test]
+async fn casters_can_end_harmful_spells_on_themselves() {
+    for dispel in &DISPELS {
+        let name = dispel.name;
+        let stats = afflicted(with_vitals([50, 50, 900]), &AFFLICTIONS);
+        let items = for_dispel(dispel.scarab);
+        let mut mage = Mage::with(stats, lossless(MemoryStore::new()), &items).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let me = mage.me;
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 900 - dispel.mana),
+            Dispelled(dispel.ends.iter().map(|spell| (*spell, 1)).collect()),
+            Says(
+                MAGIC,
+                format!(
+                    "You cast {name} on yourself and dispel: {}.",
+                    listed(dispel.ends)
+                ),
+            ),
+            Effect(me, dispel.script, 1.0),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.dispel(dispel).await, expected);
+        assert_eq!(mage.wait(1.05).await, [Done(WeenieError::None)]);
+        let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
+        let stored = serde_json::to_value(&stats.enchantments).unwrap();
+        let stored = stored["spells"].as_array().unwrap().iter();
+        let left: Vec<_> = stored.map(|it| it["spell"].as_u64().unwrap()).collect();
+        let stays = |it: &&u32| !dispel.ends.contains(it);
+        let stay = AFFLICTIONS.iter().filter(stays);
+        assert_eq!(left, stay.map(|it| u64::from(*it)).collect::<Vec<_>>());
+
+        // Nothing is left that it could end. That still costs mana, and looks the same.
+        let mut bo = mage.watcher().await;
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 900 - 2 * dispel.mana),
+            Says(
+                MAGIC,
+                format!("You cast {name} on yourself, but the dispel fails."),
+            ),
+            Effect(me, dispel.script, 1.0),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.dispel(dispel).await, expected);
+        let seen = answers(&bo.pushed());
+        assert!(
+            seen.contains(&Effect(me, dispel.script, 1.0)),
+            "{name}: {seen:?}"
+        );
+    }
+}
+
+/// A spell that was dispelled doesn't run out later.
+#[tokio::test]
+async fn nobody_hears_the_end_of_a_dispelled_spell() {
+    let stats = afflicted(with_vitals([50, 50, 900]), &[WEAKNESS]);
+    let items = for_dispel(PLATINUM_SCARAB);
+    let mut mage = Mage::with(stats, lossless(MemoryStore::new()), &items).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let told = mage.dispel(&DISPELS[2]).await;
+    let text = "You cast Eradicate Creature Magic Self on yourself and dispel: Weakness Other I.";
+    assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+    mage.wait(1.05).await;
+    assert_eq!(mage.play_for(1850).await, []);
+}
+
+/// Someone else's spell can be stored while the dispel waits. The client has to hear that it began
+/// before it hears that it ended.
+#[tokio::test]
+async fn a_dispel_ends_a_spell_that_was_just_cast() {
+    let dispel = &DISPELS[2];
+    let mut has_ended_it = false;
+    for uses in 0.. {
+        let items = for_dispel(dispel.scarab);
+        let store = lossless(MemoryStore::new());
+        let mage = Mage::with(with_vitals([50, 50, 900]), store, &items).await;
+        let (mut mage, mut bo, _) = mage.meet_bo(wizard(), true).await;
+        let wand = mage.test.give_to("Bo", WAND, 1).await;
+        for (class, amount) in COMPONENTS {
+            mage.test.give_to("Bo", class, amount).await;
+        }
+        bo.send(wear(wand, EquipMask::WAND)).await;
+        bo.send(change_mode(CombatMode::MAGIC)).await;
+
+        // Bo turns around first, and makes the gesture.
+        bo.send(cast(WEAKNESS, mage.me)).await;
+        bo.wake().await;
+        mage.ari.pushed();
+        mage.cast(dispel.spell, mage.me).await;
+        mage.wait(1.87).await;
+        mage.wait(1.07).await;
+        mage.ari.pushed();
+        // Both are due now.
+        mage.test.server.wait_millis(430);
+        let Ok(casting) = mage.test.store.pause_after(uses, bo.woken()) else {
+            break;
+        };
+        let (_, received, _) = interrupt(casting, mage.ari.woken()).await;
+        let mut told = answers(&received);
+        told.extend(answers(&mage.ari.pushed()));
+        let begins = |it: &Answer| matches!(it, Enchanted(WEAKNESS, ..));
+        let begins = told.iter().position(begins);
+        let ends = told.iter().position(|it| matches!(it, Dispelled(..)));
+        assert!(begins.is_some(), "after {uses} uses: {told:?}");
+        assert!(
+            ends.is_none() || begins < ends,
+            "after {uses} uses: {told:?}"
+        );
+        has_ended_it |= ends.is_some();
+        let stats = mage.test.store.inner.get_stats(mage.me).await.unwrap();
+        let stored = serde_json::to_value(&stats.unwrap().enchantments).unwrap();
+        let left = stored["spells"].as_array().unwrap().len();
+        assert_eq!(left, usize::from(ends.is_none()), "after {uses} uses");
+    }
+    assert!(has_ended_it);
+}
+
+#[tokio::test]
+async fn dispels_also_take_a_diamond_scarab_and_chorizite() {
+    let refused = [
+        Error(WeenieError::YouDontHaveAllTheComponents),
+        Done(WeenieError::None),
+    ];
+    let dispel = &DISPELS[0];
+    for missing in [
+        dispel.scarab,
+        DIAMOND_SCARAB,
+        CHORIZITE,
+        PRISMATIC_TAPER,
+        FOCI_OF_VERDANCY,
+    ] {
+        let mut items = for_dispel(dispel.scarab);
+        items.retain(|it| it.0 != missing);
+        let stats = with_vitals([50, 50, 900]);
+        let mut mage = Mage::with(stats, lossless(MemoryStore::new()), &items).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let told = mage.cast(dispel.spell, mage.me).await;
+        assert_eq!(told, refused, "{missing}");
+    }
+}
+
+/// In the captures, players were refused at once, 12 times, and paid nothing.
+#[tokio::test]
+async fn nobody_dispels_after_a_fight_with_a_player() {
+    let (mut mage, _bo, id) = Mage::facing_bo(healthy(500), true).await;
+    for (class, amount) in [(PLATINUM_SCARAB, 1), (DIAMOND_SCARAB, 1), (CHORIZITE, 1)] {
+        mage.test.give(class, amount).await;
+    }
+    mage.cast(HARM_OTHER, id).await;
+    mage.wait(0.5).await;
+    mage.wait(0.86).await;
+    let refused = [
+        Error(WeenieError::YouHaveBeenInPKBattleTooRecently),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(mage.cast(DISPELS[0].spell, mage.me).await, refused);
+}
+
+/// As in ACE, a fight that begins during the cast also counts. The captures don't show it.
+#[tokio::test]
+async fn a_fight_that_begins_during_a_dispel_makes_it_fail() {
+    let dispel = &DISPELS[2];
+    let mut stats = afflicted(with_vitals([500, 50, 900]), &[WEAKNESS]);
+    // So much health that Bo's fists don't kill
+    stats.attributes[1].innate = 1000;
+    let items = for_dispel(dispel.scarab);
+    let mage = Mage::with(stats, lossless(MemoryStore::new()), &items).await;
+    // Bo always hits, but not hard.
+    let mut theirs = healthy(500);
+    theirs.attributes[3].innate = 100_000;
+    let (mut mage, mut bo, _) = mage.meet_bo(theirs, true).await;
+    bo.send(change_mode(CombatMode::MELEE)).await;
+
+    let begins = mage.cast(dispel.spell, mage.me).await;
+    let words = Words(mage.me, dispel.words.into());
+    assert!(begins.contains(&words), "{begins:?}");
+    let how = [mage.me, AttackHeight::High as u32, 0];
+    bo.send(action(GameAction::CombatTargetedMeleeAttack, &how))
+        .await;
+    mage.test.server.wait_millis(500);
+    mage.test.server.world.expire(mage.test.server.now());
+    let seen = answers(&mage.ari.pushed());
+    let is_hurt = |it: &Answer| matches!(it, Vital(CurVitalId::CurrentHealth, _));
+    assert!(seen.iter().any(is_hurt), "{seen:?}");
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        told = answers(&mage.ari.wake().await);
+    }
+    let error = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+    assert!(told.contains(&error), "{told:?}");
+    // Some came back meanwhile.
+    let pays = |it: &Answer| matches!(it, Vital(CurVitalId::CurrentMana, left) if *left < 700);
+    assert!(told.iter().any(pays), "{told:?}");
+    let works = |it: &Answer| matches!(it, Dispelled(..) | Effect(..));
+    assert!(!told.iter().any(works), "{told:?}");
+    let stats = mage.test.store.inner.get_stats(mage.me).await.unwrap();
+    let stored = serde_json::to_value(&stats.unwrap().enchantments).unwrap();
+    assert_eq!(stored["spells"].as_array().unwrap().len(), 1);
 }
 
 /// In 10 casts in retail captures, those who weren't killers read that at the end.

@@ -53,13 +53,18 @@ impl Spells {
 }
 
 impl World {
+    /// Loads them unless the world has them already.
+    pub(crate) async fn spells(&self, store: &dyn Store) -> Result<&[SpellRecord], StoreError> {
+        self.spells.all(store).await
+    }
+
     /// The spell with this number. Loads the spells unless the world has them already.
     pub(crate) async fn spell(
         &self,
         store: &dyn Store,
         id: u16,
     ) -> Result<Option<SpellRecord>, StoreError> {
-        let spells = self.spells.all(store).await?;
+        let spells = self.spells(store).await?;
         Ok(spells.iter().find(|spell| spell.id == id).cloned())
     }
 }
@@ -88,8 +93,8 @@ pub(crate) struct Cast {
     pub(crate) spell: SpellRecord,
     pub(crate) effect: SpellEffect,
     pub(crate) pose: Pose,
-    /// `SpellRecord::power_up`
-    pub(crate) power_up: Option<(Pose, f32)>,
+    /// `SpellRecord::power_ups`
+    pub(crate) power_ups: Vec<(Pose, f32)>,
     pub(crate) target: u32,
     /// The item that the caster selected, if `target` is whoever holds it.
     pub(crate) held: Option<u32>,
@@ -105,6 +110,14 @@ pub(crate) struct Cast {
     pub(crate) fizzles: bool,
     /// How much mana it takes this time.
     pub(crate) mana: u32,
+}
+
+impl Cast {
+    /// The gesture with this number, from 0 on. The spell's own is the last.
+    fn gesture(&self, number: usize) -> Pose {
+        let power_up = self.power_ups.get(number);
+        power_up.map_or(self.pose, |(pose, _)| *pose)
+    }
 }
 
 /// What the caster reads about the target's death.
@@ -172,6 +185,8 @@ pub(crate) enum Landing {
     Launched(Flying),
     /// It works on the caster once `connection::enchantments` has stored it.
     Enchanted,
+    /// It ends spells on the caster once `connection::enchantments` has stored that.
+    Dispels,
     /// It works on this monster, next to others of its category.
     Weakened(String, Standing),
     /// It works on this door or chest, next to others of its category.
@@ -361,23 +376,23 @@ impl Presence {
             name: session.avatar.name.clone(),
             text: cast.spell.words.clone(),
         };
-        let first = cast.power_up.map_or(cast.pose, |(pose, _)| pose);
+        let first = cast.gesture(0);
         let body = session.body.pose(first);
         state.show_fight(&here, Some(self.character), &words);
         state.announce(self.character, now);
         Ok(body)
     }
 
-    /// The first gesture is over, so begin the spell's own. Returns how the character moves, for
-    /// its own client. `None` if they can't cast anything now: then the spell fizzles once it
-    /// would have worked.
-    pub(crate) fn go_on_with_cast(&self, now: f64, cast: &Cast) -> Option<Snapshot> {
+    /// A gesture is over, so begin the one with this number, as in `Cast::gesture`. Returns how the
+    /// character moves, for its own client. `None` if they can't cast anything now: then the spell
+    /// fizzles once it would have worked.
+    pub(crate) fn go_on_with_cast(&self, now: f64, cast: &Cast, number: usize) -> Option<Snapshot> {
         let mut state = self.world()?;
         let session = state.sessions.get_mut(&self.character)?;
         if session.leaves_at.is_some() || session.is_falling() || !session.is_still_casting() {
             return None;
         }
-        let body = session.body.pose(cast.pose);
+        let body = session.body.pose(cast.gesture(number));
         state.announce(self.character, now);
         Some(body)
     }
@@ -409,7 +424,7 @@ impl Presence {
             // `State::launch` told everyone, and `show_enchanted` or others do once
             // it's stored. `help` told the others.
             Landing::Failed(_) | Landing::Launched(_) => None,
-            Landing::Enchanted | Landing::EnchantedOther(_) => None,
+            Landing::Enchanted | Landing::Dispels | Landing::EnchantedOther(_) => None,
             Landing::Protects | Landing::HarmsItem(_) => None,
             Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
             Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {
@@ -527,6 +542,14 @@ impl Presence {
             SpellEffect::EnchantSelf | SpellEffect::StrengthenOther
         ) {
             return Landing::Enchanted;
+        }
+        if cast.effect == SpellEffect::DispelSelf {
+            // As in ACE (`VerifyDispelPKStatus` in `WorldObject_Magic.cs`), a fight that began
+            // meanwhile also counts.
+            return match session.cannot_escape(now) {
+                true => Landing::Failed(WeenieError::YouHaveBeenInPKBattleTooRecently),
+                false => Landing::Dispels,
+            };
         }
         if cast.effect == SpellEffect::Bolt {
             let here = *session.body.position();

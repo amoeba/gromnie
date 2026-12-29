@@ -49,8 +49,9 @@ pub(super) struct Casting {
 enum Stage {
     /// The character turns to the target.
     Turning(Cast),
-    /// It makes the gesture that comes before that of a harder spell.
-    PoweringUp(Cast),
+    /// It makes the gestures that come before that of a harder spell. The number says how many
+    /// of them began.
+    PoweringUp(Cast, usize),
     /// It makes the gesture, and the spell works at the end.
     Gesturing(Cast),
     /// The next spell has to wait.
@@ -118,6 +119,12 @@ impl Connection {
         if !components::has_all(&items, &spell) {
             return self.build_cast_error(WeenieError::YouDontHaveAllTheComponents);
         }
+        let now = (self.now_fn)();
+        let is_kept = |it: &Presence| it.cannot_escape(now);
+        // In the captures, this came at once, 12 times. ACE only checks when the spell works.
+        if effect.dispels() && self.presence.as_ref().is_some_and(is_kept) {
+            return self.build_cast_error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        }
         let fizzles = roll() >= spell.chance(skill);
         // As in retail, what counts is how much it takes this time, not without the skill.
         let thrift = skill_level(&stats, MANA_CONVERSION);
@@ -159,7 +166,7 @@ impl Connection {
             mana: cost.mana,
             effect,
             pose,
-            power_up: spell.power_up(),
+            power_ups: spell.power_ups(),
             held: held.is_some().then_some(target),
             target: held.map_or(target, |(holder, _)| holder),
             is_on_own_item: own_item.is_some(),
@@ -260,7 +267,7 @@ impl Connection {
     pub(super) async fn go_on_casting(&mut self, casting: Casting) -> Vec<Vec<u8>> {
         match casting.stage {
             Stage::Turning(cast) => self.begin_gesture(cast),
-            Stage::PoweringUp(cast) => self.make_gesture(cast),
+            Stage::PoweringUp(cast, begun) => self.make_gesture(cast, begun),
             Stage::Gesturing(cast) => self.land_cast(&cast).await,
             Stage::Recovering => self.build_use_done(WeenieError::None),
         }
@@ -279,28 +286,16 @@ impl Connection {
         let (id, name) = self.actor_identity();
         outputs.extend(self.build_spell_words(id, &name, &cast.spell.words));
         outputs.extend(self.build_own_motion(&state, &state.motion));
-        self.casting = Some(match cast.power_up {
-            Some((_, time)) => Casting {
-                ends_at: now + f64::from(time),
-                stage: Stage::PoweringUp(cast),
-            },
-            None => Casting {
-                ends_at: now + f64::from(cast.spell.lands),
-                stage: Stage::Gesturing(cast),
-            },
-        });
+        self.casting = Some(gesturing(cast, 0, now));
         outputs
     }
 
-    /// The gesture before the spell's own is over.
-    fn make_gesture(&mut self, cast: Cast) -> Vec<Vec<u8>> {
+    /// A gesture before the spell's own is over, and so many of them began.
+    fn make_gesture(&mut self, cast: Cast, begun: usize) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
-        let state = presence.and_then(|it| it.go_on_with_cast(now, &cast));
-        self.casting = Some(Casting {
-            ends_at: now + f64::from(cast.spell.lands),
-            stage: Stage::Gesturing(cast),
-        });
+        let state = presence.and_then(|it| it.go_on_with_cast(now, &cast, begun));
+        self.casting = Some(gesturing(cast, begun, now));
         let motion = state.map(|state| self.build_own_motion(&state, &state.motion));
         motion.unwrap_or_default()
     }
@@ -354,6 +349,15 @@ impl Connection {
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
+        if landing == Landing::Dispels {
+            match self.dispel(&cast.spell).await {
+                Some((ended, text)) => {
+                    outputs.extend(ended);
+                    suffix = text;
+                }
+                None => landing = Landing::Failed(WeenieError::ActionCancelled),
+            }
+        }
         if let Landing::EnchantedOther(_) = &landing {
             match self.enchant_other(cast).await {
                 Some(standing) => suffix = self.describe_standing(&cast.spell, standing).await,
@@ -383,7 +387,7 @@ impl Connection {
             suffix = self.describe_standing(&cast.spell, *standing).await;
         }
         if let Some(presence) = &self.presence
-            && landing == Landing::Enchanted
+            && matches!(landing, Landing::Enchanted | Landing::Dispels)
         {
             presence.show_enchanted(cast);
         }
@@ -417,7 +421,9 @@ impl Connection {
                     count(*gained)
                 ))
             }
-            Landing::Enchanted => Some(format!("You cast {spell} on yourself{suffix}")),
+            Landing::Enchanted | Landing::Dispels => {
+                Some(format!("You cast {spell} on yourself{suffix}"))
+            }
             Landing::Helped(name, points, vital) => Some(format!(
                 "With {spell} you restore {} of {vital} to {name}.",
                 count(*points)
@@ -470,7 +476,8 @@ impl Connection {
         // Those who strengthen themselves or recall see the effect first, also if they can't
         // recall. Those who tie themselves to something see it last, also if they can't.
         let sees_first = match landing {
-            Landing::Enchanted | Landing::Recalls(_) | Landing::Summons(_) => true,
+            Landing::Enchanted | Landing::Dispels => true,
+            Landing::Recalls(_) | Landing::Summons(_) => true,
             Landing::Useless(_) => !cast.effect.is_tie(),
             _ => false,
         };
@@ -660,8 +667,7 @@ impl Connection {
     /// Use up some components, also for a spell that fizzles. Those that the character
     /// doesn't have anymore don't matter, as in ACE.
     async fn burn_components(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
-        let burned = cast.spell.scarab().into_iter();
-        let burned = burned.flat_map(|it| it.components());
+        let burned = components::needed(&cast.spell).into_iter().flatten();
         let burned = burned.filter(|it| it.burns(&cast.spell, cast.skill, roll()));
         let burned: Vec<u32> = burned.map(|it| it.class).collect();
         if burned.is_empty() {
@@ -715,6 +721,20 @@ impl Connection {
             type_: ChatFragmentType::Spellcasting,
         });
         self.build_ui_message(OPCODE_COMMUNICATION_HEAR_SPEECH, &payload)
+    }
+}
+
+/// The gesture with this number begins now. The spell's own is the last.
+fn gesturing(cast: Cast, number: usize, now: f64) -> Casting {
+    match cast.power_ups.get(number) {
+        Some((_, time)) => Casting {
+            ends_at: now + f64::from(*time),
+            stage: Stage::PoweringUp(cast, number + 1),
+        },
+        None => Casting {
+            ends_at: now + f64::from(cast.spell.lands),
+            stage: Stage::Gesturing(cast),
+        },
     }
 }
 

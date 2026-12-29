@@ -37,6 +37,17 @@ pub struct Change {
 }
 
 impl Change {
+    /// Whether it multiplies something. Clients list those before the others.
+    pub(crate) fn is_factor(&self) -> bool {
+        self.kind().contains(EnchantmentTypeFlags::MULTIPLICATIVE)
+    }
+
+    /// Whether it does the character good. In the captures, that fits the flag in the client's
+    /// table of spells, 107,998 of 107,998 times.
+    pub(crate) fn is_beneficial(&self) -> bool {
+        self.kind().contains(EnchantmentTypeFlags::BENEFICIAL)
+    }
+
     /// Whether it adds points to a skill, or takes some.
     pub(crate) fn is_of_skill(&self) -> bool {
         const SKILL: EnchantmentTypeFlags = EnchantmentTypeFlags::SKILL
@@ -464,6 +475,31 @@ impl Enchantments {
         top.saturating_add(1)
     }
 
+    /// End spells that someone cast, out of those for which `can_go` is true: as many as `count`
+    /// says, or all. Returns them in the order in which clients list them: first those that
+    /// multiply something, then the others, and the newest first. If some stay, both the choice and
+    /// the order are random, as in the captures. `roll` is from 0 to 1.
+    pub(crate) fn dispel(
+        &mut self,
+        can_go: impl Fn(&Enchantment) -> bool,
+        count: Option<usize>,
+        roll: impl Fn() -> f64,
+    ) -> Vec<Enchantment> {
+        let all = self.spells.iter().rev().filter(|it| can_go(it)).cloned();
+        let (mut all, others): (Vec<_>, Vec<_>) = all.partition(|it| it.change.is_factor());
+        all.extend(others);
+        if let Some(count) = count.filter(|count| *count < all.len()) {
+            for index in 0..count {
+                let left = all.len() - index;
+                let chosen = (roll() * left as f64) as usize;
+                all.swap(index, index + chosen.min(left - 1));
+            }
+            all.truncate(count);
+        }
+        self.spells.retain(|it| !all.contains(it));
+        all
+    }
+
     /// Take away the spells and cooldowns that ran out by the time that the character has been played
     /// for `age` seconds. Returns them.
     pub(crate) fn expire(&mut self, age: u32) -> Vec<Enchantment> {
@@ -821,6 +857,56 @@ mod tests {
         assert_eq!(enchantments.attribute(FOCUS, 100), 120);
         assert_eq!(enchantments.keep_worn(|_| false), [helm]);
         assert_eq!(enchantments, Enchantments::default());
+    }
+
+    /// These were cast in this order.
+    fn weakened() -> Enchantments {
+        let mut enchantments = Enchantments::default();
+        for id in [171, 3, 24, 21, 280, 25] {
+            let spell = temporary().into_iter().find(|it| it.id == id).unwrap();
+            enchantments.add(cast(&spell, 1, 0));
+        }
+        enchantments
+    }
+
+    fn ids(spells: &[Enchantment]) -> Vec<u16> {
+        spells.iter().map(|it| it.spell).collect()
+    }
+
+    #[test]
+    fn dispels_end_spells_in_the_order_of_the_clients_lists() {
+        let harms = |it: &Enchantment| !it.change.is_beneficial();
+        for count in [None, Some(5), Some(6)] {
+            let mut enchantments = weakened();
+            let ended = enchantments.dispel(harms, count, || panic!("no need to choose"));
+            assert_eq!(ids(&ended), [21, 171, 25, 280, 3]);
+            assert_eq!(ids(enchantments.cast()), [24]);
+            assert_eq!(enchantments.dispel(harms, count, || 0.0), []);
+        }
+    }
+
+    #[test]
+    fn dispels_choose_at_random_if_there_are_too_many() {
+        for (roll, expected, left) in [
+            (0.0, [21, 171, 25], vec![3, 280]),
+            (0.5, [25, 280, 171], vec![3, 21]),
+            (0.999, [3, 21, 171], vec![280, 25]),
+        ] {
+            let mut enchantments = weakened();
+            let ended = enchantments.dispel(|it| it.spell != 24, Some(3), || roll);
+            assert_eq!(ids(&ended), expected, "{roll}");
+            enchantments.dispel(|it| it.spell == 24, None, || roll);
+            assert_eq!(ids(enchantments.cast()), left, "{roll}");
+        }
+    }
+
+    #[test]
+    fn dispels_leave_vitae_and_the_spells_of_items() {
+        let mut enchantments = Enchantments::default();
+        enchantments.set_vitae(5);
+        enchantments.wear(Enchantment::worn(&focus(10, 10), 0x8000_0001));
+        assert_eq!(enchantments.dispel(|_| true, None, || 0.0), []);
+        assert_eq!((enchantments.vitae(), enchantments.worn().len()), (5, 1));
     }
 
     #[test]

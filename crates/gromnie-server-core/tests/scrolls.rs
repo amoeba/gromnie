@@ -719,10 +719,11 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 /// the spell and its points, or which tie it's about.
 ///
 /// All of that is from the captures. Vendors sold those up to level VI, and players found the
-/// others. Only the texts of the last bolt and of Summon Portal are the client's, as nobody examined
-/// those scrolls.
+/// others. Only the texts of the last bolt, of Summon Portal and of the dispels are the client's, as
+/// nobody examined those scrolls. That for Incantation of Nullify Life Magic Self is from ACE World,
+/// as nobody had it.
 #[rustfmt::skip]
-const HARDER: [(u32, u16, u32, u32, &str, &str); 28] = [
+const HARDER: [(u32, u16, u32, u32, &str, &str); 32] = [
     (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
     (5999, 82, 100, 20, "Flame Bolt III", "42-84"),
     (6000, 83, 150, 100, "Flame Bolt IV", "52-105"),
@@ -751,6 +752,10 @@ const HARDER: [(u32, u16, u32, u32, &str, &str); 28] = [
     (2782, 1612, 50, 5, "Aura of Blood Drinker Self II", "4"),
     (2783, 1613, 100, 20, "Aura of Blood Drinker Self III", "8"),
     (2784, 1614, 150, 100, "Aura of Blood Drinker Self IV", "12"),
+    (27237, 3194, 350, 1000, "Eradicate Life Magic Self", "Life Magic|7"),
+    (37724, 4346, 400, 60_000, "Incantation of Nullify Life Magic Self", "Life Magic|8"),
+    (27234, 3185, 350, 1000, "Eradicate Creature Magic Self", "Creature Magic|7"),
+    (37721, 4337, 400, 60_000, "Incantation of Nullify Creature Magic Self", "Creature Magic|8"),
 ];
 
 #[tokio::test]
@@ -773,6 +778,12 @@ async fn harder_scrolls_say_what_they_teach() {
             158 | 1637 | 2649 | 2650 => format!(
                 "Summons a portal that goes to the destination of the caster's linked portal, set with {points} Portal Tie."
             ),
+            3185 | 3194 | 4337 | 4346 => {
+                let (school, level) = points.split_once('|').unwrap();
+                format!(
+                    "Dispels 3-6 negative {school} enchantments of level {level} or lower from the caster."
+                )
+            }
             _ => format!("Increases the caster's Focus by {points} points."),
         };
         let text = format!("Inscribed spell: {name}\n{does}");
