@@ -152,6 +152,8 @@ pub struct Account<'a> {
     pub player: &'a Player,
     /// Whether this can also write private records. `None` if it can't write any.
     pub private: Option<bool>,
+    /// Whether there can be private records, also of characters that this forgot.
+    pub private_left: bool,
     pub characters: &'a [Character],
     pub servers: &'a [Server],
     /// Whether something didn't work.
@@ -169,13 +171,20 @@ pub fn account(account: &Account) -> String {
     };
     let sign_out = "<form method=\"post\" action=\"/account/sign-out\"><button>Sign out</button>\
                     </form>";
+    let left = if account.private_left && account.private != Some(true) {
+        "<p>Some private records are still at your provider, and this site isn't allowed to change \
+         them. To move or delete them, <a href=\"/sign-in\">sign in again</a> and allow it to use \
+         your spaces.</p>\n"
+    } else {
+        ""
+    };
     let Some(private) = account.private else {
         let body = format!(
             "<p>You're signed in as {who}.</p>\n{unsaved}\
              <p>This site doesn't keep your characters. If you want that, \
              <a href=\"/sign-in\">sign in again</a> with the tick. Records that it wrote before \
              can still be at your provider. It deletes them if you sign in with the tick, and then \
-             choose to delete everything.</p>\n{sign_out}"
+             choose to delete everything.</p>\n{left}{sign_out}"
         );
         return page("Your characters", &body);
     };
@@ -236,7 +245,7 @@ pub fn account(account: &Account) -> String {
          <form method=\"post\" action=\"/account\">\n{none}\
          <table>\n{rows}<tr><td>New characters</td><td><select name=\"new\" \
          aria-label=\"New characters\">{new}</select></td></tr>\n</table>\n\
-         <p><button>Save</button></p>\n</form>\n{missing}\
+         <p><button>Save</button></p>\n</form>\n{missing}{left}\
          <p><b>Public:</b> the sheet is in your public repository and on this site. Everyone can \
          see that the character is yours, and roughly when you last played.</p>\n\
          <p><b>Private:</b> the sheet is in a space of yours that others can't read. It isn't \

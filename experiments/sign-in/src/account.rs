@@ -85,12 +85,14 @@ pub async fn show<S: SignIn>(
         let characters = &app.characters;
         let grant = characters.grant(&did)?;
         let mut all = characters.of(&did)?;
+        let private_left = all.iter().any(|it| it.traces.contains(&Place::Private));
         // Those that this forgot.
         all.retain(|it| !it.name.is_empty());
         anyhow::Ok(pages::account(&pages::Account {
             did: &did,
             player: &characters.player(&did)?,
             private: grant.map(|it| it.private),
+            private_left,
             characters: &all,
             servers: &app.servers,
             unsaved: shown.unsaved,
@@ -192,6 +194,11 @@ async fn delete_all<S: SignIn>(app: Arc<App<S>>, did: String) -> Result<(), Unse
     characters.forbid(&did)?;
     if let Some(grant) = grant {
         app.sign_in.end(&did, &grant).await;
+    }
+    let all = characters.of(&did)?;
+    if all.iter().any(|it| !it.traces.is_empty()) {
+        // They are private, and the grant wasn't for those.
+        return Err(Unsettled::Over);
     }
     Ok(())
 }

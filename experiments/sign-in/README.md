@@ -86,7 +86,8 @@ public one before. If their provider can't be reached, it isn't shown here anymo
 happens when they save again or the next sheet arrives.
 
 Not every provider has spaces yet. Those leave them out of what they allow, and then nothing
-private is uploaded, and nothing is made public instead.
+private is uploaded, and nothing is made public instead. If there are private records from an earlier
+sign-in that allowed them, they stay until another one does.
 
 **Stopping:** "Delete everything" deletes all records that the service wrote, and ends its
 permission. The last sign-in also counts: without the tick, the service stops writing records and

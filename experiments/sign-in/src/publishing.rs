@@ -127,13 +127,21 @@ impl From<anyhow::Error> for Unsettled {
     }
 }
 
-/// Bring all records of a player to where they want them. Hold their lock meanwhile.
+/// Bring all records of a player to where they want them. Hold their lock meanwhile. One that
+/// doesn't work doesn't stop the others.
 pub async fn settle_all<S: SignIn>(app: &App<S>, did: &str) -> Result<(), Unsettled> {
     let mut hand = Hand::new(app, did);
+    let mut done = Ok(());
     for character in app.characters.of(did)? {
-        hand.settle(character).await?;
+        match hand.settle(character).await {
+            Ok(()) => {}
+            Err(Unsettled::Unreachable) if hand.access.is_some() => {
+                done = Err(Unsettled::Unreachable);
+            }
+            Err(err) => return Err(err),
+        }
     }
-    Ok(())
+    done
 }
 
 /// Changes the records of a player, with one renewal of the grant at most.
@@ -187,7 +195,9 @@ impl<'a, S: SignIn> Hand<'a, S> {
         let rkey = record_key(&servers::did(&app.host, &character.server), character.id);
 
         for old in character.traces.clone() {
-            if old == place {
+            // The provider would refuse to delete a private one without the permission. It stays
+            // a trace, for a later grant.
+            if old == place || (old == Place::Private && !grant.private) {
                 continue;
             }
             let access = self.access(&grant).await?;

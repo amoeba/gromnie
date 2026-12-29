@@ -16,6 +16,10 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::{oauth::Grant, sessions::open_private};
 
+/// Of the tables. If they change, raise this. Then the file starts over: records stay where
+/// they are, but players have to sign in and choose again.
+const VERSION: u32 = 1;
+
 pub struct Characters {
     database: Mutex<Connection>,
     /// By DID.
@@ -117,6 +121,17 @@ impl Characters {
     fn with(database: Connection) -> Result<Self> {
         // While it's deployed, the old and the new service have it open.
         database.busy_timeout(Duration::from_secs(5))?;
+        let version: u32 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != VERSION {
+            database.execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                 DROP TABLE IF EXISTS grants;
+                 DROP TABLE IF EXISTS players;
+                 DROP TABLE IF EXISTS characters;
+                 PRAGMA user_version = {VERSION};
+                 COMMIT;"
+            ))?;
+        }
         // Names aren't unique, as a server can start over without its old characters.
         database.execute_batch(
             "CREATE TABLE IF NOT EXISTS grants (did TEXT PRIMARY KEY, refresh_token TEXT NOT NULL, dpop_key TEXT NOT NULL, private INTEGER NOT NULL);
@@ -287,5 +302,36 @@ impl Characters {
             found.push((row.get(0)?, character));
         }
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_from_an_older_version_starts_over_once() {
+        let dir = std::env::temp_dir().join(format!("sign-in-characters-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("characters.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE grants (did TEXT PRIMARY KEY, refresh_token TEXT NOT NULL, dpop_key TEXT NOT NULL);
+             CREATE TABLE characters (server TEXT NOT NULL, did TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE, snapshot INTEGER NOT NULL, address TEXT NOT NULL, sheet TEXT NOT NULL, PRIMARY KEY (server, did, id));",
+        )
+        .unwrap();
+        drop(old);
+        let grant = Grant {
+            refresh_token: "a".into(),
+            dpop_key: "key".into(),
+            private: true,
+        };
+        let characters = Characters::open(&path).unwrap();
+        assert!(characters.of("did:web:bob").unwrap().is_empty());
+        characters.allow("did:web:bob", &grant).unwrap();
+        let characters = Characters::open(&path).unwrap();
+        let found = characters.grant("did:web:bob").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found == Some(grant));
     }
 }

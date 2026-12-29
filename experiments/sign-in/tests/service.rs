@@ -70,6 +70,17 @@ impl Default for Provider {
     }
 }
 
+impl Provider {
+    fn check(&self, place: Place) -> Result<()> {
+        ensure!(!self.is_down, "it's down");
+        ensure!(
+            place != Place::Private || self.has_private_storage,
+            "the grant isn't for that"
+        );
+        Ok(())
+    }
+}
+
 impl Fake {
     fn lock(&self) -> MutexGuard<'_, Provider> {
         self.0.lock().unwrap()
@@ -157,7 +168,7 @@ impl SignIn for Fake {
     async fn write(&self, access: &Access, place: Place, rkey: &str, record: &Value) -> Result<()> {
         assert_eq!(access.did, DID);
         let mut provider = self.lock();
-        ensure!(!provider.is_down, "it's down");
+        provider.check(place)?;
         provider.writes += 1;
         provider
             .records
@@ -168,7 +179,7 @@ impl SignIn for Fake {
     async fn delete(&self, access: &Access, place: Place, rkey: &str) -> Result<()> {
         assert_eq!(access.did, DID);
         let mut provider = self.lock();
-        ensure!(!provider.is_down, "it's down");
+        provider.check(place)?;
         provider.records.remove(&(place, rkey.into()));
         Ok(())
     }
@@ -819,6 +830,43 @@ async fn without_private_storage_nothing_private_is_uploaded() {
     submit(&service, &key, 2, now()).await;
     assert_eq!(fake.levels(), [None, None]);
     assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+}
+
+/// Someone can refuse it later, or move to a provider without it.
+#[tokio::test]
+async fn private_records_that_are_out_of_reach_do_not_block_the_rest() {
+    let key = Key::generate().unwrap();
+    let fake = Fake::default();
+    let service = service_with(&key, fake.clone());
+    let bob = visit(&service, true).await;
+    post(&service, "/account", &bob, "new=private").await;
+    let first = now() - 50;
+    submit(&service, &key, 1, first).await;
+    assert_eq!(fake.levels(), [None, Some(1)]);
+
+    fake.lock().has_private_storage = false;
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 2, first + 1).await;
+    assert_eq!(fake.levels(), [None, Some(1)], "never public instead");
+    let saved = post(&service, "/account", &bob, "here%2F7=public").await;
+    assert_eq!(saved.headers["location"], "/account");
+    submit(&service, &key, 3, first + 2).await;
+    assert_eq!(fake.levels(), [Some(3), Some(1)]);
+    let left = "private records are still at your provider";
+    let page = get(&service, "/account", &bob).await.body;
+    assert!(page.contains(left), "{page}");
+
+    let ended = fake.lock().ended.len();
+    let deleted = post(&service, "/account/delete", &bob, "").await;
+    assert_eq!(deleted.headers["location"], "/account?unsaved=true");
+    assert_eq!(fake.levels(), [None, Some(1)]);
+    assert_eq!(fake.lock().ended.len(), ended + 1);
+
+    fake.lock().has_private_storage = true;
+    let bob = visit(&service, true).await;
+    let deleted = post(&service, "/account/delete", &bob, "").await;
+    assert_eq!(deleted.headers["location"], "/account");
+    assert_eq!(fake.levels(), [None, None]);
 }
 
 #[tokio::test]
