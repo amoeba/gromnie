@@ -356,6 +356,11 @@ gromnie-server names it as a new one.
 Left out: levels I to VI, as they work the same; dispels that end helpful spells or all of them, which
 no player cast in the captures; those for a fellowship; and those for items, which nobody cast.
 
+Also left out: three services that end spells, which Archmage Cindrue in Holtburg sold in the captures:
+Evaporate All Magic Other (class 8180) for 1,350 pyreals, Extinguish All Magic Other (8181) for 2,700 and
+Cleanse All Magic Other (8182) for 4,050. What happened when someone bought one hasn't been looked up,
+and vendors have no services here.
+
 ### Lifestones
 
 Holtburg's lifestone stands where retail had it, next to Alcott, and the one in Hotel
