@@ -148,9 +148,9 @@ pub(crate) fn is_readable(text: &str) -> bool {
 ///
 /// The next three are in a building south of Holtburg. All about them is from the captures,
 /// where each appeared 1,400 times. The two after them stand outside, next to that building. All
-/// about them is from the captures too, where each appeared 107 times. They turned to players, so
-/// the way they look is the one they had on some of the servers. Retail's said one of several
-/// lines, and these always say the same one.
+/// about them is from the captures too, where each appeared 107 times. Which way they looked
+/// differed between servers, so this is how they stood on some of them. Retail's said one of
+/// several lines, and these always say the same one.
 ///
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
