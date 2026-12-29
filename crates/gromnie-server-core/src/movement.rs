@@ -45,8 +45,9 @@ const ATTUNING_RANGE: f64 = 5.1;
 /// How close a player has to be to a monster to hit it, in meters. It's ACE's
 /// `StickyDistance` (`Player_Melee.cs`), but between their centers.
 const STRIKING_RANGE: f64 = 4.0;
-/// From how far away a player walks up to what they attack, in meters. It's how far
-/// retail let clients walk for that before they gave up.
+/// How far a player with the option to charge runs up to what they attack, in meters. It's how
+/// far retail let clients run for that before they gave up. Attacks that repeat by themselves
+/// also only go on if the target is at most this far away.
 pub(crate) const CHARGING_RANGE: f32 = 15.0;
 /// How near someone has to come to be seen. It's the size of a landblock.
 const SIGHT_RANGE: f64 = 192.0;
@@ -255,6 +256,11 @@ impl Position {
         }
         let [x, y, _] = self.offset_to(other);
         (2.0 - x.hypot(y) / SHARING_RANGE).clamp(0.0, 1.0)
+    }
+
+    /// Whether these only differ in where they face, if at all.
+    pub(crate) fn is_same_place(&self, other: &Self) -> bool {
+        (self.cell, self.origin) == (other.cell, other.origin)
     }
 
     pub(crate) fn distance(&self, other: &Self) -> f64 {
@@ -1424,6 +1430,13 @@ impl Body {
         bump(&mut self.state.sequences.movement);
         self.has_news = true;
         self.take_control()
+    }
+
+    /// The client stops walking up to something by itself, so only others have to be told.
+    pub(crate) fn stop_short(&mut self) {
+        self.stand();
+        bump(&mut self.state.sequences.movement);
+        self.has_news = true;
     }
 
     /// Stop for something that others are told with where it is.

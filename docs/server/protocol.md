@@ -24,7 +24,7 @@ Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 listed under World entry, Seeing players, System messages and Teleport and training effects. The options to accept
 gifts, to ignore or accept all invitations to fellowships, to share loot in them, and to ignore trade requests, use `CharacterPlayerOptionChangedEvent` and
 `CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do the option to show
-the helmet, which also uses `ItemObjDescEvent`, and options that only matter to the client, which
+the helmet, which also uses `ItemObjDescEvent`, charging at what the player attacks, and options that only matter to the client, which
 are only stored: see `options.rs`. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
