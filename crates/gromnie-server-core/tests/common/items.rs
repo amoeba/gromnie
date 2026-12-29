@@ -20,12 +20,12 @@ use asheron_rs::gameevents::{
     TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
-    CommunicationTextboxString, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
-    ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateObject, ItemUpdateStackSize,
-    MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
-    QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill,
-    QualitiesUpdateBool, QualitiesUpdateDataId, QualitiesUpdateInstanceId, QualitiesUpdateInt,
-    QualitiesUpdateString,
+    CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent, InventoryPickupEvent,
+    ItemCreateObject, ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateObject,
+    ItemUpdateStackSize, MovementPositionEvent, MovementSetObjectMovement,
+    QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt,
+    QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill, QualitiesUpdateBool,
+    QualitiesUpdateDataId, QualitiesUpdateInstanceId, QualitiesUpdateInt, QualitiesUpdateString,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
@@ -223,6 +223,8 @@ pub enum Told {
     /// An object moves like this now, such as a chest that opens.
     Moves(u32, Command),
     Hears(u32, Sound),
+    /// A visual effect on someone or something, and how strong it is.
+    Effect(u32, i32, f32),
     Burden(i32),
     Coins(i32),
     Refused(u32, WeenieError),
@@ -366,6 +368,10 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let heard: EffectsSoundEvent = read(payload);
             assert_eq!(heard.volume, 1.0);
             return Told::Hears(heard.object_id.0, heard.sound_type);
+        }
+        if is(S2CMessage::EffectsPlayScriptType) {
+            let seen: EffectsPlayScriptType = read(payload);
+            return Told::Effect(seen.object_id.0, seen.script_type, seen.speed);
         }
         if is(S2CMessage::ItemParentEvent) {
             let held: ItemParentEvent = read(payload);

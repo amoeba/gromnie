@@ -100,7 +100,7 @@ Carrying items. Tinkering also uses all messages of Basic crafting, and
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Spells on items also use
 these two, `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` if a skill is too low,
 `CommunicationTextboxString`, `EffectsSoundEvent`,
-`MagicUpdateEnchantment` when the spell of a worn item begins,
+`MagicUpdateEnchantment` and `EffectsPlayScriptType` when the spell of a worn item begins,
 `QualitiesPrivateUpdateAttribute2ndLevel` when a vital drops because such a spell ends, and the
 messages of Wearing and holding items. Item requirements also use `InventoryGetAndWieldItem`,
 `CharacterServerSaysAttemptFailed`, `ItemServerSaysContainId`, `QualitiesUpdateInstanceId`,

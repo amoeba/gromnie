@@ -145,12 +145,18 @@ pub(crate) enum SpellEffect {
 /// The number of the last `SpellEffect`.
 pub(crate) const LAST_EFFECT: u32 = SpellEffect::SummonSecondPortal as u32;
 
-/// `AttribDownRed`, `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
+/// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
+/// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
 /// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
-/// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red` and `SwapHealth_Yellow_To_Blue` in
+/// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red`, `SwapHealth_Yellow_To_Blue` and
+/// `EnchantUpWhite` in
 /// ACE's `PlayScript`. asheron-rs has no names for these.
+const ATTRIBUTE_UP_RED: u32 = 0x06;
 const ATTRIBUTE_DOWN_RED: u32 = 0x07;
+const ATTRIBUTE_UP_ORANGE: u32 = 0x08;
+const ATTRIBUTE_UP_YELLOW: u32 = 0x0A;
+const ATTRIBUTE_UP_GREEN: u32 = 0x0C;
 const ATTRIBUTE_UP_BLUE: u32 = 0x0E;
 const ATTRIBUTE_UP_PURPLE: u32 = 0x10;
 const SKILL_UP_YELLOW: u32 = 0x16;
@@ -169,6 +175,7 @@ const ENCHANT_UP_RED: u32 = 0x39;
 const HEALTH_TO_MANA: u32 = 0x4A;
 const STAMINA_TO_HEALTH: u32 = 0x4B;
 const STAMINA_TO_MANA: u32 = 0x4C;
+const ENCHANT_UP_WHITE: u32 = 0x8E;
 
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
@@ -737,8 +744,9 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         };
         of_level(level, spell)
     };
-    let of_items = |attribute: AttributeId, category: SpellCategory, spell| SpellRecord {
+    let of_items = |attribute: AttributeId, category: SpellCategory, script, spell| SpellRecord {
         scarab: 2,
+        script,
         power: 50,
         category: category as u16,
         stat: (EnchantmentTypeFlags::ATTRIBUTE
@@ -856,20 +864,28 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         })
     };
     match spell.id {
-        1328 => of_items(AttributeId::Strength, SpellCategory::StrengthRaising, spell),
+        1328 => of_items(
+            AttributeId::Strength,
+            SpellCategory::StrengthRaising,
+            ATTRIBUTE_UP_RED,
+            spell,
+        ),
         1350 => of_items(
             AttributeId::Endurance,
             SpellCategory::EnduranceRaising,
+            ATTRIBUTE_UP_YELLOW,
             spell,
         ),
         1374 => of_items(
             AttributeId::Coordination,
             SpellCategory::CoordinationRaising,
+            ATTRIBUTE_UP_ORANGE,
             spell,
         ),
         1398 => of_items(
             AttributeId::Quickness,
             SpellCategory::QuicknessRaising,
+            ATTRIBUTE_UP_GREEN,
             spell,
         ),
         1422 => harder_focus(2, [30, 50, 1800], 15.0),
@@ -879,10 +895,17 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         1426 => harder_focus(6, [70, 250, 2700], 35.0),
         2067 => harder_focus(7, [70, 300, 3600], 40.0),
         4305 => harder_focus(8, [80, 400, 5400], 45.0),
-        1446 => of_items(AttributeId::Self_, SpellCategory::SelfRaising, spell),
-        // It has several scarabs, see `components`.
+        1446 => of_items(
+            AttributeId::Self_,
+            SpellCategory::SelfRaising,
+            ATTRIBUTE_UP_BLUE,
+            spell,
+        ),
+        // It has more scarabs. This is the first, which says how strong the effect looks: as at
+        // level VI in all of the captures.
         5154 => SpellRecord {
-            scarab: 0,
+            scarab: 6,
+            script: STAMINA_UP,
             power: 2,
             category: SpellCategory::TrinketXPRaising as u16,
             stat: (EnchantmentTypeFlags::FLOAT
@@ -1103,6 +1126,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         },
         IMPENETRABILITY => SpellRecord {
             scarab: 2,
+            script: ENCHANT_UP_WHITE,
             power: 50,
             category: SpellCategory::ArmorValueRaising as u16,
             stat: (EnchantmentTypeFlags::INT

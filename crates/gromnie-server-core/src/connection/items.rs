@@ -29,7 +29,7 @@ use asheron_rs::types::{
 use super::Connection;
 use super::errands::Task;
 use super::hooks::{check_hook, hook_type};
-use super::item_spells::PutOn;
+use super::item_spells::{Effects, PutOn};
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
@@ -846,11 +846,14 @@ impl Connection {
                 if from_ground {
                     outputs.extend(self.build_item_taken(id));
                 }
+                let mut effects = Effects::default();
                 if let Some((PutOn { works, .. }, spells)) = put_on {
                     match works {
                         Ok(()) => {
                             if let Some(spells) = spells {
-                                outputs.extend(self.begin_item_spells(id, spells).await);
+                                let (told, seen) = self.begin_item_spells(id, spells).await;
+                                outputs.extend(told);
+                                effects = seen;
                             }
                         }
                         // The character wears it anyway.
@@ -859,7 +862,7 @@ impl Connection {
                 }
                 let hand = after.iter().find(|item| item.id == id);
                 let hand = hand.and_then(Item::hand);
-                outputs.extend(self.build_worn(id, was, wear.slot, hand));
+                outputs.extend(self.build_worn(id, was, wear.slot, hand, &effects));
                 Ok(outputs)
             }
             Request::Merge(merge) => {
@@ -1216,6 +1219,7 @@ impl Connection {
         was: Option<EquipMask>,
         slots: EquipMask,
         hand: Option<(ParentLocation, Placement)>,
+        effects: &Effects,
     ) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let worn = protocol::encode_message(&ItemWearItem {
@@ -1224,6 +1228,7 @@ impl Connection {
         });
         let event = GameEvent::ItemWearItem as u32;
         let mut outputs = self.build_ordered_game_event(character_id, event, &worn);
+        outputs.extend(self.show_on_wearer(effects));
         // In the captures, all 6 that went from one hand to the other had both sounds. ACE only
         // has the second one then.
         if was.is_some_and(|was| was != slots) {
@@ -1239,6 +1244,7 @@ impl Connection {
         if let Some(hand) = hand {
             outputs.extend(self.build_in_hand(id, hand));
         }
+        outputs.extend(self.build_effects_on_item(id, effects));
         outputs
     }
 
