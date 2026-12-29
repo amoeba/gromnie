@@ -3433,6 +3433,23 @@ pub(crate) fn temporary() -> Vec<Definition> {
             "Destructive Curse I",
             "The target loses 56 points of health over 30 seconds.",
         ),
+        // Its name ends with a space in the captures.
+        scroll(
+            43329,
+            "Scroll of Festering Curse ",
+            0x6E73,
+            5371,
+            "Festering Curse I",
+            "The heal rating of the target is decreased by 5.",
+        ),
+        scroll(
+            43338,
+            "Scroll of Weakening Curse",
+            0x6E76,
+            5379,
+            "Weakening Curse I",
+            "Decreases the target's damage rating by 1.",
+        ),
         scroll(
             43286,
             "Scroll of Corrosion",

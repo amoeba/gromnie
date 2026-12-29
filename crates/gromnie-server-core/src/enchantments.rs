@@ -114,6 +114,8 @@ impl Change {
     pub(crate) fn works_on_monsters(&self) -> bool {
         self.is_of_toughness()
             || self.is_curse()
+            || self.is_of_number(PropertyInt::HealingResistRating)
+            || self.is_of_number(PropertyInt::WeaknessRating)
             || self.is_of_skill() && self.key == MAGIC_DEFENSE
             || self.is_of_attribute() && self.key as usize == STRENGTH + 1
     }
@@ -748,6 +750,37 @@ impl Enchantments {
         self.factor(Change::is_of_healing)
     }
 
+    /// What's left of this much health that a kit, a spell or a drain would give back. No capture
+    /// shows it, so it's rounded as in ACE (`GetHealAmount` in `Healer.cs`).
+    ///
+    /// Two stamina potions still gave everything in the captures, so this isn't for the other
+    /// vitals. In ACE it is.
+    pub(crate) fn healed(&self, health: u32) -> u32 {
+        let whole = 100 + self.healing_resistance();
+        let part = (u64::from(health) * 200 + whole) / (2 * whole);
+        u32::try_from(part).unwrap_or(u32::MAX)
+    }
+
+    /// The same for food and potions. In the captures, Festering Curse did that to all 12 health
+    /// potions and rations that players had meanwhile, and it was rounded down. ACE rounds to the
+    /// nearest number here too (`Food.cs`).
+    pub(crate) fn healed_by_food(&self, health: u32) -> u32 {
+        let part = u64::from(health) * 100 / (100 + self.healing_resistance());
+        u32::try_from(part).unwrap_or(u32::MAX)
+    }
+
+    fn healing_resistance(&self) -> u64 {
+        let rating = self.sum(|it| it.is_of_number(PropertyInt::HealingResistRating));
+        rating.max(0) as u64
+    }
+
+    /// What's left of the damage of someone's hits and bolts: ACE's `GetDamageRating` and
+    /// `GetNegativeRatingMod` in `Creature_Rating.cs`.
+    pub(crate) fn damage_share(&self) -> f32 {
+        let rating = self.total(|it| it.is_of_number(PropertyInt::WeaknessRating));
+        100.0 / (100.0 + rating.max(0.0))
+    }
+
     /// What a character gets for experience that a kill or an NPC gives. In the captures, the
     /// fraction was always cut off, and the factor had the precision of an `f32`: 4% more than
     /// 125,000 was 129,999. ACE rounds instead (`EarnXP` in `Player_Xp.cs`).
@@ -836,6 +869,39 @@ mod tests {
         let points = |caster| Enchantment::curse(&spell, caster, 0.0).change.points;
         assert_eq!(points(FIRST_CHARACTER_ID), 8.4);
         assert_eq!(points(0x7A9B_4001), 8.0);
+    }
+
+    /// That of damage is ACE's.
+    #[test]
+    fn ratings_leave_less_of_healing_and_damage() {
+        let mut enchantments = Enchantments::default();
+        assert_eq!(enchantments.damage_share(), 1.0);
+        assert_eq!(enchantments.healed(25), 25);
+        for (id, points) in [(5371, 5.0), (5379, 1.0)] {
+            let spell = temporary().into_iter().find(|it| it.id == id).unwrap();
+            assert_eq!(spell.points, points);
+            enchantments.add(cast(&spell, 1, 0));
+        }
+        assert_eq!(enchantments.healed_by_food(25), 23);
+        // 23.8, 0.95 and 42.9 to the nearest number
+        assert_eq!([25, 1, 45].map(|it| enchantments.healed(it)), [24, 1, 43]);
+        assert_eq!(enchantments.damage_share(), 100.0 / 101.0);
+    }
+
+    /// Two that the captures had for level VII and VIII, less what those players had that made their
+    /// potions stronger. They gave 100 and 120 points without either.
+    #[test]
+    fn what_is_left_of_potions_is_rounded_down() {
+        let spell = temporary().into_iter().find(|it| it.id == 5371).unwrap();
+        for (points, whole, expected) in [(35.0 - 14.0, 100, 82), (45.0 - 7.0, 120, 86)] {
+            let mut enchantments = Enchantments::default();
+            let spell = SpellRecord {
+                points,
+                ..spell.clone()
+            };
+            enchantments.add(cast(&spell, 1, 0));
+            assert_eq!(enchantments.healed_by_food(whole), expected);
+        }
     }
 
     #[test]

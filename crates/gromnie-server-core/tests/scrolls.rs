@@ -296,6 +296,18 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Sends 3 bolts of corruption outward from the caster. Each bolt does 56 points of damage over 30 seconds.",
         ),
         (
+            43329,
+            5371,
+            "Festering Curse I",
+            "The heal rating of the target is decreased by 5.",
+        ),
+        (
+            43338,
+            5379,
+            "Weakening Curse I",
+            "Decreases the target's damage rating by 1.",
+        ),
+        (
             43318,
             5357,
             "Nether Streak I",
@@ -629,7 +641,9 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         // The one of Void Magic, who has levels I to IV in retail
         (
             0x7A9B_3013,
-            vec![43173, 43310, 43302, 43318, 43286, 43294, 43320],
+            vec![
+                43173, 43310, 43302, 43318, 43286, 43294, 43320, 43329, 43338,
+            ],
         ),
     ];
     let mut taught = Vec::new();

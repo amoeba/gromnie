@@ -195,7 +195,9 @@ async fn new_characters_know_the_spells_that_retail_gave_them() {
         ),
         (
             vec![life, (VOID_MAGIC, SPECIALIZED)],
-            &[5, 24, 6, 23, 25, 5339, 5387, 5395, 5349, 5357, 5369],
+            &[
+                5, 24, 6, 23, 25, 5339, 5387, 5395, 5349, 5371, 5379, 5357, 5369,
+            ],
         ),
     ];
     for (skills, expected) in cases {

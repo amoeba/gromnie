@@ -98,6 +98,13 @@ const REGENERATION: u32 = 165;
 const FESTER: u32 = 171;
 const MAGIC_YIELD: u32 = 280;
 const WEAKNESS: u32 = 3;
+const CURSES: [u32; 5] = [
+    DESTRUCTIVE_CURSE,
+    CORROSION,
+    CORRUPTION,
+    FESTERING_CURSE,
+    WEAKENING_CURSE,
+];
 /// Spells that last for a minute, and do someone else no good.
 const WEAKENING: [u32; 5] = [IMPERIL, FIRE_VULNERABILITY, FESTER, MAGIC_YIELD, WEAKNESS];
 const BLOOD_DRINKER: u32 = 35;
@@ -124,6 +131,8 @@ const NETHER_BOLT: u32 = 5349;
 const DESTRUCTIVE_CURSE: u32 = 5339;
 const CORROSION: u32 = 5387;
 const CORRUPTION: u32 = 5395;
+const FESTERING_CURSE: u32 = 5371;
+const WEAKENING_CURSE: u32 = 5379;
 const NETHER_STREAK: u32 = 5357;
 const NETHER_ARC: u32 = 5369;
 const HEAL_OTHER: u32 = 5;
@@ -466,15 +475,27 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             PropertyInt::NetherOverTime as u32,
             8.0 * 2.999 * 1.05,
         ),
+        FESTERING_CURSE => (
+            SpellCategory::NetherDamageHealingReductionRaising,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::HealingResistRating as u32,
+            5.0,
+        ),
+        WEAKENING_CURSE => (
+            SpellCategory::NetherDamageRatingLowering,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::WeaknessRating as u32,
+            1.0,
+        ),
         other => panic!("{other}"),
     };
-    let is_good = !WEAKENING.contains(&spell)
-        && ![DESTRUCTIVE_CURSE, CORROSION, CORRUPTION].contains(&spell)
-        && harder_imperil(spell).is_none();
+    let is_good =
+        !WEAKENING.contains(&spell) && !CURSES.contains(&spell) && harder_imperil(spell).is_none();
     assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
     let power = match spell {
-        IMPERIL | FIRE_VULNERABILITY | FESTER | HERMETIC_LINK | DESTRUCTIVE_CURSE => 25,
+        IMPERIL | FIRE_VULNERABILITY | FESTER | HERMETIC_LINK | DESTRUCTIVE_CURSE
+        | FESTERING_CURSE | WEAKENING_CURSE => 25,
         _ => {
             let focus = harder_focus(spell).map(|it| it.power);
             let imperil = harder_imperil(spell).map(|it| it.power);
@@ -634,6 +655,8 @@ fn warlock() -> CharacterStats {
         DESTRUCTIVE_CURSE,
         CORROSION,
         CORRUPTION,
+        FESTERING_CURSE,
+        WEAKENING_CURSE,
     ] {
         assert!(stats.spells.learn(spell as u16));
     }
@@ -2417,6 +2440,15 @@ static DISPELS: [Dispel; 4] = [
         ends: &[MAGIC_YIELD, WEAKNESS],
     },
 ];
+
+/// Someone who has only this spell on them, with so many points.
+fn cursed(stats: CharacterStats, spell: u32, points: f32) -> CharacterStats {
+    let mut stats = afflicted(stats, &[spell]);
+    let mut enchantments = serde_json::to_value(&stats.enchantments).unwrap();
+    enchantments["spells"][0]["change"]["points"] = points.into();
+    stats.enchantments = serde_json::from_value(enchantments).unwrap();
+    stats
+}
 
 /// What a dispel takes, once.
 fn for_dispel(scarab: u32) -> Vec<(u32, u32)> {
@@ -7997,4 +8029,167 @@ async fn corruption_only_hits_players_whom_the_caster_can_harm() {
         assert_eq!(is_cursed, are_killers, "{seen:?}");
         assert!(!seen.iter().any(|it| matches!(it, Error(_))), "{seen:?}");
     }
+}
+
+/// Name, words, the effect on the target, and how many seconds it lasts. The words are what the
+/// client's formula says, and the effects are those of higher levels in the captures.
+const LASTING_CURSES: [(u32, &str, &str, i32, f64); 2] = [
+    (
+        FESTERING_CURSE,
+        "Festering Curse I",
+        "Drosta Ves",
+        0xA8,
+        30.0,
+    ),
+    (
+        WEAKENING_CURSE,
+        "Weakening Curse I",
+        "Traku Ves",
+        0xA9,
+        15.0,
+    ),
+];
+
+#[tokio::test]
+async fn festering_and_weakening_curse_work_on_a_monster() {
+    for (spell, name, words, script, _) in LASTING_CURSES {
+        let monster = dummy();
+        let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+        let mut mage = Mage::with(warlock(), store, &COMPONENTS).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let me = mage.me;
+        let begins = [Words(me, words.into()), Gesture(me, Command::MagicHarm)];
+        assert_eq!(mage.cast(spell, monster.id).await, begins);
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 890),
+            Says(MAGIC, format!("You cast {name} on Drudge Skulker")),
+            Stands(me, StanceMode::Magic),
+            Effect(monster.id, script, 0.0),
+        ];
+        assert_eq!(mage.wait(0.49).await, expected);
+        assert_eq!(mage.wait(1.25).await, [Done(WeenieError::None)]);
+        // They take no health.
+        let (_, others) = ticks(&mage.test.server, &mut mage.ari, monster.id, 35).await;
+        assert!(!others.contains(&Effect(monster.id, TICK, 1.0)));
+    }
+}
+
+#[tokio::test]
+async fn festering_and_weakening_curse_work_on_another_killer() {
+    for (spell, name, _, script, lasts) in LASTING_CURSES {
+        let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+        let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+        mage.cast(spell, id).await;
+        bo.pushed();
+        mage.wait(0.49).await;
+        let expected = [
+            Effect(id, script, 0.0),
+            Enchanted(spell, lasts, 0.0),
+            Says(MAGIC, format!("Ari cast {name} on you")),
+        ];
+        let seen = answers(&bo.pushed());
+        assert_eq!(seen[..3], expected, "{seen:?}");
+    }
+}
+
+/// So many points that a tenth is left.
+const MOST_OF_IT: f32 = 900.0;
+
+/// A rating of 900 leaves a tenth of the 10 to 25 points of these spells, but nothing changes those
+/// for stamina.
+#[tokio::test]
+async fn a_festering_curse_makes_healing_spells_weaker() {
+    let cursed = |stats| cursed(stats, FESTERING_CURSE, MOST_OF_IT);
+    let mut mage = Mage::ready(cursed(with_vitals([50, 10, 50])), &[]).await;
+    let me = mage.me;
+    for (spell, start, end, expected) in [
+        (
+            HEAL_SELF,
+            "You cast Heal Self I and restore ",
+            " of your health.",
+            1..=3,
+        ),
+        (
+            REVITALIZE,
+            "You cast Revitalize Self I and restore ",
+            " of your stamina.",
+            15..=35,
+        ),
+    ] {
+        mage.cast(spell, me).await;
+        let told = texts(&mage.ari.wake().await);
+        let points = told[0].strip_prefix(start);
+        let points = points.and_then(|it| it.strip_suffix(end));
+        let points = points.and_then(|it| it.split(' ').next()?.parse().ok());
+        assert!(
+            points.is_some_and(|it: u32| expected.contains(&it)),
+            "{told:?}"
+        );
+        mage.ari.wake().await;
+    }
+
+    // It's the curse on whoever is healed that counts.
+    let (mut mage, mut bo, id) = Mage::facing_bo(cursed(healthy(400)), false).await;
+    mage.cast(HEAL_OTHER, id).await;
+    mage.wait(0.59).await;
+    let seen = answers(&bo.pushed());
+    let healed = seen.iter().find_map(|it| match it {
+        Vital(CurVitalId::CurrentHealth, health) => Some(health - 400),
+        _ => None,
+    });
+    assert!((1..=3).contains(&healed.unwrap()), "{seen:?}");
+}
+
+/// Whoever drains health gets less of it, but takes as much.
+#[tokio::test]
+async fn a_festering_curse_leaves_less_of_drained_health() {
+    let monster = MonsterRecord {
+        health: 40,
+        ..dummy()
+    };
+    let stats = cursed(wizard(), FESTERING_CURSE, MOST_OF_IT);
+    let mut mage = Mage::ready(stats, std::slice::from_ref(&monster)).await;
+    mage.cast(DRAIN_HEALTH, monster.id).await;
+    let told = mage.wait(0.53).await;
+    let text = "You gain 2 points of health due to casting Drain Health Other I on Drudge Skulker";
+    let expected = [
+        Vital(CurVitalId::CurrentHealth, 52),
+        Says(MAGIC, text.into()),
+    ];
+    assert_eq!(told[1..3], expected);
+}
+
+/// As in ACE, turning one's own vitals into each other isn't healing.
+#[tokio::test]
+async fn a_festering_curse_does_not_change_turned_vitals() {
+    let mut told = Vec::new();
+    for points in [0.0, MOST_OF_IT] {
+        let stats = cursed(with_vitals([10, 50, 50]), FESTERING_CURSE, points);
+        let mut mage = Mage::ready(stats, &[]).await;
+        mage.cast(STAMINA_TO_HEALTH, mage.me).await;
+        let healed = answers(&mage.ari.wake().await).into_iter();
+        let health = |it: &Answer| matches!(it, Vital(CurVitalId::CurrentHealth, _));
+        told.push(healed.filter(health).collect::<Vec<_>>());
+    }
+    assert_eq!(told[0].len(), 1);
+    assert_eq!(told[0], told[1]);
+}
+
+#[tokio::test]
+async fn a_weakening_curse_makes_bolts_weaker() {
+    let monster = MonsterRecord {
+        health: 100_000,
+        ..dummy()
+    };
+    let stats = cursed(warlock(), WEAKENING_CURSE, MOST_OF_IT);
+    let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with(stats, store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    // The most is 31 points, and what the skill of 2,000 adds.
+    let damage = strike(&mut mage, FLAME_BOLT, monster.id).await;
+    let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with(warlock(), store, &COMPONENTS).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let whole = strike(&mut mage, FLAME_BOLT, monster.id).await;
+    assert!(damage * 4 < whole, "{damage} {whole}");
 }
