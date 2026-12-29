@@ -389,21 +389,31 @@ impl Enchantments {
 
     /// Begin a spell. Returns it with its layer, and how it gets along with the others.
     ///
-    /// The same spell from the same caster begins again on its layer, as in ACE. Retail
-    /// mostly added a layer then too, and let the older one run out. Players can't tell,
-    /// and here, someone who casts the same spell again and again can't fill the store.
+    /// It replaces the same spell, whoever cast that, but not one of an item, and gets the next
+    /// layer. In the captures, clients were never told that the older one ran out, and the lists
+    /// of spells at login hardly ever had two casts of one. ACE keeps one for each caster.
+    ///
+    /// The same spell is refreshed then, even if a stronger one works: 602 of 603 times.
     pub(crate) fn add(&mut self, mut new: Enchantment) -> (Enchantment, Standing) {
-        let is_same = |it: &Enchantment| it.spell == new.spell && it.caster == new.caster;
-        let old = self.spells.iter().position(is_same);
-        let old = old.map(|index| self.spells.remove(index));
-        let next = self.next_layer(new.spell);
-        new.layer = old.as_ref().map_or(next, |old| old.layer);
-        let standing = match self.standing(&new) {
-            Standing::Alone | Standing::Surpasses(_) if old.is_some() => Standing::Refreshes,
-            standing => standing,
+        let is_same = |it: &Enchantment| it.spell == new.spell;
+        let standing = match self.spells().any(is_same) {
+            true => Standing::Refreshes,
+            false => self.standing(&new),
         };
+        new.layer = self.next_layer(new.spell);
+        self.spells.retain(|it| it.spell != new.spell);
         self.spells.push(new.clone());
         (new, standing)
+    }
+
+    /// Begin a spell on an item or a lock. Returns how it gets along with the others.
+    ///
+    /// Unlike for spells on characters, the captures mostly say about items that a stronger one
+    /// surpasses the new one, even if the same is there: 380 of 449 times.
+    pub(crate) fn add_to_thing(&mut self, new: Enchantment) -> Standing {
+        let standing = self.standing(&new);
+        self.add(new);
+        standing
     }
 
     pub(crate) fn cooldowns(&self) -> &[Enchantment] {
@@ -435,13 +445,13 @@ impl Enchantments {
         self.worn.extract_if(.., |it| !works(it.caster)).collect()
     }
 
-    /// How a spell that isn't there yet gets along with the others. In the captures, the same
-    /// spell from someone or something else was refreshed too, 7,197 of 7,203 times, although
-    /// it got a layer of its own.
+    /// How a new spell gets along with those that are there, also if the same one is. In the
+    /// captures, the same spell from someone or something else was refreshed too, 7,197 of 7,203
+    /// times, although it got a layer of its own.
     fn standing(&self, new: &Enchantment) -> Standing {
         match self.working(|it| it.category == new.category).next() {
-            Some(other) if other.power > new.power => Standing::SurpassedBy(other.spell),
             Some(other) if other.spell == new.spell => Standing::Refreshes,
+            Some(other) if other.power > new.power => Standing::SurpassedBy(other.spell),
             Some(other) => Standing::Surpasses(other.spell),
             None => Standing::Alone,
         }
@@ -667,8 +677,8 @@ mod tests {
         let (_, standing) = enchantments.add(cast(&focus(20, 20), 1, 200));
         assert_eq!(standing, Standing::Surpasses(10));
         assert_eq!(enchantments.attribute(FOCUS, 100), 120);
-        let (_, standing) = enchantments.add(cast(&focus(10, 10), 1, 300));
-        assert_eq!(standing, Standing::SurpassedBy(20));
+        let (again, standing) = enchantments.add(cast(&focus(10, 10), 1, 300));
+        assert_eq!((again.layer, standing), (2, Standing::Refreshes));
         assert_eq!(enchantments.attribute(FOCUS, 100), 120);
         // Others still add up.
         enchantments.add(cast(&invulnerability(), 1, 300));
@@ -710,17 +720,70 @@ mod tests {
         assert_eq!(enchantments.experience(100_000_000), 105_999_994);
     }
 
+    /// The operator can make a spell weaker while an older cast of it still works.
     #[test]
-    fn the_same_spell_of_another_caster_has_its_own_layer() {
+    fn a_spell_on_a_thing_is_never_surpassed_by_itself() {
         let mut enchantments = Enchantments::default();
-        let mut add = |caster| enchantments.add(cast(&focus(10, 10), caster, 0));
-        assert_eq!((add(1).0.layer, add(2).0.layer), (1, 2));
-        let (third, standing) = add(3);
-        assert_eq!((third.layer, standing), (3, Standing::Refreshes));
-        let (again, standing) = add(1);
-        assert_eq!((again.layer, standing), (1, Standing::Refreshes));
-        assert_eq!(enchantments.spells().count(), 3);
+        let mut add = |power| enchantments.add_to_thing(cast(&focus(10, power), 1, 0));
+        assert_eq!(add(10), Standing::Alone);
+        assert_eq!(add(5), Standing::Refreshes);
+        assert_eq!(enchantments.spells().count(), 1);
+    }
+
+    #[test]
+    fn a_new_cast_replaces_the_same_spell_of_anyone() {
+        let mut enchantments = Enchantments::default();
+        let mut add = |caster, age| {
+            let (new, standing) = enchantments.add(cast(&focus(10, 10), caster, age));
+            let there: Vec<_> = enchantments.spells().map(|it| it.layer).collect();
+            (new.layer, standing, there)
+        };
+        assert_eq!(add(1, 0), (1, Standing::Alone, vec![1]));
+        assert_eq!(add(1, 10), (2, Standing::Refreshes, vec![2]));
+        assert_eq!(add(2, 20), (3, Standing::Refreshes, vec![3]));
+        assert_eq!(add(1, 30), (4, Standing::Refreshes, vec![4]));
         assert_eq!(enchantments.attribute(4, 100), 110);
+        assert_eq!(enchantments.expire(1829), []);
+        assert_eq!(enchantments.expire(1830).len(), 1);
+        let (next, standing) = enchantments.add(cast(&focus(10, 10), 1, 1900));
+        assert_eq!((next.layer, standing), (1, Standing::Alone));
+    }
+
+    #[test]
+    fn a_cast_spell_does_not_replace_that_of_an_item() {
+        const HELM: u32 = 0x8000_0001;
+        const ROBE: u32 = 0x8000_0002;
+        let layers = |it: &Enchantments| -> Vec<_> { it.spells().map(|it| it.layer).collect() };
+        let mut enchantments = Enchantments::default();
+        enchantments.wear(Enchantment::worn(&focus(10, 10), HELM));
+        for layer in [2, 3] {
+            let (new, standing) = enchantments.add(cast(&focus(10, 10), 1, 0));
+            assert_eq!((new.layer, standing), (layer, Standing::Refreshes));
+            assert_eq!(layers(&enchantments), [layer, 1]);
+        }
+        // Nor the other way round
+        let (robe, _) = enchantments.wear(Enchantment::worn(&focus(10, 10), ROBE));
+        assert_eq!(robe.layer, 4);
+        assert_eq!(layers(&enchantments), [3, 1, 4]);
+        assert_eq!(enchantments.expire(1800).len(), 1);
+        assert_eq!(layers(&enchantments), [1, 4]);
+    }
+
+    /// Until December 2026, each caster had a spell of its own.
+    #[test]
+    fn characters_can_still_have_a_spell_twice_from_before() {
+        let both = [1, 2].map(|layer| Enchantment {
+            layer,
+            ..cast(&focus(10, 10), layer.into(), 0)
+        });
+        let stored = serde_json::json!({ "vitae": 0, "spells": both });
+        let mut stored: Enchantments = serde_json::from_value(stored).unwrap();
+        assert_eq!(stored.spells().count(), 2);
+        assert_eq!(stored.attribute(4, 100), 110);
+        assert_eq!(stored.clone().expire(1800).len(), 2);
+        let (new, standing) = stored.add(cast(&focus(10, 10), 3, 10));
+        assert_eq!((new.layer, standing), (3, Standing::Refreshes));
+        assert_eq!(stored.spells().collect::<Vec<_>>(), [&new]);
     }
 
     #[test]
@@ -738,6 +801,8 @@ mod tests {
         assert_eq!(enchantments.attribute(FOCUS, 100), 120);
         // The other way round
         let (_, standing) = enchantments.add(cast(&focus(10, 10), 1, 0));
+        assert_eq!(standing, Standing::Refreshes);
+        let (_, standing) = enchantments.add(cast(&focus(15, 15), 1, 0));
         assert_eq!(standing, Standing::SurpassedBy(20));
         let (own, standing) = enchantments.add(cast(&focus(30, 30), 1, 0));
         assert_eq!((own.layer, standing), (1, Standing::Surpasses(20)));
@@ -799,7 +864,7 @@ mod tests {
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110);
         assert_eq!(enchantments.skill(MELEE_DEFENSE + 1, 100), 100);
         let (again, standing) = enchantments.add(cast(&invulnerability(), 1, 50));
-        assert_eq!((again.layer, standing), (1, Standing::Refreshes));
+        assert_eq!((again.layer, standing), (2, Standing::Refreshes));
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110, "only once");
         assert_eq!(enchantments.next_end(), Some(1850));
     }

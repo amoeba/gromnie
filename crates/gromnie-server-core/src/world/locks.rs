@@ -42,7 +42,7 @@ impl LockSpells {
         });
         // It never ends too early.
         let new = Enchantment::cast(spell, caster, clock(now.ceil()));
-        self.0.entry(id).or_default().add(new).1
+        self.0.entry(id).or_default().add_to_thing(new)
     }
 
     /// How hard it is to pick the lock of this now. `None` if it has none.
@@ -148,6 +148,25 @@ impl World {
 mod tests {
     use super::*;
     use crate::spells::temporary;
+
+    #[test]
+    fn a_stronger_spell_surpasses_one_that_is_cast_again() {
+        const WEAKEN_LOCK: u16 = 1581;
+        const WEAKEN_LOCK_VI: u16 = 1586;
+        let spell = |id| temporary().into_iter().find(|it| it.id == id).unwrap();
+        let [weaken, stronger] = [WEAKEN_LOCK, WEAKEN_LOCK_VI].map(spell);
+        let mut spells = LockSpells::default();
+        let casts = [&weaken, &stronger, &weaken, &stronger];
+        let standings = casts.map(|it| spells.enchant(0.0, 1, it, 9));
+        let expected = [
+            Standing::Alone,
+            Standing::Surpasses(WEAKEN_LOCK),
+            Standing::SurpassedBy(WEAKEN_LOCK_VI),
+            Standing::Refreshes,
+        ];
+        assert_eq!(standings, expected);
+        assert_eq!(spells.0[&1].spells().count(), 2);
+    }
 
     #[test]
     fn spells_that_ran_out_are_forgotten() {

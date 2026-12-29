@@ -119,7 +119,7 @@ impl Enchanted {
     ) -> (Self, Standing) {
         let old = old.map_or(Vec::new(), |old| old.at(time));
         let mut all = Enchantments::of_item(old, own);
-        let (_, standing) = all.add(new);
+        let standing = all.add_to_thing(new);
         let cast = all.cast();
         let is_useless = |(index, it): (usize, &Enchantment)| {
             cast.iter().enumerate().any(|(other_index, other)| {

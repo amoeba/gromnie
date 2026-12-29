@@ -329,6 +329,26 @@ mod tests {
         }
     }
 
+    /// Others can cast on someone again and again before the client is told.
+    #[test]
+    fn only_the_latest_cast_of_each_spell_waits_for_the_client() {
+        let (world, _player) = player();
+        let [weakness, magic_yield] = [3, 280].map(|id| {
+            let mut spells = spells().into_iter();
+            spells.find(|it| it.id == id).unwrap()
+        });
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&1).unwrap();
+        let mut enchantments = Enchantments::default();
+        let mut told = Vec::new();
+        for (spell, caster) in [(&weakness, 2), (&magic_yield, 2), (&weakness, 3)] {
+            let (new, _) = enchantments.add(Enchantment::cast(spell, caster, 0));
+            session.tell_own(Fight::Enchanted(new.clone()));
+            told.push(Fight::Enchanted(new));
+        }
+        assert_eq!(session.fights, told[1..]);
+    }
+
     /// The skulker has 58 with a strength of 70 and a coordination of 90 in ACE World: 5, and
     /// a third of the sum. Its Magic Defense is 9.
     #[tokio::test]

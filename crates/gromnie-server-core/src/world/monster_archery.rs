@@ -184,7 +184,7 @@ impl Living {
         let archer = self.archer.as_mut()?;
         archer.spells = archer.spells(now);
         let new = Enchantment::cast(spell, caster, clock(now.ceil()));
-        Some(archer.spells.add(new).1)
+        Some(archer.spells.add_to_thing(new))
     }
 
     /// How good it is at evading melee attacks now. The factor of its weapon is in the
@@ -583,6 +583,27 @@ mod tests {
         // The next child has a new one.
         child.revive();
         assert_eq!(most(child, 71.0), before);
+    }
+
+    /// As for other items, and unlike for the child itself.
+    #[tokio::test]
+    async fn a_stronger_spell_on_the_bow_of_a_child_surpasses_one_that_is_cast_again() {
+        let world = world().await;
+        let mut state = world.lock();
+        let child = state.monsters.get_mut(CHILD).unwrap();
+        let weak = spell(36);
+        let strong = SpellRecord {
+            id: 1,
+            power: weak.power + 1,
+            ..weak.clone()
+        };
+        let standings = [&weak, &strong, &weak].map(|it| child.enchant_weapon(0.0, it, 1));
+        let expected = [
+            Standing::Alone,
+            Standing::Surpasses(36),
+            Standing::SurpassedBy(1),
+        ];
+        assert_eq!(standings, expected.map(Some));
     }
 
     /// Everyone who knows the bow.
