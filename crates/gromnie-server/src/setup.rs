@@ -31,7 +31,8 @@ pub struct SetupArgs {
     /// What players call the server
     #[arg(long)]
     name: Option<String>,
-    /// Where players find it, such as play.example.org or 203.0.113.5:9000
+    /// Where players find it, such as play.example.org or 203.0.113.5:9000. The port stays as
+    /// it was if it isn't in there, or is 9000
     #[arg(long, value_name = "HOST[:PORT]")]
     address: Option<String>,
     /// Whether the site shows how many accounts there are [yes]
@@ -127,11 +128,11 @@ fn parse_port(port: &str) -> Result<u16, String> {
     port.ok_or_else(|| "The port has to be between 1 and 65534.".into())
 }
 
-/// The site checks the host.
-fn parse_address(address: &str) -> Result<(String, u16), String> {
+/// The site checks the host. Without a port in there, it's `port`.
+fn parse_address(address: &str, port: u16) -> Result<(String, u16), String> {
     let (host, port) = match address.split_once(':') {
         Some((host, port)) => (host, parse_port(port)?),
-        None => (address, PORT),
+        None => (address, port),
     };
     if host.is_empty() || host.contains(|c: char| c.is_whitespace() || "/:@".contains(c)) {
         return Err("That's no address. It's like play.example.org or 203.0.113.5:9000.".into());
@@ -217,11 +218,12 @@ fn choose(
         }
     };
     let (host, port) = match args.address {
-        Some(address) => parse_address(&address)?,
+        Some(address) => parse_address(&address, old_port)?,
         None => {
             let old = listing.map(|it| format!("{}:{old_port}", it.host));
             let question = "Its public address, such as play.example.org or 203.0.113.5:9000";
-            asker.ask(question, "--address", old.as_deref(), parse_address)?
+            let parse = |it: &str| parse_address(it, old_port);
+            asker.ask(question, "--address", old.as_deref(), parse)?
         }
     };
     let count_accounts = asker.yes(
@@ -373,21 +375,26 @@ pub async fn setup(dir: &Path, args: SetupArgs, asker: &mut Asker<'_>) -> Result
 
     let port = config.port;
     let ports = format!("Players need UDP ports {port} and {}.", port + 1);
-    let run = "Start your server with `gromnie-server run`, or again if it's running.";
-    Ok(match (page, &config.site, old_listing) {
-        (Some(page), Some(listing), _) => format!(
+    let mut done = String::new();
+    if let (Some(page), Some(listing)) = (page, &config.site) {
+        done = format!(
             "Your server is listed: {page}\nWhat identifies it, whatever its name is: {}\n\
              Keep a copy of {}, and show it to nobody: whoever has it can pass for your server, \
-             and without it, you have to register as a new one.\n{run} {ports}",
+             and without it, you have to register as a new one.\n",
             listing.did,
             path.display(),
-        ),
-        (_, _, Some(old)) => format!(
-            "{run} {ports}\n{} still lists it. Ask its operator to remove it.",
+        );
+    }
+    done += "Start your server with `gromnie-server run`, or again if it's running. ";
+    done += &ports;
+    let url = config.site.as_ref().map(|it| &it.url);
+    if let Some(old) = old_listing.filter(|it| Some(&it.url) != url) {
+        done += &format!(
+            "\n{} still lists it. Ask its operator to remove it.",
             old.url
-        ),
-        _ => format!("{run} {ports}"),
-    })
+        );
+    }
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -429,6 +436,11 @@ mod tests {
         let first = answer(answers, None).0.unwrap();
         assert_eq!(first.port, 9010);
         assert_eq!(answer("\n\n\n\n\n", Some(&first)).0.unwrap(), first);
+        let moved = answer("\n\nnew.example.org\n\n\n", Some(&first)).0.unwrap();
+        assert_eq!(
+            (moved.port, &*moved.site.unwrap().host),
+            (9010, "new.example.org")
+        );
         let unlisted = answer("no\n\n", Some(&first)).0.unwrap();
         assert_eq!((unlisted.port, &unlisted.site), (9010, &None));
         assert_eq!(answer("\n\n", Some(&unlisted)).0.unwrap(), unlisted);

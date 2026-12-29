@@ -281,6 +281,23 @@ async fn a_server_can_be_set_up_again() {
     assert_eq!(changed, config.replace("Dereth", "Other"));
     assert!(config.contains("passwords = false"));
 
+    let told = String::from_utf8(output.stdout).unwrap();
+    assert!(!told.contains("still lists"), "{told}");
+
+    // Another site doesn't tell the first one.
+    let (other, _key, _requests) = publishing("another-site", &[]);
+    let other = std::fs::read_to_string(other.dir.join("config.toml")).unwrap();
+    let other: toml::Table = other.parse().unwrap();
+    let (old, new) = (
+        &table["site"]["url"],
+        other["site"]["url"].as_str().unwrap(),
+    );
+    drop(_running);
+    let output = setup(&["--site", new]);
+    let told = String::from_utf8(output.stdout).unwrap();
+    let notice = format!("{} still lists it", old.as_str().unwrap());
+    assert!(told.contains(&notice), "{told}");
+
     // Without a site, there are only passwords.
     let output = setup(&["--list", "no", "--passwords", "no"]);
     let why = String::from_utf8(output.stderr).unwrap();
