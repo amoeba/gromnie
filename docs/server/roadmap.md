@@ -92,7 +92,7 @@ mostly because random loot is for later, or because they touch something else th
 | 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
 | 5 | Open chests that refill | Medium, 1 to 2 PRs | 3, better with 4 | Yes |
-| 6 | Picking locks: done (#PRNUM) | Medium, 1 PR | | |
+| 6 | Picking locks: done (#579) | Medium, 1 PR | | |
 | 7 | Magic items | Large, 4 to 5 PRs | 4, more spells | Yes |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
 
@@ -171,7 +171,7 @@ Done in #517. Corpses with rare items, which retail didn't share (A), are left o
 
 #### 6. Picking locks
 
-Done in #PRNUM, for a door and a chest: see [Locks](mechanics.md#locks). What a lockpick adds is ACE
+Done in #579, for a door and a chest: see [Locks](mechanics.md#locks). What a lockpick adds is ACE
 World's number, which fits 833 uses in the captures.
 
 - **Left out:** keys that others can make, and lockpicks as loot.

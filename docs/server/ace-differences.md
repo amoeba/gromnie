@@ -105,10 +105,10 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Who hears when someone puts on or takes off clothes | Everyone near: about 24,800 of these sounds from others came with their new look | Only the player. Others hear it for what's in a hand | `WorldObjects/Creature_Equipment.cs`, `TryEquipObjectWithBroadcasting` and `TryDequipObjectWithBroadcasting` | #564 |
 | Sound of moving an item from one hand to the other | That of taking it off and that of putting it on: 6 of 6 | Only that of putting it on, and only for the player | `WorldObjects/Player_Inventory.cs`, `DoHandleActionGetAndWieldItem` | #564 |
 | How long doors stay open | 5 minutes: 212 of 226 | 30 seconds by default | `WorldObjects/Door.cs` | #310 |
-| Using a lockpick on something that isn't locked | It tries to lock it: 3 times that worked, and 6 that didn't | Refused with the error 0x4AF (`LockAlreadyUnlocked`) | `WorldObjects/Lock.cs`, `Unlock` | #PRNUM |
-| Stamina for using a lockpick | 2 in 717 of 787 tries, and 3 in the others | None | The same | #PRNUM |
-| Picking a lock with a resistance of 9999 | Players can try, which takes a use of the lockpick: 2 of 2, and 29 of 29 for 5000 | Refused with the error 0x4B0 (`YouCannotLockOrUnlockThat`) | The same, `IsPickable` | #PRNUM |
-| Examining a door or a chest that isn't locked | Shows its resistance and the chance to pick it too | Leaves out both | `Network/Structure/AppraiseInfo.cs` | #PRNUM |
+| Using a lockpick on something that isn't locked | It tries to lock it: 3 times that worked, and 6 that didn't | Refused with the error 0x4AF (`LockAlreadyUnlocked`) | `WorldObjects/Lock.cs`, `Unlock` | #579 |
+| Stamina for using a lockpick | 2 in 717 of 787 tries, and 3 in the others | None | The same | #579 |
+| Picking a lock with a resistance of 9999 | Players can try, which takes a use of the lockpick: 2 of 2, and 29 of 29 for 5000 | Refused with the error 0x4B0 (`YouCannotLockOrUnlockThat`) | The same, `IsPickable` | #579 |
+| Examining a door or a chest that isn't locked | Shows its resistance and the chance to pick it too | Leaves out both | `Network/Structure/AppraiseInfo.cs` | #579 |
 | When the account can buy a house again | Known to all of its characters: in 97 logins, one was told of a later purchase than its own, right after it had entered | Kept for each character. Another one of the account neither waits nor hears about it | `WorldObjects/Player_House.cs`, `HandleActionBuyHouse` | #472 |
 | Reaching the limit of hooks in use, and getting below it | The empty hooks are hidden (15 of 15 times), and shown again (21 of 21) | Only the texts about the limit | `WorldObjects/Player_Inventory.cs`, `DoHandleActionPutItemInContainer` | #506 |
 | `@house hooks on` and `off` | No text: 83 of 83 times | "Your hooks are set to visible." or "invisible" | `WorldObjects/Player_House.cs`, `HandleActionSetHooksVisible` | #506 |
@@ -181,11 +181,8 @@ The captures are thin here, or something else could explain the difference.
 
 | What | Why we think so | ACE | PR |
 | --- | --- | --- | --- |
-<<<<<<< HEAD
 | Ties and recalls to portals soon after going through a portal | Some captured recalls worked 8.0 to 9.5 seconds after the caster had been teleported, when a portal could still have refused them. No capture shows a refusal, and we didn't check whether it was a portal that had teleported them. We refuse nobody for that | Refuses them for 3.5 seconds, as portals do there (`CheckUseRequirements` in `WorldObjects/Portal.cs`) | #577 |
-=======
-| The chance to pick a lock that players see who didn't train the Lockpick skill | 21% for a resistance of 50, as for a skill of 6 or 7, with coordination from 10 to 290. Some had more, perhaps from spells | As for a skill of 0, plus augmentations and spells (`WorldObjects/Entity/CreatureSkill.cs`), so 18% | #PRNUM |
->>>>>>> 27bfe9a5 (feat(server): picking the locks of doors and chests)
+| The chance to pick a lock that players see who didn't train the Lockpick skill | 21% for a resistance of 50, as for a skill of 6 or 7, with coordination from 10 to 290. Some had more, perhaps from spells | As for a skill of 0, plus augmentations and spells (`WorldObjects/Entity/CreatureSkill.cs`), so 18% | #579 |
 | When monsters call others of their kind | Only when they're attacked while calm: then 14 of 24 others within 8 m came within 0.3 seconds. When a monster only noticed someone who was clearly further away from the other one, 10 of 50 came as fast. In the Cave of Alabree, a Hunter Shreth noticed players first 6 times, and none of the three Blood Shreths next to it came along | Also when they notice someone (`WorldObjects/Monster_Awareness.cs`, `WakeUp`) | #523 |
 | The same spell from another caster | Often "surpassing" itself: 5,689 texts such as "X cast Minor Focus on you, surpassing Minor Focus". The player's own spells always "refresh" themselves, 125,274 times. Why others' did either isn't known for sure. When a player cast a spell that another player had cast before, it was "refreshing" in 36 of 36 texts, with a layer of its own | Always says "refreshing" | #482 |
 | Casting a spell again that's still there | Mostly got a layer of its own (9,331 times, against 1,796 on the old one), and the old one ran out by itself. We do as ACE does | Begins again on the old layer | #482 |
