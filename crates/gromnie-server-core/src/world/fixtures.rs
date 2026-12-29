@@ -295,6 +295,12 @@ impl World {
         fixture.is_some_and(|it| matches!(it.kind, Kind::Crystal(_)))
     }
 
+    /// The lifestone with this ID.
+    pub(super) fn lifestone(&self, id: u32) -> Option<&Arc<Fixture>> {
+        let fixture = self.fixtures.get(id);
+        fixture.filter(|it| it.kind == Kind::Lifestone)
+    }
+
     pub(crate) fn crystal_of(&self, house: u32) -> Option<Arc<Fixture>> {
         let mut parts = self.fixtures.all();
         let crystal =

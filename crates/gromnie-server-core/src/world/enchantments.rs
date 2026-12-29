@@ -297,6 +297,7 @@ mod tests {
                 spell,
                 effect,
                 pose,
+                power_up: None,
                 target: 2,
                 skill: 100,
                 boost: 1.0,

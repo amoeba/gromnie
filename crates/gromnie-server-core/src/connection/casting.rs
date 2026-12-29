@@ -2,7 +2,8 @@
 //! `world::casting` decides what a spell does.
 //!
 //! The order of all this, the texts and the times are those of retail captures from
-//! January 2017, where others cast the same spells about 1,400 times.
+//! January 2017, where others cast the same spells about 1,400 times, apart from those about
+//! lifestones.
 
 use std::time::Duration;
 
@@ -14,22 +15,27 @@ use asheron_rs::types::{LayeredSpellId, ObjectId};
 use super::Connection;
 use super::items::parse;
 use super::waking::time_left;
-use crate::components::{self, COMPONENTS};
+use crate::components;
 use crate::enchantments::Standing;
 use crate::experience::CharacterStats;
 use crate::items::Stack;
 use crate::items::moves::Inventory;
 use crate::mana_conversion;
+use crate::movement::Position;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
 use crate::spells::SpellRecord;
-use crate::world::casting::{Cast, FIZZLE, Landing, Refusal, count};
+use crate::world::Presence;
+use crate::world::casting::{Cast, FIZZLE, HIDE, Landing, Refusal, count};
 use crate::world::examine::roll;
 use crate::world::fights::Fight;
 
 const MANA_CONVERSION: u32 = SkillId::ManaConversion as u32;
 /// Longer than any part of a spell, in seconds.
 const LONGEST: f64 = 10.0;
+/// How long after a recall works the character is gone, in seconds. It's the median of the
+/// captures, and ACE has the same.
+const DEPARTURE_TIME: f64 = 2.0;
 
 /// A spell that the character casts.
 #[derive(Debug)]
@@ -42,6 +48,8 @@ pub(super) struct Casting {
 enum Stage {
     /// The character turns to the target.
     Turning(Cast),
+    /// It makes the gesture that comes before that of a harder spell.
+    PoweringUp(Cast),
     /// It makes the gesture, and the spell works at the end.
     Gesturing(Cast),
     /// The next spell has to wait.
@@ -51,6 +59,22 @@ enum Stage {
 impl Casting {
     pub(super) fn time_left(&self, now: f64) -> Duration {
         time_left(self.ends_at, now, LONGEST)
+    }
+}
+
+/// Someone whom a spell takes away in a moment, whatever they do until then. In the captures,
+/// 105 were hit first, and others walked up to 17 m.
+#[derive(Debug)]
+pub(super) struct Departing {
+    /// The name of the spell, for the log.
+    spell: String,
+    to: Position,
+    ends_at: f64,
+}
+
+impl Departing {
+    pub(super) fn time_left(&self, now: f64) -> Duration {
+        time_left(self.ends_at, now, DEPARTURE_TIME)
     }
 }
 
@@ -90,7 +114,7 @@ impl Connection {
         let Some(items) = self.load_payment(own).await else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
-        if !components::has_all(&items, spell.skill) {
+        if !components::has_all(&items, &spell) {
             return self.build_cast_error(WeenieError::YouDontHaveAllTheComponents);
         }
         let fizzles = roll() >= spell.chance(skill);
@@ -109,6 +133,7 @@ impl Connection {
             mana: cost.mana,
             effect,
             pose,
+            power_up: spell.power_up(),
             target,
             skill,
             spell,
@@ -201,6 +226,7 @@ impl Connection {
     pub(super) async fn go_on_casting(&mut self, casting: Casting) -> Vec<Vec<u8>> {
         match casting.stage {
             Stage::Turning(cast) => self.begin_gesture(cast),
+            Stage::PoweringUp(cast) => self.make_gesture(cast),
             Stage::Gesturing(cast) => self.land_cast(&cast).await,
             Stage::Recovering => self.build_use_done(WeenieError::None),
         }
@@ -219,11 +245,36 @@ impl Connection {
         let (id, name) = self.actor_identity();
         outputs.extend(self.build_spell_words(id, &name, &cast.spell.words));
         outputs.extend(self.build_own_motion(&state, &state.motion));
+        self.casting = Some(match cast.power_up {
+            Some((_, time)) => Casting {
+                ends_at: now + f64::from(time),
+                stage: Stage::PoweringUp(cast),
+            },
+            None => Casting {
+                ends_at: now + f64::from(cast.spell.lands),
+                stage: Stage::Gesturing(cast),
+            },
+        });
+        outputs
+    }
+
+    /// The gesture before the spell's own is over.
+    fn make_gesture(&mut self, cast: Cast) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref();
+        let state = presence.and_then(|it| it.go_on_with_cast(now, &cast));
         self.casting = Some(Casting {
             ends_at: now + f64::from(cast.spell.lands),
             stage: Stage::Gesturing(cast),
         });
-        outputs
+        let motion = state.map(|state| self.build_own_motion(&state, &state.motion));
+        motion.unwrap_or_default()
+    }
+
+    /// The character is gone from where it cast a recall.
+    pub(super) async fn depart(&mut self, departing: Departing) -> Vec<Vec<u8>> {
+        let go = |it: &Presence, now| it.go_to(now, departing.to);
+        self.teleport_with(&departing.spell, go).await
     }
 
     async fn land_cast(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
@@ -235,6 +286,14 @@ impl Connection {
         let Some(mut landing) = landing else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
+        // Before the mailbox is read, as news of their death in it ends the recall.
+        if let Landing::Recalls(to) = landing {
+            self.departing = Some(Departing {
+                spell: cast.spell.name.clone(),
+                to,
+                ends_at: now + DEPARTURE_TIME,
+            });
+        }
         // Clients read packets in the order in which they're built. Those who change their
         // own health, stamina or mana stand first, and see the effect before they read
         // about it. That's how most of 900 captured casts were.
@@ -280,7 +339,7 @@ impl Connection {
                 outputs.extend(self.build_error(WeenieError::YourSpellFizzled));
                 None
             }
-            Landing::Failed(reason) => {
+            Landing::Failed(reason) | Landing::Tied(reason) | Landing::Useless(reason) => {
                 outputs.extend(self.build_error(reason.clone()));
                 None
             }
@@ -316,7 +375,7 @@ impl Connection {
             // About a sixth of the captured players' spells had the effect but no text.
             // That fits those who had all of their health.
             Landing::Drained(_, 0, _) | Landing::Launched(_) => None,
-            Landing::Refused | Landing::Shielded => None,
+            Landing::Refused | Landing::Shielded | Landing::Recalls(_) => None,
             Landing::Drained(name, points, _) => Some(format!(
                 "You gain {} of health due to casting {spell} on {name}",
                 count(*points)
@@ -331,13 +390,22 @@ impl Connection {
         if let Landing::Harmed(.., Some(kill)) | Landing::Drained(.., Some(kill)) = &landing {
             outputs.extend(self.build_fight(Fight::Killed(kill.clone())));
         }
-        // Those who strengthen themselves see the effect first.
-        if landing == Landing::Enchanted {
+        // Those who strengthen themselves or recall see the effect first.
+        let sees_first = matches!(
+            landing,
+            Landing::Enchanted | Landing::Useless(_) | Landing::Recalls(_)
+        );
+        if sees_first {
             outputs.extend(self.build_effect(cast, &landing));
             outputs.extend(self.build_end_of_gesture(now));
         } else if !on_vitals {
             outputs.extend(self.build_end_of_gesture(now));
             outputs.extend(self.build_effect(cast, &landing));
+        }
+        if let Landing::Tied(_) = landing {
+            let (id, _) = self.actor_identity();
+            // If this fails, it's stored later.
+            self.save_played(id, self.take_played()).await;
         }
         self.casting = Some(Casting {
             stage: Stage::Recovering,
@@ -385,6 +453,15 @@ impl Connection {
             Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
             Landing::Launched(flying) => self.build_launch(flying),
             Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
+            Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) => {
+                let (id, _) = self.actor_identity();
+                let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
+                let mut outputs = self.build_script(id, script, speed);
+                if let Landing::Recalls(_) = landing {
+                    outputs.extend(self.build_script(id, HIDE, 1.0));
+                }
+                outputs
+            }
             _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
         }
     }
@@ -392,7 +469,8 @@ impl Connection {
     /// Use up some components, also for a spell that fizzles. Those that the character
     /// doesn't have anymore don't matter, as in ACE.
     async fn burn_components(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
-        let burned = COMPONENTS.iter();
+        let burned = cast.spell.scarab().into_iter();
+        let burned = burned.flat_map(|it| it.components());
         let burned = burned.filter(|it| it.burns(&cast.spell, cast.skill, roll()));
         let burned: Vec<u32> = burned.map(|it| it.class).collect();
         if burned.is_empty() {
@@ -405,7 +483,7 @@ impl Connection {
         let Some(inventory) = self.load_payment(own).await else {
             return Vec::new();
         };
-        let Some(mut exchange) = inventory.use_up(&burned) else {
+        let Some((mut exchange, burned)) = inventory.use_up(&burned) else {
             return Vec::new();
         };
         let moved = match self.store.make_deal(own, &exchange.deal).await {
@@ -425,9 +503,13 @@ impl Connection {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
         }
         outputs.extend(self.build_used_up(&exchange.taken));
-        let names = exchange.taken.iter();
-        let names: Vec<_> = names.map(|it| &*it.stack.definition.name).collect();
-        let names = names.join(", ");
+        // In the captures, each taper was in the list.
+        let names = burned.iter().filter_map(|class| {
+            let mut taken = exchange.taken.iter();
+            let item = taken.find(|it| it.stack.class() == *class)?;
+            Some(&*item.stack.definition.name)
+        });
+        let names = names.collect::<Vec<_>>().join(", ");
         let text = format!("The spell consumed the following components: {names}");
         outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
         outputs

@@ -1652,8 +1652,8 @@ fn a_database_from_before_stamps_could_be_at_zero_is_refused() {
 
 /// Nobody could enter the world with it.
 #[test]
-fn a_database_from_before_vitals_or_lifestones_were_kept_is_refused() {
-    for column in ["vitals", "lifestone"] {
+fn a_database_from_before_vitals_lifestones_or_ties_were_kept_is_refused() {
+    for column in ["vitals", "lifestone", "ties"] {
         let dir = TempDir::new(&format!("no-{column}"));
         drop(dir.open());
         dir.execute(&format!(
@@ -1680,6 +1680,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("monster_definitions", "acid_armor"),
         ("monster_definitions", "war_magic"),
         ("spells", "loss"),
+        ("spells", "scarab"),
         ("monster_definitions", "falls_for"),
         ("monster_definitions", "idles_every"),
         ("monster_definitions", "coordination"),

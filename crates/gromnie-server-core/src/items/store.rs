@@ -73,7 +73,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
 pub fn count_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'items' AND sql LIKE '% container INTEGER %' AND sql LIKE '% location TEXT %' AND sql LIKE '% dropped_at REAL %' AND sql LIKE '% uses INTEGER %' AND sql LIKE '% own_values TEXT %') OR (name = 'character_played' AND sql LIKE '% vitals TEXT%' AND sql LIKE '% lifestone TEXT%') OR (name = 'owned_houses' AND sql LIKE '% access TEXT %') OR (name = 'player_corpses' AND sql LIKE '% looter INTEGER%') OR (name = 'character_stamps' AND sql LIKE '%times BETWEEN 0 AND %'))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'items' AND sql LIKE '% container INTEGER %' AND sql LIKE '% location TEXT %' AND sql LIKE '% dropped_at REAL %' AND sql LIKE '% uses INTEGER %' AND sql LIKE '% own_values TEXT %') OR (name = 'character_played' AND sql LIKE '% vitals TEXT%' AND sql LIKE '% lifestone TEXT%' AND sql LIKE '% ties TEXT%') OR (name = 'owned_houses' AND sql LIKE '% access TEXT %') OR (name = 'player_corpses' AND sql LIKE '% looter INTEGER%') OR (name = 'character_stamps' AND sql LIKE '%times BETWEEN 0 AND %'))"
     )
 }
 

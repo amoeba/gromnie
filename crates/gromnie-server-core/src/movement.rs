@@ -20,6 +20,7 @@ use crate::bows::{Aim, Launcher};
 use crate::emotes::{Gesture, Gestures, Pose};
 use crate::experience::CharacterStats;
 use crate::skills;
+use crate::ties::Ties;
 
 /// How far speech and emotes carry, in meters. It's ACE's value.
 const HEARING_RANGE: f64 = 96.0;
@@ -934,6 +935,7 @@ pub(crate) struct Body {
     town: Position,
     /// Where it was when it used a lifestone last.
     lifestone: Option<Position>,
+    ties: Ties,
     /// Where it was last on the ground, as far as its client said. It comes back
     /// there.
     ground: Position,
@@ -1007,6 +1009,7 @@ impl Body {
             },
             town,
             lifestone: None,
+            ties: Ties::default(),
             ground: place,
             run_rate: 1.0,
             announced: place,
@@ -1086,6 +1089,15 @@ impl Body {
     /// Have it come back to this place from now on, if there's one.
     pub(crate) fn set_lifestone(&mut self, place: Option<Position>) {
         self.lifestone = place;
+    }
+
+    /// What spells tied it to.
+    pub(crate) fn ties(&self) -> Ties {
+        self.ties
+    }
+
+    pub(crate) fn set_ties(&mut self, ties: Ties) {
+        self.ties = ties;
     }
 
     pub(crate) fn announced(&self) -> &Position {

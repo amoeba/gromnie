@@ -306,6 +306,60 @@ pub(crate) fn creature() -> LooksRecord {
     )
 }
 
+/// The Journeyman Scrivener of Item Magic.
+pub(crate) fn journeyman_of_item() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x049F),
+            (24, 8, 0x1FC8),
+            (32, 8, 0x04AE),
+            (40, 24, 0x05D4),
+            (64, 8, 0x05EC),
+            (72, 8, 0x068C),
+            (92, 4, 0x044C),
+            (160, 8, 0x05E7),
+            (216, 24, 0x05BE),
+        ],
+        &[
+            (0, 0x0BB0, 0x0F5C),
+            (0, 0x0CBE, 0x0F5B),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CB),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CB),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D6, 0x0F5A),
+            (9, 0x03DE, 0x0F59),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1063),
+            (16, 0x025C, 0x1094),
+            (16, 0x02F5, 0x1087),
+        ],
+        &[
+            (0, 0x1233),
+            (1, 0x04BE),
+            (2, 0x1254),
+            (3, 0x1211),
+            (4, 0x187D),
+            (5, 0x04C6),
+            (6, 0x1255),
+            (7, 0x1210),
+            (8, 0x187F),
+            (9, 0x04B9),
+            (10, 0x04BF),
+            (11, 0x04BD),
+            (12, 0x04B7),
+            (13, 0x04C2),
+            (14, 0x04B8),
+            (15, 0x04C3),
+            (16, 0x480E),
+        ],
+    )
+}
+
 const BYTE: Column = Column::Number(0, 0xFF);
 const ID: Column = Column::Number(0, 0xFF_FFFF);
 
@@ -478,6 +532,10 @@ mod tests {
             (
                 creature(),
                 "110910117E00B4020018C51F1808BF022008D40528184C045C04E40540088C064808F405D818E705A008109800FD11104C02641010F5027610105C02961005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC304100080074805C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                journeyman_of_item(),
+                "110910117E009F040018C81F1808AE042008D40528184C045C04EC0540088C064808BE05D818E705A008109800FD11104C02631010F5028710105C02941005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC3041000800E4805C60401BE0409B904003312025412065512031112071012047D18087F1800",
             ),
         ];
         for (looks, captured) in captured {

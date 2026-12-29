@@ -115,6 +115,7 @@ impl Connection {
         self.reaching = None;
         self.reading = None;
         self.casting = None;
+        self.departing = None;
         self.attuning = None;
         self.praying = None;
         self.errand = None;
@@ -142,6 +143,7 @@ impl Connection {
         self.reaching = None;
         self.reading = None;
         self.casting = None;
+        self.departing = None;
         self.attuning = None;
         self.praying = None;
         self.errand = None;

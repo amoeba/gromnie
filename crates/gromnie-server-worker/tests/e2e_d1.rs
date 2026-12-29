@@ -2045,6 +2045,10 @@ async fn worker_d1_remembers_who_used_the_lifestone() {
     let near = "2847146009 83.5 10.5 94.005 1 0";
     let sql = "UPDATE character_played SET place = ?1 WHERE character_id = ?2";
     assert_eq!(shard.execute(sql, (near, id)), Ok(1));
+    // What a spell tied them to is stored with it. The server wouldn't write the first zero, so
+    // this shows that it read them.
+    let tied = "UPDATE character_played SET ties = '02056994895 0 4937 0' WHERE character_id = ?1";
+    assert_eq!(shard.execute(tied, [id]), Ok(1));
     let (worker, port) = start("uses it");
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", id);
@@ -2056,6 +2060,7 @@ async fn worker_d1_remembers_who_used_the_lifestone() {
     act(&client, GameAction::InventoryUseEvent, &[0x7A9B_404F]);
     client.wait_for(b"You have attuned your spirit to this Lifestone.");
     assert_eq!(stored("lifestone").as_deref(), Some(near));
+    assert_eq!(stored("ties").as_deref(), Some("2056994895 0 4937 0"));
     drop((client, worker));
 
     let elsewhere = "23200209 60 -10 12 0 -1";

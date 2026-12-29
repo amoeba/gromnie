@@ -14,9 +14,10 @@ use asheron_rs::enums::{
 use serde::{Deserialize, Serialize};
 
 use crate::bolts;
+use crate::components::Scarab;
 use crate::emotes::Pose;
 use crate::enchantments::Change;
-use crate::experience::find_vital;
+use crate::experience::{CharacterStats, find_vital};
 use crate::npcs::{ANY, Column, table, table_name};
 use crate::skills::{self, Skills};
 
@@ -45,6 +46,10 @@ pub struct SpellRecord {
     pub mana: u32,
     /// How likely a component is used up, at most: see `burns`.
     pub loss: f32,
+    /// The scarab that it takes, by its number in the client's table of components: 1 is for
+    /// lead. It says how many tapers the spell takes, too, which gesture comes first, and how
+    /// strong the effect looks: see `components`. 0 is for spells that nobody can cast.
+    pub scarab: u32,
     /// How hard it is to cast.
     pub power: u32,
     /// From how far away, in meters.
@@ -53,7 +58,8 @@ pub struct SpellRecord {
     pub range_per_skill: f32,
     /// What the caster says.
     pub words: String,
-    /// The number of the caster's gesture, as in `Command`.
+    /// The number of the caster's gesture, as in `Command`. Harder spells have another before
+    /// it, which depends on the scarab.
     pub gesture: u32,
     /// How many seconds after the gesture began the spell works, and how many more
     /// it takes until the next one.
@@ -115,6 +121,10 @@ pub(crate) enum SpellEffect {
     StrengthenOther = 9,
     /// Takes stamina from a player and gives it to the caster. Only monsters can cast it.
     DrainStamina = 10,
+    /// Ties the caster to a lifestone.
+    TieLifestone = 11,
+    /// Takes the caster to the lifestone that they're tied to.
+    RecallLifestone = 12,
 }
 
 /// `AttribDownRed`, `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
@@ -160,7 +170,10 @@ const MAX_LASTS: u32 = 86_400;
 impl SpellEffect {
     /// Whether it's for the caster alone.
     pub(crate) fn is_for_self(self) -> bool {
-        matches!(self, Self::RestoreSelf | Self::EnchantSelf | Self::MoveOwn)
+        matches!(
+            self,
+            Self::RestoreSelf | Self::EnchantSelf | Self::MoveOwn | Self::RecallLifestone
+        )
     }
 
     /// Whether it does any player good.
@@ -174,7 +187,7 @@ impl SpellRecord {
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         use SpellEffect::{
             Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn,
-            RestoreOther, RestoreSelf, StrengthenOther,
+            RecallLifestone, RestoreOther, RestoreSelf, StrengthenOther, TieLifestone,
         };
         let effects = [
             RestoreSelf,
@@ -186,6 +199,8 @@ impl SpellRecord {
             MoveOwn,
             RestoreOther,
             StrengthenOther,
+            TieLifestone,
+            RecallLifestone,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -201,13 +216,44 @@ impl SpellRecord {
             EnchantOther => self.change().works_on_monsters() && self.lasts > 0,
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
-            Harm | DrainHealth => true,
+            Harm | DrainHealth | TieLifestone | RecallLifestone => true,
             DrainStamina => false,
         };
-        if !is_complete {
+        // Nobody has the components for others.
+        if !is_complete || self.scarab().is_none() {
             return None;
         }
         Some((effect, Pose::casting(self.gesture)?))
+    }
+
+    pub(crate) fn scarab(&self) -> Option<&'static Scarab> {
+        Scarab::find(self.scarab)
+    }
+
+    /// The gesture before the spell's own, and how long that takes, in seconds. Spells of
+    /// level I have none.
+    pub(crate) fn power_up(&self) -> Option<(Pose, f32)> {
+        self.scarab()?.power_up()
+    }
+
+    /// What a player reads who can't learn it from a scroll (ACE's `CanReadScroll` in
+    /// `Player_Skills.cs`). `None` if they can. The easiest spells and those above level VII
+    /// are for everyone.
+    ///
+    /// The first text is from the captures, where it came 104 times. The other is ACE's.
+    pub(crate) fn why_not_learn(&self, stats: &CharacterStats) -> Option<String> {
+        if !(50..300).contains(&self.power) {
+            return None;
+        }
+        let skill = skills::info(self.skill)?;
+        match stats.skill_level(skill) {
+            Some(level) if level >= self.power - 50 => None,
+            Some(_) => Some(format!(
+                "You are not skilled enough in {} to learn this spell.",
+                skill.name
+            )),
+            None => Some(format!("You are not trained in {}!", skill.name)),
+        }
     }
 
     /// Whether it takes stamina from a player for a monster.
@@ -220,15 +266,11 @@ impl SpellRecord {
         bolts::Bolt::find(self.bolt)
     }
 
-    /// How strong the effects of its bolt are when that starts and hits something, from 0 to
-    /// 1, which depends on the level: `GetProjectileScriptIntensity` in ACE's
-    /// `SpellProjectile.cs`. The bolts in the captures have just these values.
-    ///
-    /// TODO: This is 0.4 for level III, 0.6 for IV, 0.8 for V and 1 above that. None of those is
-    /// here yet.
+    /// How strong the effects of its bolt are when that starts and hits something, or its
+    /// effect on the caster, from 0 to 1. It depends on the level: `GetProjectileScriptIntensity`
+    /// in ACE's `SpellProjectile.cs`. The bolts in the captures have just these values.
     pub(crate) fn intensity(&self) -> f32 {
-        // The bolts of level I have a power of 1.
-        if self.power < 50 { 0.0 } else { 0.2 }
+        self.scarab().map_or(0.0, |scarab| scarab.intensity)
     }
 
     /// What it changes while it lasts.
@@ -393,10 +435,11 @@ impl Spellbook {
 /// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II and Drain Stamina Other I: only monsters cast that and the two bolts, and only items
-/// have the others.
+/// have the others. The two about lifestones have no level in their names, but are as hard as those
+/// of level III.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 43] {
+pub fn temporary() -> [SpellRecord; 45] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -436,6 +479,8 @@ pub fn temporary() -> [SpellRecord; 43] {
         (171, "Fester Other I", Life, Trained),
         (280, "Magic Yield Other I", Creature, Trained),
         (3, "Weakness Other I", Creature, Trained),
+        (2644, "Lifestone Tie", Item, Trained),
+        (1635, "Lifestone Recall", Item, Trained),
         (IMPENETRABILITY, "Impenetrability II", Item, Trained),
         (1328, "Strength Self II", Creature, Trained),
         (1350, "Endurance Self II", Creature, Trained),
@@ -456,6 +501,7 @@ pub fn temporary() -> [SpellRecord; 43] {
             skill: skill as u32,
             training: training as u32,
             place: if place > STARTING { 0 } else { place },
+            scarab: 1,
             ..SpellRecord::default()
         })
     })
@@ -463,7 +509,7 @@ pub fn temporary() -> [SpellRecord; 43] {
 
 /// Add what casting needs, for the spells that players can cast.
 ///
-/// Mana, loss, power, range, words, gestures and scripts are from the same file, and the
+/// Mana, loss, scarabs, power, range, words, gestures and scripts are from the same file, and the
 /// words' parts from the components (0x0E00000F). What the spells do is from ACE World
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
@@ -480,8 +526,11 @@ pub fn temporary() -> [SpellRecord; 43] {
 /// Fester Other I from 35. Magic Yield Other I was cast 7 times that nothing else followed at
 /// once, and Weakness Other I, which nobody cast in the captures, has the same gesture.
 ///
-/// The bolts of level II have the times of level I. TODO: Players make another gesture first,
-/// for which there's nothing here, as none can learn them.
+/// The bolts of level II have the times of level I, as none can learn them. Monsters don't make
+/// the gesture that players make first.
+///
+/// The times of Lifestone Tie are from the captured spells that tied someone to a lifestone (9) or
+/// a portal (59), and those of Lifestone Recall from 2,366 that took someone to either.
 ///
 /// Those of the spells for other players are from fewer than ten casts of Heal Other I, 4 of Armor
 /// Other I, and 46 of any level with the gesture of Invulnerability Other I.
@@ -492,8 +541,8 @@ pub fn temporary() -> [SpellRecord; 43] {
 fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
-        Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn, RestoreOther,
-        RestoreSelf, StrengthenOther,
+        Bolt, DrainHealth, DrainStamina, EnchantOther, EnchantSelf, Harm, MoveOwn, RecallLifestone,
+        RestoreOther, RestoreSelf, StrengthenOther, TieLifestone,
     };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
@@ -535,6 +584,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
     let second = |spell| SpellRecord {
         mana: 10,
         loss: 0.05,
+        scarab: 2,
         power: 50,
         range_per_skill: 0.6,
         least: 26,
@@ -564,6 +614,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             ..spell
         };
     let of_items = |attribute: AttributeId, category: SpellCategory, spell| SpellRecord {
+        scarab: 2,
         power: 50,
         category: category as u16,
         stat: (EnchantmentTypeFlags::ATTRIBUTE
@@ -634,6 +685,22 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         recovers: times[1],
         ..spell
     };
+    // What the spells that have to do with where the caster comes back have in common. They're as
+    // hard as others of level III.
+    let traveling =
+        |effect: SpellEffect, words: &str, gesture: Command, times: [f32; 2], spell| SpellRecord {
+            effect: effect as u32,
+            mana: 50,
+            loss: 0.25,
+            scarab: 3,
+            power: 100,
+            words: words.into(),
+            gesture: gesture as u32,
+            lands: times[0],
+            recovers: times[1],
+            script: ATTRIBUTE_UP_BLUE,
+            ..spell
+        };
     let like = |id| SpellRecord {
         id: spell.id,
         ..castable(SpellRecord {
@@ -660,7 +727,9 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         ),
         1422 => of_items(AttributeId::Focus, SpellCategory::FocusRaising, spell),
         1446 => of_items(AttributeId::Self_, SpellCategory::SelfRaising, spell),
+        // It has several scarabs, see `components`.
         5154 => SpellRecord {
+            scarab: 0,
             power: 2,
             category: SpellCategory::TrinketXPRaising as u16,
             stat: (EnchantmentTypeFlags::FLOAT
@@ -885,6 +954,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             ..spell
         },
         IMPENETRABILITY => SpellRecord {
+            scarab: 2,
             power: 50,
             category: SpellCategory::ArmorValueRaising as u16,
             stat: (EnchantmentTypeFlags::INT
@@ -895,6 +965,23 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 50.0,
             ..spell
         },
+        2644 => SpellRecord {
+            range: 10.0,
+            ..traveling(
+                TieLifestone,
+                "Quavosh Thiguz",
+                Command::MagicPortal,
+                [0.38, 1.38],
+                spell,
+            )
+        },
+        1635 => traveling(
+            RecallLifestone,
+            "Shurov Thiguz",
+            Command::MagicSelfHead,
+            [0.43, 1.09],
+            spell,
+        ),
         27 => throwing(1499, "Zojak Quaguz", spell),
         28 => SpellRecord {
             loss: 0.01,
@@ -954,7 +1041,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 28] = [
+const COLUMNS: [(&str, Column); 29] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -968,10 +1055,11 @@ const COLUMNS: [(&str, Column); 28] = [
     ("place", Column::Number(0, u32::MAX)),
     (
         "effect",
-        Column::Number(0, SpellEffect::DrainStamina as u32),
+        Column::Number(0, SpellEffect::RecallLifestone as u32),
     ),
     ("mana", ANY),
     ("loss", Column::Real(0, 1)),
+    ("scarab", ANY),
     ("power", ANY),
     ("range", Column::Real(0, FARTHEST)),
     ("range_per_skill", Column::Real(0, 10)),
@@ -1003,7 +1091,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -1011,6 +1099,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.effect,
             spell.mana,
             spell.loss,
+            spell.scarab,
             spell.power,
             spell.range,
             spell.range_per_skill,
@@ -1125,6 +1214,54 @@ mod tests {
         let hard = SpellRecord { power: 100, ..harm };
         assert_eq!(hard.chance(49), 0.0);
         assert!(hard.chance(50) > 0.0);
+    }
+
+    /// The first is the easiest that not everyone can learn.
+    #[test]
+    fn learning_takes_50_less_than_the_power() {
+        let item = skills::info(SkillId::ItemEnchantment as u32).unwrap();
+        let tie = spell(2644);
+        let with_power = |power| SpellRecord {
+            power,
+            ..tie.clone()
+        };
+        let mut stats = CharacterStats::new();
+        let untrained = "You are not trained in Item Enchantment!";
+        for (power, text) in [
+            (49, None),
+            (50, Some(untrained)),
+            (299, Some(untrained)),
+            (300, None),
+        ] {
+            let told = with_power(power).why_not_learn(&stats);
+            assert_eq!(told.as_deref(), text, "{power}");
+        }
+        stats.train_skill(item, item.training_cost, 1).unwrap();
+        let level = stats.skill_level(item).unwrap();
+        assert_eq!(with_power(level + 50).why_not_learn(&stats), None);
+        let told = with_power(level + 51).why_not_learn(&stats);
+        let text = "You are not skilled enough in Item Enchantment to learn this spell.";
+        assert_eq!(told.as_deref(), Some(text));
+    }
+
+    /// The levels of the bolts and the times are from the captures.
+    #[test]
+    fn the_scarab_says_how_a_spell_looks() {
+        let looks = |id| {
+            let spell = spell(id);
+            let first = spell.power_up().map(|(pose, time)| (pose.command(), time));
+            (first, spell.intensity())
+        };
+        assert_eq!(looks(64), (None, 0.0));
+        assert_eq!(looks(65).1, 0.2);
+        let copper = Some((Command::MagicPowerUp04, 1.07));
+        assert_eq!(looks(2644), (copper.clone(), 0.4));
+        assert_eq!(looks(1635), (copper, 0.4));
+        let unknown = SpellRecord {
+            scarab: 0,
+            ..self::spell(64)
+        };
+        assert_eq!(unknown.effect(), None);
     }
 
     #[test]
