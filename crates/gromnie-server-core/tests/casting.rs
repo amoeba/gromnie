@@ -1387,8 +1387,9 @@ async fn an_orb_makes_its_holder_better_at_mana_conversion() {
     // It has to be in the hand.
     mage.send(change_mode(CombatMode::NON_COMBAT)).await;
     mage.ari.send(put(mage.wand, mage.me, 0)).await;
-    let told = tell(&mut mage.ari, wear(orb, EquipMask::WAND)).await;
-    assert_eq!(told[0], Told::Wears(orb, EquipMask::WAND.bits()));
+    let received = mage.ari.send(wear(orb, EquipMask::WAND)).await;
+    let text = "Hieromancer's Orb cast Focus Self VI on you";
+    assert_eq!(texts(&received), [text]);
     mage.send(change_mode(CombatMode::MAGIC)).await;
     let (_, practiced) = spend(&mut mage).await.unwrap();
     assert!(practiced);

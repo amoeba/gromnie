@@ -2172,7 +2172,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
             value: 1000,
             burden: 50,
             hooks: Some(HookType::WALL.bits()),
-            // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI
+            // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI. Only the second
+            // is in `spells` so far.
             spells: Some("1450 1426 634".into()),
             spellcraft: Some(225),
             magic_skill: Some(SkillId::WarMagic as u32),

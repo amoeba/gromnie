@@ -613,12 +613,12 @@ If another
 spell already changes the same attribute, only the stronger one works, and the text says so. Dying
 doesn't end them, as in retail.
 
-Hieromancer's Orb has three spells that don't work yet: Willpower Self VI, Focus Self VI and War
-Magic Mastery Self VI. Players see them when they examine it, and they use its mana, a point every
-20 seconds while someone holds it, but do nothing. They need a War Magic of 200, which examining
+Hieromancer's Orb has three spells. Focus Self VI works, and adds 35 points while someone holds the
+orb. Willpower Self VI and War Magic Mastery Self VI don't work yet. Players see all three when
+they examine it, and they use its mana, a point every 20 seconds while someone holds it. They need a War Magic of 200, which examining
 shows. With less, the character holds the orb anyway, but the player reads "Your War Magic is too
 low to use that item's magic.", and it uses no mana. What it adds to Mana Conversion needs
-neither, as in ACE. Jaleh's Chain Shirt has three spells that don't work yet, either:
+neither, as in ACE. Jaleh's Chain Shirt has three spells that don't work yet:
 Impenetrability V, and two that protect from fire and cold.
 
 The trinket's spell, Augmented Understanding II, gives 4% more experience for kills and from NPCs.

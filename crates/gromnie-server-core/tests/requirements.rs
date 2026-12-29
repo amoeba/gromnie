@@ -6,9 +6,11 @@
 mod common;
 
 use asheron_rs::enums::{
-    CombatMode, EquipMask, GameAction, ParentLocation, PropertyFloat, PropertyInt, PropertyString,
-    SkillId, WeaponType, WeenieError, WeenieErrorWithString,
+    CombatMode, EquipMask, GameAction, GameEvent, ParentLocation, PropertyFloat, PropertyInt,
+    PropertyString, SkillId, WeaponType, WeenieError, WeenieErrorWithString,
 };
+use asheron_rs::gameevents::MagicUpdateEnchantment;
+use common::allegiance::{events, texts};
 use common::examining::*;
 use common::items::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -240,7 +242,31 @@ async fn spells_of_an_item_can_need_another_skill() {
         }
         save(&test, &stats).await;
         let mut ari = test.play().await;
-        let told = tell(&mut ari, wear(orb, EquipMask::WAND)).await;
+        let mut received = ari.send(wear(orb, EquipMask::WAND)).await;
+        // Focus Self VI is the only one of its three spells that works so far.
+        let begun = events(&received, GameEvent::MagicUpdateEnchantment as u32);
+        let begun = begun.iter().map(|it| {
+            let it = read::<MagicUpdateEnchantment>(it).enchantment;
+            let points = it.stat_mod.value;
+            (
+                it.id.id.0,
+                it.caster_id.0,
+                it.power_level,
+                it.duration,
+                points,
+            )
+        });
+        let expected = works.then_some((1426, orb, 250, -1.0, 35.0));
+        assert_eq!(begun.collect::<Vec<_>>(), Vec::from_iter(expected));
+        let text = works.then_some("Hieromancer's Orb cast Focus Self VI on you");
+        assert_eq!(texts(&received), Vec::from_iter(text));
+
+        received.retain(|it| {
+            let it = std::slice::from_ref(it);
+            let begun = events(it, GameEvent::MagicUpdateEnchantment as u32);
+            texts(it).is_empty() && begun.is_empty()
+        });
+        let told = told(&received);
         let mut expected = worn(orb, me, EquipMask::WAND, Some(ParentLocation::RightHand));
         if !works {
             let error = WeenieErrorWithString::YourIsTooLowToUseItemMagic;
