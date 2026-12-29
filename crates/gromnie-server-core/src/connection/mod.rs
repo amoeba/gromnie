@@ -145,6 +145,8 @@ pub struct Connection {
     reading: Option<scrolls::Reading>,
     /// The spell that it casts.
     casting: Option<casting::Casting>,
+    /// While one takes it away.
+    departing: Option<casting::Departing>,
     /// While the character uses a lifestone.
     attuning: Option<lifestones::Attuning>,
     praying: Option<altars::Praying>,
@@ -197,6 +199,7 @@ impl Connection {
             may_have_lost_house: false,
             reading: None,
             casting: None,
+            departing: None,
             attuning: None,
             praying: None,
             is_attacking: false,

@@ -40,6 +40,7 @@ use crate::regeneration::Regeneration;
 use crate::squelch::{self, Change, Kinds, Person, Squelches};
 use crate::store::{CharacterKey, MemberRecord, Played};
 use crate::throttle::Throttle;
+use crate::ties::Ties;
 use crate::time_played::Clock;
 
 mod archery;
@@ -716,6 +717,7 @@ impl World {
             progress.place = played.place;
             progress.vitals = played.vitals;
             progress.lifestone = played.lifestone;
+            progress.ties = played.ties;
         }
         progress
     }
@@ -821,6 +823,7 @@ impl World {
         let age = stored.seconds.saturating_add(unsaved.seconds);
         let mut body = Body::enter(now, town, place);
         body.set_lifestone(unsaved.lifestone.or(stored.lifestone));
+        body.set_ties(unsaved.ties.or(stored.ties).unwrap_or_default());
         body.run_rate = stats.run_rate();
         let life = state.life_after_leaving(now, character);
         state.last_token += 1;
@@ -978,6 +981,7 @@ impl Session {
             place: self.taken_place,
             vitals: self.taken_vitals,
             lifestone: self.body.lifestone(),
+            ties: Some(self.body.ties()).filter(|it| *it != Ties::default()),
         }
     }
 
@@ -1044,6 +1048,7 @@ impl State {
             unsaved.place = progress.place.or(unsaved.place);
             unsaved.vitals = progress.vitals.or(unsaved.vitals);
             unsaved.lifestone = progress.lifestone.or(unsaved.lifestone);
+            unsaved.ties = progress.ties.or(unsaved.ties);
         }
     }
 
@@ -1092,6 +1097,7 @@ impl State {
                 // it's gone.
                 progress.place = progress.place.filter(|_| progress.place != place);
                 progress.lifestone = None;
+                progress.ties = None;
                 progress.vitals = progress.vitals.filter(|_| progress.vitals != vitals);
             }
             self.keep_played(character, progress);

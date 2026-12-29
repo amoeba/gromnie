@@ -146,13 +146,14 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// where they look before that is from ACE's data. The Royal Guard stands east of the town. His
 /// level and health are ACE's.
 ///
-/// The last three are in a building south of Holtburg. All about them is from the captures,
-/// where each appeared 1,400 times.
+/// The next three are in a building south of Holtburg. All about them is from the captures,
+/// where each appeared 1,400 times. The last stands outside, next to them. Her health and her
+/// greeting are ACE's.
 ///
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 10] {
+pub fn temporary() -> [NpcRecord; 11] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -325,6 +326,22 @@ pub fn temporary() -> [NpcRecord; 10] {
         shop: Some(vendors::scrivener(&vendors::CREATURE)),
         ..item_and_war.clone()
     };
+    let journeyman_of_item = NpcRecord {
+        id: 0x7A9B_301A,
+        class: 20213,
+        name: "Journeyman Scrivener of Item Magic".into(),
+        heritage: 3, // Sho
+        gender: 2,
+        health: 40,
+        cell: 0xA9B3_003C,
+        x: 183.232,
+        y: 76.6786,
+        qw: 0.646702,
+        qz: -0.762742,
+        looks: npc_looks::journeyman_of_item(),
+        shop: Some(vendors::scrivener(&vendors::ITEM)),
+        ..item_and_war.clone()
+    };
     [
         greeter,
         flinrala,
@@ -336,6 +353,7 @@ pub fn temporary() -> [NpcRecord; 10] {
         item_and_war,
         life,
         creature,
+        journeyman_of_item,
     ]
 }
 

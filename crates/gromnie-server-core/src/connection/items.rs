@@ -1632,7 +1632,7 @@ mod tests {
     /// This is what retail sent about those of higher levels, apart from the value.
     #[test]
     fn scrolls_are_as_in_retail() {
-        let scroll = temporary().into_iter().find(|it| it.spell.is_some());
+        let scroll = temporary().into_iter().find(|it| it.spell == Some(7));
         let item = Item {
             id: 0x8000_0000,
             stack: Stack::new(scroll.unwrap(), 1).unwrap(),

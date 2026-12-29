@@ -134,7 +134,7 @@ impl Connection {
     }
 
     /// Have `go` take the character away. Returns what the client is told.
-    async fn teleport_with(
+    pub(super) async fn teleport_with(
         &mut self,
         name: &str,
         go: impl FnOnce(&Presence, f64) -> Option<Correction>,

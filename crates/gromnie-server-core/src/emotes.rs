@@ -104,7 +104,7 @@ const RESTING_POSE: u32 = 0x4100;
 const ATOYOT_POSE: u32 = 0x4200;
 
 /// The gestures for spells.
-const CASTING: [Command; 10] = [
+const CASTING: [Command; 14] = [
     Command::MagicSelfHeart,
     Command::MagicHarm,
     Command::MagicTransfer,
@@ -122,6 +122,12 @@ const CASTING: [Command; 10] = [
     Command::MagicBonus,
     // For bolts of war magic
     Command::MagicRecoilMissile,
+    // For ties to lifestones
+    Command::MagicPortal,
+    // Before the gesture of a harder spell, for scarabs of iron, copper and silver
+    Command::MagicPowerUp02,
+    Command::MagicPowerUp04,
+    Command::MagicPowerUp06,
 ];
 
 /// How high something is that characters reached far up for, in meters above their feet.

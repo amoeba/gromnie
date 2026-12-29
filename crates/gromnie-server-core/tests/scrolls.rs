@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     ChatFragmentType, CombatMode, Command, GameAction, GameEvent, ItemType, PropertyBool,
-    PropertyString, S2CMessage, StanceMode, WeenieError,
+    PropertyString, S2CMessage, SkillId, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CommunicationHearDirectSpeech, ItemSetAppraiseInfo, ItemUseDone, MagicUpdateSpell,
@@ -23,7 +23,9 @@ use common::examining::*;
 use common::items::*;
 use common::vendors::{buy_from, refused, sell_to};
 use common::*;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::npcs::{self, NpcRecord};
+use gromnie_server_core::skills;
 use gromnie_server_core::store::Store;
 
 /// The class of the Scroll of Harm Other.
@@ -430,7 +432,7 @@ async fn nobody_recalls_while_reading() {
     assert_eq!(known(&test).await, [HARM_OTHER]);
 }
 
-/// The three in the building south of Holtburg, but here they stand where players arrive.
+/// Those in and near the building south of Holtburg, but here they stand where players arrive.
 fn scrivener(id: u32) -> NpcRecord {
     let [orla, ..] = npcs::temporary();
     let scrivener = npcs::temporary().into_iter().find(|npc| npc.id == id);
@@ -462,6 +464,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
             ],
         ),
         (0x7A9B_300A, vec![15268, 1776, 1559, 1837, 1584, 1585, 3725]),
+        // The one of level III, who also has some scrolls that say no level.
+        (0x7A9B_301A, vec![15269, 2903, 20618]),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {
@@ -483,7 +487,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         let classes: Vec<u32> = goods.iter().map(|it| it.weenie_class_id.0).collect();
         assert_eq!(classes, expected);
         for scroll in goods.iter().filter(|it| it.type_ == ItemType::WRITABLE) {
-            assert_eq!((scroll.value, scroll.burden), (Some(1), Some(30)));
+            let value = if id == 0x7A9B_301A { 20 } else { 1 };
+            assert_eq!((scroll.value, scroll.burden), (Some(value), Some(30)));
             taught.push(scroll.spell_id.unwrap().0);
         }
         let greeting =
@@ -541,4 +546,92 @@ async fn scriveners_buy_scrolls_but_no_foci() {
     let items = test.store.inner.list_items(test.ari).await.unwrap();
     let classes: Vec<u32> = items.iter().map(|item| item.class).collect();
     assert_eq!(classes, [FOCUS, PYREAL]);
+}
+
+/// Someone who's this good at Item Enchantment, or didn't train it.
+fn enchanter(level: Option<u32>) -> CharacterStats {
+    let mut stats = CharacterStats::new();
+    let Some(level) = level else {
+        return stats;
+    };
+    let skill = skills::info(SkillId::ItemEnchantment as u32).unwrap();
+    let price = skill.training_cost;
+    stats.train_skill(skill, price, 1).unwrap();
+    // A quarter of the focus counts.
+    while stats.skill_level(skill).unwrap() < level {
+        stats.attributes[4].innate += 1;
+    }
+    assert_eq!(stats.skill_level(skill), Some(level));
+    stats
+}
+
+/// The first text is captured, 104 times for four schools, and so is its type. The other one
+/// and how much skill it takes are ACE's: 50 less than the spell's power, which is 100.
+#[tokio::test]
+async fn scrolls_of_harder_spells_take_some_skill() {
+    const TIE: (u32, u16) = (20618, 2644);
+    let refusals = [
+        (
+            Some(49),
+            "You are not skilled enough in Item Enchantment to learn this spell.",
+        ),
+        (None, "You are not trained in Item Enchantment!"),
+    ];
+    for (level, text) in refusals {
+        let test = Test::new().await;
+        let store = &test.store.inner;
+        store.save_stats(test.ari, &enchanter(level)).await.unwrap();
+        let scroll = test.give(TIE.0, 1).await;
+        let mut ari = play(&test).await;
+        let refused = [
+            Stands(test.ari),
+            Says(ChatFragmentType::Magic, text.into()),
+            Done(WeenieError::None),
+        ];
+        assert_eq!(finish(&mut ari, scroll).await, refused);
+        assert_eq!(known(&test).await, []);
+        assert!(test.has().await.iter().any(|item| item.0 == scroll));
+    }
+
+    let test = Test::new().await;
+    let store = &test.store.inner;
+    let stats = enchanter(Some(50));
+    store.save_stats(test.ari, &stats).await.unwrap();
+    let scroll = test.give(TIE.0, 1).await;
+    let mut ari = play(&test).await;
+    let told = finish(&mut ari, scroll).await;
+    assert!(told.contains(&Learns(TIE.1)), "{told:?}");
+}
+
+/// What retail's said when someone examined them.
+#[tokio::test]
+async fn scrolls_about_lifestones_say_what_they_teach() {
+    for (class, spell, name, does) in [
+        (
+            20618,
+            2644,
+            "Lifestone Tie",
+            "Links the caster to a targeted Lifestone.",
+        ),
+        (
+            2903,
+            1635,
+            "Lifestone Recall",
+            "Transports the caster to the Lifestone to which they have previously linked.",
+        ),
+    ] {
+        let test = Test::new().await;
+        let scroll = test.give(class, 1).await;
+        let mut ari = play(&test).await;
+        let text = format!("Inscribed spell: {name}\n{does}");
+        let using = "Use this item to attempt to learn its spell.";
+        let strings = [
+            (PropertyString::LongDesc, &*text),
+            (PropertyString::Use, using),
+        ];
+        let mut seen = Seen::new(&[(VALUE, 20), (BURDEN, 30)], &strings);
+        seen.flags |= 0x10; // It has a spell
+        seen.spells = vec![spell];
+        assert_eq!(examine(&mut ari, scroll).await, seen);
+    }
 }

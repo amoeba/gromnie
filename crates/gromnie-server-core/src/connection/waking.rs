@@ -20,6 +20,7 @@ impl Connection {
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let casting = self.casting.as_ref().map(|it| it.time_left(now));
+        let departing = self.departing.as_ref().map(|it| it.time_left(now));
         let attuning = self.attuning.as_ref().map(|it| it.time_left(now));
         let praying = self.praying.as_ref().map(|it| it.time_left(now));
         let recalling = self.recalling.as_ref().map(|it| it.time_left(now));
@@ -43,7 +44,8 @@ impl Connection {
             .chain(attuning)
             .chain(praying)
             .chain(recalling)
-            .chain(casting);
+            .chain(casting)
+            .chain(departing);
         let actions = actions.chain(errand).chain(earned);
         let actions = actions
             .chain(enchantment)
@@ -123,6 +125,13 @@ impl Connection {
         if let Some(casting) = self.casting.take_if(|it| it.time_left(now).is_zero()) {
             if self.is_in_world() {
                 outputs.extend(self.go_on_casting(casting).await);
+            }
+            return outputs;
+        }
+        let departing = self.departing.take_if(|it| it.time_left(now).is_zero());
+        if let Some(departing) = departing {
+            if self.is_in_world() {
+                outputs.extend(self.depart(departing).await);
             }
             return outputs;
         }
