@@ -156,7 +156,9 @@ fn channel_chat(channel: u32, context: u32, text: &str, claimed_speaker: u32) ->
     let mut wide = Cursor::new(Vec::new());
     write_wstring(&mut wide, text).unwrap();
     body.extend_from_slice(&wide.into_inner());
-    for value in [12, claimed_speaker, 0, channel] {
+    // Channels that everyone can join have the number of their type.
+    let kind = if channel <= 10 { channel } else { 0 };
+    for value in [12, claimed_speaker, 0, kind] {
         body.extend_from_slice(&value.to_le_bytes());
     }
     let size = body.len() as u32;
@@ -1854,6 +1856,10 @@ async fn malformed_channel_chat_is_ignored() {
         let truncated = message(TURBINE_CHAT, &payload[..length]);
         assert_eq!(speaker.send(truncated).await, [], "{length}");
     }
+    // It ends with the type of the channel, and there's no such type.
+    let (rest, _) = payload.split_last_chunk::<4>().unwrap();
+    let unknown = message(TURBINE_CHAT, &[rest, &11u32.to_le_bytes()].concat());
+    assert_eq!(speaker.send(unknown).await, []);
     assert_eq!(listener.pushed(), []);
 }
 

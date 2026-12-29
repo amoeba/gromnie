@@ -150,8 +150,9 @@ dependencies = [
 
 [[package]]
 name = "asheron-rs"
-version = "0.4.0"
-source = "git+https://github.com/amoeba/asheron-rs?branch=main#ba5625b4546fa1737e76960e29f552e9531b7e80"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88d40f22960168c80a6ad89682aae0a3d700b5d5adabb8d7465a9bd7ca0e9c67"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
