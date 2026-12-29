@@ -40,7 +40,7 @@ impl SignIn for Fake {
     type Flow = String;
 
     async fn begin(&self, handle: &str) -> Result<Started<String>> {
-        if !handle.ends_with("bob.example.org") {
+        if !handle.to_lowercase().ends_with("bob.example.org") {
             bail!("nobody");
         }
         Ok(Started {
@@ -161,6 +161,29 @@ async fn a_launcher_gets_a_ticket_for_whoever_signed_in() {
     );
     let again = get(&service, callback, &cookies).await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
+}
+
+/// Launchers don't have to ask for an account.
+#[tokio::test]
+async fn accounts_are_named_after_the_handle() {
+    let service = service();
+    let query = query("here").replace("&account=B%22ob", "");
+    let page = get(&service, &format!("/sign-in?{query}"), "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!page.body.contains("<strong></strong>"), "{}", page.body);
+
+    // The form sends an empty one.
+    let form = format!("{query}&account=&handle=@Bob.example.org");
+    let kind = "application/x-www-form-urlencoded";
+    let request = Request::post("/sign-in").header(header::CONTENT_TYPE, kind);
+    let page = send(&service, request.body(Body::from(form)).unwrap()).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let callback = "/callback?state=state&code=good";
+    let back = get(&service, callback, "__Host-login=state").await;
+    let code = back.headers["location"].strip_prefix("http://127.0.0.1:5555/?code=");
+    let answer = trade(&service, code.unwrap()).await;
+    let answer: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(answer["account"], "bob.example.org");
 }
 
 /// Someone could send a player the link to finish their login.

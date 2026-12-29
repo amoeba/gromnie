@@ -118,13 +118,14 @@ struct Begin {
     handle: String,
     // Not flattened, as numbers don't work in forms then.
     server: String,
+    #[serde(default)]
     account: String,
     port: u16,
     challenge: String,
 }
 
 async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Response {
-    let request = Request {
+    let mut request = Request {
         server: form.server,
         account: form.account,
         port: form.port,
@@ -148,6 +149,10 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
             return (StatusCode::BAD_GATEWAY, Html(page)).into_response();
         }
     };
+    if request.account.is_empty() {
+        // Handles can be typed in any case, but account names can't.
+        request.account = handle.to_lowercase();
+    }
     if !app.logins.start(&started.state, request, started.flow) {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
     }

@@ -27,6 +27,8 @@ pub const MAX_BUSY: usize = 32;
 pub struct Request {
     /// The `id` of a server.
     pub server: String,
+    /// If it's empty, the account has the player's handle as its name.
+    #[serde(default)]
     pub account: String,
     /// Where the launcher listens, on the player's computer.
     pub port: u16,
@@ -38,7 +40,7 @@ impl Request {
     /// Fails with why it makes no sense.
     pub fn check(&self) -> Result<(), &'static str> {
         let account = &self.account;
-        if account.is_empty() || account.len() > 255 || account.contains(char::is_control) {
+        if account.len() > 255 || account.contains(char::is_control) {
             return Err("The launcher sent an account name that can't be right.");
         }
         let hash = Base64UrlUnpadded::decode_vec(&self.challenge);
@@ -173,8 +175,7 @@ mod tests {
     #[test]
     fn requests_that_make_no_sense_are_refused() {
         assert_eq!(request().check(), Ok(()));
-        let changes: [fn(&mut Request); 5] = [
-            |it| it.account.clear(),
+        let changes: [fn(&mut Request); 4] = [
             |it| it.account = "a".repeat(256),
             |it| it.account = "a\nb".into(),
             |it| it.port = 80,

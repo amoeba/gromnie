@@ -85,8 +85,13 @@ pub fn sign_in(server: &Server, request: &Request, handle: &str, error: Option<&
     ]
     .map(escape);
     let port = request.port;
+    let who = if account.is_empty() {
+        String::new()
+    } else {
+        format!(" as <strong>{account}</strong>")
+    };
     let body = format!(
-        r#"<p>To play on <strong>{name}</strong> as <strong>{account}</strong>. Only go on if you just started this from your launcher.</p>
+        r#"<p>To play on <strong>{name}</strong>{who}. Only go on if you just started this from your launcher.</p>
 {error}<form method="post" action="/sign-in">
 <input type="hidden" name="server" value="{id}">
 <input type="hidden" name="account" value="{account}">
