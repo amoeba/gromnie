@@ -1,5 +1,5 @@
-//! Chests that players look into: see `containers`. Some have to be unlocked with a key
-//! first, and in those in houses, players keep their things.
+//! Chests that players look into: see `containers`. Some have to be unlocked with a key or a
+//! lockpick first (see `locks` for that), and in those in houses, players keep their things.
 //!
 //! In the captures, the chest in Holtburg locked again whenever somebody closed it, and
 //! had everything in it again the next time.
@@ -16,7 +16,7 @@ use super::containers::{Container, Opening};
 use super::fixtures::Door;
 use super::{Presence, State};
 use crate::chests::{Capacity, Chest, Treasure};
-use crate::fixtures::{CHEST_WIDTH, Fixture, Kind};
+use crate::fixtures::{Fixture, Kind};
 use crate::items::NewItem;
 
 /// For how many seconds only whoever unlocked a chest can open it. It's ACE's
@@ -32,6 +32,8 @@ struct Placed {
     moves: u16,
     /// How often it was locked or unlocked.
     turns: u16,
+    /// `Door::has_key`
+    has_key: bool,
     /// Whether the store has what's in it. If not, it can have something of what was in it
     /// before.
     is_filled: bool,
@@ -46,8 +48,9 @@ impl Placed {
         }
     }
 
-    fn turn(&mut self, unlocked: Option<(u32, f64)>) {
+    fn turn(&mut self, unlocked: Option<(u32, f64)>, has_key: bool) {
         self.unlocked = unlocked;
+        self.has_key = has_key;
         self.turns = self.turns.wrapping_add(1);
     }
 }
@@ -66,6 +69,7 @@ impl Chests {
                 is_open: false,
                 moves: 0,
                 turns: 0,
+                has_key: false,
                 is_filled: false,
             };
             (fixture.id, placed)
@@ -80,6 +84,7 @@ impl Chests {
             moves: placed.moves,
             is_locked: placed.treasure().is_some() && placed.unlocked.is_none(),
             turns: placed.turns,
+            has_key: placed.has_key,
         })
     }
 
@@ -89,7 +94,7 @@ impl Chests {
             name: fixture.name.clone(),
             position: fixture.position,
             radius: fixture.kind.use_radius()?,
-            width: Some(CHEST_WIDTH),
+            width: Some(fixture.chest_width()),
         })
     }
 
@@ -146,6 +151,14 @@ impl State {
         }
     }
 
+    /// Someone picked its lock. If it was locked, it's theirs for a moment, as with a key.
+    pub(super) fn pick_chest(&mut self, now: f64, by: u32, id: u32) {
+        self.change_chest(id, |chest| {
+            let unlocked = chest.unlocked.is_none().then_some((by, now));
+            chest.turn(unlocked, false);
+        });
+    }
+
     /// Someone sees what's in it.
     pub(super) fn chest_opened(&mut self, id: u32) {
         self.change_chest(id, |chest| {
@@ -162,7 +175,7 @@ impl State {
                 chest.moves = chest.moves.wrapping_add(1);
                 if chest.treasure().is_some() {
                     chest.is_filled = false;
-                    chest.turn(None);
+                    chest.turn(None, false);
                 }
             }
         });
@@ -200,6 +213,6 @@ impl Presence {
         // Even if another connection plays the character now
         let by = self.character;
         let mut state = self.world.lock();
-        state.change_chest(id, |chest| chest.turn(Some((by, now))));
+        state.change_chest(id, |chest| chest.turn(Some((by, now)), true));
     }
 }

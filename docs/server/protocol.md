@@ -79,6 +79,8 @@ Altars use the same messages as lifestones, `QualitiesUpdateInt` for a player's 
 Chests use the same messages as doors and corpses, `InventoryUseWithTargetEvent`,
 `EffectsSoundEvent`, `CommunicationTextboxString`, `CommunicationTransientString` and those
 of Carrying items.
+Locks use the same messages as chests, `QualitiesUpdateInt` for the uses of a lockpick,
+`QualitiesPrivateUpdateAttribute2ndLevel`, and those of Skills for the experience.
 Recall commands also use `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `QualitiesPrivateUpdateAttribute2ndLevel` and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying

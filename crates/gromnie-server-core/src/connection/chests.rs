@@ -1,9 +1,9 @@
-//! Unlocking chests. What comes after that is in `containers`.
+//! Unlocking chests with a key: see `locks` for lockpicks. What comes after that is in `containers`.
 //!
 //! The messages and their order are what retail servers sent in January 2017, when 23
 //! players used their key on the chest in Holtburg.
 //!
-//! TODO: Doors can have locks too.
+//! TODO: Doors can have keys too.
 
 use asheron_rs::enums::{PropertyBool, PropertyInt, S2CMessage, Sound, WeenieError};
 use asheron_rs::messages::s2c::QualitiesUpdateBool;
@@ -114,17 +114,18 @@ impl Connection {
         Ok(outputs)
     }
 
-    /// Show the client that a chest is locked now, or isn't anymore.
-    pub(super) fn build_lock_turned(&mut self, id: u32, chest: Door) -> Vec<Vec<u8>> {
+    /// Show the client that a chest or a door is locked now, or isn't anymore.
+    pub(super) fn build_lock_turned(&mut self, id: u32, lock: Door) -> Vec<Vec<u8>> {
         let payload = protocol::encode_message(&QualitiesUpdateBool {
             // Retail's first one was 0.
-            sequence: chest.turns.wrapping_sub(1) as u8,
+            sequence: lock.turns.wrapping_sub(1) as u8,
             object_id: ObjectId(id),
             key: PropertyBool::Locked,
-            value: chest.is_locked,
+            value: lock.is_locked,
         });
         let mut outputs = self.build_ui_message(S2CMessage::QualitiesUpdateBool as u32, &payload);
-        if !chest.is_locked {
+        // Picking a lock sounds different.
+        if !lock.is_locked && lock.has_key {
             outputs.extend(self.build_sound_of(id, Sound::LockSuccess, 1.0));
         }
         outputs

@@ -73,6 +73,7 @@ mod item_looks;
 mod item_spells;
 mod killers;
 mod lifestones;
+pub(crate) mod locks;
 pub(crate) mod meals;
 mod monster_archery;
 mod monster_magic;
@@ -96,7 +97,7 @@ mod view;
 pub(crate) mod waits;
 
 pub(crate) use examine::Examined;
-pub(crate) use fixtures::Door;
+pub(crate) use fixtures::{Door, DoorUse};
 pub(crate) use friends::Friend;
 pub(crate) use item_spells::{ItemSpells, ManaNews};
 pub(crate) use npcs::Used;
@@ -1500,9 +1501,10 @@ impl Presence {
         let deliveries = std::mem::take(&mut session.deliveries);
         let fights = std::mem::take(&mut session.fights);
         // These come first, as whoever swings can move on afterwards.
-        let fights = fights
-            .into_iter()
-            .filter(|it| it.is_seen_by(self.character, now, &mut self.seen, &self.seen_monsters));
+        let fights = fights.into_iter().filter(|it| {
+            let (monsters, fixtures) = (&self.seen_monsters, &self.seen_fixtures);
+            it.is_seen_by(self.character, now, &mut self.seen, monsters, fixtures)
+        });
         let gestures = &mut self.seen_gestures;
         let counted = fights.map(|fight| fight.counted(gestures));
         sightings.extend(counted.map(Sighting::Fight));
@@ -2182,7 +2184,7 @@ mod tests {
             if uses {
                 let here = in_room(0x101);
                 let door = watcher.fixture_in_sight(&here, id).unwrap();
-                watcher.use_door(now, &door);
+                watcher.use_door(now, &door).unwrap();
             }
             let sightings = watcher.look(now).into_iter();
             sightings

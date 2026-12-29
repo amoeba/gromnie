@@ -4,10 +4,10 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, Command, ContainerProperties, EmoteCategory, EmoteType, EndTradeReason,
-    EquipMask, GameAction, GameEvent, MaterialType, ParentLocation, PropertyBool, PropertyDataId,
-    PropertyInstanceId, PropertyInt, PropertyInt64, PropertyString, S2CMessage, SkillId, Sound,
-    TradeSide, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, Command, ContainerProperties, CurVitalId, EmoteCategory, EmoteType,
+    EndTradeReason, EquipMask, GameAction, GameEvent, MaterialType, ParentLocation, PropertyBool,
+    PropertyDataId, PropertyInstanceId, PropertyInt, PropertyInt64, PropertyString, S2CMessage,
+    SkillId, Sound, TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -22,9 +22,10 @@ use asheron_rs::gameevents::{
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsSoundEvent, InventoryPickupEvent, ItemCreateObject,
     ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateObject, ItemUpdateStackSize,
-    MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateInt,
-    QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill, QualitiesUpdateBool,
-    QualitiesUpdateDataId, QualitiesUpdateInstanceId, QualitiesUpdateInt, QualitiesUpdateString,
+    MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
+    QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill,
+    QualitiesUpdateBool, QualitiesUpdateDataId, QualitiesUpdateInstanceId, QualitiesUpdateInt,
+    QualitiesUpdateString,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
@@ -214,7 +215,10 @@ pub enum Told {
     Taken(u32),
     /// An item disappeared from the world.
     Vanishes(u32),
-    /// Whether a chest is locked now.
+    /// How often an item can still be used.
+    Uses(u32, i32),
+    Vital(CurVitalId, u32),
+    /// Whether a chest or a door is locked now.
     Locked(u32, bool),
     /// An object moves like this now, such as a chest that opens.
     Moves(u32, Command),
@@ -324,6 +328,9 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         }
         if is(S2CMessage::QualitiesUpdateInt) {
             let update: QualitiesUpdateInt = read(payload);
+            if update.key == PropertyInt::Structure {
+                return Told::Uses(update.object_id.0, update.value);
+            }
             assert_eq!(update.key, PropertyInt::CurrentWieldedLocation);
             return Told::SlotsAre(update.object_id.0, update.value as u32);
         }
@@ -404,6 +411,10 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         }
         if is(S2CMessage::ItemDeleteObject) {
             return Told::Vanishes(read::<ItemDeleteObject>(payload).object_id.0);
+        }
+        if is(S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel) {
+            let update: QualitiesPrivateUpdateAttribute2ndLevel = read(payload);
+            return Told::Vital(update.key, update.value);
         }
         if is(S2CMessage::QualitiesPrivateUpdateInt) {
             let update: QualitiesPrivateUpdateInt = read(payload);

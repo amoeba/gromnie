@@ -45,7 +45,7 @@ impl Connection {
                 outputs
             }
             Opening::Refused(message) => self.build_status(&message),
-            // TODO: In ACE, others hear it too.
+            // Others hear it too: see `State::show_locked`.
             Opening::Locked(message) => {
                 let mut outputs = self.build_status(&message);
                 outputs.extend(self.build_sound_of(id, Sound::OpenFailDueToLock, 1.0));

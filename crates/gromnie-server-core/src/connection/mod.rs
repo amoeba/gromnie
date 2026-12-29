@@ -48,6 +48,7 @@ mod items;
 mod killers;
 mod kills;
 mod lifestones;
+mod locks;
 mod log_off;
 mod looks;
 mod mana_charges;

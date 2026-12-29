@@ -131,6 +131,8 @@ pub struct Definition {
     /// multiplies what they heal: see `healing`.
     pub healing_bonus: Option<u32>,
     pub healing_factor: Option<f32>,
+    /// What a lockpick adds to the skill of whoever uses it. `None` if it isn't one.
+    pub lockpick_bonus: Option<u32>,
     /// The number of the spell that using it teaches: see `spells`.
     pub spell: Option<u16>,
     /// The numbers of the spells that it casts on whoever wears it or on itself, with
@@ -217,7 +219,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 75] = [
+const COLUMNS: [(&str, Column); 76] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -258,6 +260,7 @@ const COLUMNS: [(&str, Column); 75] = [
     ("max_uses", Column::OptionalAmount),
     ("healing_bonus", Column::OptionalNumber),
     ("healing_factor", Column::OptionalLength),
+    ("lockpick_bonus", Column::OptionalNumber),
     ("spell", Column::OptionalShort),
     ("spells", Column::OptionalNumbers),
     ("spellcraft", Column::OptionalNumber),
@@ -489,6 +492,7 @@ impl Definition {
             number(self.max_uses.map(Into::into)),
             number(self.healing_bonus),
             length(self.healing_factor),
+            number(self.lockpick_bonus),
             number(self.spell.map(Into::into)),
             self.spells.as_deref().map_or("NULL".into(), quote),
             number(self.spellcraft),
@@ -592,6 +596,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         max_uses: None,
         healing_bonus: None,
         healing_factor: None,
+        lockpick_bonus: None,
         spell: None,
         spells: None,
         spellcraft: None,
@@ -663,6 +668,25 @@ pub(crate) fn temporary() -> Vec<Definition> {
         usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
         target_kind: Some((ItemType::FOOD | ItemType::CRAFT_COOKING_BASE).bits()),
         ..food(class, name, Some(plural), icon, setup_id)
+    };
+    // Only what it adds to the skill is from ACE World: examining one didn't show that.
+    let lockpick = |class, name: &str, icon, value, uses, bonus| Definition {
+        kind: ItemType::KEY.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::LOCKPICK)
+            .bits(),
+        usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_REMOTE).bits()),
+        target_kind: Some((ItemType::MISC | ItemType::CONTAINER).bits()),
+        sounds: None,
+        effects: None,
+        scale: Some(2.0),
+        value,
+        max_stack: 1,
+        max_uses: Some(uses),
+        lockpick_bonus: Some(bonus),
+        use_text: Some("Use this item on a locked door or chest to pick the lock.".into()),
+        ..food(class, name, None, icon, 0x0200_0166)
     };
     // What all bags of salvage have in common
     let salvage = |definition| Definition {
@@ -1882,6 +1906,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
             ),
             ..food(UST, "Ust", None, 0x26BA, 0x0200_0D5C)
         },
+        lockpick(513, "Plain Lockpick", 0x1D6C, 200, 20, 0),
+        lockpick(514, "Excellent Lockpick", 0x1D68, 750, 35, 10),
         // Each has its own name, value and number of units.
         salvage(Definition {
             target_kind: Some((ItemType::ARMOR | ItemType::CLOTHING).bits()),

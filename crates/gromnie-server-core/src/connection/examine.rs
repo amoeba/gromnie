@@ -20,6 +20,7 @@ use crate::chests::Chest;
 use crate::examine::{Disclosure, Place, Sheet};
 use crate::fixtures::{Fixture, Kind};
 use crate::items::moves::Inventory;
+use crate::lockpicks;
 use crate::monsters::Monster;
 use crate::npcs::Npc;
 use crate::portals::Portal;
@@ -461,13 +462,25 @@ impl Connection {
                 }
                 None => {
                     let contents = self.weigh_contents(&fixture, &tenancy).await;
-                    describe_examined(&fixture, door, &tenancy, contents)
+                    let chance = self.chance_to_pick(&fixture).await;
+                    describe_examined(&fixture, door, &tenancy, contents, chance)
                 }
             },
         };
         let (id, _) = self.actor_identity();
         let payload = protocol::encode_message(&info);
         self.build_ordered_game_event(id, GameEvent::ItemSetAppraiseInfo as u32, &payload)
+    }
+
+    /// How likely the player is to pick the lock of this, in percent. 0 if it has none, or if
+    /// that fails.
+    async fn chance_to_pick(&self, fixture: &Fixture) -> u32 {
+        let Some(resistance) = fixture.lock() else {
+            return 0;
+        };
+        let (character, _) = self.actor_identity();
+        let stats = self.load_stats(character).await;
+        stats.map_or(0, |stats| lockpicks::shown_chance(&stats, resistance))
     }
 
     /// How much what's in it weighs, if it's the chest of a house. What's left in one that

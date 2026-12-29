@@ -102,6 +102,7 @@ mod hooks;
 pub mod houses;
 pub mod items;
 mod killers;
+mod lockpicks;
 pub mod looks;
 mod mana_conversion;
 pub mod moderation;
