@@ -1,8 +1,8 @@
 [
   {
-    "id": "znc.treestats.net",
+    "id": "server.treestats.net",
     "name": "gromnie test server",
-    "host": "znc.treestats.net",
+    "host": "server.treestats.net",
     "port": 9000
   },
   {

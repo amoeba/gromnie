@@ -6,7 +6,7 @@ service works for many servers. It runs at <https://ac.treestats.net>, and has i
 workspace and lock file, so gromnie's build and tests don't include it.
 
 ```bash
-alembic account login https://ac.treestats.net --server znc.treestats.net --account me
+alembic account login https://ac.treestats.net --server server.treestats.net --account me
 ```
 
 That's our [test server](../game-server). For one on your own computer, use `--server localhost`,
