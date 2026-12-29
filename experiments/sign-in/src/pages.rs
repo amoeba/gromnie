@@ -394,3 +394,30 @@ pub fn sign_in(
     );
     page(title, &body)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_says_if_its_list_is_cut() {
+        let here = Server {
+            id: "here".into(),
+            name: "Here".into(),
+            host: "a".into(),
+            port: 1,
+            record_key: None,
+        };
+        let listed = [("Ann".into(), 2), ("Bob".into(), 1)];
+        for (characters, is_cut) in [(2, false), (3, true)] {
+            let numbers = Numbers {
+                accounts: Some(1),
+                characters,
+                heard: None,
+            };
+            let page = server(&here, &numbers, &listed);
+            assert_eq!(page.contains("the first 2"), is_cut, "{page}");
+            assert!(page.contains("1 account,"), "{page}");
+        }
+    }
+}

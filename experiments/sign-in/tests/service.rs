@@ -1112,6 +1112,19 @@ async fn characters_of_an_old_world_are_gone() {
     report(&service, &key, start + 20, start + 22).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(fake.levels(), [Some(6), None]);
+
+    // The old record goes even if the new one never arrives.
+    fake.lock().is_down = true;
+    report(&service, &key, start + 30, start + 30).await;
+    let failed = submit(&service, &key, 7, start + 31).await;
+    assert_eq!(failed, StatusCode::BAD_GATEWAY);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    fake.lock().is_down = false;
+    assert_eq!(fake.levels(), [Some(6), None]);
+    report(&service, &key, start + 30, start + 32).await;
+    eventually(|| fake.levels() == [None, None]).await;
+    submit(&service, &key, 7, start + 33).await;
+    assert_eq!(fake.levels(), [Some(7), None]);
 }
 
 #[tokio::test]

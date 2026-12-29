@@ -389,7 +389,31 @@ impl Characters {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_list_that_is_cut_has_the_highest_levels() {
+        let characters = Characters::in_memory().unwrap();
+        for (id, level) in [(1, 5), (2, 80), (3, 30)] {
+            let character = Character {
+                server: "here".into(),
+                id,
+                name: format!("Bob {id}"),
+                snapshot: 1,
+                record: Some(json!({"level": level})),
+                place: Place::Public,
+                is_saved: true,
+                traces: vec![Place::Public],
+                is_old: false,
+            };
+            characters.save("did:web:bob", &character).unwrap();
+        }
+        let listed = characters.list_public("here", 2).unwrap();
+        assert_eq!(listed, [("Bob 2".into(), 80), ("Bob 3".into(), 30)]);
+        assert_eq!(characters.count_public("here").unwrap(), 3);
+    }
 
     #[test]
     fn a_file_from_an_older_version_starts_over_once() {

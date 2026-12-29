@@ -359,8 +359,12 @@ fn renewed(
         old => {
             let place = characters.player(did)?.new;
             let mut new = Character::new(server, sheet, checked.snapshot, place);
-            // An old one with the same ID had the same record.
-            new.traces = old.map_or(vec![], |it| it.traces);
+            if let Some(old) = old {
+                // It had the same ID, and so the same record. Until this one is written, it
+                // counts as the old one, so that each report tries to delete that.
+                new.traces = old.traces;
+                new.snapshot = old.snapshot;
+            }
             characters.save(did, &new)?;
             new
         }
