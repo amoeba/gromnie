@@ -72,7 +72,7 @@ so T is right only where they agree with it.
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, attack skill, material, workmanship, the mana that's left (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, how much mana fits |
-| Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | None, for any item | All of it. In scope since 2026-12-28 |
+| Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | Level, a skill with or without spells, or an attribute, for four items (`items/requirements.rs`) | Values of their own for each item |
 | Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same | Mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`) | Other materials |

@@ -5,7 +5,8 @@
 mod common;
 
 use asheron_rs::enums::{
-    C2SMessage, Command, GameAction, GameEvent, PropertyInt, PropertyString, Sound, WeenieError,
+    C2SMessage, Command, EquipMask, GameAction, GameEvent, PropertyInt, PropertyString, Sound,
+    WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use common::allegiance::{events, texts, word, words};
@@ -23,6 +24,7 @@ const LIST: u32 = GameAction::HouseRequestFullGuestList as u32;
 const PUT: u32 = GameAction::InventoryPutItemInContainer as u32;
 const SPLIT: u32 = GameAction::InventoryStackableSplitToContainer as u32;
 const MERGE: u32 = GameAction::InventoryStackableMerge as u32;
+const WEAR: u32 = GameAction::InventoryGetAndWieldItem as u32;
 const OFFER: u32 = GameAction::TradeAddToTrade as u32;
 const CONTENTS: u32 = GameEvent::ItemOnViewContents as u32;
 const CLOSED: u32 = GameEvent::ItemStopViewingObjectContents as u32;
@@ -38,6 +40,8 @@ const AT_CHEST: (u32, [f32; 3]) = (0xB2B3_010F, [80.9, 159.9, 112.005]);
 const APPLE: u32 = 258;
 const BREAD: u32 = 259;
 const PACK: u32 = 166;
+/// Lugian Axe, which needs 250 in Heavy Weapons
+const AXE: u32 = 540;
 /// Attuned
 const LETTER: u32 = 30492;
 
@@ -227,6 +231,37 @@ async fn attuned_items_stay_with_their_owner() {
     assert_eq!(failures(&received), []);
     assert_eq!(stored(&settlement, ari.id).await, [(LETTER, 1)]);
     assert_eq!(stored(&settlement, CHEST).await, [(APPLE, 1)]);
+}
+
+/// No capture shows this for a chest, so it's as for items that someone carries.
+#[tokio::test]
+async fn what_someone_cannot_wield_stays_in_the_chest() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let items = settlement.give("Ari", &[(AXE, 1), (APPLE, 1), (PACK, 1), (AXE, 1)]);
+    let [axe, apple, pack, packed] = items.await[..] else {
+        unreachable!()
+    };
+    put(&mut ari, &settlement, packed, pack).await;
+    go_to_chest(&mut ari, &settlement).await;
+    open(&mut ari, &settlement).await;
+    for item in [axe, apple, pack] {
+        put(&mut ari, &settlement, item, CHEST).await;
+    }
+    let before = stored(&settlement, CHEST).await;
+    assert_eq!(before.len(), 4);
+    for (item, container, place) in [(axe, CHEST, 1), (packed, pack, 0)] {
+        settlement.server.wait(1);
+        let hand = EquipMask::MELEE_WEAPON.bits();
+        let received = ari.act(WEAR, &[item, hand]).await;
+        assert_eq!(failures(&received), [WeenieError::SkillTooLow as u32]);
+        let contains = words(&[item, container, place, 0]);
+        assert_eq!(events(&received, CONTAINS), [contains]);
+        let links = all(&received, OWNER);
+        assert_eq!(links.len(), 1);
+        assert!(links[0].ends_with(&container.to_le_bytes()));
+        assert_eq!(stored(&settlement, CHEST).await, before);
+    }
 }
 
 /// In the captures, no chest had more than this.
