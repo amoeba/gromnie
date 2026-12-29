@@ -181,6 +181,67 @@ async fn archmage_cindrue_sells_what_spells_need() {
     assert_eq!(greeting.message, "Welcome! What's your pleasure today?");
 }
 
+/// All 150 windows in the captures had these terms, and these wares in this order, among others
+/// that don't exist here yet. This greeting came 43 times.
+#[tokio::test]
+async fn renald_sells_all_sorts_of_things() {
+    let renald = temporary().into_iter().find(|it| it.id == 0x7A9B_4021);
+    // Here he stands where players arrive.
+    let there = vendor();
+    let renald = NpcRecord {
+        cell: there.cell,
+        x: there.x,
+        y: there.y,
+        z: there.z,
+        ..renald.unwrap()
+    };
+    let (_server, mut ari) = enter(vec![renald.clone()]).await;
+    let received = use_object(&mut ari, renald.id).await;
+    let shop = shop(&received);
+    let profile = &shop.profile;
+    let kinds = ItemType::MELEE_WEAPON
+        | ItemType::MISSILE_WEAPON
+        | ItemType::ARMOR
+        | ItemType::CLOTHING
+        | ItemType::FOOD
+        | ItemType::MISC
+        | ItemType::CONTAINER
+        | ItemType::USELESS
+        | ItemType::WRITABLE
+        | ItemType::KEY
+        | ItemType::PROMISSORY_NOTE
+        | ItemType::CRAFT_FLETCHING_INTERMEDIATE
+        | ItemType::TINKERING_MATERIAL;
+    assert_eq!(kinds.bits(), 0x4804_67A7);
+    assert_eq!(profile.categories, kinds);
+    assert_eq!((profile.min_value, profile.max_value), (0, 1_000_000));
+    assert_eq!((profile.buy_price, profile.sell_price), (0.9, 1.35));
+    let goods = goods(&shop);
+    let goods = goods.iter().map(|item| {
+        let weenie = &item.weenie_description;
+        let class = weenie.weenie_class_id.0;
+        (class, weenie.name.as_str(), weenie.value.unwrap())
+    });
+    assert_eq!(
+        goods.collect::<Vec<_>>(),
+        [
+            (115, "Leather Boots", 1100),
+            (119, "Cowl", 1010),
+            (44, "Buckler", 1100),
+            (258, "Apple", 7),
+            (4761, "Flour", 3),
+            (4746, "Water", 2),
+            (4754, "Baking Pan", 50),
+            (365, "Parchment", 10),
+            (513, "Plain Lockpick", 200),
+            (545, "Reliable Lockpick", 400),
+            (20646, "Ust", 10),
+        ]
+    );
+    let greeting: CommunicationHearDirectSpeech = read(&events(&received, TOLD)[0]);
+    assert_eq!(greeting.message, "Welcome! What's your pleasure today?");
+}
+
 #[tokio::test]
 async fn vendors_never_share_the_ids_of_what_they_sell() {
     let first = vendor();

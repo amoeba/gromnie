@@ -267,6 +267,45 @@ pub(crate) fn gem_seller() -> ShopRecord {
     }
 }
 
+/// What Shopkeeper Renald the Elder sells, in retail's order and on the terms of all 150 captured
+/// windows. He had 53 wares there, and what players had sold him. The other 42 are weapons, leather
+/// armor, arrows, books, tools, and parts for crafting that don't exist here.
+pub(crate) fn shopkeeper() -> ShopRecord {
+    let kinds = ItemType::MELEE_WEAPON
+        | ItemType::MISSILE_WEAPON
+        | ItemType::ARMOR
+        | ItemType::CLOTHING
+        | ItemType::FOOD
+        | ItemType::MISC
+        | ItemType::CONTAINER
+        | ItemType::USELESS
+        | ItemType::WRITABLE
+        | ItemType::KEY
+        | ItemType::PROMISSORY_NOTE
+        | ItemType::CRAFT_FLETCHING_INTERMEDIATE
+        | ItemType::TINKERING_MATERIAL;
+    ShopRecord {
+        kinds: kinds.bits(),
+        min_value: 0,
+        max_value: 1_000_000,
+        buy_rate: 0.9,
+        sell_rate: 1.35,
+        goods: vec![
+            115,  // Leather Boots
+            119,  // Cowl
+            44,   // Buckler
+            258,  // Apple
+            4761, // Flour
+            4746, // Water
+            4754, // Baking Pan
+            365,  // Parchment
+            513,  // Plain Lockpick
+            545,  // Reliable Lockpick
+            UST,
+        ],
+    }
+}
+
 /// What Archmage Cindrue sells, in retail's order and on the terms of all 197 captured windows.
 /// There were 109 wares. Better scarabs were only for sale elsewhere.
 pub(crate) fn archmage() -> ShopRecord {

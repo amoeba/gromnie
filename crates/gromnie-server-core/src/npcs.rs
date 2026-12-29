@@ -168,7 +168,7 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 24] {
+pub fn temporary() -> [NpcRecord; 25] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -600,6 +600,27 @@ pub fn temporary() -> [NpcRecord; 24] {
         shop: Some(vendors::archmage()),
         emotes: vec![],
     };
+    // The same goes for him, who was examined 432 times.
+    let renald = NpcRecord {
+        id: 0x7A9B_4021,
+        class: 718,
+        name: "Shopkeeper Renald the Elder".into(),
+        template: "Shopkeeper".into(),
+        heritage: 1, // Aluvian
+        gender: 1,
+        level: 5,
+        health: 75,
+        greeting: "Welcome! What's your pleasure today?".into(),
+        cell: 0xA9B4_0141,
+        x: 139.234,
+        y: 18.3293,
+        z: 94.005,
+        qw: 0.999789,
+        qz: -0.020518,
+        looks: npc_looks::renald(),
+        shop: Some(vendors::shopkeeper()),
+        emotes: vec![],
+    };
     [
         greeter,
         flinrala,
@@ -625,6 +646,7 @@ pub fn temporary() -> [NpcRecord; 24] {
         scrivener_of_void,
         novedion,
         cindrue,
+        renald,
     ]
 }
 

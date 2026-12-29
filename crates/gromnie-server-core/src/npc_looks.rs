@@ -818,6 +818,64 @@ pub(crate) fn cindrue() -> LooksRecord {
     )
 }
 
+/// Holtburg's Shopkeeper Renald the Elder: the same all 1,346 times in the captures.
+pub(crate) fn renald() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B8),
+            (24, 8, 0x1FC3),
+            (32, 8, 0x04B0),
+            (40, 24, 0x05D8),
+            (64, 8, 0x05D5),
+            (72, 8, 0x068B),
+            (92, 4, 0x0694),
+            (160, 8, 0x05E7),
+            (216, 24, 0x05B0),
+        ],
+        &[
+            (0, 0x0BB0, 0x0F5C),
+            (0, 0x0CBE, 0x0F5B),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CB),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CB),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D4, 0x0F5A),
+            (9, 0x03D5, 0x0F59),
+            (10, 0x03DD, 0x02BE),
+            (11, 0x03DB, 0x140D),
+            (13, 0x03DD, 0x02BE),
+            (14, 0x03DB, 0x140D),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x110D),
+            (16, 0x025C, 0x11C8),
+            (16, 0x02F5, 0x1180),
+        ],
+        &[
+            (0, 0x120B),
+            (1, 0x004F),
+            (2, 0x122A),
+            (3, 0x1211),
+            (4, 0x120E),
+            (5, 0x0053),
+            (6, 0x1228),
+            (7, 0x1210),
+            (8, 0x120F),
+            (9, 0x0054),
+            (10, 0x0055),
+            (11, 0x0056),
+            (12, 0x0058),
+            (13, 0x0057),
+            (14, 0x0059),
+            (15, 0x005B),
+            (16, 0x4811),
+        ],
+    )
+}
+
 /// A Lugian of the Tukal, with a body of its own.
 pub(crate) fn novedion() -> LooksRecord {
     LooksRecord {
@@ -927,6 +985,10 @@ mod tests {
             (
                 cindrue(),
                 "110912117E00B8020018DF1F1808AE042008D4054008730448084D09281851045C04D405D818D405A008109800FD11104C02571010F5028010105C02A91005D803A10001D803A10006DA03CF0302DA03CF030ADD03BE020DDD03BE0209DE03590F09D6035A0F00B00B5C0F00BE0C5B0F03C00CCE0307C00CCE0304DC03CE0308DC03CE030BBD040CB7040EB8040FC3041000800E4805C60401BE0406C50402C4040ABF040DC20409B90400331203790407780404BA0408BC04000000",
+            ),
+            (
+                renald(),
+                "110914117E00B8020018C31F1808B0042008D50540088B064808D805281894065C04B005D818E705A008109800FD11104C020D1110F5028011105C02C81105D803A10001D803A1000ADD03BE020DDD03BE020BDB030D140EDB030D1409D503590F09D4035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030C58000F5B001000801148055300014F000A55000D57000B56000E5900095400000B12022A12062812031112071012040E12080F1200",
             ),
             (
                 scrivener_of_void(),
