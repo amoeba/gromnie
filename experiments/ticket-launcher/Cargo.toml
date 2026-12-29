@@ -1,0 +1,17 @@
+[package]
+name = "ticket-launcher"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so that it can't affect the build or the tests of gromnie.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+libalembic = { git = "https://github.com/amoeba/alembic", rev = "c92a0ad58bd24c0268de34185beb9b4ddb27e326" }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

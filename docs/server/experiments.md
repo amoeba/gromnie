@@ -53,6 +53,9 @@ acclient.exe -h HOST -p PORT -a ACCOUNT -glsticketdirect TICKET
 - With a server changed for the test to take the ticket as a password, the client reached the
   character screen. gromnie-server itself still refuses tickets.
 
+[`experiments/ticket-launcher`](../../experiments/ticket-launcher) launches the client this
+way, through alembic's library. With it, the real client sent the ticket unchanged.
+
 ### Prototype
 
 [`experiments/atproto`](../../experiments/atproto) ran against the test PDS on 2026-12-28,
