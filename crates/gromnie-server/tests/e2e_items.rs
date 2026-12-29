@@ -86,7 +86,7 @@ async fn a_player_gets_what_the_operator_gave_them() {
     drop(client);
 
     let (worked, said) = give(&server, &["Ari", "sword of doom"]);
-    assert!(!worked && said.contains("Apple, Bread, Pyreal"), "{said}");
+    assert!(!worked && said.contains("Apple, Bread, Chicken"), "{said}");
     let (worked, said) = give(&server, &["Ari", "apple", "101"]);
     assert!(!worked && said.contains("1 to 100"), "{said}");
     for _ in 0..6 {
