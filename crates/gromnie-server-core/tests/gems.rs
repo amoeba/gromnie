@@ -5,23 +5,29 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
+use std::sync::atomic::Ordering;
+
 use asheron_rs::enums::{
     ChatFragmentType, EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipmentSet, GameAction,
-    GameEvent, PropertyBool, PropertyFloat, PropertyInt, PropertyString, S2CMessage, Sound,
-    SpellCategory, WeenieError,
+    GameEvent, HeritageGroup, ItemType, PropertyBool, PropertyFloat, PropertyInt, PropertyString,
+    S2CMessage, Sound, SpellCategory, WeenieError,
 };
 use asheron_rs::gameevents::{
-    CommunicationTransientString, ItemUseDone, LoginPlayerDescription, MagicRemoveEnchantment,
-    MagicUpdateEnchantment,
+    CommunicationHearDirectSpeech, CommunicationTransientString, ItemUseDone,
+    LoginPlayerDescription, MagicRemoveEnchantment, MagicUpdateEnchantment, VendorVendorInfo,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
 };
-use asheron_rs::types::{Enchantment, ObjectId};
+use asheron_rs::types::{Enchantment, ItemProfile, ObjectId};
 use common::allegiance::events;
 use common::examining::{appraise, examine};
 use common::items::*;
+use common::looks;
+use common::vendors::buy_from;
 use common::*;
+use gromnie_server_core::items::NewItem;
+use gromnie_server_core::npcs;
 use gromnie_server_core::store::Store;
 
 const BLACKMOORS_FAVOR: u32 = 31000;
@@ -32,6 +38,16 @@ const COOLDOWN: u16 = 0x8003;
 /// `ShieldUpGrey` in ACE's `PlayScript`
 const FAVOR_EFFECT: i32 = 0x37;
 const APPLE: u32 = 258;
+const PYREAL: u32 = 273;
+const ARMOR_DIAMOND: u32 = 9426;
+const SHARP_TOPAZ: u32 = 9432;
+const FORCE_ARMOR: u16 = 2393;
+const SLASHING_SHIELD: u16 = 2400;
+/// `ShieldUpYellow` in ACE's `PlayScript`
+const SLASHING_EFFECT: i32 = 0x2F;
+/// How strong the effect of a spell with a Copper Scarab looks
+const COPPER: f32 = 0.4;
+const NOVEDION: u32 = 0x7A9B_404E;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Heard {
@@ -43,11 +59,26 @@ enum Heard {
     Sounds(u32, Sound),
     Shows(u32, i32, f32),
     Done(WeenieError),
+    Burden(i32),
+    Gone(u32),
 }
 use Heard::*;
 
 fn check(enchantment: &Enchantment, me: u32) {
+    let good = EnchantmentTypeFlags::BENEFICIAL;
     let (category, power, kind, points) = match enchantment.id.id.0 {
+        FORCE_ARMOR => (
+            SpellCategory::ArmorRaising,
+            100,
+            EnchantmentTypeFlags::from_bits_retain(0x0200_A080),
+            75.0,
+        ),
+        SLASHING_SHIELD => (
+            SpellCategory::SlashProtection,
+            100,
+            EnchantmentTypeFlags::from_bits_retain(0x5008) | good,
+            0.67,
+        ),
         FAVOR => (
             SpellCategory::ACTDPurchaseRewardSpell,
             100,
@@ -70,7 +101,12 @@ fn check(enchantment: &Enchantment, me: u32) {
     assert_eq!(degrades, (0.0, -666.0));
     assert_eq!(enchantment.equipment_set, Some(EquipmentSet::None));
     let change = &enchantment.stat_mod;
-    assert_eq!((change.type_, change.key, change.value), (kind, 0, points));
+    // For the slashing damage that someone takes, it's `PropertyFloat::ResistSlash`.
+    let key = if points == 0.67 { 64 } else { 0 };
+    assert_eq!(
+        (change.type_, change.key, change.value),
+        (kind, key, points)
+    );
 }
 
 /// What the player is told about using something. Everything else is left out.
@@ -88,6 +124,14 @@ fn told(received: &[Received], me: u32) -> Vec<Heard> {
         if is(S2CMessage::EffectsPlayScriptType) {
             let effect: EffectsPlayScriptType = read(payload);
             return Some(Shows(effect.object_id.0, effect.script_type, effect.speed));
+        }
+        if is(S2CMessage::QualitiesPrivateUpdateInt) || is(S2CMessage::ItemServerSaysRemove) {
+            let message = (*opcode, payload.clone());
+            return match common::items::told(&[message])[..] {
+                [Told::Burden(burden)] => Some(Burden(burden)),
+                [Told::Gone(item)] => Some(Gone(item)),
+                _ => None,
+            };
         }
         if *opcode != GAME_EVENT {
             return None;
@@ -261,4 +305,183 @@ async fn examining_the_gem_shows_its_spell_and_its_cooldown() {
     let bools = appraise(&mut ari, gem).await.bool_properties.unwrap().table;
     let bools: Vec<_> = bools.into_iter().collect();
     assert_eq!(bools, [(PropertyBool::UnlimitedUse, true)]);
+}
+
+/// The messages of all seven Armor Diamonds that were used in the captures, and of the Sharp
+/// Topaz.
+#[tokio::test]
+async fn some_gems_are_used_up() {
+    for (class, spell, name, effect) in [
+        (ARMOR_DIAMOND, FORCE_ARMOR, "Force Armor", FAVOR_EFFECT),
+        (
+            SHARP_TOPAZ,
+            SLASHING_SHIELD,
+            "Slashing Shield",
+            SLASHING_EFFECT,
+        ),
+    ] {
+        let test = Test::new().await;
+        let me = test.ari;
+        let [first, second] = test
+            .fill(&[NewItem::new(class, 1), NewItem::new(class, 1)])
+            .await[..]
+        else {
+            panic!("not two");
+        };
+        let mut ari = play(&test).await;
+        for (gem, burden, suffix) in [
+            (first, 10, String::new()),
+            // Without a cooldown, the next one works at once.
+            (second, 0, format!(", refreshing {name}")),
+        ] {
+            let received = ari.send(use_it(gem)).await;
+            let expected = [
+                Begins(spell, 1800.0, 0.0),
+                Says(
+                    ChatFragmentType::Magic,
+                    format!("You cast {name} on yourself{suffix}"),
+                ),
+                Burden(burden),
+                Done(WeenieError::None),
+                Shows(me, effect, COPPER),
+                Gone(gem),
+            ];
+            assert_eq!(told(&received, me), expected);
+        }
+        assert_eq!(test.has().await, []);
+        let stats = test.store.inner.get_stats(me).await.unwrap().unwrap();
+        assert_ne!(stats.enchantments, Default::default());
+        assert_eq!(
+            told(&ari.send(use_it(second)).await, me),
+            [Done(WeenieError::None)]
+        );
+    }
+}
+
+/// What the captures don't show.
+#[tokio::test]
+async fn someone_busy_keeps_a_gem_that_would_be_used_up() {
+    let test = Test::new().await;
+    let gem = test.give(ARMOR_DIAMOND, 1).await;
+    let apple = test.give(APPLE, 1).await;
+    let before = test.has().await;
+    let mut ari = play(&test).await;
+    ari.send(use_it(apple)).await;
+    let received = ari.send(use_it(gem)).await;
+    assert_eq!(told(&received, test.ari), [Done(WeenieError::YoureTooBusy)]);
+    assert_eq!(test.has().await, before);
+}
+
+#[tokio::test]
+async fn nothing_happens_if_the_gem_cannot_be_used_up() {
+    let test = Test::new().await;
+    let gem = test.give(ARMOR_DIAMOND, 1).await;
+    let mut ari = play(&test).await;
+    let stats = test.store.inner.get_stats(test.ari).await.unwrap();
+    test.store.failing_hand_ins.store(true, Ordering::Relaxed);
+    let received = ari.send(use_it(gem)).await;
+    assert_eq!(
+        told(&received, test.ari),
+        [Done(WeenieError::ActionCancelled)]
+    );
+    assert_eq!(test.store.inner.get_stats(test.ari).await.unwrap(), stats);
+}
+
+/// The client showed half of its mana in the captures. The rest is as in ACE World, as nobody
+/// examined one there. Others like it, such as the Rage of Grael Gem, showed the same numbers.
+#[tokio::test]
+async fn examining_a_gem_that_is_used_up_shows_its_mana() {
+    let test = Test::new().await;
+    let gem = test.give(ARMOR_DIAMOND, 1).await;
+    let mut ari = play(&test).await;
+    let asked = ari.send(common::examining::query(gem)).await;
+    assert_eq!(common::examining::share(&asked), [(gem, 0.5)]);
+    let seen = examine(&mut ari, gem).await;
+    let ints = [
+        (PropertyInt::Value, 200),
+        (PropertyInt::EncumbranceVal, 10),
+        (PropertyInt::ItemSpellcraft, 210),
+        (PropertyInt::ItemCurMana, 100),
+        (PropertyInt::ItemMaxMana, 200),
+        (PropertyInt::ItemDifficulty, 0),
+    ];
+    assert_eq!(
+        seen.ints,
+        ints.map(|(key, value)| (key as u32, value)).into()
+    );
+    assert_eq!(seen.floats, [].into());
+    let text = "A gem of armor.".to_string();
+    assert_eq!(
+        seen.strings,
+        [(PropertyString::ShortDesc as u32, text)].into()
+    );
+    assert_eq!(seen.spells, [FORCE_ARMOR]);
+}
+
+/// The text is from the captures.
+#[tokio::test]
+async fn olthoi_cannot_use_gems() {
+    let (server, store) = looks::server();
+    let olthoi = looks::Choice {
+        heritage: HeritageGroup::Olthoi as u32,
+        ..looks::CHOICE
+    };
+    let me = looks::create(&server, "Novice", olthoi).await;
+    let gem = store.give("Novice", ARMOR_DIAMOND, 1).await;
+    let before = store.inner.list_items(me).await.unwrap();
+    let mut novice = server.enter("Novice", me).await;
+    novice.send(loaded()).await;
+    let expected = [
+        Status("Olthoi can't interact with that!".into()),
+        Done(WeenieError::None),
+    ];
+    assert_eq!(told(&novice.send(use_it(gem)).await, me), expected);
+    assert_eq!(store.inner.list_items(me).await.unwrap(), before);
+}
+
+/// Where he stands, his terms, his greeting and the order of his wares are from the captures.
+/// He had seven more gems and an orb.
+#[tokio::test]
+async fn novedion_sells_two_gems() {
+    let [orla, ..] = npcs::temporary();
+    let novedion = npcs::temporary().into_iter().find(|it| it.id == NOVEDION);
+    // Here he stands where players arrive.
+    let novedion = npcs::NpcRecord {
+        cell: orla.cell,
+        x: orla.x,
+        y: orla.y,
+        z: orla.z,
+        ..novedion.unwrap()
+    };
+    let test = Test::with_npcs(vec![novedion]).await;
+    test.fill(&[NewItem::new(PYREAL, 270)]).await;
+    let mut ari = play(&test).await;
+    let received = ari.send(use_it(NOVEDION)).await;
+    let shop: VendorVendorInfo = read(&events(&received, GameEvent::VendorVendorInfo as u32)[0]);
+    let profile = &shop.profile;
+    assert_eq!(profile.categories, ItemType::GEM);
+    assert_eq!((profile.min_value, profile.max_value), (0, 25_000));
+    assert_eq!((profile.buy_price, profile.sell_price), (0.9, 1.35));
+    let goods = shop.items.list.iter().map(|item| match item {
+        ItemProfile::TypeNeg1(item) => {
+            let weenie = &item.weenie_description;
+            (weenie.weenie_class_id.0, weenie.value)
+        }
+        other => panic!("{other:?}"),
+    });
+    let expected = [(ARMOR_DIAMOND, Some(200)), (SHARP_TOPAZ, Some(200))];
+    assert_eq!(goods.collect::<Vec<_>>(), expected);
+    let greeting = events(&received, GameEvent::CommunicationHearDirectSpeech as u32);
+    let greeting: CommunicationHearDirectSpeech = read(&greeting[0]);
+    assert!(
+        greeting
+            .message
+            .starts_with("Greetings.  I and my two brothers")
+    );
+
+    // 200 pyreals, and 35% more
+    ari.send(buy_from(NOVEDION, &[(0x7F00_0000, 1)])).await;
+    let items = test.store.inner.list_items(test.ari).await.unwrap();
+    let items: Vec<_> = items.iter().map(|item| (item.class, item.amount)).collect();
+    assert_eq!(items, [(ARMOR_DIAMOND, 1)]);
 }

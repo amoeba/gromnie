@@ -2,13 +2,16 @@
 //! and it takes no mana and no skill.
 //!
 //! The messages, their order, the texts and all numbers are from retail captures of January
-//! 2017, where Blackmoor's Favor was used 1,187 times.
+//! 2017, where Blackmoor's Favor was used 1,187 times, and gems that are used up 8 times.
 
 use asheron_rs::enums::{ChatFragmentType, WeenieError};
 
 use super::Connection;
-use crate::enchantments::Enchantment;
+use super::contracts::UsedUp;
+use super::examine::is_olthoi;
+use crate::enchantments::{Enchantment, Enchantments};
 use crate::items::is_item_id;
+use crate::items::moves::Inventory;
 use crate::spells::SpellEffect;
 
 impl Connection {
@@ -29,6 +32,12 @@ impl Connection {
         let Some(number) = definition.casts() else {
             return Ok(None);
         };
+        let presence = self.presence.as_ref();
+        if presence.is_some_and(|it| is_olthoi(it.heritage())) {
+            let mut outputs = self.build_status("Olthoi can't interact with that!");
+            outputs.extend(self.build_use_done(WeenieError::None));
+            return Ok(Some(outputs));
+        }
         if self.is_traded(id) {
             return Err(WeenieError::TradeItemBeingTraded);
         }
@@ -59,8 +68,12 @@ impl Connection {
 
         // The cooldown also starts for those who do something else, who get nothing for it. In
         // the captures, that was so 3 of 3 times, and ACE does the same (`WorldObject_Use.cs`).
+        // A gem that would be used up stays, which the captures don't show.
         let is_busy = self.is_busy();
-        let begun = self.change_enchantments(|enchantments, age| {
+        if is_busy && cooldown.is_none() {
+            return Err(WeenieError::YoureTooBusy);
+        }
+        let begin = |enchantments: &mut Enchantments, age| {
             let cooldown = cooldown.map(|(cooldown, seconds)| {
                 let cooldown = Enchantment::cooldown(cooldown, seconds, character_id, age);
                 enchantments.cool_down(cooldown.clone());
@@ -68,9 +81,18 @@ impl Connection {
             });
             let cast = Enchantment::cast(&spell, character_id, age);
             (cooldown, (!is_busy).then(|| enchantments.add(cast)))
-        });
-        let (cooldown, cast) = begun.await.ok_or(failed)?;
-        let mut outputs = Vec::new();
+        };
+        let is_kept = is_busy || definition.unlimited_use == Some(1);
+        let (mut used, (cooldown, cast)) = if is_kept {
+            let begun = self.change_enchantments(begin).await;
+            (None, begun.ok_or(failed)?)
+        } else {
+            let begun = self.use_up_for_spell(id, &inventory, begin).await;
+            let (used, begun) = begun.ok_or(failed)?;
+            (Some(used), begun)
+        };
+        let given = used.as_mut().map(|it| std::mem::take(&mut it.outputs));
+        let mut outputs = given.unwrap_or_default();
         if let Some(cooldown) = cooldown {
             outputs.extend(self.build_enchantment(&cooldown));
         }
@@ -82,12 +104,48 @@ impl Connection {
         let suffix = self.describe_standing(&spell, standing).await;
         let text = format!("You cast {} on yourself{suffix}", spell.name);
         outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
+        if let Some(used) = &used {
+            outputs.extend(self.build_new_burden(used));
+        }
         outputs.extend(self.build_use_done(WeenieError::None));
         let (script, strength) = (spell.script as i32, spell.intensity());
         outputs.extend(self.build_script(character_id, script, strength));
         if let Some(presence) = &self.presence {
             presence.show_effect(script, strength);
         }
+        if let Some(used) = &used {
+            outputs.extend(self.build_used_up(&used.items));
+        }
         Ok(Some(outputs))
+    }
+
+    /// Use up one of an item, and change the enchantments of the player's own character as in
+    /// `change_enchantments`. Both are stored at once. `None` if that fails.
+    async fn use_up_for_spell<T>(
+        &mut self,
+        id: u32,
+        inventory: &Inventory,
+        change: impl FnOnce(&mut Enchantments, u32) -> T,
+    ) -> Option<(UsedUp, T)> {
+        let locks = self.lock_items(None).await?;
+        let presence = self.presence.as_ref()?;
+        // A death has to be stored first, as that ends all spells.
+        if presence.has_unstored_death() {
+            return None;
+        }
+        let age = presence.age((self.now_fn)())?;
+        let old = self.stored_stats().await?;
+        let mut stats = old.clone();
+        // What the character wears has a say in how the spell gets along with others.
+        let (character_id, _) = self.actor_identity();
+        self.add_worn_spells(character_id, &mut stats);
+        let outcome = change(&mut stats.enchantments, age);
+        stats.enchantments.set_worn(Vec::new());
+        let used = self.use_up(&locks, id, inventory, [&old, &stats], None);
+        let used = used.await?;
+        if let Some(presence) = &self.presence {
+            presence.set_stats((self.now_fn)(), &stats);
+        }
+        Some((used, outcome))
     }
 }

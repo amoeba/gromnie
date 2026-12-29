@@ -155,6 +155,8 @@ pub struct Definition {
     /// How much mana a new one has for them. What's left is in `Own`. If it's a mana charge,
     /// how much it gives to other items.
     pub max_mana: Option<u32>,
+    /// The same, if a new one doesn't have all of that.
+    pub mana: Option<u32>,
     /// How much of it they use each second.
     pub mana_rate: Option<f32>,
     /// What the client shows when someone examines it.
@@ -226,7 +228,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 79] = [
+const COLUMNS: [(&str, Column); 80] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -278,6 +280,7 @@ const COLUMNS: [(&str, Column); 79] = [
     ("magic_skill", Column::OptionalNumber),
     ("magic_skill_level", Column::OptionalNumber),
     ("max_mana", Column::OptionalNumber),
+    ("mana", Column::OptionalNumber),
     ("mana_rate", Column::OptionalLength),
     ("description", Column::OptionalText),
     ("use_text", Column::OptionalText),
@@ -407,12 +410,8 @@ impl Definition {
     }
 
     /// The number of the spell that using it casts, if it's a gem.
-    ///
-    /// TODO: Those that are used up.
     pub(crate) fn casts(&self) -> Option<u16> {
-        let is_eternal = self.unlimited_use == Some(1);
-        self.spell
-            .filter(|_| self.kind == ItemType::GEM.bits() && is_eternal)
+        self.spell.filter(|_| self.kind == ItemType::GEM.bits())
     }
 
     /// The number of the cooldown that using it starts, and how many seconds that takes.
@@ -548,6 +547,7 @@ impl Definition {
             number(self.magic_skill),
             number(self.magic_skill_level),
             number(self.max_mana),
+            number(self.mana),
             length(self.mana_rate),
             self.description.as_deref().map_or("NULL".into(), quote),
             self.use_text.as_deref().map_or("NULL".into(), quote),
@@ -655,6 +655,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         magic_skill: None,
         magic_skill_level: None,
         max_mana: None,
+        mana: None,
         mana_rate: None,
         description: None,
         use_text: None,
@@ -1081,6 +1082,27 @@ pub(crate) fn temporary() -> Vec<Definition> {
             Some(1.6),
             50,
             5,
+        )
+    };
+    // A gem that casts a spell and is used up. All but its spellcraft, its mana and the text is
+    // from the captures, where the client also showed half of its mana. The rest is from ACE World,
+    // as nobody examined one.
+    let magic_gem = |class, name: &str, icon, color, spell, text: &str| Definition {
+        kind: ItemType::GEM.bits(),
+        usable: Some(Usable::SOURCE_CONTAINED.bits()),
+        target_kind: Some(ItemType::CREATURE.bits()),
+        icon_effects: Some(IconHighlight::MAGICAL.bits()),
+        hooks: Some((HookType::FLOOR | HookType::YARD).bits()),
+        spell: Some(spell),
+        spellcraft: Some(210),
+        difficulty: Some(0),
+        max_mana: Some(200),
+        mana: Some(100),
+        short_description: Some(text.into()),
+        ..colored(
+            0x1000_010B,
+            color,
+            trophy(class, name, icon, 0x0200_0179, None, 200, 10),
         )
     };
     // For casting spells, see `components`.
@@ -3383,6 +3405,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 food(BLACKMOORS_FAVOR, "Blackmoor's Favor", None, 0x4D8D, 0x0200_0179),
             )
         },
+        magic_gem(9426, "Armor Diamond", 0x13CD, 61, 2393, "A gem of armor."),
+        magic_gem(9432, "Sharp Topaz", 0x13CE, 83, 2400, "A gem of slashing protection."),
         // The text is from ACE's world data (v0.9.296), as nobody examined one in the
         // captures.
         Definition {

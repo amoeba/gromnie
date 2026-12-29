@@ -42,7 +42,7 @@ async fn spells(store: &dyn Store) -> Vec<SpellRecord> {
 #[tokio::test]
 async fn every_store_has_the_temporary_spells() {
     let memory = spells(&MemoryStore::new()).await;
-    assert_eq!(memory.len(), 93);
+    assert_eq!(memory.len(), 95);
     assert_eq!(spells(&SqliteStore::in_memory().unwrap()).await, memory);
 }
 

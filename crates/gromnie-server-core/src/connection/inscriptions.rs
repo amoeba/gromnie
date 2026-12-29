@@ -138,8 +138,9 @@ pub(super) struct Magic {
     skill: Option<(u32, u32)>,
     mana: u32,
     max_mana: u32,
-    /// How much of it they use each second.
-    rate: f32,
+    /// How much of it they use each second. `None` for spells that only work when someone uses
+    /// the item.
+    rate: Option<f32>,
 }
 
 impl Magic {
@@ -153,7 +154,7 @@ impl Magic {
             skill: definition.magic_skill.zip(definition.magic_skill_level),
             mana,
             max_mana,
-            rate: definition.mana_rate.unwrap_or(0.0),
+            rate: definition.mana_rate,
         })
     }
 }
@@ -414,8 +415,8 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some((_, seconds)) = sheet.cooldown {
         floats.push((PropertyFloat::CooldownDuration, seconds.into()));
     }
-    if let Some(magic) = &sheet.magic {
-        floats.push((PropertyFloat::ManaRate, -f64::from(magic.rate)));
+    if let Some(rate) = sheet.magic.as_ref().and_then(|magic| magic.rate) {
+        floats.push((PropertyFloat::ManaRate, -f64::from(rate)));
     }
     if sheet.charge.is_some() {
         // It gives all of its mana, and it's always gone after that.

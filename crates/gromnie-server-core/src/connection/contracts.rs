@@ -37,8 +37,10 @@ fn describe(contract: &Contract, stage: u32) -> ContractTracker {
 
 /// An item that was used up.
 pub(super) struct UsedUp {
-    /// What the client is told first: the new burden.
+    /// What the client is told first: what others gave the player in the meantime.
     pub(super) outputs: Vec<Vec<u8>>,
+    /// The new burden, for `build_new_burden`. `None` if it's the same as before.
+    burden: Option<i32>,
     /// What's left of it, for `build_used_up`.
     pub(super) items: Vec<Item>,
 }
@@ -190,7 +192,12 @@ impl Connection {
         }
         let stats = self.stored_stats().await.ok_or(failed.clone())?;
         let used = self.use_up(&locks, id, &inventory, [&stats, &stats], Some(number));
-        let UsedUp { mut outputs, items } = used.await.ok_or(failed)?;
+        let used = used.await.ok_or(failed)?;
+        let burden = self.build_new_burden(&used);
+        let UsedUp {
+            mut outputs, items, ..
+        } = used;
+        outputs.extend(burden);
         outputs.extend(self.build_new_contract(contract));
         outputs.extend(self.build_use_done(WeenieError::None));
         outputs.extend(self.build_used_up(&items));
@@ -236,15 +243,21 @@ impl Connection {
                 return None;
             }
         };
-        let (mut outputs, old) = self.settle_exchange("Use", id, inventory, &mut exchange, moved);
+        let (outputs, old) = self.settle_exchange("Use", id, inventory, &mut exchange, moved);
         let burden = self.flow.load.burden();
-        if burden != old.burden() {
-            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
-        }
         Some(UsedUp {
             outputs,
+            burden: Some(burden).filter(|it| *it != old.burden()),
             items: exchange.taken,
         })
+    }
+
+    /// Tell the client how much the character carries after that.
+    pub(super) fn build_new_burden(&mut self, used: &UsedUp) -> Vec<Vec<u8>> {
+        match used.burden {
+            Some(burden) => self.build_item_total(PropertyInt::EncumbranceVal, burden),
+            None => Vec::new(),
+        }
     }
 
     /// Tell the client that these are gone, or how many are left.

@@ -693,6 +693,44 @@ pub(crate) fn aun_akuarea() -> LooksRecord {
     }
 }
 
+/// A Lugian of the Tukal, with a body of its own.
+pub(crate) fn novedion() -> LooksRecord {
+    LooksRecord {
+        body: Some(BodyRecord {
+            kind: CreatureType::Lugian as u32,
+            icon: 0x1037,
+            setup: 0x0200_0A0B,
+            motions: 0x0900_0006,
+            sounds: 0x2000_000A,
+            scale: 1.0,
+            palette: 0x10C6,
+        }),
+        ..looks(
+            &[(0, 0, 0x10CA)],
+            &[
+                (0, 0x1BE8, 0x1BE9),
+                (0, 0x1BEF, 0x1BF0),
+                (2, 0x1BE2, 0x1BE4),
+                (5, 0x1BE2, 0x1BE4),
+                (7, 0x1BDE, 0x1BDF),
+                (7, 0x1BEB, 0x1BEC),
+                (9, 0x1BE2, 0x1BE4),
+                (12, 0x1BE2, 0x1BE4),
+            ],
+            &[
+                (0, 0x2123),
+                (2, 0x20FE),
+                (5, 0x20FE),
+                (7, 0x20FB),
+                (9, 0x2125),
+                (12, 0x2125),
+                (19, 0x01EC),
+                (20, 0x01EC),
+            ],
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -703,7 +741,7 @@ mod tests {
 
     /// What retail sent, in its order.
     #[test]
-    fn scriveners_look_as_in_retail() {
+    fn scriveners_and_the_gem_seller_look_as_in_retail() {
         let captured = [
             (
                 item_and_war(),
@@ -760,6 +798,10 @@ mod tests {
             (
                 scrivener_of_creature(),
                 "110910117E00B0020018E31F1808BF022008D40528184C045C04E40540088C064808F405D818E705A008109800FD11104C02631010F5027210105C02AC1005D803A10001D803A10009DE03590F09D6035A0F00B00B5C0F00BE0C5B0F02DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030ABF040BBD040CB7040DC2040EB8040FC3041000800E4805C60401BE0409B904003312025412065512031112071012047D18087F1800",
+            ),
+            (
+                novedion(),
+                "11010808C610CA10000000E81BE91B00EF1BF01B02E21BE41B05E21BE41B07EB1BEC1B07DE1BDF1B09E21BE41B0CE21BE41B00232102FE2005FE2007FB200925210C252113EC0114EC010000",
             ),
         ];
         for (looks, captured) in captured {
