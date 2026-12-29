@@ -18,7 +18,7 @@ start it with the public key from the site:
 gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
 ```
 
-It only finds out who someone is. Which accounts are theirs is up to the game servers: a player can
+Which accounts are theirs is up to the game servers: a player can
 have many on each, and a server gives an account to whoever created it.
 
 ## How it works
@@ -28,9 +28,9 @@ Signing in:
 1. The launcher makes a secret and listens on a port of the player's computer. It opens
    `/sign-in?port=PORT&challenge=HASH`, where the hash is the SHA-256 of the secret, as base64url
    without padding.
-2. The player types their handle and signs in at their own provider. The service only asks for
-   their identity, and can't read or write anything of theirs. [Testers](#character-sheets) are
-   also asked if it can write their character records.
+2. The player types their handle and signs in at their own provider. Without the tick for
+   their characters, the service only asks for their identity, and can't read or write anything of
+   theirs. With it, it can also write their [character records](#character-sheets).
 3. The browser goes to `http://127.0.0.1:PORT/?code=CODE`, or `?error=refused` or
    `?error=failed`. If the player ticked that they started this on another computer, the page shows
    the code, such as `K7QM-4XWP`, and they type it into the launcher. Launchers can tick that
@@ -54,6 +54,10 @@ password. Signing out at the provider doesn't end it.
 
 `/servers` lists the servers as JSON.
 
+Players can also sign in on the site itself, at `/sign-in` without anything else. Their browser
+then gets a cookie, which can't get tickets, and a launcher's session can't open their account
+page.
+
 ## Servers
 
 They're in [`servers.json`](servers.json). To add one, choose an ID that nobody else has, such as
@@ -65,14 +69,28 @@ All servers share the key, but a ticket only counts on the server that it names.
 ## Character sheets
 
 A game server can send the sheet of each linked character when it leaves the world, and now and then
-before that, signed with a key
-of its own. If the player allowed it, the service writes the record to their repository and shows it
-at `/servers/ID/characters/NAME`. If not, it keeps nothing of it.
+before that, signed with a key of its own. If the player allowed it when they signed in, the
+service puts the record where they chose. If not, it keeps nothing of it.
 
-**Only testers are asked for that so far,** because players can't choose yet which characters are
-public. The last sign-in counts: whoever unticks "Publish my characters" then isn't published anymore, and
-their pages are gone. Their records stay in their repository until they delete them. The
-variable `TESTERS` has their DIDs, with spaces between them.
+Players choose that for each character, and for new ones, at `/account`:
+
+- **Public**, the default: the record is in their public repository. It's shown at
+  `/servers/ID/characters/NAME`.
+- **Private**: it's in a [space](https://atproto.com/specs/space) of theirs, with the type
+  `net.treestats.ac.private`. Only they can see it at `/account`. It isn't encrypted: the
+  operators of their provider, of the game server and of this service can read it.
+- **Not uploaded**: the service only keeps the name, so that they can choose something else later.
+
+If they change that, the record moves at once, and the old one is deleted. Others can have copied a
+public one before. If their provider can't be reached, it isn't shown here anymore, and the rest
+happens when they save again or the next sheet arrives.
+
+Not every provider has spaces yet. Those leave them out of what they allow, and then nothing
+private is uploaded, and nothing is made public instead.
+
+**Stopping:** "Delete everything" deletes all records that the service wrote, and ends its
+permission. The last sign-in also counts: without the tick, the service stops writing records and
+showing characters, but those at the provider stay.
 
 To let a server send sheets, make a key with `gromnie-server make-record-key FILE`, and add the public
 one to `servers.json` as `record_key`. The server then starts with these:
@@ -113,12 +131,14 @@ trusts this service. If they're lost, delete the file: the service makes new one
 starts, and each operator needs the new public key.
 
 **Sessions** are in `sessions.db` there: the DID, a hash of what the launcher has, and when it was last
-used. If that's lost, everyone has to sign in again. Deleting it signs everyone out.
+used. If that's lost, everyone has to sign in again. Deleting it signs everyone out. `visits.db`
+is the same for browsers.
 
-**Published characters** are in `characters.db` there, along with what lets the service write the
-records of testers. Together with the private keys, whoever has it can write their character records,
-but nothing else of theirs. If it's lost, the records stay, but the pages are gone until testers
-sign in again and their characters' next sheets arrive. That's when they leave the world, or within
-4 hours.
+**Characters** are in `characters.db` there: what players chose, the newest sheets, also the
+private ones, and what lets the service write their records. Together with the private keys,
+whoever has it can read and write those, but nothing else of theirs. If it's lost, the records
+stay, but the service doesn't know of them or of what players chose until they sign in again and
+their characters' next sheets arrive. That's when they leave the world, or within 4 hours. **New
+sheets are then public again,** also those of characters that were private.
 
 Logins that aren't done yet are only in memory, so a deploy ends them.

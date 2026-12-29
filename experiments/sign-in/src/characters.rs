@@ -1,4 +1,4 @@
-//! Whose characters this service publishes, and what it published.
+//! What players allowed and chose, and the sheets of their characters.
 
 use std::{
     collections::HashMap,
@@ -7,9 +7,11 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gromnie_server_core::sheets::Sheet;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Params};
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 
 use crate::{oauth::Grant, sessions::open_private};
@@ -20,16 +22,82 @@ pub struct Characters {
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-pub struct Published {
-    /// The DID of whose character it is.
-    pub did: String,
+/// Where the player wants the sheet of a character.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// In their repository, for everyone to read, and shown here.
+    #[default]
+    Public,
+    /// In a space of theirs. Only they, their provider and this service can read it.
+    Private,
+    Nowhere,
+}
+
+impl Place {
+    pub const ALL: [Self; 3] = [Self::Public, Self::Private, Self::Nowhere];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+            Self::Nowhere => "nowhere",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.name() == name)
+    }
+}
+
+/// A character that a server sent the sheet of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Character {
     /// The `id` of the server.
     pub server: String,
-    /// In seconds since 1970.
+    pub id: u32,
+    pub name: String,
+    /// When the newest sheet is from, in seconds since 1970.
     pub snapshot: u64,
-    /// Where the record is.
-    pub address: String,
-    pub sheet: Sheet,
+    /// The newest one, unless it's for nowhere.
+    pub record: Option<Value>,
+    pub place: Place,
+    /// Whether that record is in its place.
+    pub is_saved: bool,
+    /// Where records of it can be, also those that should be gone.
+    pub traces: Vec<Place>,
+}
+
+impl Character {
+    pub fn new(server: &str, sheet: &Sheet, place: Place) -> Self {
+        Self {
+            server: server.into(),
+            id: sheet.character_id,
+            name: sheet.name.clone(),
+            snapshot: 0,
+            record: None,
+            place,
+            is_saved: false,
+            traces: vec![],
+        }
+    }
+
+    fn leaves_traces(&self) -> [bool; 2] {
+        [Place::Public, Place::Private].map(|it| self.traces.contains(&it))
+    }
+
+    pub fn sheet(&self) -> Result<Option<Sheet>> {
+        let sheet = self.record.as_ref().map(Sheet::deserialize);
+        Ok(sheet.transpose()?)
+    }
+}
+
+/// What someone who signed in on this site chose.
+#[derive(Default)]
+pub struct Player {
+    /// What they typed when they signed in, if that was a handle.
+    pub handle: Option<String>,
+    /// Where the sheets of new characters go.
+    pub new: Place,
 }
 
 /// Nothing in here can be left half done by a panic.
@@ -51,8 +119,9 @@ impl Characters {
         database.busy_timeout(Duration::from_secs(5))?;
         // Names aren't unique, as a server can start over without its old characters.
         database.execute_batch(
-            "CREATE TABLE IF NOT EXISTS grants (did TEXT PRIMARY KEY, refresh_token TEXT NOT NULL, dpop_key TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS characters (server TEXT NOT NULL, did TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE, snapshot INTEGER NOT NULL, address TEXT NOT NULL, sheet TEXT NOT NULL, PRIMARY KEY (server, did, id));
+            "CREATE TABLE IF NOT EXISTS grants (did TEXT PRIMARY KEY, refresh_token TEXT NOT NULL, dpop_key TEXT NOT NULL, private INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS players (did TEXT PRIMARY KEY, handle TEXT, new TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS characters (server TEXT NOT NULL, did TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE, snapshot INTEGER NOT NULL, record TEXT NOT NULL, place TEXT NOT NULL, is_saved INTEGER NOT NULL, is_public INTEGER NOT NULL, is_private INTEGER NOT NULL, PRIMARY KEY (server, did, id));
              CREATE INDEX IF NOT EXISTS characters_by_name ON characters (server, name);",
         )?;
         Ok(Self {
@@ -74,85 +143,149 @@ impl Characters {
     }
 
     pub fn allow(&self, did: &str, grant: &Grant) -> Result<()> {
-        let sql =
-            "INSERT OR REPLACE INTO grants (did, refresh_token, dpop_key) VALUES (?1, ?2, ?3)";
-        let row = (did, &grant.refresh_token, &grant.dpop_key);
+        let sql = "INSERT OR REPLACE INTO grants (did, refresh_token, dpop_key, private) VALUES (?1, ?2, ?3, ?4)";
+        let row = (did, &grant.refresh_token, &grant.dpop_key, grant.private);
         lock(&self.database).execute(sql, row)?;
         Ok(())
     }
 
     /// `None` if this may not publish their characters.
     pub fn grant(&self, did: &str) -> Result<Option<Grant>> {
-        let sql = "SELECT refresh_token, dpop_key FROM grants WHERE did = ?1";
+        let sql = "SELECT refresh_token, dpop_key, private FROM grants WHERE did = ?1";
         let database = lock(&self.database);
         let grant = database.query_row(sql, [did], |row| {
             Ok(Grant {
                 refresh_token: row.get(0)?,
                 dpop_key: row.get(1)?,
+                private: row.get(2)?,
             })
         });
         Ok(grant.optional()?)
     }
 
-    /// Stop publishing someone's characters, and forget them. This only keeps when their last
-    /// sheets were from, so that nobody can send those again if this is allowed later.
+    /// Stop publishing someone's characters, and forget what's on their sheets. This keeps
+    /// what they chose and which records can be left, in case they allow it again. It also
+    /// keeps when the last sheets were from, so that nobody can send those again then.
     pub fn forbid(&self, did: &str) -> Result<()> {
         let mut database = lock(&self.database);
         let change = database.transaction()?;
         change.execute("DELETE FROM grants WHERE did = ?1", [did])?;
-        let forget = "UPDATE characters SET name = '', address = '', sheet = '' WHERE did = ?1";
+        let forget =
+            "UPDATE characters SET name = '', record = '', is_saved = FALSE WHERE did = ?1";
         change.execute(forget, [did])?;
         Ok(change.commit()?)
     }
 
-    /// When the published sheet of a character is from, if there's one.
-    pub fn snapshot(&self, server: &str, did: &str, id: u32) -> Result<Option<u64>> {
-        let sql = "SELECT snapshot FROM characters WHERE server = ?1 AND did = ?2 AND id = ?3";
+    pub fn player(&self, did: &str) -> Result<Player> {
+        let sql = "SELECT handle, new FROM players WHERE did = ?1";
         let database = lock(&self.database);
-        let found = database.query_row(sql, (server, did, id), |row| row.get::<_, i64>(0));
-        Ok(found.optional()?.map(TryInto::try_into).transpose()?)
+        let found = database.query_row(sql, [did], |row| {
+            let new: String = row.get(1)?;
+            Ok((row.get(0)?, new))
+        });
+        let Some((handle, new)) = found.optional()? else {
+            return Ok(Player::default());
+        };
+        let new = Place::from_name(&new).context("no such place")?;
+        Ok(Player { handle, new })
     }
 
-    pub fn add(&self, published: &Published) -> Result<()> {
-        let sql = "INSERT OR REPLACE INTO characters (server, did, id, name, snapshot, address, sheet) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-        let Published {
-            did,
-            server,
-            snapshot,
-            address,
-            sheet,
-        } = published;
+    pub fn save_player(&self, did: &str, player: &Player) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO players (did, handle, new) VALUES (?1, ?2, ?3)";
+        let row = (did, &player.handle, player.new.name());
+        lock(&self.database).execute(sql, row)?;
+        Ok(())
+    }
+
+    /// Those of a player, by name.
+    pub fn of(&self, did: &str) -> Result<Vec<Character>> {
+        let found = self.select("did = ?1 ORDER BY server, name, id", [did])?;
+        Ok(found.into_iter().map(|(_, it)| it).collect())
+    }
+
+    pub fn get(&self, server: &str, did: &str, id: u32) -> Result<Option<Character>> {
+        let wanted = "server = ?1 AND did = ?2 AND id = ?3";
+        let found = self.select(wanted, (server, did, id))?.pop();
+        Ok(found.map(|(_, it)| it))
+    }
+
+    /// Only keep where records of a character can be.
+    pub fn mark(&self, did: &str, character: &Character) -> Result<()> {
+        let sql = "UPDATE characters SET is_public = ?4, is_private = ?5 WHERE server = ?1 AND did = ?2 AND id = ?3";
+        let it = character;
+        let [public, private] = it.leaves_traces();
+        let row = (&it.server, did, it.id, public, private);
+        lock(&self.database).execute(sql, row)?;
+        Ok(())
+    }
+
+    /// Change where the player wants the sheet of a character.
+    pub fn move_to(&self, did: &str, server: &str, id: u32, place: Place) -> Result<()> {
+        let sql = "UPDATE characters SET place = ?4, is_saved = FALSE WHERE server = ?1 AND did = ?2 AND id = ?3 AND place <> ?4";
+        let row = (server, did, id, place.name());
+        lock(&self.database).execute(sql, row)?;
+        Ok(())
+    }
+
+    pub fn save(&self, did: &str, character: &Character) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO characters (server, did, id, name, snapshot, record, place, is_saved, is_public, is_private) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+        let it = character;
+        let [public, private] = it.leaves_traces();
+        let record = it.record.as_ref().map(Value::to_string);
         let row = (
-            server,
+            &it.server,
             did,
-            sheet.character_id,
-            &sheet.name,
-            i64::try_from(*snapshot)?,
-            address,
-            serde_json::to_string(sheet)?,
+            it.id,
+            &it.name,
+            i64::try_from(it.snapshot)?,
+            record.unwrap_or_default(),
+            it.place.name(),
+            it.is_saved,
+            public,
+            private,
         );
         lock(&self.database).execute(sql, row)?;
         Ok(())
     }
 
-    /// The newest with this name, in any case.
-    pub fn find(&self, server: &str, name: &str) -> Result<Option<Published>> {
-        let sql = "SELECT did, snapshot, address, sheet FROM characters WHERE server = ?1 AND name = ?2 AND sheet <> '' ORDER BY snapshot DESC LIMIT 1";
+    /// The newest public one with this name, in any case, and whose it is.
+    pub fn find(&self, server: &str, name: &str) -> Result<Option<(String, Character)>> {
+        let wanted = "server = ?1 AND name = ?2 AND place = 'public' AND record <> '' ORDER BY snapshot DESC LIMIT 1";
+        Ok(self.select(wanted, (server, name))?.pop())
+    }
+
+    fn select(&self, wanted: &str, values: impl Params) -> Result<Vec<(String, Character)>> {
+        let sql = format!(
+            "SELECT did, server, id, name, snapshot, record, place, is_saved, is_public, is_private FROM characters WHERE {wanted}"
+        );
         let database = lock(&self.database);
-        let found = database.query_row(sql, (server, name), |row| {
-            let columns: (String, i64, String, String) =
-                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
-            Ok(columns)
-        });
-        let Some((did, snapshot, address, sheet)) = found.optional()? else {
-            return Ok(None);
-        };
-        Ok(Some(Published {
-            did,
-            server: server.into(),
-            snapshot: snapshot.try_into()?,
-            address,
-            sheet: serde_json::from_str(&sheet)?,
-        }))
+        let mut query = database.prepare(&sql)?;
+        let mut rows = query.query(values)?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            let [record, place]: [String; 2] = [row.get(5)?, row.get(6)?];
+            let mut traces = vec![];
+            for (column, place) in [(8, Place::Public), (9, Place::Private)] {
+                if row.get(column)? {
+                    traces.push(place);
+                }
+            }
+            let character = Character {
+                server: row.get(1)?,
+                id: row.get(2)?,
+                name: row.get(3)?,
+                snapshot: row.get::<_, i64>(4)?.try_into()?,
+                record: if record.is_empty() {
+                    None
+                } else {
+                    Some(serde_json::from_str(&record)?)
+                },
+                place: Place::from_name(&place).context("no such place")?,
+                is_saved: row.get(7)?,
+                traces,
+            };
+            found.push((row.get(0)?, character));
+        }
+        Ok(found)
     }
 }

@@ -1,8 +1,8 @@
 //! Publishes the sheets of characters.
 //!
 //! A game server signs a sheet when a character leaves the world, and now and then while it
-//! stays, and sends it here. If the player allowed it, this writes the record to their
-//! repository, and shows the sheet. Otherwise it keeps nothing of it.
+//! stays, and sends it here. If the player allowed it, this writes the record to where they
+//! chose, and shows the sheet if that's public. Otherwise it keeps nothing of it.
 
 use std::sync::Arc;
 
@@ -14,15 +14,15 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use chrono::DateTime;
-use gromnie_server_sheets::{Checked, KEY_ID, Submission};
+use gromnie_server_sheets::{COLLECTION, Checked, KEY_ID, Submission, record_key};
 use serde_json::{Value, json};
 
 use crate::{
-    App, Shared, broken,
-    characters::Published,
+    App, Shared, broken, broken_page,
+    characters::{Character, Characters, Place},
     error,
-    oauth::{Grant, NotRenewed, SignIn, kind},
-    pages, refuse,
+    oauth::{Access, Grant, NotRenewed, SignIn, kind},
+    pages, refuse, servers,
     sessions::now,
 };
 
@@ -56,22 +56,33 @@ pub async fn character<S: SignIn>(
     State(app): Shared<S>,
     Path((id, name)): Path<(String, String)>,
 ) -> Response {
-    let found = match app.characters.find(&id, &name) {
+    let found = app.characters.find(&id, &name);
+    let found = found.and_then(|found| {
+        let Some((did, character)) = found else {
+            return Ok(None);
+        };
+        Ok(character.sheet()?.map(|sheet| (did, character, sheet)))
+    });
+    let found = match found {
         Ok(found) => found,
-        Err(err) => {
-            eprintln!("couldn't find a character: {err}");
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "Something is broken.");
-        }
+        Err(err) => return broken_page("find a character", &err),
     };
     let server = app.servers.iter().find(|it| it.id == id);
-    let (Some(it), Some(server)) = (found, server) else {
+    let (Some((did, character, sheet)), Some(server)) = (found, server) else {
         let why = "There's no public character with that name on this server.";
         return error(StatusCode::NOT_FOUND, why);
     };
-    let day = i64::try_from(it.snapshot).ok();
-    let day = day.and_then(|it| DateTime::from_timestamp(it, 0));
-    let day = day.map_or(String::new(), |it| it.date_naive().to_string());
-    Html(pages::character(server, &it.sheet, &it.address, &day)).into_response()
+    let rkey = record_key(&server.did(&app.host), character.id);
+    let address = format!("at://{did}/{COLLECTION}/{rkey}");
+    let day = day(character.snapshot);
+    Html(pages::character(&server.name, &sheet, Some(&address), &day)).into_response()
+}
+
+/// Such as 2026-12-29.
+pub fn day(snapshot: u64) -> String {
+    let time = i64::try_from(snapshot).ok();
+    let time = time.and_then(|it| DateTime::from_timestamp(it, 0));
+    time.map_or(String::new(), |it| it.date_naive().to_string())
 }
 
 /// Keep what someone who just signed in allowed, in place of what they did before.
@@ -87,12 +98,125 @@ pub async fn replace_grant<S: SignIn>(
         Some(grant) => characters.allow(did, &grant)?,
         None => characters.forbid(did)?,
     }
-    if let Some(old) = old {
-        // The player doesn't have to wait for that.
-        let (app, did) = (app.clone(), did.to_owned());
-        tokio::spawn(async move { app.sign_in.end(&did, &old).await });
+    // The player doesn't have to wait for that.
+    let (app, did) = (app.clone(), did.to_owned());
+    tokio::spawn(async move {
+        if let Some(old) = old {
+            app.sign_in.end(&did, &old).await;
+        }
+        // Something can be left from an earlier grant.
+        let _lock = app.characters.lock(&did).await;
+        if let Err(Unsettled::Broken(err)) = settle_all(&app, &did).await {
+            eprintln!("couldn't settle characters: {err}");
+        }
+    });
+    Ok(())
+}
+
+pub enum Unsettled {
+    /// The player's provider says that the grant is over.
+    Over,
+    /// The provider can't be reached, or refused something.
+    Unreachable,
+    Broken(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Unsettled {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Broken(err)
+    }
+}
+
+/// Bring all records of a player to where they want them. Hold their lock meanwhile.
+pub async fn settle_all<S: SignIn>(app: &App<S>, did: &str) -> Result<(), Unsettled> {
+    let mut hand = Hand::new(app, did);
+    for character in app.characters.of(did)? {
+        hand.settle(character).await?;
     }
     Ok(())
+}
+
+/// Changes the records of a player, with one renewal of the grant at most.
+struct Hand<'a, S: SignIn> {
+    app: &'a App<S>,
+    did: &'a str,
+    access: Option<Access>,
+}
+
+impl<'a, S: SignIn> Hand<'a, S> {
+    fn new(app: &'a App<S>, did: &'a str) -> Self {
+        let access = None;
+        Self { app, did, access }
+    }
+
+    async fn access(&mut self, grant: &Grant) -> Result<&Access, Unsettled> {
+        let (did, characters) = (self.did, &self.app.characters);
+        let access = match self.access.take() {
+            Some(access) => access,
+            None => match self.app.sign_in.renew(did, grant).await {
+                Ok((next, access)) => {
+                    characters.allow(did, &next)?;
+                    access
+                }
+                Err(NotRenewed::Over) => {
+                    characters.forbid(did)?;
+                    return Err(Unsettled::Over);
+                }
+                Err(NotRenewed::Failed(err)) => {
+                    eprintln!("couldn't renew a grant: {}", kind(&err));
+                    return Err(Unsettled::Unreachable);
+                }
+            },
+        };
+        Ok(self.access.insert(access))
+    }
+
+    /// Bring the record of a character to where the player wants it, and delete it elsewhere.
+    /// Only keeps `character` if that worked, but always remembers where records can be.
+    async fn settle(&mut self, mut character: Character) -> Result<(), Unsettled> {
+        let (app, did) = (self.app, self.did);
+        let characters = &app.characters;
+        let Some(grant) = characters.grant(did)? else {
+            return Err(Unsettled::Over);
+        };
+        let place = match character.place {
+            // Never in public instead.
+            Place::Private if !grant.private => Place::Nowhere,
+            place => place,
+        };
+        let rkey = record_key(&servers::did(&app.host, &character.server), character.id);
+
+        for old in character.traces.clone() {
+            if old == place {
+                continue;
+            }
+            let access = self.access(&grant).await?;
+            let deleted = app.sign_in.delete(access, old, &rkey).await;
+            deleted.map_err(|err| unreachable("delete", &err))?;
+            character.traces.retain(|it| *it != old);
+            characters.mark(did, &character)?;
+        }
+        if place == Place::Nowhere {
+            character.record = None;
+        } else if let Some(record) = character.record.take_if(|_| !character.is_saved) {
+            let access = self.access(&grant).await?;
+            // It can be there even if the answer doesn't arrive.
+            if !character.traces.contains(&place) {
+                character.traces.push(place);
+            }
+            characters.mark(did, &character)?;
+            let written = app.sign_in.write(access, place, &rkey, &record).await;
+            written.map_err(|err| unreachable("write", &err))?;
+            character.record = Some(record);
+            character.is_saved = true;
+        }
+        Ok(characters.save(did, &character)?)
+    }
+}
+
+fn unreachable(what: &str, err: &anyhow::Error) -> Unsettled {
+    eprintln!("couldn't {what} a record: {}", kind(err));
+    Unsettled::Unreachable
 }
 
 /// Take a sheet from a game server. The signature shows that it's from there.
@@ -129,63 +253,50 @@ async fn publish<S: SignIn>(
     Submission { did, record }: Submission,
     checked: Checked,
 ) -> Response {
-    let Checked {
-        sheet,
-        snapshot,
-        rkey,
-    } = checked;
-    let characters = &app.characters;
-    let _lock = characters.lock(&did).await;
-    let grant = match characters.grant(&did) {
-        Ok(Some(grant)) => grant,
-        // The server doesn't have to know who allowed this.
-        Ok(None) => return StatusCode::NO_CONTENT.into_response(),
-        Err(err) => return broken("find a grant", &err),
+    let _lock = app.characters.lock(&did).await;
+    let done = async {
+        let Some(character) = renewed(&app.characters, &server, &did, record, &checked)? else {
+            return Ok(());
+        };
+        Hand::new(&app, &did).settle(character).await
     };
-    match characters.snapshot(&server, &did, sheet.character_id) {
+    match done.await {
+        // The server doesn't have to know who allowed this, or what they chose.
+        Ok(()) | Err(Unsettled::Over) => StatusCode::NO_CONTENT.into_response(),
+        Err(Unsettled::Unreachable) => {
+            let why = "the player's provider didn't take it";
+            refuse(StatusCode::BAD_GATEWAY, why)
+        }
+        Err(Unsettled::Broken(err)) => broken("publish a sheet", &err),
+    }
+}
+
+/// The character with its new sheet, unless the player didn't allow this, or it isn't new.
+fn renewed(
+    characters: &Characters,
+    server: &str,
+    did: &str,
+    record: Value,
+    checked: &Checked,
+) -> Result<Option<Character>> {
+    if characters.grant(did)?.is_none() {
+        return Ok(None);
+    }
+    let sheet = &checked.sheet;
+    let mut character = match characters.get(server, did, sheet.character_id)? {
         // Someone sent it again, or an old one. Anyone can, as they're public.
-        Ok(Some(newest)) if newest >= snapshot => return StatusCode::NO_CONTENT.into_response(),
-        Ok(_) => {}
-        Err(err) => return broken("find a character", &err),
-    }
-    let unreachable = || {
-        let why = "the player's provider didn't take it";
-        refuse(StatusCode::BAD_GATEWAY, why)
-    };
-    let access = match app.sign_in.renew(&did, &grant).await {
-        Ok((next, access)) => {
-            if let Err(err) = characters.allow(&did, &next) {
-                return broken("keep a grant", &err);
-            }
-            access
-        }
-        Err(NotRenewed::Over) => {
-            return match characters.forbid(&did) {
-                Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                Err(err) => broken("forget a grant", &err),
-            };
-        }
-        Err(NotRenewed::Failed(err)) => {
-            eprintln!("couldn't renew a grant: {}", kind(&err));
-            return unreachable();
+        Some(known) if known.snapshot >= checked.snapshot => return Ok(None),
+        Some(known) => known,
+        None => {
+            let place = characters.player(did)?.new;
+            let new = Character::new(server, sheet, place);
+            characters.save(did, &new)?;
+            new
         }
     };
-    let address = match app.sign_in.write(&access, &rkey, record).await {
-        Ok(address) => address,
-        Err(err) => {
-            eprintln!("couldn't write a record: {}", kind(&err));
-            return unreachable();
-        }
-    };
-    let published = Published {
-        did,
-        server,
-        snapshot,
-        address,
-        sheet,
-    };
-    match characters.add(&published) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => broken("keep a sheet", &err),
-    }
+    character.name.clone_from(&sheet.name);
+    character.snapshot = checked.snapshot;
+    character.record = Some(record);
+    character.is_saved = false;
+    Ok(Some(character))
 }

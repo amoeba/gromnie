@@ -1,4 +1,5 @@
-//! Who has signed in on which launcher, so that it can get tickets without the browser.
+//! Who has signed in on which launcher, so that it can get tickets without the browser, or in
+//! which browser.
 //!
 //! This keeps the DID, a hash of what the launcher has, and when it was last used. Nothing
 //! here lets anyone do anything with the player's identity elsewhere.
@@ -16,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 /// How long a session lasts after it was last used.
-const UNUSED_DAYS: u64 = 90;
+pub const UNUSED_DAYS: u64 = 90;
 
 pub struct Sessions(Mutex<Connection>);
 

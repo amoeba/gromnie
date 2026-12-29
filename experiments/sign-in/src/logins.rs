@@ -63,7 +63,8 @@ struct Timed<T> {
 }
 
 pub struct Started<F> {
-    pub request: Request,
+    /// `None` if they sign in on this site itself.
+    pub request: Option<Request>,
     pub handle: Option<String>,
     /// What the provider's answer needs.
     pub flow: F,
