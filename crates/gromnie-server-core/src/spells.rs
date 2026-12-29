@@ -89,13 +89,15 @@ pub struct SpellRecord {
     /// For how many seconds.
     pub lasts: u32,
     /// What it changes, as in `EnchantmentTypeFlags`. For a skill, `stat_key` is its
-    /// number, for an attribute that of `AttributeId`, for the damage of a weapon, that of
-    /// `PropertyInt::WeaponAuraDamage`, and for a resistance, how fast health comes back or
-    /// how much experience someone earns, that of `PropertyFloat`.
+    /// number, for an attribute that of `AttributeId`, for the damage and the speed of a weapon,
+    /// that of `PropertyInt`, such as `WeaponAuraDamage`, and for what a weapon adds to attacks
+    /// and Melee Defense, a resistance, how fast health comes back or how much experience someone
+    /// earns, that of `PropertyFloat`.
     pub stat: u32,
     pub stat_key: u32,
     /// How much it adds, or takes if it's below 0. Or what it multiplies by. For experience,
-    /// 0.04 is 4% more.
+    /// attacks and Melee Defense, 0.04 is 4% more. For the speed of a weapon, it's how much time
+    /// it takes off.
     pub points: f32,
 }
 
@@ -110,7 +112,7 @@ pub(crate) enum SpellEffect {
     DrainHealth = 3,
     /// Throws a bolt that hurts someone else.
     Bolt = 4,
-    /// Changes one of the caster's skills or attributes, the damage of their weapons, their
+    /// Changes one of the caster's skills or attributes, their weapons, their
     /// armor, what one kind of damage does to them, or how fast their health comes back, for
     /// some time.
     EnchantSelf = 5,
@@ -149,6 +151,7 @@ pub(crate) const LAST_EFFECT: u32 = SpellEffect::SummonSecondPortal as u32;
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
 /// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
+/// `EnchantUpOrange`, `EnchantUpYellow`, `EnchantUpGreen`,
 /// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red`, `SwapHealth_Yellow_To_Blue` and
 /// `EnchantUpWhite` in
 /// ACE's `PlayScript`. asheron-rs has no names for these.
@@ -172,6 +175,9 @@ const SHIELD_DOWN_RED: u32 = 0x2C;
 const SHIELD_UP_GREY: u32 = 0x37;
 const SHIELD_DOWN_GREY: u32 = 0x38;
 const ENCHANT_UP_RED: u32 = 0x39;
+const ENCHANT_UP_ORANGE: u32 = 0x3B;
+const ENCHANT_UP_YELLOW: u32 = 0x3D;
+const ENCHANT_UP_GREEN: u32 = 0x3F;
 const HEALTH_TO_MANA: u32 = 0x4A;
 const STAMINA_TO_HEALTH: u32 = 0x4B;
 const STAMINA_TO_MANA: u32 = 0x4C;
@@ -490,13 +496,14 @@ impl Spellbook {
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
 /// items have the others, but players can cast Focus Self II too. Flame Bolt, Focus Self and
-/// Imperil Other are the examples for all higher levels. No scroll teaches the last of these at
-/// level VIII, see `items::definitions`. The ties and recalls have no level in their names, but take
+/// Imperil Other are the examples for all higher levels, and Aura of Blood Drinker Self at levels II
+/// to IV for spells on weapons. No scroll teaches Imperil Other at level VIII, see
+/// `items::definitions`. The ties and recalls have no level in their names, but take
 /// what those of level III take. Those that summon portals at levels I, II and III take what others
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 76] {
+pub fn temporary() -> [SpellRecord; 82] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -580,6 +587,12 @@ pub fn temporary() -> [SpellRecord; 76] {
         (1637, "Summon Primary Portal III", Item, Trained),
         (2649, "Summon Secondary Portal II", Item, Trained),
         (2650, "Summon Secondary Portal III", Item, Trained),
+        (1587, "Aura of Heart Seeker Self I", Item, Trained),
+        (1599, "Aura of Defender Self I", Item, Trained),
+        (49, "Aura of Swift Killer Self I", Item, Trained),
+        (1612, "Aura of Blood Drinker Self II", Item, Trained),
+        (1613, "Aura of Blood Drinker Self III", Item, Trained),
+        (1614, "Aura of Blood Drinker Self IV", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -605,9 +618,9 @@ pub fn temporary() -> [SpellRecord; 76] {
 /// streak or an arc in the captures, those of
 /// Invulnerability Self I, Focus Self I and Willpower Self I from 30 other spells of level I
 /// on the caster, and those of
-/// Imperil Other I from about 200 spells with the same gesture. Aura of Blood Drinker Self I
-/// has the gesture and the times of Invulnerability Self I, which the one cast of it in the
-/// captures fits: 0.44 and 1.06. Revitalize Self I and the three that turn one vital into
+/// Imperil Other I from about 200 spells with the same gesture. The auras for weapons have the
+/// gesture and the times of Invulnerability Self I, which the casts of them in the captures
+/// fit: 0.42 to 0.45 at level I. What they change is from the captured enchantments. Revitalize Self I and the three that turn one vital into
 /// another have those of Heal Self I, which fits 668 casts: 0.37 or 0.38, then 1.15 to 1.24.
 /// It also fits Regeneration Self, which has the same gesture. Those of Armor Self I and Fire
 /// Protection Self I are from about 80 spells of any level with their gesture, and those of
@@ -714,6 +727,58 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             };
             of_level(level, spell)
         };
+    // What the auras for the caster's weapons have in common. What each changes (`stat`,
+    // `stat_key` and `points`) is from `on_weapon_factor` or `on_weapon_number`.
+    let on_weapons = |words: &str, category: SpellCategory, script, spell| SpellRecord {
+        effect: EnchantSelf as u32,
+        mana: 10,
+        loss: 0.01,
+        power: 1,
+        words: words.into(),
+        gesture: Command::MagicSelfHead as u32,
+        lands: 0.45,
+        recovers: 1.08,
+        script,
+        category: category as u16,
+        lasts: 1800,
+        ..spell
+    };
+    let on_weapon_factor = |key: PropertyFloat, spell| SpellRecord {
+        stat: (EnchantmentTypeFlags::FLOAT
+            | EnchantmentTypeFlags::SINGLE_STAT
+            | EnchantmentTypeFlags::ADDITIVE
+            | EnchantmentTypeFlags::BENEFICIAL)
+            .bits(),
+        stat_key: key as u32,
+        points: 0.03,
+        ..spell
+    };
+    let on_weapon_number = |key: PropertyInt, points, spell| SpellRecord {
+        stat: (EnchantmentTypeFlags::INT
+            | EnchantmentTypeFlags::SINGLE_STAT
+            | EnchantmentTypeFlags::ADDITIVE
+            | EnchantmentTypeFlags::BENEFICIAL)
+            .bits(),
+        stat_key: key as u32,
+        points,
+        ..spell
+    };
+    let blood_drinker = |points, spell| {
+        let category = SpellCategory::DamageRaising;
+        let spell = on_weapons("Malar Aeril", category, ENCHANT_UP_RED, spell);
+        SpellRecord {
+            loss: 0.0, // Also in the client's table
+            ..on_weapon_number(PropertyInt::WeaponAuraDamage, points, spell)
+        }
+    };
+    let harder_blood_drinker = |level, [mana, power]: [u32; 2], points| {
+        let spell = SpellRecord {
+            mana,
+            power,
+            ..blood_drinker(points, spell.clone())
+        };
+        of_level(level, spell)
+    };
     let on_attribute =
         |attribute: AttributeId, category: SpellCategory, words: &str, script, spell| SpellRecord {
             effect: EnchantSelf as u32,
@@ -1140,26 +1205,42 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             ATTRIBUTE_UP_BLUE,
             spell,
         ),
-        BLOOD_DRINKER => SpellRecord {
-            effect: EnchantSelf as u32,
-            mana: 10,
+        BLOOD_DRINKER => blood_drinker(2.0, spell),
+        1612 => harder_blood_drinker(2, [20, 50], 4.0),
+        1613 => harder_blood_drinker(3, [30, 100], 8.0),
+        1614 => harder_blood_drinker(4, [40, 150], 12.0),
+        // Its scroll and the client's text say 2.5%, but in the captures, clients got 0.03.
+        1587 => on_weapon_factor(
+            PropertyFloat::WeaponAuraOffense,
+            on_weapons(
+                "Malar Aereth",
+                SpellCategory::AttackModRaising,
+                ENCHANT_UP_ORANGE,
+                spell,
+            ),
+        ),
+        1599 => on_weapon_factor(
+            PropertyFloat::WeaponAuraDefense,
+            on_weapons(
+                "Malar Aeguz",
+                SpellCategory::DefenseModRaising,
+                ENCHANT_UP_YELLOW,
+                spell,
+            ),
+        ),
+        // ACE World has -10, but in the captures, clients got 10.
+        49 => SpellRecord {
             loss: 0.0, // Also in the client's table
-            power: 1,
-            words: "Malar Aeril".into(),
-            gesture: Command::MagicSelfHead as u32,
-            lands: 0.45,
-            recovers: 1.08,
-            script: ENCHANT_UP_RED,
-            category: SpellCategory::DamageRaising as u16,
-            lasts: 1800,
-            stat: (EnchantmentTypeFlags::INT
-                | EnchantmentTypeFlags::SINGLE_STAT
-                | EnchantmentTypeFlags::ADDITIVE
-                | EnchantmentTypeFlags::BENEFICIAL)
-                .bits(),
-            stat_key: PropertyInt::WeaponAuraDamage as u32,
-            points: 2.0,
-            ..spell
+            ..on_weapon_number(
+                PropertyInt::WeaponAuraSpeed,
+                10.0,
+                on_weapons(
+                    "Malar Aetak",
+                    SpellCategory::WeaponTimeRaising,
+                    ENCHANT_UP_GREEN,
+                    spell,
+                ),
+            )
         },
         IMPENETRABILITY => SpellRecord {
             scarab: 2,

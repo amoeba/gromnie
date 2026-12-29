@@ -254,7 +254,7 @@ impl Presence {
         };
         let order = attack.order.clone();
         let bow = session.bow().map(|it| it.stack.definition.clone());
-        let time = bow.as_ref().and_then(|bow| bow.weapon_time);
+        let time = session.bow_time();
         let factor = bow.and_then(|bow| bow.damage_factor).unwrap_or(1.0);
         let bow = time.zip(session.ballistics()).zip(session.launcher());
         let arrow = session.arrows().map(|it| it.stack.definition.clone());
@@ -275,7 +275,7 @@ impl Presence {
             skill: effective_skill(traits.missile_weapons, accuracy),
             damage: Damage {
                 // Spells count before the bow: `MaxDamage` in ACE's `BaseDamageMod.cs`.
-                most: (damage.most + traits.weapon_damage).max(0.0) * factor,
+                most: (damage.most + traits.aura.damage).max(0.0) * factor,
                 ..damage
             },
             kind,
@@ -329,6 +329,7 @@ mod tests {
     use asheron_rs::enums::CombatMode;
 
     use super::*;
+    use crate::enchantments::WeaponAura;
     use crate::killers::KillerStatus;
     use crate::movement::Stance;
     use crate::world::archery::tests::{ARROWS, READY, RELOADING, archer, enter};
@@ -609,7 +610,7 @@ mod tests {
             let (world, archer, _target) = aiming();
             let mut state = world.lock();
             let session = state.sessions.get_mut(&1).unwrap();
-            session.details.traits.weapon_damage = bonus;
+            session.details.traits.aura.damage = bonus;
             drop(state);
             archer.draw_arrow(SHOT);
             archer.release(SHOT, Some(7));
@@ -618,6 +619,32 @@ mod tests {
             before - health(&world)
         };
         assert!(lost(1000.0) > 10 * lost(0.0));
+    }
+
+    /// The bow is reloaded sooner after a shot, too. That Heart Seeker doesn't help shots is from
+    /// ACE.
+    #[test]
+    fn auras_reload_faster_but_do_not_help_to_aim() {
+        let shoot = |change: fn(&mut WeaponAura)| {
+            let (world, archer, _target) = aiming();
+            let mut state = world.lock();
+            let traits = &mut state.sessions.get_mut(&1).unwrap().details.traits;
+            traits.missile_weapons = 100;
+            change(&mut traits.aura);
+            drop(state);
+            archer.draw_arrow(SHOT);
+            archer.release(SHOT, Some(7));
+            let state = world.lock();
+            let skill = state.flights.arrows().next().unwrap().skill;
+            (skill, state.sessions[&1].body.state().motion.forward)
+        };
+        let (skill, forward) = shoot(|_| {});
+        let Some(Forward::Reload(speed)) = forward else {
+            panic!("{forward:?}");
+        };
+        let (same_skill, forward) = shoot(|aura| (aura.attack, aura.haste) = (0.5, 10.0));
+        assert_eq!(same_skill, skill);
+        assert!(matches!(forward, Some(Forward::Reload(faster)) if faster > speed));
     }
 
     /// Change the archer's bow.

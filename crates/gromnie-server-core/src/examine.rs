@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::enchantments::WeaponAura;
 use crate::experience::{ATTRIBUTES_COUNT, CharacterStats, VITALS_COUNT};
 use crate::killers::KillerStatus;
 use crate::skills::{self, ASSESS_PERSON, DECEPTION};
@@ -58,8 +59,8 @@ pub(crate) struct Traits {
     pub(crate) magic_defense: u32,
     /// The most that its shield counts for.
     pub(crate) shield_limit: f32,
-    /// What spells add to the most damage that its weapon can do. Bare hands aren't one.
-    pub(crate) weapon_damage: f32,
+    /// What spells change about its weapons. Bare hands aren't one.
+    pub(crate) aura: WeaponAura,
 }
 
 impl Traits {
@@ -104,7 +105,7 @@ impl Traits {
             missile_weapons: stats.missile_weapons(),
             magic_defense: stats.magic_defense(),
             shield_limit: stats.shield_limit(),
-            weapon_damage: stats.enchantments.weapon_damage(),
+            aura: stats.enchantments.weapon_aura(),
         }
     }
 }

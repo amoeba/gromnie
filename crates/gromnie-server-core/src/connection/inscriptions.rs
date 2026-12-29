@@ -19,6 +19,7 @@ use super::item_spells::WatchedMana;
 use super::items::parse;
 use super::spells::layered;
 use crate::armor::Armor;
+use crate::enchantments::WeaponAura;
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::requirements::Requirement;
@@ -149,15 +150,21 @@ pub(super) struct WandSheet {
     mana_conversion: f32,
     /// `Definition::damage_type` and `spell_damage`
     spell_damage: Option<(u32, f32)>,
+    /// What spells on whoever holds it change about it.
+    aura: WeaponAura,
 }
 
 impl WandSheet {
-    fn of(stack: &Stack) -> Option<Self> {
+    fn of(stack: &Stack, aura: WeaponAura) -> Option<Self> {
         let definition = &stack.definition;
         (definition.kind == ItemType::CASTER.bits()).then(|| Self {
             melee_defense: stack.melee_defense(),
             mana_conversion: definition.mana_conversion.unwrap_or(0.0),
             spell_damage: definition.damage_type.zip(definition.spell_damage),
+            aura: WeaponAura {
+                defense: aura.defense,
+                ..WeaponAura::default()
+            },
         })
     }
 }
@@ -170,8 +177,8 @@ pub(super) struct WeaponSheet {
     /// What it multiplies the damage of what it shoots by, and how fast it shoots that.
     factor: f32,
     missile_speed: f32,
-    /// What spells on whoever holds it add to its damage.
-    bonus: f32,
+    /// What spells on whoever holds it change about it.
+    aura: WeaponAura,
     /// `Stack::melee_defense`
     melee_defense: f64,
     /// `Stack::attack`
@@ -191,17 +198,37 @@ impl WeaponSheet {
         } = &self.weapon;
         Some(WeaponProfile {
             damage_type: *kind,
-            speed: *time,
+            speed: self.aura.time(*time),
             skill: SkillId::try_from(i32::try_from(*skill).ok()?).ok()?,
-            damage: (damage.most + self.bonus).max(0.0) as u32,
+            damage: (damage.most + self.aura.damage).max(0.0) as u32,
             variance: damage.variance.into(),
             modifier: self.factor.into(),
             length: 0.0, // For all weapons in the captures
             max_velocity: self.missile_speed.into(),
-            offsense: self.attack,
+            offsense: self.attack + f64::from(self.aura.attack),
             max_velocity_estimated: 0,
         })
     }
+}
+
+/// What spells changed about a weapon or a wand, and which of that they made better. `None` if
+/// they changed nothing. In the captures, this was the same for all kinds of weapons. ACE leaves
+/// out what bows and others that shoot get for attacks (`WeaponProfile.cs`).
+fn changed(aura: &WeaponAura) -> Option<[WeaponHighlightMask; 2]> {
+    let all = [
+        (WeaponHighlightMask::ATTACK_SKILL, aura.attack),
+        (WeaponHighlightMask::MELEE_DEFENSE, aura.defense),
+        (WeaponHighlightMask::SPEED, aura.haste),
+        (WeaponHighlightMask::DAMAGE, aura.damage),
+    ];
+    let those = |is_one: fn(f32) -> bool| {
+        let those = all.iter().filter(|(_, points)| is_one(*points));
+        those
+            .map(|(which, _)| *which)
+            .collect::<WeaponHighlightMask>()
+    };
+    let changed = those(|points| points != 0.0);
+    (!changed.is_empty()).then(|| [changed, those(|points| points > 0.0)])
 }
 
 /// Whether players can inscribe this. The client only offers it for items with
@@ -325,12 +352,14 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let kit = sheet.kit.iter();
     let mut floats = Vec::from_iter(kit.map(|kit| (PropertyFloat::HealkitMod, kit.factor.into())));
     if let Some(weapon) = weapon.filter(|_| profile.is_some()) {
-        floats.push((PropertyFloat::WeaponDefense, weapon.melee_defense));
+        let defense = weapon.melee_defense + f64::from(weapon.aura.defense);
+        floats.push((PropertyFloat::WeaponDefense, defense));
     }
     // Retail also sent what adds nothing.
     if let Some(wand) = &sheet.wand {
         let bonus = f64::from(wand.mana_conversion);
-        floats.push((PropertyFloat::WeaponDefense, wand.melee_defense));
+        let defense = wand.melee_defense + f64::from(wand.aura.defense);
+        floats.push((PropertyFloat::WeaponDefense, defense));
         floats.push((PropertyFloat::ManaConversionMod, bonus));
         // This only came if it added something.
         if let Some((kind, factor)) = wand.spell_damage {
@@ -389,17 +418,14 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if profile.is_some() {
         info.flags |= WEAPON_PROFILE;
         info.weapon_profile = profile;
-        let bonus = sheet.weapon.map_or(0.0, |weapon| weapon.bonus);
-        if bonus != 0.0 {
-            let changed = WeaponHighlightMask::DAMAGE;
-            info.flags |= WEAPON_HIGHLIGHT;
-            info.weapon_highlight = Some(changed);
-            // Only what's better than without spells.
-            info.weapon_color = Some(match bonus > 0.0 {
-                true => changed,
-                false => WeaponHighlightMask::empty(),
-            });
-        }
+    }
+    let weapon = sheet.weapon.filter(|_| info.weapon_profile.is_some());
+    let aura = weapon.map(|weapon| weapon.aura);
+    let aura = aura.or(sheet.wand.map(|wand| wand.aura));
+    if let Some([changed, better]) = aura.as_ref().and_then(changed) {
+        info.flags |= WEAPON_HIGHLIGHT;
+        info.weapon_highlight = Some(changed);
+        info.weapon_color = Some(better);
     }
     info
 }
@@ -488,6 +514,8 @@ impl Connection {
         let workmanship = stack.workmanship();
         let salvaged_items = stack.salvaged_items();
         let working = self.presence.as_ref().and_then(|it| it.item_spells(id));
+        let aura = self.presence.as_ref().map(|it| it.weapon_aura(id));
+        let aura = aura.unwrap_or_default();
         let has_name = workmanship.is_some() && salvaged_items.is_none();
         let name = has_name.then_some(&stack.definition.name);
         let description = stack.definition.description.as_ref().or(name).cloned();
@@ -516,11 +544,11 @@ impl Connection {
                 kind: stack.definition.weapon_type,
                 factor: stack.definition.damage_factor.unwrap_or(1.0),
                 missile_speed: stack.definition.missile_speed.unwrap_or(0.0),
-                bonus: self.presence.as_ref().map_or(0.0, |it| it.weapon_bonus(id)),
+                aura,
                 melee_defense: stack.melee_defense(),
                 attack: stack.attack(),
             }),
-            wand: WandSheet::of(stack),
+            wand: WandSheet::of(stack, aura),
             workmanship,
             salvaged_items,
             material: stack.own.as_ref().and_then(Own::material),
@@ -612,5 +640,19 @@ mod tests {
         }
         inscribable[0].max_stack = 2;
         assert!(!is_inscribable(&inscribable[0]));
+    }
+
+    #[test]
+    fn what_spells_made_worse_is_changed_but_not_better() {
+        let aura = WeaponAura {
+            damage: 2.0,
+            attack: -0.03,
+            defense: 0.0,
+            haste: -10.0,
+        };
+        let better = WeaponHighlightMask::DAMAGE;
+        let worse = WeaponHighlightMask::ATTACK_SKILL | WeaponHighlightMask::SPEED;
+        assert_eq!(changed(&aura), Some([better | worse, better]));
+        assert_eq!(changed(&WeaponAura::default()), None);
     }
 }

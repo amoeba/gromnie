@@ -111,17 +111,23 @@ impl Change {
 
     /// Whether it adds to the factor for the experience that someone earns.
     pub(crate) fn is_of_experience(&self) -> bool {
+        self.is_of_factor(PropertyFloat::GlobalXpMod) && self.points >= 0.0
+    }
+
+    /// Whether it adds to this factor, or takes something from it.
+    fn is_of_factor(&self, key: PropertyFloat) -> bool {
         const PART: EnchantmentTypeFlags = EnchantmentTypeFlags::FLOAT
             .union(EnchantmentTypeFlags::SINGLE_STAT)
             .union(EnchantmentTypeFlags::ADDITIVE);
-        self.kind().contains(PART)
-            && self.key == PropertyFloat::GlobalXpMod as u32
-            && self.points >= 0.0
+        self.kind().contains(PART) && self.key == key as u32
     }
 
-    /// The same for the damage of the character's weapon.
+    /// Whether it changes something in `WeaponAura`.
     pub(crate) fn is_of_weapon(&self) -> bool {
         self.is_of_number(PropertyInt::WeaponAuraDamage)
+            || self.is_of_number(PropertyInt::WeaponAuraSpeed)
+            || self.is_of_factor(PropertyFloat::WeaponAuraOffense)
+            || self.is_of_factor(PropertyFloat::WeaponAuraDefense)
     }
 
     /// The same for the armor of the item that has the spell.
@@ -186,6 +192,27 @@ impl Enchantment {
             until: None,
             ..Self::cast(spell, item, 0)
         }
+    }
+}
+
+/// What spells on a character change about the weapons in its hands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct WeaponAura {
+    /// What they add to the most damage that a weapon can do.
+    pub(crate) damage: f32,
+    /// What they add to the factor for the skill that the character attacks with.
+    pub(crate) attack: f32,
+    /// The same for Melee Defense. Wands have that too.
+    pub(crate) defense: f32,
+    /// What they take off the time of a weapon, which makes it faster. In the captures, these
+    /// points were above 0, but in ACE World they're below.
+    pub(crate) haste: f32,
+}
+
+impl WeaponAura {
+    /// What's left of a weapon's time. In the captures, it was never below 0.
+    pub(crate) fn time(&self, weapon_time: u32) -> u32 {
+        (f64::from(weapon_time) - f64::from(self.haste)).round() as u32
     }
 }
 
@@ -346,9 +373,14 @@ impl Enchantments {
         u32::try_from(level.max(0)).unwrap_or(u32::MAX)
     }
 
-    /// What they add to the most damage that the character's weapon can do.
-    pub(crate) fn weapon_damage(&self) -> f32 {
-        self.sum(Change::is_of_weapon) as f32
+    /// What they change about the character's weapons.
+    pub(crate) fn weapon_aura(&self) -> WeaponAura {
+        WeaponAura {
+            damage: self.total(|it| it.is_of_number(PropertyInt::WeaponAuraDamage)),
+            attack: self.total(|it| it.is_of_factor(PropertyFloat::WeaponAuraOffense)),
+            defense: self.total(|it| it.is_of_factor(PropertyFloat::WeaponAuraDefense)),
+            haste: self.total(|it| it.is_of_number(PropertyInt::WeaponAuraSpeed)),
+        }
     }
 
     /// What they add to the armor everywhere, or take from it.
@@ -376,8 +408,7 @@ impl Enchantments {
     /// fraction was always cut off, and the factor had the precision of an `f32`: 4% more than
     /// 125,000 was 129,999. ACE rounds instead (`EarnXP` in `Player_Xp.cs`).
     pub(crate) fn experience(&self, amount: u64) -> u64 {
-        let working = self.working(|it| it.change.is_of_experience());
-        let more: f32 = working.map(|it| it.change.points).sum();
+        let more = self.total(Change::is_of_experience);
         if more == 0.0 {
             return amount;
         }
@@ -388,6 +419,13 @@ impl Enchantments {
     fn factor(&self, is_one: impl Fn(&Change) -> bool) -> f32 {
         let working = self.working(|it| is_one(&it.change));
         working.map(|it| it.change.points).product()
+    }
+
+    /// What all changes like this that work add to a factor or a number.
+    fn total(&self, is_one: impl Fn(&Change) -> bool) -> f32 {
+        let working = self.working(|it| is_one(&it.change));
+        // Adding to -0.0, as `sum` does, would show in the client.
+        working.fold(0.0, |total, it| total + it.change.points)
     }
 
     /// The points of all changes like this that work.
@@ -597,16 +635,45 @@ mod tests {
     }
 
     #[test]
-    fn an_aura_only_changes_weapons() {
-        let aura = temporary().into_iter().find(|it| it.id == 35).unwrap();
+    fn auras_only_change_weapons() {
+        let aura = |id| temporary().into_iter().find(|it| it.id == id).unwrap();
         let mut enchantments = Enchantments::default();
         enchantments.add(cast(&invulnerability(), 1, 0));
-        assert_eq!(enchantments.weapon_damage(), 0.0);
-        enchantments.add(cast(&aura, 1, 0));
-        assert_eq!(enchantments.weapon_damage(), 2.0);
+        assert_eq!(enchantments.weapon_aura(), WeaponAura::default());
+        for (id, change) in [
+            (35, |it: &mut WeaponAura| it.damage = 2.0),
+            (1587, |it: &mut WeaponAura| it.attack = 0.03),
+            (1599, |it: &mut WeaponAura| it.defense = 0.03),
+            (49, |it: &mut WeaponAura| it.haste = 10.0),
+        ] as [(u16, fn(&mut WeaponAura)); 4]
+        {
+            let mut expected = enchantments.weapon_aura();
+            change(&mut expected);
+            enchantments.add(cast(&aura(id), 1, 0));
+            assert_eq!(enchantments.weapon_aura(), expected, "{id}");
+            // There's no such skill, but a store could have anything.
+            assert_eq!(enchantments.skill(aura(id).stat_key, 100), 100);
+        }
         assert_eq!(enchantments.skill(MELEE_DEFENSE, 100), 110);
-        // There's no such skill, but a store could have anything.
-        assert_eq!(enchantments.skill(aura.stat_key, 100), 100);
+        assert_eq!(enchantments.experience(1_000), 1_000);
+        // Of the same kind, only the strongest works.
+        enchantments.add(cast(&aura(1612), 1, 0));
+        assert_eq!(enchantments.weapon_aura().damage, 4.0);
+    }
+
+    #[test]
+    fn a_weapon_takes_no_less_time_than_none() {
+        let time = |haste, time| {
+            let aura = WeaponAura {
+                haste,
+                ..WeaponAura::default()
+            };
+            aura.time(time)
+        };
+        assert_eq!([0, 5, 10, 35].map(|it| time(10.0, it)), [0, 0, 0, 25]);
+        assert_eq!(time(-10.0, 35), 45);
+        assert_eq!(time(0.0, u32::MAX), u32::MAX);
+        assert_eq!(time(f32::MIN, 1), u32::MAX);
     }
 
     #[test]

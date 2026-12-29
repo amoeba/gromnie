@@ -67,6 +67,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Rounding when a spell turns one vital into another | Half a point more is lost but not gained: 49 stamina lose 25, and 30 give 13. If there isn't room for everything, the loss is rounded down. That fits 327 of 327 casts of level I | Rounds both to the nearest even number, and the loss to the nearest if there isn't room. That fits 307 | `WorldObjects/WorldObject_Magic.cs`, `HandleCastSpell_Transfer` | #484 |
 | How much a healing kit heals | GDLE's amounts fit the heals in 90 captures | Other amounts, which don't fit. A comment there says that they still have to be found | `WorldObjects/Healer.cs`, `GetHealAmount` | #346 |
 | Time between dying and being back | 1.1 seconds in the middle, from 0.3 to 1.9 (84 deaths) | The whole animation and another second | `WorldObjects/Player_Death.cs` | #348 |
+| What Heart Seeker does to bows, when someone examines them | The bow's attack bonus is higher and shown as better: 195 examinations of 37 bows, crossbows and the like. Whether it helps shots, the captures don't show. We follow ACE there: it doesn't, as Turbine also wrote in a letter to players in July 2002, which ACE quotes in `GetWeaponOffenseModifier` | Left out for everything that shoots | `Network/Structure/WeaponProfile.cs`, `GetWeaponOffense` | #607 |
 
 ## Players and fellowships
 
@@ -179,6 +180,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Time of that bow | 0: every child with one reloaded that fast | 20 | #417 |
 | Whether vendors buy potions | Appraisals of the Stamina Potion said nothing about it, 23 of 23, but those of the four starter foci said that they can't be sold | Neither the three potions nor the foci can be sold | #479 |
 | What the scrolls of level I say | Texts of their own, with the numbers of the spell | "When learned, this spell…", with other numbers for some | #479 |
+| What Swift Killer adds, as clients are told | Points above 0: 10 at level I to 80 at level VIII. They make weapons faster all the same | Points below 0, such as -10 | #607 |
 
 ## Less certain
 

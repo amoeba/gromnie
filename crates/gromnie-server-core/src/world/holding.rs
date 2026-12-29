@@ -8,6 +8,7 @@ use super::fights::Fight;
 use super::{Presence, Session, Sighting, State};
 use crate::armor::Armor;
 use crate::bows::Launcher;
+use crate::enchantments::WeaponAura;
 use crate::items::{Item, NOCKED, Stack, hand};
 use crate::movement::Position;
 use crate::skills::QUICKNESS;
@@ -114,7 +115,7 @@ impl Session {
         }
         let before = std::mem::replace(&mut self.held, held.to_vec());
         let new = self.stance_with_held();
-        let bow = self.bow().and_then(|bow| bow.stack.definition.weapon_time);
+        let bow = self.bow_time();
         self.held = before;
         if new == old {
             return None;
@@ -325,14 +326,14 @@ impl Presence {
         Some(held_by(session, held))
     }
 
-    /// What spells add to the damage of a weapon that the character or someone in sight
+    /// What spells change about a weapon or a wand that the character or someone in sight
     /// holds.
-    pub(crate) fn weapon_bonus(&self, id: u32) -> f32 {
+    pub(crate) fn weapon_aura(&self, id: u32) -> WeaponAura {
         let Some(state) = self.world() else {
-            return 0.0;
+            return WeaponAura::default();
         };
         let Some(own) = state.sessions.get(&self.character) else {
-            return 0.0;
+            return WeaponAura::default();
         };
         let holder = if own.still_held().iter().any(|item| item.id == id) {
             Some(own)
@@ -340,6 +341,6 @@ impl Presence {
             let held = self.held_in_sight(&state.sessions, own.body.position(), id);
             held.map(|(holder, _)| holder)
         };
-        holder.map_or(0.0, |holder| holder.details.traits.weapon_damage)
+        holder.map_or_else(WeaponAura::default, |it| it.details.traits.aura)
     }
 }

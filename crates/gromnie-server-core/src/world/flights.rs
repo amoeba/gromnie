@@ -140,6 +140,17 @@ pub(super) struct Flights {
     count: u32,
 }
 
+#[cfg(test)]
+impl Flights {
+    /// The arrows on their way.
+    pub(super) fn arrows(&self) -> impl Iterator<Item = &Shot> {
+        self.all.iter().filter_map(|it| match &it.load {
+            Load::Arrow(shot) => Some(shot),
+            _ => None,
+        })
+    }
+}
+
 impl State {
     /// Send something to a player or a living monster, and show that to everyone near,
     /// apart from whoever does it. `None` if the target isn't there.

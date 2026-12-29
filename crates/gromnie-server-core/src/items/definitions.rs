@@ -2772,6 +2772,63 @@ pub(crate) fn temporary() -> Vec<Definition> {
             "Increases a weapon's damage value by 2 points.",
         ),
         scroll(
+            1885,
+            "Aura of Heartseeker Self", // As retail wrote it
+            0x3434,
+            1587,
+            "Aura of Heart Seeker Self I",
+            "Increases a weapon's Attack Skill modifier by 2.5 percentage points.",
+        ),
+        scroll(
+            1880,
+            "Aura of Defender Self",
+            0x3432,
+            1599,
+            "Aura of Defender Self I",
+            "Increases the Melee Defense skill modifier of a weapon or magic caster by 3%.",
+        ),
+        scroll(
+            1895,
+            "Aura of Swift Killer Self",
+            0x3444,
+            49,
+            "Aura of Swift Killer Self I",
+            "Improves a weapon's speed by 10 points.",
+        ),
+        Definition {
+            value: 5,
+            ..scroll(
+                2782,
+                "Aura of Blood Drinker Self II",
+                0x342F,
+                1612,
+                "Aura of Blood Drinker Self II",
+                "Increases a weapon's damage value by 4 points.",
+            )
+        },
+        Definition {
+            value: 20,
+            ..scroll(
+                2783,
+                "Aura of Blood Drinker Self III",
+                0x342F,
+                1613,
+                "Aura of Blood Drinker Self III",
+                "Increases a weapon's damage value by 8 points.",
+            )
+        },
+        Definition {
+            value: 100,
+            ..scroll(
+                2784,
+                "Aura of Blood Drinker Self IV",
+                0x342F,
+                1614,
+                "Aura of Blood Drinker Self IV",
+                "Increases a weapon's damage value by 12 points.",
+            )
+        },
+        scroll(
             1785,
             "Scroll of Revitalize Self",
             0x3542,
