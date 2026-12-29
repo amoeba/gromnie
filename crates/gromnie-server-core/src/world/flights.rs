@@ -352,12 +352,13 @@ impl State {
             return;
         }
         let is_critical = roll() < CRITICAL_CHANCE;
-        let extra = match (is_critical, is_player) {
+        let is_by_player = self.sessions.contains_key(&by);
+        let extra = match (is_critical, is_player && is_by_player) {
             (false, _) => 0,
             (true, false) => throw.spell.most,
             (true, true) => throw.spell.least,
         };
-        let share = match is_player && self.sessions.contains_key(&by) {
+        let share = match is_player && is_by_player {
             true => between_players(kind),
             false => 1.0,
         };
@@ -365,7 +366,7 @@ impl State {
         let rating = self.damage_rating(now, by, true);
         let resistance = share * hit.resistance;
         let spell = &throw.spell;
-        let damage = if self.sessions.contains_key(&by) {
+        let damage = if is_by_player {
             spell.damage(roll(), extra, boost, rating, resistance)
         } else {
             spell.damage_by_monster(roll(), extra, rating, resistance)
@@ -551,9 +552,8 @@ mod tests {
         Vec::from_iter(lost.collect::<BTreeSet<_>>())
     }
 
-    /// As in ACE, they have no damage rating of their own, and what they do is rounded once.
-    #[tokio::test]
-    async fn bolts_of_monsters_do_no_more_than_the_spell() {
+    /// What a player loses to many bolts of a monster, if the spell does this much.
+    async fn bolts_of_a_monster(least: u32, most: u32) -> BTreeSet<u32> {
         let [mut drudge, ..] = crate::monsters::temporary();
         let start = Position::HOLTBURG;
         drudge.cell = start.cell;
@@ -564,8 +564,8 @@ mod tests {
         world.load_npcs(&store).await.unwrap();
         world.load_monsters(&store).await.unwrap();
         let mut stats = CharacterStats::new();
-        stats.vitals[0].innate = 1_000_000;
-        stats.vitals[0].current = 1_000_000;
+        stats.vitals[0].innate = 10_000_000;
+        stats.vitals[0].current = 10_000_000;
         let fellow = Fellow::new(1, "Ari", &stats);
         let setup = CharacterSetup::default();
         let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
@@ -576,8 +576,8 @@ mod tests {
             target: 1,
             bolt: spell.bolt().unwrap(),
             spell: SpellRecord {
-                least: 1001,
-                most: 1001,
+                least,
+                most,
                 ..spell
             },
             skill: 1_000_000,
@@ -586,13 +586,28 @@ mod tests {
         let mut state = world.lock();
         let health = |state: &State| state.sessions[&1].details.traits.vitals[0];
         let mut taken = BTreeSet::new();
-        for _ in 0..150 {
+        for _ in 0..500 {
             let before = health(&state);
             state.hit(0.0, &throw, &start);
             taken.insert(before - health(&state));
         }
-        // A critical hit adds half of the least.
+        taken
+    }
+
+    /// As in ACE, they have no damage rating of their own, and what they do is rounded once.
+    #[tokio::test]
+    async fn bolts_of_monsters_do_no_more_than_the_spell() {
+        let taken = bolts_of_a_monster(1001, 1001).await;
         assert_eq!(Vec::from_iter(taken), [1001, 1502]);
+    }
+
+    /// Half of the least is only for players who hit each other.
+    #[tokio::test]
+    async fn critical_bolts_of_monsters_add_half_of_the_most() {
+        let taken = bolts_of_a_monster(1000, 1400).await;
+        let critical: Vec<_> = taken.into_iter().filter(|it| *it > 1400).collect();
+        assert!(!critical.is_empty());
+        assert!(critical.iter().all(|it| *it >= 1700), "{critical:?}");
     }
 
     /// However good the caster is: their skill adds nothing. A wand adds half as much against

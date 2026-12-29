@@ -457,7 +457,7 @@ impl SpellRecord {
     }
 
     /// The points of health that a bolt takes. The caster's wand multiplies it by `boost`, and a
-    /// critical hit adds half of `critical`: for monsters that's `most`, and for players `least`
+    /// critical hit adds half of `critical`: that's `most`, or `least` between players
     /// (ACE's `CalculateDamage` in `SpellProjectile.cs`). Then the caster's damage rating raises
     /// it, and the target's `resistance` leaves some of it.
     ///
