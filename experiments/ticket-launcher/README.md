@@ -17,8 +17,7 @@ gromnie-server doesn't take tickets yet, so for now the login is refused.
 
 ## Setup
 
-1. Install alembic from the branch of
-   [its pull request](https://github.com/amoeba/alembic/pull/141) with `cargo xtask install`.
+1. Install [alembic](https://github.com/amoeba/alembic) with `cargo xtask install`.
    This also installs the `cork.exe` that starts the client. An older one doesn't know
    `--ticket`.
 2. Choose a client: `alembic config client scan`, then `alembic config client select 0`.

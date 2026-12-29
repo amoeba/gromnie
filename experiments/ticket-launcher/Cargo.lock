@@ -425,7 +425,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "libalembic"
 version = "0.1.0"
-source = "git+https://github.com/amoeba/alembic?rev=0f548b2fde939f5a2b6ea581eab25b4b9f6ea3cb#0f548b2fde939f5a2b6ea581eab25b4b9f6ea3cb"
+source = "git+https://github.com/amoeba/alembic?rev=c92a0ad58bd24c0268de34185beb9b4ddb27e326#c92a0ad58bd24c0268de34185beb9b4ddb27e326"
 dependencies = [
  "anyhow",
  "ctor",
