@@ -6,14 +6,18 @@
 //! The signature follows the badge.blue attestation draft: it covers the whole record and the
 //! DID of the repository that it's in.
 
+mod challenge;
 mod keys;
+mod registration;
 mod reports;
 
 use atproto_attestation::{
     AnyInput, AttestationError, RecordResolver, create_inline_attestation, verify_signature,
 };
+pub use challenge::Challenge;
 use gromnie_server_core::{links::check_did, sheets::Sheet};
 pub use keys::{Key, PublicKey};
+pub use registration::Registration;
 pub use reports::Report;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,6 +33,8 @@ pub const KEY_ID: &str = "ac";
 pub const PATH: &str = "/characters";
 /// Where it takes reports.
 pub const REPORTS_PATH: &str = "/reports";
+/// Where it takes registrations.
+pub const SERVERS_PATH: &str = "/servers";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
@@ -71,6 +77,8 @@ pub enum CheckError {
     Unreadable(#[source] serde_json::Error),
     #[error("the player's DID makes no sense")]
     NoDid,
+    #[error("the server's key makes no sense")]
+    NoKey,
     #[error("the record has something in it that doesn't belong there")]
     Extra,
     #[error("the record is from another server")]

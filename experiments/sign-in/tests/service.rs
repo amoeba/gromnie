@@ -19,14 +19,16 @@ use gromnie_server_core::{
     skills::Advancement,
     tickets::TicketKey,
 };
-use gromnie_server_sheets::{Key, Report, Submission};
+use gromnie_server_sheets::{Key, Registration, Report, Submission};
 use gromnie_sign_in::{
     App,
     characters::{Characters, Place},
     keys::Keys,
     logins::{Logins, MAX_BUSY},
     oauth::{Access, Atproto, Grant, NotRenewed, SignIn, Signed, Started},
-    router, servers,
+    registering::MAX_CHALLENGES,
+    router,
+    servers::{self, Servers},
     sessions::Sessions,
 };
 use http_body_util::BodyExt;
@@ -198,7 +200,9 @@ fn service_with(key: &Key, sign_in: Fake) -> Router {
     let app = App {
         host: "site.example.org".into(),
         sign_in,
-        servers: servers::read(&list.to_string()).unwrap(),
+        servers: Servers::in_memory(servers::read(&list.to_string()).unwrap()).unwrap(),
+        allow_private: true,
+        challenges: Semaphore::new(MAX_CHALLENGES),
         ticket_key: TicketKey::generate().unwrap(),
         metadata: json!({}),
         logins: Logins::default(),
@@ -1206,4 +1210,201 @@ async fn everyone_can_see_the_servers_and_their_public_characters() {
         home.contains("0 public characters") && !home.contains("accounts,"),
         "{home}"
     );
+}
+
+/// Answers as the server with `key`, and counts how often it was asked. Returns its port.
+async fn answering(key: &Key) -> (u16, Arc<Mutex<u32>>) {
+    let key = Key::from_secret(&key.secret()).unwrap();
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(0));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        let mut buffer = [0; 256];
+        loop {
+            let (length, from) = socket.recv_from(&mut buffer).await.unwrap();
+            *count.lock().unwrap() += 1;
+            let answer = key.answer(&buffer[..length]).unwrap();
+            socket.send_to(&answer, from).await.unwrap();
+        }
+    });
+    (port, asked)
+}
+
+fn registration(name: &str, port: u16) -> Registration {
+    Registration {
+        site: "https://site.example.org".into(),
+        name: name.into(),
+        host: "127.0.0.1".into(),
+        port,
+        snapshot: now() - 60,
+    }
+}
+
+async fn register(service: &Router, key: &Key, it: Registration) -> (StatusCode, Value) {
+    let body = it.sign(key).unwrap().to_string();
+    let request = Request::post("/servers").header(header::CONTENT_TYPE, "application/json");
+    let answer = send(service, request.body(Body::from(body)).unwrap()).await;
+    let body = serde_json::from_str(&answer.body).unwrap_or_default();
+    (answer.status, body)
+}
+
+#[tokio::test]
+async fn anyone_can_register_their_server() {
+    let service = service();
+    let key = Key::generate().unwrap();
+    let (port, asked) = answering(&key).await;
+    let (status, answer) = register(&service, &key, registration("Bob's <b>", port)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let did = answer["did"].as_str().unwrap();
+    let id = did
+        .strip_prefix("did:web:site.example.org:servers:")
+        .unwrap();
+    assert_eq!(id.len(), 16);
+    assert_eq!(*asked.lock().unwrap(), 1);
+
+    let document = get(&service, &format!("/servers/{id}/did.json"), "").await;
+    let document: Value = serde_json::from_str(&document.body).unwrap();
+    assert_eq!(document["id"], did);
+    let public = key.public().unwrap().to_string();
+    assert_eq!(
+        document["verificationMethod"][0]["publicKeyMultibase"],
+        public
+    );
+    let home = get(&service, "/", "").await.body;
+    assert!(home.contains("Bob&#39;s &lt;b&gt;"), "{home}");
+    let page = get(&service, &format!("/servers/{id}"), "").await.body;
+    assert!(page.contains(did), "{page}");
+
+    // However a player calls it, the ticket is for its DID.
+    let session = sign_in(&service, "bob.example.org").await["session"].clone();
+    let address = format!("127.0.0.1:{port}");
+    for name in [did, id, &address, "127.0.0.1"] {
+        let wanted = json!({"server": name, "account": "a"});
+        let answer = ask_ticket(&service, session.as_str().unwrap(), wanted).await;
+        assert_eq!(answer.status, StatusCode::OK, "{name}: {}", answer.body);
+        let answer: Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(answer["server"]["did"], did);
+        assert_eq!(answer["server"]["port"], port);
+        let ticket = Base64UrlUnpadded::decode_vec(answer["ticket"].as_str().unwrap()).unwrap();
+        assert!(ticket.windows(did.len()).any(|it| it == did.as_bytes()));
+    }
+
+    // It sends sheets with the same key.
+    allow(&service).await;
+    let submission = Submission::sign(sheet(5), DID, did, now(), &key).unwrap();
+    let request = Request::post("/characters").header(header::CONTENT_TYPE, "application/json");
+    let body = serde_json::to_string(&submission).unwrap();
+    send(&service, request.body(Body::from(body)).unwrap()).await;
+    let page = get(&service, &format!("/servers/{id}"), "").await.body;
+    assert!(page.contains("1 public character<"), "{page}");
+
+    // A new name doesn't change who it is, or need another challenge.
+    let renamed = Registration {
+        snapshot: now() - 50,
+        ..registration("Dereth", port)
+    };
+    let (status, answer) = register(&service, &key, renamed).await;
+    assert_eq!(
+        (status, answer["did"].as_str()),
+        (StatusCode::OK, Some(did))
+    );
+    assert_eq!(*asked.lock().unwrap(), 1);
+    // Someone could send the old one again.
+    let (status, _) = register(&service, &key, registration("Bob's <b>", port)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let list = get(&service, "/servers", "").await.body;
+    assert!(list.contains("Dereth") && !list.contains("Bob"), "{list}");
+}
+
+#[tokio::test]
+async fn no_server_can_pass_for_another() {
+    let service = service();
+    let (key, evil) = (Key::generate().unwrap(), Key::generate().unwrap());
+    let (port, _) = answering(&key).await;
+    let (evil_port, _) = answering(&evil).await;
+    register(&service, &key, registration("Dereth", port)).await;
+    let (status, _) = register(&service, &evil, registration("Evil", evil_port)).await;
+    assert_eq!(status, StatusCode::OK);
+    let later = |name: &str, port| Registration {
+        snapshot: now() - 40,
+        ..registration(name, port)
+    };
+    for (name, port) in [
+        // The others' names and addresses, also those of the ones that come with the site.
+        ("dereth", evil_port),
+        (" DERETH ", evil_port),
+        ("<here>", evil_port),
+        ("Evil", port),
+        ("Dereth", port),
+        ("Nobody is there", 1),
+    ] {
+        let (status, answer) = register(&service, &evil, later(name, port)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name} {port}: {answer}");
+    }
+    let built_in = Registration {
+        host: "play.example.org".into(),
+        ..later("Evil", 9000)
+    };
+    assert_eq!(
+        register(&service, &evil, built_in).await.0,
+        StatusCode::CONFLICT
+    );
+    let elsewhere = Registration {
+        site: "https://other.example.org".into(),
+        ..later("Evil", evil_port)
+    };
+    assert_eq!(
+        register(&service, &evil, elsewhere).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let old = Registration {
+        snapshot: now() - 3600,
+        ..later("Evil", evil_port)
+    };
+    assert_eq!(
+        register(&service, &evil, old).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let list: Value = serde_json::from_str(&get(&service, "/servers", "").await.body).unwrap();
+    let names: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| &it["name"])
+        .collect();
+    assert_eq!(names, ["<Here>", "Dereth", "Evil"]);
+}
+
+/// Or if the address belongs to someone else now.
+#[tokio::test]
+async fn an_operator_who_lost_the_key_starts_over() {
+    let service = service();
+    let lost = Key::generate().unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
+    let answer_as = |key: &Key| {
+        let key = Key::from_secret(&key.secret()).unwrap();
+        tokio::spawn(async move {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let mut buffer = [0; 256];
+            let (length, from) = socket.recv_from(&mut buffer).await.unwrap();
+            let answer = key.answer(&buffer[..length]).unwrap();
+            socket.send_to(&answer, from).await.unwrap();
+        })
+    };
+    let server = answer_as(&lost);
+    let (_, first) = register(&service, &lost, registration("Dereth", port)).await;
+    server.await.unwrap();
+    let new = Key::generate().unwrap();
+    let server = answer_as(&new);
+    let (status, second) = register(&service, &new, registration("Dereth", port)).await;
+    server.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_ne!(first["did"], second["did"]);
+    let list: Value = serde_json::from_str(&get(&service, "/servers", "").await.body).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
 }

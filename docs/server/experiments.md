@@ -151,6 +151,20 @@ its shard database exists, and how many accounts it has. `--hide-accounts` leave
 If the world began again since a sheet was signed, that character doesn't exist anymore, so the
 service hides it and deletes its record. That needs a new world to be a new shard database.
 
+### Server identity
+
+A server that [registers](../../experiments/sign-in#servers) gets a DID on our site,
+`did:web:ac.treestats.net:servers:RANDOM`. That's a web address in another form: the document with
+the server's public key is at `https://ac.treestats.net/servers/RANDOM/did.json`. It's an IRI that
+anyone can look up, and the server needs no website of its own. But it only works as long as the
+site does, and whoever runs the site could put another key there.
+
+**An idea for later: did:plc.** That's what Bluesky's accounts use. The operator would hold the keys
+that can change it, so the server would stay the same without our site, and could move to another
+one. It would also get a lasting public entry in a directory that Bluesky runs, and its operator would
+have to keep one more key safe. Servers could switch, with a statement signed by the same key that
+both DIDs are theirs.
+
 ### Prototype
 
 [`experiments/atproto`](../../experiments/atproto) ran against the test PDS on 2026-12-28,

@@ -36,8 +36,11 @@ const AHEAD: u64 = 5 * 60;
 
 /// The DID document of a game server, which has no website of its own.
 pub async fn document<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Response {
-    let server = app.servers.iter().find(|it| it.id == id);
-    let key = server.and_then(|it| Some((it, it.public_key()?)));
+    let server = match app.servers.find(&id) {
+        Ok(server) => server,
+        Err(err) => return broken("find a server", &err),
+    };
+    let key = server.and_then(|it| it.public_key().map(|key| (it, key)));
     let Some((server, key)) = key else {
         return refuse(StatusCode::NOT_FOUND, "no such server");
     };
@@ -70,7 +73,10 @@ pub async fn character<S: SignIn>(
         Ok(found) => found,
         Err(err) => return broken_page("find a character", &err),
     };
-    let server = app.servers.iter().find(|it| it.id == id);
+    let server = match app.servers.find(&id) {
+        Ok(server) => server,
+        Err(err) => return broken_page("find a server", &err),
+    };
     let (Some((did, character, sheet)), Some(server)) = (found, server) else {
         let why = "There's no public character with that name on this server.";
         return error(StatusCode::NOT_FOUND, why);
@@ -238,13 +244,13 @@ fn unreachable(what: &str, err: &anyhow::Error) -> Unsettled {
 
 /// Which server says that it signed this: its DID, the server and its key.
 fn sender<'a, S: SignIn>(
-    app: &'a App<S>,
+    app: &App<S>,
     signed: &'a Value,
-) -> Result<(&'a str, &'a Server, PublicKey), Response> {
+) -> Result<(&'a str, Server, PublicKey), Response> {
     let from = signed["server"].as_str().unwrap_or_default();
-    let mut servers = app.servers.iter();
-    let server = servers.find(|it| it.did(&app.host) == from);
-    let known = server.and_then(|it| Some((from, it, it.public_key()?)));
+    let server = app.servers.find_did(&app.host, from);
+    let server = server.map_err(|err| broken("find a server", &err))?;
+    let known = server.and_then(|it| it.public_key().map(|key| (from, it, key)));
     known.ok_or_else(|| refuse(StatusCode::FORBIDDEN, "this site doesn't know that server"))
 }
 
@@ -305,8 +311,7 @@ pub async fn take<S: SignIn>(
         return refuse(StatusCode::BAD_REQUEST, "the server's clock is ahead");
     }
     // This goes on if the server hangs up, or a grant could be used without keeping the next.
-    let server = server.id.clone();
-    match tokio::spawn(publish(app, server, submission, checked)).await {
+    match tokio::spawn(publish(app, server.id, submission, checked)).await {
         Ok(response) => response,
         Err(err) => broken("publish a sheet", &err),
     }
