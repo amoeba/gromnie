@@ -383,7 +383,11 @@ async fn a_ticket_logs_in_once() {
     let server = TestServer::spawn_with_args("tickets", Some(dir.clone()), args);
 
     let ticket = ["make-ticket", "--key", file, "--server", "here"];
-    let ticket = [&ticket[..], &["--did", "did:web:ari.example.org", "ari"]].concat();
+    let ticket = [
+        &ticket[..],
+        &["--did", "did:web:ari.example.org", "--create", "ari"],
+    ]
+    .concat();
     let ticket = operator(&ticket).unwrap();
     let client = TwoSocketClient::connect(&server, "ari").await;
     let request = client.login_request_with(0x4000_0002, &ticket); // NetAuthType::GlsTicket
@@ -427,6 +431,7 @@ async fn an_operator_links_accounts() {
             "here",
             "--did",
             did,
+            "--create",
             "ari",
         ];
         operator(&args).unwrap()

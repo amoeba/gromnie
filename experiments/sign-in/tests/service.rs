@@ -20,6 +20,7 @@ use gromnie_sign_in::{
     logins::{Logins, MAX_BUSY},
     oauth::{Atproto, SignIn, Started},
     router, servers,
+    sessions::Sessions,
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -71,6 +72,7 @@ fn service() -> Router {
         ticket_key: TicketKey::generate().unwrap(),
         metadata: json!({}),
         logins: Logins::default(),
+        sessions: Sessions::in_memory().unwrap(),
     };
     router(app)
 }
@@ -106,31 +108,55 @@ async fn get(service: &Router, path: &str, cookie: &str) -> Answer {
     send(service, request.body(Body::empty()).unwrap()).await
 }
 
-fn query(server: &str) -> String {
+fn query() -> String {
     let challenge = Base64UrlUnpadded::encode_string(&Sha256::digest(SECRET));
-    format!("server={server}&account=B%22ob&port=5555&challenge={challenge}")
+    format!("port=5555&challenge={challenge}")
 }
 
-async fn begin(service: &Router, handle: &str) -> Answer {
-    let form = format!("{}&handle={handle}", query("here"));
+async fn begin_with(service: &Router, form: String) -> Answer {
     let kind = "application/x-www-form-urlencoded";
     let request = Request::post("/sign-in").header(header::CONTENT_TYPE, kind);
     send(service, request.body(Body::from(form)).unwrap()).await
 }
 
+async fn begin(service: &Router, handle: &str) -> Answer {
+    begin_with(service, format!("{}&handle={handle}", query())).await
+}
+
 async fn trade(service: &Router, code: &str) -> Answer {
     let trade = json!({"code": code, "secret": SECRET}).to_string();
-    let request = Request::post("/ticket").header(header::CONTENT_TYPE, "application/json");
+    let request = Request::post("/session").header(header::CONTENT_TYPE, "application/json");
     send(service, request.body(Body::from(trade)).unwrap()).await
 }
 
+/// Sign in, and return what the launcher gets.
+async fn sign_in(service: &Router, handle: &str) -> Value {
+    let page = begin(service, handle).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let callback = "/callback?state=state&code=good";
+    let back = get(service, callback, "__Host-login=state").await;
+    let code = back.headers["location"].strip_prefix("http://127.0.0.1:5555/?code=");
+    let answer = trade(service, code.unwrap()).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    serde_json::from_str(&answer.body).unwrap()
+}
+
+async fn ask_ticket(service: &Router, session: &str, wanted: Value) -> Answer {
+    let request = Request::post("/ticket")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {session}"));
+    send(
+        service,
+        request.body(Body::from(wanted.to_string())).unwrap(),
+    )
+    .await
+}
+
 #[tokio::test]
-async fn a_launcher_gets_a_ticket_for_whoever_signed_in() {
+async fn a_launcher_gets_a_session_for_whoever_signed_in() {
     let service = service();
-    let page = get(&service, &format!("/sign-in?{}", query("here")), "").await;
-    assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("&lt;Here&gt;") && !page.body.contains("<Here>"));
-    assert!(page.body.contains("B&quot;ob") && !page.body.contains("B\"ob"));
+    let page = get(&service, &format!("/sign-in?{}", query()), "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.headers["content-security-policy"].contains("default-src 'none'"));
 
     let page = begin(&service, "%20@bob.example.org").await;
@@ -148,12 +174,8 @@ async fn a_launcher_gets_a_ticket_for_whoever_signed_in() {
     let answer = trade(&service, code.unwrap()).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     let answer: Value = serde_json::from_str(&answer.body).unwrap();
-    assert_eq!(answer["account"], "B\"ob");
-    assert_eq!(answer["server"]["host"], "play.example.org");
-    assert_eq!(answer["server"]["port"], 9000);
-    let ticket = Base64UrlUnpadded::decode_vec(answer["ticket"].as_str().unwrap()).unwrap();
-    let names = [&b"\x04here\x04B\"ob\x17"[..], DID.as_bytes()].concat();
-    assert!(ticket.windows(names.len()).any(|part| part == names));
+    assert_eq!(answer["did"], DID);
+    assert_eq!(answer["handle"], "bob.example.org");
 
     assert_eq!(
         trade(&service, code.unwrap()).await.status,
@@ -161,6 +183,49 @@ async fn a_launcher_gets_a_ticket_for_whoever_signed_in() {
     );
     let again = get(&service, callback, &cookies).await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
+}
+
+/// Without the browser, for any account on any server.
+#[tokio::test]
+async fn a_session_gets_tickets_until_the_player_logs_out() {
+    let service = service();
+    let session = sign_in(&service, "bob.example.org").await["session"].clone();
+    let session = session.as_str().unwrap();
+    for (account, create) in [("a", true), ("a", false), ("B\"ob", false)] {
+        let wanted = json!({"server": "here", "account": account, "create": create});
+        let answer = ask_ticket(&service, session, wanted).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        let answer: Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(answer["server"]["host"], "play.example.org");
+        assert_eq!(answer["server"]["port"], 9000);
+        let ticket = Base64UrlUnpadded::decode_vec(answer["ticket"].as_str().unwrap()).unwrap();
+        assert_eq!(ticket[1], u8::from(create));
+        let length = account.len() as u8;
+        let account = [&[length], account.as_bytes()].concat();
+        let names = [&b"\x04here"[..], &account, b"\x17", DID.as_bytes()].concat();
+        assert!(ticket.windows(names.len()).any(|part| part == names));
+    }
+
+    for (server, account, status) in [
+        ("there", "a", StatusCode::NOT_FOUND),
+        ("here", "", StatusCode::BAD_REQUEST),
+        ("here", "a\nb", StatusCode::BAD_REQUEST),
+        ("here", &"a".repeat(256), StatusCode::BAD_REQUEST),
+    ] {
+        let wanted = json!({"server": server, "account": account});
+        let answer = ask_ticket(&service, session, wanted).await;
+        assert_eq!(answer.status, status, "{}", answer.body);
+    }
+    let wanted = json!({"server": "here", "account": "a"});
+    let guess = ask_ticket(&service, "guess", wanted.clone()).await;
+    assert_eq!(guess.status, StatusCode::UNAUTHORIZED);
+
+    let request = Request::delete("/session");
+    let request = request.header(header::AUTHORIZATION, format!("Bearer {session}"));
+    let answer = send(&service, request.body(Body::empty()).unwrap()).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    let answer = ask_ticket(&service, session, wanted).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
 }
 
 /// The browser can't get back to the launcher from there.
@@ -172,25 +237,19 @@ async fn on_another_computer_the_page_shows_a_code() {
         let rest = &page[start.expect(page)..];
         rest[..rest.find('>').unwrap()].contains("checked")
     };
-    let path = format!("/sign-in?{}", query("here"));
+    let path = format!("/sign-in?{}", query());
     assert!(!box_of(&get(&service, &path, "").await.body));
     let path = format!("{path}&elsewhere=true");
     assert!(box_of(&get(&service, &path, "").await.body));
 
     let begin = async || {
-        let form = format!("{}&elsewhere=true&handle=bob.example.org", query("here"));
-        let kind = "application/x-www-form-urlencoded";
-        let request = Request::post("/sign-in").header(header::CONTENT_TYPE, kind);
-        let page = send(&service, request.body(Body::from(form)).unwrap()).await;
+        let form = format!("{}&elsewhere=true&handle=bob.example.org", query());
+        let page = begin_with(&service, form).await;
         assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
     };
     begin().await;
-    let page = get(
-        &service,
-        "/callback?state=state&code=good",
-        "__Host-login=state",
-    )
-    .await;
+    let good = "/callback?state=state&code=good";
+    let page = get(&service, good, "__Host-login=state").await;
     assert_eq!(page.status, StatusCode::OK);
     let code = page.body.split("<output>").nth(1).unwrap();
     let code = code.split("</output>").next().unwrap();
@@ -207,44 +266,20 @@ async fn on_another_computer_the_page_shows_a_code() {
     assert!(page.body.contains("Open the link again"), "{}", page.body);
 }
 
-/// Launchers don't have to ask for an account.
 #[tokio::test]
-async fn accounts_are_named_after_the_handle() {
+async fn handles_can_be_typed_in_several_ways() {
     let service = service();
-    let query = query("here").replace("&account=B%22ob", "");
-    let page = get(&service, &format!("/sign-in?{query}"), "").await;
-    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    assert!(!page.body.contains("<strong></strong>"), "{}", page.body);
-
-    // The form sends an empty one.
-    let begin = async |handle: &str| {
-        let form = format!("{query}&account=&handle={handle}");
-        let kind = "application/x-www-form-urlencoded";
-        let request = Request::post("/sign-in").header(header::CONTENT_TYPE, kind);
-        send(&service, request.body(Body::from(form)).unwrap()).await
-    };
     for handle in [
         "bob.example.org",
         "@Bob.example.org",
         "at://bob.example.org",
     ] {
-        let page = begin(handle).await;
-        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-        let callback = "/callback?state=state&code=good";
-        let back = get(&service, callback, "__Host-login=state").await;
-        let code = back.headers["location"].strip_prefix("http://127.0.0.1:5555/?code=");
-        let answer = trade(&service, code.unwrap()).await;
-        let answer: Value = serde_json::from_str(&answer.body).unwrap();
-        assert_eq!(answer["account"], "bob.example.org", "{handle}");
+        let player = sign_in(&service, handle).await;
+        assert_eq!(player["handle"], "bob.example.org", "{handle}");
     }
-    // The corrected handle counts, and not the first one.
-    let page = begin("bbo.example.org").await;
-    assert_eq!(page.status, StatusCode::BAD_GATEWAY);
-    assert!(page.body.contains(r#"name="account" value="""#));
-    // Providers know these too, but they'd be another account.
-    let page = begin(DID).await;
-    assert_eq!(page.status, StatusCode::BAD_REQUEST);
-    assert!(page.body.contains("Type your handle"), "{}", page.body);
+    let player = sign_in(&service, DID).await;
+    assert_eq!(player["handle"], Value::Null);
+    assert_eq!(player["did"], DID);
 }
 
 /// Someone could send a player the link to finish their login.
@@ -316,13 +351,13 @@ async fn a_wrong_handle_can_be_corrected() {
 }
 
 #[tokio::test]
-async fn only_known_servers_get_tickets() {
+async fn the_site_lists_the_servers() {
     let service = service();
-    let page = get(&service, &format!("/sign-in?{}", query("there")), "").await;
-    assert_eq!(page.status, StatusCode::BAD_REQUEST);
     let list = get(&service, "/servers", "").await;
     let list: Value = serde_json::from_str(&list.body).unwrap();
     assert_eq!(list[0]["id"], "here");
+    let home = get(&service, "/", "").await;
+    assert!(home.body.contains("&lt;Here&gt;") && !home.body.contains("<Here>"));
 }
 
 #[tokio::test]

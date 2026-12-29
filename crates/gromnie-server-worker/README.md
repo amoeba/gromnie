@@ -125,11 +125,12 @@ server as `TICKET_SERVER`. This makes a ticket, which logs in once within a minu
 
 ```bash
 cargo run -p gromnie-server -- make-ticket --key ticket.key --server THAT_NAME \
-  --did did:web:me.example.org ACCOUNT
+  --did did:web:me.example.org --create ACCOUNT
 ```
 
-The DID says who it's for. If there's no such account, logging in creates it and links it to
-them. Accounts that already exist need this first, with the exact name:
+The DID says who it's for. With `--create`, logging in creates the account if there's none with
+that name, and links it to them. Without it, they're refused then. Accounts that already exist
+need this first, with the exact name:
 
 ```bash
 wrangler d1 execute gromnie-auth --remote --command \

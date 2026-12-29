@@ -6,7 +6,9 @@ service works for many servers. It runs at <https://ac.treestats.net>, and has i
 workspace and lock file, so gromnie's build and tests don't include it.
 
 ```bash
-alembic account login server.treestats.net
+alembic account login                               # once, in the browser
+alembic account create server.treestats.net me
+alembic launch --server server.treestats.net --account me
 ```
 
 That's our [test server](../game-server). For one on your own computer, use `localhost`, and
@@ -16,27 +18,38 @@ start it with the public key from the site:
 gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
 ```
 
-It only finds out who someone is, and forgets it again. Which accounts are theirs is up to the
-game server.
+It only finds out who someone is. Which accounts are theirs is up to the game servers: a player can
+have many on each, and a server gives an account to whoever created it.
 
 ## How it works
 
+Signing in:
+
 1. The launcher makes a secret and listens on a port of the player's computer. It opens
-   `/sign-in?server=ID&account=NAME&port=PORT&challenge=HASH`, where the hash is the SHA-256 of
-   the secret, as base64url without padding. Without an account, it's the one
-   that has the player's handle as its name.
+   `/sign-in?port=PORT&challenge=HASH`, where the hash is the SHA-256 of the secret, as base64url
+   without padding.
 2. The player types their handle and signs in at their own provider. The service only asks for
    their identity, and can't read or write anything of theirs.
 3. The browser goes to `http://127.0.0.1:PORT/?code=CODE`, or `?error=refused` or
    `?error=failed`. If the player ticked that they started this on another computer, the page shows
    the code, such as `K7QM-4XWP`, and they type it into the launcher. Launchers can tick that
    beforehand with `&elsewhere=true`.
-4. The launcher sends `{"code": CODE, "secret": SECRET}` to `/ticket` as JSON within 5 minutes.
-   It gets `{"ticket", "account", "server": {"id", "name", "host", "port"}}`. The ticket works
-   for 2 minutes.
+4. The launcher sends `{"code": CODE, "secret": SECRET}` to `/session` as JSON within 5 minutes.
+   It gets `{"session", "did", "handle"}`. The handle is `null` if they typed their DID instead.
 
 The browser shows the code, and not the launcher: otherwise, someone could send a player their own
 link and code, and get in as them once they sign in.
+
+With the session, launchers get tickets without the browser:
+
+- `POST /ticket` with `{"server": ID, "account": NAME, "create": false}` returns
+  `{"ticket", "server": {"id", "name", "host", "port"}}`. The ticket works for 2 minutes. With
+  `true`, it creates the account. A status of 401 means that the player has to sign in again.
+- `DELETE /session` logs out.
+
+Both need the header `Authorization: Bearer SESSION`. A session works for all servers, until 90 days
+after it was last used. Whoever has it can play as that person, so launchers have to keep it like a
+password. Signing out at the provider doesn't end it.
 
 `/servers` lists the servers as JSON.
 
@@ -75,5 +88,8 @@ dokku letsencrypt:enable ac-sign-in    # after the first deploy
 when it first started. Whoever has them can log in to every linked account on every server that
 trusts this service. If they're lost, delete the file: the service makes new ones when it
 starts, and each operator needs the new public key.
+
+**Sessions** are in `sessions.db` there: the DID, a hash of what the launcher has, and when it was last
+used. If that's lost, everyone has to sign in again. Deleting it signs everyone out.
 
 Logins that aren't done yet are only in memory, so a deploy ends them.

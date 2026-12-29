@@ -1,21 +1,23 @@
-//! Signs players in with their AT Protocol identity, and gives their launcher a login ticket
-//! for a game server.
+//! Signs players in with their AT Protocol identity, and gives their launcher login tickets
+//! for game servers.
 //!
-//! 1. The launcher opens `/sign-in` in the browser. It says which server and account, on
-//!    which port of the player's computer it listens, and the hash of a secret.
+//! 1. The launcher opens `/sign-in` in the browser. It says on which port of the player's
+//!    computer it listens, and the hash of a secret.
 //! 2. The player types their handle, and signs in at their own provider.
 //! 3. The browser goes back to the launcher with a code. If it's on another computer, it shows
 //!    the code instead, and the player types it.
-//! 4. The launcher trades the code and its secret for a ticket. So a code alone is useless,
+//! 4. The launcher trades the code and its secret for a session. So a code alone is useless,
 //!    such as one from the browser's history.
+//! 5. With that, it gets a ticket whenever the player wants to play or create an account.
 //!
-//! It only finds out who someone is. Which accounts are theirs is up to the game server.
+//! It only finds out who someone is. Which accounts are theirs is up to the game servers.
 
 pub mod keys;
 pub mod logins;
 pub mod oauth;
 mod pages;
 pub mod servers;
+pub mod sessions;
 
 use std::{sync::Arc, time::SystemTime};
 
@@ -32,9 +34,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    logins::{Logins, Request},
+    logins::{Logins, Player, Request, Started},
     oauth::SignIn,
     servers::Server,
+    sessions::Sessions,
 };
 
 /// How long someone can log in to the game with a ticket. The client starts in between.
@@ -51,6 +54,7 @@ pub struct App<S: SignIn> {
     /// What `/client-metadata.json` says.
     pub metadata: Value,
     pub logins: Logins<S::Flow>,
+    pub sessions: Sessions,
 }
 
 type Shared<S> = State<Arc<App<S>>>;
@@ -60,8 +64,9 @@ pub fn router<S: SignIn>(app: App<S>) -> Router {
         .route("/", get(home::<S>))
         .route("/servers", get(servers::<S>))
         .route("/client-metadata.json", get(metadata::<S>))
-        .route("/sign-in", get(ask::<S>).post(begin::<S>))
+        .route("/sign-in", get(ask).post(begin::<S>))
         .route("/callback", get(callback::<S>))
+        .route("/session", post(session::<S>).delete(log_out::<S>))
         .route("/ticket", post(ticket::<S>))
         .layer(axum::middleware::map_response(protect))
         .with_state(Arc::new(app))
@@ -100,17 +105,9 @@ async fn metadata<S: SignIn>(State(app): Shared<S>) -> Json<Value> {
     Json(app.metadata.clone())
 }
 
-/// Returns the server that a request is for, or why it makes no sense.
-fn check<'a, S: SignIn>(app: &'a App<S>, request: &Request) -> Result<&'a Server, &'static str> {
-    request.check()?;
-    let mut servers = app.servers.iter();
-    let server = servers.find(|server| server.id == request.server);
-    server.ok_or("This site doesn't know that game server.")
-}
-
-async fn ask<S: SignIn>(State(app): Shared<S>, Query(request): Query<Request>) -> Response {
-    match check(&app, &request) {
-        Ok(server) => Html(pages::sign_in(server, &request, "", None)).into_response(),
+async fn ask(Query(request): Query<Request>) -> Response {
+    match request.check() {
+        Ok(()) => Html(pages::sign_in(&request, "", None)).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, why),
     }
 }
@@ -119,9 +116,6 @@ async fn ask<S: SignIn>(State(app): Shared<S>, Query(request): Query<Request>) -
 struct Begin {
     handle: String,
     // Not flattened, as numbers don't work in forms then.
-    server: String,
-    #[serde(default)]
-    account: String,
     port: u16,
     challenge: String,
     #[serde(default)]
@@ -129,29 +123,15 @@ struct Begin {
 }
 
 async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Response {
-    let mut request = Request {
-        server: form.server,
-        account: form.account,
+    let request = Request {
         port: form.port,
         challenge: form.challenge,
         elsewhere: form.elsewhere,
     };
-    let server = match check(&app, &request) {
-        Ok(server) => server,
-        Err(why) => return error(StatusCode::BAD_REQUEST, why),
-    };
+    if let Err(why) = request.check() {
+        return error(StatusCode::BAD_REQUEST, why);
+    }
     let handle = form.handle.trim().trim_start_matches('@');
-    let account = if request.account.is_empty() {
-        // Handles can be typed in several ways, but they're all the same account.
-        is_valid_handle(handle)
-    } else {
-        Some(request.account.clone())
-    };
-    let Some(account) = account else {
-        let why = "Type your handle, such as you.bsky.social.";
-        let page = pages::sign_in(server, &request, handle, Some(why));
-        return (StatusCode::BAD_REQUEST, Html(page)).into_response();
-    };
     let Some(_place) = app.logins.place() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
     };
@@ -161,13 +141,17 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
             // It may name the player, so it isn't logged.
             drop(err);
             let why = "Couldn't reach the provider of that handle. Is it spelled right?";
-            let page = pages::sign_in(server, &request, handle, Some(why));
+            let page = pages::sign_in(&request, handle, Some(why));
             return (StatusCode::BAD_GATEWAY, Html(page)).into_response();
         }
     };
-    // Not before, as the player can correct the handle.
-    request.account = account;
-    if !app.logins.start(&started.state, request, started.flow) {
+    let login = Started {
+        request,
+        // Players can also type their DID.
+        handle: is_valid_handle(handle),
+        flow: started.flow,
+    };
+    if !app.logins.start(&started.state, login) {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
     }
     let cookie = format!(
@@ -206,10 +190,15 @@ async fn callback<S: SignIn>(
         Some(state) if state == callback.state => app.logins.finish(state),
         _ => None,
     };
-    let Some((request, flow)) = login else {
+    let Some(login) = login else {
         let why = "This login is over, or began in another browser. Start it again.";
         return error(StatusCode::BAD_REQUEST, why);
     };
+    let Started {
+        request,
+        handle,
+        flow,
+    } = login;
     let launcher = |query: &str| {
         Redirect::to(&format!("http://127.0.0.1:{}/?{query}", request.port)).into_response()
     };
@@ -234,7 +223,8 @@ async fn callback<S: SignIn>(
         .await
     {
         Ok(did) => {
-            let code = app.logins.make_code(did, request.clone());
+            let player = Player { did, handle };
+            let code = app.logins.make_code(player, request.clone());
             if request.elsewhere {
                 Html(pages::code(&code)).into_response()
             } else {
@@ -259,37 +249,96 @@ struct Trade {
 }
 
 #[derive(Serialize)]
-struct Traded<'a> {
+struct Session {
+    session: String,
+    did: String,
+    /// `None` if they signed in without it.
+    handle: Option<String>,
+}
+
+fn refuse(status: StatusCode, why: &str) -> Response {
+    (status, Json(json!({"error": why}))).into_response()
+}
+
+fn broken(what: &str, err: &impl std::fmt::Display) -> Response {
+    eprintln!("couldn't {what}: {err}");
+    refuse(StatusCode::INTERNAL_SERVER_ERROR, "something is broken")
+}
+
+async fn session<S: SignIn>(State(app): Shared<S>, Json(trade): Json<Trade>) -> Response {
+    let Some(Player { did, handle }) = app.logins.trade(&trade.code, &trade.secret) else {
+        let why = "the code is wrong, was used before, or is too old";
+        return refuse(StatusCode::BAD_REQUEST, why);
+    };
+    match app.sessions.start(&did) {
+        Ok(session) => Json(Session {
+            session,
+            did,
+            handle,
+        })
+        .into_response(),
+        Err(err) => broken("start a session", &err),
+    }
+}
+
+/// What the launcher got from `/session`.
+fn token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ")
+}
+
+async fn log_out<S: SignIn>(State(app): Shared<S>, headers: HeaderMap) -> Response {
+    match app.sessions.end(token(&headers).unwrap_or_default()) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => broken("end a session", &err),
+    }
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    /// The `id` of a server.
+    server: String,
+    account: String,
+    /// Whether to create the account, and not to play on it.
+    #[serde(default)]
+    create: bool,
+}
+
+#[derive(Serialize)]
+struct Given<'a> {
     ticket: String,
-    account: &'a str,
     server: &'a Server,
 }
 
-async fn ticket<S: SignIn>(State(app): Shared<S>, Json(trade): Json<Trade>) -> Response {
-    let Some((did, request)) = app.logins.trade(&trade.code, &trade.secret) else {
-        let why = json!({"error": "the code is wrong, was used before, or is too old"});
-        return (StatusCode::BAD_REQUEST, Json(why)).into_response();
+async fn ticket<S: SignIn>(
+    State(app): Shared<S>,
+    headers: HeaderMap,
+    Json(wanted): Json<Wanted>,
+) -> Response {
+    let did = match app.sessions.find(token(&headers).unwrap_or_default()) {
+        Ok(Some(did)) => did,
+        Ok(None) => return refuse(StatusCode::UNAUTHORIZED, "sign in again"),
+        Err(err) => return broken("find a session", &err),
     };
-    let made = check(&app, &request)
-        .map_err(String::from)
-        .and_then(|server| {
-            let now = SystemTime::UNIX_EPOCH.elapsed();
-            let expires = now.map_err(|err| err.to_string())?.as_secs() + TICKET_SECONDS;
-            let ticket = Ticket::new(&server.id, &request.account, &did, expires)?;
-            let ticket = app.ticket_key.sign(&ticket)?;
-            Ok((ticket, server))
-        });
-    match made {
-        Ok((ticket, server)) => Json(Traded {
-            ticket,
-            account: &request.account,
-            server,
-        })
-        .into_response(),
-        Err(err) => {
-            eprintln!("couldn't make a ticket: {err}");
-            let why = Json(json!({"error": "couldn't make a ticket"}));
-            (StatusCode::INTERNAL_SERVER_ERROR, why).into_response()
+    let mut servers = app.servers.iter();
+    let Some(server) = servers.find(|server| server.id == wanted.server) else {
+        return refuse(StatusCode::NOT_FOUND, "this site doesn't know that server");
+    };
+    let account = &wanted.account;
+    if account.is_empty() || account.len() > 255 || account.contains(char::is_control) {
+        return refuse(StatusCode::BAD_REQUEST, "that can't be an account's name");
+    }
+    let make = || {
+        let now = SystemTime::UNIX_EPOCH.elapsed();
+        let expires = now.map_err(|err| err.to_string())?.as_secs() + TICKET_SECONDS;
+        let mut ticket = Ticket::new(&server.id, account, &did, expires)?;
+        if wanted.create {
+            ticket = ticket.creating();
         }
+        app.ticket_key.sign(&ticket)
+    };
+    match make() {
+        Ok(ticket) => Json(Given { ticket, server }).into_response(),
+        Err(err) => broken("make a ticket", &err),
     }
 }

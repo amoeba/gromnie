@@ -90,30 +90,16 @@ pub fn home(servers: &[Server], key: &str) -> String {
 }
 
 /// Ask for the player's handle. `error` is what went wrong with it before.
-pub fn sign_in(server: &Server, request: &Request, handle: &str, error: Option<&str>) -> String {
+pub fn sign_in(request: &Request, handle: &str, error: Option<&str>) -> String {
     let error = error.map_or(String::new(), |error| {
         format!("<p class=\"error\">{}</p>\n", escape(error))
     });
-    let [name, id, account, challenge, handle] = [
-        &server.name,
-        &request.server,
-        &request.account,
-        &request.challenge,
-        handle,
-    ]
-    .map(escape);
+    let [challenge, handle] = [&request.challenge, handle].map(escape);
     let port = request.port;
     let checked = if request.elsewhere { " checked" } else { "" };
-    let who = if account.is_empty() {
-        String::new()
-    } else {
-        format!(" as <strong>{account}</strong>")
-    };
     let body = format!(
-        r#"<p>To play on <strong>{name}</strong>{who}. Only go on if you just started this from your launcher.</p>
+        r#"<p>Your launcher can then log in to Asheron's Call servers as you, until you log out there. Only go on if you just started this yourself.</p>
 {error}<form method="post" action="/sign-in">
-<input type="hidden" name="server" value="{id}">
-<input type="hidden" name="account" value="{account}">
 <input type="hidden" name="port" value="{port}">
 <input type="hidden" name="challenge" value="{challenge}">
 <label for="handle">Your handle</label>
@@ -121,7 +107,7 @@ pub fn sign_in(server: &Server, request: &Request, handle: &str, error: Option<&
 <label class="box"><input type="checkbox" name="elsewhere" value="true"{checked}>I started this on another computer</label>
 <button>Sign in</button>
 </form>
-<p>You sign in at your own provider. This site never sees your password, and only learns who you are. The server's operator can see that too.</p>"#
+<p>You sign in at your own provider. This site never sees your password, and only learns who you are. The operators of servers that you play on can see that too.</p>"#
     );
     page("Sign in to play", &body)
 }

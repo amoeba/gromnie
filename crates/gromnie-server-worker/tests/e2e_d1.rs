@@ -589,7 +589,8 @@ async fn worker_d1_takes_a_ticket_once() {
         "did:web:ari.example.org",
         now + MAX_SECONDS - 5,
     )
-    .unwrap();
+    .unwrap()
+    .creating();
     let ticket = ticket_key().sign(&ticket).unwrap();
     let request = login_request_of(NetAuthType::GlsTicket, "ari", &ticket);
     let first = gets_in(port_udp, &request);

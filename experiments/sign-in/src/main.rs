@@ -1,7 +1,9 @@
 use std::{env, path::PathBuf};
 
 use anyhow::{Context, Result};
-use gromnie_sign_in::{App, keys::Keys, logins::Logins, oauth::Atproto, router, servers};
+use gromnie_sign_in::{
+    App, keys::Keys, logins::Logins, oauth::Atproto, router, servers, sessions::Sessions,
+};
 use tokio::{net::TcpListener, signal::unix};
 
 #[tokio::main]
@@ -19,6 +21,7 @@ async fn main() -> Result<()> {
         servers: servers::read(include_str!("../servers.json"))?,
         ticket_key: keys.tickets,
         logins: Logins::default(),
+        sessions: Sessions::open(&data.join("sessions.db"))?,
     };
 
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;

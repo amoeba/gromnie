@@ -67,14 +67,15 @@ which keeps its own list and doesn't ask anybody.
 ```bash
 gromnie-server make-ticket-key ticket.key    # prints the public key
 gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
-gromnie-server make-ticket --key ticket.key --server localhost --did DID ACCOUNT    # for testing
+gromnie-server make-ticket --key ticket.key --server localhost --did DID --create ACCOUNT    # for testing
 ```
 
-- **What a ticket says:** the DID, the account that they asked for, the server, when it expires and
-  a random ID. The server's name is whatever the operator chose. A ticket for another server
-  doesn't count, even with the same key.
-- **New accounts:** if the name is free, a ticket creates the account and links it to the DID.
-  Nobody knows a password for it.
+- **What a ticket says:** the DID, the account that they asked for, whether to play on it or create
+  it, the server, when it expires and a random ID. The server's name is whatever the operator
+  chose. A ticket for another server doesn't count, even with the same key.
+- **New accounts:** if the name is free, a ticket for creating it makes the account and links it to
+  the DID. Nobody knows a password for it. A ticket to play doesn't, so a typo makes no account.
+  An identity can have many accounts.
 - **Accounts that exist** only take tickets if they're linked to the DID. The operator does that
   with `gromnie-server link-account ACCOUNT DID`, and undoes it with `unlink-account`. That's
   also how someone who lost their identity gets their account back. If they tried to log in,
@@ -96,10 +97,16 @@ gromnie-server make-ticket --key ticket.key --server localhost --did DID ACCOUNT
 
 ### Sign-in service
 
-[`experiments/sign-in`](../../experiments/sign-in) runs at <https://ac.treestats.net>. Players start
-it with `alembic account login`, which opens their browser and launches the game when they're done.
-Decided by the maintainer on 2026-12-28: one service for many servers, and alembic's CLI as the
-launcher for now.
+[`experiments/sign-in`](../../experiments/sign-in) runs at <https://ac.treestats.net>. Decided by
+the maintainer on 2026-12-28: one service for many servers, and alembic's CLI as the launcher for
+now.
+
+1. Players prove who they are, once for all servers: `alembic account login` opens their browser.
+   The service keeps them signed in until they haven't played for 90 days.
+2. They create any number of accounts on each server: `alembic account create SERVER NAME`. The
+   server links the account to their DID, and only its operator can change that.
+3. They play on those: `alembic launch --server SERVER --account NAME` gets a new ticket each time,
+   without the browser.
 
 Tried on 2026-12-28 with a test account and a real browser: signing in, the way back to alembic,
 and gromnie-server taking the ticket, which had 190 characters. The real client then showed the

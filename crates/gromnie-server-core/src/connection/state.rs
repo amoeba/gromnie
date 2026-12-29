@@ -120,6 +120,8 @@ pub(crate) enum Mistake {
     BadTicket,
     /// The ticket is good, but the account isn't theirs.
     NotLinked,
+    /// The ticket is good, but it's to play, and there's no such account.
+    NoAccount,
     /// The server only takes tickets.
     PasswordsOff,
 }
