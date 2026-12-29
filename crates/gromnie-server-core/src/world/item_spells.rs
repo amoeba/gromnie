@@ -184,7 +184,7 @@ impl Presence {
         let session = state.sessions.get(&self.character)?;
         let ends = session.enchanted.values();
         let ends = ends.filter_map(|it| it.spells.next_end(session.heard_until));
-        session.details.time_until(now, ends.min()?)
+        session.details.time_until(now, ends.min()?.into())
     }
 
     /// The numbers of those that ran out since the player last heard of that, and the names of
@@ -241,7 +241,7 @@ impl Presence {
         let session = state.sessions.get(&self.character)?;
         let next = session.item_spells.values();
         let next = next.filter_map(ItemSpells::next_news).min()?;
-        session.details.time_until(now, next)
+        session.details.time_until(now, next.into())
     }
 
     /// What the player has to hear now. The spells of items without mana end.

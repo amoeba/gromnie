@@ -56,6 +56,9 @@ pub fn contracts(received: &[Received]) -> Option<Vec<(u32, u32)>> {
 /// The item for `HIDEOUT`.
 pub const HIDEOUT_ITEM: u32 = 44900;
 pub const HIDEOUT: u32 = ContractId::Contract191DrudgeHideout as u32;
+/// The item for `REDOUBT`.
+pub const REDOUBT_ITEM: u32 = 44902;
+pub const REDOUBT: u32 = ContractId::Contract192HoltburgRedoubt as u32;
 
 /// Store contracts for Ari until there are this many, with numbers that no client knows.
 /// Characters have stats, which this needs, once they entered the world.

@@ -148,6 +148,7 @@ fn parse_spell(text: &str) -> Option<Enchantment> {
         caster: numbers.next()?.parse().ok()?,
         duration: numbers.next()?.parse().ok()?,
         until: Some(numbers.next()?.parse().ok()?),
+        early: 0,
         change: Change {
             kind: numbers.next()?.parse().ok()?,
             key: numbers.next()?.parse().ok()?,

@@ -124,11 +124,17 @@ impl Presence {
         state.sessions.get(&self.character)?.details.age(now)
     }
 
+    /// The same with the part of a second.
+    pub(crate) fn exact_age(&self, now: f64) -> Option<f64> {
+        let state = self.world()?;
+        state.sessions.get(&self.character)?.details.exact_age(now)
+    }
+
     /// How many seconds are left until one of the character's spells runs out.
     pub(crate) fn enchantment_left(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
         let details = &state.sessions.get(&self.character)?.details;
-        details.time_until(now, details.stats.enchantments.next_end()?)
+        details.time_until(now, details.stats.enchantments.next_end()?.into())
     }
 
     /// The character's heritage, or 0 if it isn't in the world.
@@ -144,7 +150,9 @@ impl Presence {
         let state = self.world()?;
         let details = &state.sessions.get(&self.character)?.details;
         let end = details.stats.enchantments.cooldown_end(cooldown)?;
-        details.time_until(now, end).filter(|left| *left > 0.0)
+        // Clocks aren't more exact than this.
+        let left = (details.time_until(now, end)? * 1000.0).round() / 1000.0;
+        (left > 0.0).then_some(left)
     }
 }
 

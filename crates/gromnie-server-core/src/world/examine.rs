@@ -52,7 +52,7 @@ impl Details {
     }
 
     pub(super) fn age(&self, now: f64) -> Option<u32> {
-        let (seconds, more) = self.exact_age(now)?;
+        let (seconds, more) = self.stored_age(now)?;
         Some(seconds.saturating_add(more as u32))
     }
 
@@ -67,13 +67,18 @@ impl Details {
     }
 
     /// How many seconds until the character has been played for `age` seconds.
-    pub(super) fn time_until(&self, now: f64, age: u32) -> Option<f64> {
-        let (seconds, more) = self.exact_age(now)?;
-        Some((f64::from(age) - f64::from(seconds) - more).max(0.0))
+    pub(super) fn time_until(&self, now: f64, age: f64) -> Option<f64> {
+        Some((age - self.exact_age(now)?).max(0.0))
+    }
+
+    /// The same as `age`, with the part of a second.
+    pub(super) fn exact_age(&self, now: f64) -> Option<f64> {
+        let (seconds, more) = self.stored_age(now)?;
+        Some(f64::from(seconds) + more)
     }
 
     /// When it was stored last, and the seconds since then.
-    fn exact_age(&self, now: f64) -> Option<(u32, f64)> {
+    fn stored_age(&self, now: f64) -> Option<(u32, f64)> {
         let (seconds, at) = self.age?;
         // As much as will count when it's stored, so that it never goes back. The
         // time since then is negative if the clock was set back.
@@ -292,9 +297,14 @@ impl Presence {
         self.change_details(|details| details.created_at = Some(created_at));
     }
 
-    /// Set how many seconds the character has been played until `now`.
+    /// Set how many seconds the character has been played until `now`, apart from what its clock
+    /// still has. So a part of a second isn't lost whenever it's stored.
     pub(crate) fn set_age(&self, now: f64, seconds: u32) {
-        self.change_details(|details| details.age = Some((seconds, now)));
+        let mut state = self.world();
+        let state = state.as_mut();
+        if let Some(session) = state.and_then(|it| it.sessions.get_mut(&self.character)) {
+            session.details.age = Some((seconds, session.clock.taken_until(now)));
+        }
     }
 
     /// Change what the player chose about being examined. Returns the new choice,
