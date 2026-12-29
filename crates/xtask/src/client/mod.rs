@@ -3,12 +3,14 @@
 //!
 //! alembic launches the client in Wine. Input goes through
 //! `gromnie-client-driver`, which runs in the same Wine prefix and posts window
-//! messages to the client, so it works in the background. Screenshots come from
-//! macOS, which can capture a window that's behind others.
+//! messages to the client, so it works in the background. On macOS, the system
+//! captures the client's window, even behind others. On Linux, each client has a
+//! virtual display of its own, which is captured instead.
 //!
 //! The client refuses to start twice in one Wine prefix. So each player gets a
 //! clone of the prefix, which also keeps the harness away from your own client.
 
+mod display;
 mod parse;
 mod picture;
 
@@ -25,9 +27,30 @@ use clap::{Args, Subcommand};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
+use display::Display;
 use parse::WineWindow;
 
-const DRIVER_TARGET: &str = "x86_64-pc-windows-gnu";
+const LINUX: bool = cfg!(target_os = "linux");
+/// The input driver's target, its linker and how to install that. The game has
+/// 32 bits, and on Linux its Wine prefix may not run anything else.
+const DRIVER: [&str; 3] = if LINUX {
+    [
+        "i686-pc-windows-gnu",
+        "i686-w64-mingw32-gcc",
+        "sudo apt install gcc-mingw-w64-i686 (it links the Windows input driver)",
+    ]
+} else {
+    [
+        "x86_64-pc-windows-gnu",
+        "x86_64-w64-mingw32-gcc",
+        "brew install mingw-w64 (it links the Windows input driver)",
+    ]
+};
+const WINE: &str = if LINUX { "wine" } else { "wine64" };
+const SERVER: &str = "gromnie-server";
+/// Which DLLs Wine uses on Linux. Its menu builder would change your desktop's
+/// menus and file types, and DXVK needs a real display.
+const OVERRIDES: &str = "winemenubuilder.exe=d;d3d9,*d3d9=b";
 const HOST: &str = "127.0.0.1";
 const DEFAULT_PLAYER: &str = "harness";
 
@@ -105,7 +128,7 @@ struct StartArgs {
     /// The login port for a new server [default: 9100]. It uses the next port too
     #[arg(long)]
     port: Option<u16>,
-    #[arg(long, env = "GROMNIE_WINE", default_value = "wine64")]
+    #[arg(long, env = "GROMNIE_WINE", default_value = WINE)]
     wine: String,
     /// The prefix to clone [default: ~/.local/share/wineprefixes/asherons-call]
     #[arg(long, env = "GROMNIE_WINEPREFIX")]
@@ -141,11 +164,14 @@ struct Client {
     /// The window handle and process id in Wine, once it has a window
     window: u32,
     wine_pid: u32,
+    /// Only on Linux, once it's open
+    #[serde(default)]
+    display: Option<Display>,
 }
 
 pub fn run(args: ClientArgs) -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        bail!("the client harness only works on macOS for now");
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        bail!("the client harness only works on macOS and Linux");
     }
     let named = args.player;
     let player = named.clone().unwrap_or_else(|| DEFAULT_PLAYER.to_owned());
@@ -192,11 +218,12 @@ fn server_log() -> Result<PathBuf> {
 
 fn start(args: StartArgs, player: &str) -> Result<()> {
     crate::require_command("alembic", "see https://github.com/amoeba/alembic")?;
-    crate::require_command(
-        "x86_64-w64-mingw32-gcc",
-        "brew install mingw-w64 (it links the Windows input driver)",
-    )?;
-    crate::ensure_rust_target(DRIVER_TARGET)?;
+    let [driver_target, linker, install_linker] = DRIVER;
+    crate::require_command(linker, install_linker)?;
+    if LINUX {
+        crate::require_binary("Xvfb", "sudo apt install xvfb")?;
+    }
+    crate::ensure_rust_target(driver_target)?;
     let source = match &args.wine_prefix {
         Some(prefix) => prefix.clone(),
         None => dirs::home_dir()
@@ -211,7 +238,7 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
     }
 
     // Before the server starts, which would keep running if this fails.
-    let driver = build(&["-p", "gromnie-client-driver", "--target", DRIVER_TARGET])?;
+    let driver = build(&["-p", "gromnie-client-driver", "--target", driver_target])?;
 
     let running = match Session::load() {
         Ok(session) if session.server_running()? => Some(session),
@@ -248,18 +275,28 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
         driver,
         window: 0,
         wine_pid: 0,
+        display: None,
     };
     // Saved before it launches, so that `stop` works if the rest fails.
     session.clients.insert(player.to_owned(), client.clone());
     session.save()?;
 
-    if let Err(error) = client.launch(&source, &args.client_path) {
-        if joining {
-            client.stop()?;
-            session.clients.remove(player);
-            session.save()?;
+    let launched = client.open_display().and_then(|()| {
+        session.clients.insert(player.to_owned(), client.clone());
+        session.save()?;
+        client.launch(&source, &args.client_path)
+    });
+    if let Err(error) = launched {
+        let stopped = if joining {
+            client.stop().and_then(|()| {
+                session.clients.remove(player);
+                session.save()
+            })
         } else {
-            session.stop()?;
+            session.stop()
+        };
+        if let Err(error) = stopped {
+            eprintln!("Couldn't stop everything: {error:#}");
         }
         return Err(error.context(format!("see the logs in {}", dir()?.display())));
     }
@@ -358,22 +395,15 @@ impl Session {
     }
 
     fn server_running(&self) -> Result<bool> {
-        let output = Command::new("ps")
-            .args(["-ww", "-o", "command=", "-p", &self.server_pid.to_string()])
-            .output()?;
-        Ok(String::from_utf8_lossy(&output.stdout).contains("gromnie-server"))
+        is_running(self.server_pid, SERVER)
     }
 
     fn stop(&self) -> Result<()> {
-        for client in self.clients.values() {
-            client.stop()?;
-        }
-        if self.server_running()? {
-            output(Command::new("kill").arg(self.server_pid.to_string()))?;
-            wait_for("the server to stop", Duration::from_secs(10), || {
-                Ok((!self.server_running()?).then_some(()))
-            })?;
-        }
+        // One that doesn't stop shouldn't keep the rest running.
+        let clients: Vec<_> = self.clients.values().map(Client::stop).collect();
+        end(self.server_pid, SERVER)?;
+        // The session stays if a client does, so that you can try again.
+        clients.into_iter().collect::<Result<()>>()?;
         fs::remove_file(session_file()?)?;
         Ok(())
     }
@@ -384,6 +414,15 @@ impl Client {
         Ok(dir()?.join("prefixes").join(&self.player))
     }
 
+    /// On Linux, the client must never show up on your own desktop.
+    fn open_display(&mut self) -> Result<()> {
+        if LINUX {
+            let log = dir()?.join(format!("{}-display.log", self.player));
+            self.display = Some(Display::open(&log)?);
+        }
+        Ok(())
+    }
+
     /// Launches the client in a new clone of a Wine prefix, up to the
     /// character screen.
     fn launch(&mut self, source: &Path, client_path: &str) -> Result<()> {
@@ -391,9 +430,16 @@ impl Client {
         let prefix = self.prefix()?;
         clone_prefix(source, &prefix)?;
         self.quiet_rendering()?;
+        if LINUX {
+            let drivers = r"HKCU\Software\Wine\Drivers";
+            // Your prefix can be set to use Wayland, which has no virtual display here.
+            self.set_registry(drivers, "Graphics", "REG_SZ", "x11")?;
+            // A virtual display doesn't keep sounds away from your speakers.
+            self.set_registry(drivers, "Audio", "REG_SZ", "")?;
+        }
 
         spawn(
-            Command::new("alembic")
+            self.isolate(&mut Command::new("alembic"))
                 .args(["exec", "--mode", "wine", "--client-path", client_path])
                 // Always the local server: alembic's saved servers can be live ones.
                 .args(["--hostname", HOST, "--port", &self.port.to_string()])
@@ -420,14 +466,17 @@ impl Client {
     /// Turns off Wine's separate Direct3D thread, only in the clone. It keeps more than
     /// half a processor core busy, even while it waits.
     fn quiet_rendering(&self) -> Result<()> {
-        let key = r"HKCU\Software\Wine\Direct3D";
-        let value = ["/v", "csmt", "/t", "REG_DWORD", "/d", "0", "/f"];
+        self.set_registry(r"HKCU\Software\Wine\Direct3D", "csmt", "REG_DWORD", "0")
+    }
+
+    fn set_registry(&self, key: &str, name: &str, kind: &str, value: &str) -> Result<()> {
+        let value = ["/v", name, "/t", kind, "/d", value, "/f"];
         output(self.wine()?.args(["reg", "add", key]).args(value))
             .context("couldn't change Wine's settings")?;
         Ok(())
     }
 
-    /// The client's process id in macOS, while it's running.
+    /// The client's process id outside Wine, while it's running.
     fn pid(&self) -> Result<Option<u32>> {
         // `ww` stops ps from cutting long command lines short.
         let ps = output(Command::new("ps").args(["-axww", "-o", "pid=,command="]))?;
@@ -441,15 +490,74 @@ impl Client {
         })
     }
 
-    /// Ends everything in the client's Wine prefix, which is only ever a clone.
+    /// Ends everything in the client's Wine prefix, which is only ever a clone,
+    /// and closes its display.
     fn stop(&self) -> Result<()> {
-        if !is_clone(&self.prefix()?) {
-            return Ok(());
+        let stopped = if is_clone(&self.prefix()?) {
+            self.stop_wine()
+        } else {
+            Ok(())
+        };
+        if let Some(display) = &self.display {
+            display.close()?;
         }
-        output(self.wine()?.args(["wineboot", "--kill"]))?;
+        stopped
+    }
+
+    fn stop_wine(&self) -> Result<()> {
+        if let Err(error) = output(self.wine()?.args(["wineboot", "--kill"])) {
+            // If Wine doesn't work at all, there's usually no client either.
+            return match self.pid()? {
+                Some(_) => Err(error),
+                None => Ok(()),
+            };
+        }
+        if LINUX {
+            self.wait_for_wine();
+        }
         wait_for("the client to stop", Duration::from_secs(10), || {
             Ok(self.pid()?.is_none().then_some(()))
         })
+    }
+
+    /// Waits for Wine's server, which ends a moment after the client and saves its
+    /// settings then.
+    fn wait_for_wine(&self) {
+        // It's next to `wine`, or on the PATH too. If it can't tell us, or takes too
+        // long, the settings are only saved later.
+        let server = Path::new(&self.wine).with_file_name("wineserver");
+        let mut command = Command::new(server);
+        command.arg("-w").stdin(Stdio::null());
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        let Ok(prefix) = self.prefix() else { return };
+        let Ok(mut waiting) = command.env("WINEPREFIX", prefix).spawn() else {
+            return;
+        };
+        let ended = wait_for("Wine to stop", Duration::from_secs(10), || {
+            Ok(waiting.try_wait()?)
+        });
+        if ended.is_err() {
+            let _ = waiting.kill();
+            let _ = waiting.wait();
+        }
+    }
+
+    /// Keeps a program that uses Wine away from your own desktop on Linux.
+    fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+        if LINUX {
+            command.env_remove("DISPLAY");
+            // Without a name, Wayland programs would look for your desktop's.
+            command.env("WAYLAND_DISPLAY", "gromnie-has-none");
+            command.env("WINEDLLOVERRIDES", OVERRIDES);
+            // Drawing takes every core otherwise. This is 30 frames a second.
+            if std::env::var_os("LP_NUM_THREADS").is_none() {
+                command.env("LP_NUM_THREADS", "4");
+            }
+        }
+        if let Some(display) = &self.display {
+            command.env("DISPLAY", display.name());
+        }
+        command
     }
 
     /// Wine, in the client's own prefix.
@@ -458,6 +566,7 @@ impl Client {
         command
             .env("WINEPREFIX", self.prefix()?)
             .env("WINEDEBUG", "-all");
+        self.isolate(&mut command);
         Ok(command)
     }
 
@@ -571,6 +680,9 @@ impl Client {
     /// Captures the game, without its title bar.
     fn picture(&self) -> Result<RgbaImage> {
         let pid = self.running_pid()?;
+        if let Some(display) = &self.display {
+            return display.capture();
+        }
         let height = self.window()?.height;
         let found = output(Command::new("osascript").args([
             "-l",
@@ -597,9 +709,26 @@ impl Client {
         } else {
             "the character screen to close"
         };
-        wait_for(what, Duration::from_secs(60), || {
-            Ok((picture::is_character_screen(&self.picture()?) == showing).then_some(()))
-        })?;
+        let mut last = None;
+        let shown = wait_for(what, Duration::from_secs(60), || {
+            self.running_pid()?;
+            match self.picture() {
+                Ok(picture) => {
+                    last = None;
+                    Ok((picture::is_character_screen(&picture) == showing).then_some(()))
+                }
+                // Its window isn't there yet, or is changing.
+                Err(error) if self.display.is_some() => {
+                    last = Some(error);
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
+        });
+        match (shown, last) {
+            (Err(error), Some(last)) => return Err(last.context(error)),
+            (shown, _) => shown?,
+        }
         // It takes clicks a moment after it's drawn.
         sleep(Duration::from_secs(1));
         Ok(())
@@ -615,9 +744,64 @@ fn clone_prefix(source: &Path, prefix: &Path) -> Result<()> {
     } else if prefix.exists() {
         fs::remove_dir_all(prefix)?;
     }
-    // `-c` shares the files' disk space until one side changes them.
-    output(Command::new("cp").args(["-cRp"]).arg(source).arg(prefix))
+    // This shares the files' disk space until one side changes them. On Linux,
+    // most file systems can't, and then it's a normal copy.
+    let how: &[&str] = if LINUX {
+        &["-a", "--reflink=auto"]
+    } else {
+        &["-cRp"]
+    };
+    output(Command::new("cp").args(how).arg(&source).arg(prefix))
         .context("couldn't clone the Wine prefix")?;
+    // Clones on macOS keep such links on purpose, as they always have: nobody has
+    // tried this there yet.
+    if LINUX {
+        fs::canonicalize(prefix)
+            .map_err(Into::into)
+            .and_then(|prefix| separate(&prefix, &prefix, &source))
+            .context("couldn't separate the clone from your own files")?;
+    }
+    Ok(())
+}
+
+/// Changes links in a folder of the clone that lead to your own prefix, which tools
+/// such as Lutris make, to lead to the clone. Wine also links folders such as
+/// Documents, where the game saves its settings, to yours. Those are replaced with
+/// copies, but with only the game's own files.
+fn separate(folder: &Path, prefix: &Path, source: &Path) -> Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            separate(&path, prefix, source)?;
+        }
+        if !path.is_symlink() {
+            continue;
+        }
+        // Nothing if it leads nowhere.
+        let Ok(target) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if target.starts_with(prefix) {
+            continue;
+        }
+        if let Ok(inside) = target.strip_prefix(source) {
+            fs::remove_file(&path)?;
+            let own = prefix.join(inside);
+            output(Command::new("ln").arg("-s").arg(own).arg(&path))?;
+        } else if path.starts_with(prefix.join("drive_c/users")) {
+            fs::remove_file(&path)?;
+            if target.is_file() {
+                fs::copy(&target, &path)?;
+            } else if target.is_dir() {
+                fs::create_dir(&path)?;
+                let settings = target.join("Asheron's Call");
+                if settings.is_dir() {
+                    output(Command::new("cp").arg("-RL").arg(settings).arg(&path))?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -625,6 +809,35 @@ fn clone_prefix(source: &Path, prefix: &Path) -> Result<()> {
 /// there instead, in which nothing may be stopped.
 fn is_clone(prefix: &Path) -> bool {
     prefix.is_dir() && !prefix.is_symlink()
+}
+
+/// Whether a process is still the program that we started.
+fn is_running(pid: u32, program: &str) -> Result<bool> {
+    let ps = Command::new("ps")
+        .args(["-ww", "-o", "stat=,command=", "-p", &pid.to_string()])
+        .output()?;
+    let ps = String::from_utf8_lossy(&ps.stdout);
+    // One that has ended is still listed, as a zombie, until its parent does too.
+    Ok(ps.contains(program) && !ps.starts_with('Z'))
+}
+
+/// Ends a program that we started, if it's still running.
+fn end(pid: u32, program: &str) -> Result<()> {
+    if !is_running(pid, program)? {
+        return Ok(());
+    }
+    // Some shells and agents block the first signal in all that they start.
+    for signal in ["-TERM", "-KILL"] {
+        // It can end by itself just before this.
+        let _ = output(Command::new("kill").args([signal, &pid.to_string()]));
+        let ended = wait_for("it to end", Duration::from_secs(3), || {
+            Ok((!is_running(pid, program)?).then_some(()))
+        });
+        if ended.is_ok() {
+            return Ok(());
+        }
+    }
+    bail!("{program} (process {pid}) doesn't stop")
 }
 
 fn save_png(picture: &RgbaImage, path: &Path) -> Result<()> {
@@ -728,7 +941,7 @@ mod tests {
 
     /// If it was only another link to it, the harness would run in your own
     /// prefix, and `stop` would end your client.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_linked_prefix_is_cloned_and_not_linked() {
         use std::os::unix::fs::symlink;
@@ -753,6 +966,84 @@ mod tests {
             assert_eq!(fs::read_to_string(own.join("system.reg")).unwrap(), "own");
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The game writes its settings there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_clone_does_not_use_your_own_documents() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("documents");
+        let [own, clone, home] = ["own", "clone", "home"].map(|name| dir.join(name));
+        let [user, cloned] = [&own, &clone].map(|prefix| prefix.join("drive_c/users/me"));
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(home.join("Asheron's Call")).unwrap();
+        let settings = "Asheron's Call/UserPreferences.ini";
+        fs::write(home.join(settings), "own").unwrap();
+        fs::write(home.join("private"), "").unwrap();
+        symlink(&home, user.join("Documents")).unwrap();
+        symlink(home.join(settings), user.join("linked.ini")).unwrap();
+        symlink(&user, own.join("drive_c/users/steamuser")).unwrap();
+        fs::create_dir(own.join("dosdevices")).unwrap();
+        symlink(own.join("drive_c"), own.join("dosdevices/c:")).unwrap();
+        symlink("/", own.join("dosdevices/z:")).unwrap();
+
+        clone_prefix(&own, &clone).unwrap();
+        assert_eq!(
+            fs::read_link(clone.join("dosdevices/z:")).unwrap(),
+            Path::new("/")
+        );
+        let documents = clone.join("dosdevices/c:/users/steamuser/Documents");
+        assert!(!documents.join("private").exists());
+        assert_eq!(fs::read_to_string(documents.join(settings)).unwrap(), "own");
+        fs::write(documents.join(settings), "changed").unwrap();
+        assert_eq!(
+            fs::read_to_string(cloned.join("Documents").join(settings)).unwrap(),
+            "changed"
+        );
+        let linked = cloned.join("linked.ini");
+        assert_eq!(fs::read_to_string(&linked).unwrap(), "own");
+        fs::write(linked, "changed").unwrap();
+        assert_eq!(fs::read_to_string(home.join(settings)).unwrap(), "own");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ignores_being_asked_is_ended_too() {
+        let mut stubborn = Command::new("sh")
+            .args(["-c", "trap '' TERM; echo; while :; do sleep 1; done"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It only ignores the signal from here on.
+        let mut ready = [0];
+        std::io::Read::read_exact(stubborn.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        // Another program that got its number is left alone.
+        end(stubborn.id(), "gromnie-server").unwrap();
+        assert!(stubborn.try_wait().unwrap().is_none());
+        end(stubborn.id(), "trap").unwrap();
+        assert!(stubborn.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wine_never_gets_your_own_desktop() {
+        let client = Client {
+            player: "ann".into(),
+            port: 9100,
+            wine: "wine".into(),
+            driver: PathBuf::new(),
+            window: 0,
+            wine_pid: 0,
+            display: None,
+        };
+        let command = client.wine().unwrap();
+        let variable = |name: &str| command.get_envs().find(|(key, _)| *key == name);
+        assert_eq!(variable("DISPLAY").unwrap().1, None);
+        // If it was only removed, Wayland would use wayland-0.
+        assert!(variable("WAYLAND_DISPLAY").unwrap().1.is_some());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Drives the real Asheron's Call client against a local gromnie-server.
 //!
-//! Needs macOS, Wine, alembic and an installed client, so it only runs on
+//! Needs macOS or Linux, Wine, alembic and an installed client, so it only runs on
 //! request: `cargo test -p xtask --test client_harness -- --ignored`
 
 use std::fs;
@@ -118,18 +118,35 @@ fn two_players_can_be_driven_at_once() {
 }
 
 /// Stand-ins for the programs that `start` needs. This cargo has its target
-/// folder elsewhere, and can't build what's in `$FAILS`.
-#[cfg(target_os = "macos")]
-const PROGRAMS: [(&str, &str); 5] = [
+/// folder elsewhere, and can't build what's in `$FAILS`. If that's `wine`, only
+/// Wine doesn't work. If it's `settings`, Wine can't change its settings or end.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const PROGRAMS: [(&str, &str); 9] = [
     ("alembic", "exit 0"),
     // So that it stops before it launches a client.
-    ("cp", "exit 1"),
+    (
+        "cp",
+        r#"case "$FAILS" in wine | settings) ;; *) exit 1 ;; esac
+for clone; do :; done
+mkdir "$clone""#,
+    ),
+    ("wine-without-settings", r#"[ "$1" = wineboot ]"#),
+    // `stop` waits for it on Linux.
+    ("wineserver", "exec sleep 60"),
     ("x86_64-w64-mingw32-gcc", "exit 0"),
+    ("i686-w64-mingw32-gcc", "exit 0"),
+    (
+        "Xvfb",
+        r#"[ "$1" = -help ] && exit
+echo $$ > "$PROJECT/display.pid"
+echo 99
+while :; do sleep 1; done"#,
+    ),
     (
         "rustup",
         r#"case "$1" in
 which) echo "$PROJECT/bin/cargo" ;;
-target) echo x86_64-pc-windows-gnu ;;
+target) printf '%s\n' x86_64-pc-windows-gnu i686-pc-windows-gnu ;;
 esac"#,
     ),
     (
@@ -149,9 +166,9 @@ echo "{\"executable\":\"$server\"}""#,
 ];
 
 /// Runs `client start` with the stand-ins, in a project of its own. Returns
-/// whether the server started and is still running, whether there's a session,
+/// whether the server started, whether it or a display is still running, whether there's a session,
 /// and what `start` said.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn start_with_stand_ins(tag: &str, fails: &str) -> (bool, bool, bool, String) {
     use std::env;
     use std::net::UdpSocket;
@@ -189,25 +206,32 @@ fn start_with_stand_ins(tag: &str, fails: &str) -> (bool, bool, bool, String) {
         "--port",
         &port,
         "--wine",
-        "true",
+        match fails {
+            "wine" => "false",
+            "settings" => "wine-without-settings",
+            _ => "true",
+        },
         "--wine-prefix",
         prefix.to_str().unwrap(),
     ]);
     assert!(!output.status.success());
 
-    let pid = fs::read_to_string(project.join("server.pid"));
-    let was_started = pid.is_ok();
-    let is_running = pid.is_ok_and(|pid| {
-        let kill = Command::new("kill").arg(pid.trim()).output();
-        kill.unwrap().status.success()
+    let started = |file| fs::read_to_string(project.join(file)).ok();
+    let was_started = started("server.pid").is_some();
+    let left = ["server.pid", "display.pid"].map(|file| {
+        started(file).is_some_and(|pid| {
+            let kill = Command::new("kill").arg(pid.trim()).output();
+            kill.unwrap().status.success()
+        })
     });
+    let is_running = left.contains(&true);
     let has_session = project.join("target/client-harness/session.json").exists();
     fs::remove_dir_all(&project).unwrap();
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
     (was_started, is_running, has_session, said)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_failed_build_leaves_no_server_running() {
     let (was_started, is_running, has_session, said) =
@@ -220,11 +244,33 @@ fn a_failed_build_leaves_no_server_running() {
 }
 
 /// `CARGO_TARGET_DIR` and cargo's settings can change where programs go.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn programs_are_found_wherever_cargo_puts_them() {
     let (was_started, is_running, has_session, said) = start_with_stand_ins("elsewhere", "nothing");
     assert!(was_started, "{said}");
     assert!(said.contains("couldn't clone the Wine prefix"), "{said}");
     assert_eq!((is_running, has_session), (false, false));
+}
+
+/// Wine is also what stops the client, so that can't work either.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_broken_wine_leaves_nothing_running() {
+    let (was_started, is_running, has_session, said) = start_with_stand_ins("broken-wine", "wine");
+    assert!(was_started, "{said}");
+    assert!(said.contains("couldn't change Wine's settings"), "{said}");
+    assert_eq!((is_running, has_session), (false, false));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_wine_that_does_not_end_leaves_nothing_else_running() {
+    let start = Instant::now();
+    let (was_started, is_running, has_session, said) =
+        start_with_stand_ins("endless-wine", "settings");
+    assert!(was_started, "{said}");
+    assert!(said.contains("couldn't change Wine's settings"), "{said}");
+    assert_eq!((is_running, has_session), (false, false));
+    assert!(start.elapsed() < Duration::from_secs(40));
 }

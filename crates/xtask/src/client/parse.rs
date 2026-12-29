@@ -78,21 +78,38 @@ fn numbers<const N: usize>(text: &str) -> Option<[u32; N]> {
     numbers?.try_into().ok()
 }
 
+/// The display that Xvfb says it opened.
+pub fn display(output: &str) -> Option<u32> {
+    let [display] = numbers(output)?;
+    Some(display)
+}
+
 /// Finds the game client logged in to an account on a local port, in
 /// `ps -axo pid=,command=` output.
 pub fn client_pid(ps: &str, port: u16, account: &str) -> Option<u32> {
     let login = format!(" -h 127.0.0.1 -p {port} -a {account} ");
     ps.lines()
         .find(|line| {
-            // Wine runs the game from its preloader. Other programs, such as
-            // the launchers, only name the game in their arguments.
-            line.split_once("preloader ")
-                .and_then(|(_, command)| command.split_once(".exe"))
+            // Other programs, such as the launchers, only name the game in
+            // their arguments.
+            windows_command(line)
+                .and_then(|command| command.split_once(".exe"))
                 .is_some_and(|(program, args)| {
                     program.ends_with("\\acclient") && args.starts_with(&login)
                 })
         })
         .and_then(|line| line.split_whitespace().next()?.parse().ok())
+}
+
+/// What a process runs in Wine, from its `pid command` line. macOS shows Wine's
+/// preloader before it, and Linux only the Windows program.
+fn windows_command(line: &str) -> Option<&str> {
+    if let Some((_, command)) = line.split_once("preloader ") {
+        return Some(command);
+    }
+    let (_, command) = line.trim_start().split_once(' ')?;
+    let command = command.trim_start();
+    (command.get(1..3) == Some(":\\")).then_some(command)
 }
 
 /// A player's name is their account and a folder name, so keep it simple.
@@ -183,6 +200,25 @@ mod tests {
         assert_eq!(client_pid(ps, 9200, "bob"), Some(78716));
         // Someone's own client on another server is never ours.
         assert_eq!(client_pid(ps, 9100, "bob"), None);
+    }
+
+    #[test]
+    fn a_client_is_found_on_linux() {
+        let ps = "\
+    7 bash -c ps | grep C:\\Asheron's Call\\acclient.exe -h 127.0.0.1 -p 9100 -a ann -v x
+    8 Z:\\cork.exe launch --client C:\\acclient.exe -h 127.0.0.1 -p 9100 -a ann -v x
+  123 C:\\Asheron's Call\\acclient.exe -h play.example.com -p 9100 -a ann -v x
+  124 C:\\Asheron's Call\\acclient.exe -h 127.0.0.1 -p 9100 -a ann -v x
+";
+        assert_eq!(client_pid(ps, 9100, "ann"), Some(124));
+        assert_eq!(client_pid(ps, 9100, "bob"), None);
+    }
+
+    #[test]
+    fn the_display_is_the_number_from_xvfb() {
+        assert_eq!(display("12\n"), Some(12));
+        // It closes the pipe without a word if it can't start.
+        assert_eq!(display(""), None);
     }
 
     #[test]
