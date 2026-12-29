@@ -13,15 +13,20 @@
 //!
 //! That they come back after a minute is for testing, as with the other monsters.
 //!
+//! Their treasure is of type 453 and tier 1. ACE World has 451, which is of tier 2. In the 31
+//! corpses that players opened, 8 of 10 lockpicks were Plain, all 4 healing kits Handy and all 3
+//! peas of lead, which is about a million times less likely with tier 2. None had anything that
+//! wasn't random.
+//!
 //! TODO: In ACE World, they sometimes cast a spell instead, 2% of the time for each of Frost
-//! Bolt I and two others, and they have random treasure. In the captures, they made a few
-//! gestures while they were calm, and ACE World has none. 1 of the 31 corpses that players
-//! opened had pyreals, and none had anything else that wasn't random.
+//! Bolt I and two others. In the captures, they made a few gestures while they were calm, and
+//! ACE World has none.
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType};
 
-use super::{AttackRecord, DropRecord, KillQuestRecord, MonsterRecord, bodies};
+use super::{AttackRecord, KillQuestRecord, MonsterRecord, bodies};
 use crate::stamps::{MUKKIR_COUNTER, temporary_limit};
+use crate::treasure;
 
 /// In the order of their IDs.
 pub(super) fn monsters() -> Vec<MonsterRecord> {
@@ -95,8 +100,9 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
             breath(low),
         ],
         spells: Vec::new(),
-        // There was only one stack, of 40, so this is how many all monsters here had.
-        drops: vec![DropRecord::coins(1.0 / 31.0, [7, 50])],
+        drops: Vec::new(),
+        treasure: 453,
+        mundane: treasure::mundane(453),
         idles_every: 5.0,
         idles: Vec::new(),
         holds: Vec::new(),

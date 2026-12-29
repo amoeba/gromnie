@@ -206,14 +206,22 @@ impl World {
         let mut problems = Vec::new();
         let mut monsters = BTreeMap::new();
         let records = store.monsters().await?;
-        let drops = records.iter().flat_map(|record| &record.drops);
-        let mut dropped: Vec<u32> = drops.map(|drop| drop.item).collect();
+        let items = records.iter().flat_map(|record| {
+            let drops = record.drops.iter().map(|drop| drop.item);
+            drops.chain(record.mundane.items.iter().map(|it| it.item))
+        });
+        let mut dropped: Vec<u32> = items.collect();
         dropped.sort_unstable();
         dropped.dedup();
         let dropped = match dropped.is_empty() {
             true => HashMap::new(),
             false => by_class(store.item_definitions(&dropped).await?),
         };
+        // Many monsters share a type, so one wrong row leaves out all of them.
+        let types = records.iter().filter(|it| it.treasure != 0);
+        let unusable = types.filter(|it| it.mundane.treasure().is_none());
+        let unusable: BTreeSet<u32> = unusable.map(|it| it.treasure).collect();
+        problems.extend(unusable.iter().map(|it| format!("UNUSABLE_TREASURE {it}")));
         for record in records {
             let id = record.id;
             let monster = record.monster().filter(|_| self.npcs.get(id).is_none());

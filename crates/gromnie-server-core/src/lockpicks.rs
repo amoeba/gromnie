@@ -49,7 +49,11 @@ mod tests {
     fn only_lockpicks_pick_locks() {
         let picks = definitions::temporary().into_iter();
         let picks = picks.filter_map(|it| Some((bonus(&it)?, it.name)));
-        let expected = [(0, "Plain Lockpick"), (10, "Excellent Lockpick")];
+        let expected = [
+            (0, "Plain Lockpick"),
+            (10, "Excellent Lockpick"),
+            (0, "Reliable Lockpick"),
+        ];
         let expected = expected.map(|(bonus, name)| (bonus, name.to_string()));
         assert_eq!(picks.collect::<Vec<_>>(), expected);
     }

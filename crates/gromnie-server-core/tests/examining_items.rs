@@ -543,3 +543,30 @@ async fn nobody_can_ask_about_mana_all_the_time() {
     test.server.wait(1);
     assert_eq!(ari.send(query_mana(helm)).await.len(), 1);
 }
+
+/// What only examining shows about the items that came with random treasure, from the captures.
+#[tokio::test]
+async fn treasure_says_what_it_is_for() {
+    let drains = "Use on a magic item to destroy that item and drain its Mana.";
+    let picks = "Use this item on a locked door or chest to pick the lock.";
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    for (class, bonus, text) in [
+        (629, Some(75), None),                              // Adept Healing Kit
+        (545, None, Some((PropertyString::Use, picks))),    // Reliable Lockpick
+        (27331, None, Some((PropertyString::Use, drains))), // Minor Mana Stone
+        (2434, None, Some((PropertyString::Use, drains))),  // Lesser Mana Stone
+        (
+            8329, // Lead Pea
+            None,
+            Some((PropertyString::ShortDesc, "A concentrated lead pea.")),
+        ),
+    ] {
+        let id = test.give(class, 1).await;
+        let seen = examine(&mut ari, id).await;
+        let boost = seen.ints.get(&(PropertyInt::BoostValue as u32));
+        assert_eq!(boost.copied(), bonus, "{class}");
+        let expected = text.map(|(key, text)| (key as u32, text.to_string()));
+        assert_eq!(seen.strings, expected.into_iter().collect(), "{class}");
+    }
+}

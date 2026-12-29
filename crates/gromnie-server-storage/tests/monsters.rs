@@ -7,6 +7,7 @@ use gromnie_server_core::monsters::{
     MonsterRecord, PartRecord, TileRecord, all, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
+use gromnie_server_core::treasure::{ChanceRecord, TreasureItemRecord, TreasureRecord};
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
 
@@ -169,7 +170,7 @@ async fn the_operator_can_change_what_monsters_leave() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "UPDATE monster_drops SET most = 9, chance = 0.25, temporary = 0 WHERE class = {0} AND item = 273;
+            "UPDATE monster_drops SET most = 9, chance = 0.25, own_values = '', temporary = 0 WHERE class = {0} AND item = 415;
              INSERT INTO monster_drops (class, item, least, most, chance, own_values) VALUES ({0}, 258, 2, 2, 0.5, ''), ({1}, 314, 1, 1, 1.0, 'damage=5');",
             first.class, second.class
         ))
@@ -184,6 +185,7 @@ async fn the_operator_can_change_what_monsters_leave() {
     };
     first.drops[0].most = 9;
     first.drops[0].chance = 0.25;
+    first.drops[0].own_values.clear();
     let mut apples = drop(258, 2);
     apples.chance = 0.5;
     first.drops.insert(0, apples);
@@ -197,6 +199,77 @@ async fn the_operator_can_change_what_monsters_leave() {
         monsters(&dir.open()).await,
         with_the_rest([first, second, third, chicken, child, road])
     );
+}
+
+/// A type of the operator's own, with a list of how many things there are and the same kinds, and
+/// another item for everyone.
+#[tokio::test]
+async fn the_operator_can_change_the_treasure_of_monsters() {
+    let dir = TempDir::new("treasure");
+    let mut expected = all();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds) VALUES (9, 1, 'three', 'mundane 8');
+             INSERT INTO treasure_chances (list, result, chance) VALUES ('three', 3, 1.0);
+             UPDATE monster_definitions SET treasure = 9, temporary = 0 WHERE class = {};
+             UPDATE monster_definitions SET treasure = 10, temporary = 0 WHERE class = {};
+             UPDATE treasure_items SET chance = 0.5, temporary = 0 WHERE item = 8329;
+             INSERT INTO treasure_items (tier, kind, item, least, most, chance) VALUES (1, 14, 691, 2, 3, 0.5), (2, 14, 689, 1, 1, 1.0);",
+            expected[0].class, expected[1].class
+        ))
+        .unwrap();
+    drop(world);
+    let few = expected.iter().find(|it| it.treasure == 465).unwrap();
+    let few = few.mundane.clone();
+    (expected[0].treasure, expected[0].mundane) = (9, few);
+    expected[0].mundane.amounts = vec![ChanceRecord {
+        result: 3,
+        chance: 1.0,
+    }];
+    // There's no such type.
+    let class = expected[1].class;
+    for monster in expected.iter_mut().filter(|it| it.class == class) {
+        (monster.treasure, monster.mundane) = (10, TreasureRecord::default());
+    }
+    for monster in &mut expected {
+        let items = &mut monster.mundane.items;
+        if let Some(at) = items.iter().position(|it| it.item == 8329) {
+            items[at].chance = 0.5;
+            let scarabs = TreasureItemRecord {
+                item: 691,
+                least: 2,
+                most: 3,
+                ..items[at].clone()
+            };
+            items.insert(at, scarabs);
+        }
+    }
+    assert_eq!(monsters(&dir.open()).await, expected);
+}
+
+/// What an older version of the server had in its lists would add to the new chances, so that they'd
+/// be more than 1. Rows of the operator stay.
+#[tokio::test]
+async fn treasure_that_the_server_no_longer_has_goes() {
+    let dir = TempDir::new("old-treasure");
+    drop(dir.open());
+    let add = |temporary: u32| {
+        let world = dir.world();
+        let rows = format!(
+            "INSERT INTO treasure_chances (list, result, chance, temporary) VALUES ('mundane 7', 99, 0.5, {temporary});
+             INSERT INTO treasure_items (tier, kind, item, least, most, chance, temporary) VALUES (1, 14, 691, 1, 1, 0.5, {temporary});"
+        );
+        world.execute_batch(&rows).unwrap();
+    };
+    add(1);
+    assert_eq!(monsters(&dir.open()).await, all());
+    add(0);
+    let changed = monsters(&dir.open()).await;
+    let skulker = &changed[0].mundane;
+    assert!(skulker.kinds.iter().any(|it| it.result == 99));
+    assert!(skulker.items.iter().any(|it| it.item == 691));
 }
 
 #[tokio::test]
@@ -364,6 +437,14 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_drops SET chance = 1.1",
         "UPDATE monster_drops SET chance = -0.1",
         "UPDATE monster_drops SET own_values = NULL",
+        "UPDATE monster_definitions SET treasure = -1",
+        "UPDATE treasure_types SET tier = 9",
+        "UPDATE treasure_types SET mundane_kinds = ''",
+        "UPDATE treasure_chances SET chance = 1.1",
+        "UPDATE treasure_chances SET result = -1",
+        "UPDATE treasure_items SET least = 0",
+        "UPDATE treasure_items SET most = 65536",
+        "UPDATE treasure_items SET chance = -0.1",
         "UPDATE monster_definitions SET peaceful = 2",
         "UPDATE monster_definitions SET idles_every = 1.0",
         "UPDATE monster_idles SET chance = 1.1",

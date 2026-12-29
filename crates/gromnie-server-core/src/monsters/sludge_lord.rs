@@ -21,8 +21,10 @@
 //! from the first one on, and nobody reads anything about it, but a contract shows it.
 //!
 //! That it comes back after a minute is for testing, as with the other monsters. Its corpse has
-//! the same as that of the Mud Golem, as in ACE World. 5 of the 9 that players opened had
-//! pyreals, 10 to 48 of them, and one had a Mud Golem Heart.
+//! the same trophies as that of the Mud Golem, as in ACE World: one of the 9 that players opened
+//! had a Mud Golem Heart. Its treasure is that of the Mud Golem too, of type 465: 8 of the 9 had
+//! one random item, and all had one or two mundane things, only pyreals, peas and mana stones. ACE
+//! World has type 36, which leaves 10 to 20 items. TODO: 9 corpses aren't many.
 
 use super::{KillQuestRecord, KnownSpellRecord, MonsterRecord};
 use crate::stamps::{SLUDGE_LORD_COUNTER, SLUDGE_LORD_TOTAL, temporary_limit};

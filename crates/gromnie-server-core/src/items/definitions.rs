@@ -759,6 +759,52 @@ pub(crate) fn temporary() -> Vec<Definition> {
         use_text: Some("Use this item on a locked door or chest to pick the lock.".into()),
         ..food(class, name, None, icon, 0x0200_0166)
     };
+    let healing_kit = |class, name: &str, icon, value, uses, bonus| Definition {
+        kind: ItemType::MISC.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::HEALER)
+            .bits(),
+        usable: Some(
+            (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_REMOTE).bits(),
+        ),
+        target_kind: Some(ItemType::CREATURE.bits()),
+        sounds: None,
+        effects: None,
+        value,
+        max_stack: 1,
+        max_uses: Some(uses),
+        healing_bonus: Some(bonus),
+        healing_factor: Some(1.0),
+        ..food(class, name, None, icon, 0x0200_02FA)
+    };
+    // An empty one. TODO: Players can't fill it yet, which is what this text is about. Retail also
+    // told them how much of an item's mana it takes, 10% or 25%, and how likely that destroys the stone.
+    let mana_stone = |class, name: &str, icon, setup_id, value| Definition {
+        kind: ItemType::MANA_STONE.bits(),
+        behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
+        usable: Some(
+            (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_CONTAINED).bits(),
+        ),
+        target_kind: Some(
+            (ItemType::MELEE_WEAPON
+                | ItemType::ARMOR
+                | ItemType::CLOTHING
+                | ItemType::JEWELRY
+                | ItemType::CREATURE
+                | ItemType::MISSILE_WEAPON
+                | ItemType::GEM
+                | ItemType::CASTER)
+                .bits(),
+        ),
+        sounds: None,
+        effects: None,
+        value,
+        max_stack: 1,
+        hooks: Some(HookType::WALL.bits()),
+        use_text: Some("Use on a magic item to destroy that item and drain its Mana.".into()),
+        ..food(class, name, None, icon, setup_id)
+    };
     // What all bags of salvage have in common
     let salvage = |definition| Definition {
         kind: ItemType::TINKERING_MATERIAL.bits(),
@@ -1230,25 +1276,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
             CurVitalId::CurrentMana,
             2,
         ),
-        Definition {
-            kind: ItemType::MISC.bits(),
-            behavior: (ObjectDescriptionFlag::INSCRIBABLE
-                | ObjectDescriptionFlag::ATTACKABLE
-                | ObjectDescriptionFlag::HEALER)
-                .bits(),
-            usable: Some(
-                (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_REMOTE).bits(),
-            ),
-            target_kind: Some(ItemType::CREATURE.bits()),
-            sounds: None,
-            effects: None,
-            value: 10,
-            max_stack: 1,
-            max_uses: Some(20),
-            healing_bonus: Some(50),
-            healing_factor: Some(1.0),
-            ..food(628, "Handy Healing Kit", None, 0x32EF, 0x0200_02FA)
-        },
+        healing_kit(628, "Handy Healing Kit", 0x32EF, 10, 20, 50),
+        healing_kit(629, "Adept Healing Kit", 0x32F0, 50, 25, 75),
         Definition {
             kind: ItemType::MONEY.bits(),
             behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
@@ -2031,6 +2060,17 @@ pub(crate) fn temporary() -> Vec<Definition> {
         },
         lockpick(513, "Plain Lockpick", 0x1D6C, 200, 20, 0),
         lockpick(514, "Excellent Lockpick", 0x1D68, 750, 35, 10),
+        // These are from the captures, apart from what the lockpick adds.
+        lockpick(545, "Reliable Lockpick", 0x1D6D, 400, 35, 0),
+        mana_stone(27331, "Minor Mana Stone", 0x32CE, 0x0200_04B9, 250),
+        mana_stone(2434, "Lesser Mana Stone", 0x32CF, 0x0200_04B7, 500),
+        Definition {
+            scale: Some(0.33),
+            value: 500,
+            burden: 10,
+            short_description: Some("A concentrated lead pea.".into()),
+            ..colored(0x1000_0109, 79, component(8329, "Lead Pea", 0x1E6B, 0x0200_030B))
+        },
         // Each has its own name, value and number of units.
         salvage(Definition {
             target_kind: Some((ItemType::ARMOR | ItemType::CLOTHING).bits()),
@@ -3674,38 +3714,13 @@ pub(crate) fn temporary() -> Vec<Definition> {
         },
         // How much mana it gives, and what players read about it, are from the captures.
         Definition {
-            kind: ItemType::MANA_STONE.bits(),
-            usable: Some(
-                (Usable::SOURCE_CONTAINED | Usable::TARGET_SELF | Usable::TARGET_CONTAINED).bits(),
-            ),
-            target_kind: Some(
-                (ItemType::MELEE_WEAPON
-                    | ItemType::ARMOR
-                    | ItemType::CLOTHING
-                    | ItemType::JEWELRY
-                    | ItemType::CREATURE
-                    | ItemType::MISSILE_WEAPON
-                    | ItemType::GEM
-                    | ItemType::CASTER)
-                    .bits(),
-            ),
             icon_effects: Some(IconHighlight::MAGICAL.bits()),
-            sounds: None,
-            effects: None,
             max_mana: Some(1000),
+            hooks: None,
             use_text: Some(
                 "Use on a magic item to give the stone's stored Mana to that item.".into(),
             ),
-            value: 5500,
-            slots: None,
-            ..wearable(
-                4616,
-                "Great Mana Charge",
-                ItemType::MANA_STONE,
-                EquipMask::empty(),
-                0x32CC,
-                0x0200_04B9,
-            )
+            ..mana_stone(4616, "Great Mana Charge", 0x32CC, 0x0200_04B9, 5500)
         },
         // Endurance, Impenetrability, Focus, Willpower and Strength Self II
         Definition {
@@ -3879,7 +3894,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
     )
 }
 

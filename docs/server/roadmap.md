@@ -8,10 +8,10 @@ Plans for mechanics that take several steps. So far, that's only loot.
 ## Loot
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
-2026-12-27). Phases 3 to 5, 7 and 8 below are random loot, so
-don't start any of them until the maintainer says so. The recommendations in them are for
-when that time comes. Phases 1 and 6 aren't random loot, and are in scope since 2026-12-28.
-Phase 1 is done.
+2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3 and 4 are in scope since
+2026-12-29, for tier 1 only. Phase 3 is done. Don't start the others
+until the maintainer says so. The recommendations in them are for
+when that time comes. Phases 1 and 6 aren't random loot, and are done too.
 
 Written on 2026-12-27.
 
@@ -38,17 +38,18 @@ Where a claim is from:
 - **Mundane things** are pyreals, food, potions, healing kits, lockpicks, peas (spell components) and
   mana stones. Nothing about them is random but which one it is, and how many pyreals (T, A).
 
-**How well the rules fit.** In 521 corpses of monsters with the Drudge Skulker's treasure
-type, there were this many of each kind per 100 corpses:
+**How well the rules fit.** In 3,909 corpses of monsters with the Drudge Skulker's treasure
+type, on all nine servers, there were this many of each kind per 100 corpses:
 
 | | Weapons | Armor | Scrolls | Clothing | Jewelry | Gems | Tableware | Summoning essences | Each mundane kind |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Captured (C) | 74 | 69 | 35 | 24 | 14 | 11 | 1 | 22 | 5 to 9 |
+| Captured (C) | 65 | 66 | 32 | 21 | 20 | 13 | 10 | 22 | 8 to 9 |
 | ACE's rules (A) | 75 | 75 | 45 | 23 | 23 | 15 | 13 | 30 | 8 |
 
 - **Workmanship** also fits, for tiers 1 to 6 (C, T).
-- **What doesn't fit:** retail's corpses had fewer items, 3.1 on average instead of 3.5, and
-  almost no tableware. Some other treasure types are further off. Nobody knows why.
+- **What doesn't fit:** retail's corpses had fewer items. With this type, it was always one plain item
+  instead of one or two. With the Mud Golem's, it was one magic item instead of two or three. With
+  these numbers, all kinds fit. An earlier count had taken tableware for weapons.
 - **What isn't confirmed:** ACE's formulas for an item's value, mana and Arcane Lore. In a quick
   check of 80 plain weapons, only 22 had a value that ACE's could give.
 
@@ -61,14 +62,14 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | None, only two captured items that every Drudge Skulker leaves (#410) | All of it |
-| Coins | Tier 1: 5 to 50 (A); 5 to 185, half of them up to 32 (C) | As many and as often as in the captures: 8 to 48 from a Drudge Skulker, in 14 of 107 corpses. A later count of all servers gave 36 of 307 (C) | They don't depend on a treasure type yet |
+| Random treasure | See above | The mundane part for tier 1, and two captured items that every Drudge Skulker leaves (#410) | Plain and magic items, higher tiers, ten kinds of food and potions |
+| Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
 | Open chests | 2 to 4 random items (90 looks, C). They refill after 10 minutes (A) | None. Those in houses only keep what players put in | All of it |
-| Picking locks | Skill, lockpicks with uses, chance shown when examining. 508 picked, 316 failed (C) | A door and a sarcophagus in the Holtburg Dungeon, and two lockpicks (`lockpicks.rs`) | Other locks and lockpicks |
+| Picking locks | Skill, lockpicks with uses, chance shown when examining. 508 picked, 316 failed (C) | A door and a sarcophagus in the Holtburg Dungeon, and three lockpicks (`lockpicks.rs`) | Other locks and lockpicks |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, attack skill, material, workmanship, the mana that's left (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, how much mana fits |
@@ -89,7 +90,7 @@ mostly because random loot is for later, or because they touch something else th
 | --- | --- | --- | --- | --- |
 | 1 | Drops with a chance: done (#555) | Small, 1 PR | #410 | |
 | 2 | Sharing loot in a fellowship: done (#517) | Small, 1 PR | | |
-| 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
+| 3 | Mundane treasure, tier 1: done | Medium, 1 PR | 1 | |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
 | 5 | Open chests that refill | Medium, 1 to 2 PRs | 3, better with 4 | Yes |
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
@@ -98,8 +99,8 @@ mostly because random loot is for later, or because they touch something else th
 
 #### 1. Drops with a chance
 
-Done in #555. How often there are pyreals is from the captures, and most chances of trophies are ACE
-World's. Counted at the first look into each corpse, on all nine servers:
+Done in #555. Most chances of trophies are ACE World's. Counted at the first look into each corpse, on
+all nine servers:
 
 | Monster | Corpses | With pyreals, and how many | Trophies, and ACE World's chance |
 | --- | --- | --- | --- |
@@ -115,7 +116,7 @@ World's. Counted at the first look into each corpse, on all nine servers:
 
 - **Left out:** what trophies are for, such as NPCs who collect them, the Muddy Towel and the Whole
   Chicken.
-- **Pyreals** are part of random treasure, so phase 3 replaces these.
+- **Pyreals** are part of random treasure, so they come from phase 3 now.
 
 #### 2. Sharing loot in a fellowship
 
@@ -123,17 +124,12 @@ Done in #517. Corpses with rare items, which retail didn't share (A), are left o
 
 #### 3. Mundane treasure
 
-- **Players notice:** corpses also hold crude healing kits, food, potions, peas or mana stones, a
-  bit differently each time.
-- **Evidence:** the best of all phases: which kinds (T, and C agrees), which item of each kind at
-  each tier (T).
-- **Data:** treasure types and the chances of each kind and item, as tables in the world database, for tier 1.
-  About ten items. The roll itself, which 4 and 5 use too.
-- **Leaves out:** lockpicks until 6. Mana stones and peas can only be sold at first: the
-  maintainer left filling up mana with stones out for now, and splitting peas is a recipe that we
-  don't have.
-- **To decide:** when to start with random loot, which is for later, and with which tiers.
-  *Recommended: only tier 1, as T has the numbers.*
+Done, for tier 1: see [Random treasure](mechanics.md#random-treasure). The numbers are captured, and
+fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to pick since phase 6.
+
+- **How it's stored:** treasure types and lists of chances are tables in the world database, and how many
+  things there are is such a list too. Phase 4 adds lists for plain items.
+- **Left out:** ten kinds of food and potions, Coalesced Mana, splitting peas and filling mana stones.
 
 #### 4. Random plain items, tier 1
 
@@ -174,7 +170,7 @@ Done in #517. Corpses with rare items, which retail didn't share (A), are left o
 Done in #579, for a door and a chest: see [Locks](mechanics.md#locks). What a lockpick adds is ACE
 World's number, which fits 833 uses in the captures.
 
-- **Left out:** keys that others can make, and lockpicks as loot.
+- **Left out:** keys that others can make.
 
 #### 7. Magic items
 
