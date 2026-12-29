@@ -2,7 +2,7 @@
 
 use std::{io::IsTerminal, path::PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::Parser;
 use libalembic::{
     command_line::Login,
@@ -62,7 +62,7 @@ fn main() -> Result<()> {
         None => read_ticket()?,
     };
 
-    let pid = Launch {
+    let launched = Launch {
         cork: &cork,
         client: &settings.clients[index],
         server: &ServerInfo {
@@ -75,27 +75,25 @@ fn main() -> Result<()> {
         dll: settings.get_client_selected_dll(index),
     }
     .start()?;
-    println!("Launched the client (process {pid}).");
+    for warning in launched.warnings {
+        eprintln!("Warning: {warning}");
+    }
+    println!("Launched the client (process {}).", launched.pid);
     Ok(())
 }
 
 /// The index of the client to launch.
 fn choose(settings: &AlembicSettings, name: Option<&str>) -> Result<usize> {
-    let index = match name {
+    match name {
         Some(name) => settings
             .clients
             .iter()
             .position(|client| client.name() == name)
-            .with_context(|| format!("alembic has no client named {name:?}"))?,
+            .with_context(|| format!("alembic has no client named {name:?}")),
         None => settings
             .selected_client
-            .context("No client is selected. Choose one with `alembic config client select`")?,
-    };
-    ensure!(
-        index < settings.clients.len(),
-        "The selected client is gone. Choose one with `alembic config client select`"
-    );
-    Ok(index)
+            .context("No client is selected. Choose one with `alembic config client select`"),
+    }
 }
 
 /// The first line of standard input.
