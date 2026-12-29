@@ -2,7 +2,7 @@
 
 use std::{future::Future, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use atproto_identity::{
     egress::public_resolver,
     key::{KeyData, KeyType, generate_key, to_public},
@@ -25,6 +25,34 @@ const SCOPE: &str = "atproto";
 
 /// How long a provider can take to answer all that beginning a login asks.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How long each text of a provider can be that's kept until the player comes back.
+const MAX_TEXT: usize = 2048;
+
+/// Leave out what `finish` doesn't need. Anyone can be a provider, and theirs could be huge.
+fn slim(authority: AuthorizationServer) -> Result<AuthorizationServer> {
+    let AuthorizationServer {
+        issuer,
+        token_endpoint,
+        revocation_endpoint,
+        ..
+    } = authority;
+    let texts = [
+        Some(&issuer),
+        Some(&token_endpoint),
+        revocation_endpoint.as_ref(),
+    ];
+    let fits = texts.into_iter().flatten().all(|it| it.len() <= MAX_TEXT);
+    ensure!(fits, "the provider's addresses are too long");
+    // The texts can have much more room than they need.
+    let shrink = |text: String| String::from(text.into_boxed_str());
+    Ok(AuthorizationServer {
+        issuer: shrink(issuer),
+        token_endpoint: shrink(token_endpoint),
+        revocation_endpoint: revocation_endpoint.map(shrink),
+        ..Default::default()
+    })
+}
 
 /// An error without the DIDs in it, as the log shouldn't say who signed in.
 pub fn anonymous(err: impl std::fmt::Display) -> String {
@@ -123,6 +151,7 @@ impl Atproto {
 
     async fn start(&self, handle: &str) -> Result<Started<Flow>> {
         let player = self.identities.resolve_verified(handle).await?;
+        ensure!(player.id.len() <= 255, "the DID is too long for a ticket");
         let pds = (*player.pds_endpoints_validated().first().context("no PDS")?).to_owned();
         let (_, authority) = pds_resources(&self.http, &pds).await?;
         let dpop_key = generate_key(KeyType::P256Private)?;
@@ -163,7 +192,7 @@ impl Atproto {
             flow: Flow {
                 request,
                 dpop_key,
-                authority,
+                authority: slim(authority)?,
             },
         })
     }
@@ -204,6 +233,34 @@ impl SignIn for Atproto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn little_of_a_provider_is_kept() {
+        let provider = || AuthorizationServer {
+            issuer: "https://a.example.org".into(),
+            token_endpoint: "https://a.example.org/token".into(),
+            revocation_endpoint: Some("https://a.example.org/revoke".into()),
+            scopes_supported: vec![String::new(); 100_000],
+            ..Default::default()
+        };
+        let kept = slim(provider()).unwrap();
+        assert_eq!(kept.issuer, "https://a.example.org");
+        assert_eq!(kept.token_endpoint, "https://a.example.org/token");
+        let revocation = kept.revocation_endpoint.as_deref();
+        assert_eq!(revocation, Some("https://a.example.org/revoke"));
+        assert!(kept.scopes_supported.is_empty());
+
+        let long = "https://a.example.org/".to_owned() + &"a".repeat(MAX_TEXT);
+        for change in [0, 1, 2] {
+            let mut provider = provider();
+            match change {
+                0 => provider.issuer = long.clone(),
+                1 => provider.token_endpoint = long.clone(),
+                _ => provider.revocation_endpoint = Some(long.clone()),
+            }
+            assert!(slim(provider).is_err(), "{change}");
+        }
+    }
 
     #[test]
     fn errors_do_not_say_who_it_was() {

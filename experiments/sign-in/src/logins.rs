@@ -16,8 +16,8 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 pub const SIGN_IN_TIME: Duration = Duration::from_secs(10 * 60);
 /// How long a launcher can take to trade its code.
 const CODE_TIME: Duration = Duration::from_secs(60);
-/// So that nobody can fill the memory.
-const MAX_LOGINS: usize = 10_000;
+/// So that nobody can fill the memory. Each takes about 10 KB at most.
+const MAX_LOGINS: usize = 4_000;
 /// How many logins can begin at once. For each, this asks other servers.
 const MAX_STARTING: usize = 32;
 
