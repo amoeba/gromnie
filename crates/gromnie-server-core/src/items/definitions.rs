@@ -3200,6 +3200,14 @@ pub(crate) fn temporary() -> Vec<Definition> {
             "Shoots a bolt of nether at the target. The bolt does 21-52 points of nether damage to the first thing it hits.",
         ),
         scroll(
+            43320,
+            "Scroll of Destructive Curse",
+            0x6E72,
+            5339,
+            "Destructive Curse I",
+            "The target loses 56 points of health over 30 seconds.",
+        ),
+        scroll(
             1639,
             "Scroll of Force Bolt",
             0x359B,

@@ -294,7 +294,8 @@ impl State {
             id: record.id,
             of: Body::Player(record.name.clone(), looks),
             position,
-            killer: Some(record.killer.clone()),
+            // It's empty if nobody knows whose curse it was.
+            killer: Some(record.killer.clone()).filter(|name| !name.is_empty()),
             contents,
         };
         let lying = Lying {

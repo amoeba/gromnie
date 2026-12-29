@@ -16,6 +16,7 @@ use super::fights::{Fight, is_due};
 use super::homes::Displaced;
 use super::{Presence, Session, State, World};
 use crate::appearance::Appearance;
+use crate::combat::NETHER;
 use crate::deaths::describe_death;
 use crate::experience::{CharacterStats, VITALS_COUNT};
 use crate::killers::{KillerStatus, RESPITE, describe_defeat};
@@ -70,11 +71,22 @@ pub(crate) struct Death {
     pub(crate) age: Option<u32>,
 }
 
+/// What someone reads about their own death.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LastWords {
+    /// Someone or something killed them.
+    Killed(String),
+    /// They used `/die`.
+    Suicide,
+    /// A curse killed them, and they only read this about its last tick. In the captures, 19 of 19
+    /// didn't read who did it.
+    Tick(String),
+}
+
 /// Someone died, as their own client is told.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fall {
-    /// What they read about it. `None` if they killed themselves with `/die`.
-    pub(crate) message: Option<String>,
+    pub(crate) message: LastWords,
     pub(crate) state: Snapshot,
 }
 
@@ -124,6 +136,36 @@ impl State {
     /// Whoever calls this tells them about the hit if it isn't fatal, and checks before
     /// whether it can hurt them at all.
     pub(super) fn hurt_player(&mut self, now: f64, id: u32, damage: u32, blow: &Blow) -> Hurt {
+        self.take_health(now, id, damage, blow, None)
+    }
+
+    /// The same for a tick of the curses on a player, with what they read about it. The `blow` is
+    /// their own, as that's no hit by anyone: it doesn't count as a fight, as in ACE. Whoever calls
+    /// this has noted already whose curses these are.
+    pub(super) fn hurt_with_curses(
+        &mut self,
+        now: f64,
+        id: u32,
+        damage: u32,
+        text: String,
+    ) -> Hurt {
+        let blow = Blow {
+            by: id,
+            name: "",
+            kind: NETHER,
+            is_critical: false,
+        };
+        self.take_health(now, id, damage, &blow, Some(text))
+    }
+
+    fn take_health(
+        &mut self,
+        now: f64,
+        id: u32,
+        damage: u32,
+        blow: &Blow,
+        tick: Option<String>,
+    ) -> Hurt {
         let by_player = blow.by != id && self.sessions.contains_key(&blow.by);
         let session = self.sessions.get_mut(&id);
         let Some(session) = session.filter(|it| !it.is_falling()) else {
@@ -141,7 +183,7 @@ impl State {
         }
         self.note_fight(now, blow.by, id);
         if is_fatal {
-            self.fell(now, id, blow);
+            self.fell(now, id, blow, tick);
         }
         // Dying can take some of the others too.
         let session = self.sessions.get(&id);
@@ -151,9 +193,10 @@ impl State {
         Hurt { taken, is_fatal }
     }
 
-    fn fell(&mut self, now: f64, id: u32, blow: &Blow) {
+    /// `tick` is what they read if a curse killed them.
+    fn fell(&mut self, now: f64, id: u32, blow: &Blow, tick: Option<String>) {
         self.end_trade(id);
-        // With `/die`
+        // With `/die`, or by a curse
         let by_themselves = blow.by == id;
         let struck_by_player = self.sessions.contains_key(&blow.by);
         let Some(session) = self.sessions.get_mut(&id) else {
@@ -163,7 +206,7 @@ impl State {
         let harm = std::mem::take(&mut session.harm);
         let mut attackers = std::mem::take(&mut session.attackers);
         // As in ACE (`Die` in `Player_Death.cs`), `/die` is no way out for someone whom a
-        // player hurt.
+        // player hurt. Curses only take health in someone's name.
         let by_player = if by_themselves {
             harm.most().is_some()
         } else {
@@ -181,6 +224,10 @@ impl State {
         if respite_until.is_some() {
             // `change_stats` does nothing for those who are logging off.
             session.details.stats.respite_until = respite_until;
+        }
+        if session.leaves_at.is_some() {
+            // The same goes for this. They may still stand frozen, and curses would go on.
+            session.details.stats.enchantments.purge();
         }
         let name = session.avatar.name.clone();
         let death = (!by_themselves)
@@ -203,10 +250,13 @@ impl State {
             age: session.details.age(now),
         };
         let state = session.body.fall();
-        // In ACE, nobody is said to have defeated someone who used `/die`.
-        let defeated_by = looter.filter(|_| !by_themselves);
+        // In ACE, nobody is said to have defeated someone who used `/die`, but whoever cast a curse
+        // is.
+        let is_cursed = tick.is_some();
+        let defeated_by = looter.filter(|_| !by_themselves || is_cursed);
         if defeated_by.is_some() {
             let place = died.position.coordinates();
+            // After a tick, nobody is named: that's how all 20 of these lines were in the captures.
             let line = describe_defeat(blow.name, &died.name, place.as_deref());
             for session in self.sessions.values_mut() {
                 session.tell_own(Fight::Defeat(line.clone()));
@@ -216,10 +266,18 @@ impl State {
             return;
         };
         session.tell_own(Fight::OwnVital(0, 0));
-        // For `/die`, retail told everyone an empty text.
-        let (for_victim, for_killer, for_others) = match death {
-            Some(it) => (Some(it.for_victim), Some(it.for_killer), it.for_others),
-            None => (None, None, String::new()),
+        // For `/die`, retail told everyone an empty text. After a tick, it was this one, and in 9 of
+        // 9 cases on three servers, it came without the ID of a killer.
+        let (for_victim, for_killer, for_others, killer) = match (death, tick) {
+            (_, Some(text)) => {
+                let for_others = format!("{} died!", died.name);
+                (LastWords::Tick(text), None, for_others, 0)
+            }
+            (Some(it), None) => {
+                let for_victim = LastWords::Killed(it.for_victim);
+                (for_victim, Some(it.for_killer), it.for_others, blow.by)
+            }
+            (None, None) => (LastWords::Suicide, None, String::new(), blow.by),
         };
         session.tell_own(Fight::Fell(Fall {
             message: for_victim,
@@ -234,7 +292,7 @@ impl State {
         let dies = Fight::PlayerDied {
             message: for_others,
             killed: id,
-            killer: blow.by,
+            killer,
         };
         self.show_fight(&here, None, &dies);
         self.announce(id, now);

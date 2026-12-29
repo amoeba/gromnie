@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::armor;
 use crate::experience::ATTRIBUTES_COUNT;
+use crate::regeneration::BEAT;
 use crate::skills::{MAGIC_DEFENSE, STRENGTH};
 use crate::spells::SpellRecord;
 
@@ -111,6 +112,7 @@ impl Change {
     /// Whether it changes something that monsters have too.
     pub(crate) fn works_on_monsters(&self) -> bool {
         self.is_of_toughness()
+            || self.is_curse()
             || self.is_of_skill() && self.key == MAGIC_DEFENSE
             || self.is_of_attribute() && self.key as usize == STRENGTH + 1
     }
@@ -186,6 +188,11 @@ impl Change {
         self.is_of_item_armor() || armor::KINDS.iter().any(|it| self.is_of_item_factor(*it))
     }
 
+    /// Whether it takes health again and again while it lasts: see `world::curses`.
+    pub(crate) fn is_curse(&self) -> bool {
+        self.is_of_number(PropertyInt::NetherOverTime) && self.points >= 0.0
+    }
+
     fn is_of_number(&self, key: PropertyInt) -> bool {
         const NUMBER: EnchantmentTypeFlags = EnchantmentTypeFlags::INT
             .union(EnchantmentTypeFlags::SINGLE_STAT)
@@ -215,10 +222,14 @@ pub struct Enchantment {
     /// How long the character will have been played when it runs out, in seconds. As in
     /// ACE, it only runs out while the character is in the world. `None` if it has no end.
     pub(crate) until: Option<u32>,
-    /// How many milliseconds before `until` a cooldown is over. Spells have none of that, as
-    /// they always run out at a whole second.
+    /// How many milliseconds before `until` a cooldown is over, or a curse, as that can decide how
+    /// many ticks it has. Other spells have none of that, as they always run out at a whole second.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) early: u16,
+    /// What the player is called who cast a curse. The corpse of whoever it kills has that name,
+    /// also when the caster is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) caster_name: Option<String>,
     pub(crate) change: Change,
 }
 
@@ -237,6 +248,12 @@ fn is_zero(number: &u16) -> bool {
     *number == 0
 }
 
+/// The next whole second at or after this age, and how many milliseconds are left until then.
+fn whole(age: f64) -> (u32, u16) {
+    let next = age.ceil();
+    (next as u32, ((next - age) * 1000.0).round() as u16)
+}
+
 impl Enchantment {
     /// A spell that someone cast on a character that has been played for `age` seconds.
     pub(crate) fn cast(spell: &SpellRecord, caster: u32, age: u32) -> Self {
@@ -249,16 +266,34 @@ impl Enchantment {
             duration: spell.lasts,
             until: Some(age.saturating_add(spell.lasts)),
             early: 0,
+            caster_name: None,
             change: spell.change(),
         }
     }
 
+    /// The same for a curse, which has to know the exact age.
+    pub(crate) fn curse(spell: &SpellRecord, caster: u32, age: f64) -> Self {
+        let (begun, early) = whole(age);
+        Self {
+            early,
+            ..Self::cast(spell, caster, begun)
+        }
+    }
+
+    /// How long the character will have been played when it's over, in seconds. A curse has its
+    /// last tick then, or the first one after that.
+    fn end(&self) -> f64 {
+        self.until.map_or(f64::INFINITY, f64::from) - f64::from(self.early) / 1000.0
+    }
+
     /// Whether it hasn't run out when the character has been played for `age` seconds, and can't
     /// begin later than that. The clock may have been set back.
+    ///
+    /// A curse is there until its last tick, and then `Enchantments::expire_by` takes it away.
     pub(crate) fn is_there(&self, age: u32) -> bool {
         self.until.is_none_or(|until| {
             let begun = until.saturating_sub(self.duration);
-            age < until && begun <= age.saturating_add(1)
+            (age < until || self.change.is_curse()) && begun <= age.saturating_add(1)
         })
     }
 
@@ -266,7 +301,7 @@ impl Enchantment {
     /// cooldown again. It isn't a spell, but clients get it like one.
     pub(crate) fn cooldown(number: u16, seconds: u32, character: u32, age: f64) -> Self {
         // It can be so short that a part of a second counts.
-        let begun = age.ceil();
+        let (begun, early) = whole(age);
         Self {
             spell: COOLDOWN | number,
             layer: first_layer(),
@@ -274,8 +309,9 @@ impl Enchantment {
             power: 0,
             caster: character,
             duration: seconds,
-            until: Some((begun as u32).saturating_add(seconds)),
-            early: ((begun - age) * 1000.0).round() as u16,
+            until: Some(begun.saturating_add(seconds)),
+            early,
+            caster_name: None,
             change: Change {
                 kind: EnchantmentTypeFlags::COOLDOWN.bits(),
                 key: 0,
@@ -454,7 +490,7 @@ impl Enchantments {
     pub(crate) fn cooldown_end(&self, number: u16) -> Option<f64> {
         let mut cooldowns = self.cooldowns.iter();
         let cooldown = cooldowns.find(|it| it.spell == COOLDOWN | number)?;
-        Some(f64::from(cooldown.until?) - f64::from(cooldown.early) / 1000.0)
+        Some(cooldown.end())
     }
 
     /// Begin a spell of an item that the character puts on. Returns the same as `add`.
@@ -517,11 +553,69 @@ impl Enchantments {
     /// Take away the spells and cooldowns that ran out by the time that the character has been played
     /// for `age` seconds. Returns them.
     pub(crate) fn expire(&mut self, age: u32) -> Vec<Enchantment> {
-        let has_ended = |it: &mut Enchantment| it.until.is_some_and(|until| until <= age);
+        self.end(age, |curse| curse.end() <= f64::from(age))
+    }
+
+    fn end(&mut self, age: u32, is_over: impl Fn(&Enchantment) -> bool) -> Vec<Enchantment> {
+        let has_ended = |it: &mut Enchantment| match it.change.is_curse() {
+            true => is_over(it),
+            false => it.until.is_some_and(|until| until <= age),
+        };
         let spells = self.spells.extract_if(.., has_ended);
         spells
             .chain(self.cooldowns.extract_if(.., has_ended))
             .collect()
+    }
+
+    /// The same, but curses stay until the first beat of the character at or after their end. The
+    /// last one was at the age of `beat`. In the captures, clients heard right after the last tick
+    /// that a curse ended: 3,575 of 3,576 times.
+    pub(crate) fn expire_by(&mut self, age: u32, beat: f64) -> Vec<Enchantment> {
+        self.end(age, |curse| curse.end() <= beat)
+    }
+
+    /// What the curses that work take at a tick at the age of `beat`, and who cast them. Hosts can
+    /// be late, so the tick can have been due before some of them began.
+    pub(crate) fn curses(&self, beat: f64) -> Vec<(u32, f32)> {
+        // It's stored in milliseconds.
+        let has_begun = |it: &Enchantment| it.end() - f64::from(it.duration) <= beat + 0.001;
+        let last = beat - BEAT;
+        let working = self.working(|it| it.change.is_curse() && it.end() > last && has_begun(it));
+        working.map(|it| (it.caster, it.change.points)).collect()
+    }
+
+    /// This curse begins now, at this age. Returns it.
+    pub(crate) fn begin_curse(&mut self, new: &Enchantment, age: f64) -> Enchantment {
+        let (begun, early) = whole(age);
+        let begins = Enchantment {
+            until: Some(begun.saturating_add(new.duration)),
+            early,
+            ..new.clone()
+        };
+        for it in self.spells.iter_mut().filter(|it| *it == new) {
+            *it = begins.clone();
+        }
+        begins
+    }
+
+    /// The curses that were `known` already end no sooner than they did there: see `begin_curse`.
+    pub(crate) fn keep_ends(&mut self, known: &[Enchantment]) {
+        for it in self.spells.iter_mut().filter(|it| it.change.is_curse()) {
+            let is_same = |other: &&Enchantment| {
+                (other.spell, other.layer, other.caster) == (it.spell, it.layer, it.caster)
+            };
+            if let Some(known) = known.iter().find(is_same)
+                && known.end() > it.end()
+            {
+                (it.until, it.early) = (known.until, known.early);
+            }
+        }
+    }
+
+    /// When the first curse ends. There can be a tick after that.
+    pub(crate) fn next_curse_end(&self) -> Option<f64> {
+        let curses = self.spells.iter().filter(|it| it.change.is_curse());
+        curses.map(Enchantment::end).min_by(f64::total_cmp)
     }
 
     /// Only those for which `Enchantment::is_there` is true then.
@@ -535,9 +629,10 @@ impl Enchantments {
         }
     }
 
-    /// When the next spell or cooldown runs out, as in `Enchantment::until`.
+    /// When the next spell or cooldown runs out, as in `Enchantment::until`, other than curses.
     pub(crate) fn next_end(&self) -> Option<u32> {
-        let all = self.spells.iter().chain(&self.cooldowns);
+        let spells = self.spells.iter().filter(|it| !it.change.is_curse());
+        let all = spells.chain(&self.cooldowns);
         all.filter_map(|it| it.until).min()
     }
 
@@ -622,11 +717,16 @@ impl Enchantments {
     /// enchantments. As in ACE (`GetResistanceMod` in `Creature_Properties.cs`), spells that
     /// protect only count if they do more than that, and those that make it worse come on
     /// top.
+    ///
+    /// The curses that work make all of it worse, by a percent for each 8 points of a tick
+    /// (`GetNetherDotDamageRating` in ACE's `EnchantmentManager.cs`). In the captures, that fits
+    /// the ticks of several curses at once on players. For hits, it's only from ACE.
     pub(crate) fn resistance(&self, kind: DamageType, own: f32) -> f32 {
         let of_kind = |it: &Change| it.is_of_resistance(kind);
         let less = self.factor(|it| of_kind(it) && it.points < 1.0);
         let more = self.factor(|it| of_kind(it) && it.points > 1.0);
-        less.min(own) * more
+        let rating = (self.total(Change::is_curse) / 8.0).round();
+        less.min(own) * more * (1.0 + rating / 100.0)
     }
 
     /// How much faster health comes back.

@@ -28,9 +28,9 @@ use asheron_rs::gameevents::{
     MagicRemoveEnchantment, MagicUpdateEnchantment,
 };
 use asheron_rs::messages::s2c::{
-    CommunicationHearSpeech, CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent,
-    ItemCreateObject, ItemDeleteObject, ItemSetState, MovementPositionEvent,
-    MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
+    CombatHandlePlayerDeathEvent, CommunicationHearSpeech, CommunicationTextboxString,
+    EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject, ItemDeleteObject, ItemSetState,
+    MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, PackableList, SpellId};
@@ -121,6 +121,7 @@ const WHIRLING_BLADE: u32 = 92;
 const FLAME_STREAK: u32 = 1796;
 const FLAME_ARC: u32 = 2739;
 const NETHER_BOLT: u32 = 5349;
+const DESTRUCTIVE_CURSE: u32 = 5339;
 const NETHER_STREAK: u32 = 5357;
 const NETHER_ARC: u32 = 5369;
 const HEAL_OTHER: u32 = 5;
@@ -445,13 +446,21 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             AttributeId::Strength as u32,
             -10.0,
         ),
+        DESTRUCTIVE_CURSE => (
+            SpellCategory::NetherDamageOverTimeRaising,
+            EnchantmentTypeFlags::INT,
+            PropertyInt::NetherOverTime as u32,
+            8.0,
+        ),
         other => panic!("{other}"),
     };
-    let is_good = !WEAKENING.contains(&spell) && harder_imperil(spell).is_none();
+    let is_good = !WEAKENING.contains(&spell)
+        && spell != DESTRUCTIVE_CURSE
+        && harder_imperil(spell).is_none();
     assert!(enchantment.id.layer > 0);
     assert_eq!(enchantment.spell_category, category);
     let power = match spell {
-        IMPERIL | FIRE_VULNERABILITY | FESTER | HERMETIC_LINK => 25,
+        IMPERIL | FIRE_VULNERABILITY | FESTER | HERMETIC_LINK | DESTRUCTIVE_CURSE => 25,
         _ => {
             let focus = harder_focus(spell).map(|it| it.power);
             let imperil = harder_imperil(spell).map(|it| it.power);
@@ -604,7 +613,7 @@ fn warlock() -> CharacterStats {
     let void_magic = skills::info(SkillId::VoidMagic as u32).unwrap();
     let price = void_magic.training_cost;
     stats.train_skill(void_magic, price, 1).unwrap();
-    for spell in [NETHER_BOLT, NETHER_STREAK, NETHER_ARC] {
+    for spell in [NETHER_BOLT, NETHER_STREAK, NETHER_ARC, DESTRUCTIVE_CURSE] {
         assert!(stats.spells.learn(spell as u16));
     }
     stats.vitals[2].current = 900;
@@ -7300,4 +7309,305 @@ async fn the_spell_of_a_staff_fizzles_once_its_put_away() {
     }
     assert!(!told.iter().any(|it| matches!(it, Flies(_))), "{told:?}");
     assert_eq!(mana_of(&mut mage.ari, mage.wand).await, 88);
+}
+
+/// The effect of each tick of a curse: `HealthDownVoid` in ACE's `PlayScript`.
+const TICK: i32 = 0xA7;
+
+impl Mage {
+    /// Cast the first Destructive Curse. In the captures, the effect on the target was as strong as
+    /// for other spells of level I. Returns what the caster is told when it works.
+    async fn curse(&mut self, target: u32) -> Vec<Answer> {
+        let me = self.me;
+        let begins = [
+            Words(me, "Slavu Bor".into()),
+            Gesture(me, Command::MagicHarm),
+        ];
+        assert_eq!(self.cast(DESTRUCTIVE_CURSE, target).await, begins);
+        self.wait(0.49).await
+    }
+}
+
+/// After how many seconds there were ticks on `target`, as this player sees them, and what else
+/// the player is told.
+async fn ticks(
+    server: &Server,
+    player: &mut Player,
+    target: u32,
+    seconds: u32,
+) -> (Vec<f64>, Vec<Answer>) {
+    let mut ticks = Vec::new();
+    let mut others = Vec::new();
+    for step in 1..=seconds * 10 {
+        server.wait_millis(100);
+        server.world.expire(server.now());
+        let mut told = answers(&player.pushed());
+        if player.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+            told.extend(answers(&player.woken().await));
+        }
+        for told in told {
+            if told == Effect(target, TICK, 1.0) {
+                ticks.push(f64::from(step) / 10.0);
+            } else {
+                others.push(told);
+            }
+        }
+    }
+    (ticks, others)
+}
+
+fn is_every_five_seconds(ticks: &[f64]) -> bool {
+    let is_five = |pair: &[f64]| (4.8..=5.2).contains(&(pair[1] - pair[0]));
+    ticks.windows(2).all(is_five)
+}
+
+fn periodic(damage: u32) -> Answer {
+    Says(
+        MAGIC,
+        format!("You receive {damage} points of periodic nether damage."),
+    )
+}
+
+/// It has a tick on each beat of the target, up to the first one after its end. In the captures,
+/// the caster read nothing about them.
+#[tokio::test]
+async fn a_curse_hurts_a_monster_again_and_again() {
+    // It takes 56.
+    for (health, survives) in [(57, true), (56, false)] {
+        let monster = MonsterRecord { health, ..dummy() };
+        let id = monster.id;
+        let mut mage = Mage::ready(warlock(), &[monster]).await;
+        let told = mage.curse(id).await;
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 890),
+            Says(
+                MAGIC,
+                "You cast Destructive Curse I on Drudge Skulker".into(),
+            ),
+            Stands(mage.me, StanceMode::Magic),
+            Effect(id, TICK, 0.0),
+        ];
+        assert_eq!(told, expected);
+        let (ticks, others) = ticks(&mage.test.server, &mut mage.ari, id, 45).await;
+        assert_eq!(ticks.len(), 7, "{ticks:?}");
+        assert!(
+            ticks[0] <= 5.2 && is_every_five_seconds(&ticks),
+            "{ticks:?}"
+        );
+        assert_eq!(others.contains(&Dies(id)), !survives, "{others:?}");
+        let is_text = |it: &Answer| matches!(it, Says(..) | Kills(_));
+        assert!(!others.iter().any(is_text), "{others:?}");
+    }
+}
+
+/// Another player takes half of it, and everyone's health comes back meanwhile. In the captures, the
+/// client heard right after the last tick that the curse ended: 3,575 of 3,576 times.
+#[tokio::test]
+async fn a_curse_hurts_a_player_until_the_tick_after_its_end() {
+    let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+    let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+    // The curse begins between two beats.
+    mage.pass(2);
+    bo.pushed();
+    mage.curse(id).await;
+    let stats = mage.test.store.inner.get_stats(id).await.unwrap();
+    let stored = serde_json::to_value(stats.unwrap().enchantments).unwrap();
+    assert_eq!(stored["spells"][0]["caster_name"], "Ari");
+    let expected = [
+        Effect(id, TICK, 0.0),
+        Enchanted(DESTRUCTIVE_CURSE, 30.0, 0.0),
+        Says(MAGIC, "Ari cast Destructive Curse I on you".into()),
+    ];
+    let seen = answers(&bo.pushed());
+    assert_eq!(seen[1..4], expected, "{seen:?}");
+    let (ticks, others) = ticks(&mage.test.server, &mut bo, id, 45).await;
+    assert_eq!(ticks.len(), 7, "{ticks:?}");
+    assert!(is_every_five_seconds(&ticks), "{ticks:?}");
+    let texts = others.iter().filter(|it| matches!(it, Says(..)));
+    assert_eq!(texts.collect::<Vec<_>>(), vec![&periodic(4); 7]);
+    // Health first, then the text.
+    let first = others.iter().position(|it| *it == periodic(4)).unwrap();
+    assert_eq!(others[first - 1], Vital(CurVitalId::CurrentHealth, 396));
+    let end = others
+        .iter()
+        .position(|it| *it == Expired(DESTRUCTIVE_CURSE));
+    let last = others.iter().rposition(|it| *it == periodic(4));
+    assert!(end.is_some() && end > last, "{others:?}");
+}
+
+/// ACE stops then, but in the captures, 224 of 224 went on.
+#[tokio::test]
+async fn a_curse_goes_on_without_its_caster() {
+    let monster = dummy();
+    let id = monster.id;
+    let mage = Mage::ready(warlock(), &[monster]).await;
+    let (mut mage, mut bo, _) = mage.meet_bo(healthy(400), false).await;
+    mage.curse(id).await;
+    mage.wait(1.25).await;
+    mage.ari.log_off().await;
+    bo.pushed();
+    let (ticks, _) = ticks(&mage.test.server, &mut bo, id, 45).await;
+    assert!(
+        ticks.len() >= 5 && is_every_five_seconds(&ticks),
+        "{ticks:?}"
+    );
+}
+
+/// The next cast has a time of its own, but the beat stays.
+#[tokio::test]
+async fn the_same_curse_again_goes_on_with_the_beat() {
+    let monster = dummy();
+    let id = monster.id;
+    let mut mage = Mage::ready(warlock(), &[monster]).await;
+    mage.curse(id).await;
+    // There's no beat while the second one is cast, about 4 seconds before the next.
+    let mut all = Vec::new();
+    let mut seconds = 0;
+    while all.len() < 2 {
+        let (more, _) = ticks(&mage.test.server, &mut mage.ari, id, 1).await;
+        all.extend(more.iter().map(|it| it + f64::from(seconds)));
+        seconds += 1;
+    }
+    let told = mage.curse(id).await;
+    let text = "You cast Destructive Curse I on Drudge Skulker, refreshing Destructive Curse I";
+    assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+    let (later, _) = ticks(&mage.test.server, &mut mage.ari, id, 45).await;
+    assert_eq!(later.len(), 7, "{later:?}");
+    assert!(is_every_five_seconds(&later), "{later:?}");
+    // The first part of the second cast took 0.49 seconds.
+    let start = f64::from(seconds) + 0.49;
+    all.extend(later.iter().map(|it| it + start));
+    assert!(is_every_five_seconds(&all), "{all:?}");
+}
+
+/// Hosts only look at the beats now and then, and the old curse is gone by then.
+#[tokio::test]
+async fn the_same_curse_again_takes_no_tick_from_the_old_one() {
+    for is_player in [false, true] {
+        let monster = dummy();
+        let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+        let mage = Mage::with(warlock(), store, &COMPONENTS).await;
+        let (mut mage, _bo, bo_id) = mage.meet_bo(healthy(400), true).await;
+        let id = if is_player { bo_id } else { monster.id };
+        mage.curse(id).await;
+        let mut first = Vec::new();
+        while first.is_empty() {
+            (first, _) = ticks(&mage.test.server, &mut mage.ari, id, 1).await;
+        }
+        // 4.7 seconds after that tick, so the next one is due during the cast.
+        let (none, _) = ticks(&mage.test.server, &mut mage.ari, id, 3).await;
+        assert!(none.is_empty(), "{none:?}");
+        let millis = 700.0 + first[0] * 1000.0;
+        mage.test.server.wait_millis(millis.round() as u64);
+        mage.test.server.world.expire(mage.test.server.now());
+        assert!(!answers(&mage.ari.pushed()).contains(&Effect(id, TICK, 1.0)));
+        let mut told = mage.curse(id).await;
+        mage.test.server.world.expire(mage.test.server.now());
+        told.extend(answers(&mage.ari.pushed()));
+        let is_tick = |it: &&Answer| **it == Effect(id, TICK, 1.0);
+        assert_eq!(told.iter().filter(is_tick).count(), 1, "{told:?}");
+        let (later, _) = ticks(&mage.test.server, &mut mage.ari, id, 45).await;
+        assert_eq!(later.len(), 7, "{later:?}");
+    }
+}
+
+/// While someone is offline, spells on them stand still.
+#[tokio::test]
+async fn a_curse_waits_for_whoever_logs_off() {
+    let mut stats = healthy(400);
+    let spell = spells(|_| {});
+    let spell = spell
+        .iter()
+        .find(|it| u32::from(it.id) == DESTRUCTIVE_CURSE);
+    let spell = spell.unwrap();
+    let cast = serde_json::json!({
+        "spell": spell.id, "layer": 1, "category": spell.category, "power": spell.power,
+        "caster": 0x7A9B_4001, "duration": 30, "until": 30,
+        "change": { "kind": spell.stat, "key": spell.stat_key, "points": spell.points },
+    });
+    let enchantments = serde_json::json!({ "vitae": 0, "spells": [cast] });
+    stats.enchantments = serde_json::from_value(enchantments).unwrap();
+    let test = Test::with_store(lossless(MemoryStore::new())).await;
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    let (before, _) = ticks(&test.server, &mut ari, test.ari, 12).await;
+    assert_eq!(before.len(), 2, "{before:?}");
+    ari.log_off().await;
+    test.server.wait(1000);
+    test.server.world.expire(test.server.now());
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    let (after, others) = ticks(&test.server, &mut ari, test.ari, 45).await;
+    // Logging off took some of its time.
+    assert!((3..=5).contains(&after.len()), "{after:?}");
+    assert!(is_every_five_seconds(&after), "{after:?}");
+    assert!(others.contains(&Expired(DESTRUCTIVE_CURSE)), "{others:?}");
+}
+
+/// In the captures, 19 of 19 players who died like this got no text about who did it, but everyone
+/// read that they died.
+#[tokio::test]
+async fn a_curse_can_kill_a_player() {
+    let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+    let (mut mage, mut bo, id) = mage.meet_bo(healthy(3), true).await;
+    mage.curse(id).await;
+    bo.pushed();
+    let (ticks, others) = ticks(&mage.test.server, &mut bo, id, 6).await;
+    assert_eq!(ticks.len(), 1);
+    assert!(others.contains(&Dies(id)), "{others:?}");
+    assert!(others.contains(&Vital(CurVitalId::CurrentHealth, 0)));
+    let error = |it: &Answer| matches!(it, Error(_));
+    assert!(!others.iter().any(error), "{others:?}");
+    let seen = mage.ari.pushed();
+    let died = S2CMessage::CombatHandlePlayerDeathEvent as u32;
+    let (_, payload) = seen.iter().find(|it| it.0 == died).unwrap();
+    assert_eq!(
+        read::<CombatHandlePlayerDeathEvent>(payload).message,
+        "Bo died!"
+    );
+    let kill = |it: &Answer| matches!(it, Kills(_));
+    assert!(!answers(&seen).iter().any(kill), "{seen:?}");
+}
+
+/// A dispel between two ticks ends it at once.
+#[tokio::test]
+async fn a_dispelled_curse_has_no_more_ticks() {
+    let mut stats = afflicted(healthy(400), &[DESTRUCTIVE_CURSE]);
+    // Another player cast it, and that does nothing to others.
+    stats.is_player_killer = true;
+    let test = Test::with_store(lossless(MemoryStore::new())).await;
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let gem = test.give(GEM_OF_STILLNESS, 1).await;
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    let (before, _) = ticks(&test.server, &mut ari, test.ari, 12).await;
+    assert_eq!(before.len(), 2, "{before:?}");
+    let told = answers(
+        &ari.send(action(GameAction::InventoryUseEvent, &[gem]))
+            .await,
+    );
+    let ends = Dispelled(vec![(DESTRUCTIVE_CURSE, 1)]);
+    assert!(told.contains(&ends), "{told:?}");
+    let (after, _) = ticks(&test.server, &mut ari, test.ari, 30).await;
+    assert!(after.is_empty(), "{after:?}");
+}
+
+/// It counts as a fight when it's cast, but its ticks don't, as in ACE. So nobody has to wait for
+/// its end before they can recall.
+#[tokio::test]
+async fn ticks_keep_nobody_from_recalling() {
+    let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
+    let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), true).await;
+    mage.curse(id).await;
+    bo.pushed();
+    let refused = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+
+    let recall = || action(GameAction::CharacterTeleToLifestone, &[]);
+    let (first, _) = ticks(&mage.test.server, &mut bo, id, 18).await;
+    assert!(answers(&bo.send(recall()).await).contains(&refused));
+    let (more, _) = ticks(&mage.test.server, &mut bo, id, 3).await;
+    assert!(first.len() + more.len() >= 4);
+    let told = answers(&bo.send(recall()).await);
+    assert!(!told.contains(&refused), "{told:?}");
 }

@@ -10,7 +10,9 @@ use std::sync::atomic::Ordering;
 use asheron_rs::enums::{
     EquipMask, GameAction, GameEvent, PropertyInt, PropertyString, S2CMessage, Sound, WeenieError,
 };
-use asheron_rs::messages::s2c::{EffectsSoundEvent, ItemCreateObject, QualitiesPrivateUpdateInt};
+use asheron_rs::messages::s2c::{
+    CommunicationTextboxString, EffectsSoundEvent, ItemCreateObject, QualitiesPrivateUpdateInt,
+};
 use common::examining::{appraise, examine};
 use common::items::{
     APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, TRINKET, TRINKET_SLOT, Test, Told, action,
@@ -375,6 +377,47 @@ async fn beginners_lose_nothing_and_leave_no_corpse() {
     assert!(corpses(&received).is_empty());
     assert!(!news(&received).iter().any(|it| matches!(it, Told::Text(_))));
     assert_eq!(test.has().await, before);
+}
+
+/// In the captures, the line for everyone never had a name after a tick, and the corpse always did.
+/// Here, Ari was away since the curse, and is alone.
+#[tokio::test]
+async fn a_corpse_names_whose_curse_it_was_even_if_they_are_gone() {
+    for name in [Some("Bo"), None] {
+        let test = Test::with_store(MemoryStore::new()).await;
+        let spells = gromnie_server_core::spells::temporary();
+        let spell = spells.iter().find(|it| it.id == 5339).unwrap();
+        let mut curse = serde_json::json!({
+            "spell": spell.id, "category": spell.category, "power": spell.power,
+            "caster": test.server.add("bo", "Bo").await, "duration": 30, "until": 30,
+            "change": { "kind": spell.stat, "key": spell.stat_key, "points": 1000.0 },
+        });
+        if let Some(name) = name {
+            curse["caster_name"] = name.into();
+        }
+        let mut stats = CharacterStats::new();
+        stats.level = 20;
+        stats.is_player_killer = true;
+        let enchantments = serde_json::json!({ "vitae": 0, "spells": [curse] });
+        stats.enchantments = serde_json::from_value(enchantments).unwrap();
+        test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+        test.give(PYREAL, 7).await;
+        let mut ari = test.play().await;
+        ari.send(loaded()).await;
+
+        let received = die(&test, &mut ari).await;
+        let texts = received.iter();
+        let texts = texts.filter(|it| it.0 == S2CMessage::CommunicationTextboxString as u32);
+        let texts = texts.map(|(_, payload)| read::<CommunicationTextboxString>(payload).text);
+        let defeats: Vec<String> = texts.filter(|it| it.contains("defeated")).collect();
+        assert_eq!(defeats.len(), 1);
+        assert!(defeats[0].starts_with(" has defeated Ari!"), "{defeats:?}");
+        ari.send(stand_at(1, DEATHBED)).await;
+        let examined = examine(&mut ari, corpse(&received)).await;
+        let text = examined.strings.get(&(PropertyString::LongDesc as u32));
+        let expected = name.map(|name| format!("Killed by {name}."));
+        assert_eq!(text, expected.as_ref());
+    }
 }
 
 /// Otherwise players would lose what's in it.

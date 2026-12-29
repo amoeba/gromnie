@@ -728,7 +728,7 @@ impl Session {
     /// for this, and everyone takes half of any nether, whatever their attributes are:
     /// `GetNaturalResistance` in `Player_Combat.cs`, which quotes Turbine's announcement of Void
     /// Magic for that.
-    fn resistance(&self, kind: DamageType) -> f32 {
+    pub(super) fn resistance(&self, kind: DamageType) -> f32 {
         let stats = &self.details.stats;
         let attributes = stats.base_attributes();
         let own = match kind {

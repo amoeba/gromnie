@@ -53,7 +53,12 @@ impl World {
         let mut state = self.lock();
         match state.sessions.get_mut(&character) {
             Some(session) if session.leaves_at.is_none() => {} // It's back already.
-            Some(session) => session.details.age = Some((seconds, now)),
+            // It gets older while it stands frozen, also if this is stored again meanwhile.
+            Some(session) => {
+                let known = session.details.exact_age(now).unwrap_or(0.0);
+                let age = known.max(seconds.into());
+                session.details.age = Some((age as u32, now - age.fract()));
+            }
             None => state.allegiances.set_played(character, seconds),
         }
     }

@@ -119,8 +119,9 @@ impl Connection {
         let age = presence.age_of_target((self.now_fn)(), cast)?;
         let world = self.world.clone();
         let known = self.known_spells(&world).await?;
-        let change =
-            |stats: &mut CharacterStats| end_by(known, &cast.spell, &mut stats.enchantments, age);
+        let change = |stats: &mut CharacterStats| {
+            end_by(known, &cast.spell, &mut stats.enchantments, age as u32)
+        };
         let (stats, ended) = self.update_stats(target, change).await?;
         let suffix = ended.describe("dispels");
         // Unlike for other spells, it's "casts" in the captures.
@@ -166,7 +167,13 @@ impl Connection {
             .presence
             .as_ref()?
             .age_of_target((self.now_fn)(), cast)?;
-        let enchantment = Enchantment::cast(&cast.spell, id, age);
+        let enchantment = match cast.spell.change().is_curse() {
+            true => Enchantment {
+                caster_name: Some(name.clone()),
+                ..Enchantment::curse(&cast.spell, id, age)
+            },
+            false => Enchantment::cast(&cast.spell, id, age as u32),
+        };
         let change = |stats: &mut CharacterStats| stats.enchantments.add(enchantment.clone());
         let (stats, (enchantment, standing)) = self.update_stats(target, change).await?;
         let suffix = self.describe_standing(&cast.spell, standing).await;
@@ -200,7 +207,9 @@ impl Connection {
         let age = self.presence.as_ref().and_then(|it| it.age(now));
         let age = age.unwrap_or_default();
         let (id, _) = self.actor_identity();
-        let ended = self.update_stats(id, |stats| stats.enchantments.expire(age));
+        let beat = self.presence.as_ref().map(|it| it.last_beat(now));
+        let beat = beat.unwrap_or(f64::NEG_INFINITY);
+        let ended = self.update_stats(id, |stats| stats.enchantments.expire_by(age, beat));
         let Some((stats, ended)) = ended.await else {
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();

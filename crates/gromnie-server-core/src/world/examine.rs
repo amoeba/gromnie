@@ -77,7 +77,21 @@ impl Details {
         Some(f64::from(seconds) + more)
     }
 
-    /// When it was stored last, and the seconds since then.
+    /// The player is still there. However long it takes until the time is stored, it counts then: see
+    /// `Clock::advance`.
+    pub(super) fn count_time(&mut self, now: f64) {
+        if let Some(age) = self.exact_age(now).filter(|_| now.is_finite()) {
+            self.age = Some((age as u32, now - age.fract()));
+        }
+    }
+
+    /// How many seconds until `now` don't count, as the host's clock was set or it slept.
+    pub(super) fn uncounted(&self, now: f64) -> f64 {
+        self.age
+            .map_or(0.0, |(_, at)| (now - at - MAX_STEP).max(0.0))
+    }
+
+    /// When it was stored last, or counted, and the seconds since then.
     fn stored_age(&self, now: f64) -> Option<(u32, f64)> {
         let (seconds, at) = self.age?;
         // As much as will count when it's stored, so that it never goes back. The

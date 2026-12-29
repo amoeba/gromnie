@@ -2,6 +2,7 @@
 //! the spells on monsters. Those on locks are in `locks`. `connection::enchantments` stores the former.
 
 use super::deaths::Earned;
+use super::examine::roll;
 use super::fights::Fight;
 use super::monsters::Living;
 use super::{Presence, State};
@@ -26,8 +27,15 @@ impl Living {
     /// Put a spell on it that `caster` cast. Returns how that gets along with the others.
     pub(super) fn enchant(&mut self, now: f64, spell: &SpellRecord, caster: u32) -> Standing {
         self.enchantments = self.affected_by(now);
-        // It never ends too early.
-        let new = Enchantment::cast(spell, caster, clock(now.ceil()));
+        let new = if spell.change().is_curse() {
+            // One that has all it needs isn't on a beat. In the captures, the first tick came 0 to
+            // 6 seconds after the curse, whatever the monster did before.
+            self.regeneration.start(now, roll());
+            Enchantment::curse(spell, caster, now)
+        } else {
+            // It never ends too early.
+            Enchantment::cast(spell, caster, clock(now.ceil()))
+        };
         self.enchantments.add(new).1
     }
 
@@ -101,7 +109,9 @@ impl State {
         let earned = self.earned.get(&id).cloned().unwrap_or_default();
         self.change_stats(now, id, |known| {
             let worn = known.enchantments.worn().to_vec();
+            let cast = known.enchantments.cast().to_vec();
             *known = stats.clone();
+            known.enchantments.keep_ends(&cast);
             // The store never knows about these.
             known.enchantments.set_worn(worn);
             // The store doesn't know about these yet.
@@ -133,8 +143,22 @@ impl Presence {
     /// How many seconds are left until one of the character's spells runs out.
     pub(crate) fn enchantment_left(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
-        let details = &state.sessions.get(&self.character)?.details;
-        details.time_until(now, details.stats.enchantments.next_end()?.into())
+        let session = state.sessions.get(&self.character)?;
+        let details = &session.details;
+        let enchantments = &details.stats.enchantments;
+        let next = enchantments.next_end();
+        let next = next.and_then(|end| details.time_until(now, end.into()));
+        let curse = enchantments.next_curse_end();
+        let curse = curse.and_then(|end| session.time_until_curse_ends(now, end));
+        next.into_iter().chain(curse).min_by(f64::total_cmp)
+    }
+
+    /// How long the character had been played at its last beat, in seconds: see `regeneration`.
+    pub(crate) fn last_beat(&self, now: f64) -> f64 {
+        let state = self.world();
+        let session = state.as_ref().and_then(|s| s.sessions.get(&self.character));
+        let beat = session.and_then(|session| session.last_beat(now));
+        beat.unwrap_or(f64::NEG_INFINITY)
     }
 
     /// The character's heritage, or 0 if it isn't in the world.
@@ -169,6 +193,26 @@ mod tests {
     use crate::store::{MemoryStore, Played};
     use crate::world::World;
     use crate::world::casting::Cast;
+
+    fn cast(spell: SpellRecord, target: u32) -> Cast {
+        let (effect, pose) = spell.effect().unwrap();
+        Cast {
+            source: None,
+            held: None,
+            is_on_own_item: false,
+            worn: None,
+            mana: spell.mana,
+            mana_if_fizzled: 0,
+            spell,
+            effect,
+            pose,
+            power_ups: Vec::new(),
+            target,
+            skill: 100,
+            boost: 1.0,
+            fizzles: false,
+        }
+    }
 
     fn player() -> (Arc<World>, Presence) {
         let world = Arc::new(World::new());
@@ -314,29 +358,46 @@ mod tests {
                 world.lock().earned.entry(dead).or_default().die(true, None);
             }
             let spell = spells().into_iter().find(|it| it.id == 3).unwrap();
-            let (effect, pose) = spell.effect().unwrap();
             let enchantment = Enchantment::cast(&spell, 1, 0);
-            let cast = Cast {
-                source: None,
-                held: None,
-                is_on_own_item: false,
-                worn: None,
-                mana: spell.mana,
-                mana_if_fizzled: 0,
-                spell,
-                effect,
-                pose,
-                power_ups: Vec::new(),
-                target: 2,
-                skill: 100,
-                boost: 1.0,
-                fizzles: false,
-            };
+            let cast = cast(spell, 2);
             player.enchant_other(1.0, &cast, &stats, enchantment, String::new());
             let state = world.lock();
             let waits = [1, 2].map(|id| state.sessions[&id].cannot_escape(2.0));
             assert_eq!(waits, [dead != Some(1), dead != Some(2)]);
         }
+    }
+
+    /// The beat came while the curse was being stored.
+    #[test]
+    fn a_curse_that_takes_long_to_store_has_all_its_ticks() {
+        let (world, player) = player();
+        let mut stats = CharacterStats::new();
+        stats.is_player_killer = true;
+        let fellow = Fellow::new(2, "Bo", &stats);
+        let setup = CharacterSetup::default();
+        let played = Played::default();
+        let bo = world.enter(0.0, fellow, setup, String::new(), stats.clone(), played);
+        bo.set_age(0.0, 50);
+        world.expire(0.0);
+        let mut spell = spells().into_iter().find(|it| it.id == 5339).unwrap();
+        spell.points = 2.0;
+        // Bo's own, so that it doesn't matter who fights whom.
+        let curse = Enchantment::curse(&spell, 2, 54.9);
+        stats.enchantments.add(curse.clone());
+        world.expire(5.0);
+        let cast = cast(spell, 2);
+        player.enchant_other(5.1, &cast, &stats, curse, String::new());
+        // Something else is stored later, with the curse as it was.
+        world.lock().set_stats(5.2, 2, &stats);
+        let mut ticks = 0;
+        for beat in 2..12 {
+            let health = |world: &World| world.lock().sessions[&2].details.traits.vitals[0];
+            let before = health(&world);
+            world.lock().go_on_with_curses(f64::from(beat) * 5.0);
+            ticks += before - health(&world);
+            world.expire(f64::from(beat) * 5.0);
+        }
+        assert_eq!(ticks, 7);
     }
 
     /// Others can cast on someone again and again before the client is told.

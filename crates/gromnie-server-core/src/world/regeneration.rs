@@ -8,7 +8,10 @@ use crate::regeneration::{MONSTERS, Regeneration, rates};
 
 impl State {
     /// Do what's due for all players and monsters.
+    ///
+    /// As in ACE, the curses on them come first.
     pub(super) fn regenerate(&mut self, now: f64) {
+        self.go_on_with_curses(now);
         let mut changed = Vec::new();
         for (id, session) in &mut self.sessions {
             let beats = session.regeneration.beats(now);
@@ -67,7 +70,7 @@ impl State {
             living.mana = living.regeneration.gain(MANA, mana, beats, from);
             let is_full =
                 living.health >= max && living.stamina >= max_stamina && living.mana >= max_mana;
-            if is_full {
+            if is_full && living.enchantments.next_curse_end().is_none() {
                 // It starts to count when it loses something.
                 living.regeneration = Regeneration::default();
             }

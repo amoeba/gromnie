@@ -278,6 +278,12 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Shoots a bolt of nether at the target. The bolt does 21-52 points of nether damage to the first thing it hits.",
         ),
         (
+            43320,
+            5339,
+            "Destructive Curse I",
+            "The target loses 56 points of health over 30 seconds.",
+        ),
+        (
             43318,
             5357,
             "Nether Streak I",
@@ -609,7 +615,7 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         (0x7A9B_3015, vec![15270, 2704]),
         (0x7A9B_3017, vec![15268, 2679]),
         // The one of Void Magic, who has levels I to IV in retail
-        (0x7A9B_3013, vec![43173, 43310, 43302, 43318]),
+        (0x7A9B_3013, vec![43173, 43310, 43302, 43318, 43320]),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {

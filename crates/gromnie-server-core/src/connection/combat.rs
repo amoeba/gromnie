@@ -25,7 +25,7 @@ use crate::combat::{SPARK_SPEED, spark, splatter};
 use crate::experience::CharacterStats;
 use crate::protocol::encode_message;
 use crate::world::fights::Fight;
-use crate::world::player_deaths::Fall;
+use crate::world::player_deaths::{Fall, LastWords};
 
 /// The number of the option to attack until the player stops, from ACE's
 /// CharacterOption.
@@ -316,11 +316,14 @@ impl Connection {
             Fight::LogsOff(log_off) => self.build_log_off(&log_off),
             Fight::Fell(Fall { message, state }) => {
                 let mut outputs = match message {
-                    Some(message) => self.build_event(
+                    LastWords::Killed(message) => self.build_event(
                         GameEvent::CombatHandleVictimNotificationEventSelf,
                         &CombatHandleVictimNotificationEventSelf { message },
                     ),
-                    None => self.build_error(WeenieError::YouKilledYourself),
+                    LastWords::Suicide => self.build_error(WeenieError::YouKilledYourself),
+                    LastWords::Tick(text) => {
+                        self.build_typed_textbox_string(&text, ChatFragmentType::Magic)
+                    }
                 };
                 outputs.extend(self.build_own_motion(&state, &state.motion));
                 outputs.extend(self.end_actions());
