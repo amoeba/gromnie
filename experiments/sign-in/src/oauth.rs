@@ -38,7 +38,10 @@ use crate::characters::Place;
 
 /// Only who they are. This can't read or write anything of theirs.
 const SCOPE: &str = "atproto";
-/// Also to write their character records, and nothing else.
+/// Also to write their character records, and nothing else: `PUBLISH` and `PRIVATE`, but with a
+/// text of ours that says what it's for. Providers look that up, see the README.
+const CHARACTERS: &str = "include:net.treestats.ac.authCharacters";
+/// To write public ones.
 const PUBLISH: &str = "repo:net.treestats.ac.character";
 /// The same in a space of theirs, which this can create. Providers that don't have spaces
 /// leave this out of what they grant.
@@ -241,7 +244,7 @@ impl Atproto {
             "redirect_uris": [client.redirect_uri],
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
-            "scope": format!("{SCOPE} {PUBLISH} {PRIVATE}"),
+            "scope": format!("{SCOPE} {CHARACTERS} {PUBLISH} {PRIVATE}"),
             "dpop_bound_access_tokens": true,
             "token_endpoint_auth_method": "private_key_jwt",
             "token_endpoint_auth_signing_alg": "ES256",
@@ -256,29 +259,18 @@ impl Atproto {
         let (_, authority) = pds_resources(&self.http, &pds).await?;
         let dpop_key = generate_key(KeyType::P256Private)?;
         let (pkce_verifier, code_challenge) = pkce::generate();
-        let state = OAuthRequestState {
+        let mut state = OAuthRequestState {
             state: generate_state(),
             code_challenge,
-            scope: if publish {
-                format!("{SCOPE} {PUBLISH} {PRIVATE}")
-            } else {
-                SCOPE.to_owned()
-            },
+            scope: SCOPE.to_owned(),
         };
-        let hint = Some(handle);
-        let par = oauth_init(
-            &self.http,
-            &self.client,
-            &dpop_key,
-            hint,
-            &authority,
-            &state,
-        )
-        .await?;
+        let request_uri = self
+            .ask(&authority, &dpop_key, handle, &mut state, publish)
+            .await?;
         let mut page = Url::parse(&authority.authorization_endpoint)?;
         page.query_pairs_mut()
             .append_pair("client_id", &self.client.client_id)
-            .append_pair("request_uri", &par.request_uri);
+            .append_pair("request_uri", &request_uri);
         let now = Utc::now();
         let request = OAuthRequest {
             oauth_state: state.state.clone(),
@@ -300,6 +292,32 @@ impl Atproto {
             },
         })
     }
+
+    /// Tell the provider what this is about to ask the player. Returns its name for that.
+    async fn ask(
+        &self,
+        authority: &AuthorizationServer,
+        dpop_key: &KeyData,
+        handle: &str,
+        state: &mut OAuthRequestState,
+        publish: bool,
+    ) -> Result<String> {
+        let (http, client, hint) = (&self.http, &self.client, Some(handle));
+        if publish {
+            state.scope = format!("{SCOPE} {CHARACTERS}");
+        }
+        let mut asked = oauth_init(http, client, dpop_key, hint, authority, state).await;
+        // It doesn't know such permissions, or couldn't look ours up.
+        if publish && asked.as_ref().is_err_and(is_wrong_scope) {
+            state.scope = format!("{SCOPE} {PUBLISH} {PRIVATE}");
+            asked = oauth_init(http, client, dpop_key, hint, authority, state).await;
+        }
+        Ok(asked?.request_uri)
+    }
+}
+
+fn is_wrong_scope(err: &OAuthClientError) -> bool {
+    matches!(err, OAuthClientError::ServerRefused { error, .. } if error.as_deref() == Some("invalid_scope"))
 }
 
 impl SignIn for Atproto {
@@ -505,6 +523,11 @@ impl Access {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use axum::{Form, Json, Router, http::StatusCode, routing::post};
+    use tokio::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -533,6 +556,65 @@ mod tests {
             }
             assert!(slim(provider).is_err(), "{change}");
         }
+    }
+
+    /// Ask a provider that refuses scopes with `refused` in them. Returns those that it got.
+    async fn asked(refused: &'static str, publish: bool) -> (Result<String>, Vec<String>) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let answer = move |Form(form): Form<HashMap<String, String>>| async move {
+            let is_refused = form["scope"].contains(refused);
+            tx.send(form["scope"].clone()).unwrap();
+            if is_refused {
+                let why = json!({"error": "invalid_scope", "error_description": "no"});
+                (StatusCode::BAD_REQUEST, Json(why))
+            } else {
+                let asked = json!({"request_uri": "urn:a", "expires_in": 60});
+                (StatusCode::CREATED, Json(asked))
+            }
+        };
+        let provider = Router::new().route("/par", post(answer));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+
+        let key = || generate_key(KeyType::P256Private).unwrap();
+        let service = Atproto::new("site.example.org", key()).unwrap();
+        let authority = AuthorizationServer {
+            pushed_authorization_request_endpoint: format!("{url}/par"),
+            issuer: url,
+            ..Default::default()
+        };
+        let mut state = OAuthRequestState {
+            state: "a".into(),
+            code_challenge: "a".into(),
+            scope: SCOPE.into(),
+        };
+        let handle = "bob.example.org";
+        let dpop_key = key();
+        let asked = service.ask(&authority, &dpop_key, handle, &mut state, publish);
+        let asked = asked.await;
+        let mut scopes = Vec::new();
+        while let Ok(scope) = rx.try_recv() {
+            scopes.push(scope);
+        }
+        (asked, scopes)
+    }
+
+    #[tokio::test]
+    async fn providers_that_cannot_look_up_our_text_are_asked_without() {
+        let ours = format!("{SCOPE} {CHARACTERS}");
+        let (asked_for, scopes) = asked("nothing", true).await;
+        assert_eq!(
+            (&*asked_for.unwrap(), scopes),
+            ("urn:a", vec![ours.clone()])
+        );
+        let (asked_for, scopes) = asked("include:", true).await;
+        let plain = format!("{SCOPE} {PUBLISH} {PRIVATE}");
+        assert_eq!((&*asked_for.unwrap(), scopes), ("urn:a", vec![ours, plain]));
+
+        let (asked_for, scopes) = asked("atproto", false).await;
+        assert!(asked_for.is_err(), "there's nothing less to ask for");
+        assert_eq!(scopes, [SCOPE]);
     }
 
     #[test]

@@ -182,8 +182,8 @@ with the consent page in a real browser:
 - **An older record put back still passes.** Only someone who has seen a later one can tell.
   So transfers need more than a signature.
 - **The consent page is vague.** It says "Repository: Publish changes", without the type of
-  record, and shows the address of the client instead of its name. A published permission set
-  may give it better words, which hasn't been tried.
+  record, and shows the address of the client instead of its name. The sign-in service now
+  has [a text of its own](../../experiments/sign-in#the-text-on-the-permission-screen) there.
 
 The prototype uses `atproto-oauth`, which only supports web services that keep a key of their
 own, and doesn't compile for a Worker (0.15.0). `atrium-oauth` (0.3.0), `jacquard-oauth`
