@@ -152,10 +152,15 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// differed between servers, so this is how they stood on some of them. Retail's said one of
 /// several lines, and these always say the same one.
 ///
+/// So are the nine after those, who sell spells of levels II, III and IV: three on the ground floor
+/// or outside, and six upstairs. All about them is from the captures, where they appeared 107 to
+/// 1,401 times and were examined 264 times, apart from their classes, which are those of ACE World
+/// at the same places. Three didn't always look the same way, and have the most common one.
+///
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 12] {
+pub fn temporary() -> [NpcRecord; 21] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -356,6 +361,178 @@ pub fn temporary() -> [NpcRecord; 12] {
         shop: Some(vendors::scrivener(&vendors::SUMMONING)),
         ..journeyman_of_item.clone()
     };
+    let apprentice_of_item_and_war = NpcRecord {
+        id: 0x7A9B_300D,
+        class: 20216,
+        name: "Apprentice Scrivener of Item and War Magic".into(),
+        heritage: 1, // Aluvian
+        gender: 2,
+        cell: 0xA9B3_003C,
+        x: 184.004,
+        y: 79.7872,
+        z: 119.005,
+        qw: -0.861887,
+        qz: -0.507101,
+        looks: npc_looks::apprentice_of_item_and_war(),
+        shop: Some(vendors::scrivener(&[
+            15269, // Foci of Artifice
+            15271, // Foci of Strife
+            5998,  // Scroll of Flame Bolt II
+        ])),
+        ..item_and_war.clone()
+    };
+    let apprentice_of_life = NpcRecord {
+        id: 0x7A9B_300C,
+        class: 20218,
+        name: "Apprentice Scrivener of Life Magic".into(),
+        heritage: 3, // Sho
+        gender: 2,
+        cell: 0xA9B3_0107,
+        x: 176.794,
+        y: 82.1942,
+        z: 119.005,
+        qw: 0.514346,
+        qz: -0.857583,
+        looks: npc_looks::apprentice_of_life(),
+        shop: Some(vendors::scrivener(&[
+            15270, // Foci of Verdancy
+            2702,  // Scroll of Imperil Other II
+        ])),
+        ..item_and_war.clone()
+    };
+    let apprentice_of_creature = NpcRecord {
+        id: 0x7A9B_300B,
+        class: 20206,
+        name: "Apprentice Scrivener of Creature Magic".into(),
+        heritage: 3, // Sho
+        gender: 1,
+        cell: 0xA9B3_0108,
+        x: 184.705,
+        y: 85.1611,
+        z: 119.005,
+        qw: -0.844368,
+        qz: -0.535764,
+        looks: npc_looks::apprentice_of_creature(),
+        shop: Some(vendors::scrivener(&[
+            15268, // Foci of Enchantment
+            1782,  // Scroll of Focus Self II
+        ])),
+        ..item_and_war.clone()
+    };
+    let journeyman_of_war = NpcRecord {
+        id: 0x7A9B_3019,
+        class: 20225,
+        name: "Journeyman Scrivener of War Magic".into(),
+        heritage: 2, // Gharu'ndim
+        gender: 1,
+        cell: 0xA9B3_0103,
+        x: 175.884,
+        y: 81.6084,
+        z: 116.005,
+        qw: 0.681133,
+        qz: -0.732159,
+        looks: npc_looks::journeyman_of_war(),
+        shop: Some(vendors::scrivener(&[
+            15271, // Foci of Strife
+            5999,  // Scroll of Flame Bolt III
+        ])),
+        ..item_and_war.clone()
+    };
+    let journeyman_of_life = NpcRecord {
+        id: 0x7A9B_3014,
+        class: 20221,
+        name: "Journeyman Scrivener of Life Magic".into(),
+        heritage: 2, // Gharu'ndim
+        gender: 2,
+        cell: 0xA9B3_0107,
+        x: 177.083,
+        y: 80.4695,
+        z: 119.005,
+        qw: 0.910962,
+        qz: -0.412491,
+        looks: npc_looks::journeyman_of_life(),
+        shop: Some(vendors::scrivener(&[
+            15270, // Foci of Verdancy
+            2703,  // Scroll of Imperil Other III
+        ])),
+        ..item_and_war.clone()
+    };
+    let journeyman_of_creature = NpcRecord {
+        id: 0x7A9B_3016,
+        class: 20209,
+        name: "Journeyman Scrivener of Creature Magic".into(),
+        heritage: 2, // Gharu'ndim
+        gender: 2,
+        cell: 0xA9B3_0108,
+        x: 184.464,
+        y: 86.8825,
+        z: 119.005,
+        qw: -0.561384,
+        qz: -0.827556,
+        looks: npc_looks::journeyman_of_creature(),
+        shop: Some(vendors::scrivener(&[
+            15268, // Foci of Enchantment
+            1783,  // Scroll of Focus Self III
+        ])),
+        ..item_and_war.clone()
+    };
+    let scrivener_of_war = NpcRecord {
+        id: 0x7A9B_3018,
+        class: 20226,
+        name: "Scrivener of War Magic".into(),
+        heritage: 1, // Aluvian
+        gender: 2,
+        cell: 0xA9B3_0100,
+        x: 182.336,
+        y: 87.0061,
+        z: 116.005,
+        qw: -0.001401,
+        qz: -0.999999,
+        looks: npc_looks::scrivener_of_war(),
+        shop: Some(vendors::scrivener(&[
+            15271, // Foci of Strife
+            6000,  // Scroll of Flame Bolt IV
+        ])),
+        ..item_and_war.clone()
+    };
+    let scrivener_of_life = NpcRecord {
+        id: 0x7A9B_3015,
+        class: 20222,
+        name: "Scrivener of Life Magic".into(),
+        heritage: 1, // Aluvian
+        gender: 1,
+        cell: 0xA9B3_0107,
+        x: 178.599,
+        y: 79.0302,
+        z: 119.005,
+        qw: 0.988955,
+        qz: -0.148218,
+        looks: npc_looks::scrivener_of_life(),
+        shop: Some(vendors::scrivener(&[
+            15270, // Foci of Verdancy
+            2704,  // Scroll of Imperil Other IV
+        ])),
+        ..item_and_war.clone()
+    };
+    let scrivener_of_creature = NpcRecord {
+        id: 0x7A9B_3017,
+        class: 20210,
+        name: "Scrivener of Creature Magic".into(),
+        heritage: 2, // Gharu'ndim
+        gender: 2,
+        cell: 0xA9B3_0108,
+        x: 182.096,
+        y: 88.1446,
+        z: 119.005,
+        qw: -0.287065,
+        qz: -0.957911,
+        looks: npc_looks::scrivener_of_creature(),
+        shop: Some(vendors::scrivener(&[
+            15268, // Foci of Enchantment
+            2679,  // Scroll of Focus Self IV
+        ])),
+        ..item_and_war.clone()
+    };
     [
         greeter,
         flinrala,
@@ -369,6 +546,15 @@ pub fn temporary() -> [NpcRecord; 12] {
         creature,
         journeyman_of_item,
         scrivener_of_item,
+        apprentice_of_item_and_war,
+        apprentice_of_life,
+        apprentice_of_creature,
+        journeyman_of_war,
+        journeyman_of_life,
+        journeyman_of_creature,
+        scrivener_of_war,
+        scrivener_of_life,
+        scrivener_of_creature,
     ]
 }
 
