@@ -721,3 +721,21 @@ async fn a_store_knows_since_when_it_exists() {
     assert_eq!(again.accounts, 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Its characters still exist, so nobody may take them for old ones.
+#[test]
+fn an_older_store_is_as_old_as_its_first_character() {
+    let dir = std::env::temp_dir().join(format!("gromnie-older-{}", std::process::id()));
+    drop(SqliteStore::open_file(&dir).unwrap());
+    let shard = rusqlite::Connection::open(dir.join("shard.db")).unwrap();
+    shard
+        .execute_batch(
+            "DROP TABLE beginning;
+             INSERT INTO characters (id, account, name, created_at) VALUES (1342177281, 'bob', 'Bob', 2000.5), (1342177282, 'bob', 'Bobby', 3000.5);",
+        )
+        .unwrap();
+    drop(shard);
+    let store = SqliteStore::open_file(&dir).unwrap();
+    assert_eq!(store.summary().unwrap().since, 2000);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

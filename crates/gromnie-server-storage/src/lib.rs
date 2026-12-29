@@ -179,7 +179,8 @@ fn connect() -> rusqlite::Result<Connection> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Summary {
     /// When the shard database was made, in seconds since 1970. Characters from before that
-    /// are gone. If it's from a version that didn't keep that, it's when that was updated.
+    /// are gone. If it's from a version that didn't keep that, it's when the oldest character
+    /// that it had then was made.
     pub since: u64,
     pub accounts: u64,
 }
@@ -274,7 +275,7 @@ impl SqliteStore {
             .map_err(err)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS shard.beginning (only_row INTEGER PRIMARY KEY CHECK (only_row = 1), at INTEGER NOT NULL);
-             INSERT OR IGNORE INTO shard.beginning (only_row, at) VALUES (1, unixepoch());",
+             INSERT OR IGNORE INTO shard.beginning (only_row, at) SELECT 1, coalesce(CAST(min(created_at) AS INTEGER), unixepoch()) FROM shard.characters;",
         )
         .map_err(err)?;
         conn.execute_batch(&world_schema(Some("world")))
