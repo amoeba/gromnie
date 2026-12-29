@@ -68,7 +68,7 @@ const NETHER_LOOKS: [u32; 3] = [0x0200_1A28, 0x2000_00D6, 0x3400_00CC];
 /// Those of nether are in the captures 1,423, 40 and 46 times, all with the same name, and as
 /// fast as those of flame. ACE World has the object of the streak for the arc, and that of the arc
 /// for the streak.
-const BOLTS: [Bolt; 12] = [
+const BOLTS: [Bolt; 13] = [
     Bolt::new(1499, 27, "Flame Bolt", DamageType::FIRE, FLAME),
     Bolt {
         scale: Some(0.4),
@@ -147,6 +147,11 @@ const BOLTS: [Bolt; 12] = [
     Bolt {
         flight: ARC,
         ..Bolt::new(43231, 5333, "Nether Bolt", NETHER, NETHER_LOOKS)
+    },
+    // Of Corrosion, 145 times in the captures
+    Bolt {
+        setup: 0x0200_1A29,
+        ..Bolt::new(43344, 5332, "Nether Bolt", NETHER, NETHER_LOOKS)
     },
 ];
 

@@ -62,7 +62,8 @@ impl Spells {
         let spells = monster.spells.iter().map(|known| {
             let spell = *all.get(&known.spell)?;
             let bolt = spell.bolt();
-            if bolt.is_none() && !spell.drains_stamina() {
+            // Whoever throws a curse at a player has to store it, and monsters can't.
+            if bolt.is_none() && !spell.drains_stamina() || spell.change().is_curse() {
                 return None;
             }
             Some(Arc::new(KnownSpell {
@@ -577,8 +578,8 @@ mod tests {
 
     #[tokio::test]
     async fn monsters_with_spells_that_they_cannot_cast_are_left_out() {
-        // Heal Self I, and one that isn't there
-        for spell in [6, 9999] {
+        // Heal Self I, Corrosion I, and one that isn't there
+        for spell in [6, 5387, 9999] {
             let [_, _, mut golem, ..] = temporary();
             golem.idles.clear();
             golem.spells[0].spell = spell;

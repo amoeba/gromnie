@@ -191,11 +191,11 @@ async fn new_characters_know_the_spells_that_retail_gave_them() {
         // Four logins were of someone with Void Magic. Their other spells don't work yet.
         (
             vec![life, (VOID_MAGIC, TRAINED)],
-            &[5, 24, 6, 23, 25, 5339, 5349],
+            &[5, 24, 6, 23, 25, 5339, 5387, 5349],
         ),
         (
             vec![life, (VOID_MAGIC, SPECIALIZED)],
-            &[5, 24, 6, 23, 25, 5339, 5349, 5357, 5369],
+            &[5, 24, 6, 23, 25, 5339, 5387, 5349, 5357, 5369],
         ),
     ];
     for (skills, expected) in cases {

@@ -3248,6 +3248,14 @@ pub(crate) fn temporary() -> Vec<Definition> {
             "The target loses 56 points of health over 30 seconds.",
         ),
         scroll(
+            43286,
+            "Scroll of Corrosion",
+            0x6E75,
+            5387,
+            "Corrosion I",
+            "Sends a bolt of corrosion towards the target. The bolt does 76 points of damage over 15 seconds.",
+        ),
+        scroll(
             1639,
             "Scroll of Force Bolt",
             0x359B,

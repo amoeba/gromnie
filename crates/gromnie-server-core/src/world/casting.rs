@@ -641,8 +641,8 @@ impl Presence {
         if state.is_shielded(cast.target) {
             return Landing::Shielded;
         }
-        // TODO: These should work on someone who's logging off, as long as they're frozen. For
-        // now, nothing changes their stats anymore.
+        // TODO: These should work on someone who's logging off, as long as they're frozen, as in
+        // ACE: see `Session::is_there`. For now, nothing changes their stats anymore.
         let is_player = state.sessions.contains_key(&cast.target);
         let is_for_item = cast.effect == SpellEffect::HarmItem;
         if (cast.effect == SpellEffect::EnchantOther || is_for_item)
@@ -934,22 +934,26 @@ impl Presence {
 
     /// How long the other player whom a lasting spell is for has been played, in seconds and
     /// parts of them, if the spell can still work.
-    pub(crate) fn age_of_target(&self, now: f64, cast: &Cast) -> Option<f64> {
+    pub(crate) fn age_of_target(&self, now: f64, spell: &SpellRecord, target: u32) -> Option<f64> {
         let state = self.world()?;
         // A death has to be stored first, as that ends all spells.
-        let earned = state.earned.get(&cast.target);
+        let earned = state.earned.get(&target);
         if earned.is_some_and(Earned::has_died) {
             return None;
         }
         let caster = state.sessions.get(&self.character)?;
-        let target = self.find_patient(&state, cast.target)?;
-        if cast.effect.helps_others() {
-            let status = target.avatar.killer_status;
+        let patient = match spell.bolt() {
+            // It has hit already, wherever the caster is by now.
+            Some(_) => state.sessions.get(&target).filter(|it| it.is_there())?,
+            None => self.find_patient(&state, target)?,
+        };
+        if spell.helps_others() {
+            let status = patient.avatar.killer_status;
             caster.avatar.killer_status.may_help(status).ok()?;
         } else {
-            state.may_attack(self.character, cast.target).ok()?;
+            state.may_attack(self.character, target).ok()?;
         }
-        target.details.exact_age(now)
+        patient.details.exact_age(now)
     }
 
     /// A lasting spell on another player is stored now, with these stats. It works, and
@@ -957,7 +961,7 @@ impl Presence {
     pub(crate) fn enchant_other(
         &self,
         now: f64,
-        cast: &Cast,
+        (spell, target): (&SpellRecord, u32),
         stats: &CharacterStats,
         mut enchantment: Enchantment,
         text: String,
@@ -970,32 +974,34 @@ impl Presence {
             // of them.
             state.regenerate(now);
             let has_died = |earned: &Earned| earned.has_died();
-            if state.earned.get(&cast.target).is_some_and(has_died) {
+            if state.earned.get(&target).is_some_and(has_died) {
                 return;
             }
             // Storing it took some time, in which it didn't have any ticks yet.
             let mut stats = stats.clone();
-            let session = state.sessions.get(&cast.target);
+            let session = state.sessions.get(&target);
             if let Some(age) = session.and_then(|it| it.details.exact_age(now)) {
                 enchantment = stats.enchantments.begin_curse(&enchantment, age);
             }
-            state.set_stats(now, cast.target, &stats);
+            state.set_stats(now, target, &stats);
         } else {
-            state.set_stats(now, cast.target, stats);
+            state.set_stats(now, target, stats);
         }
-        if !cast.effect.helps_others() {
-            state.note_harm(now, self.character, cast.target);
+        if !spell.helps_others() {
+            state.note_harm(now, self.character, target);
         }
-        let Some(there) = state.place_of(cast.target) else {
+        let Some(there) = state.place_of(target) else {
             return;
         };
-        let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
-        let seen = effect(cast.target, script, speed);
-        state.show_fight(&there, Some(self.character), &seen);
-        if let Some(target) = state.sessions.get_mut(&cast.target) {
-            target.tell_own(Fight::Enchanted(enchantment));
+        // Those that fly have none.
+        if spell.script != 0 {
+            let seen = effect(target, spell.script as i32, spell.intensity());
+            state.show_fight(&there, Some(self.character), &seen);
         }
-        state.tell_target(cast.target, text);
+        if let Some(session) = state.sessions.get_mut(&target) {
+            session.tell_own(Fight::Enchanted(enchantment));
+        }
+        state.tell_target(target, text);
     }
 
     /// Spells on another player were dispelled, and that's stored now, with these stats. Their

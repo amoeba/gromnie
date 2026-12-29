@@ -14,6 +14,7 @@ use super::shots::Shot;
 use super::{Presence, State};
 use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, path};
 use crate::combat::{NETHER, splatter};
+use crate::enchantments::Standing;
 use crate::items::{Definition, LAST_ITEM_ID};
 use crate::movement::Position;
 use crate::spells::SpellRecord;
@@ -46,6 +47,18 @@ pub(crate) struct Flying {
     pub(crate) id: u32,
     pub(crate) missile: Missile,
     pub(crate) path: Path,
+}
+
+/// A curse that a player threw, and that hit. Their connection tells them about it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LandedCurse {
+    pub(crate) spell: SpellRecord,
+    pub(crate) target: u32,
+    /// The name of the target
+    pub(crate) name: String,
+    /// How it gets along with others on a monster. `None` for players: it works on them once
+    /// `connection::enchantments` has stored it.
+    pub(crate) standing: Option<Standing>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -271,17 +284,22 @@ impl State {
             self.tell_caster(by, Fight::Magic(format!("{name} resists your spell")));
             return;
         }
-        let is_critical = roll() < CRITICAL_CHANCE;
         let is_player = self.sessions.contains_key(&target);
-        let extra = match (is_critical, is_player) {
-            (false, _) => 0,
-            (true, false) => throw.spell.most,
-            (true, true) => throw.spell.least,
-        };
         let boost = if is_player {
             against_players(throw.boost)
         } else {
             throw.boost
+        };
+        if throw.spell.change().is_curse() {
+            let spell = throw.spell.thrown_curse(throw.skill, boost);
+            self.land_curse(now, by, target, name, spell);
+            return;
+        }
+        let is_critical = roll() < CRITICAL_CHANCE;
+        let extra = match (is_critical, is_player) {
+            (false, _) => 0,
+            (true, false) => throw.spell.most,
+            (true, true) => throw.spell.least,
         };
         let share = match is_player && self.sessions.contains_key(&by) {
             true => between_players(kind),
@@ -315,6 +333,30 @@ impl State {
         self.tell_caster(by, news);
     }
 
+    /// A curse that a player threw hits. A monster has it from now on, but a player's has to be
+    /// stored first.
+    fn land_curse(&mut self, now: f64, by: u32, target: u32, name: String, spell: SpellRecord) {
+        let standing = if self.sessions.contains_key(&target) {
+            None
+        } else {
+            // It can replace one that still has a tick due. That can kill the target.
+            self.regenerate(now);
+            let living = self.monsters.get_mut(target);
+            let Some(living) = living.filter(|it| it.is_alive()) else {
+                return;
+            };
+            Some(living.enchant(now, &spell, by))
+        };
+        if let Some(session) = self.sessions.get_mut(&by) {
+            session.landed_curses.push(LandedCurse {
+                spell,
+                target,
+                name,
+                standing,
+            });
+        }
+    }
+
     fn tell_caster(&mut self, caster: u32, fight: Fight) {
         if let Some(session) = self.sessions.get_mut(&caster) {
             session.tell_own(fight);
@@ -324,9 +366,13 @@ impl State {
 
 impl Presence {
     /// How many seconds it is until the next bolt or arrow arrives that the player sent, or
-    /// that a monster sent to them.
+    /// that a monster sent to them. 0 if one of the player's curses hit already.
     pub(crate) fn next_hit(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
+        let session = state.sessions.get(&self.character);
+        if session.is_some_and(|it| !it.landed_curses.is_empty()) {
+            return Some(0.0);
+        }
         let own = state.flights.all.iter();
         let own = own.filter(|flight| {
             let (by, target) = (flight.load.by(), flight.load.target());
@@ -338,6 +384,14 @@ impl Presence {
             Stage::Burst(_) => None,
         });
         times.min_by(f64::total_cmp)
+    }
+
+    /// The curses of this player that hit since the last time.
+    pub(crate) fn take_landed_curses(&self) -> Vec<LandedCurse> {
+        let mut state = self.world();
+        let session = state.as_mut();
+        let session = session.and_then(|it| it.sessions.get_mut(&self.character));
+        session.map_or_else(Vec::new, |it| std::mem::take(&mut it.landed_curses))
     }
 
     /// Returns whether anything happened.
@@ -356,7 +410,7 @@ mod tests {
     use crate::killers::KillerStatus;
     use crate::skills::ENDURANCE;
     use crate::spells::temporary;
-    use crate::store::Played;
+    use crate::store::{MemoryStore, Played};
     use crate::world::World;
 
     /// How much health someone with this much endurance loses to a bolt of flame if they're at
@@ -422,6 +476,89 @@ mod tests {
         // Most of it is from the caster's skill, so chance hardly matters.
         let share = f64::from(lost_at(near, 1000)) / f64::from(lost_at(near, 10));
         assert!((share - 0.5).abs() < 0.01, "{share}");
+    }
+
+    /// Hosts can be late, and the new curse replaces the old one. That tick can also kill the
+    /// monster.
+    #[tokio::test]
+    async fn a_curse_that_lands_takes_no_tick_from_the_old_one() {
+        for (health, left) in [(1000, 981), (19, 0)] {
+            let [mut drudge, ..] = crate::monsters::temporary();
+            drudge.health = health;
+            let id = drudge.id;
+            let store = MemoryStore::new().with_monsters(vec![drudge]);
+            let world = Arc::new(World::new());
+            world.load_npcs(&store).await.unwrap();
+            world.load_monsters(&store).await.unwrap();
+            let stats = CharacterStats::new();
+            let fellow = Fellow::new(1, "Ari", &stats);
+            let setup = CharacterSetup::default();
+            let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
+            let spell = temporary().into_iter().find(|it| it.id == 5387).unwrap();
+            let land = |now| {
+                let (name, spell) = ("Drudge Skulker".into(), spell.clone());
+                world.lock().land_curse(now, 1, id, name, spell);
+            };
+            land(0.5);
+            assert_eq!(player.take_landed_curses().len(), 1);
+            land(5.5);
+            let health = world.lock().monsters.health(id);
+            assert_eq!(health.map_or(0, |it| it.0), left);
+            let landed = player.take_landed_curses().len();
+            assert_eq!(landed, usize::from(left > 0));
+        }
+    }
+
+    /// A wand adds only half as much against players. The caster's connection stores the curse.
+    #[test]
+    fn a_curse_waits_for_its_caster_to_store_it() {
+        let world = Arc::new(World::new());
+        let players = [(1, "Ari"), (2, "Bo")].map(|(id, name)| {
+            let stats = CharacterStats::new();
+            let fellow = Fellow::new(id, name, &stats);
+            let setup = CharacterSetup::default();
+            let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
+            player.finish_loading(0.0);
+            player
+        });
+        let mut state = world.lock();
+        for session in state.sessions.values_mut() {
+            session.avatar.killer_status = KillerStatus::Lite;
+            session.details.age = Some((0, 0.0));
+        }
+        let spell = temporary().into_iter().find(|it| it.id == 5387).unwrap();
+        // Bo's skill isn't enough to resist that.
+        let throw = Throw {
+            by: 1,
+            target: 2,
+            bolt: spell.bolt().unwrap(),
+            spell: spell.clone(),
+            skill: 100_001,
+            boost: 1.5,
+        };
+        let here = *state.sessions[&1].body.position();
+        state.launch(0.0, &here, Load::Bolt(throw)).unwrap();
+        drop(state);
+        assert!(players[0].go_on_with_bolts(5.0));
+        assert_eq!(players[1].next_hit(5.0), None);
+        assert_eq!(players[0].next_hit(5.0), Some(0.0));
+        let landed = players[0].take_landed_curses();
+        let [curse] = &landed[..] else {
+            panic!("{landed:?}");
+        };
+        assert_eq!((curse.target, &*curse.name), (2, "Bo"));
+        assert_eq!(curse.standing, None);
+        assert!((curse.spell.points - 19.0 * 101.0 * 1.25).abs() < 0.01);
+        assert_eq!(players[0].next_hit(5.0), None);
+        assert!(players[0].take_landed_curses().is_empty());
+        // It works even if the caster is far away by then.
+        let far = Position {
+            cell: 0x0101_0001,
+            ..here
+        };
+        world.lock().teleport(5.0, 1, far).unwrap();
+        assert!(!far.can_see(&here, true));
+        assert!(players[0].age_of_target(5.0, &curse.spell, 2).is_some());
     }
 
     /// Half of it for any player, whatever their endurance is, and half of that from another one.

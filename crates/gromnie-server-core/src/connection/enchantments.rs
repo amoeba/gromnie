@@ -116,7 +116,7 @@ impl Connection {
         let (_, name) = self.actor_identity();
         // A lot can have happened while this waited for the lock.
         let presence = self.presence.as_ref()?;
-        let age = presence.age_of_target((self.now_fn)(), cast)?;
+        let age = presence.age_of_target((self.now_fn)(), &cast.spell, cast.target)?;
         let world = self.world.clone();
         let known = self.known_spells(&world).await?;
         let change = |stats: &mut CharacterStats| {
@@ -158,28 +158,32 @@ impl Connection {
 
     /// Put a spell on another player's character, store that, and show it to everyone
     /// but the caster. Returns how it gets along with others. `None` if that fails.
-    pub(super) async fn enchant_other(&mut self, cast: &Cast) -> Option<Standing> {
-        let target = cast.target;
+    pub(super) async fn enchant_other(
+        &mut self,
+        spell: &SpellRecord,
+        target: u32,
+    ) -> Option<Standing> {
         let _locks = self.lock_items(Some(target)).await?;
         let (id, name) = self.actor_identity();
         // A lot can have happened while this waited for the lock.
         let age = self
             .presence
             .as_ref()?
-            .age_of_target((self.now_fn)(), cast)?;
-        let enchantment = match cast.spell.change().is_curse() {
+            .age_of_target((self.now_fn)(), spell, target)?;
+        let enchantment = match spell.change().is_curse() {
             true => Enchantment {
                 caster_name: Some(name.clone()),
-                ..Enchantment::curse(&cast.spell, id, age)
+                ..Enchantment::curse(spell, id, age)
             },
-            false => Enchantment::cast(&cast.spell, id, age as u32),
+            false => Enchantment::cast(spell, id, age as u32),
         };
         let change = |stats: &mut CharacterStats| stats.enchantments.add(enchantment.clone());
         let (stats, (enchantment, standing)) = self.update_stats(target, change).await?;
-        let suffix = self.describe_standing(&cast.spell, standing).await;
-        let text = format!("{name} cast {} on you{suffix}", cast.spell.name);
+        let suffix = self.describe_standing(spell, standing).await;
+        let text = format!("{name} cast {} on you{suffix}", spell.name);
         let presence = self.presence.as_ref()?;
-        presence.enchant_other((self.now_fn)(), cast, &stats, enchantment, text);
+        let now = (self.now_fn)();
+        presence.enchant_other(now, (spell, target), &stats, enchantment, text);
         Some(standing)
     }
 
