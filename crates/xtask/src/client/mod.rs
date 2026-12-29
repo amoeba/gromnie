@@ -13,6 +13,8 @@
 mod display;
 mod parse;
 mod picture;
+#[cfg(unix)]
+mod shared;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -49,9 +51,12 @@ const DRIVER: [&str; 3] = if LINUX {
 const WINE: &str = if LINUX { "wine" } else { "wine64" };
 const SERVER: &str = "gromnie-server";
 /// Which DLLs Wine uses on Linux. Its menu builder would change your desktop's
-/// menus and file types, and DXVK needs a real display.
+/// menus and file types. Direct3D is Wine's own, which draws with the processor.
 const OVERRIDES: &str = "winemenubuilder.exe=d;d3d9,*d3d9=b";
+/// The same with the prefix's DXVK, which draws with a graphics card.
+const GPU_OVERRIDES: &str = "winemenubuilder.exe=d;d3d9,*d3d9=n";
 const HOST: &str = "127.0.0.1";
+const FIRST_PORT: u16 = 9100;
 const DEFAULT_PLAYER: &str = "harness";
 
 /// Finds a process's largest normal window. `screencapture` needs its id.
@@ -83,7 +88,11 @@ enum ClientCommand {
     /// Start a client at the character screen, and a server if there isn't one
     Start(StartArgs),
     /// Stop one player's client, or every client and the server without --as
-    Stop,
+    Stop {
+        /// Delete the clones of the Wine prefix too, to save disk space
+        #[arg(long)]
+        clean: bool,
+    },
     /// Show whether the server and the clients are running
     Status,
     /// Save a PNG of the client. Its pixels are the coordinates `click` takes
@@ -125,7 +134,8 @@ struct StartArgs {
     /// server is running
     #[arg(long)]
     fresh: bool,
-    /// The login port for a new server [default: 9100]. It uses the next port too
+    /// The login port for a new server [default: 9100, or the next free one]. It uses
+    /// the port after it too
     #[arg(long)]
     port: Option<u16>,
     #[arg(long, env = "GROMNIE_WINE", default_value = WINE)]
@@ -140,6 +150,10 @@ struct StartArgs {
         default_value = r"C:\Turbine\Asheron's Call\acclient.exe"
     )]
     client_path: String,
+    /// On Linux, draw with this graphics card instead of the processor. Part of its
+    /// name, such as RENOIR. The prefix needs DXVK
+    #[arg(long, env = "GROMNIE_GPU")]
+    gpu: Option<String>,
 }
 
 /// What `start` launched, saved for the commands that follow.
@@ -167,6 +181,8 @@ struct Client {
     /// Only on Linux, once it's open
     #[serde(default)]
     display: Option<Display>,
+    #[serde(default)]
+    gpu: Option<String>,
 }
 
 pub fn run(args: ClientArgs) -> Result<()> {
@@ -180,7 +196,7 @@ pub fn run(args: ClientArgs) -> Result<()> {
 
     match args.command {
         ClientCommand::Start(args) => start(args, &player),
-        ClientCommand::Stop => stop(named.as_deref()),
+        ClientCommand::Stop { clean } => stop(named.as_deref(), clean),
         ClientCommand::Status => status(),
         ClientCommand::Screenshot { path } => {
             let path = match path {
@@ -214,6 +230,22 @@ fn session_file() -> Result<PathBuf> {
 
 fn server_log() -> Result<PathBuf> {
     Ok(dir()?.join("server.log"))
+}
+
+/// What all checkouts share.
+fn cache_dir() -> Result<PathBuf> {
+    let dir = dirs::cache_dir().context("couldn't find your cache folder")?;
+    Ok(dir.join("gromnie"))
+}
+
+/// Waits until nobody else has the lock. It's ours until the file is dropped.
+fn lock(path: &Path) -> Result<File> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let file = File::create(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 fn start(args: StartArgs, player: &str) -> Result<()> {
@@ -276,6 +308,7 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
         window: 0,
         wine_pid: 0,
         display: None,
+        gpu: args.gpu.clone().filter(|gpu| !gpu.is_empty()),
     };
     // Saved before it launches, so that `stop` works if the rest fails.
     session.clients.insert(player.to_owned(), client.clone());
@@ -308,13 +341,10 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
 }
 
 fn start_server(args: &StartArgs) -> Result<Session> {
-    let port = args.port.unwrap_or(9100);
-    let world_port = port.checked_add(1).context("that port is too high")?;
-    for port in [port, world_port] {
-        UdpSocket::bind((HOST, port))
-            .with_context(|| format!("port {port} is taken. Choose another with --port"))?;
-    }
     let server = build(&["-p", "gromnie-server"])?;
+    // Other checkouts choose after our server has its ports.
+    let _lock = lock(&cache_dir()?.join("client-ports.lock"))?;
+    let port = choose_port(args.port, FIRST_PORT)?;
 
     let dir = dir()?;
     let data = dir.join("data");
@@ -343,20 +373,54 @@ fn start_server(args: &StartArgs) -> Result<Session> {
     Ok(session)
 }
 
-fn stop(player: Option<&str>) -> Result<()> {
+/// The port that was asked for, or the first free one.
+fn choose_port(wanted: Option<u16>, first: u16) -> Result<u16> {
+    if let Some(port) = wanted {
+        check_ports(port)?;
+        return Ok(port);
+    }
+    (first..u16::MAX)
+        .step_by(2)
+        .find(|port| check_ports(*port).is_ok())
+        .context("there's no free port")
+}
+
+/// A server needs two ports.
+fn check_ports(port: u16) -> Result<()> {
+    let world_port = port.checked_add(1).context("that port is too high")?;
+    for port in [port, world_port] {
+        UdpSocket::bind((HOST, port))
+            .with_context(|| format!("port {port} is taken. Choose another with --port"))?;
+    }
+    Ok(())
+}
+
+fn stop(player: Option<&str>, clean: bool) -> Result<()> {
     if !session_file()?.exists() {
         println!("Nothing to stop.");
-        return Ok(());
-    }
-    let mut session = Session::load()?;
-    if let Some(player) = player {
-        session.client(player)?.stop()?;
-        session.clients.remove(player);
-        session.save()?;
-        println!("Stopped {player}.");
+    } else if let Some(player) = player {
+        let mut session = Session::load()?;
+        let has_clone = dir()?.join("prefixes").join(player).exists();
+        if clean && has_clone && !session.clients.contains_key(player) {
+            println!("{player} stopped earlier.");
+        } else {
+            session.client(player)?.stop()?;
+            session.clients.remove(player);
+            session.save()?;
+            println!("Stopped {player}.");
+        }
     } else {
-        session.stop()?;
+        Session::load()?.stop()?;
         println!("Stopped everything.");
+    }
+    if clean {
+        let prefixes = dir()?.join("prefixes");
+        let clones = player.map_or(prefixes.clone(), |player| prefixes.join(player));
+        if clones.exists() {
+            fs::remove_dir_all(&clones)
+                .with_context(|| format!("couldn't delete {}", clones.display()))?;
+            println!("Deleted {}.", clones.display());
+        }
     }
     Ok(())
 }
@@ -394,14 +458,19 @@ impl Session {
         })
     }
 
+    /// The end of the server's command. Other checkouts have other ports.
+    fn server(&self) -> String {
+        format!("{SERVER} --host {HOST} --port {}", self.port)
+    }
+
     fn server_running(&self) -> Result<bool> {
-        is_running(self.server_pid, SERVER)
+        is_running(self.server_pid, &self.server())
     }
 
     fn stop(&self) -> Result<()> {
         // One that doesn't stop shouldn't keep the rest running.
         let clients: Vec<_> = self.clients.values().map(Client::stop).collect();
-        end(self.server_pid, SERVER)?;
+        end(self.server_pid, &self.server())?;
         // The session stays if a client does, so that you can try again.
         clients.into_iter().collect::<Result<()>>()?;
         fs::remove_file(session_file()?)?;
@@ -418,7 +487,7 @@ impl Client {
     fn open_display(&mut self) -> Result<()> {
         if LINUX {
             let log = dir()?.join(format!("{}-display.log", self.player));
-            self.display = Some(Display::open(&log)?);
+            self.display = Some(Display::open(&dir()?, &log)?);
         }
         Ok(())
     }
@@ -428,7 +497,7 @@ impl Client {
     fn launch(&mut self, source: &Path, client_path: &str) -> Result<()> {
         fs::create_dir_all(dir()?.join("prefixes"))?;
         let prefix = self.prefix()?;
-        clone_prefix(source, &prefix)?;
+        clone_prefix(source, &prefix, &cache_dir()?.join("client-files"))?;
         self.quiet_rendering()?;
         if LINUX {
             let drivers = r"HKCU\Software\Wine\Drivers";
@@ -480,7 +549,16 @@ impl Client {
     fn pid(&self) -> Result<Option<u32>> {
         // `ww` stops ps from cutting long command lines short.
         let ps = output(Command::new("ps").args(["-axww", "-o", "pid=,command="]))?;
-        Ok(parse::client_pid(&ps, self.port, &self.player))
+        let mut pids = parse::client_pids(&ps, self.port, &self.player);
+        if !LINUX {
+            return Ok(pids.next());
+        }
+        // Another checkout can have this port by now, if our server is gone.
+        let prefix = self.prefix()?;
+        Ok(pids.find(|pid| {
+            fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|variables| parse::has_prefix(&variables, &prefix))
+        }))
     }
 
     fn running_pid(&self) -> Result<u32> {
@@ -548,10 +626,19 @@ impl Client {
             command.env_remove("DISPLAY");
             // Without a name, Wayland programs would look for your desktop's.
             command.env("WAYLAND_DISPLAY", "gromnie-has-none");
-            command.env("WINEDLLOVERRIDES", OVERRIDES);
-            // Drawing takes every core otherwise. This is 30 frames a second.
-            if std::env::var_os("LP_NUM_THREADS").is_none() {
-                command.env("LP_NUM_THREADS", "4");
+            if let Some(gpu) = &self.gpu {
+                command
+                    .env("WINEDLLOVERRIDES", GPU_OVERRIDES)
+                    .env("DXVK_FILTER_DEVICE_NAME", gpu)
+                    .env("DXVK_FRAME_RATE", "30")
+                    // Mesa copies each frame to the display, which has no card.
+                    .env("MESA_VK_WSI_DEBUG", "sw");
+            } else {
+                command.env("WINEDLLOVERRIDES", OVERRIDES);
+                // Drawing takes every core otherwise. This is 30 frames a second.
+                if std::env::var_os("LP_NUM_THREADS").is_none() {
+                    command.env("LP_NUM_THREADS", "4");
+                }
             }
         }
         if let Some(display) = &self.display {
@@ -735,8 +822,10 @@ impl Client {
     }
 }
 
-/// Replaces whatever is at `prefix` with a clone of `source`.
-fn clone_prefix(source: &Path, prefix: &Path) -> Result<()> {
+/// Replaces whatever is at `prefix` with a clone of `source`. Clones on Linux share
+/// the large files in the `shared` folder.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn clone_prefix(source: &Path, prefix: &Path, shared: &Path) -> Result<()> {
     // `cp` would only copy the link if it's one.
     let source = fs::canonicalize(source)?;
     if prefix.is_symlink() {
@@ -744,15 +833,16 @@ fn clone_prefix(source: &Path, prefix: &Path) -> Result<()> {
     } else if prefix.exists() {
         fs::remove_dir_all(prefix)?;
     }
-    // This shares the files' disk space until one side changes them. On Linux,
-    // most file systems can't, and then it's a normal copy.
-    let how: &[&str] = if LINUX {
-        &["-a", "--reflink=auto"]
+    if LINUX {
+        #[cfg(unix)]
+        shared::SharedFiles::open(shared)?
+            .clone_prefix(&source, prefix)
+            .context("couldn't clone the Wine prefix")?;
     } else {
-        &["-cRp"]
-    };
-    output(Command::new("cp").args(how).arg(&source).arg(prefix))
-        .context("couldn't clone the Wine prefix")?;
+        // `-c` shares the files' disk space until one side changes them.
+        output(Command::new("cp").arg("-cRp").arg(&source).arg(prefix))
+            .context("couldn't clone the Wine prefix")?;
+    }
     // Clones on macOS keep such links on purpose, as they always have: nobody has
     // tried this there yet.
     if LINUX {
@@ -809,6 +899,11 @@ fn separate(folder: &Path, prefix: &Path, source: &Path) -> Result<()> {
 /// there instead, in which nothing may be stopped.
 fn is_clone(prefix: &Path) -> bool {
     prefix.is_dir() && !prefix.is_symlink()
+}
+
+/// The folder that a process runs in, on Linux.
+fn process_folder(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
 /// Whether a process is still the program that we started.
@@ -959,7 +1054,7 @@ mod tests {
 
         // Again over a clone, as every start does.
         for _ in 0..2 {
-            clone_prefix(&link, &clone).unwrap();
+            clone_prefix(&link, &clone, &dir.join("shared")).unwrap();
             assert!(is_clone(&clone));
             assert!(clone.join("dosdevices/c:").is_symlink());
             fs::write(clone.join("system.reg"), "changed").unwrap();
@@ -989,7 +1084,7 @@ mod tests {
         symlink(own.join("drive_c"), own.join("dosdevices/c:")).unwrap();
         symlink("/", own.join("dosdevices/z:")).unwrap();
 
-        clone_prefix(&own, &clone).unwrap();
+        clone_prefix(&own, &clone, &dir.join("shared")).unwrap();
         assert_eq!(
             fs::read_link(clone.join("dosdevices/z:")).unwrap(),
             Path::new("/")
@@ -1038,12 +1133,32 @@ mod tests {
             window: 0,
             wine_pid: 0,
             display: None,
+            gpu: None,
         };
         let command = client.wine().unwrap();
         let variable = |name: &str| command.get_envs().find(|(key, _)| *key == name);
         assert_eq!(variable("DISPLAY").unwrap().1, None);
         // If it was only removed, Wayland would use wayland-0.
         assert!(variable("WAYLAND_DISPLAY").unwrap().1.is_some());
+    }
+
+    #[test]
+    fn a_server_gets_two_free_ports() {
+        // Any port that has some after it, to not depend on what else is running.
+        let (first, _taken) = (20_000..30_000)
+            .step_by(2)
+            .find_map(|first| {
+                check_ports(first).ok()?;
+                // The second one of the pair is enough.
+                let taken = UdpSocket::bind((HOST, first + 1)).ok()?;
+                Some((first, taken))
+            })
+            .unwrap();
+        let port = choose_port(None, first).unwrap();
+        assert!(port > first + 1);
+        assert_eq!((port - first) % 2, 0);
+        let error = choose_port(Some(first), first).unwrap_err();
+        assert!(error.to_string().contains("is taken"), "{error}");
     }
 
     #[test]

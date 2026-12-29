@@ -1,6 +1,6 @@
 //! The parts of the client harness that don't touch the system.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
@@ -84,12 +84,12 @@ pub fn display(output: &str) -> Option<u32> {
     Some(display)
 }
 
-/// Finds the game client logged in to an account on a local port, in
+/// Finds the game clients logged in to an account on a local port, in
 /// `ps -axo pid=,command=` output.
-pub fn client_pid(ps: &str, port: u16, account: &str) -> Option<u32> {
+pub fn client_pids(ps: &str, port: u16, account: &str) -> impl Iterator<Item = u32> {
     let login = format!(" -h 127.0.0.1 -p {port} -a {account} ");
     ps.lines()
-        .find(|line| {
+        .filter(move |line| {
             // Other programs, such as the launchers, only name the game in
             // their arguments.
             windows_command(line)
@@ -98,7 +98,15 @@ pub fn client_pid(ps: &str, port: u16, account: &str) -> Option<u32> {
                     program.ends_with("\\acclient") && args.starts_with(&login)
                 })
         })
-        .and_then(|line| line.split_whitespace().next()?.parse().ok())
+        .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+}
+
+/// Whether a process uses a Wine prefix, from its variables in `/proc/PID/environ`.
+pub fn has_prefix(variables: &[u8], prefix: &Path) -> bool {
+    let expected = format!("WINEPREFIX={}", prefix.display());
+    variables
+        .split(|byte| *byte == 0)
+        .any(|variable| variable == expected.as_bytes())
 }
 
 /// What a process runs in Wine, from its `pid command` line. macOS shows Wine's
@@ -143,6 +151,10 @@ pub fn executable(messages: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn client_pid(ps: &str, port: u16, account: &str) -> Option<u32> {
+        client_pids(ps, port, account).next()
+    }
 
     #[test]
     fn keys_go_by_name_in_any_case() {
@@ -212,6 +224,15 @@ mod tests {
 ";
         assert_eq!(client_pid(ps, 9100, "ann"), Some(124));
         assert_eq!(client_pid(ps, 9100, "bob"), None);
+    }
+
+    #[test]
+    fn only_the_whole_prefix_counts() {
+        let variables = b"A=1\0WINEPREFIX=/runs/a/ann\0B=2\0";
+        assert!(has_prefix(variables, Path::new("/runs/a/ann")));
+        for other in ["/runs/a/an", "/runs/b/ann", "/runs/a"] {
+            assert!(!has_prefix(variables, Path::new(other)), "{other}");
+        }
     }
 
     #[test]

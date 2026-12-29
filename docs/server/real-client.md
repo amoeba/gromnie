@@ -53,6 +53,7 @@ cargo xtask client create-character Bob --as bob
 cargo xtask client chat "hi Bob" --as ann
 cargo xtask client screenshot --as bob
 cargo xtask client stop --as ann           # without --as, stops everything
+cargo xtask client stop --clean            # also deletes the Wine prefixes
 ```
 
 Without `--as`, the player is `harness`.
@@ -93,7 +94,7 @@ On Linux, you also need:
 - The 32-bit mingw-w64 and a virtual display:
   `sudo apt install gcc-mingw-w64-i686 xvfb`.
 - 32-bit OpenGL, which Wine draws with: `sudo apt install libgl1-mesa-dri:i386`.
-- Disk space for a copy of the prefix, about 3 GB, for each player.
+- Disk space for one copy of the prefix, about 3 GB, in `~/.cache/gromnie`.
 
 Alembic has no Linux package, so build it from its checkout. This puts `alembic` in
 `target/release`:
@@ -118,12 +119,22 @@ cargo build --release -p cli
 - **Several clients:** the game refuses to start twice in one Wine prefix. So
   `start` clones your prefix for each player, every time. On APFS a clone is
   instant and shares its disk space with the original, even though tools such as
-  `du` count it in full. The same goes for Btrfs and XFS. On ext4 it's a full copy,
-  which takes up to 20 seconds. `stop` leaves the clones there, so delete
-  `target/client-harness/prefixes` to get the space back. Your own prefix isn't
-  changed, so you can play while the harness runs. On macOS, links in the prefix
-  stay as they are. If its Documents folder is a link to yours, the clones share the
-  game's settings there with your own client.
+  `du` count it in full.
+  On Linux, the first `start` copies the prefix's large files to `~/.cache/gromnie`,
+  as read-only files. All clones, from any checkout, have hard links to those, so
+  each takes only about 50 MB more. That only works if the checkout is on the same
+  disk as `~/.cache`. Otherwise, each clone is a full copy.
+
+  `stop` leaves the clones and the shared files there. `stop --clean` deletes this
+  checkout's clones too, or with `--as`, only that player's. The server keeps its
+  accounts and characters, but the game's own settings are lost, as with every
+  `start`. The shared files stay for the next `start`. To delete those as well, first
+  run `stop --clean` in every checkout, and then delete
+  `~/.cache/gromnie/client-files`.
+
+  Your own prefix isn't changed, so you can play while the harness runs. On macOS,
+  links in the prefix stay as they are. If its Documents folder is a link to yours,
+  the clones share the game's settings there with your own client.
 
 - **Processor use:** in each clone, `start` sets `csmt` to 0 under
   `HKCU\Software\Wine\Direct3D`. That turns off Wine's separate Direct3D thread,
@@ -133,10 +144,30 @@ cargo build --release -p cli
   `LP_NUM_THREADS` to 2 before `start`, for about 20 frames a second. The default
   is 4.
 
+## Drawing with a graphics card on Linux
+
+This takes far less than drawing with the processor: about half a core and 300 MB of
+memory per client, at 30 frames a second. Set `GROMNIE_GPU` before `start`, or use
+`--gpu`, with a part of the card's name:
+
+```bash
+export GROMNIE_GPU=RENOIR   # the graphics in a Ryzen 5000 processor
+```
+
+- The prefix needs [DXVK](https://github.com/doitsujin/dxvk), which Lutris installs.
+- It was only tried with AMD cards and Mesa.
+- If the computer has two cards, choose the one that your desktop doesn't use.
+- A client can freeze when it enters the world. In most places that's rare, but beside
+  the scriveners' building south of Holtburg, 7 of 10 entries froze. DXVK then waits
+  for the card forever, and nobody knows why yet. Stop that player, and start them
+  again without the card: drawing with the processor never froze there.
+
 ## Limits
 
-- Each checkout has one server. To run two checkouts at once, give the second
-  one another `--port`.
+- Each checkout has one server. Several checkouts can run at once: each server takes
+  the first free ports from 9100 on, unless you choose with `--port`. `stop` only ends
+  what its own checkout started.
+- Names of characters can't have digits. The game leaves them out.
 - It only connects to the server it starts, never to a live one.
 - Typing is limited to plain ASCII.
 - Key combinations, such as Shift with another key, aren't supported.
