@@ -198,6 +198,14 @@ echo "{\"executable\":\"$server\"}""#,
     ),
 ];
 
+/// Whether a process has yet to end. `kill` can't tell, as it also works on a zombie.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn is_running(pid: &str) -> bool {
+    let ps = Command::new("ps").args(["-o", "stat=", "-p", pid]).output();
+    let state = String::from_utf8(ps.unwrap().stdout).unwrap();
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
 /// Runs `client start` with the stand-ins, in a project of its own. Returns
 /// whether the server started, whether it or a display is still running, whether there's a session,
 /// and what `start` said.
@@ -251,8 +259,11 @@ fn start_with_stand_ins(tag: &str, fails: &str, wine: &str) -> (bool, bool, bool
     let was_started = started("server.pid").is_some();
     let left = ["server.pid", "display.pid"].map(|file| {
         started(file).is_some_and(|pid| {
-            let kill = Command::new("kill").arg(pid.trim()).output();
-            kill.unwrap().status.success()
+            let is_running = is_running(pid.trim());
+            if is_running {
+                let _ = Command::new("kill").arg(pid.trim()).output();
+            }
+            is_running
         })
     });
     let is_running = left.contains(&true);
@@ -260,6 +271,24 @@ fn start_with_stand_ins(tag: &str, fails: &str, wine: &str) -> (bool, bool, bool
     fs::remove_dir_all(&project).unwrap();
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
     (was_started, is_running, has_session, said)
+}
+
+/// What the harness ended can stay a zombie for a while, until init reaps it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_zombie_is_not_running() {
+    let mut program = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = program.id().to_string();
+    let was_running = is_running(&pid);
+    program.kill().unwrap();
+    // It stays a zombie until `wait`.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while is_running(&pid) && Instant::now() < deadline {
+        sleep(Duration::from_millis(10));
+    }
+    let still_running = is_running(&pid);
+    program.wait().unwrap();
+    assert_eq!((was_running, still_running), (true, false));
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
