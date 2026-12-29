@@ -283,6 +283,84 @@ async fn a_player_can_go_on_after_asking_for_what_never_was() {
     assert_eq!(player.exchange(&request(&[lost])).await.len(), 1);
 }
 
+/// The lines about requests for packets that were never sent.
+fn refusals(player: &Player) -> Vec<String> {
+    let log = player.log();
+    let refusals = log
+        .lines()
+        .filter(|line| line.starts_with("REFUSED_RESEND"));
+    refusals.map(String::from).collect()
+}
+
+/// It shouldn't happen, so the log has what it takes to find out why it did.
+#[tokio::test]
+async fn the_log_says_who_asked_for_what_never_was() {
+    let server = Server::new();
+    let id = server.add("one", "Ari").await;
+    let mut player = server.enter("one", id).await;
+    let acknowledged = sequence(&player.answer_to_talk().await);
+    let last = sequence(&player.answer_to_talk().await);
+    let ack = packet(ACK, &acknowledged.to_le_bytes());
+    player.exchange(&ack).await;
+    let next = last + 1;
+
+    let wrong = [next + 7, last, next, next + 1];
+    assert_eq!(player.exchange(&request(&wrong)).await.len(), 1);
+
+    let expected = format!(
+        "REFUSED_RESEND account=one character={id}: 3 packets from {next} to {} were never sent. \
+         The next is {next}, and the client's last acknowledgment was for {acknowledged}. \
+         Number 1 on this connection, encrypted",
+        next + 7
+    );
+    assert_eq!(refusals(&player), [expected]);
+    // The other one was sent again.
+    assert!(player.log().contains("RESENT 1 packets, 0 are gone"));
+}
+
+#[tokio::test]
+async fn nobody_can_fill_the_log_with_requests() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let before = player.log().lines().count();
+    for _ in 0..1000 {
+        server.wait(1);
+        player.exchange(&request(&[1_000_000])).await;
+        let forged = plain(&request(&[1_000_000]));
+        player.conn.handle_datagram(&forged).await;
+    }
+    // Number 1, 2, 4 and so on, up to 512 of 1000, for each kind of request
+    assert_eq!(refusals(&player).len(), 2 * 10);
+    // Besides the one line that each packet gets
+    let log = player.log();
+    let others = log.lines().skip(before);
+    let others = others.filter(|line| !line.starts_with("INBOUND"));
+    assert_eq!(others.count(), 2 * 10);
+}
+
+/// Anyone could have sent those that aren't encrypted, so they don't hide the others.
+#[tokio::test]
+async fn the_log_tells_requests_without_proof_apart() {
+    let server = Server::new();
+    let mut player = player(&server).await;
+    let wrong = request(&[1_000_000]);
+    for _ in 0..3 {
+        server.wait(1);
+        player.conn.handle_datagram(&plain(&wrong)).await;
+    }
+    player.exchange(&wrong).await;
+    let refusals = refusals(&player);
+    let ends = refusals
+        .iter()
+        .map(|line| line.rsplit(". ").next().unwrap());
+    let expected = [
+        "Number 1 on this connection, not encrypted",
+        "Number 2 on this connection, not encrypted",
+        "Number 1 on this connection, encrypted",
+    ];
+    assert_eq!(ends.collect::<Vec<_>>(), expected);
+}
+
 /// The client can't go on without the first ones either, and hears why it can't
 /// log in.
 #[tokio::test]
