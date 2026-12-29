@@ -142,8 +142,6 @@ pub(crate) fn temporary() -> ShopRecord {
             379, // Mana Potion
             628, // Handy Healing Kit
             // The archmages in ACE-World sell these.
-            691,   // Lead Scarab
-            20631, // Prismatic Taper
             15268, // Foci of Enchantment
             15269, // Foci of Artifice
             15270, // Foci of Verdancy
@@ -154,20 +152,10 @@ pub(crate) fn temporary() -> ShopRecord {
             TRAINING_ARROW,
             // Shopkeeper Renald sells these in ACE-World.
             UST,
-            // For spells of level III
-            686, // Copper Scarab
-            // For those of level IV
-            688, // Silver Scarab
             // Shopkeeper Renald the Elder sells the first of these in ACE-World, and Gemm the
             // Smith both.
             513, // Plain Lockpick
             514, // Excellent Lockpick
-            // For those of level II. Holtburg's Archmage Cindrue (0x7A9B4033, class 2304) sold
-            // scarabs of lead, iron, copper and silver, in the captures and in ACE World, so this
-            // vendor has all four in that archmage's place. Only others elsewhere had better ones.
-            689, // Iron Scarab
-            // The same archmage sold this too, in the captures.
-            8976, // Holtburg Portal Gem
         ],
     }
 }
@@ -269,6 +257,31 @@ pub(crate) fn gem_seller() -> ShopRecord {
     }
 }
 
+/// What Archmage Cindrue sells, in retail's order and on the terms of all 197 captured windows.
+/// There were 109 wares. Better scarabs were only for sale elsewhere.
+pub(crate) fn archmage() -> ShopRecord {
+    let kinds = ItemType::SPELL_COMPONENTS
+        | ItemType::WRITABLE
+        | ItemType::CASTER
+        | ItemType::PROMISSORY_NOTE
+        | ItemType::MANA_STONE;
+    ShopRecord {
+        kinds: kinds.bits(),
+        min_value: 0,
+        max_value: 1_000_000,
+        buy_rate: 0.9,
+        sell_rate: 1.35,
+        goods: vec![
+            691,   // Lead Scarab
+            689,   // Iron Scarab
+            686,   // Copper Scarab
+            688,   // Silver Scarab
+            20631, // Prismatic Taper
+            8976,  // Holtburg Portal Gem
+        ],
+    }
+}
+
 /// The shop of one of the scriveners, who sells `goods`. All of them had these terms, whenever their
 /// windows opened in the captures. A scroll of level I is worth 1 pyreal, so it costs 50.
 pub(crate) fn scrivener(goods: &[u32]) -> ShopRecord {
@@ -297,7 +310,8 @@ const GOODS: [(&str, Column); 3] = [
     ("place", Column::Number(0, u32::MAX)),
 ];
 
-/// The tables, with the shops of these NPCs as temporary rows.
+/// The tables, with the shops of these NPCs as temporary rows. Temporary goods that a vendor
+/// doesn't have anymore are gone.
 pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
     let shops = npcs
         .iter()
@@ -313,16 +327,24 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
         } = shop;
         format!("{class}, {kinds}, {min_value}, {max_value}, {buy_rate:?}, {sell_rate:?}")
     });
+    let sold = shops.clone().flat_map(|(class, shop)| {
+        let goods = shop.goods.iter();
+        goods.map(move |item| format!("({class}, {item})"))
+    });
+    let sold = sold.collect::<Vec<_>>().join(", ");
     let goods = shops.flat_map(|(class, shop)| {
         let goods = shop.goods.iter().enumerate();
         goods.map(move |(place, item)| format!("{class}, {item}, {place}"))
     });
     let [vendors, goods] = [vendors.collect::<Vec<_>>(), goods.collect()];
+    let of_goods = table_name(prefix, "vendor_goods");
     let [vendors, goods] = [
         table(&table_name(prefix, "npc_vendors"), &VENDORS, 1, &vendors),
-        table(&table_name(prefix, "vendor_goods"), &GOODS, 2, &goods),
+        table(&of_goods, &GOODS, 2, &goods),
     ];
-    format!("{vendors} {goods}")
+    format!(
+        "{vendors} {goods} DELETE FROM {of_goods} WHERE temporary = 1 AND (vendor, item) NOT IN (VALUES {sold});"
+    )
 }
 
 /// An expression: the `ShopRecord` of the class that `class` is, as JSON, or

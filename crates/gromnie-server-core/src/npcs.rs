@@ -160,7 +160,7 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 22] {
+pub fn temporary() -> [NpcRecord; 23] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -554,6 +554,28 @@ pub fn temporary() -> [NpcRecord; 22] {
         shop: Some(vendors::gem_seller()),
         emotes: vec![],
     };
+    // All about her is from the captures, where she was examined 55 times. Which way she looked
+    // differed between servers. This is how she stood on Thistledown.
+    let cindrue = NpcRecord {
+        id: 0x7A9B_4033,
+        class: 2304,
+        name: "Archmage Cindrue".into(),
+        template: "Archmage".into(),
+        heritage: 1, // Aluvian
+        gender: 2,
+        level: 7,
+        health: 80,
+        greeting: "Welcome! What's your pleasure today?".into(),
+        cell: 0xA9B4_011B,
+        x: 152.347,
+        y: 132.546,
+        z: 69.005,
+        qw: 0.772344,
+        qz: -0.635204,
+        looks: npc_looks::cindrue(),
+        shop: Some(vendors::archmage()),
+        emotes: vec![],
+    };
     [
         greeter,
         flinrala,
@@ -577,6 +599,7 @@ pub fn temporary() -> [NpcRecord; 22] {
         scrivener_of_life,
         scrivener_of_creature,
         novedion,
+        cindrue,
     ]
 }
 
