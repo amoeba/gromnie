@@ -13,6 +13,7 @@ use asheron_rs::enums::{
     S2CMessage, SkillId, WeenieError,
 };
 use asheron_rs::gameevents::CharacterConfirmationRequest;
+use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::*;
 use common::items::*;
 use common::*;
@@ -24,8 +25,11 @@ use gromnie_server_core::store::Store;
 
 const STEEL_BAG: u32 = 20993;
 const PINE_BAG: u32 = 20990;
+/// The full bag of granite that the Pathwardens gave.
+const GRANITE_BAG: u32 = 33620;
 const GIRTH: u32 = 415;
 const WAR_AXE: u32 = 31769;
+const LIGHT_CROSSBOW: u32 = 312;
 const UST: u32 = 20646;
 /// `UseCraftingChanceOfSuccessDialog` in ACE's `CharacterOption`
 const SHOW_CHANCE: u32 = 0x1A;
@@ -66,6 +70,30 @@ fn clothes(class: u32) -> NewItem {
         ..Values::default()
     };
     special(class, values)
+}
+
+/// As the Pathwardens gave it
+fn granite() -> NewItem {
+    let values = Values {
+        material: Some(MaterialType::Granite as u32),
+        workmanship: Some(50),
+        items: Some(10),
+        ..Values::default()
+    };
+    special(GRANITE_BAG, values)
+}
+
+/// As a Drudge Skulker leaves it, whose damage variance is that of all War Axes
+fn axe(tinkers: Option<u32>) -> NewItem {
+    let values = Values {
+        value: Some(583),
+        damage: Some(16),
+        material: Some(MaterialType::Silver as u32),
+        workmanship: Some(5),
+        tinkers,
+        ..Values::default()
+    };
+    special(WAR_AXE, values)
 }
 
 /// Ari has these, and has trained Armor and Item Tinkering, with this in all attributes.
@@ -266,11 +294,21 @@ async fn steel_is_only_for_armor_with_workmanship() {
 
 #[tokio::test]
 async fn each_material_needs_its_own_trained_skill() {
-    let steel = (STEEL_BAG, MaterialType::Steel, SkillId::ArmorTinkering);
-    let pine = (PINE_BAG, MaterialType::Pine, SkillId::ItemTinkering);
-    for (class, material, skill) in [steel, pine] {
-        for trained in [SkillId::ArmorTinkering, SkillId::ItemTinkering] {
-            let items = [bag_of(class, material.clone(), 8, 1), girth(None)];
+    for (bag, target, skill) in [
+        (bag(8, 1), girth(None), SkillId::ArmorTinkering),
+        (
+            bag_of(PINE_BAG, MaterialType::Pine, 8, 1),
+            girth(None),
+            SkillId::ItemTinkering,
+        ),
+        (granite(), axe(None), SkillId::WeaponTinkering),
+    ] {
+        for trained in [
+            SkillId::ArmorTinkering,
+            SkillId::ItemTinkering,
+            SkillId::WeaponTinkering,
+        ] {
+            let items = [bag.clone(), target.clone()];
             let trained = std::slice::from_ref(&trained);
             let (test, mut ari, ids) = workshop_with(trained, 1000, &items).await;
             let before = test.has().await;
@@ -281,7 +319,7 @@ async fn each_material_needs_its_own_trained_skill() {
             } else {
                 let refused = WeenieError::YouAreNotTrainedInThatTradeSkill;
                 let expected = [Told::Mistake(refused.clone()), Told::Used(refused)];
-                assert_eq!(told, expected, "{material:?}");
+                assert_eq!(told, expected, "{skill:?}");
                 assert_eq!(test.has().await, before);
             }
         }
@@ -456,6 +494,152 @@ async fn pine_is_only_for_items_with_workmanship_and_a_value() {
         assert_eq!(
             told[1..],
             [Told::Mistake(refused.clone()), Told::Used(refused)]
+        );
+    }
+    assert_eq!(test.has().await, before);
+}
+
+// What the client was told about such a bag that a Pathwarden gave someone. The IDs of the bag
+// and of its owner are replaced.
+const RETAIL_GRANITE: &str = "0100008011010101ef0bf00b000000900f891f009a020000011802001404000065000000140000202b000034810100020200000000000000000000000000000002000000187c2891070053616c76616765000000008054831e36000000401200000000000a00000008000800010100006400640001000100010000500000a0406400090043000000";
+
+#[tokio::test]
+async fn a_bag_of_granite_is_as_in_retail() {
+    let test = Test::new().await;
+    let bag = test.fill(&[granite()]).await[0];
+    let mut ari = test.server.log_in("alice").await;
+    let received = ari.enter(test.ari).await;
+    let opcode = S2CMessage::ItemCreateObject as u32;
+    let created = received.iter().filter(|(other, _)| *other == opcode);
+    let mut created = created.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let created = created.find(|item| item.object_id.0 == bag).unwrap();
+    let mut ours = created.weenie_description;
+    let retail = read::<ItemCreateObject>(&bytes(RETAIL_GRANITE)).weenie_description;
+    assert_eq!(retail.name, "Salvage");
+    // Retail also said that there's one in the stack.
+    ours.container_id = retail.container_id;
+    ours.header = retail.header;
+    ours.stack_size = retail.stack_size;
+    ours.max_stack_size = retail.max_stack_size;
+    assert_eq!(ours, retail);
+
+    let expected = Seen::new(
+        &[
+            (PropertyInt::EncumbranceVal, 100),
+            (PropertyInt::Value, 10),
+            (PropertyInt::ItemWorkmanship, 50),
+            (PropertyInt::MaterialType, MaterialType::Granite as i32),
+            (PropertyInt::NumItemsInMaterial, 10),
+        ],
+        &[
+            (
+                PropertyString::Use,
+                "Apply this material to a treasure-generated weapon to improve the weapon's variance by 20%.",
+            ),
+            (
+                PropertyString::LongDesc,
+                "A bag of granite material salvaged from old items.",
+            ),
+        ],
+    );
+    assert_eq!(examine(&mut ari, bag).await, expected);
+}
+
+fn bytes(hex: &str) -> Vec<u8> {
+    let digits = hex.as_bytes().chunks(2);
+    let digits = digits.map(|two| std::str::from_utf8(two).unwrap());
+    let numbers = digits.map(|two| u8::from_str_radix(two, 16).unwrap());
+    numbers.collect()
+}
+
+/// The damage that a player sees, and its variance
+async fn damage(player: &mut Player, weapon: u32) -> (u32, f64) {
+    let profile = appraise(player, weapon).await.weapon_profile.unwrap();
+    (profile.damage, profile.variance)
+}
+
+/// The text had no number of units for the bags of the Pathwardens, 25 of 25 times.
+#[tokio::test]
+async fn granite_raises_the_lowest_damage() {
+    let items = [granite(), granite(), axe(None)];
+    let (test, mut ari, ids) = workshop_with(&[SkillId::WeaponTinkering], 1000, &items).await;
+    let axe = ids[2];
+    assert_eq!(damage(&mut ari, axe).await.0, 16);
+    for (bag, variance, tinkers) in [(ids[0], 0.744, 1), (ids[1], 0.5952, 2)] {
+        let told = told(&without_practice(&tinker(&mut ari, bag, axe).await));
+        let text = "Ari successfully applies the Granite Salvage (workmanship 5.00) to the Silver War Axe.";
+        assert_eq!(
+            told[1..],
+            [
+                Told::TinkeredBy(axe, "Ari".into()),
+                Told::Icon(axe, 0x0600_254F),
+                Told::Crafted(text.into()),
+                Told::Gone(bag),
+                Told::Used(WeenieError::None),
+                Told::Changed(axe, "War Axe".into(), 583),
+            ]
+        );
+        let (most, now) = damage(&mut ari, axe).await;
+        assert_eq!(most, 16);
+        assert!((now - variance).abs() < 1e-6, "{now}");
+        let seen = examine(&mut ari, axe).await;
+        assert_eq!(seen.ints[&(PropertyInt::NumTimesTinkered as u32)], tinkers);
+        assert_eq!(seen.strings[&(PropertyString::TinkerName as u32)], "Ari");
+    }
+    assert_eq!(test.has().await, [(axe, 1, 0)]);
+}
+
+/// A failure of that skill in the captures was with iron, and went like any other.
+#[tokio::test]
+async fn failing_with_granite_destroys_the_weapon() {
+    let items = [granite(), axe(Some(9))];
+    let (test, mut ari, ids) = workshop_with(&[SkillId::WeaponTinkering], 10, &items).await;
+    let told = told(&tinker(&mut ari, ids[0], ids[1]).await);
+    let text = "Ari fails to apply the Granite Salvage (workmanship 5.00) to the Silver War Axe. The target is destroyed.";
+    assert_eq!(
+        told,
+        [
+            Told::Burden(0),
+            Told::Crafted(text.into()),
+            Told::Gone(ids[0]),
+            Told::Gone(ids[1]),
+            Told::Used(WeenieError::None),
+        ]
+    );
+    assert_eq!(test.has().await, []);
+}
+
+/// That it's not for weapons that shoot is from ACE. No capture shows that someone tried.
+#[tokio::test]
+async fn granite_is_only_for_melee_weapons_with_workmanship() {
+    let good = Values {
+        workmanship: Some(5),
+        ..Values::default()
+    };
+    let items = [
+        granite(),
+        special(LIGHT_CROSSBOW, good),
+        NewItem::new(WAR_AXE, 1),
+        girth(None),
+        granite(),
+    ];
+    let (test, mut ari, ids) = workshop_with(&[SkillId::WeaponTinkering], 1000, &items).await;
+    let before = test.has().await;
+    for (target, name) in [
+        (ids[1], "Light Crossbow"),
+        (ids[2], "War Axe"),
+        (ids[3], "Chainmail Girth"),
+        (ids[4], "Salvage"),
+    ] {
+        let refused = WeenieError::CraftGeneralErrorNoUiMsg;
+        let text = format!("You cannot use Salvage on {name}.");
+        assert_eq!(
+            told(&tinker(&mut ari, ids[0], target).await),
+            [
+                Told::Status(text),
+                Told::Mistake(refused.clone()),
+                Told::Used(refused),
+            ]
         );
     }
     assert_eq!(test.has().await, before);

@@ -5,7 +5,7 @@
 //! captures, clients were told the difficulty of each success, and that's 10 for all
 //! materials: 127 of 127 fit within 1 point, where ACE has 12 for steel and 11 for pine.
 //! What the materials do and what they need is from ACE and the ACE-World database,
-//! v0.9.296.
+//! v0.9.296. What granite does fits all weapons that someone examined before and after.
 //!
 //! TODO: the other materials, and imbues.
 
@@ -29,6 +29,8 @@ enum Effect {
     Armor,
     /// Pine
     LowerValue,
+    /// Granite. The most damage stays the same, and the least gets higher.
+    LowerVariance,
 }
 
 /// A full bag of salvage and an item that it can be used on.
@@ -67,6 +69,9 @@ fn plan(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>> {
         MaterialType::Pine if item.definition.value > 0 => {
             (SkillId::ItemTinkering, Effect::LowerValue)
         }
+        MaterialType::Granite if takes_granite(item) => {
+            (SkillId::WeaponTinkering, Effect::LowerVariance)
+        }
         _ => return None,
     };
     let workmanship = item.workmanship().filter(|it| *it > 0)?;
@@ -101,6 +106,13 @@ fn takes_steel(item: &Stack) -> bool {
     definition.armor.is_some_and(|armor| armor > 0) && is_right_kind
 }
 
+/// Only melee weapons, as in ACE, although clients let players use it on bows too. In the
+/// captures, nobody tried that.
+fn takes_granite(item: &Stack) -> bool {
+    let definition = &item.definition;
+    definition.kind == ItemType::MELEE_WEAPON.bits() && definition.damage_variance.is_some()
+}
+
 impl Tinkering {
     /// How likely it is to work for someone who's this good at the skill, from 0 to 1.
     pub(crate) fn chance(&self, level: u32) -> f64 {
@@ -127,6 +139,10 @@ impl Tinkering {
             Effect::LowerValue => {
                 let value = u64::from(item.definition.value) * 3 / 4;
                 values.value = Some(value.try_into().ok()?);
+            }
+            Effect::LowerVariance => {
+                let variance = f64::from(item.definition.damage_variance?) * 0.8;
+                values.tinkered_variance = Some(variance as f32);
             }
         }
         values.tinkers = Some(self.tinkers + 1);
@@ -203,6 +219,18 @@ mod tests {
             (5.0, 9, 7, 770),
             (9.0, 6, 8, 536), // With brass
             (5.0, 7, 9, 810),
+            // With granite
+            (5.0, 9, 0, 220),
+            (5.0, 9, 1, 242),
+            (5.0, 9, 2, 286),
+            (5.0, 9, 3, 352),
+            (5.0, 9, 4, 440),
+            (5.0, 9, 5, 550),
+            (5.0, 6, 7, 560),
+            (5.0, 6, 8, 640),
+            (5.0, 7, 8, 720),
+            (5.0, 8, 8, 800),
+            (7.5, 9, 8, 860),
         ] {
             let tinkering = tinkering(bag, item, tinkers);
             assert_eq!(tinkering.difficulty(), difficulty, "{tinkering:?}");

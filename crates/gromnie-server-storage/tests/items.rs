@@ -1449,6 +1449,7 @@ async fn players_with_full_packs_can_trade() {
         palette: max,
         icon: max,
         shade: Some(f32::MIN_POSITIVE),
+        tinkered_variance: Some(f32::MIN_POSITIVE),
         // Each of these takes more room in JSON
         tinkerer: Some("\"\\\u{1}".repeat(11).into()),
         // They're added below.
@@ -1498,7 +1499,7 @@ async fn players_with_full_packs_can_trade() {
     assert_eq!([&has, &theirs].map(|it| it.items().len()), [277; 2]);
     let planned = has.trade(&[aris], bo, &theirs, &[bos]).unwrap().0;
     for param in item_store::move_parameters(ari, &planned) {
-        assert!(param.len() < 500_000, "{}", param.len());
+        assert!(param.len() < 600_000, "{}", param.len());
     }
     assert!(store.move_items(ari, &planned).await.unwrap().is_some());
     assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
