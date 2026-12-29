@@ -1,10 +1,10 @@
 # Test server
 
-A gromnie-server that anyone with an AT Protocol identity can try, at `znc.treestats.net`, UDP ports
+A gromnie-server that anyone with an AT Protocol identity can try, at `server.treestats.net`, UDP ports
 9000 and 9001. It doesn't take passwords, only tickets from the [sign-in service](../sign-in):
 
 ```bash
-alembic account login https://ac.treestats.net --server znc.treestats.net --account NAME
+alembic account login https://ac.treestats.net --server server.treestats.net --account NAME
 ```
 
 If the name is free, that creates the account. Everything is only in memory, so **accounts and

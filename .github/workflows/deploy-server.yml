@@ -50,7 +50,11 @@ jobs:
             ${{ runner.os }}-cargo-deploy-server-
 
       - name: Install cargo-zigbuild
-        run: pipx install cargo-zigbuild==0.25.1 && pipx inject cargo-zigbuild ziglang==0.17.1
+        # It finds zig through the first Python in the path.
+        run: |
+          python3 -m venv ~/zig
+          ~/zig/bin/pip install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo ~/zig/bin >> "$GITHUB_PATH"
 
       - name: Set up SSH
         env:
