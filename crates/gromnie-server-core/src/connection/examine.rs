@@ -6,7 +6,7 @@ use std::hash::Hash;
 
 use asheron_rs::enums::{
     CharacterOptions1, CharacterOptions2, ChatFragmentType, CreatureType, GameEvent, HeritageGroup,
-    PortalBitmask, PropertyBool, PropertyFloat, PropertyInt, PropertyString,
+    PropertyBool, PropertyFloat, PropertyInt, PropertyString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
@@ -412,9 +412,7 @@ fn describe_portal(portal: &Portal) -> ItemSetAppraiseInfo {
     ];
     let levels = levels.into_iter().filter(|(_, level)| *level != 0);
     let mut ints: Vec<_> = levels.map(|(key, level)| (key, int(level))).collect();
-    // Everyone may use it, whether they're player killers or not.
-    let everyone = PortalBitmask::Unrestricted as i32;
-    ints.push((PropertyInt::PortalBitmask, everyone));
+    ints.push((PropertyInt::PortalBitmask, int(portal.restrictions)));
     let strings = [
         (PropertyString::LongDesc, &portal.description),
         (PropertyString::AppraisalPortalDestination, &portal.leads_to),

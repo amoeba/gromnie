@@ -1,9 +1,6 @@
 //! What a character is tied to by spells: a lifestone and portals.
 //!
 //! This isn't where they come back after dying, which is the last lifestone that they used.
-//!
-//! TODO: Only the lifestone is used so far. The rest is here for the spells that tie someone to
-//! portals and take them there, so that the database doesn't have to change again.
 
 /// The ties of a character.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

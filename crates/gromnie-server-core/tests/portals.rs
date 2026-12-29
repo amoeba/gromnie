@@ -737,3 +737,27 @@ async fn players_can_enter_while_the_portals_cannot_be_loaded() {
         assert_eq!(teleports(&ari.use_portal().await), 1);
     }
 }
+
+/// The numbers are ACE-World's: 0x10 is for those that can't be summoned, and 0x20 for those
+/// that nobody can tie or recall to. The client shows both.
+#[tokio::test]
+async fn examining_a_portal_shows_what_spells_cannot_do_with_it() {
+    let near = |i: usize, portal: PortalRecord| PortalRecord {
+        cell: HOLTBURG,
+        x: START[0] + 8.0 + i as f32,
+        y: START[1],
+        z: START[2],
+        ..portal
+    };
+    let portals = temporary().into_iter().enumerate();
+    let portals: Vec<_> = portals.map(|(i, portal)| near(i, portal)).collect();
+    let server = server(&portals);
+    let (mut ari, _) = Traveler::enter(&server, "Ari", 5).await;
+    let mut seen = Vec::new();
+    for portal in &portals {
+        let received = ari.act(EXAMINE, &words(&[portal.id])).await;
+        let info: ItemSetAppraiseInfo = read(&events(&received, EXAMINED)[0]);
+        seen.push(info.int_properties.unwrap().table[&PropertyInt::PortalBitmask]);
+    }
+    assert_eq!(seen, [1, 1, 17, 49]);
+}

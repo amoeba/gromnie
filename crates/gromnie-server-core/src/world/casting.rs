@@ -2,6 +2,7 @@
 //! `connection::casting` decides when.
 
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 
 use asheron_rs::enums::{DamageType, Sound, WeenieError, WeenieErrorWithString};
 use tokio::sync::OnceCell;
@@ -18,8 +19,9 @@ use crate::deaths::describe_kill;
 use crate::emotes::Pose;
 use crate::enchantments::{Enchantment, Standing};
 use crate::experience::{CharacterStats, find_vital};
-use crate::fixtures::Kind;
+use crate::fixtures::{Fixture, Kind};
 use crate::movement::{Position, Snapshot, Stance};
+use crate::portals::Portal;
 use crate::spells::{SpellEffect, SpellRecord};
 use crate::store::{Store, StoreError};
 use crate::ties::Ties;
@@ -100,6 +102,40 @@ pub(crate) struct Cast {
 /// What the caster reads about the target's death.
 pub(crate) type Kill = String;
 
+/// Something that isn't a creature, so that only spells that tie someone to it can be cast on it.
+enum Object {
+    Fixture(Arc<Fixture>),
+    Portal(Arc<Portal>),
+}
+
+impl Object {
+    fn position(&self) -> &Position {
+        match self {
+            Self::Fixture(fixture) => &fixture.position,
+            Self::Portal(portal) => &portal.position,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Fixture(fixture) => &fixture.name,
+            Self::Portal(portal) => &portal.name,
+        }
+    }
+
+    fn can_be_tied_to_by(&self, effect: SpellEffect) -> bool {
+        match self {
+            Self::Fixture(fixture) => {
+                effect == SpellEffect::TieLifestone && fixture.kind == Kind::Lifestone
+            }
+            Self::Portal(_) => matches!(
+                effect,
+                SpellEffect::TieFirstPortal | SpellEffect::TieSecondPortal
+            ),
+        }
+    }
+}
+
 /// How a spell went. What everyone sees is told separately.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Landing {
@@ -156,6 +192,12 @@ impl Presence {
         })
     }
 
+    /// The fixture or portal with this ID, if someone at `here` sees it.
+    fn object_in_sight(&self, here: &Position, id: u32) -> Option<Object> {
+        let fixture = self.fixture_in_sight(here, id).map(Object::Fixture);
+        fixture.or_else(|| self.portal_in_sight(here, id).map(Object::Portal))
+    }
+
     /// The angle between where the character looks and the target, if the spell can
     /// reach that.
     fn angle_to_target(&self, state: &State, cast: &Cast) -> Result<f64, Refusal> {
@@ -167,18 +209,20 @@ impl Presence {
             .position();
         let is_own = cast.target == self.character;
         let is_for_self = cast.effect.is_for_self();
-        let is_tie = cast.effect == SpellEffect::TieLifestone;
         // As in ACE, spells for others work on the caster too. No capture shows that.
         if is_own && (is_for_self || cast.effect.helps_others()) {
             return Ok(0.0);
         }
-        let fixture = self.fixture_in_sight(&here, cast.target);
-        let fixture = fixture.filter(|_| is_tie);
-        if let Some(lifestone) = fixture.as_ref().filter(|it| it.kind == Kind::Lifestone) {
-            if !here.is_in_range(&lifestone.position, cast.spell.reach(cast.skill)) {
+        if cast.effect.is_tie()
+            && let Some(object) = self.object_in_sight(&here, cast.target)
+        {
+            if !object.can_be_tied_to_by(cast.effect) {
+                return Err(Refusal::WrongTarget(object.name().into()));
+            }
+            if !here.is_in_range(object.position(), cast.spell.reach(cast.skill)) {
                 return Err(WeenieError::MissileOutOfRange.into());
             }
-            return Ok(here.angle_to(&lifestone.position));
+            return Ok(here.angle_to(object.position()));
         }
         let monster = state
             .monsters
@@ -191,13 +235,12 @@ impl Presence {
             let name = own.map(|it| it.avatar.name.clone());
             let npc = self.npc_in_sight(&here, cast.target);
             let name = name.or_else(|| Some(npc?.name.clone()));
-            let name = name.or_else(|| Some(fixture?.name.clone()));
             return Err(match name {
                 Some(name) => Refusal::WrongTarget(name),
                 None => WeenieError::TargetNotAcquired.into(),
             });
         };
-        if is_for_self || is_tie {
+        if is_for_self || cast.effect.is_tie() {
             return Err(Refusal::WrongTarget(name));
         }
         // As in ACE, only the end of the spell shows whether both are killers.
@@ -256,7 +299,10 @@ impl Presence {
         self.angle_to_target(&state, cast)?;
         let here = *session.body.position();
         let target = state.place_of(cast.target);
-        let target = target.or_else(|| Some(self.fixture_in_sight(&here, cast.target)?.position));
+        let target = target.or_else(|| {
+            let object = self.object_in_sight(&here, cast.target)?;
+            Some(*object.position())
+        });
         let session = state.sessions.get_mut(&self.character);
         let session = session.ok_or(WeenieError::ActionCancelled)?;
         if let Some(target) = target {
@@ -357,11 +403,21 @@ impl Presence {
         if cast.effect.helps_others() && cast.target != self.character {
             return self.help(state, now, cast);
         }
-        if cast.effect == SpellEffect::TieLifestone {
-            return self.tie_to_lifestone(state, cast.target);
-        }
-        if cast.effect == SpellEffect::RecallLifestone {
-            return self.recall_to_tied_lifestone(state, now);
+        match cast.effect {
+            SpellEffect::TieLifestone => return self.tie_to_lifestone(state, cast.target),
+            SpellEffect::TieFirstPortal => return self.tie_to_portal(state, now, cast.target, 0),
+            SpellEffect::TieSecondPortal => return self.tie_to_portal(state, now, cast.target, 1),
+            SpellEffect::RecallLifestone => return self.recall_to_tied_lifestone(state, now),
+            SpellEffect::RecallFirstPortal => {
+                return self.recall_through_portal(state, now, |ties| ties.portals[0]);
+            }
+            SpellEffect::RecallSecondPortal => {
+                return self.recall_through_portal(state, now, |ties| ties.portals[1]);
+            }
+            SpellEffect::RecallLastPortal => {
+                return self.recall_through_portal(state, now, |ties| ties.last_portal);
+            }
+            _ => {}
         }
         let Some(session) = state.sessions.get(&self.character) else {
             return Landing::Failed(WeenieError::ActionCancelled);
@@ -487,6 +543,61 @@ impl Presence {
         };
         session.body.set_ties(ties);
         Landing::Tied(WeenieError::YouSuccessfullyLinkWithLifestone)
+    }
+
+    /// Tie the caster to a portal, as the first or the second one. As in ACE
+    /// (`HandleCastSpell_PortalLink` in `WorldObject_Magic.cs`), only those can tie to it who
+    /// could go through it now, and not soon after a fight with another player. ACE also refuses
+    /// them for a moment after they went through any portal.
+    fn tie_to_portal(&self, state: &mut State, now: f64, portal: u32, which: usize) -> Landing {
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return Landing::Failed(WeenieError::ActionCancelled);
+        };
+        let here = *session.body.position();
+        let Some(portal) = self.portal_in_sight(&here, portal) else {
+            return Landing::Failed(WeenieError::TargetNotAcquired);
+        };
+        if session.cannot_escape(now) {
+            return Landing::Useless(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        }
+        if let Some(reason) = portal.refuses(session.member.level) {
+            return Landing::Useless(reason);
+        }
+        if !portal.can_be_recalled() {
+            return Landing::Useless(WeenieError::YouCannotLinkToThatPortal);
+        }
+        let mut ties = session.body.ties();
+        ties.portals[which] = Some(portal.class);
+        session.body.set_ties(ties);
+        Landing::Tied(WeenieError::YouSuccessfullyLinkWithPortal)
+    }
+
+    /// Whether the caster can go through the portal with the class that `which` finds in their
+    /// ties, and where it leads. The order of the reasons is ACE's, as above.
+    fn recall_through_portal(
+        &self,
+        state: &State,
+        now: f64,
+        which: impl FnOnce(Ties) -> Option<u32>,
+    ) -> Landing {
+        let Some(session) = state.sessions.get(&self.character) else {
+            return Landing::Failed(WeenieError::ActionCancelled);
+        };
+        if session.cannot_escape(now) {
+            return Landing::Useless(WeenieError::YouHaveBeenInPKBattleTooRecently);
+        }
+        let Some(class) = which(session.body.ties()) else {
+            return Landing::Useless(WeenieError::YouMustLinkToPortalToRecall);
+        };
+        // The operator can have removed or changed it since.
+        let portal = self.world.portals.of_class(class);
+        let Some(portal) = portal.filter(|it| it.can_be_recalled()) else {
+            return Landing::Useless(WeenieError::YouCannotRecallPortal);
+        };
+        match portal.refuses(session.member.level) {
+            Some(reason) => Landing::Useless(reason),
+            None => Landing::Recalls(portal.destination),
+        }
     }
 
     /// Whether the caster can go to the lifestone that they're tied to, and where that is. As in

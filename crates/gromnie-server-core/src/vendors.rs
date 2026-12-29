@@ -207,10 +207,15 @@ pub(crate) const CREATURE: [u32; 7] = [
 ];
 
 /// For the Journeyman Scrivener of Item Magic.
-pub(crate) const ITEM: [u32; 3] = [
+pub(crate) const ITEM: [u32; 8] = [
     15269, // Foci of Artifice
     2903,  // Scroll of Lifestone Recall
     20618, // Scroll of Lifestone Tie
+    1564,  // Scroll of Portal Recall
+    1565,  // Scroll of Primary Portal Tie
+    20619, // Scroll of Secondary Portal Tie
+    20620, // Scroll of Primary Portal Recall
+    20621, // Scroll of Secondary Portal Recall
 ];
 
 /// The shop of one of them, who sells `goods`. All of them had these terms, whenever their

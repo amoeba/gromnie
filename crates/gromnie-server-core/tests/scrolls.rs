@@ -465,7 +465,10 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         ),
         (0x7A9B_300A, vec![15268, 1776, 1559, 1837, 1584, 1585, 3725]),
         // The one of level III, who also has some scrolls that say no level.
-        (0x7A9B_301A, vec![15269, 2903, 20618]),
+        (
+            0x7A9B_301A,
+            vec![15269, 2903, 20618, 1564, 1565, 20619, 20620, 20621],
+        ),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {
@@ -487,7 +490,11 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         let classes: Vec<u32> = goods.iter().map(|it| it.weenie_class_id.0).collect();
         assert_eq!(classes, expected);
         for scroll in goods.iter().filter(|it| it.type_ == ItemType::WRITABLE) {
-            let value = if id == 0x7A9B_301A { 20 } else { 1 };
+            let value = match scroll.weenie_class_id.0 {
+                1565 | 20619 => 100, // Ties to portals
+                _ if id == 0x7A9B_301A => 20,
+                _ => 1,
+            };
             assert_eq!((scroll.value, scroll.burden), (Some(value), Some(30)));
             taught.push(scroll.spell_id.unwrap().0);
         }
@@ -605,20 +612,51 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 
 /// What retail's said when someone examined them.
 #[tokio::test]
-async fn scrolls_about_lifestones_say_what_they_teach() {
-    for (class, spell, name, does) in [
+async fn scrolls_about_ties_and_recalls_say_what_they_teach() {
+    let last = |tie| {
+        format!(
+            "Transports the caster to the destination of the portal last successfully linked to with {tie} Portal Tie."
+        )
+    };
+    let [first, second] = ["Primary", "Secondary"].map(last);
+    for (class, spell, value, name, does) in [
         (
             20618,
             2644,
+            20,
             "Lifestone Tie",
             "Links the caster to a targeted Lifestone.",
         ),
         (
             2903,
             1635,
+            20,
             "Lifestone Recall",
             "Transports the caster to the Lifestone to which they have previously linked.",
         ),
+        (
+            1564,
+            2645,
+            20,
+            "Portal Recall",
+            "Transports the caster to the destination of the last recallable portal the caster traveled through.",
+        ),
+        (
+            1565,
+            47,
+            100,
+            "Primary Portal Tie",
+            "Links the caster to a targeted portal.",
+        ),
+        (
+            20619,
+            2646,
+            100,
+            "Secondary Portal Tie",
+            "Links the caster to a targeted portal.",
+        ),
+        (20620, 48, 20, "Primary Portal Recall", &*first),
+        (20621, 2647, 20, "Secondary Portal Recall", &*second),
     ] {
         let test = Test::new().await;
         let scroll = test.give(class, 1).await;
@@ -629,7 +667,7 @@ async fn scrolls_about_lifestones_say_what_they_teach() {
             (PropertyString::LongDesc, &*text),
             (PropertyString::Use, using),
         ];
-        let mut seen = Seen::new(&[(VALUE, 20), (BURDEN, 30)], &strings);
+        let mut seen = Seen::new(&[(VALUE, value), (BURDEN, 30)], &strings);
         seen.flags |= 0x10; // It has a spell
         seen.spells = vec![spell];
         assert_eq!(examine(&mut ari, scroll).await, seen);

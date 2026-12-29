@@ -3,7 +3,7 @@
 //!
 //! The order of all this, the texts and the times are those of retail captures from
 //! January 2017, where others cast the same spells about 1,400 times, apart from those about
-//! lifestones.
+//! lifestones and portals.
 
 use std::time::Duration;
 
@@ -390,11 +390,13 @@ impl Connection {
         if let Landing::Harmed(.., Some(kill)) | Landing::Drained(.., Some(kill)) = &landing {
             outputs.extend(self.build_fight(Fight::Killed(kill.clone())));
         }
-        // Those who strengthen themselves or recall see the effect first.
-        let sees_first = matches!(
-            landing,
-            Landing::Enchanted | Landing::Useless(_) | Landing::Recalls(_)
-        );
+        // Those who strengthen themselves or recall see the effect first, also if they can't
+        // recall. Those who tie themselves to something see it last, also if they can't.
+        let sees_first = match landing {
+            Landing::Enchanted | Landing::Recalls(_) => true,
+            Landing::Useless(_) => !cast.effect.is_tie(),
+            _ => false,
+        };
         if sees_first {
             outputs.extend(self.build_effect(cast, &landing));
             outputs.extend(self.build_end_of_gesture(now));

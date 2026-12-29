@@ -12,6 +12,7 @@ use super::{Presence, Sighting, State, World};
 use crate::movement::{Correction, Position};
 use crate::portals::{Portal, Way};
 use crate::store::{Store, StoreError};
+use crate::ties::Ties;
 
 /// How long portals refuse someone who went through one, in seconds. In the
 /// retail captures, they did for up to 9.76 seconds, and the next time that it
@@ -39,6 +40,11 @@ impl Portals {
 
     fn all(&self) -> impl Iterator<Item = &Arc<Portal>> {
         self.0.get().into_iter().flat_map(BTreeMap::values)
+    }
+
+    /// One of this class. All of them lead to the same place.
+    pub(super) fn of_class(&self, class: u32) -> Option<&Arc<Portal>> {
+        self.all().find(|portal| portal.class == class)
     }
 
     /// What changed in what `viewer` sees, who saw `seen` before.
@@ -108,6 +114,14 @@ impl State {
             return Some(Err(reason));
         }
         session.passed_portal_at = Some(now);
+        // As in ACE, Portal Recall leads through the last one that it can lead through.
+        if portal.can_be_recalled() {
+            let ties = Ties {
+                last_portal: Some(portal.class),
+                ..session.body.ties()
+            };
+            session.body.set_ties(ties);
+        }
         self.teleport(now, character, portal.destination).map(Ok)
     }
 }
