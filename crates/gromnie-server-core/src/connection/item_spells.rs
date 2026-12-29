@@ -138,8 +138,7 @@ impl Connection {
         };
         let mut found = ItemSpells {
             name: stack.definition.name.clone(),
-            armor: 0,
-            spells: Vec::new(),
+            on_item: Vec::new(),
             on_wearer: Vec::new(),
             mana,
             max_mana,
@@ -152,11 +151,8 @@ impl Connection {
             let change = spell.change();
             if change.is_of_attribute() || change.is_of_experience() {
                 found.on_wearer.push(Enchantment::worn(&spell, item));
-            } else if change.is_of_item_armor() {
-                // No item has two of these, of which only the stronger one would work.
-                let points = change.points.round() as u32;
-                found.armor = found.armor.max(points);
-                found.spells.push(id);
+            } else if change.is_of_protection() {
+                found.on_item.push(Enchantment::worn(&spell, item));
             }
         }
         Ok(Some(found))
@@ -170,7 +166,7 @@ impl Connection {
         age: u32,
     ) -> Vec<(u32, ItemSpells)> {
         let mut items = items.clone();
-        items.count_mana(age);
+        items.count_down(age, (self.now_fn)());
         let mut working = Vec::new();
         for item in items.items().iter().filter(|item| item.worn_in().is_some()) {
             if item.stack.mana().is_none_or(|(mana, _)| mana == 0) {
@@ -215,6 +211,40 @@ impl Connection {
                 watched.next = None;
                 outputs.extend(self.build_item_mana(item, Some((0, 1))));
             }
+        }
+        outputs
+    }
+
+    /// How long until a spell runs out that someone cast on an item of the player.
+    pub(super) fn item_enchantment_ends_in(&self, now: f64) -> Option<Duration> {
+        if self.logging_off.is_some() {
+            return None;
+        }
+        let left = self.presence.as_ref()?.item_enchantment_left(now)?;
+        Some(Duration::from_secs_f64(left))
+    }
+
+    /// Tell the player which of these spells ran out. Each has a text and a sound, as in the
+    /// captures.
+    pub(super) async fn tell_of_ended_on_items(&mut self) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        if self.item_enchantment_ends_in(now) != Some(Duration::ZERO) {
+            return Vec::new();
+        }
+        let ended = self.presence.as_ref().map(|it| it.take_ended_on_items(now));
+        let (id, _) = self.actor_identity();
+        let mut outputs = Vec::new();
+        for (spell, item) in ended.unwrap_or_default() {
+            match self.world.spell(&*self.store, spell).await {
+                Ok(Some(spell)) => {
+                    let text = format!("The spell {} on {item} has expired.", spell.name);
+                    outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
+                }
+                // The operator can have removed it since.
+                Ok(None) => {}
+                Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
+            }
+            outputs.extend(self.build_sound_of(id, Sound::SpellExpire, 1.0));
         }
         outputs
     }
@@ -265,8 +295,8 @@ impl Connection {
     ) -> (Vec<Vec<u8>>, Effects) {
         let now = (self.now_fn)();
         let mut effects = Effects::default();
-        for id in &spells.spells {
-            match self.world.spell(&*self.store, *id).await {
+        for spell in &spells.on_item {
+            match self.world.spell(&*self.store, spell.spell).await {
                 Ok(spell) => effects.on_item.extend(spell.as_ref().map(effect_of)),
                 Err(err) => self.log(&format!("STORE_ERROR spells: {err}")),
             }

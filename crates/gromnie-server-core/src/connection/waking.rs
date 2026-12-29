@@ -32,6 +32,7 @@ impl Connection {
         let view = self.presence.as_ref().and_then(|it| it.sees_more_in(now));
         let earned = self.earned_in(now);
         let enchantment = self.enchantment_ends_in(now);
+        let on_item = self.item_enchantment_ends_in(now);
         let vitae = self.vitae_ends_in(now);
         let mana = self.mana_news_in(now);
         let mana = mana.into_iter().chain(self.repeats_mana_in(now));
@@ -49,6 +50,7 @@ impl Connection {
         let actions = actions.chain(errand).chain(earned);
         let actions = actions
             .chain(enchantment)
+            .chain(on_item)
             .chain(vitae)
             .chain(mana)
             .chain(bolt)
@@ -103,6 +105,7 @@ impl Connection {
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
         outputs.extend(self.end_enchantments().await);
+        outputs.extend(self.tell_of_ended_on_items().await);
         outputs.extend(self.end_vitae());
         outputs.extend(self.tell_of_mana());
         outputs.extend(self.repeat_mana());

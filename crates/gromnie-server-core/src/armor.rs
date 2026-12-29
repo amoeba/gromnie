@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
 
 use asheron_rs::enums::{ArmorType, CoverageMask, DamageLocation, DamageType, EquipMask, Sound};
 
+use crate::enchantments::Enchantments;
 use crate::items::{Definition, Item};
 
 /// The kinds of damage that armor has factors for. In the captures, the one against
 /// nether was always 1.
-const KINDS: [DamageType; 7] = [
+pub(crate) const KINDS: [DamageType; 7] = [
     DamageType::SLASHING,
     DamageType::PIERCING,
     DamageType::BLUDGEONING,
@@ -22,6 +23,10 @@ const KINDS: [DamageType; 7] = [
     DamageType::ACID,
     DamageType::ELECTRIC,
 ];
+
+/// ACE's limit for what armor is multiplied by in a fight. Players can see more: 4 in the
+/// captures.
+const MOST_FACTOR: f32 = 2.0;
 
 /// How an item protects whoever wears it.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,10 +70,14 @@ impl Armor {
             .collect()
     }
 
-    /// Its level against this kind of damage. Its spells add `more` to it first, as in ACE.
-    pub(crate) fn against(&self, kind: DamageType, more: u32) -> f32 {
+    /// Its level against this kind of damage, with the `spells` that work on it. As in ACE
+    /// (`GetArmorMod` in `Creature_BodyPart.cs`), they add to both numbers first, and the factor
+    /// can't be more than 2 or less than -2 then.
+    pub(crate) fn against(&self, kind: DamageType, spells: &Enchantments) -> f32 {
         let index = KINDS.iter().position(|it| *it == kind);
-        self.level.saturating_add(more) as f32 * index.map_or(1.0, |index| self.factors[index])
+        let factor = index.map_or(1.0, |index| self.factors[index]) + spells.item_factor(kind);
+        let level = i64::from(self.level) + spells.item_armor();
+        level as f32 * factor.clamp(-MOST_FACTOR, MOST_FACTOR)
     }
 
     /// Whether it protects this part of the body. Shields aren't for one part.

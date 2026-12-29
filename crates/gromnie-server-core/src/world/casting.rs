@@ -89,6 +89,8 @@ pub(crate) struct Cast {
     /// `SpellRecord::power_up`
     pub(crate) power_up: Option<(Pose, f32)>,
     pub(crate) target: u32,
+    /// Whether that's an item that the caster has.
+    pub(crate) is_on_own_item: bool,
     /// How good the caster is in the spell's school. 0 if they aren't trained.
     pub(crate) skill: u32,
     /// `Stack::spell_damage` of the wand. The spell fizzles if the caster puts that away, so
@@ -168,6 +170,9 @@ pub(crate) enum Landing {
     EnchantedLock(String, Standing),
     /// This other player got this much of this vital.
     Helped(String, u32, &'static str),
+    /// It works on some items of the caster, or of another player, once `connection::casting` has
+    /// stored that.
+    Protects,
     /// It works on this other player once `connection::enchantments` has stored it.
     EnchantedOther(String),
     /// How much the caster got.
@@ -219,7 +224,8 @@ impl Presence {
         let is_own = cast.target == self.character;
         let is_for_self = cast.effect.is_for_self();
         // As in ACE, spells for others work on the caster too. No capture shows that.
-        if is_own && (is_for_self || cast.effect.helps_others()) {
+        let is_for_caster = is_own && (is_for_self || cast.effect.helps_others());
+        if is_for_caster || cast.is_on_own_item {
             return Ok(0.0);
         }
         if cast.effect.is_for_objects()
@@ -232,6 +238,14 @@ impl Presence {
                 return Err(WeenieError::MissileOutOfRange.into());
             }
             return Ok(here.angle_to(object.position()));
+        }
+        if cast.effect == SpellEffect::EnchantArmor
+            && let Some(spot) = self.lying_in_sight(state, cast.target)
+        {
+            if !here.is_in_range(&spot.position, cast.spell.reach(cast.skill)) {
+                return Err(WeenieError::MissileOutOfRange.into());
+            }
+            return Ok(here.angle_to(&spot.position));
         }
         let monster = state
             .monsters
@@ -309,8 +323,9 @@ impl Presence {
         let here = *session.body.position();
         let target = state.place_of(cast.target);
         let target = target.or_else(|| {
-            let object = self.object_in_sight(&state, &here, cast.target)?;
-            Some(*object.position())
+            let object = self.object_in_sight(&state, &here, cast.target);
+            let object = object.map(|it| *it.position());
+            object.or_else(|| Some(self.lying_in_sight(&state, cast.target)?.position))
         });
         let session = state.sessions.get_mut(&self.character);
         let session = session.ok_or(WeenieError::ActionCancelled)?;
@@ -373,10 +388,10 @@ impl Presence {
             self.work(state, now, cast)
         };
         let seen = match &landing {
-            // `State::launch` told everyone, and `show_enchanted` or `enchant_other` do once
+            // `State::launch` told everyone, and `show_enchanted` or others do once
             // it's stored. `help` told the others.
             Landing::Failed(_) | Landing::Launched(_) => None,
-            Landing::Enchanted | Landing::EnchantedOther(_) => None,
+            Landing::Enchanted | Landing::EnchantedOther(_) | Landing::Protects => None,
             Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
             Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {
                 let script = cast.spell.script as i32;
@@ -424,8 +439,13 @@ impl Presence {
             Err(Refusal::Error(error)) => return Landing::Failed(error),
             Err(Refusal::WrongTarget(_)) => return Landing::Failed(WeenieError::TargetNotAcquired),
         }
-        if cast.effect.helps_others() && cast.target != self.character {
+        let is_on_ground = self.lying_in_sight(state, cast.target).is_some();
+        let is_for_other = cast.target != self.character && !cast.is_on_own_item && !is_on_ground;
+        if cast.effect.helps_others() && is_for_other {
             return self.help(state, now, cast);
+        }
+        if cast.effect == SpellEffect::EnchantArmor {
+            return Landing::Protects;
         }
         match cast.effect {
             SpellEffect::EnchantLock => return self.enchant_lock(state, now, cast),
@@ -702,6 +722,13 @@ impl Presence {
         if cast.effect == SpellEffect::StrengthenOther {
             return Landing::EnchantedOther(target_name);
         }
+        if cast.effect == SpellEffect::EnchantArmor {
+            if target.has_shield() {
+                return Landing::Protects;
+            }
+            state.tell_nothing_fits(me, cast.target);
+            return Landing::Refused;
+        }
         let Some((vital, vital_name)) = find_vital(cast.spell.vital) else {
             return gone;
         };
@@ -779,6 +806,65 @@ impl Presence {
     }
 }
 
+impl Presence {
+    /// A shield or other vestment that someone in sight holds, by the name of the item: who that
+    /// is, and whether spells for armor work on it.
+    pub(crate) fn holder_of(&self, item: u32) -> Option<(u32, String, bool)> {
+        let state = self.world()?;
+        let here = *state.sessions.get(&self.character)?.body.position();
+        let (holder, stack) = self.held_in_sight(&state.sessions, &here, item)?;
+        let definition = &stack.definition;
+        let is_vestment = definition.is_vestment();
+        Some((holder.avatar.id, definition.name.clone(), is_vestment))
+    }
+
+    /// A spell works on an item on the ground now, as everyone near sees.
+    pub(crate) fn show_on_ground(&self, cast: &Cast, there: &Position) {
+        if let Some(mut state) = self.world() {
+            let seen = effect(
+                cast.target,
+                cast.spell.script as i32,
+                cast.spell.intensity(),
+            );
+            state.show_fight(there, Some(self.character), &seen);
+        }
+    }
+
+    /// A spell works on these items of `owner` now: see `enchant_items`. Everyone near sees that
+    /// on those in a hand. If the owner is someone else, they see it too, and read these texts.
+    pub(crate) fn show_protected(&self, cast: &Cast, owner: u32, items: &[(u32, String)]) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
+        let Some(session) = state.sessions.get(&owner) else {
+            return;
+        };
+        let there = *session.body.position();
+        let held = session.still_held().iter().map(|item| item.id);
+        let held: Vec<u32> = held
+            .filter(|id| items.iter().any(|it| it.0 == *id))
+            .collect();
+        for item in held {
+            let seen = effect(item, script, speed);
+            state.show_fight(&there, Some(self.character), &seen);
+        }
+        if owner == self.character {
+            return;
+        }
+        for (item, text) in items {
+            if let Some(session) = state.sessions.get_mut(&owner) {
+                session.tell_own(Fight::EffectOnItem {
+                    item: *item,
+                    script,
+                    speed,
+                });
+            }
+            state.tell_target(owner, text.clone());
+        }
+    }
+}
+
 impl State {
     /// See whether the target resists a spell of someone with this name. If that's a
     /// player, they read it. The chance is the same as in melee: ACE's
@@ -826,6 +912,30 @@ impl State {
         (hurt.taken, None)
     }
 
+    /// Tell the caster and the target that the spell is for an item that the target doesn't have
+    /// in its hands. In the captures, casters got the first error 707 times, and targets the
+    /// second one 1,749 times. Most of these came without words, perhaps from weapons that cast by
+    /// themselves. ACE never sends either: both read a text there.
+    fn tell_nothing_fits(&mut self, by: u32, target: u32) {
+        for (id, other, error) in [
+            (by, target, WeenieErrorWithString::HasNoSpellTargets),
+            (
+                target,
+                by,
+                WeenieErrorWithString::YouHaveNoTargetsForSpellOf,
+            ),
+        ] {
+            let player = self.sessions.get(&other).map(|it| &it.avatar.name);
+            let monster = || Some(&self.monsters.living(other)?.name);
+            if let Some(name) = player.or_else(monster).cloned()
+                && let Some(session) = self.sessions.get_mut(&id)
+                && session.fights.len() < MAX_WAITING
+            {
+                session.tell_own(Fight::Refused { error, name });
+            }
+        }
+    }
+
     /// Someone with a lot of news waiting misses it.
     pub(super) fn tell_target(&mut self, target: u32, text: String) {
         if let Some(session) = self.sessions.get_mut(&target)
@@ -848,6 +958,10 @@ pub(super) fn effect(on: u32, script: i32, speed: f32) -> Fight {
 }
 
 impl Session {
+    fn has_shield(&self) -> bool {
+        self.armor.values().any(|armor| armor.is_shield)
+    }
+
     /// What the player would read next about whom they killed last.
     fn take_kill(&mut self) -> Option<Kill> {
         let is_kill = |fight: &Fight| matches!(fight, Fight::Killed(_));

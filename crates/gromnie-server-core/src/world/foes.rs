@@ -444,7 +444,7 @@ impl State {
         let defense = session.melee_defense();
         let location = hit_location(&attack.target_height, roll());
         let [armor, shield, resistance] =
-            session.protection(&location, attack.kind, &monster.position);
+            session.protection(now, &location, attack.kind, &monster.position);
         self.tire_target(now, target, MELEE_DEFENSE);
         if roll() >= hit_chance(skill, defense) {
             self.tell_evaded(target, attacker);

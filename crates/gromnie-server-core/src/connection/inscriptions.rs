@@ -18,15 +18,15 @@ use super::examine::{
 use super::item_spells::WatchedMana;
 use super::items::parse;
 use super::spells::layered;
-use crate::armor::Armor;
-use crate::enchantments::WeaponAura;
+use crate::armor::{self, Armor};
+use crate::enchantments::{Enchantments, WeaponAura};
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
 use crate::items::requirements::Requirement;
 use crate::items::{Definition, Own, Stack, Weapon, is_item_id};
 use crate::lockpicks;
 use crate::protocol;
-use crate::world::{ItemSpells, Presence};
+use crate::world::Presence;
 
 /// The layer of a spell that works on the item now: the highest bit of the whole number, as in
 /// the captures.
@@ -66,6 +66,17 @@ const REQUIREMENTS: [[PropertyInt; 3]; 4] = [
     ],
 ];
 
+/// What clients highlight for each of `armor::KINDS`.
+const ARMOR_HIGHLIGHTS: [ArmorHighlightMask; armor::KINDS.len()] = [
+    ArmorHighlightMask::SLASHING_PROTECTION,
+    ArmorHighlightMask::PIERCING_PROTECTION,
+    ArmorHighlightMask::BLUDGEONING_PROTECTION,
+    ArmorHighlightMask::COLD_PROTECTION,
+    ArmorHighlightMask::FIRE_PROTECTION,
+    ArmorHighlightMask::ACID_PROTECTION,
+    ArmorHighlightMask::ELECTRICAL_PROTECTION,
+];
+
 /// What there is to know about an item.
 pub(super) struct ItemSheet {
     pub(super) value: u32,
@@ -98,8 +109,8 @@ pub(super) struct ItemSheet {
     pub(super) magic: Option<Magic>,
     /// How much mana it gives to other items.
     pub(super) charge: Option<u32>,
-    /// What those do to the item itself, if they work now.
-    pub(super) working: Option<ItemSpells>,
+    /// The spells that work on the item itself now: its own, and those that someone cast on it.
+    pub(super) working: Enchantments,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
@@ -296,9 +307,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ));
     }
     if let Some(armor) = &sheet.armor {
-        let more = sheet.working.as_ref().map_or(0, |working| working.armor);
-        let level = armor.level.saturating_add(more);
-        ints.push((PropertyInt::ArmorLevel, int(level)));
+        let level = i64::from(armor.level) + sheet.working.item_armor();
+        let level = level.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+        ints.push((PropertyInt::ArmorLevel, level));
     }
     if let Some(magic) = &sheet.magic {
         ints.push((PropertyInt::ItemSpellcraft, int(magic.spellcraft)));
@@ -406,16 +417,17 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     let magic = sheet.magic.map(|magic| magic.spells);
     let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
-    if let Some(spells) = spells.filter(|spells| !spells.is_empty()) {
-        // Those that work on the item now come again.
-        // Not the auras of whoever holds it: in the captures, none of 24,315 weapons and wands with
-        // changed numbers listed one.
-        let working = sheet.working.iter().flat_map(|it| &it.spells);
-        let working = working.map(|spell| LayeredSpellId {
-            layer: WORKS,
-            ..layered(*spell)
-        });
-        let list: Vec<_> = spells.into_iter().map(layered).chain(working).collect();
+    // Those that work on the item now come again, or for the first time if someone cast them.
+    // Not the auras of whoever holds it: in the captures, none of 24,315 weapons and wands with
+    // changed numbers listed one.
+    let working = sheet.working.working_spells().into_iter();
+    let working = working.map(|spell| LayeredSpellId {
+        layer: WORKS,
+        ..layered(spell)
+    });
+    let spells = spells.unwrap_or_default().into_iter().map(layered);
+    let list: Vec<_> = spells.chain(working).collect();
+    if !list.is_empty() {
         info.flags |= SPELL_BOOK;
         info.spell_book = Some(PackableList {
             count: list.len() as u32,
@@ -423,7 +435,12 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         });
     }
     if let Some(armor) = sheet.armor {
-        let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] = armor.factors;
+        let working = &sheet.working;
+        let more = armor::KINDS.map(|kind| working.item_factor(kind));
+        let mut factors = armor.factors.into_iter().zip(more);
+        let mut next = || factors.next().map_or(1.0, |(factor, more)| factor + more);
+        let [slashing, piercing, bludgeoning, cold, fire, acid, lightning] =
+            std::array::from_fn(|_| next());
         info.flags |= ARMOR_PROFILE;
         info.armor_profile = Some(ArmorProfile {
             prot_slashing: slashing,
@@ -435,10 +452,16 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
             prot_nether: 1.0, // For all armor in the captures
             prot_lightning: lightning,
         });
-        if sheet.working.is_some_and(|working| working.armor > 0) {
-            let better = ArmorHighlightMask::ARMOR_LEVEL;
+        let changes = ARMOR_HIGHLIGHTS.into_iter().zip(more);
+        let level = (ArmorHighlightMask::ARMOR_LEVEL, working.item_armor() as f32);
+        let (mut changed, mut better) = (ArmorHighlightMask::empty(), ArmorHighlightMask::empty());
+        for (highlight, more) in changes.chain([level]) {
+            changed.set(highlight, more != 0.0);
+            better.set(highlight, more > 0.0);
+        }
+        if !changed.is_empty() {
             info.flags |= ARMOR_HIGHLIGHT;
-            info.armor_highlight = Some(better);
+            info.armor_highlight = Some(changed);
             info.armor_color = Some(better);
         }
     }
@@ -545,7 +568,10 @@ impl Connection {
         // of salvage only had a short one.
         let workmanship = stack.workmanship();
         let salvaged_items = stack.salvaged_items();
-        let working = self.presence.as_ref().and_then(|it| it.item_spells(id));
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref();
+        let working = presence.map(|it| it.spells_on(now, id, stack));
+        let working = working.unwrap_or_default();
         let aura = self.presence.as_ref().map(|it| it.weapon_aura(id));
         let aura = aura.unwrap_or_default();
         let has_name = workmanship.is_some() && salvaged_items.is_none();

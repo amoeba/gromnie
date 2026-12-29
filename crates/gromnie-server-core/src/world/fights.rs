@@ -22,7 +22,7 @@ use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::waits::LogOff;
-use super::{Presence, Seen, Session, State, fixtures};
+use super::{Presence, Seen, Session, State, fixtures, ground};
 use crate::armor::{Armor, hit_sound};
 use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
@@ -128,6 +128,12 @@ pub(crate) enum Fight {
     /// A spell has this effect on something or someone.
     Effect {
         on: u32,
+        script: i32,
+        speed: f32,
+    },
+    /// The same, on one of the player's own items.
+    EffectOnItem {
+        item: u32,
         script: i32,
         speed: f32,
     },
@@ -312,6 +318,7 @@ impl Fight {
         seen: &mut BTreeMap<u32, Seen>,
         monsters: &BTreeMap<u32, Shown>,
         fixtures: &BTreeMap<u32, fixtures::Seen>,
+        lying: &BTreeMap<u32, ground::Seen>,
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
@@ -326,6 +333,11 @@ impl Fight {
                     // Spells on locks
                     || knows(fixtures.get(target).map(fixtures::Seen::shown))
                     || seen.get(target).is_some_and(sees)
+                    // Spells on what lies on the ground
+                    || knows(lying.get(target).map(ground::Seen::shown))
+                    // Spells on what someone holds
+                    || matches!(self, Self::Effect { .. })
+                        && seen.values().any(|it| sees(it) && it.held.contains_key(target))
             }
             // Their client still has whoever was just teleported away. They hear what someone who
             // died loses, for example.
@@ -662,13 +674,14 @@ impl Session {
     /// `Creature_Combat.cs`).
     pub(super) fn protection(
         &self,
+        now: f64,
         location: &DamageLocation,
         kind: DamageType,
         from: &Position,
     ) -> [f32; 3] {
         let against = |(id, armor): (&u32, &Armor)| {
-            let more = self.item_spells.get(id).map_or(0, |spells| spells.armor);
-            armor.against(kind, more)
+            let spells = self.spells_on(now, *id);
+            armor.against(kind, &spells)
         };
         let armor = self.armor.iter().filter(|(_, it)| it.covers(location));
         let armor: f32 = armor.map(against).sum();
@@ -1363,7 +1376,7 @@ impl State {
         let player = self.sessions.get(&target);
         let [armor, shield, resistance] = player
             .map_or([body + hit.armor, 1.0, hit.resistance], |player| {
-                player.protection(&location, kind, &here)
+                player.protection(now, &location, kind, &here)
             });
         let is_monsters = !self.sessions.contains_key(&id);
         let whole = whole_damage(
@@ -1616,9 +1629,10 @@ mod tests {
     use crate::enchantments::{Enchantment, WeaponAura};
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
-    use crate::items::Own;
+    use crate::items::enchanted::Enchanted;
     use crate::items::own::Values;
     use crate::items::starting::ROUND_SHIELD;
+    use crate::items::{Definition, Own};
     use crate::monsters::{MonsterRecord, PartRecord, temporary};
     use crate::movement::Jump;
     use crate::store::MemoryStore;
@@ -2629,7 +2643,7 @@ mod tests {
         let head = hit_location(&AttackHeight::High, 0.0);
         let protection = |state: &State, kind| {
             let session = &state.sessions[&1];
-            session.protection(&head, kind, session.body.position())
+            session.protection(0.0, &head, kind, session.body.position())
         };
         state.change_stats(0.0, 1, |stats| stats.attributes[STRENGTH].innate = 10);
         assert_eq!(protection(&state, fire), [0.0, 1.0, 1.0]);
@@ -2643,6 +2657,52 @@ mod tests {
         assert_eq!(protection(&state, DamageType::COLD), [20.0, 1.0, 1.0]);
         // Bolts ask for this.
         assert_eq!(state.target(0.0, 1, fire).unwrap().resistance, 0.91);
+    }
+
+    /// Both numbers of the armor get better, and the second counts up to 2: that's ACE's.
+    #[tokio::test]
+    async fn spells_on_armor_protect_whoever_wears_it() {
+        let (world, player, _) = ready(|_| {}).await;
+        player.set_age(0.0, 100);
+        let slashing = DamageType::SLASHING;
+        let head = hit_location(&AttackHeight::High, 0.0);
+        let protection = |now: f64, kind| {
+            let state = world.lock();
+            let session = &state.sessions[&1];
+            session.protection(now, &head, kind, session.body.position())[0]
+        };
+        let near = |one: f32, other: f32| (one - other).abs() < 0.001;
+        for (factor, better) in [(1.2_f32, 1.311), (1.95, 2.0), (3.0, 2.0)] {
+            let mut definitions = crate::items::definitions::temporary().into_iter();
+            let cap = definitions.find(|it| it.class == 118).unwrap();
+            let cap = Definition {
+                armor_slashing: Some(factor),
+                ..cap
+            };
+            let mut spells = None;
+            for id in [51, 37] {
+                let mut known = crate::spells::temporary().into_iter();
+                let spell = known.find(|it| it.id == id).unwrap();
+                let new = Enchantment::cast(&spell, 1, 100);
+                spells = Some(Enchanted::add(spells.as_ref(), new, Vec::new(), 100, true).0);
+            }
+            let mut cap = Item {
+                id: 0x8000_0001,
+                stack: Stack::new(cap, 1).unwrap(),
+                container: crate::items::WORN,
+                place: EquipMask::HEAD.bits(),
+            };
+            player.hold(std::slice::from_ref(&cap));
+            assert!(near(protection(0.0, slashing), 20.0 * factor.min(2.0)));
+            let acid = protection(0.0, DamageType::ACID);
+            cap.stack = cap.stack.with_enchanted(spells).unwrap();
+            player.hold(std::slice::from_ref(&cap));
+            assert!(near(protection(0.0, slashing), 40.0 * better));
+            assert!(near(protection(0.0, DamageType::ACID), 2.0 * acid));
+        }
+        // They run out by themselves.
+        player.set_age(0.0, 1900);
+        assert!(near(protection(0.0, slashing), 40.0));
     }
 
     /// Two Player Killers Lite next to each other. The first is ready to fight.

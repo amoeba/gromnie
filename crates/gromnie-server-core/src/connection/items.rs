@@ -499,8 +499,9 @@ impl Connection {
         };
         let (mut inventory, wrong) = Inventory::new(records, &definitions);
         // Nobody else uses mana, and nothing is taken off then.
-        if let Some(age) = self.world.age_of(character_id, (self.now_fn)()) {
-            inventory.count_mana(age);
+        let now = (self.now_fn)();
+        if let Some(age) = self.world.age_of(character_id, now) {
+            inventory.count_down(age, now);
         }
         for record in wrong {
             self.log(&format!("UNKNOWN_ITEM of {character_id}: {record:?}"));
@@ -1027,7 +1028,11 @@ impl Connection {
     }
 
     /// Wait for the turn to change what's on the ground.
-    async fn ground<'a>(&self, world: &'a World, now: f64) -> Result<Turn<'a>, WeenieError> {
+    pub(super) async fn ground<'a>(
+        &self,
+        world: &'a World,
+        now: f64,
+    ) -> Result<Turn<'a>, WeenieError> {
         match world.ground(&*self.store, now).await {
             Ok(turn) => {
                 for row in &turn.unreadable {
@@ -1319,7 +1324,11 @@ impl Connection {
         }
     }
 
-    async fn store_move(&self, character_id: u32, planned: &Move) -> Result<Moved, WeenieError> {
+    pub(super) async fn store_move(
+        &self,
+        character_id: u32,
+        planned: &Move,
+    ) -> Result<Moved, WeenieError> {
         if planned.changed.is_empty() {
             return Ok(Moved::default());
         }

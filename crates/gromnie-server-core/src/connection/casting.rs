@@ -16,15 +16,16 @@ use super::Connection;
 use super::items::parse;
 use super::waking::time_left;
 use crate::components;
-use crate::enchantments::{Standing, WeaponAura};
+use crate::enchantments::{Enchantment, Standing, WeaponAura};
 use crate::experience::CharacterStats;
 use crate::items::Stack;
+use crate::items::enchanted::Enchanted;
 use crate::items::moves::Inventory;
 use crate::mana_conversion;
 use crate::movement::Position;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
-use crate::spells::SpellRecord;
+use crate::spells::{SpellEffect, SpellRecord};
 use crate::world::Presence;
 use crate::world::casting::{Cast, FIZZLE, HIDE, Landing, Refusal, count};
 use crate::world::examine::roll;
@@ -123,7 +124,31 @@ impl Connection {
         let wand = wand(&items);
         let aura = stats.enchantments.weapon_aura();
         let thrift = thrift.map(|skill| with_wand(skill, wand, &aura));
-        let cost = mana_conversion::cost((spell.mana, spell.power), fizzles, thrift, roll);
+        let is_for_armor = effect == SpellEffect::EnchantArmor;
+        let presence = self.presence.as_ref().filter(|_| is_for_armor);
+        // As in ACE (`CalculateManaUsage` in `Creature_Magic.cs`), this also counts what the spell
+        // won't work on, if it's for another player. The captured costs fit for the caster.
+        let pieces = presence.and_then(|it| it.pieces_worn_by(target));
+        let more = spell.mana_per_piece.saturating_mul(pieces.unwrap_or(0));
+        let mana = spell.mana.saturating_add(more);
+        let cost = mana_conversion::cost((mana, spell.power), fizzles, thrift, roll);
+        // The target can be an item too. A shield in someone's hand is as good as that player.
+        let own_item = items.carried(target).ok().filter(|_| is_for_armor);
+        let held = presence.and_then(|it| it.holder_of(target));
+        let held = held.filter(|_| own_item.is_none());
+        let lying = presence.and_then(|it| it.lying_item(target));
+        let lying = lying.map(|(item, _)| item.stack.definition);
+        let unfit = match (own_item, &held) {
+            (Some(item), _) if !item.stack.definition.is_vestment() => {
+                Some(item.stack.definition.name.clone())
+            }
+            (None, Some((_, name, false))) => Some(name.clone()),
+            (None, None) => {
+                let unfit = lying.filter(|item| !item.is_vestment());
+                unfit.map(|item| item.name.clone())
+            }
+            _ => None,
+        };
         let bolt = spell.bolt();
         let boost = wand
             .zip(bolt)
@@ -135,10 +160,14 @@ impl Connection {
             effect,
             pose,
             power_up: spell.power_up(),
-            target,
+            target: held.map_or(target, |(holder, ..)| holder),
+            is_on_own_item: own_item.is_some(),
             skill,
             spell,
         };
+        if let Some(name) = unfit {
+            return self.build_refused_cast(&cast, Refusal::WrongTarget(name));
+        }
         let Some(aimed) = self.presence.as_ref().map(|it| it.aim(&cast)) else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
@@ -154,7 +183,7 @@ impl Connection {
         if let Some(presence) = &self.presence {
             presence.start_cast();
             if turning > 0.0 {
-                presence.turn_to(target);
+                presence.turn_to(cast.target);
             }
         }
         outputs.extend(self.drain_mailbox());
@@ -300,7 +329,9 @@ impl Connection {
         // about it. That's how most of 900 captured casts were.
         // So were 7,664 casts with the gesture of Heal Other I.
         let helps = cast.effect.helps_others() && cast.target != self.actor_identity().0;
+        // So were those that protect what the caster wears.
         let on_vitals = matches!(landing, Landing::Restored(..) | Landing::Moved(_))
+            || landing == Landing::Protects
             || helps && !matches!(landing, Landing::Fizzled(_));
         let mut outputs = Vec::new();
         if on_vitals {
@@ -322,6 +353,18 @@ impl Connection {
         if let Landing::EnchantedOther(_) = &landing {
             match self.enchant_other(cast).await {
                 Some(standing) => suffix = self.describe_standing(&cast.spell, standing).await,
+                None => landing = Landing::Failed(WeenieError::ActionCancelled),
+            }
+        }
+        let mut protected = Vec::new();
+        if landing == Landing::Protects {
+            let is_lying = |it: &Presence| it.lying_item(cast.target).is_some();
+            let protected_items = match self.presence.as_ref().is_some_and(is_lying) {
+                true => self.protect_on_ground(cast).await,
+                false => self.protect(cast).await,
+            };
+            match protected_items {
+                Some(items) => protected = items,
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
@@ -378,7 +421,7 @@ impl Connection {
             // About a sixth of the captured players' spells had the effect but no text.
             // That fits those who had all of their health.
             Landing::Drained(_, 0, _) | Landing::Launched(_) => None,
-            Landing::Refused | Landing::Shielded => None,
+            Landing::Refused | Landing::Shielded | Landing::Protects => None,
             Landing::Recalls(_) | Landing::Summons(_) => None,
             Landing::Drained(name, points, _) => Some(format!(
                 "You gain {} of health due to casting {spell} on {name}",
@@ -389,6 +432,15 @@ impl Connection {
         let is_on_lock = matches!(landing, Landing::EnchantedLock(..));
         if on_vitals || is_on_lock {
             outputs.extend(self.build_effect(cast, &landing));
+        }
+        // In the captures, the effects on all items came first, and then the texts.
+        for (id, _) in &protected {
+            let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
+            outputs.extend(self.build_script(*id, script, speed));
+        }
+        for (_, item) in &protected {
+            let text = format!("You cast {spell} on {item}");
+            outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
         }
         if let Some(text) = text {
             outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
@@ -431,6 +483,89 @@ impl Connection {
         outputs
     }
 
+    /// Put a spell on the items that it's for, store that, and show it to everyone but the
+    /// caster. Returns the items' IDs, and their names with how the spell gets along with others.
+    /// `None` if that fails.
+    async fn protect(&mut self, cast: &Cast) -> Option<Vec<(u32, String)>> {
+        let (me, name) = self.actor_identity();
+        let owner = if cast.is_on_own_item { me } else { cast.target };
+        let is_own = owner == me;
+        let _locks = self.lock_items((!is_own).then_some(owner)).await?;
+        let mut inventory = self.load_items(owner).await?;
+        // A lot can have happened while this waited for the lock.
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref()?;
+        let age = match is_own {
+            true => presence.age(now),
+            false => presence.age_of_target(now, cast),
+        }?;
+        let items = match cast.is_on_own_item {
+            true => vec![inventory.carried(cast.target).ok()?.id],
+            false => inventory.vestments(!is_own),
+        };
+        // As in ACE, casters who wear nothing like that see and read nothing.
+        if items.is_empty() && !is_own {
+            return None;
+        }
+        let mut standings = Vec::new();
+        for id in &items {
+            let stack = &inventory.carried(*id).ok()?.stack;
+            let new = Enchantment::cast(&cast.spell, me, age);
+            let own = presence.own_spells_on(owner, *id);
+            let (spells, standing) = Enchanted::add(stack.enchanted(), new, own, age, true);
+            let item = stack.definition.name.clone();
+            let stack = stack.with_enchanted(Some(spells))?;
+            inventory.replace(*id, stack);
+            standings.push((*id, item, standing));
+        }
+        let planned = inventory.change(&items);
+        self.store_move(owner, &planned).await.ok()?;
+        let changed = inventory.items().iter();
+        let changed: Vec<_> = changed.filter(|it| items.contains(&it.id)).collect();
+        let changed: Vec<_> = changed.into_iter().cloned().collect();
+        let mut protected = Vec::new();
+        for (id, item, standing) in standings {
+            let suffix = self.describe_standing(&cast.spell, standing).await;
+            protected.push((id, format!("{item}{suffix}")));
+        }
+        let spell = &cast.spell.name;
+        let texts = protected.iter().map(|(id, item)| {
+            let text = format!("{name} cast {spell} on your {item}");
+            (*id, text)
+        });
+        let texts: Vec<_> = texts.collect();
+        let presence = self.presence.as_ref()?;
+        presence.enchant_items(owner, &changed);
+        presence.show_protected(cast, owner, &texts);
+        Some(protected)
+    }
+
+    /// The same for an item on the ground, whose spells end by the clock.
+    async fn protect_on_ground(&mut self, cast: &Cast) -> Option<Vec<(u32, String)>> {
+        let (me, _) = self.actor_identity();
+        let _locks = self.lock_items(None).await?;
+        let mut inventory = self.load_items(me).await?;
+        let world = self.world.clone();
+        let mut turn = self.ground(&world, (self.now_fn)()).await.ok()?;
+        // Someone can have taken it while this waited.
+        let (mut item, spot) = self.presence.as_ref()?.lying_item(cast.target)?;
+        let now = (self.now_fn)() as u32;
+        inventory.reach_for(item.clone(), spot);
+        let new = Enchantment::cast(&cast.spell, me, now);
+        let old = item.stack.enchanted();
+        let (spells, standing) = Enchanted::add(old, new, Vec::new(), now, false);
+        item.stack = item.stack.with_enchanted(Some(spells))?;
+        inventory.replace(item.id, item.stack.clone());
+        let planned = inventory.change(&[item.id]);
+        turn.start();
+        self.store_move(me, &planned).await.ok()?;
+        let (id, name) = (item.id, item.stack.definition.name.clone());
+        turn.finish_spell(item);
+        self.presence.as_ref()?.show_on_ground(cast, &spot.position);
+        let suffix = self.describe_standing(&cast.spell, standing).await;
+        Some(vec![(id, format!("{name}{suffix}"))])
+    }
+
     /// How the text about a spell that lasts goes on, because of others of its category.
     pub(super) async fn describe_standing(
         &mut self,
@@ -468,6 +603,8 @@ impl Connection {
                 self.build_script(id, FIZZLE, *speed)
             }
             Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
+            // `land_cast` has these.
+            Landing::Protects => Vec::new(),
             Landing::Launched(flying) => self.build_launch(flying),
             Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
             Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {

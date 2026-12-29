@@ -250,7 +250,7 @@ mod tests {
             let session = &state.sessions[&1];
             let chest = DamageLocation::Chest;
             let from = *session.body.position();
-            let [armor, ..] = session.protection(&chest, DamageType::FIRE, &from);
+            let [armor, ..] = session.protection(0.0, &chest, DamageType::FIRE, &from);
             let target = state.target(0.0, 1, DamageType::FIRE).unwrap();
             let stats = &session.details.stats;
             let healing = stats.enchantments.healing();
@@ -293,6 +293,7 @@ mod tests {
             let (effect, pose) = spell.effect().unwrap();
             let enchantment = Enchantment::cast(&spell, 1, 0);
             let cast = Cast {
+                is_on_own_item: false,
                 mana: spell.mana,
                 spell,
                 effect,

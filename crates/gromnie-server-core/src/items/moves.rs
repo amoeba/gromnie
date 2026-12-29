@@ -12,6 +12,7 @@ use std::sync::Arc;
 use asheron_rs::enums::EquipMask;
 
 use super::deals::PYREAL;
+use super::enchanted::Time;
 use super::losses::Losses;
 use super::own::Own;
 use super::{
@@ -220,6 +221,8 @@ pub struct Inventory {
     pub(super) kept: Vec<u32>,
     /// What comes with every move, if one takes an item of a quest.
     stamp: Option<StampChange>,
+    /// What the time is for the character's items, if it's in the world.
+    time: Option<Time>,
 }
 
 impl Inventory {
@@ -259,13 +262,21 @@ impl Inventory {
             closed: Vec::new(),
             kept: Vec::new(),
             stamp: None,
+            time: None,
         };
         (inventory, wrong)
     }
 
-    /// Have everything that the character wears show the mana that's left when the character
-    /// has been played for `age` seconds.
-    pub(crate) fn count_mana(&mut self, age: u32) {
+    /// The character has been played for `age` seconds at `now`. Have everything that it wears
+    /// show the mana that's left. The time of the spells that someone cast on its items goes by
+    /// as it's played.
+    pub(crate) fn count_down(&mut self, age: u32, now: f64) {
+        let now = now as u32;
+        let time = Time { age, now };
+        self.time = Some(time);
+        for item in &mut self.items {
+            item.stack.change_enchanted(|spells| spells.begun(time));
+        }
         let worn = self.items.iter_mut().filter(|it| it.container == WORN);
         for item in worn {
             if let Some(counted) = item.stack.counted(age) {
@@ -395,19 +406,24 @@ impl Inventory {
                     && stack.own_text() == new.own
                     && (stack.salvaged_items().is_none() || stack.uses == new.uses)
             });
-            // Or it isn't worn anymore, and is as it was apart from that.
+            // Or it's as it was apart from what depends on who has it.
             let mut same = same.map(|item| item.stack.clone());
             if same.is_none() {
+                let lasting = |own: Option<&Arc<str>>| own.and_then(Own::lasting);
                 same = known
                     .find(|item| {
-                        let text = item.stack.own_text();
-                        let text = text.as_ref().and_then(Own::taken_off);
-                        item.stack.class() == new.class && new.own.is_some() && text == new.own
+                        let stack = &item.stack;
+                        stack.class() == new.class
+                            && stack.own.is_some()
+                            && lasting(stack.own_text().as_ref()) == lasting(new.own.as_ref())
                     })
                     .and_then(|item| {
-                        let own = Own::parse(new.own.as_ref()?)?;
+                        let own = match &new.own {
+                            Some(text) => Some(Own::parse(text)?),
+                            None => None,
+                        };
                         let definition = &item.stack.definition;
-                        Stack::with_own(definition, new.amount, new.uses, Some(own))
+                        Stack::with_own(definition, new.amount, new.uses, own)
                     });
             }
             let id = new.id.or_else(|| new_ids.next());
@@ -524,13 +540,25 @@ impl Inventory {
     }
 
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
-        // Only what the character wears uses up mana.
-        let taken_off = |item: ChangedItem| match item.container {
-            WORN if !item.theirs => item,
-            _ => ChangedItem {
-                own: item.own.as_ref().and_then(Own::taken_off),
-                ..item
-            },
+        // Only what the character wears uses up mana, and the time of the spells that someone
+        // cast on an item only depends on the character while it has the item.
+        let counted = |item: ChangedItem| ChangedItem {
+            own: item.own.as_ref().and_then(|own| {
+                Own::change(own, |values| {
+                    if item.container != WORN || item.theirs {
+                        values.since = None;
+                    }
+                    let Some(time) = self.time else {
+                        return;
+                    };
+                    let has_it = !item.theirs && item.container != ON_GROUND;
+                    values.spells = values.spells.take().and_then(|spells| match has_it {
+                        true => spells.begun(time),
+                        false => spells.stopped(time),
+                    });
+                })
+            }),
+            ..item
         };
         // A pack can move with what's in it.
         let moved: Vec<_> = changed.iter().map(|it| (it.id, it.container)).collect();
@@ -557,7 +585,7 @@ impl Inventory {
             before: self.records.clone(),
             spot: self.spot_after(&changed),
             to: self.from.clone(),
-            changed: changed.into_iter().map(taken_off).map(stored).collect(),
+            changed: changed.into_iter().map(stored).map(counted).collect(),
             stamp: self.stamp.clone(),
         }
     }
@@ -722,6 +750,48 @@ impl Inventory {
         }
     }
 
+    /// What the character wears as a shield, or all of its armor, clothes and shields.
+    pub(crate) fn vestments(&self, only_shield: bool) -> Vec<u32> {
+        let worn = self.items.iter().filter(|item| {
+            let definition = &item.stack.definition;
+            let is_shield = item.worn_in() == Some(EquipMask::SHIELD);
+            item.worn_in().is_some() && definition.is_vestment() && (is_shield || !only_shield)
+        });
+        worn.map(|item| item.id).collect()
+    }
+
+    /// Store these items as they are now, after `replace`.
+    pub(crate) fn change(&self, ids: &[u32]) -> Move {
+        let changed = self.items.iter().filter(|item| ids.contains(&item.id));
+        self.plan(changed.map(ChangedItem::from).collect())
+    }
+
+    /// The same if nobody had these items: the spells that someone cast on them end by the clock.
+    fn stopped(&self) -> Self {
+        let mut stopped = self.clone();
+        if let Some(time) = self.time {
+            for item in &mut stopped.items {
+                item.stack.change_enchanted(|spells| spells.stopped(time));
+            }
+        }
+        stopped
+    }
+
+    /// What someone gets in this move, who has `self`, becomes theirs, and the time of its
+    /// spells goes by as they're played.
+    fn begin_theirs(&self, planned: &mut Move) {
+        let Some(time) = self.time else {
+            return;
+        };
+        for item in planned.changed.iter_mut().filter(|item| item.theirs) {
+            item.own = item.own.as_ref().and_then(|own| {
+                Own::change(own, |values| {
+                    values.spells = values.spells.take().and_then(|spells| spells.begun(time));
+                })
+            });
+        }
+    }
+
     /// Put an item on the ground.
     ///
     /// TODO: undecided: a pack has to be empty. In retail, it could have
@@ -866,11 +936,11 @@ impl Inventory {
         theirs: &Self,
     ) -> Result<(Move, Option<Item>, Item), Refusal> {
         self.loose(id)?;
-        let (stack, left) = self.part(id, amount)?;
+        let (stack, left) = self.stopped().part(id, amount)?;
         self.check_empty(id)?;
-        let room = theirs.first_room(&stack);
+        let room = theirs.stopped().first_room(&stack);
         let (container, place, mut changed) = room.ok_or(Refusal::TheirsFull)?;
-        let new = Item {
+        let mut new = Item {
             id: if left.is_some() { 0 } else { id },
             stack,
             container,
@@ -889,6 +959,10 @@ impl Inventory {
             id: to,
             before: theirs.records.clone(),
         });
+        theirs.begin_theirs(&mut planned);
+        if let Some(time) = theirs.time {
+            new.stack.change_enchanted(|spells| spells.begun(time));
+        }
         Ok((planned, left, new))
     }
 
@@ -902,8 +976,8 @@ impl Inventory {
         theirs: &Self,
         gets: &[u32],
     ) -> Result<(Move, [Self; 2]), Refusal> {
-        let (mut own, given) = self.without(gives)?;
-        let (mut others, gotten) = theirs.without(gets)?;
+        let (mut own, given) = self.stopped().without(gives)?;
+        let (mut others, gotten) = theirs.stopped().without(gets)?;
         let mut changed = BTreeMap::new();
         own.receive(gotten, false, &mut changed)?;
         let received = others.receive(given, true, &mut changed);
@@ -913,6 +987,14 @@ impl Inventory {
             id: to,
             before: theirs.records.clone(),
         });
+        theirs.begin_theirs(&mut planned);
+        for inventory in [&mut own, &mut others] {
+            if let Some(time) = inventory.time {
+                for item in &mut inventory.items {
+                    item.stack.change_enchanted(|spells| spells.begun(time));
+                }
+            }
+        }
         Ok((planned, [own, others]))
     }
 
@@ -1857,6 +1939,93 @@ mod tests {
         assert!(inventory.hand_in(Some(axe), &[]).is_ok(), "NPCs take them");
     }
 
+    /// In ACE, the time that's left belongs to the item.
+    #[test]
+    fn the_time_of_spells_goes_on_with_whoever_has_the_item() {
+        let shirt = |id, own: &str| ItemRecord {
+            id,
+            class: SHIRT,
+            amount: 1,
+            container: 0,
+            place: id,
+            uses: None,
+            own: Some(own.into()),
+        };
+        let spell = |name, until: u32| format!("{name}=51,160,1,7,1800,{until},36868,28,20");
+        let known = by_class(temporary());
+        let of = |records: Vec<ItemRecord>, age: Option<u32>| {
+            let (mut inventory, wrong) = Inventory::new(records, &known);
+            assert_eq!(wrong, []);
+            if let Some(age) = age {
+                inventory.count_down(age, 70_000.0);
+            }
+            inventory
+        };
+        let own = |planned: &Move, id| {
+            let mut changed = planned.changed.iter();
+            let item = changed.find(|it| it.id == Some(id)).unwrap();
+            item.own.as_deref().map(String::from)
+        };
+        // 700 seconds are left of the first one, and 100 of the second.
+        let mine = of(vec![shirt(1, &spell("spells", 5700))], Some(5000));
+        let theirs = of(vec![shirt(2, &spell("spells", 400))], Some(300));
+        let (planned, _, new) = mine.give(1, 1, OWNER, &theirs).unwrap();
+        assert_eq!(own(&planned, 1), Some(spell("spells", 1000)));
+        assert_eq!(new.stack.own_text(), planned.changed[0].own);
+        let (planned, [now_mine, now_theirs]) = mine.trade(&[1], 8, &theirs, &[2]).unwrap();
+        assert_eq!(own(&planned, 1), Some(spell("spells", 1000)));
+        assert_eq!(own(&planned, 2), Some(spell("spells", 5100)));
+        for (inventory, id, until) in [(now_mine, 2, 5100), (now_theirs, 1, 1000)] {
+            let item = &inventory.items()[0];
+            assert_eq!((item.id, inventory.items().len()), (id, 1));
+            let text = item.stack.own_text();
+            assert_eq!(text.as_deref(), Some(&*spell("spells", until)));
+        }
+
+        let position = crate::movement::Position::HOLTBURG;
+        let spot = Spot {
+            position,
+            since: 10.0,
+        };
+        let dropped = mine.clone().drop(1, spot).unwrap().0;
+        assert_eq!(own(&dropped, 1), Some(spell("clock_spells", 70_700)));
+        let lying = mine.after(&dropped, &[]).remove(0);
+        let mut finder = of(Vec::new(), None);
+        finder.count_down(40, 70_200.0);
+        finder.reach_for(lying, spot);
+        let taken = finder.put(1, 0, 0).unwrap().0;
+        assert_eq!(
+            taken.before[0].own, dropped.changed[0].own,
+            "as it's stored"
+        );
+        assert_eq!(own(&taken, 1), Some(spell("spells", 540)));
+
+        // It's the same in a chest, and in a corpse.
+        let mut fills = mine.clone();
+        let room = Capacity { items: 9, packs: 0 };
+        fills.reach_into(CHEST, &of(Vec::new(), None), Some(room));
+        let stored = fills.put(1, ELSEWHERE, 0).unwrap().0;
+        assert_eq!(own(&stored, 1), Some(spell("clock_spells", 70_700)));
+        for (now, left) in [(70_200.0, Some(540)), (70_700.0, None)] {
+            let chest = of(vec![shirt(1, &spell("clock_spells", 70_700))], None);
+            let mut finder = of(Vec::new(), None);
+            finder.count_down(40, now);
+            finder.reach_into(CHEST, &chest, Some(room));
+            let taken = finder.put(1, 0, 0).unwrap().0;
+            assert_eq!(own(&taken, 1), left.map(|until| spell("spells", until)));
+        }
+        let losses = Losses {
+            coins: 0,
+            items: vec![1],
+        };
+        let lost = mine.lose(&losses, CHEST).planned;
+        assert_eq!(own(&lost, 1), Some(spell("clock_spells", 70_700)));
+        // What ran out is gone, but nothing else about the item.
+        let late = of(vec![shirt(1, &spell("armor=9;spells", 5700))], Some(5700));
+        let given = late.give(1, 1, OWNER, &theirs).unwrap().0;
+        assert_eq!(own(&given, 1).as_deref(), Some("armor=9"));
+    }
+
     /// Only what's worn uses mana, so what's left is stored when that ends.
     #[test]
     fn a_worn_item_keeps_the_mana_that_is_left_when_it_goes() {
@@ -1890,7 +2059,7 @@ mod tests {
             (160, "mana=500", 500),
         ] {
             let (mut inventory, _) = Inventory::new(vec![helm(own)], &known);
-            inventory.count_mana(age);
+            inventory.count_down(age, 0.0);
             let worn = inventory.items()[0].clone();
             assert_eq!(worn.stack.mana(), Some((left, 1000)), "{own} at {age}");
             let off = inventory.put(7, 0, 0).unwrap().0;

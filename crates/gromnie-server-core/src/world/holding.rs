@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use asheron_rs::enums::{EquipMask, ParentLocation, Placement};
 
 use super::fights::Fight;
-use super::{Presence, Session, Sighting, State};
+use super::item_spells::OnItem;
+use super::{Delivery, Presence, Session, Sighting, State};
 use crate::armor::Armor;
 use crate::bows::Launcher;
 use crate::enchantments::WeaponAura;
@@ -97,9 +98,18 @@ fn held_by(
 
 impl Session {
     /// What the character has in its hands now.
-    fn still_held(&self) -> &[Item] {
+    pub(super) fn still_held(&self) -> &[Item] {
         let changing = self.changing.as_ref();
         changing.map_or(&self.held, |changing| &changing.held)
+    }
+
+    /// Something about an item changed, but not where it is.
+    pub(super) fn update_held(&mut self, item: &Item) {
+        let changing = self.changing.iter_mut().flat_map(|it| &mut it.held);
+        let held = self.held.iter_mut().chain(changing);
+        for held in held.filter(|held| held.id == item.id) {
+            held.stack = item.stack.clone();
+        }
     }
 
     /// The stance for these instead of what the character holds, how long it takes to stand like
@@ -142,6 +152,8 @@ impl State {
             let is_left = |id: &u32| gave.iter().all(|item| item.id != *id);
             session.armor.retain(|id, _| is_left(id));
             session.item_spells.retain(|id, _| is_left(id));
+            session.enchanted.retain(|id, _| is_left(id));
+            session.vestments.retain(is_left);
             if let Some(changing) = &mut session.changing {
                 changing.held.retain(|item| is_left(&item.id));
             }
@@ -228,6 +240,17 @@ impl Presence {
             items.any(|item| item.id == id && item.worn_in().is_some())
         };
         session.item_spells.retain(|id, _| is_worn(*id));
+        session.enchanted = left.iter().filter_map(OnItem::of).collect();
+        // The player hears next of what else came, and may have given it away again.
+        for (gave, came) in session.deliveries.iter().map(Delivery::changes) {
+            for item in gave {
+                session.enchanted.remove(&item.id);
+            }
+            session.enchanted.extend(came.iter().filter_map(OnItem::of));
+        }
+        let worn = left.iter().filter(|item| item.worn_in().is_some());
+        let vestments = worn.filter(|item| item.stack.definition.is_vestment());
+        session.vestments = vestments.map(|item| item.id).collect();
         let held: Vec<Item> = for_fights(&left).cloned().collect();
         if session.changing.is_some() {
             if places(&held) != places(&session.held) {

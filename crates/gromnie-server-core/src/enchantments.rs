@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use asheron_rs::enums::{DamageType, EnchantmentTypeFlags, PropertyFloat, PropertyInt};
 use serde::{Deserialize, Serialize};
 
+use crate::armor;
 use crate::experience::ATTRIBUTES_COUNT;
 use crate::skills::{MAGIC_DEFENSE, STRENGTH};
 use crate::spells::SpellRecord;
@@ -142,6 +143,26 @@ impl Change {
         self.is_of_number(PropertyInt::ResistLockpick)
     }
 
+    /// Whether it adds to what the armor of an item is multiplied by against this kind of damage.
+    pub(crate) fn is_of_item_factor(&self, kind: DamageType) -> bool {
+        let key = match kind {
+            DamageType::SLASHING => PropertyFloat::ArmorModVsSlash,
+            DamageType::PIERCING => PropertyFloat::ArmorModVsPierce,
+            DamageType::BLUDGEONING => PropertyFloat::ArmorModVsBludgeon,
+            DamageType::COLD => PropertyFloat::ArmorModVsCold,
+            DamageType::FIRE => PropertyFloat::ArmorModVsFire,
+            DamageType::ACID => PropertyFloat::ArmorModVsAcid,
+            DamageType::ELECTRIC => PropertyFloat::ArmorModVsElectric,
+            _ => return false,
+        };
+        self.is_of_factor(key)
+    }
+
+    /// Whether it changes how well an item protects whoever wears it.
+    pub(crate) fn is_of_protection(&self) -> bool {
+        self.is_of_item_armor() || armor::KINDS.iter().any(|it| self.is_of_item_factor(*it))
+    }
+
     fn is_of_number(&self, key: PropertyInt) -> bool {
         const NUMBER: EnchantmentTypeFlags = EnchantmentTypeFlags::INT
             .union(EnchantmentTypeFlags::SINGLE_STAT)
@@ -174,8 +195,11 @@ pub struct Enchantment {
     pub(crate) change: Change,
 }
 
+/// See `Enchantment::layer`.
+pub(crate) const FIRST_LAYER: u16 = 1;
+
 fn first_layer() -> u16 {
-    1
+    FIRST_LAYER
 }
 
 impl Enchantment {
@@ -191,6 +215,15 @@ impl Enchantment {
             until: Some(age.saturating_add(spell.lasts)),
             change: spell.change(),
         }
+    }
+
+    /// Whether it hasn't run out when the character has been played for `age` seconds, and can't
+    /// begin later than that. The clock may have been set back.
+    pub(crate) fn is_there(&self, age: u32) -> bool {
+        self.until.is_none_or(|until| {
+            let begun = until.saturating_sub(self.duration);
+            age < until && begun <= age.saturating_add(1)
+        })
     }
 
     /// A spell of an item that someone wears. It has no end of its own.
@@ -283,6 +316,20 @@ impl Enchantments {
         self.spells.iter().chain(&self.worn)
     }
 
+    /// What works on an item: the spells that someone cast on it, and those that it has itself.
+    pub(crate) fn of_item(cast: Vec<Enchantment>, own: Vec<Enchantment>) -> Self {
+        Self {
+            vitae: 0,
+            spells: cast,
+            worn: own,
+        }
+    }
+
+    /// Those that someone cast.
+    pub(crate) fn cast(&self) -> &[Enchantment] {
+        &self.spells
+    }
+
     pub(crate) fn worn(&self) -> &[Enchantment] {
         &self.worn
     }
@@ -350,15 +397,9 @@ impl Enchantments {
         self.spells.extract_if(.., has_ended).collect()
     }
 
-    /// Only those that haven't run out by then, and that can't begin later than that. The
-    /// clock may have been set back.
+    /// Only those for which `Enchantment::is_there` is true then.
     pub(crate) fn at(&self, age: u32) -> Self {
-        let is_there = |it: &&Enchantment| {
-            it.until.is_none_or(|until| {
-                let begun = until.saturating_sub(it.duration);
-                age < until && begun <= age.saturating_add(1)
-            })
-        };
+        let is_there = |it: &&Enchantment| it.is_there(age);
         Self {
             vitae: self.vitae,
             spells: self.spells.iter().filter(is_there).cloned().collect(),
@@ -416,6 +457,21 @@ impl Enchantments {
     pub(crate) fn lock(&self, resistance: u32) -> u32 {
         let changed = i64::from(resistance).saturating_add(self.sum(Change::is_of_lock));
         u32::try_from(changed.max(0)).unwrap_or(u32::MAX)
+    }
+
+    /// What they add to the level of an item's armor, or take from it.
+    pub(crate) fn item_armor(&self) -> i64 {
+        self.sum(Change::is_of_item_armor)
+    }
+
+    /// The same for what that's multiplied by against damage of this kind.
+    pub(crate) fn item_factor(&self, kind: DamageType) -> f32 {
+        self.total(|it| it.is_of_item_factor(kind))
+    }
+
+    /// The numbers of the spells that work, and aren't surpassed.
+    pub(crate) fn working_spells(&self) -> Vec<u16> {
+        self.working(|_| true).map(|it| it.spell).collect()
     }
 
     /// What they add to the armor everywhere, or take from it.

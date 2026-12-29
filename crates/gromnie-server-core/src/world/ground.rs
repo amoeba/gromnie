@@ -262,6 +262,12 @@ pub(super) struct Seen {
     shown: Shown,
 }
 
+impl Seen {
+    pub(super) fn shown(&self) -> &Shown {
+        &self.shown
+    }
+}
+
 pub(super) struct Changed {
     pub(super) gone: Vec<u32>,
     pub(super) new: Vec<(Item, Position)>,
@@ -345,6 +351,15 @@ impl Turn<'_> {
         }
         state.tell_near([spot.position; 2], None);
         drop(state);
+        *self.known = true;
+    }
+
+    /// The store has this item on the ground with another spell on it now. That's nothing that
+    /// clients see, so they aren't told about the item again.
+    pub(crate) fn finish_spell(mut self, item: Item) {
+        if let Some(lying) = self.world.lock().ground.items.get_mut(&item.id) {
+            lying.item = item;
+        }
         *self.known = true;
     }
 }
@@ -578,6 +593,13 @@ impl Presence {
     /// Where an item lies that the client was told about.
     pub(super) fn lying_in_sight(&self, state: &State, id: u32) -> Option<Spot> {
         self.lying(state, id).map(|lying| lying.spot)
+    }
+
+    /// An item on the ground that the client was told about, and where it lies.
+    pub(crate) fn lying_item(&self, id: u32) -> Option<(Item, Spot)> {
+        let state = self.world()?;
+        let lying = self.lying(&state, id)?;
+        Some((lying.item.clone(), lying.spot))
     }
 
     /// An item on the ground that the character can pick up, where it lies, and why
