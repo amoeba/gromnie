@@ -10,7 +10,10 @@ use common::allegiance::words;
 use common::items::*;
 use common::vendors::*;
 use common::*;
+use gromnie_server_core::items::NewItem;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
+use gromnie_server_core::store::Store;
 
 /// Foci of Strife
 const FOCUS: u32 = 15271;
@@ -46,6 +49,62 @@ async fn vendors_buy_what_players_have() {
     // It's gone, so it can't be sold again.
     let again = sell(&[(sack, 1)]);
     assert_eq!(refused(&test, &mut ari, again).await, FAILED);
+}
+
+/// He buys what monsters leave, for 0.9 times its own value, but no jewelry, gems or mana stones.
+#[tokio::test]
+async fn renald_buys_loot() {
+    let renald = temporary().into_iter().find(|it| it.id == 0x7A9B_4021);
+    let there = vendor();
+    let renald = NpcRecord {
+        cell: there.cell,
+        x: there.x,
+        y: there.y,
+        z: there.z,
+        ..renald.unwrap()
+    };
+    let test = Test::with_npcs(vec![renald.clone()]).await;
+    let worth = |class, value| {
+        let value = Some(value);
+        special(
+            class,
+            Values {
+                value,
+                ..Values::default()
+            },
+        )
+    };
+    let items = test
+        .fill(&[
+            worth(415, 2030),       // Chainmail Girth
+            worth(31769, 583),      // War Axe
+            NewItem::new(2596, 1),  // Doublet
+            NewItem::new(513, 1),   // Plain Lockpick
+            NewItem::new(9426, 1),  // Armor Diamond
+            NewItem::new(27331, 1), // Minor Mana Stone
+            NewItem::new(41513, 1), // Pathwarden Trinket
+        ])
+        .await;
+    let doublet = test.store.inner.item_definitions(&[2596]).await.unwrap();
+    let mut ari = test.play().await;
+    for item in &items[..4] {
+        ari.send(sell_to(renald.id, &[(*item, 1)])).await;
+    }
+    for item in &items[4..] {
+        let refusal = sell_to(renald.id, &[(*item, 1)]);
+        refused(&test, &mut ari, refusal).await;
+    }
+    let has = test.store.inner.list_items(test.ari).await.unwrap();
+    let kept = has.iter().filter(|it| it.class != PYREAL);
+    assert_eq!(
+        kept.map(|it| it.class).collect::<Vec<_>>(),
+        [9426, 27331, 41513]
+    );
+    let coins = has.iter().filter(|it| it.class == PYREAL);
+    let paid: u32 = coins.map(|it| it.amount).sum();
+    // Rounded down for each
+    let expected = 1827 + 524 + doublet[0].value * 9 / 10 + 180;
+    assert_eq!(paid, expected);
 }
 
 #[tokio::test]
