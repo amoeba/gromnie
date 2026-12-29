@@ -292,6 +292,14 @@ async fn a_server_can_be_set_up_again() {
         &table["site"]["url"],
         other["site"]["url"].as_str().unwrap(),
     );
+    // A site that doesn't know it has to ask it.
+    let config_file = server.dir.join("config.toml");
+    let changed = std::fs::read_to_string(&config_file).unwrap();
+    std::fs::write(&config_file, changed.replace(old.as_str().unwrap(), new)).unwrap();
+    let output = setup(&[]);
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(why.contains("stop it first"), "{why}");
+    std::fs::write(&config_file, changed).unwrap();
     drop(_running);
     let output = setup(&["--site", new]);
     let told = String::from_utf8(output.stdout).unwrap();

@@ -328,7 +328,15 @@ async fn list(
             }
         }
         // The site doesn't ask again, so the server can keep running.
-        Err(err) if err.kind() == ErrorKind::AddrInUse && was_there => answer.await,
+        Err(err) if err.kind() == ErrorKind::AddrInUse && was_there => {
+            answer.await.map_err(|why| {
+                format!(
+                    "{why}
+If the site has to ask your server again, stop it first: something is \
+                     using UDP port {port}"
+                )
+            })
+        }
         Err(err) if err.kind() == ErrorKind::AddrInUse => Err(format!(
             "Something is using UDP port {port}. If that's your server, stop it first"
         )),
