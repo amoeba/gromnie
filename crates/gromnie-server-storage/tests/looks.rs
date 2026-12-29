@@ -67,6 +67,22 @@ fn tables<const N: usize>(looks: [((u32, u32), LookTable); N]) -> Tables {
 }
 
 #[tokio::test]
+async fn stores_in_memory_can_take_the_tables_from_the_files() {
+    let dir = std::env::temp_dir().join(format!("gromnie-looks-copy-{}", std::process::id()));
+    let files = SqliteStore::open_file(&dir).unwrap();
+    files
+        .set_look_tables(&tables([((1, 1), table(1))]))
+        .unwrap();
+    drop(files);
+    let store = SqliteStore::in_memory_from(&dir).unwrap();
+    assert_eq!(store.look_table(1, 1).await.unwrap(), Some(table(1)));
+    let found = store.clothing(vec![9]).await.unwrap();
+    assert_eq!(found, [(9, clothing(2))].into());
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
 async fn importing_replaces_all_tables() {
     let store = SqliteStore::in_memory().unwrap();
     assert_eq!(store.look_table(1, 1).await.unwrap(), None);

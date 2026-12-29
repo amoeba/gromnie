@@ -12,6 +12,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - experiments/game-server/**
+      - '!crates/gromnie-server*/tests/**'
+      - '!**/*.md'
       - .github/workflows/deploy-server.yml
   workflow_dispatch:
 
