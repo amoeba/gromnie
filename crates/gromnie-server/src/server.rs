@@ -18,7 +18,7 @@ use gromnie_server_core::protocol::{
     MAX_C2S_PACKET_SIZE, Secret, parse_connect_response, parse_login_request,
 };
 use gromnie_server_core::store::Store;
-use gromnie_server_core::tickets::TicketChecker;
+use gromnie_server_core::tickets::Logins;
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -44,7 +44,7 @@ pub struct ServerArgs {
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     pub idle_timeout: Duration,
     pub passwords: Arc<Passwords>,
-    pub tickets: Option<Arc<TicketChecker>>,
+    pub logins: Logins,
 }
 
 enum ConnectionMsg {
@@ -98,7 +98,7 @@ struct ConnectionCtx {
     idle_timeout: Duration,
     world: Arc<World>,
     passwords: Arc<Passwords>,
-    tickets: Option<Arc<TicketChecker>>,
+    logins: Logins,
 }
 
 impl ConnectionCtx {
@@ -158,7 +158,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         log_fn,
         idle_timeout,
         passwords,
-        tickets,
+        logins,
     } = args;
 
     let bind = format!("{host}:{port}");
@@ -180,7 +180,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         idle_timeout,
         world: world.clone(),
         passwords: passwords.clone(),
-        tickets: tickets.clone(),
+        logins: logins.clone(),
     };
 
     // A host can have more than one UDP client connected at once (for example,
@@ -328,10 +328,8 @@ async fn connection_task(
     )
     .with_cookie(cookie)
     .with_world(ctx.world.clone())
-    .with_passwords(ctx.passwords.clone());
-    if let Some(tickets) = ctx.tickets.clone() {
-        conn = conn.with_tickets(tickets);
-    }
+    .with_passwords(ctx.passwords.clone())
+    .with_logins(ctx.logins.clone());
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
     // Where the last datagram that's surely from the client came from, and which
     // port it was for.
@@ -549,7 +547,7 @@ mod tests {
             idle_timeout,
             world: Arc::new(World::new()),
             passwords: Arc::new(hash_in_background()),
-            tickets: None,
+            logins: Logins::default(),
         }
     }
 

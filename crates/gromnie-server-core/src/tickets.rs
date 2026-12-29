@@ -4,13 +4,21 @@
 //! them with its private key, and the server only has the public one. So the server doesn't
 //! have to ask anybody, and nobody can make tickets with what's on it.
 //!
+//! A ticket says who someone is, by their DID, and which account they asked for. Whether
+//! that's theirs is up to the server, see `links`.
+//!
 //! A ticket is base64url, without padding, of all this:
 //!   version (1 byte) | when it expires (8, big-endian Unix time in seconds) | id (16 random
-//!   bytes) | server (length in 1 byte, UTF-8) | account (the same) | Ed25519 signature (64)
+//!   bytes) | server (length in 1 byte, UTF-8) | account (the same) | DID (the same) |
+//!   Ed25519 signature (64)
 //! The signature is of `CONTEXT` and everything before it.
+
+use std::sync::Arc;
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
+use crate::links::check_did;
 
 /// Keeps a signature for something else from counting as a ticket.
 const CONTEXT: &[u8] = b"gromnie login ticket\0";
@@ -27,30 +35,37 @@ pub struct Ticket {
     id: [u8; ID_BYTES],
     server: String,
     account: String,
+    did: String,
     expires: u64,
 }
 
 impl Ticket {
-    /// Let someone log in to `account` on `server` once, until `expires`, in seconds since
+    /// Let `did` log in to `account` on `server` once, until `expires`, in seconds since
     /// 1970.
-    pub fn new(server: &str, account: &str, expires: u64) -> Result<Self, String> {
+    pub fn new(server: &str, account: &str, did: &str, expires: u64) -> Result<Self, String> {
         for (what, name) in [("server", server), ("account", account)] {
             if name.is_empty() || name.len() > usize::from(u8::MAX) {
                 return Err(format!("the {what}'s name needs 1 to {} bytes", u8::MAX));
             }
         }
+        check_did(did)?;
         let mut id = [0; ID_BYTES];
         getrandom::fill(&mut id).map_err(|err| format!("no random numbers: {err}"))?;
         Ok(Self {
             id,
             server: server.into(),
             account: account.into(),
+            did: did.into(),
             expires,
         })
     }
 
     pub fn account(&self) -> &str {
         &self.account
+    }
+
+    pub(crate) fn did(&self) -> &str {
+        &self.did
     }
 
     /// Different for each ticket.
@@ -67,7 +82,7 @@ impl Ticket {
         let mut bytes = vec![VERSION];
         bytes.extend(self.expires.to_be_bytes());
         bytes.extend(self.id);
-        for name in [&self.server, &self.account] {
+        for name in [&self.server, &self.account, &self.did] {
             bytes.push(u8::try_from(name.len()).ok()?);
             bytes.extend(name.as_bytes());
         }
@@ -83,10 +98,13 @@ impl Ticket {
         let (id, rest) = rest.split_first_chunk()?;
         let (server, rest) = split_name(rest)?;
         let (account, rest) = split_name(rest)?;
+        let (did, rest) = split_name(rest)?;
+        check_did(&did).ok()?;
         rest.is_empty().then_some(Self {
             id: *id,
             server,
             account,
+            did,
             expires: u64::from_be_bytes(*expires),
         })
     }
@@ -102,7 +120,8 @@ fn signed(ticket: &[u8]) -> Vec<u8> {
     [CONTEXT, ticket].concat()
 }
 
-/// The private key that signs tickets. Whoever has it can log in to any account.
+/// The private key that signs tickets. Whoever has it can log in to any account
+/// that's linked to an identity.
 pub struct TicketKey(SigningKey);
 
 impl TicketKey {
@@ -164,37 +183,63 @@ impl BadTicket {
     }
 }
 
+/// What a server lets people log in with.
+#[derive(Clone)]
+pub struct Logins {
+    pub passwords: bool,
+    pub tickets: Option<Arc<TicketChecker>>,
+}
+
+impl Default for Logins {
+    fn default() -> Self {
+        Self {
+            passwords: true,
+            tickets: None,
+        }
+    }
+}
+
 /// Checks tickets for a server.
 pub struct TicketChecker {
     server: String,
-    key: VerifyingKey,
+    keys: Vec<VerifyingKey>,
 }
 
 impl TicketChecker {
-    /// `server` is the name that the tickets have for this one, and `key` the public key of
-    /// whoever makes them.
-    pub fn new(server: &str, key: &str) -> Result<Self, String> {
+    /// `server` is the name that the tickets have for this one, and `keys` the public keys of
+    /// whoever makes them. More than one lets them change theirs while people log in.
+    pub fn new<T: AsRef<str>>(
+        server: &str,
+        keys: impl IntoIterator<Item = T>,
+    ) -> Result<Self, String> {
         if server.is_empty() {
             return Err("the server needs a name for tickets".into());
         }
-        let key = decode_key(key).and_then(|key| VerifyingKey::from_bytes(&key).ok());
-        // With a weak key, others could make tickets.
-        let key = key.filter(|key| !key.is_weak());
+        let read = |key: T| {
+            let key = VerifyingKey::from_bytes(&decode_key(key.as_ref())?).ok()?;
+            // With a weak key, others could make tickets.
+            (!key.is_weak()).then_some(key)
+        };
+        let keys: Option<Vec<_>> = keys.into_iter().map(read).collect();
+        let keys = keys.filter(|keys| !keys.is_empty());
         Ok(Self {
             server: server.into(),
-            key: key.ok_or("that's no public key for tickets")?,
+            keys: keys.ok_or("that's no public key for tickets")?,
         })
     }
 
-    /// Check everything but whether the ticket was used before. `account` is what the
+    /// Check everything but whether the ticket was used before, and whether the account is
+    /// theirs. `account` is what the
     /// client calls the account. That can be in lowercase, so use the ticket's.
     pub(crate) fn check(&self, ticket: &str, account: &str, now: f64) -> Result<Ticket, BadTicket> {
         let bytes = Base64UrlUnpadded::decode_vec(ticket).map_err(|_| BadTicket::Malformed)?;
         let (bytes, signature) = bytes.split_last_chunk().ok_or(BadTicket::Malformed)?;
         let ticket = Ticket::from_bytes(bytes).ok_or(BadTicket::Malformed)?;
-        self.key
-            .verify_strict(&signed(bytes), &Signature::from_bytes(signature))
-            .map_err(|_| BadTicket::WrongSignature)?;
+        let (signed, signature) = (signed(bytes), Signature::from_bytes(signature));
+        let made_with = |key: &VerifyingKey| key.verify_strict(&signed, &signature).is_ok();
+        if !self.keys.iter().any(made_with) {
+            return Err(BadTicket::WrongSignature);
+        }
         if ticket.server != self.server {
             return Err(BadTicket::OtherServer);
         }
@@ -215,16 +260,17 @@ impl TicketChecker {
 mod tests {
     use super::*;
 
+    const DID: &str = "did:web:bob.example.org";
     const NOW: f64 = 1_700_000_000.0;
 
     fn ticket(server: &str, account: &str, seconds: u64) -> Ticket {
-        Ticket::new(server, account, NOW as u64 + seconds).unwrap()
+        Ticket::new(server, account, DID, NOW as u64 + seconds).unwrap()
     }
 
     #[test]
     fn says_why_a_ticket_does_not_count() {
         let key = TicketKey::generate().unwrap();
-        let checker = TicketChecker::new("here", &key.public()).unwrap();
+        let checker = TicketChecker::new("here", [key.public()]).unwrap();
         let check = |ticket: &Ticket| checker.check(&key.sign(ticket).unwrap(), "bob", NOW);
 
         for account in ["bob", "Bob"] {
@@ -249,7 +295,7 @@ mod tests {
     #[test]
     fn every_byte_counts() {
         let key = TicketKey::generate().unwrap();
-        let checker = TicketChecker::new("here", &key.public()).unwrap();
+        let checker = TicketChecker::new("here", [key.public()]).unwrap();
         let good = key.sign(&ticket("here", "bob", 60)).unwrap();
         let bytes = Base64UrlUnpadded::decode_vec(&good).unwrap();
         for at in 0..bytes.len() {
@@ -266,6 +312,19 @@ mod tests {
         }
     }
 
+    /// For a while, tickets come with both.
+    #[test]
+    fn keys_can_be_replaced() {
+        let [old, new, other] = [(); 3].map(|()| TicketKey::generate().unwrap());
+        let checker = TicketChecker::new("here", [old.public(), new.public()]).unwrap();
+        let ticket = ticket("here", "bob", 60);
+        let check = |key: &TicketKey| checker.check(&key.sign(&ticket).unwrap(), "bob", NOW);
+        assert!(check(&old).is_ok() && check(&new).is_ok());
+        assert_eq!(check(&other), Err(BadTicket::WrongSignature));
+        assert!(TicketChecker::new("here", [&old.public(), "x"]).is_err());
+        assert!(TicketChecker::new("here", [""; 0]).is_err());
+    }
+
     /// Whoever else makes tickets has to make the same.
     #[test]
     fn the_format_stays_the_same() {
@@ -274,13 +333,14 @@ mod tests {
             id: [2; ID_BYTES],
             server: "here".into(),
             account: "bob".into(),
+            did: DID.into(),
             expires: 1_700_000_060,
         };
         let signed = key.sign(&ticket).unwrap();
         let bytes = Base64UrlUnpadded::decode_vec(&signed).unwrap();
-        let start = b"\x01\0\0\0\0\x65\x53\xf1\x3c\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x04here\x03bob";
+        let start = b"\x01\0\0\0\0\x65\x53\xf1\x3c\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x04here\x03bob\x17did:web:bob.example.org";
         assert_eq!(bytes[..bytes.len() - 64], start[..]);
-        let checker = TicketChecker::new("here", &key.public()).unwrap();
+        let checker = TicketChecker::new("here", [key.public()]).unwrap();
         assert_eq!(checker.check(&signed, "bob", NOW), Ok(ticket));
     }
 
@@ -292,19 +352,20 @@ mod tests {
         assert_ne!(TicketKey::generate().unwrap().public(), key.public());
         for wrong in ["", "x", "AQEB"] {
             assert!(TicketKey::from_secret(wrong).is_err());
-            assert!(TicketChecker::new("here", wrong).is_err());
+            assert!(TicketChecker::new("here", [wrong]).is_err());
         }
         // The key of a point that anyone can sign for
         let weak = Base64UrlUnpadded::encode_string(&[0; 32]);
-        assert!(TicketChecker::new("here", &weak).is_err());
-        assert!(TicketChecker::new("", &key.public()).is_err());
+        assert!(TicketChecker::new("here", [&weak]).is_err());
+        assert!(TicketChecker::new("", [key.public()]).is_err());
     }
 
     #[test]
     fn names_have_to_fit() {
-        assert!(Ticket::new("", "bob", 1).is_err());
-        assert!(Ticket::new("here", "", 1).is_err());
-        assert!(Ticket::new("here", &"a".repeat(256), 1).is_err());
-        assert!(Ticket::new("here", &"a".repeat(255), 1).is_ok());
+        assert!(Ticket::new("", "bob", DID, 1).is_err());
+        assert!(Ticket::new("here", "", DID, 1).is_err());
+        assert!(Ticket::new("here", &"a".repeat(256), DID, 1).is_err());
+        assert!(Ticket::new("here", &"a".repeat(255), DID, 1).is_ok());
+        assert!(Ticket::new("here", "bob", "bob.example.org", 1).is_err());
     }
 }
