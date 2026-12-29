@@ -109,7 +109,8 @@ messages of Wearing and holding items. Item requirements also use `InventoryGetA
 contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Gems that cast a
 spell use `InventoryUseEvent`, `ItemUseDone`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`,
 `CommunicationTextboxString`, `CommunicationTransientString`, `EffectsPlayScriptType`,
-`EffectsSoundEvent`, and `LoginPlayerDescription` for cooldowns that aren't over. Food and drink
+`EffectsSoundEvent`, `LoginPlayerDescription` for cooldowns that aren't over, and the messages of
+Carrying items for gems that are used up. Food and drink
 uses those of items that give a contract too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and
 `QualitiesPrivateUpdateAttribute2ndLevel`. Healing kits use `InventoryUseWithTargetEvent`,

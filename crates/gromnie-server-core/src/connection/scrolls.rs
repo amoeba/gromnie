@@ -128,7 +128,12 @@ impl Connection {
             return Ok(outputs);
         }
         let used = self.use_up(&locks, scroll, &inventory, [&old, &stats], None);
-        let UsedUp { mut outputs, items } = used.await.ok_or(failed)?;
+        let used = used.await.ok_or(failed)?;
+        let burden = self.build_new_burden(&used);
+        let UsedUp {
+            mut outputs, items, ..
+        } = used;
+        outputs.extend(burden);
         let (id, name) = self.actor_identity();
         self.log(&format!("LEARNED {} by {name} ({id})", spell.name));
         let update = encode_message(&MagicUpdateSpell {

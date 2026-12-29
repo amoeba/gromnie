@@ -611,8 +611,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         .map(|it| it.id)
         // Acid Stream II, Shock Wave II and Drain Stamina Other I, which only monsters cast so far
         .filter(|id| ![59, 65, 1249].contains(id))
-        // Blackmoor's Favor, which only a gem casts
-        .filter(|id| *id != 3811)
+        // Those that only gems cast
+        .filter(|id| ![2393, 2400, 3811].contains(id))
         // Only the operator gives those from level V on, and nothing teaches Incantation of Imperil
         // Other.
         .filter(|id| *id != 4312 && !HARDER.iter().any(|it| it.1 == *id && it.2 >= 200))

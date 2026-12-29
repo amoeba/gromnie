@@ -242,12 +242,17 @@ fn nothing(target: u32) -> ItemSetAppraiseInfo {
     }
 }
 
-fn creature_type(heritage: u32) -> CreatureType {
+/// Whether someone of this heritage is an Olthoi.
+pub(super) fn is_olthoi(heritage: u32) -> bool {
     const OLTHOI: [u32; 2] = [
         HeritageGroup::Olthoi as u32,
         HeritageGroup::OlthoiAcid as u32,
     ];
-    if OLTHOI.contains(&heritage) {
+    OLTHOI.contains(&heritage)
+}
+
+fn creature_type(heritage: u32) -> CreatureType {
+    if is_olthoi(heritage) {
         CreatureType::Olthoi
     } else {
         CreatureType::Human // Also for the other heritages that aren't

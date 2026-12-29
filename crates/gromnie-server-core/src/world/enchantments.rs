@@ -131,6 +131,14 @@ impl Presence {
         details.time_until(now, details.stats.enchantments.next_end()?)
     }
 
+    /// The character's heritage, or 0 if it isn't in the world.
+    pub(crate) fn heritage(&self) -> u32 {
+        let state = self.world();
+        let state = state.as_ref();
+        let session = state.and_then(|it| it.sessions.get(&self.character));
+        session.map_or(0, |it| it.avatar.appearance.setup.heritage_group)
+    }
+
     /// How many seconds are left of this cooldown. `None` if it's over.
     pub(crate) fn cooldown_left(&self, now: f64, cooldown: u16) -> Option<f64> {
         let state = self.world()?;

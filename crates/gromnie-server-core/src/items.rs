@@ -290,6 +290,7 @@ impl Stack {
         }
         let max = self.definition.max_mana?;
         let left = self.own.as_ref().and_then(|own| own.values().mana);
+        let left = left.or(self.definition.mana);
         Some((left.unwrap_or(max).min(max), max))
     }
 

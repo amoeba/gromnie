@@ -163,7 +163,7 @@ pub(crate) const LAST_EFFECT: u32 = SpellEffect::HarmItem as u32;
 /// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
-/// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
+/// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpYellow`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
 /// `EnchantUpOrange`, `EnchantUpYellow`, `EnchantUpGreen`, `EnchantUpPurple`,
 /// `EnchantDownOrange`, `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red`,
 /// `SwapHealth_Yellow_To_Blue`, `EnchantUpWhite`, `EnchantDownRed`, `EnchantDownYellow` and
@@ -185,6 +185,7 @@ const REGENERATION_UP_RED: u32 = 0x25;
 const REGENERATION_DOWN_RED: u32 = 0x26;
 const SHIELD_UP_RED: u32 = 0x2B;
 const SHIELD_DOWN_RED: u32 = 0x2C;
+const SHIELD_UP_YELLOW: u32 = 0x2F;
 const SHIELD_UP_GREY: u32 = 0x37;
 const SHIELD_DOWN_GREY: u32 = 0x38;
 const ENCHANT_UP_RED: u32 = 0x39;
@@ -560,7 +561,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 93] {
+pub fn temporary() -> [SpellRecord; 95] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -661,6 +662,8 @@ pub fn temporary() -> [SpellRecord; 93] {
         (36, "Blood Loather I", Item, Trained),
         (1606, "Lure Blade I", Item, Trained),
         (3811, "Blackmoor’s Favor", Life, Trained),
+        (2393, "Force Armor", Life, Trained),
+        (2400, "Slashing Shield", Life, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -1145,6 +1148,34 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 .bits(),
             stat_key: PropertyFloat::GlobalXpMod as u32,
             points: 0.04,
+            ..spell
+        },
+        // Only gems cast these two. They have no gesture, so no player can.
+        2393 => SpellRecord {
+            effect: EnchantSelf as u32,
+            scarab: 3,
+            script: SHIELD_UP_GREY,
+            power: 100,
+            category: SpellCategory::ArmorRaising as u16,
+            lasts: 1800,
+            stat: (EnchantmentTypeFlags::BODY_ARMOR_VALUE
+                | EnchantmentTypeFlags::MULTIPLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            points: 75.0,
+            ..spell
+        },
+        2400 => SpellRecord {
+            effect: EnchantSelf as u32,
+            scarab: 3,
+            script: SHIELD_UP_YELLOW,
+            power: 100,
+            category: SpellCategory::SlashProtection as u16,
+            lasts: 1800,
+            stat: (MULTIPLIES | EnchantmentTypeFlags::BENEFICIAL).bits(),
+            stat_key: PropertyFloat::ResistSlash as u32,
+            points: 0.67,
             ..spell
         },
         // Only gems cast it, so it has no scarab here. What it does is from the captures.
@@ -1899,7 +1930,13 @@ mod tests {
     }
 
     #[test]
-    fn only_gems_cast_blackmoors_favor() {
+    fn only_gems_cast_some_spells() {
+        for id in [2393, 2400] {
+            let of_gem = spell(id);
+            assert_eq!(of_gem.does(), Some(SpellEffect::EnchantSelf));
+            assert_eq!((of_gem.effect(), of_gem.place), (None, 0));
+            assert_eq!(of_gem.intensity(), 0.4);
+        }
         let favor = spell(3811);
         assert_eq!(favor.does(), Some(SpellEffect::EnchantSelf));
         assert_eq!((favor.effect(), favor.place), (None, 0));

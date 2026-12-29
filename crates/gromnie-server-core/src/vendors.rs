@@ -251,7 +251,23 @@ pub(crate) const ITEM_IV: [u32; 4] = [
     20622, // Scroll of Summon Secondary Portal I
 ];
 
-/// The shop of one of them, who sells `goods`. All of them had these terms, whenever their
+/// What Novedion the Gem Seller sells, on the terms that he had in all 32 captured windows. He
+/// also had seven more such gems, for other kinds of protection, and the orb Benevolent Calm.
+pub(crate) fn gem_seller() -> ShopRecord {
+    ShopRecord {
+        kinds: ItemType::GEM.bits(),
+        min_value: 0,
+        max_value: 25_000,
+        buy_rate: 0.9,
+        sell_rate: 1.35,
+        goods: vec![
+            9426, // Armor Diamond
+            9432, // Sharp Topaz
+        ],
+    }
+}
+
+/// The shop of one of the scriveners, who sells `goods`. All of them had these terms, whenever their
 /// windows opened in the captures. A scroll of level I is worth 1 pyreal, so it costs 50.
 pub(crate) fn scrivener(goods: &[u32]) -> ShopRecord {
     ShopRecord {

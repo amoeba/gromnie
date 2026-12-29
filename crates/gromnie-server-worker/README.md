@@ -161,12 +161,12 @@ can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
 (30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), 21 training weapons for one hand: Dirk (12739), Battle Axe (12740), Cestus (12742), Stick (12743), Mace (12744), Trident (12745), Ken (12747), Tungi (45533), Hand Axe (45534), Knife (45537), Dagger (45538), Dabus (45541), Club (45542), Budiaq (45545), Spear (45546), Bastone (45549), Staff (45550), Short Sword (45553), Broad Sword (45554), Handwraps (45557), Knuckles (45558), Round Shield (93), Viamont Toast (4745), Letter From Home (30985 to 30988, 43018 and 43019), Olthoi Fibrous Healing Tissue (43701) and Acidic Infusion (43634), which Olthoi start with, the clothes that new characters can choose, whose classes are in `crates/gromnie-server-core/src/items/definitions.rs`, Hieromancer's Orb (9064), Searing Orb (27881), four that need a skill, an attribute or a level: Lugian Axe (540), Jaleh's Chain Shirt (24174), Renegade Hauberk (27453) and Greater Celdon Shadow Girth (14838), Lead Scarab (691), Iron Scarab (689), Copper Scarab (686), Silver Scarab (688), Gold Scarab (687), Pyreal Scarab (690), Platinum Scarab (8897), Mana Scarab (37155) and Prismatic Taper (20631), the scrolls Scroll of Lifestone Recall (2903), Scroll of Lifestone Tie (20618), Scroll of Portal Recall (1564), Scroll of Primary Portal Tie (1565), Scroll of Secondary Portal Tie (20619), Scroll of Primary Portal Recall (20620), Scroll of Secondary Portal Recall (20621), Scroll of Summon Primary Portal I (2904), Scroll of Summon Secondary Portal I (20622), Scroll of Harm Other (1554), Scroll of Heal Self (1556), Scroll of Armor Other (1549), Scroll of Heal Other (1555), Scroll of Invulnerability Other (1584), Scroll of Imperil Other (1778), Scroll of Armor Self (1550), Scroll of Fire Protection Self (1577), Scroll of Fire Vulnerability Other (1578), Scroll of Fester Other (1857), Scroll of Regenerate Self (1658), Scroll of Drain Health Other I (1859), Scroll of Focus Self (1776), Scroll of Weakness Other (1559), Scroll of Magic Yield Other (3725), Scroll of Willpower Self (1837), Scroll of Invulnerability Self (1585), Aura of Blood Drinker Self (1588), Aura of Heartseeker Self (1885), Aura of Defender Self (1880), Aura of Swift Killer Self (1895), Aura of Hermetic Link Self (1896), Aura of Spirit Drinker Self (28002), Scroll of Blade Bane (1552), Scroll of Impenetrability (1887), Scroll of Blood Loather (1589), Scroll of Brittlemail (1879), Scroll of Lure Blade (1891), Scroll of Strengthen Lock (1894), Scroll of Weaken Lock (1898), Scroll of Weaken Lock VI (2902), Scroll of Revitalize Self (1785), Scroll of Health to Mana Self (1862), Scroll of Stamina to Health Self (1872), Scroll of Stamina to Mana Self (1874), Scroll of Acid Stream (1638), Scroll of Flame Bolt (1569), Scroll of Flame Streak (8920), Scroll of Flame Arc I (21302), Scroll of Force Bolt (1639), Scroll of Frost Bolt (1573), Scroll of Lightning Bolt (1640), Scroll of Shock Wave (1641) and Scroll of Whirling Blade (1642), those of Aura of Blood Drinker Self II to IV (2782 to 2784), those of Flame Bolt II to VI (5998 to 6002), Scroll of Ilservian's Flame (20440), Inscription of Flame Bolt (37777), those of Focus Self II to VI (1782, 1783 and 2679 to 2681), Scroll of Inner Calm (20241) and Inscription of Focus Self (37787), those of Imperil Other II to VI (2702 to 2706), Scroll of Gossamer Flesh (20246), those of Summon Primary Portal II and III (2905 and 2906) and Summon Secondary Portal II and III (20623 and 20624), and three that give a contract to whoever uses them: Contract for Drudge
 Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
 (44907, spelled as in retail), a fourth one, Contract for Golem Hunters: Mud Golem Sludge
-Lord (51222), what Aun Akuarea gives: Mudslinger Title Token (27273) and Tasty Pudding (27260), and what's for newcomers: Pathwarden Token (33613), Pathwarden
+Lord (51222), what Aun Akuarea gives: Mudslinger Title Token (27273) and Tasty Pudding (27260), three gems that cast a spell on whoever uses them: Blackmoor's Favor (31000), Armor Diamond (9426) and Sharp Topaz (9432), and what's for newcomers: Pathwarden Token (33613), Pathwarden
 Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
 Pathwarden Sollerets (33605), Pathwarden Gauntlets (33606), Pathwarden Helm (33607),
 Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, 10 Tasty Puddings, or 100 of any other
 food, potion, ingredient or token;
-sacks, books, baking pans, healing kits, scrolls, contracts and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
+sacks, books, baking pans, healing kits, scrolls, contracts, those three gems and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.
@@ -174,7 +174,8 @@ server, it's
 One item can also differ from others of its class: put that in its `own_values`, such as
 `value=697;armor=87;material=57;workmanship=4`. It can have any of those and `damage`, all
 whole numbers. `material` is retail's number for it, such as 57 for brass. `mana` is how much
-mana it has left, if its definition has a `max_mana`: without it, the item has all of it.
+mana it has left, if its definition has a `max_mana`: without it, the item has
+as much as a new one.
 `since` is how many seconds the character had been played when it had that much. Only items that
 someone wears have that, while their spells use mana, so to change the mana of such an item, have
 the character take it off first.
@@ -186,7 +187,7 @@ see an item whose `own_values` make no sense, but keep it.
 
 In `item_definitions`, `spells` has the numbers of an item's spells, with spaces between
 them: `1482 1328`. `spellcraft` and `difficulty` are how strong they are and how much Arcane
-Lore they need, `max_mana` is how much mana a new item has, or how much a mana charge gives (a `kind` with 0x80000), and `mana_rate` how much of it
+Lore they need, `max_mana` is how much mana the item can have, or how much a mana charge gives (a `kind` with 0x80000), `mana` how much a new one has, if that's less, and `mana_rate` how much of it
 they use each second. When a player puts the item on, those spells work that make its armor
 better or change an attribute of the player: such a spell has to be in `spells`, with 28
 (`ArmorLevel`) as its `stat_key`, or the number of the attribute. Players only see the others so
@@ -440,8 +441,8 @@ characters shouldn't get it, set `place` to 0 as well, as a deleted row comes ba
 
 Players also learn a spell from an item whose `spell` in `item_definitions` is its
 number. That uses the item up. If the item's `kind` is 2048, it's a gem, which casts the spell on
-whoever uses it instead. So far, that only works if its `unlimited_use` is 1, so that it isn't
-used up, and the spell's `effect` is 5. Either way, the spell has to be in `spells`. Such a
+whoever uses it instead. That uses it up too, unless its `unlimited_use` is 1. So far, it only
+works if the spell's `effect` is 5. Either way, the spell has to be in `spells`. Such a
 gem with a `cooldown_id` and a `cooldown` can't be used again for that many seconds, and neither can
 others with the same `cooldown_id`. For other items, these two don't do anything yet, although
 clients show them.

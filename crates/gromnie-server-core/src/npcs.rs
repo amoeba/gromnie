@@ -160,7 +160,7 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 21] {
+pub fn temporary() -> [NpcRecord; 22] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -534,6 +534,26 @@ pub fn temporary() -> [NpcRecord; 21] {
         ])),
         ..item_and_war.clone()
     };
+    let novedion = NpcRecord {
+        id: 0x7A9B_404E,
+        class: 9423,
+        name: "Novedion the Gem Seller".into(),
+        template: "Gem Seller".into(),
+        heritage: 0,
+        gender: 0,
+        level: 42,
+        health: 195,
+        greeting: "Greetings.  I and my two brothers have been sent to some of the Isparian Arrival points to offer our fine wares.  While many Isparians have only dealt with our less refined cousins, the Tukal smiths are masters of many arts.  These particular gems have been crafted by some of our finest master gem crafters and imbued with helpful magics which I am sure will be useful to the Isparian adventurer.   I also am selling Benevolent Calm, a necessary ingredient to fashion the Staff of Clarity.".into(),
+        cell: 0xA9B4_002A,
+        x: 124.794,
+        y: 31.5153,
+        z: 94.01,
+        qw: -0.090662,
+        qz: -0.995882,
+        looks: npc_looks::novedion(),
+        shop: Some(vendors::gem_seller()),
+        emotes: vec![],
+    };
     [
         greeter,
         flinrala,
@@ -556,6 +576,7 @@ pub fn temporary() -> [NpcRecord; 21] {
         scrivener_of_war,
         scrivener_of_life,
         scrivener_of_creature,
+        novedion,
     ]
 }
 
