@@ -1143,7 +1143,7 @@ mod tests {
     const SHIRT: u32 = 130;
 
     fn has(items: &Items) -> Inventory {
-        let (inventory, wrong) = Inventory::new(items.list(OWNER), &by_class(temporary().into()));
+        let (inventory, wrong) = Inventory::new(items.list(OWNER), &by_class(temporary()));
         assert_eq!(wrong, []);
         inventory
     }
@@ -1173,7 +1173,7 @@ mod tests {
 
     /// What the character has, who reaches for the first item of the container.
     fn reaches(items: &Items, chest: u32) -> (Inventory, u32) {
-        let (contents, _) = Inventory::new(items.list(chest), &by_class(temporary().into()));
+        let (contents, _) = Inventory::new(items.list(chest), &by_class(temporary()));
         let (id, mut inventory) = (contents.items()[0].id, has(items));
         inventory.reach_into(chest, &contents, None);
         (inventory, id)
@@ -1332,7 +1332,7 @@ mod tests {
         let mut done = [0; 3];
         let (mut most_nested, mut full_packs) = (0, 0);
         for _ in 0..5_000 {
-            let (contents, _) = Inventory::new(items.list(CHEST), &by_class(temporary().into()));
+            let (contents, _) = Inventory::new(items.list(CHEST), &by_class(temporary()));
             let mut inventory = has(&items);
             inventory.reach_into(CHEST, &contents, Some(room));
             let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
@@ -1372,7 +1372,7 @@ mod tests {
             assert_eq!(there, stored.iter().map(known).collect::<Vec<_>>());
             // Everything is where it can be found, for both.
             for owner in [OWNER, CHEST] {
-                let (_, wrong) = Inventory::new(items.list(owner), &by_class(temporary().into()));
+                let (_, wrong) = Inventory::new(items.list(owner), &by_class(temporary()));
                 assert_eq!(wrong, []);
             }
             let own = inventory.after(&planned, &moved.new_ids);
@@ -1481,7 +1481,7 @@ mod tests {
         for step in 0..3 {
             let mut inventory = has(&items);
             for row in items.on_ground() {
-                let (item, spot) = row.item(&by_class(temporary().into())).unwrap();
+                let (item, spot) = row.item(&by_class(temporary())).unwrap();
                 inventory.reach_for(item, spot);
             }
             let apples = inventory.items()[0].id;
@@ -1521,7 +1521,7 @@ mod tests {
     fn no_swaps_lose_or_create_anything() {
         const OTHER: u32 = 8;
         let mut items = Items::default();
-        let definitions = by_class(temporary().into());
+        let definitions = by_class(temporary());
         let of = |items: &Items, id| Inventory::new(items.list(id), &definitions).0;
         for (owner, packs) in [(OWNER, 6), (OTHER, 3)] {
             for _ in 0..packs {
@@ -1586,7 +1586,7 @@ mod tests {
         let mut theirs = Items::default();
         theirs.give(8, stack(SACK, 1)).unwrap();
         theirs.give(8, stack(BREAD, 1)).unwrap();
-        let definitions = by_class(temporary().into());
+        let definitions = by_class(temporary());
         let records = theirs.list(8).into_iter().map(|record| ItemRecord {
             id: record.id + 1000,
             ..record
@@ -1610,7 +1610,7 @@ mod tests {
             uses: None,
             own: None,
         };
-        let definitions = by_class(temporary().into());
+        let definitions = by_class(temporary());
         let of = |records| Inventory::new(records, &definitions).0;
         let mine = of(vec![
             record(1, SACK, 0),
@@ -1696,7 +1696,7 @@ mod tests {
             record(17, APPLE, 12),
         ];
         let all = [vec![inside, sack, inner.clone(), apple], wrong.to_vec()].concat();
-        let (inventory, left_out) = Inventory::new(all.clone(), &by_class(temporary().into()));
+        let (inventory, left_out) = Inventory::new(all.clone(), &by_class(temporary()));
         let ids: Vec<u32> = inventory.items().iter().map(|item| item.id).collect();
         assert_eq!(ids, [11, 13, 14]);
         assert_eq!(left_out, [vec![inner], wrong.to_vec()].concat());
@@ -1769,7 +1769,7 @@ mod tests {
             uses: Some(units),
             own: own.clone(),
         };
-        let known = by_class(temporary().into());
+        let known = by_class(temporary());
         let (inventory, _) = Inventory::new(vec![bag(1, 2), bag(2, 3)], &known);
         let names = |items: &[Item]| {
             let mut items: Vec<_> = items.iter().collect();
@@ -1793,7 +1793,7 @@ mod tests {
             value: Some(1),
             ..Values::default()
         });
-        let known = by_class(temporary().into());
+        let known = by_class(temporary());
         for (own, class) in [
             ("", DAGGER),
             ("7", DAGGER),
@@ -1907,7 +1907,7 @@ mod tests {
         };
         let mut all = vec![record(1, SACK, 0), record(2, APPLE, 0)];
         all.extend((10..33).map(|id| record(id, APPLE, 1)));
-        let definitions = by_class(temporary().into());
+        let definitions = by_class(temporary());
         let (inventory, _) = Inventory::new(all.clone(), &definitions);
         assert!(inventory.put(2, 1, 0).is_ok());
         all.push(record(33, 12_345, 1));
@@ -1967,7 +1967,7 @@ mod tests {
             record(11, 12_345, WORN, hand.bits()),
             record(12, DAGGER, 0, 0),
         ];
-        let (inventory, hidden) = Inventory::new(all, &by_class(temporary().into()));
+        let (inventory, hidden) = Inventory::new(all, &by_class(temporary()));
         assert_eq!(hidden.len(), 1);
         assert_eq!(inventory.wear(12, hand), Err(Refusal::SlotsInUse));
     }
@@ -1992,7 +1992,7 @@ mod tests {
             record(2, SACK, 1, 0),
             record(3, APPLE, 5, 2),
         ];
-        let (inventory, _) = Inventory::new(all, &by_class(definitions.into()));
+        let (inventory, _) = Inventory::new(all, &by_class(definitions));
         assert_eq!(inventory.merge(2, 1, 1), Err(Refusal::DifferentStacks));
         let split = inventory.split(1, 0, 0, 1);
         assert_eq!(split.map(|_| ()), Err(Refusal::BadAmount));
@@ -2010,7 +2010,7 @@ mod tests {
             own: None,
         };
         let all = vec![record(1, 150), record(2, 1)];
-        let (inventory, _) = Inventory::new(all, &by_class(temporary().into()));
+        let (inventory, _) = Inventory::new(all, &by_class(temporary()));
         assert_eq!(inventory.merge(2, 1, 1), Err(Refusal::BadAmount));
         assert!(inventory.merge(1, 2, 99).is_ok());
         let split = |amount| inventory.split(1, 0, 0, amount).map(|_| ());

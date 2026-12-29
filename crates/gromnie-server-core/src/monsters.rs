@@ -2412,7 +2412,7 @@ mod tests {
     /// Otherwise, a corpse would have something that nobody can see or take.
     #[test]
     fn everything_that_monsters_leave_is_known() {
-        let known = definitions::by_class(definitions::temporary().into());
+        let known = definitions::by_class(definitions::temporary());
         for drop in all().iter().flat_map(|monster| &monster.drops) {
             let most = known[&drop.item].max_stack.into();
             assert!((1..=most).contains(&drop.most), "{}", drop.item);

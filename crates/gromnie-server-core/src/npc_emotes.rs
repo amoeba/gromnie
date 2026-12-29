@@ -1107,7 +1107,7 @@ mod tests {
     use crate::items::definitions::{by_class, temporary as definitions};
 
     fn all(emotes: Vec<EmoteRecord>) -> Reactions {
-        reactions(emotes, &by_class(definitions().into()), &known())
+        reactions(emotes, &by_class(definitions()), &known())
     }
 
     /// What's wanted with Flinrala's emotes for the axe, changed like this.

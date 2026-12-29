@@ -1501,7 +1501,7 @@ mod tests {
     /// The client finds the fields by the flags in both headers.
     #[test]
     fn a_client_can_read_everything_that_a_definition_has() {
-        let [apple, ..] = temporary();
+        let apple = temporary().swap_remove(0);
         let definition = Definition {
             plural: Some("Apples of Gold".into()),
             use_radius: Some(0.5),

@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_temporary_items_are_quests_that_take_20_hours() {
-        let definitions = by_class(definitions().into());
+        let definitions = by_class(definitions());
         for record in temporary() {
             let placement = record.placement(&definitions).unwrap();
             assert_eq!(placement.quest.unwrap().wait, 72_000);
@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn items_without_a_quest_need_no_wait() {
-        let definitions = by_class(definitions().into());
+        let definitions = by_class(definitions());
         let [axe, _] = temporary();
         let apple = PlacementRecord {
             class: 258,

@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_chest_needs_a_lock_and_known_items() {
-        let items = definitions::by_class(definitions::temporary().to_vec());
+        let items = definitions::by_class(definitions::temporary());
         let chest = temporary().chest(&items).unwrap();
         assert_eq!(chest.contents.len(), 8);
         assert!(chest.opens_with("PathwardenChestKey"));
