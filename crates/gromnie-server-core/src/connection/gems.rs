@@ -2,15 +2,16 @@
 //! makes no gesture, and it takes no mana and no skill.
 //!
 //! The messages, their order, the texts and all numbers are from retail captures of January
-//! 2017, where Blackmoor's Favor was used 1,187 times, and gems that are used up 8
-//! times. The Holtburg Portal Gem opened a portal 38 times.
+//! 2017, where Blackmoor's Favor was used 1,187 times, Gem of Stillness 70 times, and other gems
+//! that are used up 8 times. The Holtburg Portal Gem opened a portal 38 times.
 
 use asheron_rs::enums::{ChatFragmentType, WeenieError};
 
 use super::Connection;
 use super::contracts::UsedUp;
+use super::enchantments::{Ended, end_by};
 use super::examine::is_olthoi;
-use crate::enchantments::{Enchantment, Enchantments};
+use crate::enchantments::{Enchantment, Enchantments, Standing};
 use crate::items::definitions::Definition;
 use crate::items::is_item_id;
 use crate::items::moves::Inventory;
@@ -29,6 +30,14 @@ pub(super) fn start_cooldown(
     let cooldown = Enchantment::cooldown(cooldown, seconds, character_id, age);
     enchantments.cool_down(cooldown.clone());
     Some(cooldown)
+}
+
+/// What the spell of a gem did
+enum Worked {
+    /// It lasts.
+    Begun(Enchantment, Standing),
+    /// It ended other spells.
+    Ended(Ended),
 }
 
 impl Connection {
@@ -70,7 +79,7 @@ impl Connection {
         let portal = definition.portal;
         let portal = portal.and_then(|class| self.world.portal_for_gem(class));
         let spell = spell.filter(|it| match it.does() {
-            Some(SpellEffect::EnchantSelf) => true,
+            Some(SpellEffect::EnchantSelf | SpellEffect::DispelSelf) => true,
             Some(SpellEffect::SummonFirstPortal) => portal.is_some(),
             _ => false,
         });
@@ -78,6 +87,24 @@ impl Connection {
             let class = item.stack.class();
             self.log(&format!("UNUSABLE_SPELL {number} of item {class}"));
             return Err(failed);
+        };
+        let dispels = spell.does() == Some(SpellEffect::DispelSelf);
+        // As in ACE (`Gem.cs`), the gem stays then. What players are told is as for spells.
+        let now = (self.now_fn)();
+        if dispels
+            && self
+                .presence
+                .as_ref()
+                .is_some_and(|it| it.cannot_escape(now))
+        {
+            return Ok(Some(
+                self.build_cast_error(WeenieError::YouHaveBeenInPKBattleTooRecently),
+            ));
+        }
+        let world = self.world.clone();
+        let known = match dispels {
+            true => Some(self.known_spells(&world).await.ok_or(failed.clone())?),
+            false => None,
         };
 
         // The cooldown also starts for those who do something else, who get nothing for it. In
@@ -87,28 +114,41 @@ impl Connection {
         // Gems also work in the middle of a jump, unlike in ACE (`Gem.ActOnUse`): in the
         // captures, one that opens a portal did. They don't show it for others.
         let is_busy = self.is_busy();
-        let enchants = !is_busy && spell.does() == Some(SpellEffect::EnchantSelf);
+        let enchants = !is_busy && spell.does() != Some(SpellEffect::SummonFirstPortal);
         if definition.cooldown().is_none() && is_busy {
             return Err(WeenieError::YoureTooBusy);
         }
         let begin = |enchantments: &mut Enchantments, age| {
             let cooldown = start_cooldown(definition, character_id, enchantments, age);
-            let cast = Enchantment::cast(&spell, character_id, age as u32);
-            (cooldown, enchants.then(|| enchantments.add(cast)))
+            let cast = || match &known {
+                Some(known) => Worked::Ended(end_by(known, &spell, enchantments, age as u32)),
+                None => {
+                    let cast = Enchantment::cast(&spell, character_id, age as u32);
+                    let (begun, standing) = enchantments.add(cast);
+                    Worked::Begun(begun, standing)
+                }
+            };
+            (cooldown, enchants.then(cast))
         };
         let is_kept = is_busy || definition.unlimited_use == Some(1);
+        let locks = self.lock_items(None).await.ok_or(failed.clone())?;
         let (mut used, (cooldown, cast)) = if is_kept {
-            let begun = self.change_enchantments(begin).await;
+            let begun = self.change_enchantments(&locks, begin).await;
             (None, begun.ok_or(failed)?)
         } else {
-            let locks = self.lock_items(None).await.ok_or(failed.clone())?;
             let begun = self.use_up_and_change(&locks, id, &inventory, None, begin);
             let begun = begun.await;
             let (used, begun) = begun.ok_or(failed)?;
             (Some(used), begun)
         };
+        // As in `dispel`: the client has to hear first that a spell began.
+        let mut outputs = match dispels {
+            true => self.drain_mailbox(),
+            false => Vec::new(),
+        };
+        drop(locks);
         let given = used.as_mut().map(|it| std::mem::take(&mut it.outputs));
-        let mut outputs = given.unwrap_or_default();
+        outputs.extend(given.unwrap_or_default());
         if let Some(cooldown) = cooldown {
             outputs.extend(self.build_enchantment(&cooldown));
         }
@@ -116,12 +156,20 @@ impl Connection {
             outputs.extend(self.build_use_done(WeenieError::YoureTooBusy));
             return Ok(Some(outputs));
         }
-        let Some((enchantment, standing)) = cast else {
+        let Some(worked) = cast else {
             outputs.extend(self.build_opening(&spell, portal.as_deref(), used.as_ref()));
             return Ok(Some(outputs));
         };
-        outputs.extend(self.build_enchantment(&enchantment));
-        let suffix = self.describe_standing(&spell, standing).await;
+        let suffix = match worked {
+            Worked::Begun(enchantment, standing) => {
+                outputs.extend(self.build_enchantment(&enchantment));
+                self.describe_standing(&spell, standing).await
+            }
+            Worked::Ended(ended) => {
+                outputs.extend(self.build_dispelled(&ended.spells));
+                ended.describe("dispel")
+            }
+        };
         let text = format!("You cast {} on yourself{suffix}", spell.name);
         outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
         if let Some(used) = &used {

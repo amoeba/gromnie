@@ -2,11 +2,14 @@
 //! order, the texts and all numbers are from retail captures of January 2017, where
 //! Blackmoor's Favor was used 1,187 times.
 
+#[path = "common/afflicted.rs"]
+mod afflicted;
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
 use std::sync::atomic::Ordering;
 
+use afflicted::afflicted;
 use asheron_rs::enums::{
     AttackHeight, ChatFragmentType, CombatMode, EnchantmentRegistryFlags, EnchantmentTypeFlags,
     EquipmentSet, GameAction, GameEvent, HeritageGroup, ItemType, PropertyBool, PropertyFloat,
@@ -14,11 +17,12 @@ use asheron_rs::enums::{
 };
 use asheron_rs::gameevents::{
     CommunicationHearDirectSpeech, CommunicationTransientString, ItemUseDone,
-    LoginPlayerDescription, MagicRemoveEnchantment, MagicUpdateEnchantment, VendorVendorInfo,
+    LoginPlayerDescription, MagicDispelMultipleEnchantments, MagicRemoveEnchantment,
+    MagicUpdateEnchantment, VendorVendorInfo,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent, ItemCreateObject,
-    ItemUpdateStackSize, MovementPositionEvent, MovementSetObjectMovement,
+    MovementPositionEvent, MovementSetObjectMovement,
 };
 use asheron_rs::types::{Enchantment, ItemProfile, MovementData, ObjectId};
 use common::allegiance::{events, words};
@@ -27,6 +31,7 @@ use common::items::*;
 use common::looks;
 use common::vendors::buy_from;
 use common::*;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::NewItem;
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::npcs::NpcRecord;
@@ -50,6 +55,16 @@ const SLASHING_SHIELD: u16 = 2400;
 const SLASHING_EFFECT: i32 = 0x2F;
 /// How strong the effect of a spell with a Copper Scarab looks
 const COPPER: f32 = 0.4;
+const GEM_OF_STILLNESS: u32 = 9193;
+/// In the captures, all that this gem ended had an effect of this kind and strength.
+const DISPEL_ALL: i32 = 0x94;
+const ERADICATE_ALL: u16 = 3180;
+const WEAKNESS: u16 = 3;
+const FIRE_VULNERABILITY: u16 = 21;
+const ARMOR: u16 = 24;
+const FESTER: u16 = 171;
+const MAGIC_YIELD: u16 = 280;
+const IMPERIL_VIII: u16 = 4312;
 const NOVEDION: u32 = 0x7A9B_404E;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,11 +79,14 @@ enum Heard {
     Done(WeenieError),
     Burden(i32),
     Gone(u32),
-    Left(u32, u32),
+    /// A stack, how many are left, and what they're worth
+    Left(u32, u32, u32),
     /// The character stands still, in this stance.
     Stands(StanceMode),
     /// A gateway, how far from where players arrive it is, and how much higher
     Opens(f32, f32),
+    /// These spells were dispelled.
+    Dispelled(Vec<u16>),
 }
 use Heard::*;
 
@@ -136,18 +154,17 @@ fn told(received: &[Received], me: u32) -> Vec<Heard> {
             let effect: EffectsPlayScriptType = read(payload);
             return Some(Shows(effect.object_id.0, effect.script_type, effect.speed));
         }
-        if is(S2CMessage::QualitiesPrivateUpdateInt) || is(S2CMessage::ItemServerSaysRemove) {
+        if is(S2CMessage::QualitiesPrivateUpdateInt)
+            || is(S2CMessage::ItemServerSaysRemove)
+            || is(S2CMessage::ItemUpdateStackSize)
+        {
             let message = (*opcode, payload.clone());
             return match common::items::told(&[message])[..] {
                 [Told::Burden(burden)] => Some(Burden(burden)),
                 [Told::Gone(item)] => Some(Gone(item)),
+                [Told::Size(item, amount, value)] => Some(Left(item, amount, value)),
                 _ => None,
             };
-        }
-        if is(S2CMessage::ItemUpdateStackSize) {
-            let stack: ItemUpdateStackSize = read(payload);
-            assert_eq!(stack.new_value, stack.amount * 500);
-            return Some(Left(stack.object_id.0, stack.amount));
         }
         if is(S2CMessage::MovementSetObjectMovement) {
             let movement: MovementSetObjectMovement = read(payload);
@@ -181,6 +198,10 @@ fn told(received: &[Received], me: u32) -> Vec<Heard> {
             let id = read::<MagicRemoveEnchantment>(content).spell_id;
             assert_eq!(id.layer, 1);
             Some(Ends(id.id.0))
+        } else if is(GameEvent::MagicDispelMultipleEnchantments) {
+            let ended = read::<MagicDispelMultipleEnchantments>(content).enchantments;
+            assert!(ended.list.iter().all(|id| id.layer == 1));
+            Some(Dispelled(ended.list.iter().map(|id| id.id.0).collect()))
         } else if is(GameEvent::CommunicationTransientString) {
             let status = read::<CommunicationTransientString>(content);
             Some(Status(status.message))
@@ -429,6 +450,80 @@ async fn some_gems_are_used_up() {
     }
 }
 
+/// The order, the texts and the effect are those of 70 gems that were used in the captures.
+#[tokio::test]
+async fn a_gem_of_stillness_ends_all_harmful_spells() {
+    let test = Test::new().await;
+    let me = test.ari;
+    let gem = test.fill(&[NewItem::new(GEM_OF_STILLNESS, 2)]).await[0];
+    // Fester Other I and Fire Vulnerability Other I multiply something, so they come first. Armor
+    // Self I does good, and Incantation of Imperil Other is too strong.
+    let afflictions = [
+        FESTER,
+        WEAKNESS,
+        ARMOR,
+        IMPERIL_VIII,
+        MAGIC_YIELD,
+        FIRE_VULNERABILITY,
+    ];
+    let stats = afflicted(CharacterStats::new(), &afflictions.map(u32::from));
+    test.store.inner.save_stats(me, &stats).await.unwrap();
+    let mut ari = play(&test).await;
+
+    let received = ari.send(use_it(gem)).await;
+    let text = "You cast Eradicate All Magic Self on yourself and dispel: Fire Vulnerability Other I, Fester Other I, Magic Yield Other I, and Weakness Other I.";
+    let expected = [
+        Dispelled(vec![FIRE_VULNERABILITY, FESTER, MAGIC_YIELD, WEAKNESS]),
+        Says(ChatFragmentType::Magic, text.into()),
+        Burden(10),
+        Done(WeenieError::None),
+        Shows(me, DISPEL_ALL, 1.0),
+        Left(gem, 1, 1000),
+    ];
+    assert_eq!(told(&received, me), expected);
+    let stats = test.store.inner.get_stats(me).await.unwrap().unwrap();
+    let stored = serde_json::to_value(&stats.enchantments).unwrap();
+    let left = stored["spells"].as_array().unwrap().iter();
+    let left: Vec<_> = left.map(|it| it["spell"].as_u64().unwrap()).collect();
+    assert_eq!(left, [ARMOR, IMPERIL_VIII].map(u64::from));
+
+    // It's also used up if there's nothing left to end.
+    let received = ari.send(use_it(gem)).await;
+    let text = "You cast Eradicate All Magic Self on yourself, but the dispel fails.";
+    let expected = [
+        Says(ChatFragmentType::Magic, text.into()),
+        Burden(0),
+        Done(WeenieError::None),
+        Shows(me, DISPEL_ALL, 1.0),
+        Gone(gem),
+    ];
+    assert_eq!(told(&received, me), expected);
+    assert_eq!(test.has().await, []);
+}
+
+/// These are the numbers of 36 examinations of two of them in the captures, for one.
+#[tokio::test]
+async fn examining_a_gem_of_stillness_shows_its_mana() {
+    let test = Test::new().await;
+    let gem = test.give(GEM_OF_STILLNESS, 1).await;
+    let mut ari = play(&test).await;
+    let seen = examine(&mut ari, gem).await;
+    let ints = [
+        (PropertyInt::Value, 1000),
+        (PropertyInt::EncumbranceVal, 10),
+        (PropertyInt::ItemSpellcraft, 210),
+        (PropertyInt::ItemCurMana, 150),
+        (PropertyInt::ItemMaxMana, 250),
+        (PropertyInt::ItemDifficulty, 0),
+    ];
+    let ints = ints.map(|(key, value)| (key as u32, value));
+    assert_eq!(seen.ints, ints.into());
+    let text = "A small glowing gem, that seems to radiate light from an internal source.";
+    let strings = [(PropertyString::LongDesc as u32, text.to_string())];
+    assert_eq!(seen.strings, strings.into());
+    assert_eq!(seen.spells, [ERADICATE_ALL]);
+}
+
 /// What the captures don't show.
 #[tokio::test]
 async fn someone_busy_keeps_a_gem_that_would_be_used_up() {
@@ -598,7 +693,7 @@ async fn a_portal_gem_opens_a_gateway_and_is_used_up() {
             if left == 0 {
                 Gone(gem)
             } else {
-                Left(gem, left)
+                Left(gem, left, left * 500)
             },
             Opens(5.0, 0.0),
         ]

@@ -445,7 +445,7 @@ characters shouldn't get it, set `place` to 0 as well, as a deleted row comes ba
 Players also learn a spell from an item whose `spell` in `item_definitions` is its
 number. That uses the item up. If the item's `kind` is 2048, it's a gem, which casts the spell on
 whoever uses it instead. That uses it up too, unless its `unlimited_use` is 1. So far, it only
-works if the spell's `effect` is 5, or 18 for a gem that opens a portal. Where that one leads is
+works if the spell's `effect` is 5 or 23, or 18 for a gem that opens a portal. Where that one leads is
 in `portal`: the class of a portal in `portal_definitions`. Either way, the spell has to be in `spells`. Such a
 gem with a `cooldown_id` and a `cooldown` can't be used again for that many seconds, and neither can
 others with the same `cooldown_id`. That also works for items that give a contract. For other

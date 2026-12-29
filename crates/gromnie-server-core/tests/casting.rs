@@ -1,6 +1,8 @@
 //! Integration tests for casting spells. What the clients are told, and the order, are
 //! those of retail captures from January 2017.
 
+#[path = "common/afflicted.rs"]
+mod afflicted;
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
@@ -10,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Waker};
 
+use afflicted::afflicted;
 use asheron_rs::enums::{
     ArmorHighlightMask, AttackHeight, AttributeId, ChatFragmentType, CombatMode, Command,
     CurVitalId, EnchantmentRegistryFlags, EnchantmentTypeFlags, EquipMask, EquipmentSet,
@@ -63,6 +66,7 @@ const PLATINUM_SCARAB: u32 = 8897;
 const MANA_SCARAB: u32 = 37155;
 const DIAMOND_SCARAB: u32 = 7299;
 const CHORIZITE: u32 = 7581;
+const GEM_OF_STILLNESS: u32 = 9193;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
 const FOCI_OF_ARTIFICE: u32 = 15269;
@@ -2384,23 +2388,6 @@ static DISPELS: [Dispel; 4] = [
     },
 ];
 
-/// Someone cast these spells on the character, one after the other.
-fn afflicted(mut stats: CharacterStats, by: &[u32]) -> CharacterStats {
-    let all = spells(|_| {});
-    let cast = by.iter().map(|id| {
-        let spell = all.iter().find(|it| u32::from(it.id) == *id).unwrap();
-        serde_json::json!({
-            "spell": spell.id, "layer": 1, "category": spell.category, "power": spell.power,
-            "caster": 0x5000_1234, "duration": 1800, "until": 1800,
-            "change": { "kind": spell.stat, "key": spell.stat_key, "points": spell.points },
-        })
-    });
-    let cast: Vec<_> = cast.collect();
-    let enchantments = serde_json::json!({ "vitae": 0, "spells": cast });
-    stats.enchantments = serde_json::from_value(enchantments).unwrap();
-    stats
-}
-
 /// What a dispel takes, once.
 fn for_dispel(scarab: u32) -> Vec<(u32, u32)> {
     [
@@ -2556,6 +2543,46 @@ async fn a_dispel_ends_a_spell_that_was_just_cast() {
     assert!(has_ended_it);
 }
 
+/// The same for Gem of Stillness.
+#[tokio::test]
+async fn a_gem_ends_a_spell_that_was_just_cast() {
+    let mut has_ended_it = false;
+    for uses in 0.. {
+        let store = lossless(MemoryStore::new());
+        let mage = Mage::with(with_vitals([50, 50, 900]), store, &[]).await;
+        let (mut mage, mut bo, _) = mage.meet_bo(wizard(), true).await;
+        let gem = mage.test.give(GEM_OF_STILLNESS, 1).await;
+        let wand = mage.test.give_to("Bo", WAND, 1).await;
+        for (class, amount) in COMPONENTS {
+            mage.test.give_to("Bo", class, amount).await;
+        }
+        bo.send(wear(wand, EquipMask::WAND)).await;
+        bo.send(change_mode(CombatMode::MAGIC)).await;
+        // Bo turns around first, and makes the gesture.
+        bo.send(cast(WEAKNESS, mage.me)).await;
+        bo.wake().await;
+        mage.test.server.wait_millis(3370);
+        mage.ari.pushed();
+        let Ok(casting) = mage.test.store.pause_after(uses, bo.woken()) else {
+            break;
+        };
+        let using = action(GameAction::InventoryUseEvent, &[gem]);
+        let (_, received, _) = interrupt(casting, mage.ari.send(using)).await;
+        let mut told = answers(&received);
+        told.extend(answers(&mage.ari.pushed()));
+        let begins = |it: &Answer| matches!(it, Enchanted(WEAKNESS, ..));
+        let begins = told.iter().position(begins);
+        let ends = told.iter().position(|it| matches!(it, Dispelled(..)));
+        assert!(begins.is_some(), "after {uses} uses: {told:?}");
+        assert!(
+            ends.is_none() || begins < ends,
+            "after {uses} uses: {told:?}"
+        );
+        has_ended_it |= ends.is_some();
+    }
+    assert!(has_ended_it);
+}
+
 #[tokio::test]
 async fn dispels_also_take_a_diamond_scarab_and_chorizite() {
     let refused = [
@@ -2597,6 +2624,12 @@ async fn nobody_dispels_after_a_fight_with_a_player() {
     assert_eq!(mage.cast(DISPELS[0].spell, mage.me).await, refused);
     let told = mage.cast(DISPELS_FOR_OTHERS[0].spell, id).await;
     assert_eq!(told, refused);
+    // As in ACE (`Gem.cs`), the same goes for gems, and those stay.
+    let gem = mage.test.give(GEM_OF_STILLNESS, 1).await;
+    let before = mage.test.has().await;
+    let using = action(GameAction::InventoryUseEvent, &[gem]);
+    assert_eq!(mage.send(using).await, refused);
+    assert_eq!(mage.test.has().await, before);
 }
 
 /// What the two spells for another player end of `AFFLICTIONS`.
