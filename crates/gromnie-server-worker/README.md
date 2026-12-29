@@ -154,17 +154,246 @@ wrangler d1 execute gromnie-shard --remote --command \
   "INSERT INTO items (class, amount, owner) SELECT 258, 5, id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1"
 ```
 
-The items so far are Apple (258), Bread (259), Pyreal (273), Sack (166), Water
-(4746), Flour (4761), Dough (4760), Baking Pan (4754), Apple Pie (4709), Potion of
-Healing (377), Stamina Potion (378), Mana Potion (379), Handy Healing Kit (628), Adept Healing Kit (629), Plain Lockpick (513), Reliable Lockpick (545), Excellent Lockpick (514), Minor Mana Stone (27331), Lesser Mana Stone (2434), Lead Pea (8329), three books: Guide to Chat (29328), and Book (364) and Parchment (365), which players
-can write in, two items of a quest: Brogord's Axe (5027) and Letter to Ryndya
-(30492), two that Drudge Skulkers leave: Chainmail Girth (415) and War Axe (31769), more that monsters can leave: Light Crossbow (312), Spine Glaive (31779), Studded Leather Girth (63), Chainmail Leggings (80), Chainmail Breastplate (414), Steel Toed Boots (7897) and Cloth Gloves (121), the Ust (20646) for salvaging and its bags of Salvaged Steel (20993) and Salvaged Pine (20990), Training Shortbow (12741) and its Arrow (31717), Light Training Crossbow (12749) and its Quarrel (31716), Training Atlatl (12746) and its Atlatl Dart (31715), Throwing Dagger (315), Training Spadone (41512), 21 training weapons for one hand: Dirk (12739), Battle Axe (12740), Cestus (12742), Stick (12743), Mace (12744), Trident (12745), Ken (12747), Tungi (45533), Hand Axe (45534), Knife (45537), Dagger (45538), Dabus (45541), Club (45542), Budiaq (45545), Spear (45546), Bastone (45549), Staff (45550), Short Sword (45553), Broad Sword (45554), Handwraps (45557), Knuckles (45558), Round Shield (93), Viamont Toast (4745), Letter From Home (30985 to 30988, 43018 and 43019), Olthoi Fibrous Healing Tissue (43701) and Acidic Infusion (43634), which Olthoi start with, the clothes that new characters can choose, whose classes are in `crates/gromnie-server-core/src/items/definitions.rs`, Hieromancer's Orb (9064), Searing Orb (27881), four that need a skill, an attribute or a level: Lugian Axe (540), Jaleh's Chain Shirt (24174), Renegade Hauberk (27453) and Greater Celdon Shadow Girth (14838), Lead Scarab (691), Iron Scarab (689), Copper Scarab (686), Silver Scarab (688), Gold Scarab (687), Pyreal Scarab (690), Platinum Scarab (8897), Mana Scarab (37155), Diamond Scarab (7299), Chorizite (7581), Prismatic Taper (20631), Foci of Enchantment (15268), Foci of Artifice (15269), Foci of Verdancy (15270), Foci of Strife (15271) and Foci of Shadow (43173), the scrolls Scroll of Lifestone Recall (2903), Scroll of Lifestone Tie (20618), Scroll of Portal Recall (1564), Scroll of Primary Portal Tie (1565), Scroll of Secondary Portal Tie (20619), Scroll of Primary Portal Recall (20620), Scroll of Secondary Portal Recall (20621), Scroll of Summon Primary Portal I (2904), Scroll of Summon Secondary Portal I (20622), Scroll of Harm Other (1554), Scroll of Heal Self (1556), Scroll of Armor Other (1549), Scroll of Heal Other (1555), Scroll of Invulnerability Other (1584), Scroll of Imperil Other (1778), Scroll of Armor Self (1550), Scroll of Fire Protection Self (1577), Scroll of Fire Vulnerability Other (1578), Scroll of Fester Other (1857), Scroll of Regenerate Self (1658), Scroll of Drain Health Other I (1859), Scroll of Focus Self (1776), Scroll of Weakness Other (1559), Scroll of Magic Yield Other (3725), Scroll of Willpower Self (1837), Scroll of Invulnerability Self (1585), Aura of Blood Drinker Self (1588), Aura of Heartseeker Self (1885), Aura of Defender Self (1880), Aura of Swift Killer Self (1895), Aura of Hermetic Link Self (1896), Aura of Spirit Drinker Self (28002), Scroll of Blade Bane (1552), Scroll of Impenetrability (1887), Scroll of Blood Loather (1589), Scroll of Brittlemail (1879), Scroll of Lure Blade (1891), Scroll of Strengthen Lock (1894), Scroll of Weaken Lock (1898), Scroll of Weaken Lock VI (2902), Scroll of Revitalize Self (1785), Scroll of Health to Mana Self (1862), Scroll of Stamina to Health Self (1872), Scroll of Stamina to Mana Self (1874), Scroll of Acid Stream (1638), Scroll of Flame Bolt (1569), Scroll of Flame Streak (8920), Scroll of Flame Arc I (21302), Scroll of Force Bolt (1639), Scroll of Frost Bolt (1573), Scroll of Lightning Bolt (1640), Scroll of Nether Bolt (43310), Scroll of Nether Streak (43318), Scroll of Nether Arc (43302), Scroll of Corrosion (43286), Scroll of Corruption (43294), Scroll of Destructive Curse (43320), Scroll of Festering Curse (43329), Scroll of Weakening Curse (43338), Scroll of Shock Wave (1641) and Scroll of Whirling Blade (1642), those of Aura of Blood Drinker Self II to IV (2782 to 2784), those of Flame Bolt II to VI (5998 to 6002), Scroll of Ilservian's Flame (20440), Inscription of Flame Bolt (37777), those of Focus Self II to VI (1782, 1783 and 2679 to 2681), Scroll of Inner Calm (20241) and Inscription of Focus Self (37787), those of Imperil Other II to VI (2702 to 2706), Scroll of Gossamer Flesh (20246), those of Summon Primary Portal II and III (2905 and 2906) and Summon Secondary Portal II and III (20623 and 20624), Scroll of Eradicate Life Magic Self (27237), Inscription of Nullify Life Magic Self (37724), Scroll of Eradicate Life Magic Other (27236), Inscription of Nullify Life Magic Other (37723), Scroll of Eradicate Creature Magic Self (27234) and Inscription of Nullify Creature Magic Self (37721), and three that give a contract to whoever uses them: Contract for Drudge
-Hideout (44900), Contract for Holtburg Redoubt (44902) and Contract for Facilty Hub
-(44907, spelled as in retail), a fourth one, Contract for Golem Hunters: Mud Golem Sludge
-Lord (51222), what Aun Akuarea gives: Mudslinger Title Token (27273) and Tasty Pudding (27260), three gems that cast a spell on whoever uses them: Blackmoor's Favor (31000), Armor Diamond (9426) and Sharp Topaz (9432), Gem of Stillness (9193), which ends harmful spells on whoever uses it, Holtburg Portal Gem (8976), which opens a portal, Staff (2547), a wand with a spell of its own, and what's for newcomers: Pathwarden Token (33613), Pathwarden
-Supply Key (33608), Pathwarden Plate Hauberk (33597), Pathwarden Plate Leggings (33601),
-Pathwarden Sollerets (33605), Pathwarden Gauntlets (33606), Pathwarden Helm (33607),
-Pathwarden Robe (40439), Pathwarden Trinket (41513) and Great Mana Charge (4616). A stack has at most 25,000 pyreals, 25 Holtburg Portal Gems, 25 Gems of Stillness, 10 Tasty Puddings, or 100 of any other
+These are the items so far, each group in alphabetical order:
+
+Food, potions and ingredients:
+
+- Apple (258)
+- Apple Pie (4709)
+- Baking Pan (4754)
+- Bread (259)
+- Dough (4760)
+- Flour (4761)
+- Mana Potion (379)
+- Potion of Healing (377)
+- Stamina Potion (378)
+- Tasty Pudding (27260) (Aun Akuarea gives it)
+- Viamont Toast (4745)
+- Water (4746)
+
+Tools, money and what holds other items:
+
+- Adept Healing Kit (629)
+- Excellent Lockpick (514)
+- Handy Healing Kit (628)
+- Lesser Mana Stone (2434)
+- Minor Mana Stone (27331)
+- Plain Lockpick (513)
+- Pyreal (273)
+- Reliable Lockpick (545)
+- Sack (166)
+- Salvaged Pine (20990) (a bag from the Ust)
+- Salvaged Steel (20993) (a bag from the Ust)
+- Ust (20646) for salvaging
+
+Books and letters:
+
+- Book (364), which players can write in
+- Guide to Chat (29328)
+- Letter From Home (30985 to 30988, 43018 and 43019)
+- Letter to Ryndya (30492) (from a quest)
+- Parchment (365), which players can write in
+
+Weapons and what they shoot:
+
+- Arrow (31717) for the Training Shortbow
+- Atlatl Dart (31715) for the Training Atlatl
+- Brogord's Axe (5027) (from a quest)
+- Light Crossbow (312) (monsters can leave it)
+- Light Training Crossbow (12749)
+- Lugian Axe (540) (needs a skill, an attribute or a level)
+- Quarrel (31716) for the Light Training Crossbow
+- Spine Glaive (31779) (monsters can leave it)
+- Throwing Dagger (315)
+- Training Atlatl (12746)
+- Training Shortbow (12741)
+- Training Spadone (41512)
+- War Axe (31769) (Drudge Skulkers leave it)
+
+The 21 training weapons for one hand:
+
+- Bastone (45549)
+- Battle Axe (12740)
+- Broad Sword (45554)
+- Budiaq (45545)
+- Cestus (12742)
+- Club (45542)
+- Dabus (45541)
+- Dagger (45538)
+- Dirk (12739)
+- Hand Axe (45534)
+- Handwraps (45557)
+- Ken (12747)
+- Knife (45537)
+- Knuckles (45558)
+- Mace (12744)
+- Short Sword (45553)
+- Spear (45546)
+- Staff (45550)
+- Stick (12743)
+- Trident (12745)
+- Tungi (45533)
+
+Armor and clothes:
+
+- Chainmail Breastplate (414) (monsters can leave it)
+- Chainmail Girth (415) (Drudge Skulkers leave it)
+- Chainmail Leggings (80) (monsters can leave it)
+- Cloth Gloves (121) (monsters can leave them)
+- Greater Celdon Shadow Girth (14838) (needs a skill, an attribute or a level)
+- Jaleh's Chain Shirt (24174) (needs a skill, an attribute or a level)
+- Renegade Hauberk (27453) (needs a skill, an attribute or a level)
+- Round Shield (93)
+- Steel Toed Boots (7897) (monsters can leave them)
+- Studded Leather Girth (63) (monsters can leave it)
+- The clothes that new characters can choose, whose classes are in
+  `crates/gromnie-server-core/src/items/definitions.rs`
+
+Wands and orbs:
+
+- Hieromancer's Orb (9064)
+- Searing Orb (27881)
+- Staff (2547), a wand with a spell of its own
+
+What spells need:
+
+- Chorizite (7581)
+- Copper Scarab (686)
+- Diamond Scarab (7299)
+- Foci of Artifice (15269)
+- Foci of Enchantment (15268)
+- Foci of Shadow (43173)
+- Foci of Strife (15271)
+- Foci of Verdancy (15270)
+- Gold Scarab (687)
+- Iron Scarab (689)
+- Lead Pea (8329)
+- Lead Scarab (691)
+- Mana Scarab (37155)
+- Platinum Scarab (8897)
+- Prismatic Taper (20631)
+- Pyreal Scarab (690)
+- Silver Scarab (688)
+
+Scrolls:
+
+- Aura of Blood Drinker Self (1588)
+- Aura of Blood Drinker Self II to IV (2782 to 2784)
+- Aura of Defender Self (1880)
+- Aura of Heartseeker Self (1885)
+- Aura of Hermetic Link Self (1896)
+- Aura of Spirit Drinker Self (28002)
+- Aura of Swift Killer Self (1895)
+- Inscription of Flame Bolt (37777)
+- Inscription of Focus Self (37787)
+- Inscription of Nullify Creature Magic Self (37721)
+- Inscription of Nullify Life Magic Other (37723)
+- Inscription of Nullify Life Magic Self (37724)
+- Scroll of Acid Stream (1638)
+- Scroll of Armor Other (1549)
+- Scroll of Armor Self (1550)
+- Scroll of Blade Bane (1552)
+- Scroll of Blood Loather (1589)
+- Scroll of Brittlemail (1879)
+- Scroll of Corrosion (43286)
+- Scroll of Corruption (43294)
+- Scroll of Destructive Curse (43320)
+- Scroll of Drain Health Other I (1859)
+- Scroll of Eradicate Creature Magic Self (27234)
+- Scroll of Eradicate Life Magic Other (27236)
+- Scroll of Eradicate Life Magic Self (27237)
+- Scroll of Fester Other (1857)
+- Scroll of Festering Curse (43329)
+- Scroll of Fire Protection Self (1577)
+- Scroll of Fire Vulnerability Other (1578)
+- Scroll of Flame Arc I (21302)
+- Scroll of Flame Bolt (1569)
+- Scroll of Flame Bolt II to VI (5998 to 6002)
+- Scroll of Flame Streak (8920)
+- Scroll of Focus Self (1776)
+- Scroll of Focus Self II to VI (1782, 1783 and 2679 to 2681)
+- Scroll of Force Bolt (1639)
+- Scroll of Frost Bolt (1573)
+- Scroll of Gossamer Flesh (20246)
+- Scroll of Harm Other (1554)
+- Scroll of Heal Other (1555)
+- Scroll of Heal Self (1556)
+- Scroll of Health to Mana Self (1862)
+- Scroll of Ilservian's Flame (20440)
+- Scroll of Impenetrability (1887)
+- Scroll of Imperil Other (1778)
+- Scroll of Imperil Other II to VI (2702 to 2706)
+- Scroll of Inner Calm (20241)
+- Scroll of Invulnerability Other (1584)
+- Scroll of Invulnerability Self (1585)
+- Scroll of Lifestone Recall (2903)
+- Scroll of Lifestone Tie (20618)
+- Scroll of Lightning Bolt (1640)
+- Scroll of Lure Blade (1891)
+- Scroll of Magic Yield Other (3725)
+- Scroll of Nether Arc (43302)
+- Scroll of Nether Bolt (43310)
+- Scroll of Nether Streak (43318)
+- Scroll of Portal Recall (1564)
+- Scroll of Primary Portal Recall (20620)
+- Scroll of Primary Portal Tie (1565)
+- Scroll of Regenerate Self (1658)
+- Scroll of Revitalize Self (1785)
+- Scroll of Secondary Portal Recall (20621)
+- Scroll of Secondary Portal Tie (20619)
+- Scroll of Shock Wave (1641)
+- Scroll of Stamina to Health Self (1872)
+- Scroll of Stamina to Mana Self (1874)
+- Scroll of Strengthen Lock (1894)
+- Scroll of Summon Primary Portal I (2904)
+- Scroll of Summon Primary Portal II and III (2905 and 2906)
+- Scroll of Summon Secondary Portal I (20622)
+- Scroll of Summon Secondary Portal II and III (20623 and 20624)
+- Scroll of Weaken Lock (1898)
+- Scroll of Weaken Lock VI (2902)
+- Scroll of Weakening Curse (43338)
+- Scroll of Weakness Other (1559)
+- Scroll of Whirling Blade (1642)
+- Scroll of Willpower Self (1837)
+
+Contracts, which whoever uses them gets:
+
+- Contract for Drudge Hideout (44900)
+- Contract for Facilty Hub (44907, spelled as in retail)
+- Contract for Golem Hunters: Mud Golem Sludge Lord (51222)
+- Contract for Holtburg Redoubt (44902)
+
+Gems:
+
+- Armor Diamond (9426), which casts a spell on whoever uses it
+- Blackmoor's Favor (31000), which casts a spell on whoever uses it
+- Gem of Stillness (9193), which ends harmful spells on whoever uses it
+- Holtburg Portal Gem (8976), which opens a portal
+- Sharp Topaz (9432), which casts a spell on whoever uses it
+
+What Olthoi start with:
+
+- Acidic Infusion (43634)
+- Olthoi Fibrous Healing Tissue (43701)
+
+For newcomers:
+
+- Great Mana Charge (4616)
+- Pathwarden Gauntlets (33606)
+- Pathwarden Helm (33607)
+- Pathwarden Plate Hauberk (33597)
+- Pathwarden Plate Leggings (33601)
+- Pathwarden Robe (40439)
+- Pathwarden Sollerets (33605)
+- Pathwarden Supply Key (33608)
+- Pathwarden Token (33613)
+- Pathwarden Trinket (41513)
+
+Titles:
+
+- Mudslinger Title Token (27273) (Aun Akuarea gives it)
+
+A stack has at most 25,000 pyreals, 25 Holtburg Portal Gems, 25 Gems of Stillness, 10 Tasty Puddings, or 100 of any other
 food, potion, ingredient or token;
 sacks, books, baking pans, healing kits, lockpicks, mana stones, foci, scrolls, contracts, Blackmoor's Favor, Armor Diamonds, Sharp Topazes and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
