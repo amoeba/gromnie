@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{AttackHeight, DamageType, EquipMask};
 
+use super::enchantments::clock;
 use super::examine::roll;
-use super::fights::Fight;
+use super::fights::{Fight, multiplied};
 use super::flights::Load;
 use super::foes::Stage;
 use super::holding::{Held, SeenHeld};
@@ -19,9 +20,11 @@ use super::{Presence, Sighting, State};
 use crate::bolts::{Ballistics, Build, path};
 use crate::bows::{Aim, Launcher, ballistics};
 use crate::combat::{Damage, pick};
+use crate::enchantments::{Enchantment, Enchantments, Standing};
 use crate::items::{Definition, Item, NOCKED, Stack, WORN, hand};
 use crate::monsters::Monster;
 use crate::movement::{Forward, Position};
+use crate::spells::SpellRecord;
 use crate::store::{Store, StoreError};
 
 /// How long a monster stands there with the next arrow in its hand before it aims, in
@@ -34,8 +37,9 @@ pub(super) const PAUSE: f64 = 1.4;
 pub(super) struct Bow {
     pub(super) arrow: Arc<Definition>,
     pub(super) ballistics: Ballistics,
-    /// What an arrow does from this bow.
-    pub(super) damage: Damage,
+    /// What an arrow does by itself, and what the bow multiplies that by.
+    damage: Damage,
+    factor: f32,
     pub(super) kind: DamageType,
     /// `Definition::weapon_time`
     time: u32,
@@ -51,9 +55,29 @@ pub(super) struct Archer {
     /// 20, after up to 11 shots.
     items: [Item; 2],
     is_nocked: bool,
+    /// The spells on the bow. Those that ran out can still be here, as for the monster's own.
+    spells: Enchantments,
 }
 
 impl Archer {
+    pub(super) fn bow(&self) -> &Item {
+        &self.items[0]
+    }
+
+    /// The spells that work on the bow now.
+    pub(super) fn spells(&self, now: f64) -> Enchantments {
+        self.spells.at(clock(now))
+    }
+
+    /// What an arrow does from this bow now. As for players, spells count before the bow does.
+    pub(super) fn damage(&self, now: f64) -> Damage {
+        let Bow { damage, factor, .. } = &self.bow;
+        Damage {
+            most: (damage.most + self.spells(now).item_damage()).max(0.0) * factor,
+            ..*damage
+        }
+    }
+
     /// Whatever this monster needs to shoot: nothing if it holds nothing. `None` if it can't
     /// do anything with what it holds. What it holds gets this ID and the next one.
     pub(super) async fn with(
@@ -91,10 +115,8 @@ impl Archer {
             bow: Bow {
                 arrow: Arc::new(arrow.clone()),
                 ballistics: ballistics(bow.missile_speed?),
-                damage: Damage {
-                    most: damage.most * bow.damage_factor.unwrap_or(1.0),
-                    ..damage
-                },
+                damage,
+                factor: bow.damage_factor.unwrap_or(1.0),
                 kind,
                 time: bow.weapon_time?,
             },
@@ -103,6 +125,7 @@ impl Archer {
                 item(id + 1, arrow, EquipMask::AMMUNITION)?,
             ],
             is_nocked: false,
+            spells: Enchantments::default(),
         })
     }
 
@@ -150,6 +173,36 @@ impl Archer {
 }
 
 impl Living {
+    /// Put a spell on its bow that `caster` cast, as `Living::enchant` does for the monster itself.
+    /// `None` if it has none.
+    pub(super) fn enchant_weapon(
+        &mut self,
+        now: f64,
+        spell: &SpellRecord,
+        caster: u32,
+    ) -> Option<Standing> {
+        let archer = self.archer.as_mut()?;
+        archer.spells = archer.spells(now);
+        let new = Enchantment::cast(spell, caster, clock(now.ceil()));
+        Some(archer.spells.add(new).1)
+    }
+
+    /// How good it is at evading melee attacks now. The factor of its weapon is in the
+    /// monster's own number already.
+    pub(super) fn melee_defense(&self, now: f64) -> u32 {
+        let own = self.monster.melee_defense;
+        let archer = self.archer.as_ref();
+        let more = archer.map_or(0.0, |archer| archer.spells(now).item_defense());
+        multiplied(own, 1.0 + more)
+    }
+
+    /// Its bow is as new again.
+    pub(super) fn end_weapon_spells(&mut self) {
+        if let Some(archer) = &mut self.archer {
+            archer.spells = Enchantments::default();
+        }
+    }
+
     pub(super) fn put_arrow_away(&mut self) {
         if let Some(archer) = &mut self.archer {
             archer.is_nocked = false;
@@ -217,7 +270,13 @@ impl State {
         let heights = [AttackHeight::High, AttackHeight::Medium, AttackHeight::Low];
         let height = pick(&heights, roll()).cloned();
         let height = height.unwrap_or(AttackHeight::Medium);
-        let shot = Shot::by_monster(&living.monster, target, height, &archer.bow);
+        let shot = Shot::by_monster(
+            &living.monster,
+            target,
+            height,
+            archer.damage(now),
+            &archer.bow,
+        );
         let here = living.monster.position;
         living.tire(2);
         self.reload(id, Some(target), at);
@@ -487,6 +546,71 @@ mod tests {
             world.load_npcs(&store).await.unwrap();
             let problems = world.load_monsters(&store).await.unwrap();
             assert_eq!(problems, ["UNUSABLE_MONSTER 0x7EDEE104"], "{holds:?}");
+        }
+    }
+
+    fn spell(id: u16) -> SpellRecord {
+        let mut known = crate::spells::temporary().into_iter();
+        known.find(|it| it.id == id).unwrap()
+    }
+
+    /// That's as for players. The Yumi multiplies the damage of its arrows.
+    #[tokio::test]
+    async fn spells_on_the_bow_of_a_child_make_it_worse_for_a_minute() {
+        let world = world().await;
+        let mut state = world.lock();
+        let child = state.monsters.get_mut(CHILD).unwrap();
+        let own = child.monster.melee_defense;
+        let most = |child: &Living, now| child.archer.as_ref().unwrap().damage(now).most;
+        let factor = child.archer.as_ref().unwrap().bow.factor;
+        let before = most(child, 0.0);
+        for id in [36, 1606] {
+            child.enchant_weapon(5.0, &spell(id), 1).unwrap();
+        }
+        assert!((before - most(child, 5.0) - 2.0 * factor).abs() < 0.001);
+        assert_eq!(
+            child.melee_defense(5.0),
+            (f64::from(own) * 0.97).round() as u32
+        );
+        assert_eq!(most(child, 66.0), before);
+        assert_eq!(child.melee_defense(66.0), own);
+        let far_more = SpellRecord {
+            points: -1000.0,
+            ..spell(36)
+        };
+        child.enchant_weapon(70.0, &far_more, 1).unwrap();
+        assert_eq!(most(child, 70.0), 0.0);
+        // The next child has a new one.
+        child.revive();
+        assert_eq!(most(child, 71.0), before);
+    }
+
+    /// Everyone who knows the bow.
+    #[tokio::test]
+    async fn others_see_and_hear_spells_on_the_bow_of_a_child() {
+        let world = world().await;
+        let mut player = enter(&world, 1);
+        let bow = {
+            let state = world.lock();
+            let child = state.monsters.get(CHILD).unwrap();
+            child.archer.as_ref().unwrap().bow().id
+        };
+        let seen = [
+            super::super::casting::effect(bow, 0x3A, 0.0),
+            Fight::Sound {
+                by: bow,
+                sound: asheron_rs::enums::Sound::ResistSpell,
+            },
+        ];
+        for fight in seen {
+            let show = |player: &mut Presence| {
+                world.lock().show_fight(&Position::HOLTBURG, None, &fight);
+                player.look(0.0).contains(&Sighting::Fight(fight.clone()))
+            };
+            assert!(show(&mut player));
+            let known = player.seen_monsters_held.remove(&CHILD).unwrap();
+            assert!(!show(&mut player), "their client doesn't know it");
+            player.seen_monsters_held.insert(CHILD, known);
         }
     }
 }

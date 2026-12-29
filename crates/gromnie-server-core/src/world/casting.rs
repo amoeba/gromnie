@@ -12,6 +12,7 @@ use super::examine::roll;
 use super::fights::{self, Fight, MAX_WAITING};
 use super::flights::{Flying, Load, Throw};
 use super::healing::{HEALTH, MANA};
+use super::monster_archery::Archer;
 use super::player_deaths::Blow;
 use super::{Presence, Session, State, World};
 use crate::combat::hit_chance;
@@ -20,6 +21,7 @@ use crate::emotes::Pose;
 use crate::enchantments::{Enchantment, Standing};
 use crate::experience::{CharacterStats, find_vital};
 use crate::fixtures::{Fixture, Kind};
+use crate::items::Definition;
 use crate::movement::{Position, Snapshot, Stance};
 use crate::portals::Portal;
 use crate::spells::{SpellEffect, SpellRecord};
@@ -89,8 +91,12 @@ pub(crate) struct Cast {
     /// `SpellRecord::power_up`
     pub(crate) power_up: Option<(Pose, f32)>,
     pub(crate) target: u32,
-    /// Whether that's an item that the caster has.
+    /// The item that the caster selected, if `target` is whoever holds it.
+    pub(crate) held: Option<u32>,
+    /// Whether the target is an item that the caster has.
     pub(crate) is_on_own_item: bool,
+    /// The name of that item, if the caster wears or holds it.
+    pub(crate) worn: Option<String>,
     /// How good the caster is in the spell's school. 0 if they aren't trained.
     pub(crate) skill: u32,
     /// `Stack::spell_damage` of the wand. The spell fizzles if the caster puts that away, so
@@ -151,6 +157,8 @@ pub(crate) enum Landing {
     /// The target isn't there anymore, or can't be attacked now.
     Failed(WeenieError),
     Resisted(String),
+    /// This item in the target's hands resisted, with the target's Magic Defense.
+    ItemResisted(u32, String),
     /// They can't harm this player, and both were told why.
     Refused,
     /// The lifestone protects the target, as everyone near sees.
@@ -168,6 +176,10 @@ pub(crate) enum Landing {
     Weakened(String, Standing),
     /// It works on this door or chest, next to others of its category.
     EnchantedLock(String, Standing),
+    /// It works on this item of a monster, next to others of its category.
+    WeakenedItem(u32, String, Standing),
+    /// It works on this item of another player once `connection::casting` has stored it.
+    HarmsItem(u32),
     /// This other player got this much of this vital.
     Helped(String, u32, &'static str),
     /// It works on some items of the caster, or of another player, once `connection::casting` has
@@ -185,6 +197,16 @@ pub(crate) enum Landing {
     Recalls(Position),
     /// Where this portal leads, the gateway will lead too once `summon` opens it.
     Summons(Arc<Portal>),
+}
+
+impl Landing {
+    /// What it's seen or heard on, if the spell was cast on `target`.
+    pub(crate) fn seen_on(&self, target: u32) -> u32 {
+        match self {
+            Self::ItemResisted(item, _) | Self::WeakenedItem(item, ..) => *item,
+            _ => target,
+        }
+    }
 }
 
 impl Presence {
@@ -239,7 +261,7 @@ impl Presence {
             }
             return Ok(here.angle_to(object.position()));
         }
-        if cast.effect == SpellEffect::EnchantArmor
+        if cast.effect.is_for_items()
             && let Some(spot) = self.lying_in_sight(state, cast.target)
         {
             if !here.is_in_range(&spot.position, cast.spell.reach(cast.skill)) {
@@ -373,10 +395,6 @@ impl Presence {
         let has_mana = session.details.traits.vitals[MANA] >= cast.mana;
         let here = *session.body.position();
         state.spend(now, self.character, MANA, cast.mana);
-        let resisted = Fight::Sound {
-            by: cast.target,
-            sound: Sound::ResistSpell,
-        };
         // It can die now.
         let there = state.place_of(cast.target).or_else(|| {
             let object = self.object_in_sight(state, &here, cast.target)?;
@@ -391,18 +409,27 @@ impl Presence {
             // `State::launch` told everyone, and `show_enchanted` or others do once
             // it's stored. `help` told the others.
             Landing::Failed(_) | Landing::Launched(_) => None,
-            Landing::Enchanted | Landing::EnchantedOther(_) | Landing::Protects => None,
+            Landing::Enchanted | Landing::EnchantedOther(_) => None,
+            Landing::Protects | Landing::HarmsItem(_) => None,
             Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
             Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {
                 let script = cast.spell.script as i32;
                 Some((here, effect(self.character, script, cast.spell.intensity())))
             }
             Landing::Fizzled(speed) => Some((here, effect(self.character, FIZZLE, *speed))),
-            Landing::Resisted(_) => there.map(|there| (there, resisted)),
+            Landing::Resisted(_) | Landing::ItemResisted(..) => {
+                let resisted = Fight::Sound {
+                    by: landing.seen_on(cast.target),
+                    sound: Sound::ResistSpell,
+                };
+                let there = there.or(cast.is_on_own_item.then_some(here));
+                there.map(|there| (there, resisted))
+            }
             _ => {
                 let there = there.unwrap_or(here);
                 let script = cast.spell.script as i32;
-                Some((there, effect(cast.target, script, cast.spell.intensity())))
+                let on = landing.seen_on(cast.target);
+                Some((there, effect(on, script, cast.spell.intensity())))
             }
         };
         if let Some((place, seen)) = seen {
@@ -444,8 +471,8 @@ impl Presence {
         if cast.effect.helps_others() && is_for_other {
             return self.help(state, now, cast);
         }
-        if cast.effect == SpellEffect::EnchantArmor {
-            return Landing::Protects;
+        if cast.effect.is_for_items() && !is_for_other {
+            return self.change_item(state, cast);
         }
         match cast.effect {
             SpellEffect::EnchantLock => return self.enchant_lock(state, now, cast),
@@ -533,13 +560,18 @@ impl Presence {
         // TODO: These should work on someone who's logging off, as long as they're frozen. For
         // now, nothing changes their stats anymore.
         let is_player = state.sessions.contains_key(&cast.target);
-        if cast.effect == SpellEffect::EnchantOther
+        let is_for_item = cast.effect == SpellEffect::HarmItem;
+        if (cast.effect == SpellEffect::EnchantOther || is_for_item)
             && is_player
             && self.find_patient(state, cast.target).is_none()
         {
             return Landing::Failed(WeenieError::TargetNotAcquired);
         }
         state.provoke(cast.target, me, now);
+        if is_for_item {
+            let defense = target.magic_defense;
+            return self.harm_item(state, now, cast, &caster, defense);
+        }
         let name = target.name;
         if state.resists(&caster, cast.target, cast.skill, target.magic_defense) {
             return Landing::Resisted(name);
@@ -747,6 +779,60 @@ impl Presence {
         Landing::Helped(target_name, points, vital_name)
     }
 
+    /// Cast a spell on an item of the caster or on the ground, or on all that the caster wears. As
+    /// in ACE, only what they wear can resist a harmful one, with their own Magic Defense.
+    fn change_item(&self, state: &mut State, cast: &Cast) -> Landing {
+        let me = self.character;
+        let Some(session) = state.sessions.get(&me) else {
+            return Landing::Failed(WeenieError::TargetNotAcquired);
+        };
+        let name = session.avatar.name.clone();
+        let defense = session.details.traits.magic_defense;
+        match &cast.worn {
+            Some(item)
+                if cast.effect == SpellEffect::HarmItem
+                    && state.resists(&name, me, cast.skill, defense) =>
+            {
+                Landing::ItemResisted(cast.target, item.clone())
+            }
+            _ => Landing::Protects,
+        }
+    }
+
+    /// Make something worse that someone has in their hands. In the captures, the items themselves
+    /// resisted, by the texts. That it goes by the Magic Defense of whoever holds them is from
+    /// ACE (`TryCastItemEnchantment_WithRedirects` in `WorldObject_Magic.cs`), and so is which item it
+    /// is. ACE also lets those resist who hold nothing for it.
+    fn harm_item(
+        &self,
+        state: &mut State,
+        now: f64,
+        cast: &Cast,
+        caster: &str,
+        defense: u32,
+    ) -> Landing {
+        let target = cast.target;
+        let Some((item, name)) = state.item_for(cast) else {
+            state.tell_nothing_fits(self.character, target);
+            return Landing::Refused;
+        };
+        if state.resists(caster, target, cast.skill, defense) {
+            // The others hear it too, see `cast`.
+            if let Some(session) = state.sessions.get_mut(&target) {
+                session.tell_own(Fight::SoundOfItem(item, Sound::ResistSpell));
+            }
+            return Landing::ItemResisted(item, name);
+        }
+        if state.sessions.contains_key(&target) {
+            return Landing::HarmsItem(item);
+        }
+        let living = state.monsters.get_mut(target);
+        match living.and_then(|it| it.enchant_weapon(now, &cast.spell, self.character)) {
+            Some(standing) => Landing::WeakenedItem(item, name, standing),
+            None => Landing::Failed(WeenieError::TargetNotAcquired),
+        }
+    }
+
     /// How long the other player whom a lasting spell is for has been played, in seconds, if
     /// the spell can still work.
     pub(crate) fn age_of_target(&self, now: f64, cast: &Cast) -> Option<u32> {
@@ -782,16 +868,7 @@ impl Presence {
         };
         state.set_stats(now, cast.target, stats);
         if !cast.effect.helps_others() {
-            state.note_fight(now, self.character, cast.target);
-            // Either can have died while the store took its time, and then doesn't have to wait.
-            for id in [self.character, cast.target] {
-                let has_died = state.earned.get(&id).is_some_and(Earned::has_died);
-                if let Some(session) = state.sessions.get_mut(&id)
-                    && has_died
-                {
-                    session.fought_at = None;
-                }
-            }
+            state.note_harm(now, self.character, cast.target);
         }
         let Some(there) = state.place_of(cast.target) else {
             return;
@@ -807,15 +884,15 @@ impl Presence {
 }
 
 impl Presence {
-    /// A shield or other vestment that someone in sight holds, by the name of the item: who that
-    /// is, and whether spells for armor work on it.
-    pub(crate) fn holder_of(&self, item: u32) -> Option<(u32, String, bool)> {
+    /// Who in sight has this item in their hands, and what it is.
+    pub(crate) fn holder_of(&self, item: u32) -> Option<(u32, Arc<Definition>)> {
         let state = self.world()?;
         let here = *state.sessions.get(&self.character)?.body.position();
-        let (holder, stack) = self.held_in_sight(&state.sessions, &here, item)?;
-        let definition = &stack.definition;
-        let is_vestment = definition.is_vestment();
-        Some((holder.avatar.id, definition.name.clone(), is_vestment))
+        if let Some((holder, stack)) = self.held_in_sight(&state.sessions, &here, item) {
+            return Some((holder.avatar.id, stack.definition.clone()));
+        }
+        let held = self.in_a_monsters_hand(&state, &here, item)?;
+        Some((held.by, held.item.stack.definition))
     }
 
     /// A spell works on an item on the ground now, as everyone near sees.
@@ -832,7 +909,13 @@ impl Presence {
 
     /// A spell works on these items of `owner` now: see `enchant_items`. Everyone near sees that
     /// on those in a hand. If the owner is someone else, they see it too, and read these texts.
-    pub(crate) fn show_protected(&self, cast: &Cast, owner: u32, items: &[(u32, String)]) {
+    pub(crate) fn show_protected(
+        &self,
+        now: f64,
+        cast: &Cast,
+        owner: u32,
+        items: &[(u32, String)],
+    ) {
         let Some(mut state) = self.world() else {
             return;
         };
@@ -852,6 +935,9 @@ impl Presence {
         if owner == self.character {
             return;
         }
+        if !cast.effect.helps_others() {
+            state.note_harm(now, self.character, owner);
+        }
         for (item, text) in items {
             if let Some(session) = state.sessions.get_mut(&owner) {
                 session.tell_own(Fight::EffectOnItem {
@@ -866,6 +952,22 @@ impl Presence {
 }
 
 impl State {
+    /// What a spell for items works on that's cast on whoever holds it, and its name. As in ACE,
+    /// that's the item that the caster selected, or else the weapon in the right hand comes first.
+    fn item_for(&self, cast: &Cast) -> Option<(u32, String)> {
+        let holder = cast.target;
+        let session = self.sessions.get(&holder);
+        let held = session.into_iter().flat_map(Session::still_held);
+        let monster = self.monsters.get(holder);
+        let bow = monster.and_then(|it| it.archer.as_ref()).map(Archer::bow);
+        let fit = held
+            .chain(bow)
+            .filter(|item| cast.held.is_none_or(|id| id == item.id))
+            .filter(|item| cast.spell.fits(&item.stack.definition));
+        let item = fit.min_by_key(|item| item.is_second_weapon())?;
+        Some((item.id, item.stack.definition.name.clone()))
+    }
+
     /// See whether the target resists a spell of someone with this name. If that's a
     /// player, they read it. The chance is the same as in melee: ACE's
     /// `MagicDefenseCheck` in `WorldObject_Magic.cs`.
@@ -910,6 +1012,20 @@ impl State {
             self.tell_target(target, text(hurt.taken));
         }
         (hurt.taken, None)
+    }
+
+    /// A spell that harms another player is stored now, which counts as a fight.
+    fn note_harm(&mut self, now: f64, by: u32, target: u32) {
+        self.note_fight(now, by, target);
+        // Either can have died while the store took its time, and then doesn't have to wait.
+        for id in [by, target] {
+            let has_died = self.earned.get(&id).is_some_and(Earned::has_died);
+            if let Some(session) = self.sessions.get_mut(&id)
+                && has_died
+            {
+                session.fought_at = None;
+            }
+        }
     }
 
     /// Tell the caster and the target that the spell is for an item that the target doesn't have

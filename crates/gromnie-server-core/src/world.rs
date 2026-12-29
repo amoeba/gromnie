@@ -1528,6 +1528,7 @@ impl Presence {
         // These come first, as whoever swings can move on afterwards.
         let fights = fights.into_iter().filter(|it| {
             let (monsters, fixtures) = (&self.seen_monsters, &self.seen_fixtures);
+            let monsters = (monsters, &self.seen_monsters_held);
             let (me, items) = (self.character, &self.seen_items);
             it.is_seen_by(me, now, &mut self.seen, monsters, fixtures, items)
         });
@@ -1981,6 +1982,16 @@ mod tests {
             container: WORN,
             place: EquipMask::MELEE_WEAPON.bits(),
         }
+    }
+
+    /// This spell adds this much to the item.
+    pub(in crate::world) fn enchant(item: &mut Item, spell: u16, points: f32) {
+        let mut known = crate::spells::temporary().into_iter();
+        let spell = known.find(|it| it.id == spell).unwrap();
+        let spell = crate::spells::SpellRecord { points, ..spell };
+        let new = crate::enchantments::Enchantment::cast(&spell, 1, 0);
+        let spells = crate::items::enchanted::Enchanted::add(None, new, Vec::new(), 0, true).0;
+        item.stack = item.stack.with_enchanted(Some(spells)).unwrap();
     }
 
     /// The partner's connection can finish the swap at any time, so also while the

@@ -199,6 +199,24 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Increases a shield or piece of armor's resistance to slashing damage by 10%. Target yourself to cast this spell on all of your equipped armor.",
         ),
         (
+            1589,
+            36,
+            "Blood Loather I",
+            "Decreases a weapon's damage value by 2 points.",
+        ),
+        (
+            1879,
+            1487,
+            "Brittlemail I",
+            "Worsens a shield or piece of armor's armor value by 20 points.",
+        ),
+        (
+            1891,
+            1606,
+            "Lure Blade I",
+            "Decreases the Melee Defense skill modifier of a weapon or magic caster by 3%.",
+        ),
+        (
             1887,
             51,
             "Impenetrability I",
@@ -519,8 +537,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         (
             0x7A9B_3008,
             vec![
-                15269, 15271, 1588, 1880, 1885, 1896, 28002, 1895, 1552, 1887, 1894, 1898, 1638,
-                1569, 8920, 21302, 1639, 1573, 1640, 1641, 1642,
+                15269, 15271, 1588, 1880, 1885, 1896, 28002, 1895, 1552, 1589, 1879, 1887, 1891,
+                1894, 1898, 1638, 1569, 8920, 21302, 1639, 1573, 1640, 1641, 1642,
             ],
         ),
         (

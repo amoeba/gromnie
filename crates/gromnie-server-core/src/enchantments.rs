@@ -158,6 +158,16 @@ impl Change {
         self.is_of_factor(key)
     }
 
+    /// Whether it changes the damage of the weapon that has the spell.
+    pub(crate) fn is_of_item_damage(&self) -> bool {
+        self.is_of_number(PropertyInt::Damage)
+    }
+
+    /// The same for what a weapon or a wand multiplies the Melee Defense of its holder by.
+    pub(crate) fn is_of_item_defense(&self) -> bool {
+        self.is_of_factor(PropertyFloat::WeaponDefense)
+    }
+
     /// Whether it changes how well an item protects whoever wears it.
     pub(crate) fn is_of_protection(&self) -> bool {
         self.is_of_item_armor() || armor::KINDS.iter().any(|it| self.is_of_item_factor(*it))
@@ -268,6 +278,15 @@ impl Default for WeaponAura {
 }
 
 impl WeaponAura {
+    /// Together with the spells on the weapon or wand itself.
+    pub(crate) fn and(self, on_item: &Enchantments) -> Self {
+        Self {
+            damage: self.damage + on_item.item_damage(),
+            defense: self.defense + on_item.item_defense(),
+            ..self
+        }
+    }
+
     /// What's left of a weapon's time. In the captures, it was never below 0.
     pub(crate) fn time(&self, weapon_time: u32) -> u32 {
         (f64::from(weapon_time) - f64::from(self.haste)).round() as u32
@@ -467,6 +486,16 @@ impl Enchantments {
     /// The same for what that's multiplied by against damage of this kind.
     pub(crate) fn item_factor(&self, kind: DamageType) -> f32 {
         self.total(|it| it.is_of_item_factor(kind))
+    }
+
+    /// What they add to the most damage that a weapon does, or take from it.
+    pub(crate) fn item_damage(&self) -> f32 {
+        self.total(Change::is_of_item_damage)
+    }
+
+    /// The same for what it multiplies the Melee Defense of its holder by.
+    pub(crate) fn item_defense(&self) -> f32 {
+        self.total(Change::is_of_item_defense)
     }
 
     /// The numbers of the spells that work, and aren't surpassed.
@@ -767,6 +796,32 @@ mod tests {
         assert_eq!(time(-10.0, 35), 45);
         assert_eq!(time(0.0, u32::MAX), u32::MAX);
         assert_eq!(time(f32::MIN, 1), u32::MAX);
+    }
+
+    #[test]
+    fn spells_on_a_weapon_count_together_with_auras() {
+        let spell = |id| {
+            cast(
+                &temporary().into_iter().find(|it| it.id == id).unwrap(),
+                1,
+                0,
+            )
+        };
+        let aura = WeaponAura {
+            damage: 4.0,
+            defense: 0.03,
+            haste: 10.0,
+            ..WeaponAura::default()
+        };
+        // Blood Loather and Lure Blade
+        let on_weapon = Enchantments::of_item(vec![spell(36), spell(1606)], Vec::new());
+        let both = WeaponAura {
+            damage: 2.0,
+            defense: 0.0,
+            ..aura
+        };
+        assert_eq!(aura.and(&on_weapon), both);
+        assert_eq!(aura.and(&Enchantments::default()), aura);
     }
 
     #[test]

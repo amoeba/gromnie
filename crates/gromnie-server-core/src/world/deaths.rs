@@ -246,6 +246,7 @@ impl Living {
         self.regeneration = Regeneration::default();
         self.harm = Harm::default();
         self.enchantments = Enchantments::default();
+        self.end_weapon_spells();
     }
 }
 

@@ -37,6 +37,8 @@ use common::*;
 use gromnie_server_core::enchantments::Enchantments;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures;
+use gromnie_server_core::items::NewItem;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::skills;
@@ -128,6 +130,9 @@ const WEAKEN_LOCK: u32 = 1581;
 const WEAKEN_LOCK_VI: u32 = 1586;
 const IMPENETRABILITY: u32 = 51;
 const BLADE_BANE: u32 = 37;
+const BRITTLEMAIL: u32 = 1487;
+const BLOOD_LOATHER: u32 = 36;
+const LURE_BLADE: u32 = 1606;
 /// Mana Conversion Mastery Self I, which nobody can cast yet.
 const MANA_CONVERSION: u32 = 653;
 const MAGIC: ChatFragmentType = ChatFragmentType::Magic;
@@ -546,6 +551,9 @@ fn wizard() -> CharacterStats {
         WEAKEN_LOCK_VI,
         IMPENETRABILITY,
         BLADE_BANE,
+        BRITTLEMAIL,
+        BLOOD_LOATHER,
+        LURE_BLADE,
     ];
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
@@ -5836,4 +5844,401 @@ async fn spells_run_out_on_items_that_someone_just_got() {
         );
         assert_eq!(armor_of(&mut bo, cap).await.2, [0; 0], "{is_traded}");
     }
+}
+
+/// Spells that harm an item: which, their names, what the target holds, the words and the effect.
+const HARMFUL: [(u32, &str, u32, &str, i32); 4] = [
+    (BRITTLEMAIL, "Brittlemail I", BUCKLER, "Equin Quasith", 0x8F),
+    (BLOOD_LOATHER, "Blood Loather I", AXE, "Equin Aeril", 0x3A),
+    (LURE_BLADE, "Lure Blade I", AXE, "Equin Aeguz", 0x3E),
+    (LURE_BLADE, "Lure Blade I", WAND, "Equin Aeguz", 0x3E),
+];
+
+/// Where someone holds that.
+fn slots_of(class: u32) -> EquipMask {
+    match class {
+        BUCKLER => EquipMask::SHIELD,
+        WAND => EquipMask::WAND,
+        _ => HAND,
+    }
+}
+
+/// The texts and errors are from the captures. In 162 of them, someone read "X cast Blood Loather VI
+/// on your Stick" or the like. What spells do at level I is from the client's data and ACE.
+#[tokio::test]
+async fn killers_can_harm_each_others_items() {
+    for (spell, name, class, words, script) in HARMFUL {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+        let me = mage.me;
+        let begins = [
+            Words(me, words.into()),
+            Gesture(me, Command::MagicEnchantItem),
+        ];
+        // Bo's hands are empty at first.
+        assert_eq!(mage.cast(spell, id).await, begins, "{name}");
+        bo.pushed();
+        let told = mage.ari.wake().await;
+        let error = WeenieErrorWithString::HasNoSpellTargets;
+        assert_eq!(refusals(&told), [(error, "Bo".to_string())], "{name}");
+        let error = WeenieErrorWithString::YouHaveNoTargetsForSpellOf;
+        assert_eq!(refusals(&bo.pushed()), [(error, "Ari".to_string())]);
+        mage.ari.wake().await;
+
+        let item = mage.test.give_to("Bo", class, 1).await;
+        let label = match class {
+            AXE => "Brogord's Axe",
+            WAND => "Training Wand",
+            _ => "Buckler",
+        };
+        bo.send(wear(item, slots_of(class))).await;
+        mage.ari.pushed();
+        let before = appraise(&mut mage.ari, item).await;
+        // Also when the caster selected the item itself, as most did in the captures.
+        for (target, mana, suffix) in [
+            (id, 30, String::new()),
+            (item, 20, format!(", refreshing {name}")),
+        ] {
+            mage.cast(spell, target).await;
+            bo.pushed();
+            let effect = Effect(item, script, 0.0);
+            let lands = [
+                Vital(CurVitalId::CurrentMana, mana),
+                effect.clone(),
+                Says(MAGIC, format!("You cast {name} on {label}{suffix}")),
+                Stands(me, StanceMode::Magic),
+            ];
+            assert_eq!(mage.wait(0.59).await, lands);
+            let text = format!("Ari cast {name} on your {label}{suffix}");
+            let told = answers(&bo.pushed());
+            assert_eq!(told[..2], [effect, Says(MAGIC, text)], "{told:?}");
+            assert_eq!(mage.wait(0.98).await, [Done(WeenieError::None)]);
+        }
+
+        // Both see what's worse, which isn't highlighted as better.
+        for player in [&mut mage.ari, &mut bo] {
+            let info = appraise(player, item).await;
+            let works = info.spell_book.as_ref().unwrap();
+            let works = works.list.iter().filter(|it| it.layer == 0x8000);
+            let works: Vec<_> = works.map(|it| u32::from(it.id.0)).collect();
+            assert_eq!(works, [spell]);
+            let none = WeaponHighlightMask::empty();
+            if spell == BRITTLEMAIL {
+                let level = |info: &ItemSetAppraiseInfo| {
+                    let ints = info.int_properties.as_ref().unwrap();
+                    ints.table[&PropertyInt::ArmorLevel]
+                };
+                assert_eq!(level(&info), level(&before) - 20);
+                let changed = Some(ArmorHighlightMask::ARMOR_LEVEL);
+                assert_eq!(info.armor_highlight, changed);
+                assert_eq!(info.armor_color, Some(ArmorHighlightMask::empty()));
+            } else if spell == BLOOD_LOATHER {
+                let damage =
+                    |info: &ItemSetAppraiseInfo| info.weapon_profile.as_ref().unwrap().damage;
+                assert_eq!(damage(&info), damage(&before) - 2);
+                assert_eq!(info.weapon_highlight, Some(WeaponHighlightMask::DAMAGE));
+                assert_eq!(info.weapon_color, Some(none));
+            } else {
+                let defense = |info: &ItemSetAppraiseInfo| {
+                    let floats = info.float_properties.as_ref().unwrap();
+                    floats.table[&PropertyFloat::WeaponDefense]
+                };
+                assert!((defense(&before) - defense(&info) - 0.03).abs() < 1e-6);
+                let changed = Some(WeaponHighlightMask::MELEE_DEFENSE);
+                assert_eq!(info.weapon_highlight, changed);
+                assert_eq!(info.weapon_color, Some(none));
+            }
+        }
+
+        // It's over after a minute, which only the owner reads.
+        let mut told = Vec::new();
+        for _ in 0..7 {
+            mage.test.server.wait(10);
+            told.extend(answers(&bo.send(loaded()).await));
+            if bo.conn.wakes_in().is_some_and(|time| time.is_zero()) {
+                told.extend(answers(&bo.woken().await));
+            }
+        }
+        let text = format!("The spell {name} on {label} has expired.");
+        assert_eq!(magic_texts(&told), [text]);
+        assert_eq!(appraise(&mut bo, item).await.spell_book, None);
+    }
+}
+
+/// Both rules are from ACE: the weapon in the right hand comes first, unless the caster selected the
+/// other one, and wands do no damage that a spell could change.
+#[tokio::test]
+async fn only_one_weapon_is_harmed_and_no_wand_loses_damage() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+    let wand = mage.test.give_to("Bo", WAND, 1).await;
+    bo.send(wear(wand, EquipMask::WAND)).await;
+    mage.ari.pushed();
+    mage.cast(BLOOD_LOATHER, id).await;
+    let told = mage.ari.wake().await;
+    let error = WeenieErrorWithString::HasNoSpellTargets;
+    assert_eq!(refusals(&told), [(error, "Bo".to_string())]);
+    mage.ari.wake().await;
+    bo.send(put(wand, id, 0)).await;
+
+    let left = mage.test.give_to("Bo", DAGGER, 1).await;
+    let right = mage.test.give_to("Bo", DAGGER, 1).await;
+    bo.send(wear(right, HAND)).await;
+    bo.send(wear(left, EquipMask::SHIELD)).await;
+    mage.ari.pushed();
+    for (target, both) in [(id, false), (left, true)] {
+        mage.cast_whole(BLOOD_LOATHER, target).await;
+        assert!(appraise(&mut bo, right).await.spell_book.is_some());
+        assert_eq!(appraise(&mut bo, left).await.spell_book.is_some(), both);
+    }
+}
+
+/// In the captures, the text had the name of the item, about 45 of 45 times, and the sound came from
+/// the item too. That the holder's Magic Defense counts is from ACE.
+#[tokio::test]
+async fn an_item_can_resist_with_the_magic_defense_of_its_holder() {
+    let mut stats = healthy(400);
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 100_000;
+    }
+    let (mut mage, mut bo, id) = Mage::facing_bo(stats, true).await;
+    let shield = mage.test.give_to("Bo", BUCKLER, 1).await;
+    bo.send(wear(shield, EquipMask::SHIELD)).await;
+    mage.ari.pushed();
+    mage.cast(BRITTLEMAIL, id).await;
+    bo.pushed();
+    let expected = [
+        Vital(CurVitalId::CurrentMana, 40),
+        Says(MAGIC, "Buckler resists your spell".into()),
+        Stands(mage.me, StanceMode::Magic),
+        Sound(shield, Sound::ResistSpell),
+    ];
+    assert_eq!(mage.wait(0.59).await, expected);
+    let told = answers(&bo.pushed());
+    assert_eq!(magic_texts(&told), ["You resist the spell cast by Ari"]);
+    assert!(
+        told.contains(&Sound(shield, Sound::ResistSpell)),
+        "{told:?}"
+    );
+    assert_eq!(armor_of(&mut bo, shield).await.2, [0; 0]);
+}
+
+/// That's from ACE (`IsInvalidTarget` in `Player_Magic.cs`): what someone wears resists with their
+/// own Magic Defense, and nothing else resists.
+#[tokio::test]
+async fn players_can_harm_their_own_items_and_those_on_the_ground() {
+    let (mut mage, mut bo, _) = Mage::facing_bo(healthy(400), false).await;
+    let name = "Brittlemail I";
+    let [held, carried, lying] = [
+        mage.test.give(BUCKLER, 1).await,
+        mage.test.give(BUCKLER, 1).await,
+        mage.test.give_to("Bo", BUCKLER, 1).await,
+    ];
+    mage.ari.send(wear(held, EquipMask::SHIELD)).await;
+    bo.send(drop_item(lying)).await;
+    mage.ari.pushed();
+    bo.pushed();
+    // Bo sees it on what's in a hand or on the ground.
+    for (item, bo_sees) in [(held, true), (carried, false), (lying, true)] {
+        let told = mage.cast_whole(BRITTLEMAIL, item).await;
+        let text = format!("You cast {name} on Buckler");
+        assert_eq!(magic_texts(&told), [text]);
+        assert!(told.contains(&Effect(item, 0x8F, 0.0)), "{told:?}");
+        let info = appraise(&mut mage.ari, item).await;
+        let changed = Some(ArmorHighlightMask::ARMOR_LEVEL);
+        assert_eq!(info.armor_highlight, changed);
+        assert_eq!(info.armor_color, Some(ArmorHighlightMask::empty()));
+        let seen = answers(&bo.pushed());
+        assert_eq!(seen.contains(&Effect(item, 0x8F, 0.0)), bo_sees, "{seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_weapons_own_numbers_its_holders_auras_and_spells_on_it_count_together() {
+    let change = |spell: &mut SpellRecord| {
+        (spell.loss, spell.mana) = (0.0, 1);
+        match u32::from(spell.id) {
+            BLOOD_LOATHER => spell.points = -5.0,
+            LURE_BLADE => spell.points = -0.01,
+            _ => {}
+        }
+    };
+    let store = MemoryStore::new().with_spells(spells(change));
+    let mut mage = Mage::with(wizard(), store, &[]).await;
+    mage.ari.log_off().await;
+    let own = Values {
+        damage: Some(31),
+        melee_defense: Some(5),
+        ..Values::default()
+    };
+    let mut items = vec![NewItem::new(WAND, 1), special(AXE, own)];
+    items.extend(COMPONENTS.map(|(class, amount)| NewItem::new(class, amount as u16)));
+    let ids = mage.test.fill(&items).await;
+    let (wand, axe, me) = (ids[0], ids[1], mage.me);
+    mage.ari.enter(me).await;
+    for message in [
+        loaded(),
+        stand_at(1, SPAWN),
+        wear(wand, EquipMask::WAND),
+        change_mode(CombatMode::MAGIC),
+    ] {
+        mage.ari.send(message).await;
+    }
+    let numbers = |info: &ItemSetAppraiseInfo| {
+        let floats = &info.float_properties.as_ref().unwrap().table;
+        let defense = floats[&PropertyFloat::WeaponDefense];
+        let damage = info.weapon_profile.as_ref().unwrap().damage;
+        (damage, (defense * 100.0).round())
+    };
+    let both = Some(WeaponHighlightMask::DAMAGE | WeaponHighlightMask::MELEE_DEFENSE);
+    assert_eq!(numbers(&appraise(&mut mage.ari, axe).await), (31, 105.0));
+    for (spell, target) in [
+        (BLOOD_LOATHER, axe),
+        (LURE_BLADE, axe),
+        (BLOOD_DRINKER, me),
+        (DEFENDER, me),
+    ] {
+        mage.cast_whole(spell, target).await;
+    }
+    let info = appraise(&mut mage.ari, axe).await;
+    assert_eq!(numbers(&info), (26, 104.0), "nobody holds it");
+    let none = Some(WeaponHighlightMask::empty());
+    assert_eq!((info.weapon_highlight, info.weapon_color), (both, none));
+
+    for change in [put(wand, me, 0), wear(axe, HAND)] {
+        mage.ari.send(change).await;
+        mage.ari.wake().await;
+    }
+    let info = appraise(&mut mage.ari, axe).await;
+    assert_eq!(numbers(&info), (28, 107.0));
+    let better = Some(WeaponHighlightMask::MELEE_DEFENSE);
+    assert_eq!((info.weapon_highlight, info.weapon_color), (both, better));
+}
+
+#[tokio::test]
+async fn what_someone_wears_can_resist_their_own_spell() {
+    let mut stats = wizard();
+    // An Item Enchantment of 100, and a much better Magic Defense
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 200;
+    }
+    stats.gain_experience(1_000_000_000);
+    let defense = skills::info(SkillId::MagicDefense as u32).unwrap();
+    stats.raise_skill(defense, 900_000_000).unwrap();
+    let mut mage = Mage::ready(stats, &[]).await;
+    let shield = mage.test.give(BUCKLER, 1).await;
+    mage.ari.send(wear(shield, EquipMask::SHIELD)).await;
+    let mut bo = mage.watcher().await;
+    // It can always go wrong.
+    for _ in 0..10 {
+        bo.pushed();
+        let told = mage.cast_whole(BRITTLEMAIL, shield).await;
+        let texts = magic_texts(&told);
+        if texts.contains(&"Buckler resists your spell") {
+            let sounds = told
+                .iter()
+                .filter(|it| **it == Sound(shield, Sound::ResistSpell));
+            assert_eq!(sounds.count(), 1, "{told:?}");
+            assert!(!told.iter().any(|it| matches!(it, Effect(_, 0x8F, _))));
+            let seen = answers(&bo.pushed());
+            assert!(
+                seen.contains(&Sound(shield, Sound::ResistSpell)),
+                "{seen:?}"
+            );
+            return;
+        }
+    }
+    panic!("it never resisted");
+}
+
+/// As after any fight, neither can recall right away.
+#[tokio::test]
+async fn harming_someones_item_counts_as_a_fight() {
+    for harms in [false, true] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+        let shield = mage.test.give_to("Bo", BUCKLER, 1).await;
+        bo.send(wear(shield, EquipMask::SHIELD)).await;
+        mage.ari.pushed();
+        if harms {
+            mage.cast_whole(BRITTLEMAIL, id).await;
+        }
+        for player in [&mut mage.ari, &mut bo] {
+            player.pushed();
+            let recall = action(GameAction::CharacterTeleToLifestone, &[]);
+            let told = answers(&player.send(recall).await);
+            let refused = Error(WeenieError::YouHaveBeenInPKBattleTooRecently);
+            assert_eq!(told.contains(&refused), harms, "{told:?}");
+        }
+    }
+}
+
+/// As with other harmful spells, only killers can do that to others, and nobody to all that they
+/// wear. The texts are those for other spells.
+#[tokio::test]
+async fn items_are_only_harmed_if_they_belong_to_another_killer() {
+    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), false).await;
+    let shield = mage.test.give_to("Bo", BUCKLER, 1).await;
+    bo.send(wear(shield, EquipMask::SHIELD)).await;
+    let own = mage.test.give(BUCKLER, 1).await;
+    mage.ari.send(wear(own, EquipMask::SHIELD)).await;
+    mage.ari.pushed();
+    let wrong = |spell: &str, name: &str| {
+        let text = format!("{spell} cannot be cast on {name}.");
+        [Status(text), Done(WeenieError::None)]
+    };
+    let me = mage.me;
+    let told = mage.cast(BRITTLEMAIL, me).await;
+    assert_eq!(told, wrong("Brittlemail I", "Ari"));
+    for item in [own, shield] {
+        let told = mage.cast(BLOOD_LOATHER, item).await;
+        assert_eq!(told, wrong("Blood Loather I", "Buckler"));
+    }
+
+    for target in [id, shield] {
+        mage.cast(BRITTLEMAIL, target).await;
+        bo.pushed();
+        let told = mage.ari.wake().await;
+        let error = WeenieErrorWithString::YouFailToAffectYouAreNotPK;
+        assert_eq!(refusals(&told), [(error, "Bo".to_string())]);
+        let error = WeenieErrorWithString::FailsToAffectYouTheyAreNotPK;
+        assert_eq!(refusals(&bo.pushed()), [(error, "Ari".to_string())]);
+        mage.ari.wake().await;
+    }
+    assert_eq!(armor_of(&mut bo, shield).await.2, [0; 0]);
+}
+
+/// Of the monsters here, only the Small Shadow Child holds something.
+#[tokio::test]
+async fn spells_harm_the_weapon_of_a_monster() {
+    let [.., child, _] = temporary();
+    let child = MonsterRecord {
+        spells: Vec::new(),
+        magic_defense: 0,
+        melee_attack: 0,
+        cell: 0xA9B4_0019,
+        x: SPAWN[0],
+        y: SPAWN[1] + 4.0,
+        z: SPAWN[2],
+        ..child
+    };
+    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&child)).await;
+    let mut bow = None;
+    for (target, suffix) in [(Some(child.id), ""), (None, ", refreshing Blood Loather I")] {
+        let target = target.or(bow).unwrap();
+        let told = mage.cast_whole(BLOOD_LOATHER, target).await;
+        let text = format!("You cast Blood Loather I on Yumi{suffix}");
+        assert_eq!(magic_texts(&told), [text]);
+        let mut effects = told.iter().filter_map(|it| match it {
+            Effect(on, 0x3A, 0.0) => Some(*on),
+            _ => None,
+        });
+        bow = effects.next();
+        assert_ne!(bow, Some(child.id));
+    }
+    mage.cast(BRITTLEMAIL, child.id).await;
+    let mut told = Vec::new();
+    while refusals(&told).is_empty() {
+        assert!(mage.ari.conn.wakes_in().is_some(), "{told:?}");
+        told.extend(mage.ari.wake().await);
+    }
+    let error = WeenieErrorWithString::HasNoSpellTargets;
+    assert_eq!(refusals(&told), [(error, "Small Shadow Child".to_string())]);
 }

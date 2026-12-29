@@ -1466,7 +1466,7 @@ async fn players_with_full_packs_can_trade() {
         }
         daggers.push(ids[7]);
     }
-    // Twice as many spells as anyone can cast on one item, which run out at different times
+    // More spells than anyone can cast on one item, which run out at different times
     let most = u32::MAX;
     let spells: Vec<_> = (0..4)
         .map(|n| {
@@ -1741,15 +1741,15 @@ fn a_world_database_from_before_lifestones_is_refused() {
     assert!(error.to_string().contains("world database"), "{error}");
 }
 
-/// The table refuses the spells for armor, which are the newest kind.
+/// The table refuses the spells that harm items, which are the newest kind.
 #[test]
-fn a_world_database_from_before_spells_on_armor_is_refused() {
-    let dir = TempDir::new("no-armor-spells");
+fn a_world_database_from_before_spells_that_harm_items_is_refused() {
+    let dir = TempDir::new("no-harmful-spells");
     drop(dir.open());
     let world = rusqlite::Connection::open(dir.0.join("world.db")).unwrap();
     let find = "SELECT sql FROM sqlite_master WHERE name = 'spells'";
     let schema: String = world.query_row(find, [], |row| row.get(0)).unwrap();
-    let old = schema.replace("effect BETWEEN 0 AND 21", "effect BETWEEN 0 AND 20");
+    let old = schema.replace("effect BETWEEN 0 AND 22", "effect BETWEEN 0 AND 21");
     assert_ne!(old, schema);
     world.execute_batch("DROP TABLE spells").unwrap();
     world.execute_batch(&old).unwrap();

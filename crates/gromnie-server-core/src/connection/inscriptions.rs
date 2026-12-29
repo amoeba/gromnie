@@ -161,7 +161,7 @@ pub(super) struct WandSheet {
     mana_conversion: f32,
     /// `Definition::damage_type` and `spell_damage`
     spell_damage: Option<(u32, f32)>,
-    /// What spells on whoever holds it change about it.
+    /// What spells on it, and on whoever holds it, change about it.
     aura: WeaponAura,
 }
 
@@ -191,7 +191,7 @@ pub(super) struct WeaponSheet {
     /// What it multiplies the damage of what it shoots by, and how fast it shoots that.
     factor: f32,
     missile_speed: f32,
-    /// What spells on whoever holds it change about it.
+    /// What spells on it, and on whoever holds it, change about it.
     aura: WeaponAura,
     /// `Stack::melee_defense`
     melee_defense: f64,
@@ -573,7 +573,7 @@ impl Connection {
         let working = presence.map(|it| it.spells_on(now, id, stack));
         let working = working.unwrap_or_default();
         let aura = self.presence.as_ref().map(|it| it.weapon_aura(id));
-        let aura = aura.unwrap_or_default();
+        let aura = aura.unwrap_or_default().and(&working);
         let has_name = workmanship.is_some() && salvaged_items.is_none();
         let name = has_name.then_some(&stack.definition.name);
         let description = stack.definition.description.as_ref().or(name).cloned();
