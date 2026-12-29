@@ -216,11 +216,11 @@ mod tests {
         spells().into_iter().find(|it| it.id == 5339).unwrap()
     }
 
-    fn destructive_with(points: f32) -> SpellRecord {
-        SpellRecord {
-            points,
-            ..destructive()
-        }
+    /// Bo's curse with just so many points, at this age of its target.
+    fn curse_with(points: f32, age: f64) -> Enchantment {
+        let mut curse = Enchantment::curse(&destructive(), BO, age);
+        curse.change.points = points;
+        curse
     }
 
     /// Two Player Killers.
@@ -244,10 +244,9 @@ mod tests {
         world.expire(0.0);
         let mut state = world.lock();
         let ari = state.sessions.get_mut(&ARI).unwrap();
-        let spell = destructive_with(points);
         let curse = Enchantment {
             caster_name: Some("Bo".into()),
-            ..Enchantment::curse(&spell, BO, 52.5)
+            ..curse_with(points, 52.5)
         };
         ari.details.stats.enchantments.add(curse);
         ari.details.traits.vitals[HEALTH] = health;
@@ -432,8 +431,7 @@ mod tests {
         let mut state = world.lock();
         let ari = state.sessions.get_mut(&ARI).unwrap();
         // The beat at 5 seconds hasn't been looked at yet.
-        let curse = Enchantment::curse(&destructive_with(100.0), BO, 55.1);
-        ari.details.stats.enchantments.add(curse);
+        ari.details.stats.enchantments.add(curse_with(100.0, 55.1));
         drop(state);
         assert_eq!(lost(&world, 5.1), 0);
         assert_eq!(lost(&world, 100.0), 7 * one);

@@ -451,7 +451,7 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             SpellCategory::NetherDamageOverTimeRaising,
             EnchantmentTypeFlags::INT,
             PropertyInt::NetherOverTime as u32,
-            8.0,
+            8.4,
         ),
         CORROSION => (
             SpellCategory::NetherDamageOverTimeRaising2,
@@ -7626,8 +7626,8 @@ async fn ticks_keep_nobody_from_recalling() {
 }
 
 /// How much Corrosion I of `warlock` takes at a tick: 19 points, and a thousandth of that for each
-/// point of their skill of 2,000 beyond the spell's power of 1.
-const CORRODES: f32 = 19.0 * 2.999;
+/// point of their skill of 2,000 beyond the spell's power of 1, and 5% more as for every player.
+const CORRODES: f32 = 19.0 * 2.999 * 1.05;
 
 impl Mage {
     /// Throw the first Corrosion, and wait until it arrives. Returns what the caster is told then.
@@ -7653,8 +7653,8 @@ impl Mage {
 /// times. The caster read this when it hit, and no damage.
 #[tokio::test]
 async fn corrosion_flies_and_then_hurts_a_monster_again_and_again() {
-    // It has four ticks of 57.
-    for (health, survives) in [(229, true), (228, false)] {
+    // It has four ticks of 60.
+    for (health, survives) in [(241, true), (240, false)] {
         let monster = MonsterRecord {
             health,
             ..far_dummy()
@@ -7737,7 +7737,7 @@ async fn monsters_can_resist_corrosion_when_it_arrives() {
     assert!(ticks.is_empty(), "{ticks:?}");
 }
 
-/// Half of 56.98 points, and 7% more, since that's a percent for each 8 points.
+/// Half of 59.83 points, and 7% more, since that's a percent for each 8 points.
 #[tokio::test]
 async fn corrosion_hurts_a_player_until_the_tick_after_its_end() {
     let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
@@ -7761,7 +7761,7 @@ async fn corrosion_hurts_a_player_until_the_tick_after_its_end() {
     let (ticks, others) = ticks(&mage.test.server, &mut bo, id, 30).await;
     assert_eq!(ticks.len(), 4, "{ticks:?}");
     let texts = others.iter().filter(|it| matches!(it, Says(..)));
-    assert_eq!(texts.collect::<Vec<_>>(), vec![&periodic(30); 4]);
+    assert_eq!(texts.collect::<Vec<_>>(), vec![&periodic(32); 4]);
     assert!(others.contains(&Expired(CORROSION)), "{others:?}");
 }
 
@@ -7788,8 +7788,8 @@ async fn corrosion_works_when_the_host_lets_it_arrive() {
     assert!(stored.contains(r#""caster_name":"Ari""#), "{stored}");
 }
 
-/// Two curses have their ticks together, with one text. They're 64.98 points, of which players take
-/// half, and 8% more.
+/// Two curses have their ticks together, with one text. They're 68.23 points, of which players take
+/// half, and 9% more.
 #[tokio::test]
 async fn two_curses_take_health_at_once() {
     let mage = Mage::with(warlock(), lossless(MemoryStore::new()), &COMPONENTS).await;
@@ -7803,7 +7803,7 @@ async fn two_curses_take_health_at_once() {
     assert!(is_every_five_seconds(&ticks), "{ticks:?}");
     let texts = others.iter().filter(|it| matches!(it, Says(..)));
     let texts: Vec<_> = texts.collect();
-    let both = periodic(35);
+    let both = periodic(37);
     assert_eq!(texts[..3], [&both; 3], "{texts:?}");
     assert_eq!(texts.last(), Some(&&periodic(4)), "{texts:?}");
     assert_eq!(texts.len(), ticks.len());

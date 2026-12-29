@@ -935,7 +935,10 @@ to 27 for the streak, plus what comes from skill.
   fizzles. That's from ACE, which doesn't say where it has it from.
 
 Destructive Curse I takes health from its target again and again for 30 seconds: 8 points about every
-5 seconds, and so 56 in all.
+5 seconds, and so 56 in all. The curses of players are 5% stronger than that, here 8.4 points, which
+mostly shows in several at once. It was so for all 7 captured ones that nothing else made stronger, but
+for none of a monster's. ACE has it for whoever fights with a kind of weapon they've mastered, which at the end of retail
+was any kind. Other attacks don't have it here yet.
 
 - **When:** on the beat on which the health of the target comes back. The last tick is the first one
   after the end of the curse. Then the client hears that it ended, as in 3,575 of 3,576 captured cases.
@@ -961,7 +964,7 @@ Destructive Curse I takes health from its target again and again for 30 seconds:
   from ACE.
 
 Corrosion I is a curse that flies to its target like Nether Bolt I. It does no damage when it hits, but
-then takes 19 points about every 5 seconds, four times, and so 76 in all. The rest is as for
+then takes 19 points about every 5 seconds, four times, and so 76 in all, and 5% more as above. The rest is as for
 Destructive Curse I. What's different:
 
 - **Skill** beyond the spell's power makes it stronger, by a tenth of a percent for each point, and so do wands for
