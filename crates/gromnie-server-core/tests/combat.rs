@@ -504,11 +504,148 @@ async fn a_player_walks_up_to_what_is_out_of_reach() {
     assert_eq!(swings(&bo.pushed(), id), swung);
 }
 
+/// A drudge this far north of where characters enter the world.
+fn away(meters: f32) -> MonsterRecord {
+    MonsterRecord {
+        y: SPAWN[1] + meters,
+        ..dummy()
+    }
+}
+
+/// Say that the character is this far north of where it entered the world.
+async fn walk_to(player: &mut Player, number: u32, meters: f32) -> Vec<Received> {
+    let [x, y, z] = SPAWN;
+    player.send(stand_at(number, [x, y + meters, z])).await
+}
+
+/// Change the option to charge (UseChargeAttack in ACE's CharacterOption).
+fn charge(on: bool) -> Vec<u8> {
+    game_action(SET_OPTION, &words(&[0x19, u32::from(on)]))
+}
+
+/// Which mistakes the client is told about, and which attacks end, in this order.
+fn endings(received: &[Received]) -> Vec<(u32, u32)> {
+    let kinds = [ERROR, DONE];
+    let of = |it: &Received| {
+        let kind = kinds
+            .iter()
+            .find(|kind| !events(std::slice::from_ref(it), **kind).is_empty())?;
+        let event = events(std::slice::from_ref(it), *kind).remove(0);
+        Some((*kind, word(&event, 0)))
+    };
+    received.iter().filter_map(of).collect()
+}
+
+/// There's a closed door in between, for example. In the captures, that ended 3,351 attacks, most
+/// of them within 1 to 3 seconds.
+#[tokio::test]
+async fn whoever_does_not_get_to_a_monster_stops_attacking_it() {
+    let monster = away(9.0);
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let high = AttackHeight::High;
+    for round in 0..2 {
+        let received = ari.send(attack(monster.id, high.clone(), 0.0)).await;
+        let walk = motions(&received, id);
+        assert!(matches!(walk[..], [MovementData::Type6(_)]), "{walk:?}");
+        assert_eq!(endings(&received), []);
+        walk_to(&mut ari, 2 + round, 3.0).await;
+        assert_eq!(endings(&pass(&server, &mut ari, 1)), []);
+        bo.pushed();
+
+        let received = pass(&server, &mut ari, 2);
+        assert_eq!(WeenieError::CantGetThere as u32, 0x39);
+        assert_eq!(endings(&received), [(DONE, 0x39)]);
+        let stands = free_motions(&received, id);
+        let [stands] = &stands[..] else {
+            panic!("{stands:?}");
+        };
+        assert_eq!(stands.stance, StanceMode::HandCombat);
+        assert_eq!(stands.state.forward_command, None);
+        // Everyone near sees that.
+        let seen = free_motions(&bo.pushed(), id);
+        assert_eq!(seen.last().unwrap().state.forward_command, None);
+
+        // It isn't repeated, but the player can do it again.
+        let received = pass(&server, &mut ari, 10);
+        assert!(motions(&received, id).is_empty());
+        assert_eq!(endings(&received), []);
+    }
+}
+
+/// In the captures, this ended 376 attacks, all of them with the option to charge.
+#[tokio::test]
+async fn nobody_charges_further_than_15_meters() {
+    let monster = away(40.0);
+    let server = server(std::slice::from_ref(&monster));
+    let (mut bo, _) = enter(&server, "bo").await;
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let received = ari.send(attack(monster.id, AttackHeight::High, 0.0)).await;
+    let walk = motions(&received, id);
+    assert!(matches!(walk[..], [MovementData::Type6(_)]), "{walk:?}");
+    let mut received = pass(&server, &mut ari, 1);
+    received.extend(walk_to(&mut ari, 2, 14.0).await);
+    received.extend(pass(&server, &mut ari, 1));
+    assert_eq!(endings(&received), []);
+    bo.pushed();
+    let mut received = walk_to(&mut ari, 3, 15.5).await;
+    received.extend(pass(&server, &mut ari, 1));
+    assert_eq!(WeenieError::YouChargedTooFar as u32, 0x3D);
+    assert_eq!(endings(&received), [(ERROR, 0x3D), (DONE, 0x3D)]);
+    // The client knows how far it goes, and stops by itself.
+    assert!(motions(&received, id).is_empty());
+    let seen = free_motions(&bo.pushed(), id);
+    assert_eq!(seen.last().unwrap().state.forward_command, None);
+    assert_eq!(endings(&pass(&server, &mut ari, 10)), []);
+}
+
+#[tokio::test]
+async fn whoever_does_not_charge_runs_as_far_as_they_have_to() {
+    let monster = away(40.0);
+    let server = server(std::slice::from_ref(&monster));
+    let (mut ari, id) = enter(&server, "ari").await;
+    ari.send(charge(false)).await;
+    // The option is remembered.
+    ari.log_off().await;
+    ari.enter(id).await;
+    ari.send(loaded()).await;
+    ari.send(change_mode(CombatMode::MELEE)).await;
+    let received = ari.send(attack(monster.id, AttackHeight::High, 0.0)).await;
+    let [MovementData::Type6(walk)] = &motions(&received, id)[..] else {
+        panic!("{received:?}");
+    };
+    let how = &walk.move_to_params;
+    assert_eq!(how.bitmember, 0x0041_EFF0);
+    assert_eq!([how.fail_distance, how.animation_speed], [f32::MAX, 1.0]);
+    assert_eq!([how.distance_to_object, how.min_distance], [0.5, 0.1]);
+    let mut received = Vec::new();
+    for (number, meters) in [(2, 12.0), (3, 25.0), (4, 38.0)] {
+        assert_eq!(endings(&received), []);
+        received.extend(walk_to(&mut ari, number, meters).await);
+        received.extend(pass(&server, &mut ari, 1));
+    }
+    assert_eq!(swings(&received, id).len(), 1);
+
+    let mut received = ari.send(charge(true)).await;
+    ari.send(game_action(GameAction::CombatCancelAttack as u32, &[]))
+        .await;
+    pass(&server, &mut ari, 5);
+    received.extend(walk_to(&mut ari, 5, 30.0).await);
+    received.extend(ari.send(attack(monster.id, AttackHeight::High, 0.0)).await);
+    let [MovementData::Type6(walk)] = &motions(&received, id)[..] else {
+        panic!("{received:?}");
+    };
+    assert_eq!(walk.move_to_params.fail_distance, 15.0);
+}
+
 #[tokio::test]
 async fn what_cannot_be_attacked_is_refused() {
     let far = MonsterRecord {
         id: dummy().id + 1,
-        y: SPAWN[1] + 40.0,
+        y: SPAWN[1] + 250.0,
         ..dummy()
     };
     let server = server(&[dummy(), far.clone()]);

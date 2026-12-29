@@ -153,6 +153,13 @@ impl Connection {
             .await;
     }
 
+    /// Set whether the player charges at what they attack.
+    pub(super) fn charge(&self, on: bool) {
+        if let Some(presence) = &self.presence {
+            presence.charge(on);
+        }
+    }
+
     async fn repeat_attacks(&self, on: bool) {
         let presence = self.presence.as_ref();
         if presence.is_some_and(|presence| presence.attack_once(!on)) {

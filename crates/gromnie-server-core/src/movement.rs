@@ -257,6 +257,11 @@ impl Position {
         (2.0 - x.hypot(y) / SHARING_RANGE).clamp(0.0, 1.0)
     }
 
+    /// Whether these only differ in where they face, if at all.
+    pub(crate) fn is_same_place(&self, other: &Self) -> bool {
+        (self.cell, self.origin) == (other.cell, other.origin)
+    }
+
     pub(crate) fn distance(&self, other: &Self) -> f64 {
         let [x, y, z] = self.offset_to(other);
         x.hypot(y).hypot(z)
@@ -1424,6 +1429,13 @@ impl Body {
         bump(&mut self.state.sequences.movement);
         self.has_news = true;
         self.take_control()
+    }
+
+    /// The client stops walking up to something by itself, so only others have to be told.
+    pub(crate) fn stop_short(&mut self) {
+        self.stand();
+        bump(&mut self.state.sequences.movement);
+        self.has_news = true;
     }
 
     /// Stop for something that others are told with where it is.

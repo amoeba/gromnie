@@ -16,6 +16,13 @@ pub(crate) const ITEM_RADIUS: f32 = 0.6;
 /// The same for using a healing kit on someone: retail walked players right up to them.
 pub(crate) const HEALING_RADIUS: f32 = 0.0;
 
+/// After this many seconds in the same place, someone doesn't get any nearer. In the captures,
+/// retail told 395 players that they can't get there, half of them within 1.4 seconds of
+/// setting out. This has to be longer than a second, as the client says once a second where
+/// its character is if that changed (`time_between_position_events` in `CmdInterp.c` of the
+/// client from September 2013, in Mag-nus/acclient-AI-RE at 6d74cf5).
+pub(crate) const STANDING: f64 = 2.0;
+
 /// What a player needs to be near for something.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Goal {
@@ -34,7 +41,10 @@ pub(crate) enum Goal {
 /// Why someone walks up to something. The client gets other numbers for each.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Manner {
-    Attack,
+    /// To hit it. Whoever `charges` runs faster, but only so far.
+    Attack {
+        charges: bool,
+    },
     /// They want to use it, from this many meters away.
     Use(f32),
     /// They want to go through this portal.

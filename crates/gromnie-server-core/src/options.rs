@@ -1,7 +1,7 @@
-//! The options that only matter to a player's client, and those to show the helmet, and to
-//! accept all invitations to fellowships and share loot in them. The server keeps them and
-//! sends them back when the character enters the world. The others that change what the
-//! server does are stored with what they're about.
+//! The options that only matter to a player's client, and those to show the helmet, to charge at
+//! what the player attacks, and to accept all invitations to fellowships and share loot in them.
+//! The server keeps them and sends them back when the character enters the world. The others that
+//! change what the server does are stored with what they're about.
 
 use asheron_rs::enums::{CharacterOptions1, CharacterOptions2};
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ type Second = CharacterOptions2;
 pub(crate) const ACCEPT_ALL_INVITATIONS: u32 = 0x12;
 /// The number of the option to share loot in fellowships.
 pub(crate) const SHARE_LOOT: u32 = 0x11;
+/// The number of the option to charge at what the player attacks.
+pub(crate) const CHARGE: u32 = 0x19;
 /// The number of the option to show the helmet.
 pub(crate) const SHOW_HELM: u32 = 0x2F;
 
@@ -38,7 +40,7 @@ const KEPT: [(u32, First, Second); 33] = [
     first(0x15, First::SPELL_DURATION),
     first(0x16, First::DISABLE_HOUSE_RESTRICTION_EFFECTS),
     first(0x17, First::DRAG_ITEM_ON_PLAYER_OPENS_SECURE_TRADE),
-    first(0x19, First::USE_CHARGE_ATTACK),
+    first(CHARGE, First::USE_CHARGE_ATTACK),
     second(0x1E, Second::DISPLAY_CHESS_RANK),
     second(0x1F, Second::DISPLAY_FISHING_SKILL),
     second(0x21, Second::TIME_STAMP),
@@ -115,6 +117,11 @@ impl ClientOptions {
     /// Whether the player shares loot in fellowships.
     pub(crate) fn shares_loot(self) -> bool {
         self.sets().0.contains(First::FELLOWSHIP_SHARE_LOOT)
+    }
+
+    /// Whether the player charges at what they attack.
+    pub(crate) fn charges(self) -> bool {
+        self.sets().0.contains(First::USE_CHARGE_ATTACK)
     }
 
     /// With one option changed. `None` if it isn't kept here.

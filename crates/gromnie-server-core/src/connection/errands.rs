@@ -13,18 +13,12 @@ use super::Connection;
 use super::items::Request;
 use super::waking::time_left;
 use crate::movement::Position;
-use crate::world::errands::{Goal, Progress};
+use crate::world::errands::{Goal, Progress, STANDING};
 
 /// How long someone can take to get there, in seconds. It's ACE's
 /// `defaultMoveToTimeout` (`Player_Move.cs`), which isn't from retail. In the
 /// captures, nobody took more than about 11 seconds, for 51 m.
 const LONGEST: f64 = 15.0;
-/// After this many seconds in the same place, someone doesn't get any nearer. In the captures,
-/// retail told 395 players that they can't get there, half of them within 1.4 seconds of
-/// setting out. This has to be longer than a second, as the client says once a second where
-/// its character is if that changed (`time_between_position_events` in `CmdInterp.c` of the
-/// client from September 2013, in Mag-nus/acclient-AI-RE at 6d74cf5).
-const STANDING: f64 = 2.0;
 
 /// What to do on arrival.
 #[derive(Debug)]

@@ -48,6 +48,7 @@ mod archery;
 mod calling;
 pub(crate) mod casting;
 pub(crate) mod character_locks;
+mod charges;
 pub(crate) mod chases;
 mod chests;
 mod clinging;
@@ -513,6 +514,8 @@ struct Session {
     hand: Hand,
     /// Whether it only swings once each time that the player attacks.
     attacks_once: bool,
+    /// Whether it charges at what it attacks. That's faster, but only so far.
+    charges: bool,
     /// While the character eats: the mode that its client is in, for after that.
     mode_after_meal: Option<CombatMode>,
     /// What the vitals were when they were last taken in order to store them.
@@ -905,6 +908,7 @@ impl World {
                 taken_place: None,
                 regeneration: Regeneration::default(),
                 attacks_once: stats.attacks_once,
+                charges: stats.client_options.charges(),
                 accepts_permits: stats.accepts_permits,
                 permits: permits::Permits::default(),
                 has_task: false,

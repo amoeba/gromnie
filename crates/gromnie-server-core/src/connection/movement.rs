@@ -194,7 +194,9 @@ fn describe_approach(
     // the captures.
     let (bitmember, distance_to_object, min_distance, fail_distance, animation_speed) = match manner
     {
-        Manner::Attack => (0x0041_EFF0, 0.5, 0.1, CHARGING_RANGE, 1.5),
+        // In the captures, 317,551 of 317,689 attackers ran like that, depending on the option.
+        Manner::Attack { charges: true } => (0x0041_EFF0, 0.5, 0.1, CHARGING_RANGE, 1.5),
+        Manner::Attack { charges: false } => (0x0041_EFF0, 0.5, 0.1, f32::MAX, 1.0),
         Manner::Use(radius) => (0x0041_EE4F, radius, 0.0, f32::MAX, 1.0),
         Manner::Enter => (0x0041_EA4F, portals::USE_RADIUS, 0.0, f32::MAX, 1.0),
         Manner::Give => (0x0041_EE4F, ITEM_RADIUS, 0.0, 100.0, 1.0),
