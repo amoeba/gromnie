@@ -280,6 +280,8 @@ pub(crate) enum Fight {
     },
     /// Another player's spell works on the player's character from now on.
     Enchanted(Enchantment),
+    /// These spells on the character were dispelled. Each has a layer.
+    Dispelled(Vec<(u16, u16)>),
     /// The caster or the target reads this about a spell.
     Magic(String),
     /// Someone threw a bolt or shot an arrow.

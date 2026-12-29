@@ -84,10 +84,6 @@ impl Connection {
     /// the client is told, and how the text about it goes on. `None` if that fails.
     pub(super) async fn dispel(&mut self, spell: &SpellRecord) -> Option<(Vec<Vec<u8>>, String)> {
         let _locks = self.lock_items(None).await?;
-        let world = self.world.clone();
-        let known = world.spells(&*self.store).await;
-        let known = known.map_err(|err| self.log(&format!("STORE_ERROR spells: {err}")));
-        let known = known.ok()?;
         let presence = self.presence.as_ref()?;
         // A death has to be stored first, as that ends all spells.
         if presence.has_unstored_death() {
@@ -95,6 +91,45 @@ impl Connection {
         }
         let (id, _) = self.actor_identity();
         let age = presence.age((self.now_fn)())?;
+        let (stats, ended, names) = self.end_by(spell, id, age).await?;
+        // Others may have cast some of them while this waited for the lock. The client has to hear
+        // first that those began.
+        let mut outputs = self.drain_mailbox();
+        if let Some(presence) = &self.presence {
+            presence.set_stats((self.now_fn)(), &stats);
+        }
+        outputs.extend(self.build_dispelled(&ended));
+        Some((outputs, describe_ended("dispel", &names)))
+    }
+
+    /// The same for another player's character. It's shown to everyone but the caster.
+    pub(super) async fn dispel_other(&mut self, cast: &Cast) -> Option<String> {
+        let target = cast.target;
+        let _locks = self.lock_items(Some(target)).await?;
+        let (_, name) = self.actor_identity();
+        // A lot can have happened while this waited for the lock.
+        let presence = self.presence.as_ref()?;
+        let age = presence.age_of_target((self.now_fn)(), cast)?;
+        let (stats, ended, names) = self.end_by(&cast.spell, target, age).await?;
+        let suffix = describe_ended("dispels", &names);
+        // Unlike for other spells, it's "casts" in the captures.
+        let text = format!("{name} casts {} on you{suffix}", cast.spell.name);
+        let presence = self.presence.as_ref()?;
+        presence.dispel_other((self.now_fn)(), cast, &stats, ended, text);
+        Some(describe_ended("dispel", &names))
+    }
+
+    /// Store that this spell ends others on a character that has been played for `age` seconds.
+    /// Returns their numbers and layers, and their names.
+    async fn end_by(
+        &self,
+        spell: &SpellRecord,
+        character: u32,
+        age: u32,
+    ) -> Option<(CharacterStats, Vec<(u16, u16)>, Vec<String>)> {
+        let known = self.world.spells(&*self.store).await;
+        let known = known.map_err(|err| self.log(&format!("STORE_ERROR spells: {err}")));
+        let known = known.ok()?;
         let find = |id: u16| known.iter().find(|it| it.id == id);
         // The client is told about those that ran out in another way.
         let can_go = |it: &Enchantment| {
@@ -108,30 +143,29 @@ impl Connection {
             let count = (spell.most > 0).then(|| spell.points(roll()) as usize);
             stats.enchantments.dispel(can_go, count, roll)
         };
-        let (stats, ended) = self.update_stats(id, change).await?;
-        // Others may have cast some of them while this waited for the lock. The client has to hear
-        // first that those began.
-        let mut outputs = self.drain_mailbox();
-        if let Some(presence) = &self.presence {
-            presence.set_stats((self.now_fn)(), &stats);
+        let (stats, ended) = self.update_stats(character, change).await?;
+        let names = ended
+            .iter()
+            .filter_map(|it| Some(find(it.spell)?.name.clone()));
+        let names = names.collect();
+        let ended = ended.iter().map(|it| (it.spell, it.layer)).collect();
+        Some((stats, ended, names))
+    }
+
+    /// Tell the client that these spells on its character were dispelled. In the captures, this
+    /// came even for a single one, 678 times.
+    pub(super) fn build_dispelled(&mut self, spells: &[(u16, u16)]) -> Vec<Vec<u8>> {
+        if spells.is_empty() {
+            return Vec::new();
         }
-        let names = ended.iter().filter_map(|it| Some(&*find(it.spell)?.name));
-        let names: Vec<_> = names.collect();
-        // In the captures, this came even for a single one, 678 times.
+        let list = spells.iter().map(|(spell, layer)| layered(*spell, *layer));
         let content = MagicDispelMultipleEnchantments {
             enchantments: PackableList {
-                count: ended.len() as u32,
-                list: ended.iter().map(|it| layered(it.spell, it.layer)).collect(),
+                count: spells.len() as u32,
+                list: list.collect(),
             },
         };
-        let suffix = match &names[..] {
-            [] => return Some((outputs, ", but the dispel fails.".into())),
-            [only] => format!(" and dispel: {only}."),
-            [others @ .., last] => format!(" and dispel: {}, and {last}.", others.join(", ")),
-        };
-        let event = GameEvent::MagicDispelMultipleEnchantments;
-        outputs.extend(self.build_event(event, &content));
-        Some((outputs, suffix))
+        self.build_event(GameEvent::MagicDispelMultipleEnchantments, &content)
     }
 
     /// Put a spell on another player's character, store that, and show it to everyone
@@ -196,6 +230,16 @@ impl Connection {
             outputs.extend(self.build_sound_of(id, Sound::SpellExpire, 1.0));
         }
         outputs
+    }
+}
+
+/// How the text about a dispel goes on that ended the spells with these names. `verb` is what it
+/// does.
+fn describe_ended(verb: &str, names: &[String]) -> String {
+    match names {
+        [] => ", but the dispel fails.".into(),
+        [only] => format!(" and {verb}: {only}."),
+        [others @ .., last] => format!(" and {verb}: {}, and {last}.", others.join(", ")),
     }
 }
 

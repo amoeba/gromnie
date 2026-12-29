@@ -202,6 +202,8 @@ pub(crate) enum Landing {
     Protects,
     /// It works on this other player once `connection::enchantments` has stored it.
     EnchantedOther(String),
+    /// It ends spells on this other player once `connection::enchantments` has stored that.
+    DispelsOther(String),
     /// How much the caster got.
     Drained(String, u32, Option<Kill>),
     /// The caster is tied to something now, which this says.
@@ -425,7 +427,7 @@ impl Presence {
             // it's stored. `help` told the others.
             Landing::Failed(_) | Landing::Launched(_) => None,
             Landing::Enchanted | Landing::Dispels | Landing::EnchantedOther(_) => None,
-            Landing::Protects | Landing::HarmsItem(_) => None,
+            Landing::DispelsOther(_) | Landing::Protects | Landing::HarmsItem(_) => None,
             Landing::Refused | Landing::Shielded | Landing::Helped(..) => None,
             Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {
                 let script = cast.spell.script as i32;
@@ -480,6 +482,12 @@ impl Presence {
             Ok(_) => {}
             Err(Refusal::Error(error)) => return Landing::Failed(error),
             Err(Refusal::WrongTarget(_)) => return Landing::Failed(WeenieError::TargetNotAcquired),
+        }
+        // As in ACE (`VerifyDispelPKStatus` in `WorldObject_Magic.cs`), a fight that began meanwhile
+        // also counts.
+        let session = state.sessions.get(&self.character);
+        if cast.effect.dispels() && session.is_some_and(|it| it.cannot_escape(now)) {
+            return Landing::Failed(WeenieError::YouHaveBeenInPKBattleTooRecently);
         }
         let is_on_ground = self.lying_in_sight(state, cast.target).is_some();
         let is_for_other = cast.target != self.character && !cast.is_on_own_item && !is_on_ground;
@@ -543,13 +551,8 @@ impl Presence {
         ) {
             return Landing::Enchanted;
         }
-        if cast.effect == SpellEffect::DispelSelf {
-            // As in ACE (`VerifyDispelPKStatus` in `WorldObject_Magic.cs`), a fight that began
-            // meanwhile also counts.
-            return match session.cannot_escape(now) {
-                true => Landing::Failed(WeenieError::YouHaveBeenInPKBattleTooRecently),
-                false => Landing::Dispels,
-            };
+        if cast.effect.dispels() {
+            return Landing::Dispels;
         }
         if cast.effect == SpellEffect::Bolt {
             let here = *session.body.position();
@@ -745,7 +748,8 @@ impl Presence {
         }
     }
 
-    /// A helpful spell gets to another player, or a monster. Nobody resists those.
+    /// A helpful spell gets to another player, or a monster. Nobody resists those, apart from
+    /// dispels.
     fn help(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
         let me = self.character;
         let gone = Landing::Failed(WeenieError::TargetNotAcquired);
@@ -776,6 +780,15 @@ impl Presence {
         }
         if cast.effect == SpellEffect::StrengthenOther {
             return Landing::EnchantedOther(target_name);
+        }
+        if cast.effect == SpellEffect::DispelOther {
+            // The client's table says that this can be resisted, and in ACE it is
+            // (`TryResistSpell` in `WorldObject_Magic.cs`). None of 8 was in the captures.
+            let defense = target.details.traits.magic_defense;
+            return match state.resists(&name, cast.target, cast.skill, defense) {
+                true => Landing::Resisted(target_name),
+                false => Landing::DispelsOther(target_name),
+            };
         }
         if cast.effect == SpellEffect::EnchantArmor {
             if target.has_shield() {
@@ -903,6 +916,33 @@ impl Presence {
             target.tell_own(Fight::Enchanted(enchantment));
         }
         state.tell_target(cast.target, text);
+    }
+
+    /// Spells on another player were dispelled, and that's stored now, with these stats. Their
+    /// client hears about that before it sees the effect.
+    pub(crate) fn dispel_other(
+        &self,
+        now: f64,
+        cast: &Cast,
+        stats: &CharacterStats,
+        ended: Vec<(u16, u16)>,
+        text: String,
+    ) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        state.set_stats(now, cast.target, stats);
+        if let Some(target) = state.sessions.get_mut(&cast.target)
+            && !ended.is_empty()
+        {
+            target.tell_own(Fight::Dispelled(ended));
+        }
+        state.tell_target(cast.target, text);
+        if let Some(there) = state.place_of(cast.target) {
+            let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
+            let seen = effect(cast.target, script, speed);
+            state.show_fight(&there, Some(self.character), &seen);
+        }
     }
 }
 
