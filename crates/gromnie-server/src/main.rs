@@ -2,7 +2,7 @@
 //!
 //! Storage: SQLite in three databases (auth/shard/world) at the `DATA_DIR`
 //! env var (default `./gromnie-data`). If they can't be used, it exits with
-//! status 1. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive, default
+//! status 1. With `--in-memory`, it only reads them. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive, default
 //! `info`).
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -68,6 +68,12 @@ struct Args {
     /// can't log in then
     #[arg(long, requires = "ticket_key")]
     no_passwords: bool,
+
+    /// Keep everything in memory, and forget it when the server stops. It starts with a copy of
+    /// the databases in DATA_DIR, if there are any, and never writes them. The commands
+    /// below only change those, so they count when the server starts again
+    #[arg(long)]
+    in_memory: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -350,10 +356,14 @@ fn data_dir() -> PathBuf {
 
 /// There's no fallback to an empty store: anybody could register the names of
 /// existing accounts, and bans wouldn't count.
-fn open_store() -> Result<SqliteStore, String> {
+fn open_store(in_memory: bool) -> Result<SqliteStore, String> {
     let dir = data_dir();
-    SqliteStore::open_file(&dir)
-        .map_err(|err| format!("couldn't open the databases in {}: {err}", dir.display()))
+    let store = if in_memory {
+        SqliteStore::in_memory_from(&dir)
+    } else {
+        SqliteStore::open_file(&dir)
+    };
+    store.map_err(|err| format!("couldn't open the databases in {}: {err}", dir.display()))
 }
 
 /// Do what the operator asked for. Returns what to tell them.
@@ -419,8 +429,9 @@ async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
-    tracing::info!("storage: sqlite (DATA_DIR={})", data_dir().display());
-    let store = match open_store() {
+    let mode = if args.in_memory { " in memory" } else { "" };
+    tracing::info!("storage: sqlite{mode} (DATA_DIR={})", data_dir().display());
+    let store = match open_store(args.in_memory) {
         Ok(store) => store,
         Err(err) => {
             eprintln!("{err}");

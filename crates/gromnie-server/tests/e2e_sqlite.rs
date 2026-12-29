@@ -82,6 +82,38 @@ async fn login_roster_enter_world_and_chat() {
 }
 
 #[tokio::test]
+async fn in_memory_servers_start_from_the_files_and_leave_them_alone() {
+    let dir = temp_data_dir("in-memory");
+    let on_disk = TestServer::spawn("in-memory", Some(dir.clone()));
+    drop(enter_as_new_hero(&on_disk, "e2e-kept").await);
+    on_disk.kill();
+    let files = || ["auth.db", "shard.db", "world.db"].map(|name| std::fs::read(dir.join(name)));
+    let before = files().map(Result::unwrap);
+
+    let spawn = || {
+        let args = vec!["--in-memory".to_string()];
+        TestServer::spawn_with_args("in-memory", Some(dir.clone()), args)
+    };
+    let connect = |server: &TestServer, account: &str, password: &str| {
+        GromnieClient::builder()
+            .with_server(format!("127.0.0.1:{}", server.port))
+            .with_account(account, password)
+            .with_connect_timeout(Duration::from_secs(45))
+            .connect()
+    };
+    let server = spawn();
+    let kept = connect(&server, "e2e-kept", "pw").await.expect("login");
+    assert_eq!(kept.list_characters().len(), 1);
+    drop(connect(&server, "e2e-new", "first").await.expect("login"));
+    server.kill();
+    assert!(before == files().map(Result::unwrap), "the files changed");
+
+    // Nobody has the new account anymore, so another password makes it again.
+    let server = spawn();
+    drop(connect(&server, "e2e-new", "second").await.expect("login"));
+}
+
+#[tokio::test]
 async fn login_failure_rejected() {
     let server = TestServer::spawn("login-failure", None);
 

@@ -6,8 +6,14 @@ service works for many servers. It runs at <https://ac.treestats.net>, and has i
 workspace and lock file, so gromnie's build and tests don't include it.
 
 ```bash
-alembic sign-in https://ac.treestats.net --server localhost --account me
-gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY    # the key is on the site
+alembic account login https://ac.treestats.net --server znc.treestats.net --account me
+```
+
+That's our [test server](../game-server). For one on your own computer, use `--server localhost`,
+and start it with the public key from the site:
+
+```bash
+gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
 ```
 
 It only finds out who someone is, and forgets it again. Which accounts are theirs is up to the

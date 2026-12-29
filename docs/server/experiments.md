@@ -97,7 +97,7 @@ gromnie-server make-ticket --key ticket.key --server localhost --did DID ACCOUNT
 ### Sign-in service
 
 [`experiments/sign-in`](../../experiments/sign-in) runs at <https://ac.treestats.net>. Players start
-it with `alembic sign-in`, which opens their browser and launches the game when they're done.
+it with `alembic account login`, which opens their browser and launches the game when they're done.
 Decided by the maintainer on 2026-12-28: one service for many servers, and alembic's CLI as the
 launcher for now.
 

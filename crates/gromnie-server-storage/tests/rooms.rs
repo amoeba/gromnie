@@ -46,6 +46,31 @@ async fn rooms_from_another_version_are_an_error() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[tokio::test]
+async fn copies_in_memory_have_the_rooms_and_keep_changes_to_themselves() {
+    let dir = std::env::temp_dir().join(format!("gromnie-copies-{}", std::process::id()));
+    let nothing = SqliteStore::in_memory_from(&dir).unwrap();
+    assert_eq!(nothing.rooms(1).await.unwrap(), None);
+    assert!(!dir.exists(), "it only reads");
+
+    let files = SqliteStore::open_file(&dir).unwrap();
+    files.set_rooms(&[(1, small())].into()).unwrap();
+    // The other two don't have to exist.
+    std::fs::remove_file(dir.join("auth.db")).unwrap();
+    std::fs::remove_file(dir.join("shard.db")).unwrap();
+    let copy = SqliteStore::in_memory_from(&dir).unwrap();
+    assert_eq!(copy.rooms(1).await.unwrap(), Some(small()));
+    copy.set_rooms(&[(2, small())].into()).unwrap();
+    assert_eq!(files.rooms(2).await.unwrap(), None);
+    assert!(!dir.join("auth.db").exists());
+    drop(files);
+
+    std::fs::write(dir.join("world.db"), "not a database ".repeat(1000)).unwrap();
+    let error = SqliteStore::in_memory_from(&dir).unwrap_err();
+    assert!(error.to_string().contains("world.db"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn the_sql_for_d1_works_more_than_once() {
     let sql: String = rooms_as_sql(&[(1, small()), (2, large())].into()).collect();

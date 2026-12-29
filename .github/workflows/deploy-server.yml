@@ -1,0 +1,64 @@
+name: Deploy test server
+
+# Doesn't wait for CI, which takes over 20 minutes. Everyone who's playing loses their
+# connection and their characters, so this only runs if the server can have changed.
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/gromnie-server/**
+      - crates/gromnie-server-core/**
+      - crates/gromnie-server-storage/**
+      - Cargo.toml
+      - Cargo.lock
+      - experiments/game-server/**
+      - .github/workflows/deploy-server.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Deploys wait for each other. Only the newest one that waits is kept.
+concurrency:
+  group: deploy-server
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    # Only main can use its key.
+    environment: test-server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Cache dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/
+          key: ${{ runner.os }}-cargo-deploy-server-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-deploy-server-
+
+      - name: Install cargo-zigbuild
+        run: pipx install cargo-zigbuild==0.25.1 && pipx inject cargo-zigbuild ziglang==0.17.1
+
+      - name: Set up SSH
+        env:
+          KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077 && echo "$KEY" > ~/.ssh/id_ed25519)
+          echo "znc.treestats.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBrzc/r7FTqYMeuVEwsFHTEaK8gRbQYmLwralfgTTDhm" >> ~/.ssh/known_hosts
+
+      - name: Build and deploy
+        run: experiments/game-server/deploy.sh bryce@znc.treestats.net

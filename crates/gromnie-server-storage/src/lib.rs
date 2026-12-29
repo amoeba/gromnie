@@ -9,7 +9,8 @@
 //!
 //! `open_file(dir)` attaches three files under `dir` and creates them
 //! (recursively creating the directory). `in_memory()` attaches three
-//! `:memory:` databases — same queries, no files, wiped on drop.
+//! `:memory:` databases — same queries, no files, wiped on drop. `in_memory_from(dir)`
+//! starts those with a copy of the files.
 //!
 //! Both run the same schema migrations (canonical schemas live in
 //! `gromnie_server_core::store`). `rusqlite::Connection` is not `Sync`; it is
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::time::Duration;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
@@ -63,10 +65,12 @@ use gromnie_server_core::store::{
     vitals_text, world_schema,
 };
 use gromnie_server_core::ties::Ties;
+use rusqlite::backup::Backup;
 use rusqlite::limits::Limit;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
-    Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params_from_iter,
+    Connection, MAIN_DB, OpenFlags, OptionalExtension, Params, Transaction, TransactionBehavior,
+    params_from_iter,
 };
 
 /// The alias of the shard database.
@@ -128,6 +132,15 @@ fn attach(conn: &Connection, path: &Path, alias: &str) -> rusqlite::Result<()> {
     conn.pragma_update(Some(alias), "user_version", version)
 }
 
+/// Copy the database at `path` over the attached one. This only reads the file.
+fn copy(path: &Path, conn: &mut Connection, alias: &str) -> rusqlite::Result<()> {
+    let file = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // All pages in one step, waiting if a running server is writing.
+    file.busy_timeout(Duration::from_secs(5))?;
+    let backup = Backup::new_with_names(&file, MAIN_DB, conn, alias)?;
+    backup.run_to_completion(i32::MAX, Duration::from_millis(100), None)
+}
+
 /// SQLite with the limits that hosted D1 has, so that queries which it would refuse fail
 /// here too. From https://developers.cloudflare.com/d1/platform/limits/ in December 2026.
 fn connect() -> rusqlite::Result<Connection> {
@@ -147,14 +160,35 @@ fn connect() -> rusqlite::Result<Connection> {
 impl SqliteStore {
     /// Ephemeral store: three `:memory:` databases, no files.
     pub fn in_memory() -> Result<Self, StoreError> {
-        let conn = connect().map_err(err)?;
+        Self::in_memory_with(|_, _| Ok(()))
+    }
+
+    /// The same, but it starts with a copy of the databases that `open_file` keeps under
+    /// `dir`, if they exist. It never writes there.
+    pub fn in_memory_from<P: AsRef<Path>>(dir: P) -> Result<Self, StoreError> {
+        Self::in_memory_with(|conn, alias| {
+            let path = dir.as_ref().join(format!("{alias}.db"));
+            let failed = |error: &dyn std::fmt::Display| {
+                StoreError::new(format!("{}: {error}", path.display()))
+            };
+            if !path.try_exists().map_err(|error| failed(&error))? {
+                return Ok(());
+            }
+            copy(&path, conn, alias).map_err(|error| failed(&error))
+        })
+    }
+
+    /// `fill` can put something into each database, by its alias.
+    fn in_memory_with(
+        fill: impl Fn(&mut Connection, &str) -> Result<(), StoreError>,
+    ) -> Result<Self, StoreError> {
+        let mut conn = connect().map_err(err)?;
         // A separate attach per database, each a private `:memory:` db.
-        conn.execute_batch("ATTACH ':memory:' AS auth;")
-            .map_err(err)?;
-        conn.execute_batch("ATTACH ':memory:' AS shard;")
-            .map_err(err)?;
-        conn.execute_batch("ATTACH ':memory:' AS world;")
-            .map_err(err)?;
+        for alias in ["auth", "shard", "world"] {
+            conn.execute_batch(&format!("ATTACH ':memory:' AS {alias};"))
+                .map_err(err)?;
+            fill(&mut conn, alias)?;
+        }
         let store = Self {
             conn: Mutex::new(conn),
             data_dir: None,
