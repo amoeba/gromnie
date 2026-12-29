@@ -199,7 +199,7 @@ async fn callback<S: SignIn>(
             launcher(&format!("code={code}"))
         }
         Err(err) => {
-            eprintln!("a sign-in failed: {err:#}");
+            eprintln!("a sign-in failed: {}", oauth::anonymous(err));
             launcher("error=failed")
         }
     }

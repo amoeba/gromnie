@@ -26,6 +26,19 @@ const SCOPE: &str = "atproto";
 /// How long a provider can take to answer all that beginning a login asks.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// An error without the DIDs in it, as the log shouldn't say who signed in.
+pub fn anonymous(err: impl std::fmt::Display) -> String {
+    let text = format!("{err:#}");
+    let mut parts = text.split("did:");
+    let mut anonymous = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let is_did = |c: char| c.is_ascii_alphanumeric() || "._:%-".contains(c);
+        anonymous.push_str("<someone>");
+        anonymous.push_str(part.trim_start_matches(is_did));
+    }
+    anonymous
+}
+
 pub struct Started<F> {
     /// Comes back with the browser.
     pub state: String,
@@ -181,9 +194,26 @@ impl SignIn for Atproto {
             let hint = Some(TokenTypeHint::RefreshToken);
             if let Err(err) = oauth_revoke(http, client, &dpop_key, &token, hint, &authority).await
             {
-                eprintln!("couldn't sign out: {err}");
+                eprintln!("couldn't sign out: {}", anonymous(err));
             }
         }
         Ok(did)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_do_not_say_who_it_was() {
+        let err = atproto_oauth::errors::OAuthClientError::TokenSubjectMismatch {
+            expected: "did:plc:ewvi7nxzyoun6zhxrhs64oiz".into(),
+            actual: "did:web:bob.example.org".into(),
+        };
+        let text = anonymous(anyhow::Error::from(err).context("a did:web:x, too"));
+        assert!(text.starts_with("a <someone>, too: "), "{text}");
+        assert!(text.contains("mismatch"), "{text}");
+        assert!(!text.contains("did:") && !text.contains("bob"), "{text}");
     }
 }
