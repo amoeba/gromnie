@@ -442,7 +442,7 @@ async fn players_take_a_part_and_hold_what_they_find() {
     assert_eq!(told, [Told::Size(own, 140, 140), Told::Gone(coins)]);
     let received = ari.send(wear(dagger, HAND)).await;
     assert_eq!(news(&received)[0], Told::Wears(dagger, HAND.bits()));
-    let mut heard = told(&received);
+    let mut heard = common::items::told(&received);
     heard.retain(|told| matches!(told, Told::Hears(..)));
     let sounds = [Sound::PickUpItem, Sound::WieldObject];
     assert_eq!(heard, sounds.map(|sound| Told::Hears(test.ari, sound)));
