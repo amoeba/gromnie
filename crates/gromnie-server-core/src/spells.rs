@@ -50,6 +50,9 @@ pub struct SpellRecord {
     /// lead. It says how many tapers the spell takes, too, which gesture comes first, and how
     /// strong the effect looks: see `components`. 0 is for spells that nobody can cast.
     pub scarab: u32,
+    /// 1 if casting it begins with the spell's own gesture, whatever the scarab. That's the flag
+    /// 0x4000 in the client's spell table, and `FastCast` in ACE's `SpellFlags`. 0 for others.
+    pub quick: u32,
     /// How hard it is to cast.
     pub power: u32,
     /// From how far away, in meters.
@@ -59,7 +62,7 @@ pub struct SpellRecord {
     /// What the caster says.
     pub words: String,
     /// The number of the caster's gesture, as in `Command`. Harder spells have another before
-    /// it, which depends on the scarab.
+    /// it, which depends on the scarab, unless they're `quick`.
     pub gesture: u32,
     /// How many seconds after the gesture began the spell works, and how many more
     /// it takes until the next one.
@@ -274,14 +277,15 @@ impl SpellRecord {
     }
 
     /// The gesture before the spell's own, and how long that takes, in seconds. Spells of
-    /// level I have none.
+    /// level I and quick ones have none. In the captures, 18,139 spells of level VIII with the
+    /// gesture of Focus Self came without it, and 24 with it.
     pub(crate) fn power_up(&self) -> Option<(Pose, f32)> {
-        self.scarab()?.power_up()
+        self.scarab().filter(|_| self.quick == 0)?.power_up()
     }
 
     /// What a player reads who can't learn it from a scroll (ACE's `CanReadScroll` in
-    /// `Player_Skills.cs`). `None` if they can. The easiest spells and those above level VII
-    /// are for everyone.
+    /// `Player_Skills.cs`). `None` if they can. The easiest spells and those of levels VII and
+    /// VIII are for everyone.
     ///
     /// The first text is from the captures, where it came 104 times. The other is ACE's.
     pub(crate) fn why_not_learn(&self, stats: &CharacterStats) -> Option<String> {
@@ -477,12 +481,13 @@ impl Spellbook {
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
 /// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
-/// of level II and Drain Stamina Other I: only monsters cast that and the two bolts, and only items
-/// have the others. The ties and recalls have no level in their names, but take what those of
-/// level III take. Those that summon portals take what others of level IV take.
+/// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
+/// items have the others, but players can cast Focus Self II too. Flame Bolt and Focus Self are
+/// the examples for all higher levels. The ties and recalls have no level in their names, but take
+/// what those of level III take. Those that summon portals take what others of level IV take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 52] {
+pub fn temporary() -> [SpellRecord; 65] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -542,6 +547,19 @@ pub fn temporary() -> [SpellRecord; 52] {
         (59, "Acid Stream II", War, Trained),
         (65, "Shock Wave II", War, Trained),
         (1249, "Drain Stamina Other I", Life, Trained),
+        (81, "Flame Bolt II", War, Trained),
+        (82, "Flame Bolt III", War, Trained),
+        (83, "Flame Bolt IV", War, Trained),
+        (84, "Flame Bolt V", War, Trained),
+        (85, "Flame Bolt VI", War, Trained),
+        (2128, "Ilservian's Flame", War, Trained),
+        (4439, "Incantation of Flame Bolt", War, Trained),
+        (1423, "Focus Self III", Creature, Trained),
+        (1424, "Focus Self IV", Creature, Trained),
+        (1425, "Focus Self V", Creature, Trained),
+        (1426, "Focus Self VI", Creature, Trained),
+        (2067, "Inner Calm", Creature, Trained),
+        (4305, "Incantation of Focus Self", Creature, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -576,8 +594,12 @@ pub fn temporary() -> [SpellRecord; 52] {
 /// Fester Other I from 35. Magic Yield Other I was cast 7 times that nothing else followed at
 /// once, and Weakness Other I, which nobody cast in the captures, has the same gesture.
 ///
-/// The bolts of level II have the times of level I, as none can learn them. Monsters don't make
-/// the gesture that players make first.
+/// How long a gesture takes until the spell works doesn't depend on the level: in the captures,
+/// it's the same for all levels up to VIII, within a few hundredths of a second. So the higher
+/// levels have the times of level I. Monsters don't make the gesture that players make first.
+///
+/// The damage of the harder bolts of flame, and how much the others raise Focus and for how long,
+/// is also in the captured scrolls and enchantments.
 ///
 /// The times of the ties are from the captured spells that tied someone to a lifestone (9) or a
 /// portal (59), and those of the recalls from 2,366 that took someone somewhere. The
@@ -633,23 +655,52 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         bolt,
         ..spell
     };
+    // The scarab of a level, and how likely spells of it use up a component.
+    let of_level = |level, spell| {
+        let (scarab, loss) = match level {
+            2 => (2, 0.05),
+            3 => (3, 0.1),
+            4 => (4, 0.15),
+            5 => (5, 0.2),
+            6 => (6, 0.3),
+            7 => (112, 0.15),
+            _ => (193, 0.15),
+        };
+        SpellRecord {
+            scarab,
+            loss,
+            ..spell
+        }
+    };
     // What the bolts of level II have in common.
     let second = |spell| SpellRecord {
         mana: 10,
-        loss: 0.05,
-        scarab: 2,
         power: 50,
         range_per_skill: 0.6,
         least: 26,
         most: 52,
-        ..spell
+        ..of_level(2, spell)
     };
+    let flame_bolt = |spell| throwing(1499, "Zojak Quaguz", spell);
+    let harder_flame =
+        |level, [mana, power]: [u32; 2], range_per_skill, [least, most]: [u32; 2]| {
+            let spell = SpellRecord {
+                mana,
+                power,
+                range_per_skill,
+                least,
+                most,
+                ..flame_bolt(spell.clone())
+            };
+            of_level(level, spell)
+        };
     let on_attribute =
         |attribute: AttributeId, category: SpellCategory, words: &str, script, spell| SpellRecord {
             effect: EnchantSelf as u32,
             mana: 15,
             loss: 0.01,
             power: 1,
+            quick: 1,
             words: words.into(),
             gesture: Command::MagicSelfHead as u32,
             lands: 0.45,
@@ -666,6 +717,26 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 10.0,
             ..spell
         };
+    let focusing = |spell| {
+        let (attribute, category) = (AttributeId::Focus, SpellCategory::FocusRaising);
+        on_attribute(
+            attribute,
+            category,
+            "Malar Caril",
+            ATTRIBUTE_UP_PURPLE,
+            spell,
+        )
+    };
+    let harder_focus = |level, [mana, power, lasts]: [u32; 3], points| {
+        let spell = SpellRecord {
+            mana,
+            power,
+            lasts,
+            points,
+            ..focusing(spell.clone())
+        };
+        of_level(level, spell)
+    };
     let of_items = |attribute: AttributeId, category: SpellCategory, spell| SpellRecord {
         scarab: 2,
         power: 50,
@@ -688,6 +759,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         mana: 15,
         loss: 0.01,
         power: 1,
+        quick: 1,
         words: words.into(),
         gesture: Command::MagicPray as u32,
         lands: 0.37,
@@ -731,6 +803,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
     let on_other = |effect: SpellEffect, gesture: Command, times: [f32; 2], spell| SpellRecord {
         effect: effect as u32,
         mana: 10,
+        quick: 0,
         range: 5.0,
         range_per_skill: 1.0,
         gesture: gesture as u32,
@@ -799,7 +872,13 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             SpellCategory::QuicknessRaising,
             spell,
         ),
-        1422 => of_items(AttributeId::Focus, SpellCategory::FocusRaising, spell),
+        1422 => harder_focus(2, [30, 50, 1800], 15.0),
+        1423 => harder_focus(3, [40, 100, 1800], 20.0),
+        1424 => harder_focus(4, [50, 150, 1800], 25.0),
+        1425 => harder_focus(5, [60, 200, 1800], 30.0),
+        1426 => harder_focus(6, [70, 250, 2700], 35.0),
+        2067 => harder_focus(7, [70, 300, 3600], 40.0),
+        4305 => harder_focus(8, [80, 400, 5400], 45.0),
         1446 => of_items(AttributeId::Self_, SpellCategory::SelfRaising, spell),
         // It has several scarabs, see `components`.
         5154 => SpellRecord {
@@ -882,6 +961,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             mana: 15,
             loss: 0.0, // Also in the client's table
             power: 1,
+            quick: 1,
             words: "Malar Ozael".into(),
             gesture: Command::MagicSelfHead as u32,
             lands: 0.45,
@@ -992,13 +1072,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             AttributeId::Strength as u32,
             spell,
         ),
-        1421 => on_attribute(
-            AttributeId::Focus,
-            SpellCategory::FocusRaising,
-            "Malar Caril",
-            ATTRIBUTE_UP_PURPLE,
-            spell,
-        ),
+        1421 => focusing(spell),
         1445 => on_attribute(
             AttributeId::Self_,
             SpellCategory::SelfRaising,
@@ -1056,7 +1130,14 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         157 => summoning(SummonFirstPortal, "Roiga Thiloi", spell),
         2648 => summoning(SummonSecondPortal, "Roiga Thiril", spell),
         2645 => recalling(RecallLastPortal, "Shurov Thipaj", spell),
-        27 => throwing(1499, "Zojak Quaguz", spell),
+        27 => flame_bolt(spell),
+        81 => second(flame_bolt(spell)),
+        82 => harder_flame(3, [15, 100], 0.5, [42, 84]),
+        83 => harder_flame(4, [20, 150], 0.4, [52, 105]),
+        84 => harder_flame(5, [25, 200], 0.3, [68, 136]),
+        85 => harder_flame(6, [30, 250], 0.2, [84, 168]),
+        2128 => harder_flame(7, [35, 300], 0.2, [115, 189]),
+        4439 => harder_flame(8, [40, 400], 0.2, [142, 204]),
         28 => SpellRecord {
             loss: 0.01,
             ..throwing(1503, "Zojak Quapaj", spell)
@@ -1079,6 +1160,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         },
         1796 => SpellRecord {
             mana: 10,
+            quick: 1,
             ..throwing(7263, "Jevak Quaguz", spell)
         },
         2739 => SpellRecord {
@@ -1115,7 +1197,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 29] = [
+const COLUMNS: [(&str, Column); 30] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -1131,6 +1213,7 @@ const COLUMNS: [(&str, Column); 29] = [
     ("mana", ANY),
     ("loss", Column::Real(0, 1)),
     ("scarab", ANY),
+    ("quick", Column::Number(0, 1)),
     ("power", ANY),
     ("range", Column::Real(0, FARTHEST)),
     ("range_per_skill", Column::Real(0, 10)),
@@ -1162,7 +1245,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -1171,6 +1254,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.mana,
             spell.loss,
             spell.scarab,
+            spell.quick,
             spell.power,
             spell.range,
             spell.range_per_skill,
@@ -1328,6 +1412,12 @@ mod tests {
         let copper = Some((Command::MagicPowerUp04, 1.07));
         assert_eq!(looks(2644), (copper.clone(), 0.4));
         assert_eq!(looks(1635), (copper, 0.4));
+        let purple = Some((Command::MagicPowerUp08Purple, 1.87));
+        assert_eq!(looks(2128), (purple.clone(), 1.0));
+        assert_eq!(looks(4439), (purple, 1.0));
+        // Quick spells have no gesture for the scarab.
+        assert_eq!(looks(1425), (None, 0.8));
+        assert_eq!(looks(4305), (None, 1.0));
         let unknown = SpellRecord {
             scarab: 0,
             ..self::spell(64)
@@ -1340,8 +1430,18 @@ mod tests {
         let points = |id, roll| spell(id).points(roll);
         assert_eq!([0.0, 0.5, 0.999].map(|roll| points(7, roll)), [4, 5, 6]);
         assert_eq!([0.0, 0.999].map(|roll| points(6, roll)), [10, 25]);
-        for id in [59, 65] {
-            assert_eq!([0.0, 0.999].map(|roll| points(id, roll)), [26, 52]);
+        for (id, damage) in [
+            (59, [26, 52]),
+            (65, [26, 52]),
+            (81, [26, 52]),
+            (82, [42, 84]),
+            (83, [52, 105]),
+            (84, [68, 136]),
+            (85, [84, 168]),
+            (2128, [115, 189]),
+            (4439, [142, 204]),
+        ] {
+            assert_eq!([0.0, 0.999].map(|roll| points(id, roll)), damage, "{id}");
         }
     }
 
@@ -1361,6 +1461,41 @@ mod tests {
         assert_eq!(wave.damage(0.0, wave.least, 1, 1.0), 24);
         assert_eq!(wave.damage(0.0, 0, 501, 1.0), 24);
         assert_eq!(wave.damage(0.0, 0, 1, 0.66), 11);
+    }
+
+    /// They have the flag 0x4000 in the client's table.
+    #[test]
+    fn quick_spells_are_those_of_the_client() {
+        let spells = temporary().into_iter();
+        let quick = spells.filter(|it| it.quick == 1 && it.effect().is_some());
+        let mut ids: Vec<u16> = quick.map(|it| it.id).collect();
+        ids.sort_unstable();
+        let expected = [
+            18, 20, 24, 165, 1421, 1422, 1423, 1424, 1425, 1426, 1445, 1796, 2067, 4305,
+        ];
+        assert_eq!(ids, expected);
+    }
+
+    /// The hardest that someone can cast has 50 more power than their skill.
+    #[test]
+    fn harder_spells_of_a_family_take_more_skill_and_reach_less_far() {
+        let family = [27, 81, 82, 83, 84, 85, 2128, 4439].map(spell);
+        let levels: Vec<_> = family.iter().map(|it| (it.power, it.loss)).collect();
+        let expected = [
+            (1, 0.0),
+            (50, 0.05),
+            (100, 0.1),
+            (150, 0.15),
+            (200, 0.2),
+            (250, 0.3),
+            (300, 0.15),
+            (400, 0.15),
+        ];
+        assert_eq!(levels, expected);
+        let reach = family.each_ref().map(|it| it.reach(50).round());
+        assert_eq!(reach, [65.0, 60.0, 55.0, 50.0, 45.0, 40.0, 40.0, 40.0]);
+        let best = &family[7];
+        assert!(best.chance(349) == 0.0 && best.chance(350) > 0.0);
     }
 
     #[test]

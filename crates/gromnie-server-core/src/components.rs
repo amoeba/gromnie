@@ -50,26 +50,37 @@ pub(crate) struct Scarab {
     pub(crate) intensity: f32,
 }
 
-/// The scarabs of levels I to IV.
+/// The scarabs of levels I to VIII: lead, iron, copper, silver, gold, pyreal, platinum and mana.
 ///
-/// The gestures for copper and silver took 1.07 and 1.5 seconds in the captures. In the motion
-/// table of characters (0x09000001 in client_portal.dat), they're 1.04 and 1.47 seconds long, and
-/// the one for iron, which has no captures, 0.58.
+/// How long the gestures take is the median of the captured spells: 537 with iron, 4,024 with
+/// copper, 3,204 with silver, 3,172 with gold, 4,208 with pyreal, 58,168 with platinum and 108,476
+/// with mana. The motion table of characters (0x09000001 in client_portal.dat) has nearly the
+/// same, except for pyreal, whose gesture is 2.25 seconds long there.
 ///
-/// TODO: Those of the higher levels, once a spell needs them:
+/// How strong the effects look is from about 85,000 captured effects on casters.
 ///
-/// - V: gold, number 5, class 687, 4 tapers, `Command::MagicPowerUp08`, intensity 0.8. The gesture
-///   is 1.87 seconds long in the motion table.
-/// - VI: pyreal, number 6, class 690, 4 tapers, `Command::MagicPowerUp10`, intensity 1. The gesture
-///   is 2.25 seconds long there, but 32 captured spells went on after 1.82.
-/// - VII and VIII have others, such as platinum (112) and mana (193), and another gesture.
-///
-/// Some spells also have more than one scarab.
-static SCARABS: [Scarab; 4] = [
+/// TODO: Some spells have more than one scarab, or others, such as those of dark and diamond.
+static SCARABS: [Scarab; 8] = [
     scarab(1, 691, 1, None, 0.0),
-    scarab(2, 689, 2, Some((Command::MagicPowerUp02, 0.58)), 0.2),
+    scarab(2, 689, 2, Some((Command::MagicPowerUp02, 0.6)), 0.2),
     scarab(3, 686, 3, Some((Command::MagicPowerUp04, 1.07)), 0.4),
     scarab(4, 688, 3, Some((Command::MagicPowerUp06, 1.5)), 0.6),
+    scarab(5, 687, 4, Some((Command::MagicPowerUp08, 1.88)), 0.8),
+    scarab(6, 690, 4, Some((Command::MagicPowerUp10, 1.8)), 1.0),
+    robust(scarab(
+        112,
+        8897,
+        4,
+        Some((Command::MagicPowerUp08Purple, 1.87)),
+        1.0,
+    )),
+    robust(scarab(
+        193,
+        37155,
+        4,
+        Some((Command::MagicPowerUp08Purple, 1.87)),
+        1.0,
+    )),
 ];
 
 const fn scarab(
@@ -81,7 +92,6 @@ const fn scarab(
 ) -> Scarab {
     Scarab {
         number,
-        // It's the same for all of these.
         component: Component {
             class,
             fragility: 0.1,
@@ -89,6 +99,19 @@ const fn scarab(
         tapers,
         power_up,
         intensity,
+    }
+}
+
+/// Platinum and mana break less often than the others. The captures fit that: with gold and
+/// pyreal, spells used up 284 scarabs and 12,722 tapers, and with these 1,202 and 165,066, always
+/// with four tapers.
+const fn robust(scarab: Scarab) -> Scarab {
+    Scarab {
+        component: Component {
+            fragility: 0.03,
+            ..scarab.component
+        },
+        ..scarab
     }
 }
 
@@ -204,6 +227,10 @@ mod tests {
             (2, 689, 2, Some(0x70)),
             (3, 686, 3, Some(0x72)),
             (4, 688, 3, Some(0x74)),
+            (5, 687, 4, Some(0x76)),
+            (6, 690, 4, Some(0x78)),
+            (112, 8897, 4, Some(0x132)),
+            (193, 37155, 4, Some(0x132)),
         ] {
             let scarab = Scarab::find(number).unwrap();
             let classes: Vec<_> = scarab.components().map(|it| it.class).collect();
@@ -213,6 +240,20 @@ mod tests {
             assert_eq!(command, gesture);
         }
         assert!(Scarab::find(0).is_none());
+    }
+
+    #[test]
+    fn the_best_scarabs_break_less_often() {
+        let spell = SpellRecord {
+            power: 400,
+            loss: 0.5,
+            ..SpellRecord::default()
+        };
+        for (number, chance) in [(6, 0.05), (112, 0.015), (193, 0.015)] {
+            let scarab = Scarab::find(number).unwrap().component;
+            assert!(scarab.burns(&spell, 400, chance * 0.99), "{number}");
+            assert!(!scarab.burns(&spell, 400, chance * 1.01), "{number}");
+        }
     }
 
     #[test]

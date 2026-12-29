@@ -2172,7 +2172,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
             value: 1000,
             burden: 50,
             hooks: Some(HookType::WALL.bits()),
-            // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI
+            // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI. Only the second
+            // is in `spells` so far.
             spells: Some("1450 1426 634".into()),
             spellcraft: Some(225),
             magic_skill: Some(SkillId::WarMagic as u32),
@@ -2360,6 +2361,31 @@ pub(crate) fn temporary() -> Vec<Definition> {
             value: 250,
             burden: 4,
             ..colored(0x1000_0109, 20, component(688, "Silver Scarab", 0x13E9, 0x0200_030B))
+        },
+        Definition {
+            value: 50,
+            burden: 4,
+            ..colored(0x1000_0109, 80, component(689, "Iron Scarab", 0x13E6, 0x0200_030B))
+        },
+        Definition {
+            value: 500,
+            burden: 4,
+            ..colored(0x1000_0109, 21, component(687, "Gold Scarab", 0x13E5, 0x0200_030B))
+        },
+        Definition {
+            value: 1000,
+            burden: 4,
+            ..colored(0x1000_0109, 8, component(690, "Pyreal Scarab", 0x13E8, 0x0200_030B))
+        },
+        Definition {
+            value: 10_000,
+            burden: 4,
+            ..colored(0x1000_0109, 18, component(8897, "Platinum Scarab", 0x1F61, 0x0200_030B))
+        },
+        Definition {
+            value: 15_000,
+            burden: 4,
+            ..colored(0x1000_0109, 24, component(37155, "Mana Scarab", 0x67A5, 0x0200_030B))
         },
         Definition {
             value: 22,
@@ -2850,6 +2876,164 @@ pub(crate) fn temporary() -> Vec<Definition> {
             "Whirling Blade I",
             "Shoots a magical blade at the target. The bolt does 16-31 points of slashing damage to the first thing it hits.",
         ),
+        // The scrolls of levels II to VIII. In the captures, those up to VI were for sale, and
+        // players found the others: that of Flame Bolt at level VIII 4 times, and that of Focus
+        // Self once. Nobody examined the former, so its text is that of the client's spell. Only
+        // the operator can give these so far.
+        Definition {
+            value: 5,
+            ..scroll(
+                5998,
+                "Scroll of Flame Bolt II",
+                0x359E,
+                81,
+                "Flame Bolt II",
+                "Shoots a bolt of flame at the target.  The bolt does 26-52 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 20,
+            ..scroll(
+                5999,
+                "Scroll of Flame Bolt III",
+                0x359E,
+                82,
+                "Flame Bolt III",
+                "Shoots a bolt of flame at the target.  The bolt does 42-84 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 100,
+            ..scroll(
+                6000,
+                "Scroll of Flame Bolt IV",
+                0x359E,
+                83,
+                "Flame Bolt IV",
+                "Shoots a bolt of flame at the target.  The bolt does 52-105 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 200,
+            ..scroll(
+                6001,
+                "Scroll of Flame Bolt V",
+                0x359E,
+                84,
+                "Flame Bolt V",
+                "Shoots a bolt of flame at the target.  The bolt does 68-136 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 1000,
+            ..scroll(
+                6002,
+                "Scroll of Flame Bolt VI",
+                0x359E,
+                85,
+                "Flame Bolt VI",
+                "Shoots a bolt of flame at the target.  The bolt does 84-168 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 2000,
+            ..scroll(
+                20440,
+                "Scroll of Ilservian's Flame",
+                0x359E,
+                2128,
+                "Ilservian's Flame",
+                "Shoots a bolt of flame at the target.  The bolt does 115-189 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 60_000,
+            ..scroll(
+                37777,
+                "Inscription of Flame Bolt",
+                0x359E,
+                4439,
+                "Incantation of Flame Bolt",
+                "Shoots a bolt of flame at the target.  The bolt does 142-204 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 5,
+            ..scroll(
+                1782,
+                "Scroll of Focus Self II",
+                0x336A,
+                1422,
+                "Focus Self II",
+                "Increases the caster's Focus by 15 points.",
+            )
+        },
+        Definition {
+            value: 20,
+            ..scroll(
+                1783,
+                "Scroll of Focus Self III",
+                0x336A,
+                1423,
+                "Focus Self III",
+                "Increases the caster's Focus by 20 points.",
+            )
+        },
+        Definition {
+            value: 100,
+            ..scroll(
+                2679,
+                "Scroll of Focus Self IV",
+                0x336A,
+                1424,
+                "Focus Self IV",
+                "Increases the caster's Focus by 25 points.",
+            )
+        },
+        Definition {
+            value: 200,
+            ..scroll(
+                2680,
+                "Scroll of Focus Self V",
+                0x336A,
+                1425,
+                "Focus Self V",
+                "Increases the caster's Focus by 30 points.",
+            )
+        },
+        Definition {
+            value: 1000,
+            ..scroll(
+                2681,
+                "Scroll of Focus Self VI",
+                0x336A,
+                1426,
+                "Focus Self VI",
+                "Increases the caster's Focus by 35 points.",
+            )
+        },
+        Definition {
+            value: 2000,
+            ..scroll(
+                20241,
+                "Scroll of Inner Calm",
+                0x336A,
+                2067,
+                "Inner Calm",
+                "Increases the caster's Focus by 40 points.",
+            )
+        },
+        Definition {
+            value: 60_000,
+            ..scroll(
+                37787,
+                "Inscription of Focus Self",
+                0x336A,
+                4305,
+                "Incantation of Focus Self",
+                "Increases the caster's Focus by 45 points.",
+            )
+        },
         // From here on, it's what Pathwarden Thorolf takes and gives, and what's in his
         // chest: see `chests`.
         Definition {
@@ -3155,7 +3339,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
     )
 }
 
