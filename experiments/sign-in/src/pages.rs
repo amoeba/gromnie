@@ -150,7 +150,8 @@ pub fn sign_in(request: &Request, handle: &str, error: Option<&str>) -> String {
 <label class="box"><input type="checkbox" name="elsewhere" value="true"{checked}>I started this on another computer</label>
 <button>Sign in</button>
 </form>
-<p>You sign in at your own provider. This site never sees your password, and only learns who you are. The operators of servers that you play on can see that too.</p>"#
+<p>You sign in at your own provider. This site never sees your password. It learns who you are, and the operators of servers that you play on can see that too.</p>
+<p>Your provider may also ask if this site can write your character records. So far, that's only for testers. If you allow it, the sheets of all your characters are public, here and at your provider. Everyone can then see which characters are yours, and roughly when you last played. You can refuse and still play. If you allowed it before, that hides them here, but the records at your provider stay until you delete them.</p>"#
     );
     page("Sign in to play", &body)
 }

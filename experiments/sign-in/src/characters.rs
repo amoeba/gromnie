@@ -94,9 +94,15 @@ impl Characters {
         Ok(grant.optional()?)
     }
 
+    /// Stop publishing someone's characters, and forget them. This only keeps when their last
+    /// sheets were from, so that nobody can send those again if this is allowed later.
     pub fn forbid(&self, did: &str) -> Result<()> {
-        lock(&self.database).execute("DELETE FROM grants WHERE did = ?1", [did])?;
-        Ok(())
+        let mut database = lock(&self.database);
+        let change = database.transaction()?;
+        change.execute("DELETE FROM grants WHERE did = ?1", [did])?;
+        let forget = "UPDATE characters SET name = '', address = '', sheet = '' WHERE did = ?1";
+        change.execute(forget, [did])?;
+        Ok(change.commit()?)
     }
 
     /// When the published sheet of a character is from, if there's one.
@@ -131,7 +137,7 @@ impl Characters {
 
     /// The newest with this name, in any case.
     pub fn find(&self, server: &str, name: &str) -> Result<Option<Published>> {
-        let sql = "SELECT did, snapshot, address, sheet FROM characters WHERE server = ?1 AND name = ?2 ORDER BY snapshot DESC LIMIT 1";
+        let sql = "SELECT did, snapshot, address, sheet FROM characters WHERE server = ?1 AND name = ?2 AND sheet <> '' ORDER BY snapshot DESC LIMIT 1";
         let database = lock(&self.database);
         let found = database.query_row(sql, (server, name), |row| {
             let columns: (String, i64, String, String) =

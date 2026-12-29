@@ -558,13 +558,24 @@ async fn signing_in_without_allowing_it_ends_the_grant() {
     begin(&service, "bob.example.org").await;
     let refused = "/callback?state=state&error=access_denied";
     get(&service, refused, "__Host-login=state").await;
-    submit(&service, &key, 1, now() - 9).await;
+    let first = now() - 9;
+    submit(&service, &key, 1, first).await;
     assert_eq!(written.lock().unwrap().len(), 1);
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
 
     sign_in(&service, "bob.example.org").await;
     submit(&service, &key, 2, now()).await;
     assert_eq!(written.lock().unwrap().len(), 1);
     assert_eq!(*ended.lock().unwrap(), ["aa"], "the provider hears of it");
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+
+    // If they change their mind again, that doesn't bring back old ones.
+    allow(&service).await;
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+    submit(&service, &key, 1, first).await;
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::NOT_FOUND);
+    submit(&service, &key, 3, now()).await;
+    assert_eq!(get(&service, PAGE, "").await.status, StatusCode::OK);
 }
 
 #[tokio::test]
