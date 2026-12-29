@@ -387,6 +387,23 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.create_account(name, hash, now))
     }
 
+    fn create_linked_account<'a>(
+        &'a self,
+        name: &'a str,
+        hash: &'a str,
+        created_at: f64,
+        did: &'a str,
+    ) -> StoreFuture<'a, bool> {
+        self.unless_failing(
+            self.inner
+                .create_linked_account(name, hash, created_at, did),
+        )
+    }
+
+    fn get_did<'a>(&'a self, account: &'a str) -> StoreFuture<'a, Option<String>> {
+        self.unless_failing(self.inner.get_did(account))
+    }
+
     fn use_ticket<'a>(&'a self, id: &'a str, expires: f64, forget: f64) -> StoreFuture<'a, bool> {
         self.unless_failing(self.inner.use_ticket(id, expires, forget))
     }

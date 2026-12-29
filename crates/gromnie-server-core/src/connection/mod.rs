@@ -115,7 +115,7 @@ use crate::protocol::{
 };
 use crate::received_packets::Held;
 use crate::store::{CharacterRecord, Store, StoreError};
-use crate::tickets::{MAX_SECONDS, Ticket, TicketChecker};
+use crate::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker};
 use crate::world::{Avatar, Presence, World};
 
 /// The account that launchers and server lists log in as, without a password,
@@ -132,7 +132,7 @@ pub struct Connection {
     now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
     world: Arc<World>,
     passwords: Arc<Passwords>,
-    tickets: Option<Arc<TicketChecker>>,
+    logins: Logins,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
     /// While the character logs off.
@@ -194,7 +194,7 @@ impl Connection {
             now_fn: Arc::new(now),
             world: Arc::default(),
             passwords: Arc::new(Passwords::inline()),
-            tickets: None,
+            logins: Logins::default(),
             presence: None,
             logging_off: None,
             waiting: None,
@@ -248,9 +248,9 @@ impl Connection {
         self
     }
 
-    /// Also take login tickets. Without this, only passwords count.
-    pub fn with_tickets(mut self, tickets: Arc<TicketChecker>) -> Self {
-        self.tickets = Some(tickets);
+    /// Let people log in with these. Without this, that's only passwords.
+    pub fn with_logins(mut self, logins: Logins) -> Self {
+        self.logins = logins;
         self
     }
 
@@ -329,24 +329,31 @@ impl Connection {
         }
     }
 
-    /// Log in to the account of a ticket, and use the ticket up. Creates the account if
-    /// there's none, as a password would, but with one that nobody knows. Returns what the
-    /// account is called.
+    /// Log in to the account of a ticket, and use the ticket up. If there's no such account,
+    /// this creates and links it, with a password that nobody knows. Returns what the account
+    /// is called.
     async fn log_in_with_ticket(
         &mut self,
         checker: &TicketChecker,
         ticket: &str,
         account: &str,
     ) -> Result<String, Refusal> {
-        let refused = |why| Refusal::Mistake(Mistake::BadTicket, why);
+        let refused = |why: &str| Refusal::Mistake(Mistake::BadTicket, why.into());
         let ticket = checker.check(ticket, account, (self.now_fn)());
         let ticket = ticket.map_err(|bad| refused(bad.as_str()))?;
         let account = ticket.account();
-        if self.store.get_account(account).await?.is_none() {
-            let hash = self.passwords.hash_unknown().await?;
-            // If another connection just registered the name, the ticket is for that one.
-            let now = (self.now_fn)();
-            self.store.create_account(account, &hash, now).await?;
+        let mut is_linked = self.is_linked(&ticket).await?;
+        if !is_linked && self.store.get_account(account).await?.is_none() {
+            let (hash, now) = (self.passwords.hash_unknown().await?, (self.now_fn)());
+            let added = self
+                .store
+                .create_linked_account(account, &hash, now, ticket.did());
+            // If not, another connection just registered the name, maybe for the same person.
+            is_linked = added.await? || self.is_linked(&ticket).await?;
+        }
+        if !is_linked {
+            let why = format!("not linked to {}", ticket.did());
+            return Err(Refusal::Mistake(Mistake::NotLinked, why));
         }
         self.log_in(account).await?;
         // Last, so that the client can send it again if the store failed before.
@@ -359,10 +366,17 @@ impl Connection {
             self.log_out();
         }
         if is_new? {
+            self.log(&format!("TICKET did={} account={account}", ticket.did()));
             Ok(account.to_string())
         } else {
             Err(refused("used before, or expired meanwhile"))
         }
+    }
+
+    /// Whether the account of a ticket belongs to whom it's for.
+    async fn is_linked(&self, ticket: &Ticket) -> Result<bool, StoreError> {
+        let did = self.store.get_did(ticket.account()).await?;
+        Ok(did.as_deref() == Some(ticket.did()))
     }
 
     /// Use a ticket up. Returns whether it was still good.
@@ -385,7 +399,7 @@ impl Connection {
         password: &str,
     ) -> Result<String, Refusal> {
         if !self.ensure_account(account, password).await? {
-            let why = "password mismatch";
+            let why = "password mismatch".into();
             return Err(Refusal::Mistake(Mistake::WrongPassword, why));
         }
         self.log_in(account).await?;
@@ -459,7 +473,11 @@ impl Connection {
                 packet
             }
             Admission::AgainWithTicket(packet, ticket) => {
-                match self.use_up_ticket(&ticket).await {
+                let is_good = match self.is_linked(&ticket).await {
+                    Ok(true) => self.use_up_ticket(&ticket).await,
+                    other => other,
+                };
+                match is_good {
                     Ok(true) => {}
                     Ok(false) => return outputs,
                     Err(err) => {
@@ -692,8 +710,12 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = ParsedLoginRequest::parse(datagram) {
-                    let tickets = self.tickets.clone();
-                    let logged_in = match (&req.secret, tickets) {
+                    let logins = self.logins.clone();
+                    let logged_in = match (&req.secret, logins.tickets) {
+                        (Some(Secret::Password(_)), _) if !logins.passwords => {
+                            let why = "passwords are off".into();
+                            Err(Refusal::Mistake(Mistake::PasswordsOff, why))
+                        }
                         (Some(Secret::Password(password)), _) => {
                             self.log_in_with_password(&req.account, password).await
                         }

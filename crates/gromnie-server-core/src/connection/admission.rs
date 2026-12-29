@@ -28,7 +28,7 @@ pub(super) enum Admission {
     Accepted(ClientPacket),
     /// It's a login that replaces the current session, which the player lost.
     Again(ClientPacket),
-    /// The same, if nobody used its ticket before.
+    /// The same, if the account is linked to who has the ticket, and nobody used it before.
     AgainWithTicket(ClientPacket, Ticket),
     /// It must not do anything. At most, it gets an answer.
     Answered(Vec<Vec<u8>>),
@@ -153,9 +153,9 @@ impl Connection {
         Admission::Answered(reply.unwrap_or_default())
     }
 
-    /// Read a ticket, if it's good for the account that's logged in here.
+    /// Read a ticket, if it says that it's for the account that's logged in here.
     fn ticket_for_session(&self, ticket: &str, account: &str) -> Option<Ticket> {
-        let checker = self.tickets.as_ref()?;
+        let checker = self.logins.tickets.as_ref()?;
         let ticket = checker.check(ticket, account, (self.now_fn)()).ok()?;
         (self.flow.account.as_deref() == Some(ticket.account())).then_some(ticket)
     }

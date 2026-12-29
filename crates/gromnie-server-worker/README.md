@@ -124,10 +124,21 @@ Put the public key that this prints into `wrangler.toml` as `TICKET_KEY`, and a 
 server as `TICKET_SERVER`. This makes a ticket, which logs in once within a minute:
 
 ```bash
-cargo run -p gromnie-server -- make-ticket --key ticket.key --server THAT_NAME ACCOUNT
+cargo run -p gromnie-server -- make-ticket --key ticket.key --server THAT_NAME \
+  --did did:web:me.example.org ACCOUNT
 ```
 
-If one of the variables is wrong, only passwords work, and the log says why.
+The DID says who it's for. If there's no such account, logging in creates it and links it to
+them. Accounts that already exist need this first, with the exact name:
+
+```bash
+wrangler d1 execute gromnie-auth --remote --command \
+  "INSERT OR REPLACE INTO linked_accounts SELECT name, created_at, 'did:plc:THEIR-ID' FROM accounts WHERE name = 'their-account'"
+```
+
+To only take tickets, set `PASSWORDS` to `"off"`.
+
+If one of the other variables is wrong, tickets don't work, and the log says why.
 
 ## Items
 

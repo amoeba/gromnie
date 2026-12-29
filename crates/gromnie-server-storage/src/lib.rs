@@ -40,6 +40,7 @@ use gromnie_server_core::items::store::{self as item_store, ContainedItem, Moved
 use gromnie_server_core::items::{
     Definition, GiveItem, GroundRow, ItemRecord, Move, NewItem, Stack, definitions,
 };
+use gromnie_server_core::links;
 use gromnie_server_core::looks::clothing::ClothingTables;
 use gromnie_server_core::looks::store as look_store;
 use gromnie_server_core::looks::tables::{LookTable, Tables as ImportedLooks};
@@ -277,6 +278,16 @@ impl SqliteStore {
             .map_err(err)?;
         transaction.commit().map_err(err)?;
         Ok(exists)
+    }
+
+    /// Link `account` to `did`, for the operator. Returns whether there's such an account.
+    pub fn link_account(&self, account: &str, did: &str) -> Result<bool, StoreError> {
+        self.run(links::link(DATABASE, account, did))
+    }
+
+    /// Undo that. Returns whether `account` was linked.
+    pub fn unlink_account(&self, account: &str) -> Result<bool, StoreError> {
+        self.run(links::unlink(DATABASE, account))
     }
 
     /// Replace what characters can look like, for the operator. Those who are in
@@ -714,6 +725,30 @@ impl Store for SqliteStore {
                 (name, password_hash, created_at),
             );
             Ok(added.map_err(err)? > 0)
+        })
+    }
+
+    fn create_linked_account<'a>(
+        &'a self,
+        name: &'a str,
+        password_hash: &'a str,
+        created_at: f64,
+        did: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let hash = password_hash;
+            self.run(links::create_account(DATABASE, name, hash, created_at, did))
+        })
+    }
+
+    fn get_did<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let did = conn.query_row(&links::get_did(DATABASE), [account], |row| row.get(0));
+            did.optional().map_err(err)
         })
     }
 

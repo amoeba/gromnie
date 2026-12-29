@@ -17,7 +17,8 @@ gromnie-server takes [signed tickets](../../docs/server/experiments.md#signed-ti
 it with one that you made yourself, run this from the root of the repository:
 
 ```bash
-cargo run -p gromnie-server -- make-ticket --key ticket.key --server localhost me |
+cargo run -p gromnie-server -- make-ticket --key ticket.key --server localhost \
+  --did did:web:me.example.org me |
   cargo run --manifest-path experiments/ticket-launcher/Cargo.toml -- --host localhost --account me
 ```
 

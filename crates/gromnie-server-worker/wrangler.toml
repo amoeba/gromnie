@@ -24,7 +24,8 @@ command = "worker-build --release --panic-unwind"
 #
 # [vars]
 # TICKET_SERVER = "<the name of this server in tickets>"
-# TICKET_KEY = "<public key from `gromnie-server make-ticket-key`>"
+# TICKET_KEY = "<public key from `gromnie-server make-ticket-key`>"  # Two with a space in between while you replace it
+# PASSWORDS = "off"  # Only take tickets
 
 # Optional: persistent storage via three D1 databases.
 #
