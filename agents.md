@@ -52,14 +52,14 @@ If prek is unavailable, run the checks manually:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
 If either fails, fix the issues and re-run until both pass:
 
 ```bash
 cargo fmt          # auto-format
-cargo clippy --all-targets --all-features --fix --allow-dirty
+cargo clippy --workspace --all-targets --all-features --fix --allow-dirty
 ```
 
 ### Tests
