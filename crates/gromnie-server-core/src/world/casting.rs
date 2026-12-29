@@ -377,8 +377,7 @@ impl Presence {
             _ => {
                 let there = there.unwrap_or(here);
                 let script = cast.spell.script as i32;
-                // In the captures, these had speed 0.
-                Some((there, effect(cast.target, script, 0.0)))
+                Some((there, effect(cast.target, script, cast.spell.intensity())))
             }
         };
         if let Some((place, seen)) = seen {
@@ -393,7 +392,7 @@ impl Presence {
 
     /// Show the others near that a spell works on the character itself, once it's stored.
     pub(crate) fn show_enchanted(&self, cast: &Cast) {
-        self.show_effect(cast.spell.script as i32, 0.0);
+        self.show_effect(cast.spell.script as i32, cast.spell.intensity());
     }
 
     fn work(&self, state: &mut State, now: f64, cast: &Cast) -> Landing {
@@ -684,7 +683,8 @@ impl Presence {
         };
         let points = state.restore(now, cast.target, vital, cast.spell.points(roll()));
         let points = points.unwrap_or_default();
-        let seen = effect(cast.target, cast.spell.script as i32, 0.0);
+        let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
+        let seen = effect(cast.target, script, speed);
         state.show_fight(&there, Some(me), &seen);
         // Players also read that they got nothing: 772 times in the captures.
         let text = format!(
@@ -745,7 +745,8 @@ impl Presence {
         let Some(there) = state.place_of(cast.target) else {
             return;
         };
-        let seen = effect(cast.target, cast.spell.script as i32, 0.0);
+        let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
+        let seen = effect(cast.target, script, speed);
         state.show_fight(&there, Some(self.character), &seen);
         if let Some(target) = state.sessions.get_mut(&cast.target) {
             target.tell_own(Fight::Enchanted(enchantment));

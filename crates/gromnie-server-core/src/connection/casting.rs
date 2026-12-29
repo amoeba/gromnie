@@ -472,7 +472,10 @@ impl Connection {
                 }
                 outputs
             }
-            _ => self.build_script(cast.target, cast.spell.script as i32, 0.0),
+            _ => {
+                let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
+                self.build_script(cast.target, script, speed)
+            }
         }
     }
 

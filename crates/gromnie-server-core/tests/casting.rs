@@ -51,6 +51,11 @@ const SEARING_ORB: u32 = 27881;
 const LEAD_SCARAB: u32 = 691;
 const COPPER_SCARAB: u32 = 686;
 const SILVER_SCARAB: u32 = 688;
+const IRON_SCARAB: u32 = 689;
+const GOLD_SCARAB: u32 = 687;
+const PYREAL_SCARAB: u32 = 690;
+const PLATINUM_SCARAB: u32 = 8897;
+const MANA_SCARAB: u32 = 37155;
 const PRISMATIC_TAPER: u32 = 20631;
 const FOCI_OF_ENCHANTMENT: u32 = 15268;
 const FOCI_OF_ARTIFICE: u32 = 15269;
@@ -292,6 +297,12 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
             AttributeId::Focus as u32,
             10.0,
         ),
+        _ if harder_focus(spell).is_some() => (
+            SpellCategory::FocusRaising,
+            EnchantmentTypeFlags::ATTRIBUTE,
+            AttributeId::Focus as u32,
+            harder_focus(spell).unwrap().points,
+        ),
         WILLPOWER => (
             SpellCategory::SelfRaising,
             EnchantmentTypeFlags::ATTRIBUTE,
@@ -353,7 +364,7 @@ fn enchanted(enchantment: &Enchantment) -> Answer {
     assert_eq!(enchantment.spell_category, category);
     let power = match spell {
         IMPERIL | FIRE_VULNERABILITY | FESTER => 25,
-        _ => 1,
+        _ => harder_focus(spell).map_or(1, |it| it.power),
     };
     assert_eq!(enchantment.power_level, power);
     assert_eq!(enchantment.has_equipment_set, 1);
@@ -462,6 +473,8 @@ fn wizard() -> CharacterStats {
     for spell in [HEAL_SELF, HARM_OTHER, DRAIN_HEALTH]
         .into_iter()
         .chain(others)
+        .chain(HARDER_BOLTS.iter().map(|it| it.spell))
+        .chain(HARDER_FOCUS.iter().map(|it| it.spell))
     {
         assert!(stats.spells.learn(spell as u16));
     }
@@ -2593,6 +2606,98 @@ async fn every_bolt_looks_like_retails_and_hurts() {
     }
 }
 
+/// A bolt of flame of level II or higher.
+struct HarderBolt {
+    spell: u32,
+    name: &'static str,
+    scarab: u32,
+    tapers: u32,
+    mana: u32,
+    /// The gesture before the spell's own, and how long it takes
+    power_up: Command,
+    takes: f64,
+    intensity: f32,
+}
+
+/// The names, components and mana are those of the client. The times are medians of the captured
+/// casts: 537 with iron, 4,024 with copper, 3,204 with silver, 3,172 with gold, 4,208 with
+/// pyreal, and 166,644 with platinum or mana.
+#[rustfmt::skip]
+static HARDER_BOLTS: [HarderBolt; 7] = {
+    const fn level(
+        spell: u32,
+        name: &'static str,
+        [scarab, tapers, mana]: [u32; 3],
+        power_up: Command,
+        takes: f64,
+        intensity: f32,
+    ) -> HarderBolt {
+        HarderBolt { spell, name, scarab, tapers, mana, power_up, takes, intensity }
+    }
+    [
+        level(81, "Flame Bolt II", [IRON_SCARAB, 2, 10], Command::MagicPowerUp02, 0.6, 0.2),
+        level(82, "Flame Bolt III", [COPPER_SCARAB, 3, 15], Command::MagicPowerUp04, 1.07, 0.4),
+        level(83, "Flame Bolt IV", [SILVER_SCARAB, 3, 20], Command::MagicPowerUp06, 1.5, 0.6),
+        level(84, "Flame Bolt V", [GOLD_SCARAB, 4, 25], Command::MagicPowerUp08, 1.88, 0.8),
+        level(85, "Flame Bolt VI", [PYREAL_SCARAB, 4, 30], Command::MagicPowerUp10, 1.8, 1.0),
+        level(2128, "Ilservian's Flame", [PLATINUM_SCARAB, 4, 35], Command::MagicPowerUp08Purple, 1.87, 1.0),
+        level(4439, "Incantation of Flame Bolt", [MANA_SCARAB, 4, 40], Command::MagicPowerUp08Purple, 1.87, 1.0),
+    ]
+};
+
+#[tokio::test]
+async fn harder_bolts_take_another_gesture_first_and_look_stronger() {
+    let monster = MonsterRecord {
+        health: 100_000, // So that any damage is little
+        ..far_dummy()
+    };
+    for level in &HARDER_BOLTS {
+        let refused = [
+            Error(WeenieError::YouDontHaveAllTheComponents),
+            Done(WeenieError::None),
+        ];
+        let mage = async |tapers| {
+            let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+            let items = just_enough(level.scarab, tapers);
+            let mut mage = Mage::with(wizard(), lossless(store), &items).await;
+            mage.send(change_mode(CombatMode::MAGIC)).await;
+            mage
+        };
+        let told = mage(level.tapers - 1)
+            .await
+            .cast(level.spell, monster.id)
+            .await;
+        assert_eq!(told, refused, "{}", level.name);
+
+        let mut mage = mage(level.tapers).await;
+        let me = mage.me;
+        let begins = [
+            Words(me, "Zojak Quaguz".into()),
+            Gesture(me, level.power_up.clone()),
+        ];
+        let told = mage.cast(level.spell, monster.id).await;
+        assert_eq!(told, begins, "{}", level.name);
+        let goes_on = [Gesture(me, Command::MagicRecoilMissile)];
+        assert_eq!(mage.wait(level.takes).await, goes_on);
+        let told = mage.wait(0.61).await;
+        let Some(Flies(bolt)) = told.iter().find(|it| matches!(it, Flies(_))) else {
+            panic!("{told:?}");
+        };
+        let bolt = *bolt;
+        assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 50 - level.mana));
+        assert!(told.contains(&Effect(bolt, 4, level.intensity)), "{told:?}");
+
+        let mut told = Vec::new();
+        while !told.iter().any(|it| matches!(it, Says(..))) {
+            told = answers(&mage.ari.wake().await);
+        }
+        assert!(told.contains(&Effect(bolt, 5, level.intensity)), "{told:?}");
+        let with = format!(" points with {}.", level.name);
+        let is_about = |it: &Answer| matches!(it, Says(MAGIC, text) if text.ends_with(&with));
+        assert!(told.iter().any(is_about), "{told:?}");
+    }
+}
+
 /// How fast something flies that's thrown at someone 12 m away, and how high it starts.
 async fn start_of(spell: u32) -> [f32; 2] {
     let monster = far_dummy();
@@ -2856,6 +2961,102 @@ async fn spells_protect_and_heal_the_caster_for_half_an_hour() {
     }
 }
 
+/// A spell of level II or higher that raises Focus.
+struct HarderFocus {
+    spell: u32,
+    name: &'static str,
+    scarab: u32,
+    tapers: u32,
+    mana: u32,
+    power: u32,
+    lasts: f64,
+    points: f32,
+    /// How strong the effect looks
+    intensity: f32,
+}
+
+/// The numbers are those of the client's spells and components. Those of the last five columns
+/// were the same in the captured enchantments and effects.
+#[rustfmt::skip]
+static HARDER_FOCUS: [HarderFocus; 7] = {
+    const fn level(
+        spell: u32,
+        name: &'static str,
+        [scarab, tapers, mana]: [u32; 3],
+        power: u32,
+        lasts: f64,
+        [points, intensity]: [f32; 2],
+    ) -> HarderFocus {
+        HarderFocus { spell, name, scarab, tapers, mana, power, lasts, points, intensity }
+    }
+    [
+        level(1422, "Focus Self II", [IRON_SCARAB, 2, 30], 50, 1800.0, [15.0, 0.2]),
+        level(1423, "Focus Self III", [COPPER_SCARAB, 3, 40], 100, 1800.0, [20.0, 0.4]),
+        level(1424, "Focus Self IV", [SILVER_SCARAB, 3, 50], 150, 1800.0, [25.0, 0.6]),
+        level(1425, "Focus Self V", [GOLD_SCARAB, 4, 60], 200, 1800.0, [30.0, 0.8]),
+        level(1426, "Focus Self VI", [PYREAL_SCARAB, 4, 70], 250, 2700.0, [35.0, 1.0]),
+        level(2067, "Inner Calm", [PLATINUM_SCARAB, 4, 70], 300, 3600.0, [40.0, 1.0]),
+        level(4305, "Incantation of Focus Self", [MANA_SCARAB, 4, 80], 400, 5400.0, [45.0, 1.0]),
+    ]
+};
+
+fn harder_focus(spell: u32) -> Option<&'static HarderFocus> {
+    HARDER_FOCUS.iter().find(|it| it.spell == spell)
+}
+
+/// What this mage has for magic: every focus, and just enough for one spell.
+fn just_enough(scarab: u32, tapers: u32) -> Vec<(u32, u32)> {
+    let foci = [
+        FOCI_OF_ENCHANTMENT,
+        FOCI_OF_ARTIFICE,
+        FOCI_OF_VERDANCY,
+        FOCI_OF_STRIFE,
+    ];
+    let foci = foci.map(|class| (class, 1));
+    [&foci[..], &[(scarab, 1), (PRISMATIC_TAPER, tapers)]].concat()
+}
+
+/// They have no gesture for their scarab, unlike the bolts: in the captures, 18,139 spells of
+/// level VIII with this gesture came without another, and 24 with one.
+#[tokio::test]
+async fn harder_spells_raise_focus_more_and_as_quickly() {
+    for level in &HARDER_FOCUS {
+        let items = just_enough(level.scarab, level.tapers);
+        let stats = with_vitals([50, 50, 500]);
+        let mut mage = Mage::with(stats, lossless(MemoryStore::new()), &items).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let me = mage.me;
+        let words = Words(me, "Malar Caril".into());
+        let begins = [words, Gesture(me, Command::MagicSelfHead)];
+        assert_eq!(mage.cast(level.spell, me).await, begins, "{}", level.name);
+        let expected = [
+            Vital(CurVitalId::CurrentMana, 500 - level.mana),
+            Enchanted(level.spell, level.lasts, 0.0),
+            Says(MAGIC, format!("You cast {} on yourself", level.name)),
+            Effect(me, 0x10, level.intensity),
+            Stands(me, StanceMode::Magic),
+        ];
+        assert_eq!(mage.wait(0.45).await, expected);
+        assert_eq!(mage.wait(1.08).await, [Done(WeenieError::None)]);
+    }
+}
+
+/// Others see the same effect as the caster.
+#[tokio::test]
+async fn others_see_how_strong_a_spell_is() {
+    let level = &HARDER_FOCUS[1];
+    let items = just_enough(level.scarab, level.tapers);
+    let mut mage = Mage::with(wizard(), lossless(MemoryStore::new()), &items).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let me = mage.me;
+    let mut bo = mage.watcher().await;
+    mage.cast(level.spell, me).await;
+    bo.pushed();
+    mage.wait(0.45).await;
+    let seen = answers(&bo.pushed());
+    assert!(seen.contains(&Effect(me, 0x10, 0.4)), "{seen:?}");
+}
+
 /// The client gets those that multiply something in a list of their own.
 #[tokio::test]
 async fn both_kinds_of_enchantments_are_kept_across_logins() {
@@ -2888,35 +3089,26 @@ fn texts(received: &[Received]) -> Vec<String> {
     texts.collect()
 }
 
+/// The texts are those of the captures: 58,255 about a better helpful spell, 11,709 about a worse
+/// one, and 158,540 about the same.
 #[tokio::test]
 async fn casters_read_which_spell_of_a_category_works() {
-    // Willpower Self I is a better Focus Self I now.
-    let better = |spell: &mut SpellRecord| {
-        spell.loss = 0.0;
-        spell.mana = 5;
-        if u32::from(spell.id) == WILLPOWER {
-            spell.category = SpellCategory::FocusRaising as u16;
-            spell.stat_key = AttributeId::Focus as u32;
-            spell.power = 2;
-            spell.points = 20.0;
-        }
-    };
-    let store = MemoryStore::new().with_spells(spells(better));
-    let mut mage = Mage::with(wizard(), store, &COMPONENTS).await;
+    const INNER_CALM: u32 = 2067;
+    let cheap = |spell: &mut SpellRecord| (spell.loss, spell.mana) = (0.0, 5);
+    let store = MemoryStore::new().with_spells(spells(cheap));
+    let items = [&COMPONENTS[..], &[(PLATINUM_SCARAB, 1)]].concat();
+    let mut mage = Mage::with(wizard(), store, &items).await;
     mage.send(change_mode(CombatMode::MAGIC)).await;
     let me = mage.me;
     let focus = "You cast Focus Self I on yourself";
-    let willpower = "You cast Willpower Self I on yourself";
-    let surpassed = format!("{focus}, but it is surpassed by Willpower Self I");
+    let calm = "You cast Inner Calm on yourself";
+    let surpassed = format!("{focus}, but it is surpassed by Inner Calm");
     for (spell, text) in [
         (FOCUS, focus.to_string()),
         (FOCUS, format!("{focus}, refreshing Focus Self I")),
-        (WILLPOWER, format!("{willpower}, surpassing Focus Self I")),
+        (INNER_CALM, format!("{calm}, surpassing Focus Self I")),
         (FOCUS, surpassed),
-        (
-            WILLPOWER,
-            format!("{willpower}, refreshing Willpower Self I"),
-        ),
+        (INNER_CALM, format!("{calm}, refreshing Inner Calm")),
     ] {
         mage.cast(spell, me).await;
         assert_eq!(texts(&mage.ari.wake().await), [text]);
@@ -2925,7 +3117,7 @@ async fn casters_read_which_spell_of_a_category_works() {
     let stats = mage.test.store.inner.get_stats(me).await.unwrap().unwrap();
     let life = skills::info(SkillId::LifeMagic as u32).unwrap();
     let [now, then] = [&stats, &wizard()].map(|it| it.skill_level(life).unwrap());
-    assert_eq!(now - then, 5, "a quarter of 20");
+    assert_eq!(now - then, 10, "a quarter of 40");
 }
 
 /// The helm has Focus Self II and Willpower Self II.

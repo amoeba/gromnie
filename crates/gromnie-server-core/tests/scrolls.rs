@@ -525,6 +525,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         .map(|it| it.id)
         // Acid Stream II, Shock Wave II and Drain Stamina Other I, which only monsters cast so far
         .filter(|id| ![59, 65, 1249].contains(id))
+        // Only the operator gives those so far.
+        .filter(|id| !HARDER.iter().any(|it| it.1 == *id))
         .collect();
     taught.sort_unstable();
     castable.sort_unstable();
@@ -622,6 +624,70 @@ async fn scrolls_of_harder_spells_take_some_skill() {
     let mut ari = play(&test).await;
     let told = finish(&mut ari, scroll).await;
     assert!(told.contains(&Learns(TIE.1)), "{told:?}");
+}
+
+/// The scrolls of levels II to VIII: their class, their spell, its power, their value, the name of
+/// the spell and its points.
+///
+/// All of that is from the captures. Vendors sold those up to level VI, and players found the
+/// others. Only the text of the last bolt is the client's, as nobody examined that scroll.
+#[rustfmt::skip]
+const HARDER: [(u32, u16, u32, u32, &str, &str); 14] = [
+    (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
+    (5999, 82, 100, 20, "Flame Bolt III", "42-84"),
+    (6000, 83, 150, 100, "Flame Bolt IV", "52-105"),
+    (6001, 84, 200, 200, "Flame Bolt V", "68-136"),
+    (6002, 85, 250, 1000, "Flame Bolt VI", "84-168"),
+    (20440, 2128, 300, 2000, "Ilservian's Flame", "115-189"),
+    (37777, 4439, 400, 60_000, "Incantation of Flame Bolt", "142-204"),
+    (1782, 1422, 50, 5, "Focus Self II", "15"),
+    (1783, 1423, 100, 20, "Focus Self III", "20"),
+    (2679, 1424, 150, 100, "Focus Self IV", "25"),
+    (2680, 1425, 200, 200, "Focus Self V", "30"),
+    (2681, 1426, 250, 1000, "Focus Self VI", "35"),
+    (20241, 2067, 300, 2000, "Inner Calm", "40"),
+    (37787, 4305, 400, 60_000, "Incantation of Focus Self", "45"),
+];
+
+#[tokio::test]
+async fn harder_scrolls_say_what_they_teach() {
+    for (class, spell, _, value, name, points) in HARDER {
+        let test = Test::new().await;
+        let scroll = test.give(class, 1).await;
+        let mut ari = play(&test).await;
+        let does = match points.contains('-') {
+            true => format!(
+                "Shoots a bolt of flame at the target.  The bolt does {points} points of fire damage to the first thing it hits."
+            ),
+            false => format!("Increases the caster's Focus by {points} points."),
+        };
+        let text = format!("Inscribed spell: {name}\n{does}");
+        let using = "Use this item to attempt to learn its spell.";
+        let strings = [
+            (PropertyString::LongDesc, &*text),
+            (PropertyString::Use, using),
+        ];
+        let mut seen = Seen::new(&[(VALUE, value as i32), (BURDEN, 30)], &strings);
+        seen.flags |= 0x10; // It has a spell
+        seen.spells = vec![spell];
+        assert_eq!(examine(&mut ari, scroll).await, seen);
+    }
+}
+
+/// Those of levels II to VI take the school, and enough of it. As in ACE, anyone can learn the
+/// others, though they can't cast them. In the captures, nobody was refused one of those.
+#[tokio::test]
+async fn anyone_learns_the_hardest_spells() {
+    for (class, spell, power, _, name, _) in HARDER {
+        let test = Test::new().await;
+        let scroll = test.give(class, 1).await;
+        let mut ari = play(&test).await;
+        let told = finish(&mut ari, scroll).await;
+        let text = format!("You learn the {name} spell.");
+        let learned = Says(ChatFragmentType::Default, text);
+        assert_eq!(told.contains(&learned), power >= 300, "{told:?}");
+        assert_eq!(known(&test).await.contains(&spell), power >= 300);
+    }
 }
 
 /// What retail's said when someone examined them.

@@ -162,6 +162,10 @@ pub(crate) fn temporary() -> ShopRecord {
             // Smith both.
             513, // Plain Lockpick
             514, // Excellent Lockpick
+            // For those of level II. Holtburg's Archmage Cindrue (0x7A9B4033, class 2304) sold
+            // scarabs of lead, iron, copper and silver, in the captures and in ACE World, so this
+            // vendor has all four in that archmage's place. Only others elsewhere had better ones.
+            689, // Iron Scarab
         ],
     }
 }
