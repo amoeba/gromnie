@@ -156,6 +156,28 @@ provider can't be reached, it tries again after each report.
 The service hosts the DID document of each such server at `/servers/ID/did.json`, so anyone can
 check the signatures.
 
+## Moderation
+
+Moderators sign in on the site like everyone else. On the page of a character or a server, they
+then have a button to hide it. `/moderation` lists what's hidden, and can show it again. The DIDs of
+moderators are in `MODERATORS`, with commas between them:
+
+```bash
+dokku config:set ac-sign-in MODERATORS=did:plc:...
+```
+
+It only takes DIDs, since a handle can go to someone else. The start page shows the DID of whoever is
+signed in. Whoever is taken out of the list can't moderate anymore, also if they're still signed in.
+
+- **A hidden character** isn't on the site for anyone, also after new sheets or if its player makes it
+  private and public again. The player sees that at `/account`. If the server starts over, the
+  character is gone, and so is this.
+- **A hidden server** and its characters aren't on the site or in the JSON list, also if it registers
+  again with the same key. People who know its address can still play there.
+
+Records stay in the player's public repository, since that belongs to them. Moderators can't see private
+characters.
+
 ## The text on the permission screen
 
 Players' providers ask them if this service can write their characters. The title and text there,

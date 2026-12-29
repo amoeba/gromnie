@@ -1,14 +1,15 @@
 //! The few pages that there are.
 
+use std::collections::HashMap;
+
 use gromnie_server_core::{
     sheets::{Sheet, Value},
     skills::Advancement,
 };
-
 use url::Url;
 
 use crate::{
-    characters::{Character, Place, Player},
+    characters::{Character, Hidden, Place, Player},
     logins::{CODE_TIME, Request},
     servers::Server,
 };
@@ -131,6 +132,7 @@ pub fn server(
     did: &str,
     numbers: &Numbers,
     characters: &[(String, u32)],
+    can_hide: bool,
 ) -> String {
     let row = |(name, level): &(String, u32)| {
         let link = path(&[&server.id, "characters", name]);
@@ -152,12 +154,89 @@ pub fn server(
         format!("<p>It last reported on {day}.</p>\n")
     });
     let (host, port, did) = (escape(&server.host), server.port, escape(did));
+    let hide = if can_hide {
+        moderate(&server.id, None, true, "Hide this server")
+    } else {
+        String::new()
+    };
     let body = format!(
         "<p><code>{host}:{port}</code></p>\n<p><small><code>{did}</code></small></p>\n\
          <p>{numbers}</p>\n{heard}\
-         <h2>Public characters</h2>\n{first}{list}\n<p><a href=\"/\">All servers</a></p>"
+         <h2>Public characters</h2>\n{first}{list}\n{hide}<p><a href=\"/\">All servers</a></p>"
     );
     page(&escape(&server.name), &body)
+}
+
+/// A button for moderators. It's for a whole server without the DID and ID of a `character`.
+fn moderate(server: &str, character: Option<(&str, u32)>, hide: bool, label: &str) -> String {
+    let server = escape(server);
+    let character = character.map_or(String::new(), |(did, id)| {
+        let did = escape(did);
+        format!(
+            "<input type=\"hidden\" name=\"did\" value=\"{did}\">\
+             <input type=\"hidden\" name=\"id\" value=\"{id}\">"
+        )
+    });
+    format!(
+        "<form method=\"post\" action=\"/moderation\">\
+         <input type=\"hidden\" name=\"server\" value=\"{server}\">{character}\
+         <button name=\"hide\" value=\"{hide}\">{label}</button></form>\n"
+    )
+}
+
+pub fn hide_character(server: &str, did: &str, id: u32) -> String {
+    moderate(server, Some((did, id)), true, "Hide this character")
+}
+
+/// What's hidden, for moderators. `hidden` has the IDs of servers, and who hid them.
+pub fn moderation(
+    servers: &[Server],
+    hidden: &HashMap<String, String>,
+    characters: &[Hidden],
+) -> String {
+    let row = |name: &str, about: &str, by: &str, button: &str| {
+        let by = escape(by);
+        format!(
+            "<tr><td>{name}<br><small>{about}<br>Hidden by {by}</small></td><td>{button}</td></tr>\n"
+        )
+    };
+    let server = |it: &Server| {
+        let by = hidden.get(&it.id)?;
+        let button = moderate(&it.id, None, false, "Show again");
+        let about = if it.host.is_empty() {
+            "not listed anymore".into()
+        } else {
+            format!("{}:{}", escape(&it.host), it.port)
+        };
+        Some(row(&escape(&it.name), &about, by, &button))
+    };
+    let character = |it: &Hidden| {
+        let name = match &it.name {
+            Some(name) => escape(name),
+            None => "<i>Not public anymore</i>".into(),
+        };
+        let server = escape(server_name(servers, &it.server));
+        let about = format!("{server}, of {}", escape(&it.did));
+        let button = moderate(&it.server, Some((&it.did, it.id)), false, "Show again");
+        row(&name, &about, &it.by, &button)
+    };
+    let table = |rows: String| {
+        if rows.is_empty() {
+            "<p>None.</p>".into()
+        } else {
+            format!("<table>\n{rows}</table>")
+        }
+    };
+    let servers = table(servers.iter().filter_map(server).collect());
+    let characters = table(characters.iter().map(character).collect());
+    let body = format!(
+        "<p>To hide a character or a server, open its page and press the button at the end. It's \
+         only hidden from this site: a character's record stays in its player's account, and people \
+         can still play on a hidden server.</p>\n\
+         <h2>Characters</h2>\n{characters}\n<h2>Servers</h2>\n{servers}\n\
+         <p><a href=\"/\">Start page</a></p>"
+    );
+    page("Hidden", &body)
 }
 
 /// Who's signed in on this site.
@@ -166,6 +245,7 @@ pub struct Visitor {
     pub handle: Option<String>,
     /// How many characters they have here, also private ones.
     pub characters: u64,
+    pub is_moderator: bool,
 }
 
 fn card(visitor: Option<&Visitor>) -> String {
@@ -180,10 +260,15 @@ fn card(visitor: Option<&Visitor>) -> String {
         format!("<b>{}</b><br>", escape(handle))
     });
     let characters = count(visitor.characters, "character");
+    let moderation = if visitor.is_moderator {
+        " <a href=\"/moderation\">Moderation</a>"
+    } else {
+        ""
+    };
     format!(
         "<div class=\"card\"><p>{name}<small><code>{did}</code></small></p>\n\
          <form method=\"post\" action=\"/account/sign-out\">\
-         <a href=\"/account\">{characters}</a> <button>Sign out</button></form></div>\n"
+         <a href=\"/account\">{characters}</a>{moderation} <button>Sign out</button></form></div>\n"
     )
 }
 
@@ -222,8 +307,14 @@ fn server_name<'a>(servers: &'a [Server], id: &'a str) -> &'a str {
     server.map_or(id, |it| &it.name)
 }
 
-/// `address` is where the record is, if everyone can read it.
-pub fn character(server: &str, sheet: &Sheet, address: Option<&str>, day: &str) -> String {
+/// `address` is where the record is, if everyone can read it. `end` is HTML for the end.
+pub fn character(
+    server: &str,
+    sheet: &Sheet,
+    address: Option<&str>,
+    day: &str,
+    end: &str,
+) -> String {
     let row = |name: &str, value: u32| {
         let name = escape(name);
         format!("<tr><td>{name}</td><td>{value}</td></tr>\n")
@@ -248,7 +339,7 @@ pub fn character(server: &str, sheet: &Sheet, address: Option<&str>, day: &str) 
         "{title}<p>Level {} {gender} {heritage} on {server}</p>\n\
          <h2>Attributes</h2>\n<table>\n{}</table>\n\
          <h2>Vitals</h2>\n<table>\n{}</table>\n{}{}\
-         <p>As of {day}, signed by the server.{address}</p>",
+         <p>As of {day}, signed by the server.{address}</p>\n{end}",
         sheet.level,
         values(&sheet.attributes),
         values(&sheet.vitals),
@@ -347,9 +438,15 @@ pub fn account(account: &Account) -> String {
         } else {
             ""
         };
+        // Otherwise others don't see it anyway.
+        let hidden = if it.is_hidden && it.place == Place::Public {
+            ", hidden by a moderator"
+        } else {
+            ""
+        };
         let options = options(it.place);
         format!(
-            "<tr><td>{link}<br><small>{server}{waits}</small></td><td><select name=\"{key}\" \
+            "<tr><td>{link}<br><small>{server}{waits}{hidden}</small></td><td><select name=\"{key}\" \
              aria-label=\"{name}\">{options}</select></td></tr>\n"
         )
     };
@@ -458,7 +555,7 @@ mod tests {
                 characters,
                 heard: None,
             };
-            let page = server(&here, "did:web:a", &numbers, &listed);
+            let page = server(&here, "did:web:a", &numbers, &listed, false);
             assert_eq!(page.contains("the first 2"), is_cut, "{page}");
             assert!(page.contains("1 account,"), "{page}");
         }

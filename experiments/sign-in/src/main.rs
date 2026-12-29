@@ -6,6 +6,7 @@ use gromnie_sign_in::{
     characters::Characters,
     keys::Keys,
     logins::Logins,
+    moderation,
     oauth::Atproto,
     registering::MAX_CHALLENGES,
     router,
@@ -37,6 +38,7 @@ async fn main() -> Result<()> {
     let keys = Keys::open(&data.join("keys.json"))?;
     println!("the public key for tickets is {}", keys.tickets.public());
     let sign_in = Atproto::new(&host, keys.client)?;
+    let moderators = moderation::read(&env::var("MODERATORS").unwrap_or_default())?;
     let app = App {
         metadata: sign_in.metadata()?,
         sign_in,
@@ -49,6 +51,7 @@ async fn main() -> Result<()> {
         sessions: Sessions::open(&data.join("sessions.db"))?,
         visits: Sessions::open(&data.join("visits.db"))?,
         characters: Characters::open(&data.join("characters.db"))?,
+        moderators,
     };
 
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
