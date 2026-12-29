@@ -155,6 +155,15 @@ fn choose(args: SetupArgs, old: Option<&Config>, asker: &mut Asker) -> Result<Co
         ))?;
     }
     if !asker.yes("List it?", "--list", args.list, is_listed)? {
+        let useless = [
+            ("--name", args.name.is_some()),
+            ("--address", args.address.is_some()),
+            ("--count-accounts", args.count_accounts.is_some()),
+            ("--passwords", args.passwords.is_some()),
+        ];
+        if let Some((flag, _)) = useless.iter().find(|(_, given)| *given) {
+            return Err(format!("{flag} is only for servers that are listed"));
+        }
         let port = match args.port {
             Some(port) => parse_port(&port.to_string())?,
             None => asker.ask(
@@ -305,60 +314,53 @@ pub async fn setup(dir: &Path, args: SetupArgs, asker: &mut Asker<'_>) -> Result
     let old = Config::load(dir)?;
     let mut config = choose(args, old.as_ref(), asker)?;
     std::fs::create_dir_all(dir).map_err(|err| format!("couldn't make {dir:?}: {err}"))?;
-    let (listen, port) = (config.listen, config.port);
     let old_listing = old.as_ref().and_then(|it| it.site.as_ref());
-    let Some(listing) = &mut config.site else {
-        config.save(dir)?;
-        let mut done = format!(
-            "Start your server with `gromnie-server run`. Players need UDP ports {port} and {}.",
-            port + 1
-        );
-        if let Some(old) = old_listing {
-            done += &format!(
-                "\n{} still lists it. Ask its operator to remove it.",
-                old.url
-            );
-        }
-        return Ok(done);
-    };
-
     let path = dir.join(KEY_FILE);
-    // Before the site hears of it, or the server could be listed with a key that's lost.
-    if !path.exists() {
-        write_key(&path, &Key::generate()?.secret())?;
-    }
-    let key = publisher::read_key(&path)?;
-    let was_there = old.as_ref().is_some_and(|it| it.port == port)
-        && old_listing.is_some_and(|it| it.url == listing.url && it.host == listing.host);
-    let listed = loop {
-        let why = match list(listing, listen, port, was_there, &key, asker).await {
-            Ok(listed) => break listed,
-            Err(why) => why,
+    let page = loop {
+        let Config { listen, port, .. } = config;
+        let Some(listing) = &mut config.site else {
+            break None;
         };
-        // The answers would be lost.
-        if asker.input.is_none() {
-            return Err(why);
+        // Before the site hears of it, or the server could be listed with a key that's lost.
+        if !path.exists() {
+            write_key(&path, &Key::generate()?.secret())?;
         }
-        asker.say(&why)?;
-        if !asker.yes("Try again?", "", None, true)? {
-            return Err("nothing was changed".into());
+        let key = publisher::read_key(&path)?;
+        let was_there = old.as_ref().is_some_and(|it| it.port == port)
+            && old_listing.is_some_and(|it| it.url == listing.url && it.host == listing.host);
+        match list(listing, listen, port, was_there, &key, asker).await {
+            Ok(listed) => {
+                listing.did = listed.did;
+                listing.ticket_key = listed.ticket_key;
+                break Some(listed.page);
+            }
+            Err(why) if asker.input.is_none() => return Err(why),
+            Err(why) => asker.say(&format!(
+                "\n{why}\n\nChange what's wrong, and press Enter for the rest. If nothing is, \
+                 that tries it again."
+            ))?,
         }
+        config = choose(SetupArgs::default(), Some(&config), asker)?;
     };
-    listing.did = listed.did;
-    listing.ticket_key = listed.ticket_key;
-    let done = format!(
-        "Your server is listed: {}\nWhat identifies it, whatever its name is: {}\n\
-         Keep a copy of {}, and show it to nobody: whoever has it can pass for your server, and \
-         without it, you have to register as a new one.\n\
-         Start your server with `gromnie-server run`, or again if it's running. Players need UDP \
-         ports {port} and {}.",
-        listed.page,
-        listing.did,
-        path.display(),
-        port + 1
-    );
     config.save(dir)?;
-    Ok(done)
+
+    let port = config.port;
+    let ports = format!("Players need UDP ports {port} and {}.", port + 1);
+    let run = "Start your server with `gromnie-server run`, or again if it's running.";
+    Ok(match (page, &config.site, old_listing) {
+        (Some(page), Some(listing), _) => format!(
+            "Your server is listed: {page}\nWhat identifies it, whatever its name is: {}\n\
+             Keep a copy of {}, and show it to nobody: whoever has it can pass for your server, \
+             and without it, you have to register as a new one.\n{run} {ports}",
+            listing.did,
+            path.display(),
+        ),
+        (_, _, Some(old)) => format!(
+            "{run} {ports}\n{} still lists it. Ask its operator to remove it.",
+            old.url
+        ),
+        _ => format!("{run} {ports}"),
+    })
 }
 
 #[cfg(test)]
@@ -403,6 +405,38 @@ mod tests {
         let unlisted = answer("no\n\n", Some(&first)).0.unwrap();
         assert_eq!((unlisted.port, &unlisted.site), (9010, &None));
         assert_eq!(answer("\n\n", Some(&unlisted)).0.unwrap(), unlisted);
+    }
+
+    /// With a site that can't be reached.
+    #[tokio::test]
+    async fn the_answers_can_be_corrected_if_it_does_not_work() {
+        let dir = std::env::temp_dir().join(format!("gromnie-setup-{}", std::process::id()));
+        let old = Config {
+            listen: Ipv4Addr::LOCALHOST.into(),
+            port: 9000,
+            site: None,
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        old.save(&dir).unwrap();
+        let (mut input, mut output) = (&b"\n\n\n\n\n\n\nno\n9010\n"[..], Vec::new());
+        let mut asker = Asker {
+            input: Some(&mut input),
+            output: &mut output,
+        };
+        let args = SetupArgs {
+            list: Some(true),
+            name: Some("Dereth".into()),
+            address: Some("play.example.org".into()),
+            site: Some("http://127.0.0.1:1".into()),
+            ..SetupArgs::default()
+        };
+        let done = setup(&dir, args, &mut asker).await.unwrap();
+        let config = Config::load(&dir).unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("Name of the server [Dereth]"), "{output}");
+        assert!(output.contains("[play.example.org:9000]"), "{output}");
+        assert_eq!((config.port, config.site), (9010, None), "{done}");
     }
 
     #[test]

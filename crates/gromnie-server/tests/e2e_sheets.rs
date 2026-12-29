@@ -65,7 +65,11 @@ fn list(registration: &[u8], known: &mut Vec<String>) -> String {
 
 /// Read one HTTP request and accept it. Returns its first line and its body, or nothing if
 /// it's no POST: other programs can look at ports that open on a developer's computer.
-fn answer(mut stream: TcpStream, known: &mut Vec<String>) -> Option<(String, Vec<u8>)> {
+fn answer(
+    mut stream: TcpStream,
+    known: &mut Vec<String>,
+    tx: &tokio::sync::mpsc::UnboundedSender<(String, Vec<u8>)>,
+) -> Option<()> {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
@@ -100,8 +104,10 @@ fn answer(mut stream: TcpStream, known: &mut Vec<String>) -> Option<(String, Vec
             } else {
                 "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".into()
             };
+            // Whoever gets the answer can look for the request.
+            let _ = tx.send((first, body));
             stream.write_all(answer.as_bytes()).unwrap();
-            return Some((first, body));
+            return Some(());
         }
     }
 }
@@ -129,9 +135,7 @@ fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
     std::thread::spawn(move || {
         let mut known = Vec::new();
         for stream in site.incoming() {
-            if let Some(request) = answer(stream.unwrap(), &mut known) {
-                let _ = tx.send(request);
-            }
+            answer(stream.unwrap(), &mut known, &tx);
         }
     });
 
@@ -252,6 +256,12 @@ async fn a_server_can_be_set_up_again() {
     assert!(config.contains("passwords = false"));
 
     // Without a site, there are only passwords.
+    let output = setup(&["--list", "no", "--passwords", "no"]);
+    let why = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && why.contains("--passwords"),
+        "{why}"
+    );
     let output = setup(&["--list", "no", "--port", "9010"]);
     assert!(output.status.success(), "{output:?}");
     let config = std::fs::read_to_string(server.dir.join("config.toml")).unwrap();

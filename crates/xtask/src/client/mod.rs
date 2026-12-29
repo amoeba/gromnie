@@ -460,7 +460,7 @@ impl Session {
 
     /// The end of the server's command. Other checkouts have other ports.
     fn server(&self) -> String {
-        format!("{SERVER} --host {HOST} --port {}", self.port)
+        format!("{SERVER} run --host {HOST} --port {}", self.port)
     }
 
     fn server_running(&self) -> Result<bool> {
