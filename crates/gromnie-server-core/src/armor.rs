@@ -95,8 +95,9 @@ pub(crate) fn hit_sound<'a>(
     location: &DamageLocation,
 ) -> Sound {
     // Nothing that exists here can be worn over other armor: a test makes sure of that.
-    // TODO: which one counts then
-    let mut there = worn.filter(|armor| armor.covers(location));
+    // TODO: which one counts then.
+    // What has no armor level, such as a Doublet, can be worn under armor, but doesn't count.
+    let mut there = worn.filter(|armor| armor.level > 0 && armor.covers(location));
     match there.next().map(|armor| &armor.made_of) {
         Some(ArmorType::Leather | ArmorType::StuddedLeather) => Sound::HitLeather1,
         Some(ArmorType::Scalemail | ArmorType::Chainmail) => Sound::HitChain1,
@@ -131,7 +132,8 @@ mod tests {
     fn no_armor_can_be_worn_over_other_armor() {
         let items = temporary();
         let armor = items.iter().filter_map(|it| Some((it, Armor::of(it)?)));
-        let armor: Vec<_> = armor.filter(|(_, armor)| !armor.is_shield).collect();
+        let is_real = |armor: &Armor| !armor.is_shield && armor.level > 0;
+        let armor: Vec<_> = armor.filter(|(_, armor)| is_real(armor)).collect();
         assert!(armor.len() > 5);
         let locations = || {
             [
@@ -185,5 +187,13 @@ mod tests {
             ..armor(32)
         };
         assert_eq!(sound(&shield, DamageLocation::Head), 0x30);
+        // A doublet without an armor level, under a helm
+        let doublet = Armor {
+            level: 0,
+            ..armor(1)
+        };
+        let helm = armor(32);
+        let both = [&doublet, &helm].into_iter();
+        assert_eq!(hit_sound(both, &DamageLocation::Head) as u32, 0x33);
     }
 }

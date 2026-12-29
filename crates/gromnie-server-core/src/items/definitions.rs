@@ -600,11 +600,19 @@ impl Definition {
     }
 }
 
-/// What Drudge Skulkers leave, see `monsters`.
+/// What's random treasure of tier 1, see `treasure`. Drudge Skulkers always leave two of them.
+pub(crate) const STUDDED_LEATHER_GIRTH: u32 = 63;
+pub(crate) const CHAINMAIL_LEGGINGS: u32 = 80;
+pub(crate) const CLOTH_GLOVES: u32 = 121;
+pub(crate) const SHOES: u32 = 132;
+pub(crate) const CHAINMAIL_BREASTPLATE: u32 = 414;
+pub(crate) const DOUBLET: u32 = 2596;
+pub(crate) const STEEL_TOED_BOOTS: u32 = 7897;
 pub(crate) const CHAINMAIL_GIRTH: u32 = 415;
 pub(crate) const WAR_AXE: u32 = 31769;
 pub(crate) const LIGHT_CROSSBOW: u32 = 312;
 pub(crate) const SPINE_GLAIVE: u32 = 31779;
+/// What else Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
 pub(crate) const PEPPERMINT_STICK: u32 = 13222;
 pub(crate) const ACADEMY_STAMP: u32 = 20854;
@@ -1529,7 +1537,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 burden: 90,
                 coverage: Some(CoverageMask::FEET.bits()),
                 ..wearable(
-                    132,
+                    SHOES,
                     "Shoes",
                     ItemType::CLOTHING,
                     EquipMask::FEET,
@@ -1558,7 +1566,14 @@ pub(crate) fn temporary() -> Vec<Definition> {
         tunic(2594, "Flared Tunic", 0x1000_0102, (0x0FF0, 8, 0.2)),
         tunic(2595, "Baggy Tunic", 0x1000_0103, (0x0FF0, 8, 0.65)),
         vest(124, "Jerkin", 0x1000_001D, (0x0FEF, 4, 0.3)),
-        vest(2596, "Doublet", 0x1000_00FF, (0x0FF2, 3, 0.3)),
+        // It says that its armor level is 0, also a plain one that isn't from a corpse: all 53 captured
+        // ones did, except while a spell made it higher. ACE World has 0 too.
+        protecting(
+            0,
+            [0.8, 0.8, 1.0, 0.2, 0.2, 0.1, 0.2],
+            ArmorType::Cloth,
+            vest(DOUBLET, "Doublet", 0x1000_00FF, (0x0FF2, 3, 0.3)),
+        ),
         pants(2597, "Flared Pants", 0x1000_00F2, (0x0FE8, 9, 0.0)),
         pants(2598, "Baggy Pants", 0x1000_00F3, (0x0FEA, 16, 1.0)),
         pants(2599, "Trousers", 0x1000_00F4, (0x0FE7, 8, 0.45)),
@@ -2022,6 +2037,120 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 )
             },
         ),
+        // What they protect from, their usual burden, looks and slots are captured. Everything that random
+        // treasure replaces is from ACE World: the value, the armor level and the color. No capture shows
+        // the shade of the usual color.
+        clothing(
+            0x1000_0048,
+            4,
+            0.5,
+            Definition {
+                value: 160,
+                burden: 350,
+                coverage: Some(CoverageMask::ABDOMEN.bits()),
+                ..protecting(
+                    90,
+                    [1.2, 1.1, 1.0, 0.4, 0.7, 0.3, 0.4],
+                    ArmorType::StuddedLeather,
+                    wearable(
+                        STUDDED_LEATHER_GIRTH,
+                        "Studded Leather Girth",
+                        ItemType::ARMOR,
+                        EquipMask::ABDOMEN,
+                        0x12F1,
+                        0x0200_00D7,
+                    ),
+                )
+            },
+        ),
+        clothing(
+            0x1000_0015,
+            20,
+            0.5,
+            Definition {
+                value: 1850,
+                burden: 1515,
+                coverage: Some((CoverageMask::UPPER_LEGS | CoverageMask::LOWER_LEGS).bits()),
+                ..protecting(
+                    100,
+                    [1.2, 1.0, 0.8, 0.6, 0.6, 0.5, 0.4],
+                    ArmorType::Chainmail,
+                    wearable(
+                        CHAINMAIL_LEGGINGS,
+                        "Chainmail Leggings",
+                        ItemType::ARMOR,
+                        EquipMask::UPPER_LEGS | EquipMask::LOWER_LEGS,
+                        0x0FC6,
+                        0x0200_01A8,
+                    ),
+                )
+            },
+        ),
+        clothing(
+            0x1000_0026,
+            20,
+            0.5,
+            Definition {
+                value: 1500,
+                burden: 932,
+                coverage: Some(CoverageMask::CHEST.bits()),
+                ..protecting(
+                    100,
+                    [1.2, 1.0, 0.8, 0.6, 0.6, 0.5, 0.4],
+                    ArmorType::Chainmail,
+                    wearable(
+                        CHAINMAIL_BREASTPLATE,
+                        "Chainmail Breastplate",
+                        ItemType::ARMOR,
+                        EquipMask::CHEST,
+                        0x1B37,
+                        0x0200_00D2,
+                    ),
+                )
+            },
+        ),
+        clothing(
+            0x1000_0239,
+            4,
+            0.5,
+            Definition {
+                value: 210,
+                burden: 750,
+                coverage: Some(CoverageMask::FEET.bits()),
+                ..protecting(
+                    130,
+                    [1.2, 1.1, 1.0, 0.4, 0.4, 0.2, 0.4],
+                    ArmorType::StuddedLeather,
+                    wearable(
+                        STEEL_TOED_BOOTS,
+                        "Steel Toed Boots",
+                        ItemType::ARMOR,
+                        EquipMask::FEET | EquipMask::LOWER_LEGS_UNDERWEAR,
+                        0x1DA8,
+                        0x0200_08CB,
+                    ),
+                )
+            },
+        ),
+        // ACE World calls them Gloves.
+        cloth(20, clothing(
+            0x1000_0008,
+            9,
+            0.5,
+            Definition {
+                value: 15,
+                burden: 38,
+                coverage: Some(CoverageMask::HANDS.bits()),
+                ..wearable(
+                    CLOTH_GLOVES,
+                    "Cloth Gloves",
+                    ItemType::CLOTHING,
+                    EquipMask::HANDS,
+                    0x16D6,
+                    0x0200_00D8,
+                )
+            },
+        )),
         Definition {
             value: 360,
             burden: 800,

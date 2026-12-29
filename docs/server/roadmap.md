@@ -9,7 +9,7 @@ Plans for mechanics that take several steps. So far, that's only loot.
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
 2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3 and 4 are in scope since
-2026-12-29, for tier 1 only. Phase 3 is done, and phase 4 has started. Don't start the others
+2026-12-29, for tier 1 only, and both are done. Don't start the others
 until the maintainer says so. The recommendations in them are for
 when that time comes. Phases 1 and 6 aren't random loot, and are done too.
 
@@ -62,7 +62,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, the first four plain items, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, eleven classes of plain items, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -91,7 +91,7 @@ mostly because random loot is for later, or because they touch something else th
 | 1 | Drops with a chance: done (#555) | Small, 1 PR | #410 | |
 | 2 | Sharing loot in a fellowship: done (#517) | Small, 1 PR | | |
 | 3 | Mundane treasure, tier 1: done | Medium, 1 PR | 1 | |
-| 4 | Random plain items, tier 1: started | Large, 3 PRs | 3 | Decided |
+| 4 | Random plain items, tier 1: done | Large, 3 PRs | 3 | Decided |
 | 5 | Open chests that refill | Medium, 1 to 2 PRs | 3, better with 4 | Yes |
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
 | 7 | Magic items | Large, 4 to 5 PRs | 4, more spells | Yes |
@@ -141,9 +141,9 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
 - **Data:** materials and colors by tier; which classes can come out: twelve, not the
   hundreds that retail had. More keys in `own_values`.
 - **PRs:** the lists, and a Chainmail Girth with all of it: done, see [Plain items](mechanics.md#plain-items).
-  Weapons (Light Crossbow, Spine Glaive, War Axe): done as well. The Staff has to wait for phase 7, as the
-  server's only one has spells that belong to the class. Then armor and clothes (Studded Leather Girth, Chainmail
-  Leggings and Breastplate, Steel Toed Boots, Gloves, Shoes, Doublet).
+  Weapons (Light Crossbow, Spine Glaive, War Axe), armor and clothes (Studded Leather Girth, Chainmail
+  Leggings and Breastplate, Steel Toed Boots, Cloth Gloves, Shoes, Doublet): done as well. The Staff has to
+  wait for phase 7, as the server's only one has spells that belong to the class.
 - **Leaves out:** spells, gems on items, jewelry's use, summoning essences (they'd need pets), tableware.
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value

@@ -35,7 +35,8 @@ use std::sync::Arc;
 use crate::items::NewItem;
 use crate::items::deals::PYREAL;
 use crate::items::definitions::{
-    CHAINMAIL_GIRTH, Definition, LIGHT_CROSSBOW, SPINE_GLAIVE, WAR_AXE,
+    CHAINMAIL_BREASTPLATE, CHAINMAIL_GIRTH, CHAINMAIL_LEGGINGS, CLOTH_GLOVES, DOUBLET, Definition,
+    LIGHT_CROSSBOW, SHOES, SPINE_GLAIVE, STEEL_TOED_BOOTS, STUDDED_LEATHER_GIRTH, WAR_AXE,
 };
 use crate::items::own::{Own, Values};
 use crate::looks::clothing::ClothingTables;
@@ -368,13 +369,13 @@ impl DetailsRecord {
             && (0.0..=1_000_000.0).contains(&self.worth)
             && self.lighter <= 1;
         let weapon = match &self.weapon {
-            Some(weapon) => {
-                let mut materials = self.materials.iter().filter(|it| it.chance > 0.0);
-                let has_worth = materials.all(|it| material_worth(it.result).is_some());
-                Some(weapon.details(definition).filter(|_| has_worth)?)
-            }
+            Some(weapon) => Some(weapon.details(definition)?),
             None => None,
         };
+        // Only the value of armor doesn't depend on the material.
+        let is_armor = weapon.is_none() && self.armors.is_some();
+        let mut materials = self.materials.iter().filter(|it| it.chance > 0.0);
+        let fits = fits && (is_armor || materials.all(|it| material_worth(it.result).is_some()));
         let look = definition.clothing_id.and_then(|id| looks.get(&id));
         let tint = |color: &ColorRecord| {
             let look = look?.colors.get(&color.palette)?;
@@ -469,12 +470,11 @@ impl Details {
         let burden = self.burden.filter(|_| roll() >= KEEP_BURDEN);
         let burden = burden.map(|it| (f64::from(it) * between(LIGHTER, roll())) as u32);
         let workmanship = workmanship.map(|it| it.result);
-        let value = match weapon {
-            Some(_) => {
-                let made = (workmanship.unwrap_or(0), material.and_then(material_worth));
-                weapon_value(self.worth, made, roll())
-            }
-            None => value(self.worth, roll(), roll()),
+        let made = (workmanship.unwrap_or(0), material.and_then(material_worth));
+        let value = match (&weapon, armor.flatten()) {
+            (Some(_), _) => made_value(self.worth, OF_ANY_WEAPON, made, roll()),
+            (None, Some(_)) => value(self.worth, roll(), roll()),
+            (None, None) => made_value(self.worth, OF_ANY_CLOTHES, made, roll()),
         };
         Values {
             workmanship,
@@ -519,26 +519,35 @@ fn value(worth: f32, first: f64, second: f64) -> u32 {
     (f64::from(worth) * share).round().max(1.0) as u32
 }
 
-/// The value of a weapon without spells, for a roll. `made` is its workmanship, and what its
-/// material is worth: see `material_worth`.
+/// The value of a weapon, or of clothes without an armor level, that have no spells, for a roll. `made`
+/// is its workmanship, and what its material is worth: see `material_worth`.
 ///
 /// No source has how retail did this either. It's ACE's formula (`MutateValue_Generic` in
-/// `LootGenerationFactory.cs`) with our own numbers for the material and the constant, 3 instead of 25,
-/// and 40. That holds 43 of the 46 captured weapons of the classes here: 31 of 32 Light Crossbows, 5
-/// of 6 War Axes and 7 of 8 Spine Glaives.
-fn weapon_value(usual: f32, made: (u32, Option<f64>), roll: f64) -> u32 {
+/// `LootGenerationFactory.cs`) with our own numbers for the material, 3 instead of 25, and for the constant,
+/// `more`. That holds 43 of the 46 captured weapons of the classes here: 31 of 32 Light Crossbows, 5
+/// of 6 War Axes and 7 of 8 Spine Glaives. It also holds all 12 Doublets, and 112 of 137 clothes without
+/// an armor level in general.
+fn made_value(usual: f32, more: f64, made: (u32, Option<f64>), roll: f64) -> u32 {
     let (workmanship, material) = made;
     let usual = f64::from(usual);
     let good = 1.0 + f64::from(workmanship) / 9.0;
-    let more = (usual / 3.0 + 3.0 * material.unwrap_or(0.0) + 40.0) * good;
-    (more * between((0.7, 1.25), roll) + usual * 2.0 / 3.0).ceil() as u32
+    let varies = (usual / 3.0 + 3.0 * material.unwrap_or(0.0) + more) * good;
+    (varies * between((0.7, 1.25), roll) + usual * 2.0 / 3.0).ceil() as u32
 }
 
-/// What a material adds to the value of a weapon, compared to the others. As in ACE
-/// (`MaterialTable.cs`). `None` for those that no weapon here can be of.
+/// What `made_value` adds to the value of any weapon, and of any such clothes.
+const OF_ANY_WEAPON: f64 = 40.0;
+const OF_ANY_CLOTHES: f64 = 35.0;
+
+/// What a material adds to the value in `made_value`, compared to the others. As in ACE
+/// (`MaterialTable.cs`). `None` for those that nothing here can be of.
 fn material_worth(material: u32) -> Option<f64> {
     Some(match MaterialType::try_from(material).ok()? {
-        MaterialType::Pine | MaterialType::Bronze | MaterialType::Iron => 0.0,
+        MaterialType::Linen
+        | MaterialType::Wool
+        | MaterialType::Pine
+        | MaterialType::Bronze
+        | MaterialType::Iron => 0.0,
         MaterialType::Oak | MaterialType::Brass => 0.5,
         MaterialType::Copper | MaterialType::Steel => 1.0,
         MaterialType::Mahogany => 1.5,
@@ -561,8 +570,14 @@ const PLAIN_UNEVEN: &str = "plain 9";
 /// Lists of what plain items are like.
 const WORKMANSHIPS: &str = "workmanship";
 const BODY_ARMOR: &str = "body armor";
+const HANDS_AND_FEET: &str = "hands and feet";
 const METALS: &str = "metals";
 const METAL_ARMOR: &str = "metal armor";
+const LEATHERS: &str = "leather";
+const LEATHER_ARMOR: &str = "leather armor";
+const OF_GLOVES: &str = "gloves";
+const CLOTH: &str = "cloth";
+const CLOTHES: &str = "clothes";
 const WOOD_AND_METAL: &str = "wood and metal";
 const WEAPON_COLORS: &str = "weapons";
 const AXE_DAMAGE: &str = "heavy axe damage";
@@ -615,10 +630,13 @@ const TYPES: [(u32, u32, [&str; 2], [&str; 2]); 3] = [
 /// `WorkmanshipChance.cs` and `armor_level_non_extremity.txt`), and the metals ACE World's. The
 /// captures fit all of those. Of 9,371 items, 4.8%, 15.3%, 30.7%, 29.8% and 19.3% had workmanship 1 to 5.
 ///
+/// Armor for hands and feet is ACE's too (`armor_level_extremity.txt`), and leather and cloth are ACE World's.
+/// The captures fit both.
+///
 /// The numbers of weapons are ACE's (`Entity/Mutations/MeleeWeapons` and `MissileWeapons`), and their materials
 /// ACE World's: 29% metal and 71% wood. There were only 25 Spine Glaives and 23 War Axes in the captures,
 /// which is enough to see that all of theirs are in these lists, but not to see how likely each is.
-const CHANCES: [(&str, u32, f32); 108] = [
+const CHANCES: [(&str, u32, f32); 124] = [
     (NONE_OR_ONE, 0, 0.5),
     (NONE_OR_ONE, 1, 0.5),
     (ONE_OR_TWO, 1, 0.5),
@@ -663,6 +681,22 @@ const CHANCES: [(&str, u32, f32); 108] = [
     (BODY_ARMOR, 170, 0.2),
     (BODY_ARMOR, 180, 0.1),
     (BODY_ARMOR, 190, 0.05),
+    (HANDS_AND_FEET, 150, 0.05),
+    (HANDS_AND_FEET, 160, 0.15),
+    (HANDS_AND_FEET, 170, 0.15),
+    (HANDS_AND_FEET, 180, 0.15),
+    (HANDS_AND_FEET, 190, 0.15),
+    (HANDS_AND_FEET, 200, 0.2),
+    (HANDS_AND_FEET, 210, 0.1),
+    (HANDS_AND_FEET, 220, 0.05),
+    (LEATHERS, MaterialType::Leather as u32, 0.95),
+    (LEATHERS, MaterialType::GromnieHide as u32, 0.05),
+    (OF_GLOVES, MaterialType::Linen as u32, 0.375),
+    (OF_GLOVES, MaterialType::Wool as u32, 0.375),
+    (OF_GLOVES, MaterialType::Leather as u32, 0.238),
+    (OF_GLOVES, MaterialType::GromnieHide as u32, 0.012),
+    (CLOTH, MaterialType::Linen as u32, 0.5),
+    (CLOTH, MaterialType::Wool as u32, 0.5),
     (METALS, MaterialType::Brass as u32, 0.15),
     (METALS, MaterialType::Bronze as u32, 0.26),
     (METALS, MaterialType::Copper as u32, 0.26),
@@ -799,6 +833,58 @@ const METAL_COLORS: [(&[MaterialType], Palettes); 4] = [
     ),
 ];
 
+/// The colors of leather armor: the shares of 1,791 captured pieces. ACE World's don't fit.
+const LEATHER_COLORS: [(&[MaterialType], Palettes); 1] = [(
+    &[MaterialType::Leather, MaterialType::GromnieHide],
+    &[
+        (1, 0.034),
+        (2, 0.13),
+        (3, 0.016),
+        (4, 0.169),
+        (5, 0.056),
+        (6, 0.145),
+        (7, 0.036),
+        (8, 0.091),
+        (9, 0.146),
+        (10, 0.006),
+        (11, 0.004),
+        (12, 0.002),
+        (13, 0.009),
+        (14, 0.079),
+        (18, 0.077),
+    ],
+)];
+
+/// Those of clothes, whatever they're of. They're ACE World's, which the captures fit.
+const COLORS_OF_CLOTHES: [(&[MaterialType], Palettes); 1] = [(
+    &[
+        MaterialType::Linen,
+        MaterialType::Wool,
+        MaterialType::Leather,
+        MaterialType::GromnieHide,
+    ],
+    &[
+        (1, 0.06),
+        (2, 0.06),
+        (3, 0.02),
+        (4, 0.08),
+        (5, 0.06),
+        (6, 0.06),
+        (7, 0.06),
+        (8, 0.06),
+        (9, 0.1),
+        (10, 0.06),
+        (11, 0.06),
+        (12, 0.02),
+        (13, 0.06),
+        (14, 0.08),
+        (15, 0.02),
+        (16, 0.02),
+        (17, 0.06),
+        (18, 0.06),
+    ],
+)];
+
 /// The color of weapons: in the captures, all 162 of the classes here had the one of their material. Gold
 /// is ACE World's, as none of them was of that.
 const COLORS_OF_WEAPONS: [(&[MaterialType], Palettes); 3] = [
@@ -827,21 +913,22 @@ const COLORS_OF_WEAPONS: [(&[MaterialType], Palettes); 3] = [
 fn colors() -> Vec<(&'static str, ColorRecord)> {
     let armor = METAL_COLORS.iter().map(|it| (METAL_ARMOR, it));
     let weapons = COLORS_OF_WEAPONS.iter().map(|it| (WEAPON_COLORS, it));
-    let colors = armor
-        .chain(weapons)
-        .flat_map(|(list, (materials, colors))| {
-            materials.iter().flat_map(move |material| {
-                let material = material.clone() as u32;
-                colors.iter().map(move |(palette, chance)| {
-                    let color = ColorRecord {
-                        material,
-                        palette: *palette,
-                        chance: *chance,
-                    };
-                    (list, color)
-                })
+    let leather = LEATHER_COLORS.iter().map(|it| (LEATHER_ARMOR, it));
+    let clothes = COLORS_OF_CLOTHES.iter().map(|it| (CLOTHES, it));
+    let all = armor.chain(weapons).chain(leather).chain(clothes);
+    let colors = all.flat_map(|(list, (materials, colors))| {
+        materials.iter().flat_map(move |material| {
+            let material = material.clone() as u32;
+            colors.iter().map(move |(palette, chance)| {
+                let color = ColorRecord {
+                    material,
+                    palette: *palette,
+                    chance: *chance,
+                };
+                (list, color)
             })
-        });
+        })
+    });
     let mut colors: Vec<_> = colors.collect();
     colors.sort_by_key(|(list, color)| (*list, color.material, color.palette));
     colors
@@ -850,21 +937,44 @@ fn colors() -> Vec<(&'static str, ColorRecord)> {
 /// How the items of tier 1 differ: the class, the lists for its workmanship, its material, the
 /// colors of that and its armor level, what its value is around, and whether it can be lighter.
 ///
-/// What armor for the body is worth is our own fit, not a source: 2,482 times the size that ACE World
-/// has for the class, which is 1.5 here. See `value`. For weapons, it's the usual value of the class
-/// in ACE World, see `weapon_value`. That doesn't fit the Spine Glaive, so 360 is our own fit there, to
-/// only eight of them.
-const DETAILS: [(u32, [&str; 4], f32, u32); 4] = [
-    (LIGHT_CROSSBOW, OF_WEAPONS, 275.0, 1),
+/// What armor is worth is our own fit, not a source: see `value`. For the body, it's 2,482 times the size that
+/// ACE World has for the class, which is 1.5 for a girth, 2 for leggings and 2.5 for a breastplate. For hands
+/// and feet, it's 4,724 times that, which is 2 for the boots. Gloves and Shoes have no size there, so 2,950 is
+/// a fit to the 34 captured ones without spells, and holds all of them.
+///
+/// For weapons and the Doublet, it's the usual value of the class in ACE World, see `made_value`. That doesn't
+/// fit the Spine Glaive, so 360 is our own fit there, to only eight of them.
+const DETAILS: [(u32, [&str; 4], f32, u32); 11] = [
+    (STUDDED_LEATHER_GIRTH, OF_LEATHER, 3723.0, 1),
+    (CHAINMAIL_LEGGINGS, OF_CHAINMAIL, 4964.0, 1),
     (
-        CHAINMAIL_GIRTH,
-        [WORKMANSHIPS, METALS, METAL_ARMOR, BODY_ARMOR],
-        3723.0,
+        CLOTH_GLOVES,
+        [WORKMANSHIPS, OF_GLOVES, CLOTHES, HANDS_AND_FEET],
+        2950.0,
+        1,
+    ),
+    (
+        SHOES,
+        [WORKMANSHIPS, LEATHERS, CLOTHES, HANDS_AND_FEET],
+        2950.0,
+        1,
+    ),
+    (LIGHT_CROSSBOW, OF_WEAPONS, 275.0, 1),
+    (CHAINMAIL_BREASTPLATE, OF_CHAINMAIL, 6205.0, 1),
+    (CHAINMAIL_GIRTH, OF_CHAINMAIL, 3723.0, 1),
+    // All 51 in the captures had the usual burden.
+    (DOUBLET, [WORKMANSHIPS, CLOTH, CLOTHES, ""], 10.0, 0),
+    (
+        STEEL_TOED_BOOTS,
+        [WORKMANSHIPS, LEATHERS, LEATHER_ARMOR, HANDS_AND_FEET],
+        9448.0,
         1,
     ),
     (WAR_AXE, OF_WEAPONS, 360.0, 1),
     (SPINE_GLAIVE, OF_WEAPONS, 360.0, 1),
 ];
+const OF_CHAINMAIL: [&str; 4] = [WORKMANSHIPS, METALS, METAL_ARMOR, BODY_ARMOR];
+const OF_LEATHER: [&str; 4] = [WORKMANSHIPS, LEATHERS, LEATHER_ARMOR, BODY_ARMOR];
 const OF_WEAPONS: [&str; 4] = [WORKMANSHIPS, WOOD_AND_METAL, WEAPON_COLORS, ""];
 
 /// The weapons among them: the lists for the damage, its variance, the bonuses for attacks and for
@@ -927,14 +1037,16 @@ const NOTHING: u32 = 0;
 /// potion, 26% were Health Draughts, 23% Mana Draughts, 14% Stamina Potions, 11% Potions of Healing,
 /// 9% Mana Potions, 8% Stamina Tinctures and 9% the ten kinds of food together.
 ///
-/// Of 2,875 captured pieces of armor, 78 were Chainmail Girths, and of 2,849 weapons, 114 were Light
-/// Crossbows, 25 Spine Glaives and 23 War Axes. Plain and magic ones count here, as they're of the
-/// same classes. The last two are few, so their real chances can easily be a fifth more or less.
+/// Of 2,875 captured pieces of armor, 84 were Studded Leather Girths, 81 Chainmail Leggings, 78 Chainmail
+/// Girths, 77 Steel Toed Boots and 70 Chainmail Breastplates. Of 2,849 weapons, 114 were Light
+/// Crossbows, 25 Spine Glaives and 23 War Axes, and of 1,124 clothes, 103 Cloth Gloves, 54 Shoes and
+/// 51 Doublets. Plain and magic ones count here, as they're of the same classes. The Glaives and axes are
+/// few, so their real chances can easily be a fifth more or less.
 ///
 /// TODO: The draughts, the tincture and seven kinds of food have no definition yet, and neither
 /// have the other plain items: those are `NOTHING`. So are Staffs, 55 of the weapons: the one that the
 /// server has is a Staff of Frost, whose spells belong to the class rather than to the single item.
-const ITEMS: [(u32, u32, f32); 35] = [
+const ITEMS: [(u32, u32, f32); 42] = [
     (GEMS, NOTHING, 1.0),
     (JEWELRY, NOTHING, 1.0),
     (TABLEWARE, NOTHING, 1.0),
@@ -942,9 +1054,16 @@ const ITEMS: [(u32, u32, f32); 35] = [
     (WEAPONS, LIGHT_CROSSBOW, 0.04001),
     (WEAPONS, WAR_AXE, 0.00807),
     (WEAPONS, SPINE_GLAIVE, 0.00878),
-    (ARMOR, NOTHING, 0.97287),
+    (ARMOR, NOTHING, 0.86435),
+    (ARMOR, STUDDED_LEATHER_GIRTH, 0.02922),
+    (ARMOR, CHAINMAIL_LEGGINGS, 0.02817),
+    (ARMOR, CHAINMAIL_BREASTPLATE, 0.02435),
     (ARMOR, CHAINMAIL_GIRTH, 0.02713),
-    (CLOTHING, NOTHING, 1.0),
+    (ARMOR, STEEL_TOED_BOOTS, 0.02678),
+    (CLOTHING, NOTHING, 0.81495),
+    (CLOTHING, CLOTH_GLOVES, 0.09164),
+    (CLOTHING, SHOES, 0.04804),
+    (CLOTHING, DOUBLET, 0.04537),
     (SCROLLS, NOTHING, 1.0),
     (MANA_STONES, 2434, 0.25),       // Lesser Mana Stone
     (MANA_STONES, 27331, 0.75),      // Minor Mana Stone
@@ -1417,6 +1536,28 @@ mod tests {
         assert_eq!(rolled(&crossbow, &none, &[0.0; 7]), first);
     }
 
+    /// The rolls are for the workmanship, the material, the armor level twice, whether it's lighter and by
+    /// how much, and the value.
+    #[test]
+    fn clothes_are_different_each_time() {
+        let none = ClothingTables::new();
+        let ends = |class, few, many| {
+            let details = known_details(class);
+            let first = rolled(&details, &none, &vec![0.0; few]);
+            let last = rolled(&details, &none, &vec![LAST; many]);
+            [first, last].map(|it| (it.armor, it.burden, it.value.unwrap()))
+        };
+        // Armor for hands and feet is better than that for the body.
+        let gloves = [(Some(145), None, 1652), (Some(225), Some(36), 4425)];
+        assert_eq!(ends(CLOTH_GLOVES, 7, 8), gloves);
+        // 6.7, and 0.7 x 38.3 x 10/9 or 1.25 x 38.3 x 14/9, rounded up
+        let doublets = [(None, None, 37), (None, None, 82)];
+        assert_eq!(ends(DOUBLET, 3, 3), doublets);
+        // For the body, and of 2.5 times the size
+        let plates = [(Some(115), None, 3475), (Some(195), Some(885), 9308)];
+        assert_eq!(ends(CHAINMAIL_BREASTPLATE, 7, 8), plates);
+    }
+
     /// Of 25 captured Spine Glaives, those that were faster than usual had 32, 33 and 34 for it, and
     /// of 91 Light Crossbows, 55 to 58.
     #[test]
@@ -1463,12 +1604,13 @@ mod tests {
             ..girth()
         };
         let expected = Values {
-            value: Some(2085),
+            // Without an armor level, 2,482, and 0.7 x (1,241 + 3 x 0.5 + 35) x 10/9, rounded up
+            value: Some(3476),
             material: Some(MaterialType::Brass as u32),
             workmanship: Some(1),
             ..Values::default()
         };
-        assert_eq!(rolled(&plain, &looks(), &[0.0; 4]), expected);
+        assert_eq!(rolled(&plain, &looks(), &[0.0; 3]), expected);
         // Without the clothing file, or without one of its colors, it has its usual one.
         let mut few = looks();
         few.get_mut(&0x1000_0041).unwrap().colors.remove(&39);
@@ -1511,7 +1653,7 @@ mod tests {
             let mut treasure = plain(453).treasure().unwrap();
             treasure.weigh(&known, details);
             // One thing, armor, the girth, and what it's like
-            let rolls = [0.0, 0.4, 0.99, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0];
+            let rolls = [0.0, 0.4, 0.96, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0];
             let mut rolls = rolls.into_iter().chain(repeat(0.0));
             treasure.roll(|| rolls.next().unwrap())
         };
@@ -1531,14 +1673,22 @@ mod tests {
     /// none. That's 542 girths in 100,000 for skulkers.
     #[test]
     fn corpses_have_plain_items_as_often_as_in_retail() {
-        // How many of the 2,875 pieces of armor or 2,849 weapons in the captures they were
+        // How many of the 2,875 pieces of armor, 2,849 weapons and 1,124 clothes in the
+        // captures they were
         let classes = [
+            (ARMOR, STUDDED_LEATHER_GIRTH, 84.0 / 2875.0),
+            (ARMOR, CHAINMAIL_LEGGINGS, 81.0 / 2875.0),
+            (ARMOR, CHAINMAIL_BREASTPLATE, 70.0 / 2875.0),
             (ARMOR, CHAINMAIL_GIRTH, 78.0 / 2875.0),
+            (ARMOR, STEEL_TOED_BOOTS, 77.0 / 2875.0),
             (WEAPONS, LIGHT_CROSSBOW, 114.0 / 2849.0),
             (WEAPONS, SPINE_GLAIVE, 25.0 / 2849.0),
             (WEAPONS, WAR_AXE, 23.0 / 2849.0),
+            (CLOTHING, CLOTH_GLOVES, 103.0 / 1124.0),
+            (CLOTHING, SHOES, 54.0 / 1124.0),
+            (CLOTHING, DOUBLET, 51.0 / 1124.0),
         ];
-        for (number, of_kind) in [(453, 0.2), (459, 0.125), (465, 0.0)] {
+        for (number, most, clothes) in [(453, 0.2, 0.05), (459, 0.125, 0.125), (465, 0.0, 0.0)] {
             let treasure = plain(number);
             let chance = |list: &[ChanceRecord], result: u32| {
                 let found = list.iter().find(|it| it.result == result);
@@ -1551,6 +1701,7 @@ mod tests {
                 let item = items.next().unwrap();
                 assert_eq!(item.kind, kind);
                 let all = one * chance(&treasure.kinds, kind) * item.chance;
+                let of_kind = if kind == CLOTHING { clothes } else { most };
                 let expected: f32 = of_kind * share;
                 assert!((all - expected).abs() < 0.000_01, "{number}: {class} {all}");
             }
@@ -1603,12 +1754,15 @@ mod tests {
             let details = bad.details(&known[&WAR_AXE], &ClothingTables::new());
             assert_eq!(details, None, "change {i}");
         }
-        // Nobody knows what weapons of this are worth, and armor is no weapon.
-        let mut silk = axe.clone();
-        silk.colors = None;
-        silk.materials[0].result = MaterialType::Silk as u32;
-        let details = silk.details(&known[&WAR_AXE], &ClothingTables::new());
-        assert_eq!(details, None);
+        // Nobody knows what weapons and clothes of this are worth, but for armor it doesn't matter.
+        for (class, is_known) in [(WAR_AXE, false), (DOUBLET, false), (CLOTH_GLOVES, true)] {
+            let mut silk = known_details(class);
+            silk.colors = None;
+            silk.materials[0].result = MaterialType::Silk as u32;
+            let details = silk.details(&known[&class], &ClothingTables::new());
+            assert_eq!(details.is_some(), is_known, "{class}");
+        }
+        // Armor is no weapon.
         let details = axe.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());
         assert_eq!(details, None);
         // That's how to take a material out, as deleted rows come back.

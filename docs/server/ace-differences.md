@@ -197,6 +197,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Colors of random metal armor | Each metal has a color that more than half of it has: 68% of 222 pieces of copper, 56% of 319 of bronze and brass, and 56% of 263 of silver, iron and steel | 30% for copper, bronze and brass, and 25% for the others (`treasure_material_color` in ACE World) | #654 |
 | Speed of random weapons | Half have the usual speed of their class, and the others are about 2.5 to 7.5% faster: of 91 Light Crossbows, whose usual time is 60, 51 had that, and the others 55 to 58 | 0 to 5% faster, so 57 at least (`LootGenerationFactory_Melee.cs` and `LootGenerationFactory_Missile.cs`) | #657 |
 | Spine Glaive | Usual burden 750 (17 of 25, and none was heavier) and usual time 35 (11 of 22, and none was slower), and not scaled | Burden 550, time 45 and scale 1.2 (ACE World) | #657 |
+| Colors of random leather armor | Of 1,791 pieces, 17% had color 4, 15% color 9, 14% color 6 and 13% color 2, and 1% colors 10 to 12 together | 12%, 12%, 12% and 8%, and 8% for the three (`treasure_material_color` in ACE World) | #662 |
+| Name of the Cloth Gloves (class 121) | "Cloth Gloves", all 103 of them | "Gloves" (ACE World) | #662 |
 | Bow of the Small Shadow Child | 17 of 38 had a Yumi, with arrows of class 47057 | No bow, and no such arrow | #417 |
 | What the Royal Guard near Holtburg asks for | Two spaces after each sentence: 8 of 8 | One space | #469 |
 | Bolts of the Mud Golem Sludge Lord | Shock Wave II twice and Acid Stream II once, and none of level I | Shock Wave II, Shock Wave I and Acid Stream I, but no Acid Stream II | #494 |
