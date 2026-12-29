@@ -218,6 +218,7 @@ const ENCHANT_DOWN_WHITE: u32 = 0x8F;
 /// `DispelLife` and `DispelCreature` there.
 const DISPEL_LIFE: u32 = 0x92;
 const DISPEL_CREATURE: u32 = 0x93;
+const DISPEL_ALL: u32 = 0x94;
 
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
@@ -593,7 +594,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 104] {
+pub fn temporary() -> [SpellRecord; 105] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -720,6 +721,7 @@ pub fn temporary() -> [SpellRecord; 104] {
             Life,
             Trained,
         ),
+        (3180, "Eradicate All Magic Self", Life, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -1276,6 +1278,14 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             stat_key: PropertyFloat::ResistSlash as u32,
             points: 0.67,
             ..spell
+        },
+        // Only gems cast it: it has no gesture either. It ends the harmful spells of all schools.
+        3180 => SpellRecord {
+            gesture: 0,
+            least: 0,
+            most: 0,
+            dispels: 0,
+            ..dispelling(7, "", DISPEL_ALL, spell)
         },
         // Only gems cast it, so it has no scarab here. What it does is from the captures.
         3811 => SpellRecord {
@@ -2063,6 +2073,10 @@ mod tests {
             assert_eq!((of_gem.effect(), of_gem.place), (None, 0));
             assert_eq!(of_gem.intensity(), 0.4);
         }
+        let stillness = spell(3180);
+        assert_eq!(stillness.does(), Some(SpellEffect::DispelSelf));
+        assert_eq!((stillness.effect(), stillness.place), (None, 0));
+        assert_eq!(stillness.intensity(), 1.0);
         let favor = spell(3811);
         assert_eq!(favor.does(), Some(SpellEffect::EnchantSelf));
         assert_eq!((favor.effect(), favor.place), (None, 0));

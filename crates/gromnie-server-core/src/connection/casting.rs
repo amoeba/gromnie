@@ -358,7 +358,7 @@ impl Connection {
 
     /// In the captures, these came as an error, and the client was told that it's done
     /// without one.
-    fn build_cast_error(&mut self, reason: WeenieError) -> Vec<Vec<u8>> {
+    pub(super) fn build_cast_error(&mut self, reason: WeenieError) -> Vec<Vec<u8>> {
         let mut outputs = self.build_error(reason);
         outputs.extend(self.build_use_done(WeenieError::None));
         outputs

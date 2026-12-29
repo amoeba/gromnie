@@ -3580,6 +3580,20 @@ pub(crate) fn temporary() -> Vec<Definition> {
         },
         magic_gem(9426, "Armor Diamond", 0x13CD, 61, 2393, "A gem of armor."),
         magic_gem(9432, "Sharp Topaz", 0x13CE, 83, 2400, "A gem of slashing protection."),
+        // Nobody is known to have sold it, so only the operator can give it. All but the color is from
+        // the captures, where 36 examinations showed the text and the mana. That's from ACE World.
+        Definition {
+            scale: Some(1.2),
+            value: 1000,
+            max_stack: 25,
+            max_mana: Some(250),
+            mana: Some(150),
+            short_description: None,
+            description: Some(
+                "A small glowing gem, that seems to radiate light from an internal source.".into(),
+            ),
+            ..magic_gem(9193, "Gem of Stillness", 0x1FAD, 2, 3180, "")
+        },
         // The text is from ACE's world data (v0.9.296), as nobody examined one in the
         // captures.
         Definition {

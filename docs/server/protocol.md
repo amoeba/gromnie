@@ -109,6 +109,7 @@ messages of Wearing and holding items. Item requirements also use `InventoryGetA
 contract use `InventoryUseEvent`, `ItemUseDone`, the messages of Carrying items, and for their
 cooldown those of gems. Gems that cast a
 spell use `InventoryUseEvent`, `ItemUseDone`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`,
+`MagicDispelMultipleEnchantments`, `CommunicationWeenieError`,
 `CommunicationTextboxString`, `CommunicationTransientString`, `EffectsPlayScriptType`,
 `EffectsSoundEvent`, `LoginPlayerDescription` for cooldowns that aren't over, and the messages of
 Carrying items for gems that are used up. Those that open portals also use
