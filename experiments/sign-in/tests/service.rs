@@ -1391,6 +1391,39 @@ async fn no_server_can_pass_for_another() {
     assert_eq!(names, ["<Here>", "Dereth", "Evil"]);
 }
 
+#[tokio::test]
+async fn the_start_page_says_who_is_signed_in() {
+    let key = Key::generate().unwrap();
+    let service = service_with(&key, Fake::default());
+    for nobody in ["", "__Host-visit=guess"] {
+        let page = get(&service, "/", nobody).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert!(page.body.contains("href=\"/sign-in\""), "{}", page.body);
+        assert!(!page.body.contains("Sign out"), "{}", page.body);
+    }
+
+    let bob = visit(&service, true).await;
+    submit(&service, &key, 1, now()).await;
+    let page = get(&service, "/", &bob).await.body;
+    for part in ["bob.example.org", DID, "1 character<", "href=\"/account\""] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    assert!(!page.contains("href=\"/sign-in\""), "{page}");
+    let form = "<form method=\"post\" action=\"/account/sign-out\">";
+    assert!(page.contains(form), "{page}");
+
+    post(&service, "/account/sign-out", &bob, "").await;
+    let page = get(&service, "/", &bob).await.body;
+    assert!(!page.contains("bob.example.org"), "{page}");
+
+    // Both account pages lead back, also the one without characters.
+    for publish in [true, false] {
+        let bob = visit(&service, publish).await;
+        let page = get(&service, "/account", &bob).await.body;
+        assert!(page.contains("<a href=\"/\">"), "{publish}: {page}");
+    }
+}
+
 /// Or if the address belongs to someone else now.
 #[tokio::test]
 async fn an_operator_who_lost_the_key_starts_over() {

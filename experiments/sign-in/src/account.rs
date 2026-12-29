@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::{
     App, Shared, broken_page,
-    characters::{Place, Player},
+    characters::{Character, Place, Player},
     cookie, error,
     oauth::SignIn,
     pages,
@@ -43,6 +43,27 @@ fn with_cookie(token: &str, seconds: u64, next: &str) -> Response {
     let cookie =
         format!("{COOKIE}={token}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Lax");
     ([(header::SET_COOKIE, cookie)], Redirect::to(next)).into_response()
+}
+
+/// Who's signed in on this site, for the start page.
+pub fn card<S: SignIn>(app: &App<S>, headers: &HeaderMap) -> Result<Option<pages::Visitor>> {
+    let found = app
+        .visits
+        .find(cookie(headers, COOKIE).unwrap_or_default())?;
+    let Some(did) = found else {
+        return Ok(None);
+    };
+    let characters = app.characters.of(&did)?;
+    Ok(Some(pages::Visitor {
+        handle: app.characters.player(&did)?.handle,
+        characters: characters.iter().filter(|it| is_shown(it)).count() as u64,
+        did,
+    }))
+}
+
+/// Not those that this forgot, or that don't exist anymore.
+fn is_shown(character: &Character) -> bool {
+    !character.name.is_empty() && !character.is_old
 }
 
 /// Whose browser this is, or what to answer if nobody is signed in.
@@ -89,8 +110,7 @@ pub async fn show<S: SignIn>(
         let grant = characters.grant(&did)?;
         let mut all = characters.of(&did)?;
         let private_left = all.iter().any(|it| it.traces.contains(&Place::Private));
-        // Not those that this forgot, or that don't exist anymore.
-        all.retain(|it| !it.name.is_empty() && !it.is_old);
+        all.retain(is_shown);
         anyhow::Ok(pages::account(&pages::Account {
             did: &did,
             player: &characters.player(&did)?,

@@ -61,7 +61,7 @@ tells, and how many public characters. `/servers/ID` lists those, up to 500.
 
 Players can also sign in on the site itself, at `/sign-in` without anything else. Their browser
 then gets a cookie, which can't get tickets, and a launcher's session can't open their account
-page.
+page. The start page shows whether they're signed in, and as whom, with a button to sign out.
 
 ## Servers
 

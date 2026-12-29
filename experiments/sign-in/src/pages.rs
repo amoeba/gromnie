@@ -54,6 +54,9 @@ table {{ border-collapse: collapse; width: 100%; }}
 td {{ padding: .25rem 0; border-bottom: 1px solid #8884; }}
 th {{ text-align: left; }}
 td + td, th + th {{ text-align: right; }}
+.card {{ border: 1px solid #8884; border-radius: .5rem; padding: 0 1rem; }}
+.card form {{ display: flex; align-items: center; justify-content: space-between; margin: 1rem 0; }}
+.button {{ display: inline-block; padding: .5rem .75rem; border: 1px solid; border-radius: .25rem; text-decoration: none; }}
 .error {{ border-left: .25rem solid #c33; padding-left: .75rem; }}
 </style>
 </head>
@@ -157,7 +160,36 @@ pub fn server(
     page(&escape(&server.name), &body)
 }
 
-pub fn home(servers: &[(Server, Numbers)], key: &str) -> String {
+/// Who's signed in on this site.
+pub struct Visitor {
+    pub did: String,
+    pub handle: Option<String>,
+    /// How many characters they have here, also private ones.
+    pub characters: u64,
+}
+
+fn card(visitor: Option<&Visitor>) -> String {
+    let Some(visitor) = visitor else {
+        return "<div class=\"card\"><p>You're not signed in.</p>\n\
+                <p><a class=\"button\" href=\"/sign-in\">Sign in</a></p></div>\n"
+            .into();
+    };
+    let did = escape(&visitor.did);
+    // They can sign in with their DID instead.
+    let name = visitor.handle.as_ref().map_or(String::new(), |handle| {
+        format!("<b>{}</b><br>", escape(handle))
+    });
+    let characters = count(visitor.characters, "character");
+    format!(
+        "<div class=\"card\"><p>{name}<small><code>{did}</code></small></p>\n\
+         <form method=\"post\" action=\"/account/sign-out\">\
+         <a href=\"/account\">{characters}</a> <button>Sign out</button></form></div>\n"
+    )
+}
+
+/// `visitor` is nothing if nobody is signed in.
+pub fn home(servers: &[(Server, Numbers)], key: &str, visitor: Option<&Visitor>) -> String {
+    let card = card(visitor);
     let servers: String = servers
         .iter()
         .map(|(server, numbers)| {
@@ -170,10 +202,10 @@ pub fn home(servers: &[(Server, Numbers)], key: &str) -> String {
         })
         .collect();
     let body = format!(
-        "<p>Log in to Asheron's Call servers with your AT Protocol identity, such as a \
+        "{card}<p>Log in to Asheron's Call servers with your AT Protocol identity, such as a \
          Bluesky account, instead of a password. Your launcher opens this site when it \
          needs it.</p>\n\
-         <p><a href=\"/account\">Your characters</a></p>\n<h2>Servers</h2>\n<ul>\n{servers}</ul>\n\
+         <h2>Servers</h2>\n<ul>\n{servers}</ul>\n\
          <h2>For operators</h2>\n<p>Anyone can list a \
          <a href=\"https://github.com/amoeba/gromnie\">gromnie-server</a>. \
          <code>gromnie-server setup</code> asks for everything, and then \
@@ -254,8 +286,8 @@ pub fn account(account: &Account) -> String {
     } else {
         ""
     };
-    let sign_out = "<form method=\"post\" action=\"/account/sign-out\"><button>Sign out</button>\
-                    </form>";
+    let footer = "<form method=\"post\" action=\"/account/sign-out\"><button>Sign out</button>\
+                    </form>\n<p><a href=\"/\">Start page</a></p>";
     let left = if account.private_left && account.private != Some(true) {
         "<p>Some private records are still at your provider, and this site isn't allowed to change \
          them. To move or delete them, <a href=\"/sign-in\">sign in again</a> and allow it to use \
@@ -269,7 +301,7 @@ pub fn account(account: &Account) -> String {
              <p>This site doesn't keep your characters. If you want that, \
              <a href=\"/sign-in\">sign in again</a> with the tick. Records that it wrote before \
              can still be at your provider. It deletes them if you sign in with the tick, and then \
-             choose to delete everything.</p>\n{left}{sign_out}"
+             choose to delete everything.</p>\n{left}{footer}"
         );
         return page("Your characters", &body);
     };
@@ -354,7 +386,7 @@ pub fn account(account: &Account) -> String {
          <form method=\"post\" action=\"/account/delete\"><p>This deletes all records that this \
          site wrote for you, and it can't write any more. If you allow it again later, nothing is \
          uploaded until you choose that here.</p>\n\
-         <p><button>Delete everything</button></p></form>\n{sign_out}"
+         <p><button>Delete everything</button></p></form>\n{footer}"
     );
     page("Your characters", &body)
 }
