@@ -349,6 +349,33 @@ mod tests {
         assert_eq!(session.fights, told[1..]);
     }
 
+    /// Whoever hears all of this at once has the last cast in the end, and nothing if that was
+    /// dispelled too.
+    #[test]
+    fn dispels_wait_for_the_client_in_order_with_casts() {
+        let (world, _player) = player();
+        let weakness = spells().into_iter().find(|it| it.id == 3).unwrap();
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&1).unwrap();
+        let mut enchantments = Enchantments::default();
+        let dispelled = Fight::Dispelled(vec![(3, 1)]);
+        let mut begin = |caster| {
+            let (new, _) = enchantments.add(Enchantment::cast(&weakness, caster, 0));
+            assert_eq!(new.layer, 1);
+            assert_eq!(enchantments.dispel(|_| true, None, || 0.0).len(), 1);
+            Fight::Enchanted(new)
+        };
+        let [first, second] = [2, 3].map(&mut begin);
+        session.tell_own(first.clone());
+        session.tell_own(dispelled.clone());
+        assert_eq!(session.fights, [first, dispelled.clone()]);
+        // The client doesn't have to know the first one to hear that it's gone.
+        session.tell_own(second.clone());
+        assert_eq!(session.fights, [dispelled.clone(), second.clone()]);
+        session.tell_own(dispelled.clone());
+        assert_eq!(session.fights, [dispelled.clone(), second, dispelled]);
+    }
+
     /// The skulker has 58 with a strength of 70 and a coordination of 90 in ACE World: 5, and
     /// a third of the sum. Its Magic Defense is 9.
     #[tokio::test]

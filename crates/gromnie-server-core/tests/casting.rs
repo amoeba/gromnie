@@ -2669,6 +2669,22 @@ async fn casters_can_end_harmful_spells_on_others() {
     }
 }
 
+#[tokio::test]
+async fn others_see_a_dispel_but_do_not_read_about_it() {
+    let dispel = &DISPELS_FOR_OTHERS[0];
+    let theirs = afflicted(healthy(400), &AFFLICTIONS);
+    let (mut mage, mut bo, id) = Mage::dispelling_bo(dispel, theirs).await;
+    let mut cy = mage.watcher_named("cy", "Cy").await;
+    bo.pushed();
+    mage.dispel_other(dispel, id).await;
+    let seen = answers(&cy.pushed());
+    let effect = Effect(id, dispel.script, 1.0);
+    let effects = seen.iter().filter(|it| **it == effect).count();
+    assert_eq!(effects, 1, "{seen:?}");
+    let is_private = |it: &Answer| matches!(it, Dispelled(..) | Says(..));
+    assert!(!seen.iter().any(is_private), "{seen:?}");
+}
+
 /// As in ACE, targets can resist this, though it only does them good. None of 8 did in the
 /// captures.
 #[tokio::test]
