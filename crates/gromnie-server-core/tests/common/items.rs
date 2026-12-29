@@ -7,7 +7,7 @@ use asheron_rs::enums::{
     ChatFragmentType, Command, ContainerProperties, CurVitalId, EmoteCategory, EmoteType,
     EndTradeReason, EquipMask, GameAction, GameEvent, MaterialType, ParentLocation, PropertyBool,
     PropertyDataId, PropertyInstanceId, PropertyInt, PropertyInt64, PropertyString, S2CMessage,
-    SkillId, Sound, TradeSide, WeenieError, WeenieErrorWithString,
+    SkillId, Sound, SpellCategory, TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -15,9 +15,9 @@ use asheron_rs::gameevents::{
     CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
     InventorySalvageOperationsResultData, ItemOnViewContents, ItemServerSaysContainId,
     ItemServerSaysMoveItem, ItemStopViewingObjectContents, ItemUseDone, ItemWearItem,
-    SocialAddOrSetCharacterTitle, SocialSendClientContractTracker, TradeAcceptTrade,
-    TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade,
-    TradeTradeFailure,
+    MagicUpdateEnchantment, SocialAddOrSetCharacterTitle, SocialSendClientContractTracker,
+    TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade,
+    TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent, InventoryPickupEvent,
@@ -265,6 +265,8 @@ pub enum Told {
     ContractChanges(u32, u32, bool),
     /// A contract is at this stage.
     Contract(u32, u32),
+    /// Items that share this number can't be used for so many seconds.
+    CoolsDown(u16, f64),
     /// Using something is over, and why.
     Used(WeenieError),
     /// A trade starts: who asked for it, whom the client trades with, and the stamp.
@@ -515,6 +517,13 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                     Told::Contract(id, stage)
                 }
             };
+        }
+        if event == GameEvent::MagicUpdateEnchantment as u32 {
+            let it = read::<MagicUpdateEnchantment>(&payload[12..]).enchantment;
+            assert_eq!(it.spell_category, SpellCategory::Cooldown);
+            assert_eq!((it.id.layer, it.power_level, it.start_time), (1, 0, 0.0));
+            // Clients add 0x8000 to the number.
+            return Told::CoolsDown(it.id.id.0 - 0x8000, it.duration);
         }
         if event == GameEvent::InventorySalvageOperationsResultData as u32 {
             let done = read::<InventorySalvageOperationsResultData>(&payload[12..]).result;

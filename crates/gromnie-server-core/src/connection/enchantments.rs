@@ -52,7 +52,7 @@ impl Connection {
     ) -> Option<(Vec<Vec<u8>>, Standing)> {
         let (id, _) = self.actor_identity();
         let added = self.change_enchantments(|enchantments, age| {
-            enchantments.add(Enchantment::cast(spell, id, age))
+            enchantments.add(Enchantment::cast(spell, id, age as u32))
         });
         let (enchantment, standing) = added.await?;
         Some((self.build_enchantment(&enchantment), standing))
@@ -62,7 +62,7 @@ impl Connection {
     /// many seconds as `change` gets, and store that. `None` if that fails.
     pub(super) async fn change_enchantments<T>(
         &mut self,
-        change: impl Fn(&mut Enchantments, u32) -> T,
+        change: impl Fn(&mut Enchantments, f64) -> T,
     ) -> Option<T> {
         let _locks = self.lock_items(None).await?;
         let presence = self.presence.as_ref()?;
@@ -71,7 +71,7 @@ impl Connection {
             return None;
         }
         let (id, _) = self.actor_identity();
-        let age = presence.age((self.now_fn)())?;
+        let age = presence.exact_age((self.now_fn)())?;
         let change = |stats: &mut CharacterStats| change(&mut stats.enchantments, age);
         let (stats, outcome) = self.update_stats(id, change).await?;
         if let Some(presence) = &self.presence {

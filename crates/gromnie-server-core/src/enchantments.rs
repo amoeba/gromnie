@@ -215,6 +215,10 @@ pub struct Enchantment {
     /// How long the character will have been played when it runs out, in seconds. As in
     /// ACE, it only runs out while the character is in the world. `None` if it has no end.
     pub(crate) until: Option<u32>,
+    /// How many milliseconds before `until` a cooldown is over. Spells have none of that, as
+    /// they always run out at a whole second.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) early: u16,
     pub(crate) change: Change,
 }
 
@@ -229,6 +233,10 @@ fn first_layer() -> u16 {
     FIRST_LAYER
 }
 
+fn is_zero(number: &u16) -> bool {
+    *number == 0
+}
+
 impl Enchantment {
     /// A spell that someone cast on a character that has been played for `age` seconds.
     pub(crate) fn cast(spell: &SpellRecord, caster: u32, age: u32) -> Self {
@@ -240,6 +248,7 @@ impl Enchantment {
             caster,
             duration: spell.lasts,
             until: Some(age.saturating_add(spell.lasts)),
+            early: 0,
             change: spell.change(),
         }
     }
@@ -255,7 +264,9 @@ impl Enchantment {
 
     /// What keeps a character that has been played for `age` seconds from using items with this
     /// cooldown again. It isn't a spell, but clients get it like one.
-    pub(crate) fn cooldown(number: u16, seconds: u32, character: u32, age: u32) -> Self {
+    pub(crate) fn cooldown(number: u16, seconds: u32, character: u32, age: f64) -> Self {
+        // It can be so short that a part of a second counts.
+        let begun = age.ceil();
         Self {
             spell: COOLDOWN | number,
             layer: first_layer(),
@@ -263,7 +274,8 @@ impl Enchantment {
             power: 0,
             caster: character,
             duration: seconds,
-            until: Some(age.saturating_add(seconds)),
+            until: Some((begun as u32).saturating_add(seconds)),
+            early: ((begun - age) * 1000.0).round() as u16,
             change: Change {
                 kind: EnchantmentTypeFlags::COOLDOWN.bits(),
                 key: 0,
@@ -437,10 +449,12 @@ impl Enchantments {
         self.cooldowns.push(new);
     }
 
-    /// When the cooldown with this number is over, as in `Enchantment::until`.
-    pub(crate) fn cooldown_end(&self, number: u16) -> Option<u32> {
+    /// How long the character will have been played when the cooldown with this number is over,
+    /// in seconds.
+    pub(crate) fn cooldown_end(&self, number: u16) -> Option<f64> {
         let mut cooldowns = self.cooldowns.iter();
-        cooldowns.find(|it| it.spell == COOLDOWN | number)?.until
+        let cooldown = cooldowns.find(|it| it.spell == COOLDOWN | number)?;
+        Some(f64::from(cooldown.until?) - f64::from(cooldown.early) / 1000.0)
     }
 
     /// Begin a spell of an item that the character puts on. Returns the same as `add`.
@@ -1113,21 +1127,22 @@ mod tests {
     #[test]
     fn a_cooldown_is_over_after_its_time_but_not_by_dying() {
         let mut enchantments = Enchantments::default();
-        enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 100));
-        enchantments.cool_down(Enchantment::cooldown(2, 60, 1, 100));
+        enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 100.0));
+        enchantments.cool_down(Enchantment::cooldown(2, 60, 1, 100.0));
         let ends = |it: &Enchantments| [3, 2, 1].map(|number| it.cooldown_end(number));
-        assert_eq!(ends(&enchantments), [Some(130), Some(160), None]);
+        assert_eq!(ends(&enchantments), [Some(130.0), Some(160.0), None]);
         // It isn't a spell.
         assert_eq!(enchantments.spells().count(), 0);
         assert!(!enchantments.purge());
-        enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 110));
+        enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 109.25));
+        assert_eq!(ends(&enchantments), [Some(139.25), Some(160.0), None]);
         assert_eq!(enchantments.next_end(), Some(140));
-        assert_eq!(ends(&enchantments.at(140)), [None, Some(160), None]);
+        assert_eq!(ends(&enchantments.at(140)), [None, Some(160.0), None]);
         assert!(enchantments.expire(139).is_empty());
         let ended = enchantments.expire(140);
         let ended: Vec<_> = ended.iter().map(|it| (it.spell, it.layer)).collect();
         assert_eq!(ended, [(0x8003, 1)]);
-        assert_eq!(ends(&enchantments), [None, Some(160), None]);
+        assert_eq!(ends(&enchantments), [None, Some(160.0), None]);
     }
 
     #[test]

@@ -11,7 +11,9 @@ use asheron_rs::gameevents::{
 use asheron_rs::types::{ContractTracker, ContractTrackerTable, PackableHashTable};
 
 use super::Connection;
+use super::gems::start_cooldown;
 use crate::contracts::{Contract, MAX_CONTRACTS, Tracked, Tracker};
+use crate::enchantments::Enchantments;
 use crate::experience::CharacterStats;
 use crate::hand_ins::HandIn;
 use crate::items::moves::Inventory;
@@ -146,9 +148,8 @@ impl Connection {
 
     /// Use an item that gives a contract. Returns `None` if it isn't one that the
     /// character has. As in retail, that uses the item up, also if they have its contract
-    /// already, and then they're told nothing else.
-    ///
-    /// TODO: Retail also had these items share a cooldown of 2 seconds.
+    /// already, and then they're only told about the cooldown that these items share. In the
+    /// captures, that came first in 108 of 108 uses.
     pub(super) async fn use_contract_item(
         &mut self,
         id: u32,
@@ -164,11 +165,15 @@ impl Connection {
         let Ok(item) = inventory.carried(id) else {
             return Ok(None);
         };
-        let Some(number) = item.stack.definition.contract else {
+        let definition = &item.stack.definition;
+        let Some(number) = definition.contract else {
             return Ok(None);
         };
         if self.is_traded(id) {
             return Err(WeenieError::TradeItemBeingTraded);
+        }
+        if let Some(outputs) = self.build_wait(definition) {
+            return Ok(Some(outputs));
         }
         let contract = match self.world.contracts(&*self.store).await {
             Ok((all, _)) => all.get(&number).cloned(),
@@ -190,14 +195,19 @@ impl Connection {
             Some(false) => return Err(WeenieError::None),
             None => return Err(failed),
         }
-        let stats = self.stored_stats().await.ok_or(failed.clone())?;
-        let used = self.use_up(&locks, id, &inventory, [&stats, &stats], Some(number));
-        let used = used.await.ok_or(failed)?;
+        let begin = |enchantments: &mut Enchantments, age| {
+            start_cooldown(definition, character_id, enchantments, age)
+        };
+        let used = self.use_up_and_change(&locks, id, &inventory, Some(number), begin);
+        let (used, cooldown) = used.await.ok_or(failed)?;
         let burden = self.build_new_burden(&used);
         let UsedUp {
             mut outputs, items, ..
         } = used;
         outputs.extend(burden);
+        if let Some(cooldown) = cooldown {
+            outputs.extend(self.build_enchantment(&cooldown));
+        }
         outputs.extend(self.build_new_contract(contract));
         outputs.extend(self.build_use_done(WeenieError::None));
         outputs.extend(self.build_used_up(&items));

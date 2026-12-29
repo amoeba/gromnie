@@ -1623,8 +1623,8 @@ mod tests {
         assert_eq!(weenie.container_id, Some(ObjectId(7)));
     }
 
-    /// Apart from the size of the stack and the cooldown, which are left out, this is what
-    /// retail sent in the captures, all 22 times. The last one is as in ACE World, where only its
+    /// Apart from the size of the stack, which is left out, this is what retail sent in the
+    /// captures, all 22 times. The last one is as in ACE World, where only its
     /// model differs from the others.
     #[test]
     fn contract_items_are_as_in_retail() {
@@ -1648,10 +1648,13 @@ mod tests {
             assert_eq!(physics.sound_id, Some(DataId(0x2000_0014)));
             assert_eq!(physics.physics_script_id, Some(DataId(0x3400_002B)));
             let weenie = sent.weenie_description;
-            assert_eq!(weenie.header, 0x8_7098 & !(STACK_SIZE | MAX_STACK_SIZE));
+            let header = 0x8_7098 & !(STACK_SIZE | MAX_STACK_SIZE);
+            assert_eq!((weenie.header, weenie.header2), (header, Some(6)));
+            let cooldown = (weenie.cooldown_id, weenie.cooldown_duration);
+            assert_eq!(cooldown, (Some(100), Some(2.0_f64.to_bits())));
             assert_eq!(weenie.icon, PackedDWORD(0x6FD9));
             assert_eq!(weenie.type_, ItemType::GEM);
-            assert_eq!(weenie.behavior.bits(), 0x12);
+            assert_eq!(weenie.behavior.bits(), 0x0400_0012);
             assert_eq!(weenie.value, Some(100));
             assert_eq!(weenie.useability, Some(Usable::SOURCE_CONTAINED));
             assert_eq!(weenie.target_type, Some(ItemType::CREATURE));

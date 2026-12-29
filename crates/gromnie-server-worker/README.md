@@ -448,7 +448,8 @@ whoever uses it instead. That uses it up too, unless its `unlimited_use` is 1. S
 works if the spell's `effect` is 5, or 18 for a gem that opens a portal. Where that one leads is
 in `portal`: the class of a portal in `portal_definitions`. Either way, the spell has to be in `spells`. Such a
 gem with a `cooldown_id` and a `cooldown` can't be used again for that many seconds, and neither can
-others with the same `cooldown_id`. For other items, these two don't do anything yet, although
+others with the same `cooldown_id`. That also works for items that give a contract. For other
+items, these two don't do anything yet, although
 clients show them.
 
 If the item's `kind` is 32768, it's a wand, whose holder can cast the spell on a monster or a

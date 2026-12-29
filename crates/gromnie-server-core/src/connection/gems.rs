@@ -11,10 +11,25 @@ use super::Connection;
 use super::contracts::UsedUp;
 use super::examine::is_olthoi;
 use crate::enchantments::{Enchantment, Enchantments};
+use crate::items::definitions::Definition;
 use crate::items::is_item_id;
 use crate::items::moves::Inventory;
 use crate::portals::Portal;
 use crate::spells::{SpellEffect, SpellRecord};
+use crate::world::character_locks::CharacterLocks;
+
+/// Begin the cooldown of an item that this character uses at this age. `None` if it has none.
+pub(super) fn start_cooldown(
+    definition: &Definition,
+    character_id: u32,
+    enchantments: &mut Enchantments,
+    age: f64,
+) -> Option<Enchantment> {
+    let (cooldown, seconds) = definition.cooldown()?;
+    let cooldown = Enchantment::cooldown(cooldown, seconds, character_id, age);
+    enchantments.cool_down(cooldown.clone());
+    Some(cooldown)
+}
 
 impl Connection {
     /// Use a gem. Returns `None` if it isn't one that the character has.
@@ -43,17 +58,7 @@ impl Connection {
         if self.is_traded(id) {
             return Err(WeenieError::TradeItemBeingTraded);
         }
-        let cooldown = definition.cooldown();
-        let left = cooldown.and_then(|(cooldown, _)| {
-            let presence = self.presence.as_ref()?;
-            presence.cooldown_left((self.now_fn)(), cooldown)
-        });
-        if let Some(left) = left {
-            // In the captures, it was rounded up.
-            let seconds = left.ceil();
-            let text = format!("You cannot use that item again for {seconds} seconds!");
-            let mut outputs = self.build_status(&text);
-            outputs.extend(self.build_use_done(WeenieError::None));
+        if let Some(outputs) = self.build_wait(definition) {
             return Ok(Some(outputs));
         }
         let spell = self.world.spell(&*self.store, number).await;
@@ -83,16 +88,12 @@ impl Connection {
         // captures, one that opens a portal did. They don't show it for others.
         let is_busy = self.is_busy();
         let enchants = !is_busy && spell.does() == Some(SpellEffect::EnchantSelf);
-        if cooldown.is_none() && is_busy {
+        if definition.cooldown().is_none() && is_busy {
             return Err(WeenieError::YoureTooBusy);
         }
         let begin = |enchantments: &mut Enchantments, age| {
-            let cooldown = cooldown.map(|(cooldown, seconds)| {
-                let cooldown = Enchantment::cooldown(cooldown, seconds, character_id, age);
-                enchantments.cool_down(cooldown.clone());
-                cooldown
-            });
-            let cast = Enchantment::cast(&spell, character_id, age);
+            let cooldown = start_cooldown(definition, character_id, enchantments, age);
+            let cast = Enchantment::cast(&spell, character_id, age as u32);
             (cooldown, enchants.then(|| enchantments.add(cast)))
         };
         let is_kept = is_busy || definition.unlimited_use == Some(1);
@@ -100,7 +101,9 @@ impl Connection {
             let begun = self.change_enchantments(begin).await;
             (None, begun.ok_or(failed)?)
         } else {
-            let begun = self.use_up_for_spell(id, &inventory, begin).await;
+            let locks = self.lock_items(None).await.ok_or(failed.clone())?;
+            let begun = self.use_up_and_change(&locks, id, &inventory, None, begin);
+            let begun = begun.await;
             let (used, begun) = begun.ok_or(failed)?;
             (Some(used), begun)
         };
@@ -166,21 +169,37 @@ impl Connection {
         outputs
     }
 
-    /// Use up one of an item, and change the enchantments of the player's own character as in
-    /// `change_enchantments`. Both are stored at once. `None` if that fails.
-    async fn use_up_for_spell<T>(
+    /// What the client is told if the character has to wait before they can use such an item
+    /// again. `None` if they don't.
+    pub(super) fn build_wait(&mut self, definition: &Definition) -> Option<Vec<Vec<u8>>> {
+        let (cooldown, _) = definition.cooldown()?;
+        let presence = self.presence.as_ref()?;
+        let left = presence.cooldown_left((self.now_fn)(), cooldown)?;
+        // In the captures, it was rounded up.
+        let seconds = left.ceil();
+        let text = format!("You cannot use that item again for {seconds} seconds!");
+        let mut outputs = self.build_status(&text);
+        outputs.extend(self.build_use_done(WeenieError::None));
+        Some(outputs)
+    }
+
+    /// Use up one of an item, which can give a contract, and change the enchantments of the
+    /// player's own character as in `change_enchantments`. All of that is stored at once. `None`
+    /// if that fails.
+    pub(super) async fn use_up_and_change<T>(
         &mut self,
+        locks: &CharacterLocks,
         id: u32,
         inventory: &Inventory,
-        change: impl FnOnce(&mut Enchantments, u32) -> T,
+        contract: Option<u32>,
+        change: impl FnOnce(&mut Enchantments, f64) -> T,
     ) -> Option<(UsedUp, T)> {
-        let locks = self.lock_items(None).await?;
         let presence = self.presence.as_ref()?;
         // A death has to be stored first, as that ends all spells.
         if presence.has_unstored_death() {
             return None;
         }
-        let age = presence.age((self.now_fn)())?;
+        let age = presence.exact_age((self.now_fn)())?;
         let old = self.stored_stats().await?;
         let mut stats = old.clone();
         // What the character wears has a say in how the spell gets along with others.
@@ -188,7 +207,7 @@ impl Connection {
         self.add_worn_spells(character_id, &mut stats);
         let outcome = change(&mut stats.enchantments, age);
         stats.enchantments.set_worn(Vec::new());
-        let used = self.use_up(&locks, id, inventory, [&old, &stats], None);
+        let used = self.use_up(locks, id, inventory, [&old, &stats], contract);
         let used = used.await?;
         if let Some(presence) = &self.presence {
             presence.set_stats((self.now_fn)(), &stats);

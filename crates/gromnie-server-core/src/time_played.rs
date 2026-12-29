@@ -48,6 +48,11 @@ impl Clock {
         seconds
     }
 
+    /// When what hasn't been taken began, or `now` if nothing was counted yet.
+    pub(crate) fn taken_until(&self, now: f64) -> f64 {
+        self.seen.map_or(now, |seen| seen - self.played)
+    }
+
     /// Undo a `take`. This doesn't change when it's time for the next one.
     pub(crate) fn put_back(&mut self, seconds: u32) {
         self.played += f64::from(seconds);

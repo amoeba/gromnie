@@ -2674,6 +2674,8 @@ async fn the_dead_use_nothing() {
 
     pass(&test.server, &mut ari, 2);
     ari.send(loaded()).await;
+    // This stores the death, which has to come first.
+    ari.woken().await;
     let received = ari.send(using()).await;
     assert_eq!(used(&received), [WeenieError::None]);
     assert_eq!(test.has().await, []);

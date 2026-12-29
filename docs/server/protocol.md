@@ -106,7 +106,8 @@ these two, `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` if a
 messages of Wearing and holding items. Item requirements also use `InventoryGetAndWieldItem`,
 `CharacterServerSaysAttemptFailed`, `ItemServerSaysContainId`, `QualitiesUpdateInstanceId`,
 `ItemAppraise` and `ItemSetAppraiseInfo`. Items that give a
-contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Gems that cast a
+contract use `InventoryUseEvent`, `ItemUseDone`, the messages of Carrying items, and for their
+cooldown those of gems. Gems that cast a
 spell use `InventoryUseEvent`, `ItemUseDone`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`,
 `CommunicationTextboxString`, `CommunicationTransientString`, `EffectsPlayScriptType`,
 `EffectsSoundEvent`, `LoginPlayerDescription` for cooldowns that aren't over, and the messages of

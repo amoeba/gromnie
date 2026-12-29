@@ -128,7 +128,8 @@ pub struct Definition {
     /// can is in `Stack`.
     pub max_uses: Option<u16>,
     /// Items with the same number can't be used for this many seconds after one of them was,
-    /// see `connection::gems`. So far, that only works for gems that cast a spell.
+    /// see `connection::gems`. So far, that only works for gems that cast a spell, and for items
+    /// that give a contract.
     pub cooldown_id: Option<u16>,
     pub cooldown: Option<f32>,
     /// 1 if using it doesn't use it up, which players see when they examine it.
@@ -1045,7 +1046,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             casting(spells, clothing(clothing_id, 20, 0.66, armor)),
         )
     };
-    // Retail's also shared a cooldown of 2 seconds.
+    // The cooldown was the same for all 49 kinds of such items in the captures.
     let contract = |class, name: &str, contract: ContractId, description: &str| Definition {
         kind: ItemType::GEM.bits(),
         behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
@@ -1056,6 +1057,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
         max_stack: 1,
         bonded: Some(BondedStatus::Bonded as u8),
         contract: Some(contract as u32),
+        cooldown_id: Some(100),
+        cooldown: Some(2.0),
         description: Some(description.into()),
         ..food(class, name, None, 0x6FD9, 0x0200_0155)
     };
