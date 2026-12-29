@@ -163,6 +163,50 @@ async fn a_launcher_gets_a_ticket_for_whoever_signed_in() {
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
 }
 
+/// The browser can't get back to the launcher from there.
+#[tokio::test]
+async fn on_another_computer_the_page_shows_a_code() {
+    let service = service();
+    let box_of = |page: &str| {
+        let start = page.find(r#"<input type="checkbox" name="elsewhere" value="true""#);
+        let rest = &page[start.expect(page)..];
+        rest[..rest.find('>').unwrap()].contains("checked")
+    };
+    let path = format!("/sign-in?{}", query("here"));
+    assert!(!box_of(&get(&service, &path, "").await.body));
+    let path = format!("{path}&elsewhere=true");
+    assert!(box_of(&get(&service, &path, "").await.body));
+
+    let begin = async || {
+        let form = format!("{}&elsewhere=true&handle=bob.example.org", query("here"));
+        let kind = "application/x-www-form-urlencoded";
+        let request = Request::post("/sign-in").header(header::CONTENT_TYPE, kind);
+        let page = send(&service, request.body(Body::from(form)).unwrap()).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    };
+    begin().await;
+    let page = get(
+        &service,
+        "/callback?state=state&code=good",
+        "__Host-login=state",
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
+    let code = page.body.split("<output>").nth(1).unwrap();
+    let code = code.split("</output>").next().unwrap();
+    assert_eq!(code.len(), 9, "{code}");
+    // However they type it.
+    let typed = format!(" {} ", code.to_lowercase().replace('-', " "));
+    assert_eq!(trade(&service, &typed).await.status, StatusCode::OK);
+    assert_eq!(trade(&service, code).await.status, StatusCode::BAD_REQUEST);
+
+    begin().await;
+    let refused = "/callback?state=state&error=access_denied";
+    let page = get(&service, refused, "__Host-login=state").await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert!(page.body.contains("Open the link again"), "{}", page.body);
+}
+
 /// Launchers don't have to ask for an account.
 #[tokio::test]
 async fn accounts_are_named_after_the_handle() {

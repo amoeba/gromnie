@@ -1,6 +1,9 @@
 //! The few pages that there are.
 
-use crate::{logins::Request, servers::Server};
+use crate::{
+    logins::{CODE_TIME, Request},
+    servers::Server,
+};
 
 /// For text and for attributes in double quotes.
 fn escape(text: &str) -> String {
@@ -34,6 +37,9 @@ h1 {{ font-size: 1.5rem; }}
 label {{ display: block; font-weight: 600; }}
 input, button {{ font: inherit; padding: .5rem .75rem; box-sizing: border-box; }}
 input {{ width: 100%; margin: .25rem 0 1rem; }}
+input[type=checkbox] {{ width: auto; margin: 0 .5rem 0 0; }}
+label.box {{ font-weight: 400; margin: 0 0 1rem; }}
+output {{ display: block; font: 700 2rem/1.5 ui-monospace, monospace; letter-spacing: .1em; }}
 code {{ overflow-wrap: anywhere; }}
 .error {{ border-left: .25rem solid #c33; padding-left: .75rem; }}
 </style>
@@ -50,6 +56,18 @@ code {{ overflow-wrap: anywhere; }}
 pub fn error(text: &str) -> String {
     let text = escape(text);
     page("That didn't work", &format!("<p>{text}</p>"))
+}
+
+/// For a launcher on another computer.
+pub fn code(code: &str) -> String {
+    let (code, minutes) = (escape(code), CODE_TIME.as_secs() / 60);
+    let body = format!(
+        "<p>Type this code into the terminal where you started this:</p>\n\
+         <output>{code}</output>\n\
+         <p>It works once, within {minutes} minutes. Don't give it to anyone: they could \
+         play as you.</p>"
+    );
+    page("You're signed in", &body)
 }
 
 pub fn home(servers: &[Server], key: &str) -> String {
@@ -85,6 +103,7 @@ pub fn sign_in(server: &Server, request: &Request, handle: &str, error: Option<&
     ]
     .map(escape);
     let port = request.port;
+    let checked = if request.elsewhere { " checked" } else { "" };
     let who = if account.is_empty() {
         String::new()
     } else {
@@ -99,6 +118,7 @@ pub fn sign_in(server: &Server, request: &Request, handle: &str, error: Option<&
 <input type="hidden" name="challenge" value="{challenge}">
 <label for="handle">Your handle</label>
 <input id="handle" name="handle" value="{handle}" placeholder="you.bsky.social" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+<label class="box"><input type="checkbox" name="elsewhere" value="true"{checked}>I started this on another computer</label>
 <button>Sign in</button>
 </form>
 <p>You sign in at your own provider. This site never sees your password, and only learns who you are. The server's operator can see that too.</p>"#

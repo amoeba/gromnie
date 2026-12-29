@@ -28,10 +28,15 @@ game server.
 2. The player types their handle and signs in at their own provider. The service only asks for
    their identity, and can't read or write anything of theirs.
 3. The browser goes to `http://127.0.0.1:PORT/?code=CODE`, or `?error=refused` or
-   `?error=failed`.
-4. The launcher sends `{"code": CODE, "secret": SECRET}` to `/ticket` as JSON within a minute.
+   `?error=failed`. If the player ticked that they started this on another computer, the page shows
+   the code, such as `K7QM-4XWP`, and they type it into the launcher. Launchers can tick that
+   beforehand with `&elsewhere=true`.
+4. The launcher sends `{"code": CODE, "secret": SECRET}` to `/ticket` as JSON within 5 minutes.
    It gets `{"ticket", "account", "server": {"id", "name", "host", "port"}}`. The ticket works
    for 2 minutes.
+
+The browser shows the code, and not the launcher: otherwise, someone could send a player their own
+link and code, and get in as them once they sign in.
 
 `/servers` lists the servers as JSON.
 
