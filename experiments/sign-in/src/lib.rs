@@ -4,7 +4,8 @@
 //! 1. The launcher opens `/sign-in` in the browser. It says which server and account, on
 //!    which port of the player's computer it listens, and the hash of a secret.
 //! 2. The player types their handle, and signs in at their own provider.
-//! 3. The browser goes back to the launcher with a code.
+//! 3. The browser goes back to the launcher with a code. If it's on another computer, it shows
+//!    the code instead, and the player types it.
 //! 4. The launcher trades the code and its secret for a ticket. So a code alone is useless,
 //!    such as one from the browser's history.
 //!
@@ -123,6 +124,8 @@ struct Begin {
     account: String,
     port: u16,
     challenge: String,
+    #[serde(default)]
+    elsewhere: bool,
 }
 
 async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Response {
@@ -131,6 +134,7 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
         account: form.account,
         port: form.port,
         challenge: form.challenge,
+        elsewhere: form.elsewhere,
     };
     let server = match check(&app, &request) {
         Ok(server) => server,
@@ -209,12 +213,20 @@ async fn callback<S: SignIn>(
     let launcher = |query: &str| {
         Redirect::to(&format!("http://127.0.0.1:{}/?{query}", request.port)).into_response()
     };
+    let failed = |why: &str| {
+        if request.elsewhere {
+            let why = "You weren't signed in. Open the link again to try once more.";
+            error(StatusCode::BAD_REQUEST, why)
+        } else {
+            launcher(&format!("error={why}"))
+        }
+    };
     let Some(code) = callback.code else {
         if callback.error.as_deref() == Some("access_denied") {
-            return launcher("error=refused");
+            return failed("refused");
         }
         eprintln!("a provider didn't sign someone in, but they didn't refuse");
-        return launcher("error=failed");
+        return failed("failed");
     };
     match app
         .sign_in
@@ -223,11 +235,15 @@ async fn callback<S: SignIn>(
     {
         Ok(did) => {
             let code = app.logins.make_code(did, request.clone());
-            launcher(&format!("code={code}"))
+            if request.elsewhere {
+                Html(pages::code(&code)).into_response()
+            } else {
+                launcher(&format!("code={code}"))
+            }
         }
         Err(err) => {
             eprintln!("a sign-in failed: {}", oauth::kind(&err));
-            launcher("error=failed")
+            failed("failed")
         }
     }
 }

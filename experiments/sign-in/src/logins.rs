@@ -6,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atproto_oauth::workflow::generate_state;
 use base64ct::{Base64UrlUnpadded, Encoding};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -14,8 +13,12 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// How long someone can take to sign in.
 pub const SIGN_IN_TIME: Duration = Duration::from_secs(10 * 60);
-/// How long a launcher can take to trade its code.
-const CODE_TIME: Duration = Duration::from_secs(60);
+/// How long someone can take to type the code into their launcher.
+pub const CODE_TIME: Duration = Duration::from_secs(5 * 60);
+/// Nobody mistakes these for each other. With 8 of them, there are 656 billion codes, too many
+/// to try in time.
+const CODE_LETTERS: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE_LENGTH: usize = 8;
 /// So that nobody can fill the memory. Each takes about 10 KB at most.
 const MAX_LOGINS: usize = 4_000;
 /// How many logins can begin or finish at once. For each, this asks other servers, which can
@@ -34,6 +37,10 @@ pub struct Request {
     pub port: u16,
     /// The SHA-256 of the launcher's secret, as base64url.
     pub challenge: String,
+    /// The browser is on another computer, so it can't get back to the launcher. The player
+    /// types the code there.
+    #[serde(default)]
+    pub elsewhere: bool,
 }
 
 impl Request {
@@ -79,6 +86,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Such as `K7QM4XWP`.
+fn random_code() -> String {
+    let mut code = String::new();
+    while code.len() < CODE_LENGTH {
+        for byte in rand::random::<[u8; 16]>() {
+            // The last few bytes would make some letters more likely.
+            let letter = usize::from(byte);
+            if letter < 240 && code.len() < CODE_LENGTH {
+                code.push(CODE_LETTERS[letter % CODE_LETTERS.len()].into());
+            }
+        }
+    }
+    code
+}
+
 /// Add something, unless there's too much. Returns whether it was added.
 fn add<T>(to: &Mutex<HashMap<String, Timed<T>>>, key: &str, value: T, time: Duration) -> bool {
     let mut all = lock(to);
@@ -116,17 +138,21 @@ impl<F> Logins<F> {
         take(&self.started, state)
     }
 
-    /// Returns a code for the launcher. If there are too many, it won't work.
+    /// Returns a code for the launcher, such as `K7QM-4XWP`. If there are too many, it won't
+    /// work.
     pub fn make_code(&self, did: String, request: Request) -> String {
-        let code = generate_state();
+        let code = random_code();
         add(&self.done, &code, (did, request), CODE_TIME);
-        code
+        let (start, end) = code.split_at(CODE_LENGTH / 2);
+        format!("{start}-{end}")
     }
 
     /// Returns who signed in, if `secret` is that of the launcher that asked. The code is
-    /// used up either way.
+    /// used up either way. Players can type it in any case, with or without the dash.
     pub fn trade(&self, code: &str, secret: &str) -> Option<(String, Request)> {
-        let (did, request) = take(&self.done, code)?;
+        let code = code.chars().filter(char::is_ascii_alphanumeric);
+        let code: String = code.map(|c| c.to_ascii_uppercase()).collect();
+        let (did, request) = take(&self.done, &code)?;
         let hash = Base64UrlUnpadded::encode_string(&Sha256::digest(secret));
         (hash == request.challenge).then_some((did, request))
     }
@@ -142,6 +168,7 @@ mod tests {
             account: "bob".into(),
             port: 5000,
             challenge: Base64UrlUnpadded::encode_string(&Sha256::digest("secret")),
+            elsewhere: false,
         }
     }
 
