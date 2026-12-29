@@ -3448,7 +3448,6 @@ async fn spells_weaken_a_monster() {
     }
 }
 
-/// As in the captures of Magic Yield Other I, there's no difference to those on the caster.
 /// Imperil Other at level II or higher.
 struct HarderImperil {
     spell: u32,
@@ -3530,6 +3529,7 @@ async fn harder_spells_weaken_another_killer_more_and_for_longer() {
     }
 }
 
+/// As in the captures of Magic Yield Other I, there's no difference to those on the caster.
 /// In the captures, "surpassing" came 59 times and "but it is surpassed by" 7 times for Imperil
 /// Other at levels VII and VIII.
 #[tokio::test]
