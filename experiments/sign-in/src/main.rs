@@ -1,17 +1,38 @@
 use std::{env, path::PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use gromnie_sign_in::{
-    App, characters::Characters, keys::Keys, logins::Logins, oauth::Atproto, router, servers,
+    App,
+    characters::Characters,
+    keys::Keys,
+    logins::Logins,
+    oauth::Atproto,
+    registering::MAX_CHALLENGES,
+    router,
+    servers::{self, Servers},
     sessions::Sessions,
 };
-use tokio::{net::TcpListener, signal::unix};
+use tokio::{net::TcpListener, signal::unix, sync::Semaphore};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let host = env::var("PUBLIC_HOST").context("PUBLIC_HOST isn't set")?;
     let port = env::var("PORT").unwrap_or_else(|_| "5000".into());
     let data = PathBuf::from(env::var_os("DATA_DIR").context("DATA_DIR isn't set")?);
+
+    let servers = servers::read(include_str!("../servers.json"))?;
+    let servers = Servers::open(&data.join("servers.db"), servers)?;
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {}
+        // The service can be running.
+        ["remove-server", id] => {
+            ensure!(servers.remove(id)?, "there's no server with the ID {id}");
+            println!("removed {id}");
+            return Ok(());
+        }
+        _ => bail!("usage: gromnie-sign-in [remove-server ID]"),
+    }
 
     let keys = Keys::open(&data.join("keys.json"))?;
     println!("the public key for tickets is {}", keys.tickets.public());
@@ -20,7 +41,9 @@ async fn main() -> Result<()> {
         metadata: sign_in.metadata()?,
         sign_in,
         host,
-        servers: servers::read(include_str!("../servers.json"))?,
+        servers,
+        allow_private: env::var_os("ALLOW_PRIVATE_SERVERS").is_some(),
+        challenges: Semaphore::new(MAX_CHALLENGES),
         ticket_key: keys.tickets,
         logins: Logins::default(),
         sessions: Sessions::open(&data.join("sessions.db"))?,

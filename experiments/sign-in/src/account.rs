@@ -97,7 +97,7 @@ pub async fn show<S: SignIn>(
             private: grant.map(|it| it.private),
             private_left,
             characters: &all,
-            servers: &app.servers,
+            servers: &app.servers.all_even_unlisted()?,
             unsaved: shown.unsaved,
             undeleted: shown.undeleted,
         }))
@@ -123,12 +123,13 @@ pub async fn character<S: SignIn>(
         let Some(it) = found.filter(|it| !it.is_old) else {
             return Ok(None);
         };
-        anyhow::Ok(it.sheet()?.map(|sheet| (it.snapshot, sheet)))
+        let name = app.servers.find_even_unlisted(&server)?.map(|it| it.name);
+        let name = name.unwrap_or_else(|| server.clone());
+        anyhow::Ok(it.sheet()?.map(|sheet| (it.snapshot, sheet, name)))
     };
     match find() {
-        Ok(Some((snapshot, sheet))) => {
-            let name = pages::server_name(&app.servers, &server);
-            Html(pages::character(name, &sheet, None, &day(snapshot))).into_response()
+        Ok(Some((snapshot, sheet, name))) => {
+            Html(pages::character(&name, &sheet, None, &day(snapshot))).into_response()
         }
         Ok(None) => error(StatusCode::NOT_FOUND, "There's no sheet of that character."),
         Err(err) => broken_page("show a character", &err),

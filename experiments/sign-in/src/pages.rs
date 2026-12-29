@@ -123,7 +123,12 @@ fn path(parts: &[&str]) -> String {
     escape(url.path())
 }
 
-pub fn server(server: &Server, numbers: &Numbers, characters: &[(String, u32)]) -> String {
+pub fn server(
+    server: &Server,
+    did: &str,
+    numbers: &Numbers,
+    characters: &[(String, u32)],
+) -> String {
     let row = |(name, level): &(String, u32)| {
         let link = path(&[&server.id, "characters", name]);
         let name = escape(name);
@@ -143,22 +148,23 @@ pub fn server(server: &Server, numbers: &Numbers, characters: &[(String, u32)]) 
     let heard = numbers.heard.as_ref().map_or(String::new(), |day| {
         format!("<p>It last reported on {day}.</p>\n")
     });
-    let (host, port) = (escape(&server.host), server.port);
+    let (host, port, did) = (escape(&server.host), server.port, escape(did));
     let body = format!(
-        "<p><code>{host}:{port}</code></p>\n<p>{numbers}</p>\n{heard}\
+        "<p><code>{host}:{port}</code></p>\n<p><small><code>{did}</code></small></p>\n\
+         <p>{numbers}</p>\n{heard}\
          <h2>Public characters</h2>\n{first}{list}\n<p><a href=\"/\">All servers</a></p>"
     );
     page(&escape(&server.name), &body)
 }
 
-pub fn home(servers: &[(&Server, Numbers)], key: &str) -> String {
+pub fn home(servers: &[(Server, Numbers)], key: &str) -> String {
     let servers: String = servers
         .iter()
         .map(|(server, numbers)| {
-            let (id, name) = (escape(&server.id), escape(&server.name));
-            let link = path(&[&server.id]);
+            let (host, name) = (escape(&server.host), escape(&server.name));
+            let (link, port) = (path(&[&server.id]), server.port);
             format!(
-                "<li><a href=\"{link}\">{name}</a> (<code>{id}</code>)<br>\
+                "<li><a href=\"{link}\">{name}</a> (<code>{host}:{port}</code>)<br>\
                  <small>{numbers}</small></li>\n"
             )
         })
@@ -175,7 +181,7 @@ pub fn home(servers: &[(&Server, Numbers)], key: &str) -> String {
     page("Asheron's Call sign-in", &body)
 }
 
-pub fn server_name<'a>(servers: &'a [Server], id: &'a str) -> &'a str {
+fn server_name<'a>(servers: &'a [Server], id: &'a str) -> &'a str {
     let server = servers.iter().find(|it| it.id == id);
     server.map_or(id, |it| &it.name)
 }
@@ -407,6 +413,7 @@ mod tests {
             host: "a".into(),
             port: 1,
             record_key: None,
+            is_built_in: true,
         };
         let listed = [("Ann".into(), 2), ("Bob".into(), 1)];
         for (characters, is_cut) in [(2, false), (3, true)] {
@@ -415,7 +422,7 @@ mod tests {
                 characters,
                 heard: None,
             };
-            let page = server(&here, &numbers, &listed);
+            let page = server(&here, "did:web:a", &numbers, &listed);
             assert_eq!(page.contains("the first 2"), is_cut, "{page}");
             assert!(page.contains("1 account,"), "{page}");
         }

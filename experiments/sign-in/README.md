@@ -43,8 +43,10 @@ link and code, and get in as them once they sign in.
 
 With the session, launchers get tickets without the browser:
 
-- `POST /ticket` with `{"server": ID, "account": NAME, "create": false}` returns
-  `{"ticket", "server": {"id", "name", "host", "port"}}`. The ticket works for 2 minutes. With
+- `POST /ticket` with `{"server": SERVER, "account": NAME, "create": false}` returns
+  `{"ticket", "server": {"did", "id", "name", "host", "port"}}`. `SERVER` is a DID or its last part,
+  or the address, such as `play.example.org:9000`. The port can be left out if there's only one
+  server at that host. The ticket works for 2 minutes. With
   `true`, it creates the account. A status of 401 means that the player has to sign in again.
 - `DELETE /session` logs out.
 
@@ -61,11 +63,45 @@ page.
 
 ## Servers
 
-They're in [`servers.json`](servers.json). To add one, choose an ID that nobody else has, such as
-its address, and deploy again. Its operator starts it with that ID as `--ticket-server`, and with
-the public key from the site as `--ticket-key`.
+Anyone can list theirs. What identifies a server is its key, and the site gives it a DID, such as
+`did:web:ac.treestats.net:servers:k3v9x2m7q4w8p5ta`. That never changes. The name does if its
+operator wants, and is only for people to read. Tickets for the server have the DID in them, and so
+do the sheets that it sends.
 
-All servers share the key, but a ticket only counts on the server that it names.
+No server can pass for another:
+
+- Only whoever has its key can change what's listed, or send sheets for it.
+- An address belongs to one server. To get one, a server has to be there: the site sends random
+  bytes to that UDP port, and the server signs them. If there was another server at that address, it's
+  not listed anymore, since that one isn't there now. It keeps its DID, and is listed again once it
+  registers with another address.
+- A name also belongs to one server. Capitals and spaces make no difference. Names can still
+  look alike, so the site always shows the address too.
+- A server can only send sheets of players who got a ticket for it here at least once. Otherwise,
+  it could make up characters of anyone. The site doesn't tell the server if it ignored one.
+
+The site doesn't check who runs a server, or what it does. If an operator loses the key, they
+register again, as a new server.
+
+gromnie-server can't register itself yet: `gromnie-server setup` comes next. `POST /servers` takes a
+[registration](../../crates/gromnie-server-sheets/src/registration.rs): the
+name, address and time, signed with the key. It returns `{"did", "ticket_key", "page"}`, or
+`{"error"}` with what to tell the operator. To change the name or address, send another one with the
+same key. The site only asks the server again if the address is new. It has to be a public IPv4
+address, or a name for one. To try this on one computer, set `ALLOW_PRIVATE_SERVERS`.
+
+To take a server off the list, remove it by the last part of its DID:
+
+```bash
+docker exec ac-sign-in.web.1 /gromnie-sign-in remove-server ID
+```
+
+Nothing stops it from registering again.
+
+[`servers.json`](servers.json) has the ones that come with the site. Their tickets have the ID
+from there instead of a DID. They can't be changed or replaced by a registration.
+
+All servers share the ticket key, but a ticket only counts on the server that it names.
 
 ## Character sheets
 
@@ -140,6 +176,10 @@ starts, and each operator needs the new public key.
 **Sessions** are in `sessions.db` there: the DID, a hash of what the launcher has, and when it was last
 used. If that's lost, everyone has to sign in again. Deleting it signs everyone out. `visits.db`
 is the same for browsers.
+
+**Servers** that registered are in `servers.db` there, and who got a ticket for which. **Keep a copy of it:** if it's lost, they get
+new DIDs when they register again. Until then, nobody can log in there
+with a ticket. Sheets from before still name the old DID, and nobody can check those anymore.
 
 **Characters** are in `characters.db` there: what players chose, the newest sheets, also the
 private ones, and what lets the service write their records. Together with the private keys,

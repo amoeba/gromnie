@@ -10,7 +10,7 @@ pub struct Key(pub(crate) KeyData);
 
 /// The public key, as in a DID document's `publicKeyMultibase`.
 #[derive(Clone)]
-pub struct PublicKey(KeyData);
+pub struct PublicKey(pub(crate) KeyData);
 
 impl Key {
     pub fn generate() -> Result<Self, String> {

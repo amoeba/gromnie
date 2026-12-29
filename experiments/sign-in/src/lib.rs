@@ -22,6 +22,8 @@ pub mod logins;
 pub mod oauth;
 mod pages;
 mod publishing;
+mod reach;
+pub mod registering;
 pub mod servers;
 pub mod sessions;
 
@@ -39,12 +41,13 @@ use axum::{
 use gromnie_server_core::tickets::{Ticket, TicketKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use crate::{
     characters::Characters,
     logins::{Logins, Player, Request, Started},
     oauth::{SignIn, Signed},
-    servers::Server,
+    servers::{Server, Servers},
     sessions::Sessions,
 };
 
@@ -62,7 +65,11 @@ pub struct App<S: SignIn> {
     /// The public name of this service.
     pub host: String,
     pub sign_in: S,
-    pub servers: Vec<Server>,
+    pub servers: Servers,
+    /// Whether servers can also have private addresses, for trying this on one computer.
+    pub allow_private: bool,
+    /// How many servers can be asked at once if they're at their addresses.
+    pub challenges: Semaphore,
     pub ticket_key: TicketKey,
     /// What `/client-metadata.json` says.
     pub metadata: Value,
@@ -79,7 +86,10 @@ pub(crate) type Shared<S> = State<Arc<App<S>>>;
 pub fn router<S: SignIn>(app: App<S>) -> Router {
     Router::new()
         .route("/", get(home::<S>))
-        .route("/servers", get(servers::<S>))
+        .route(
+            "/servers",
+            get(servers::<S>).post(registering::register::<S>),
+        )
         .route("/servers/{server}", get(server::<S>))
         .route("/servers/{server}/did.json", get(publishing::document::<S>))
         .route(
@@ -145,8 +155,11 @@ fn numbers<S: SignIn>(app: &App<S>, server: &Server) -> Result<pages::Numbers> {
 }
 
 async fn home<S: SignIn>(State(app): Shared<S>) -> Response {
-    let servers = app.servers.iter();
-    let servers: Result<Vec<_>> = servers.map(|it| Ok((it, numbers(&app, it)?))).collect();
+    let servers = app.servers.all().and_then(|servers| {
+        let servers = servers.into_iter();
+        let numbered = servers.map(|it| numbers(&app, &it).map(|numbers| (it, numbers)));
+        numbered.collect::<Result<Vec<_>>>()
+    });
     match servers {
         Ok(servers) => Html(pages::home(&servers, &app.ticket_key.public())).into_response(),
         Err(err) => broken_page("list the servers", &err),
@@ -155,12 +168,16 @@ async fn home<S: SignIn>(State(app): Shared<S>) -> Response {
 
 /// A page about a server, with its public characters.
 async fn server<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Response {
-    let Some(server) = app.servers.iter().find(|it| it.id == id) else {
-        return error(StatusCode::NOT_FOUND, "There's no such server here.");
+    let server = match app.servers.find(&id) {
+        Ok(Some(server)) => server,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "There's no such server here."),
+        Err(err) => return broken_page("find a server", &err),
     };
     let page = || {
         let characters = app.characters.list_public(&id, MAX_LISTED)?;
-        anyhow::Ok(pages::server(server, &numbers(&app, server)?, &characters))
+        let numbers = numbers(&app, &server)?;
+        let did = server.did(&app.host);
+        anyhow::Ok(pages::server(&server, &did, &numbers, &characters))
     };
     match page() {
         Ok(page) => Html(page).into_response(),
@@ -168,8 +185,29 @@ async fn server<S: SignIn>(State(app): Shared<S>, Path(id): Path<String>) -> Res
     }
 }
 
-async fn servers<S: SignIn>(State(app): Shared<S>) -> Json<Vec<Server>> {
-    Json(app.servers.clone())
+async fn servers<S: SignIn>(State(app): Shared<S>) -> Response {
+    match app.servers.all() {
+        Ok(servers) => {
+            let listed = servers.iter().map(|it| Listed::new(it, &app.host));
+            Json(listed.collect::<Vec<_>>()).into_response()
+        }
+        Err(err) => broken("list the servers", &err),
+    }
+}
+
+/// A server as programs see it.
+#[derive(Serialize)]
+pub(crate) struct Listed<'a> {
+    did: String,
+    #[serde(flatten)]
+    server: &'a Server,
+}
+
+impl<'a> Listed<'a> {
+    pub(crate) fn new(server: &'a Server, host: &str) -> Self {
+        let did = server.did(host);
+        Self { did, server }
+    }
 }
 
 async fn metadata<S: SignIn>(State(app): Shared<S>) -> Json<Value> {
@@ -411,7 +449,7 @@ async fn log_out<S: SignIn>(State(app): Shared<S>, headers: HeaderMap) -> Respon
 
 #[derive(Deserialize)]
 struct Wanted {
-    /// The `id` of a server.
+    /// The DID of a server, its `id` or its address.
     server: String,
     account: String,
     /// Whether to create the account, and not to play on it.
@@ -422,7 +460,7 @@ struct Wanted {
 #[derive(Serialize)]
 struct Given<'a> {
     ticket: String,
-    server: &'a Server,
+    server: Listed<'a>,
 }
 
 async fn ticket<S: SignIn>(
@@ -435,9 +473,10 @@ async fn ticket<S: SignIn>(
         Ok(None) => return refuse(StatusCode::UNAUTHORIZED, "sign in again"),
         Err(err) => return broken("find a session", &err),
     };
-    let mut servers = app.servers.iter();
-    let Some(server) = servers.find(|server| server.id == wanted.server) else {
-        return refuse(StatusCode::NOT_FOUND, "this site doesn't know that server");
+    let server = match app.servers.find_typed(&app.host, &wanted.server) {
+        Ok(Ok(server)) => server,
+        Ok(Err(why)) => return refuse(StatusCode::NOT_FOUND, why),
+        Err(err) => return broken("find a server", &err),
     };
     let account = &wanted.account;
     if account.is_empty() || account.len() > 255 || account.contains(char::is_control) {
@@ -446,14 +485,20 @@ async fn ticket<S: SignIn>(
     let make = || {
         let now = SystemTime::UNIX_EPOCH.elapsed();
         let expires = now.map_err(|err| err.to_string())?.as_secs() + TICKET_SECONDS;
-        let mut ticket = Ticket::new(&server.id, account, &did, expires)?;
+        let mut ticket = Ticket::new(&server.ticket_name(&app.host), account, &did, expires)?;
         if wanted.create {
             ticket = ticket.creating();
         }
         app.ticket_key.sign(&ticket)
     };
+    if let Err(err) = app.servers.add_player(&server, &did) {
+        return broken("keep who plays there", &err);
+    }
     match make() {
-        Ok(ticket) => Json(Given { ticket, server }).into_response(),
+        Ok(ticket) => {
+            let server = Listed::new(&server, &app.host);
+            Json(Given { ticket, server }).into_response()
+        }
         Err(err) => broken("make a ticket", &err),
     }
 }
