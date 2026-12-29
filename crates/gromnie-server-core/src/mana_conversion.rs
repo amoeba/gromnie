@@ -16,6 +16,8 @@ const FIZZLE_COST: u32 = 5;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Cost {
     pub(crate) mana: u32,
+    /// What it costs instead if it turns out later that the spell fizzles.
+    pub(crate) mana_if_fizzled: u32,
     /// How hard it was to make it cheaper, if the easier chance worked. That gives
     /// experience.
     pub(crate) practiced: Option<u32>,
@@ -32,6 +34,7 @@ pub(crate) fn cost(
     let mana = if fizzles { FIZZLE_COST } else { mana };
     let mut cost = Cost {
         mana,
+        mana_if_fizzled: FIZZLE_COST,
         practiced: None,
     };
     let Some(skill) = skill else {
@@ -48,9 +51,10 @@ pub(crate) fn cost(
             }
         }
     }
-    let lowered = (f64::from(mana) * share) as u32;
-    // Nothing gets cheaper than that, but what was free stays free.
-    cost.mana = lowered.max(1).min(mana);
+    // Nothing gets cheaper than 1, but what was free stays free.
+    let lowered = |mana: u32| ((f64::from(mana) * share) as u32).max(1).min(mana);
+    cost.mana = lowered(mana);
+    cost.mana_if_fizzled = lowered(FIZZLE_COST);
     cost
 }
 
@@ -91,6 +95,11 @@ mod tests {
     fn spells_that_fizzle_get_cheaper_too() {
         let fizzled = cost((70, 300), true, Some(10_000), || 0.7);
         assert_eq!((fizzled.mana, fizzled.practiced), (2, Some(175)));
+        // The same if that turns out later.
+        let cast = cost((70, 300), false, Some(10_000), || 0.7);
+        assert_eq!((cast.mana, cast.mana_if_fizzled), (34, 2));
+        let untrained = cost((70, 300), false, None, || unreachable!());
+        assert_eq!((untrained.mana, untrained.mana_if_fizzled), (70, 5));
     }
 
     #[test]

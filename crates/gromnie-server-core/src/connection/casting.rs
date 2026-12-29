@@ -172,6 +172,7 @@ impl Connection {
             boost: boost.unwrap_or(1.0),
             fizzles,
             mana: cost.mana,
+            mana_if_fizzled: cost.mana_if_fizzled,
             effect,
             pose,
             power_ups: spell.power_ups(),
@@ -275,6 +276,7 @@ impl Connection {
             boost: boost.unwrap_or(1.0),
             fizzles: false,
             mana: 0,
+            mana_if_fizzled: cost.mana_if_fizzled,
             effect,
             pose,
             power_ups: Vec::new(),
@@ -396,7 +398,7 @@ impl Connection {
         }
     }
 
-    fn begin_gesture(&mut self, cast: Cast) -> Vec<Vec<u8>> {
+    fn begin_gesture(&mut self, mut cast: Cast) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
         let begun = self.presence.as_ref().map(|it| it.begin_cast(now, &cast));
         let state = match begun {
@@ -406,6 +408,16 @@ impl Connection {
         };
         // The gesture ends a walk that began while the character turned.
         let mut outputs = self.forget_errand();
+        let clash = self.presence.as_ref().and_then(|it| it.clash(now, &cast));
+        if let Some(text) = clash {
+            cast.fizzles = true;
+            // As in ACE, this also goes for the spell of a wand, which then pays for it.
+            match &mut cast.source {
+                Some(source) => source.mana = cast.mana_if_fizzled,
+                None => cast.mana = cast.mana_if_fizzled,
+            }
+            outputs.extend(self.build_typed_textbox_string(text, ChatFragmentType::Magic));
+        }
         if cast.source.is_none() {
             let (id, name) = self.actor_identity();
             outputs.extend(self.build_spell_words(id, &name, &cast.spell.words));

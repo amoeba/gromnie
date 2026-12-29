@@ -322,6 +322,7 @@ mod tests {
                 is_on_own_item: false,
                 worn: None,
                 mana: spell.mana,
+                mana_if_fizzled: 0,
                 spell,
                 effect,
                 pose,

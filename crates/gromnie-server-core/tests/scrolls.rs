@@ -7,8 +7,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ChatFragmentType, CombatMode, Command, GameAction, GameEvent, ItemType, PropertyBool,
-    PropertyString, S2CMessage, SkillId, StanceMode, WeenieError,
+    ChatFragmentType, CombatMode, Command, CreatureType, GameAction, GameEvent, ItemType,
+    PropertyBool, PropertyInt, PropertyString, S2CMessage, SkillId, StanceMode, WeenieError,
 };
 use asheron_rs::gameevents::{
     CommunicationHearDirectSpeech, ItemSetAppraiseInfo, ItemUseDone, MagicUpdateSpell,
@@ -21,6 +21,7 @@ use asheron_rs::types::{ItemProfile, MovementData};
 use common::allegiance::events;
 use common::examining::*;
 use common::items::*;
+use common::looks::object;
 use common::vendors::{buy_from, refused, sell_to};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -270,6 +271,24 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Flame Arc I",
             "Shoots a bolt of flame at the target.  The bolt does 16-30 points of fire damage to the first thing it hits.",
         ),
+        (
+            43310,
+            5349,
+            "Nether Bolt I",
+            "Shoots a bolt of nether at the target. The bolt does 21-52 points of nether damage to the first thing it hits.",
+        ),
+        (
+            43318,
+            5357,
+            "Nether Streak I",
+            "Sends a bolt of nether streaking towards the target. The bolt does 10-27 points of nether damage to the first thing it hits.",
+        ),
+        (
+            43302,
+            5369,
+            "Nether Arc I",
+            "Shoots a bolt of nether at the target. The bolt does 21-52 points of nether damage to the first thing it hits.",
+        ),
     ] {
         let test = Test::new().await;
         let scroll = test.give(class, 1).await;
@@ -517,16 +536,39 @@ fn scrivener(id: u32) -> NpcRecord {
     }
 }
 
-/// In the captures, they had 150 of 150 in all 63 examinations. ACE World has 40.
+/// In the captures, they had 150 of 150 in all 63 examinations, and the one of Void Magic in all
+/// 31. ACE World has 40 for the first two.
 #[tokio::test]
 async fn the_scriveners_outside_have_as_much_health_as_in_retail() {
-    for id in [0x7A9B_301A, 0x7A9B_301B] {
+    for id in [0x7A9B_301A, 0x7A9B_301B, 0x7A9B_3013] {
         let test = Test::with_npcs(vec![scrivener(id)]).await;
         let mut ari = play(&test).await;
         let info = appraise(&mut ari, id).await;
         let creature = info.creature_profile.unwrap();
         assert_eq!((creature.health, creature.health_max), (150, 150), "{id:X}");
     }
+}
+
+/// An Umbraen, but clients were told that he's a Shadow, and has the motions of others. Those are
+/// from all 1,401 times that he appeared, and all 31 examinations.
+#[tokio::test]
+async fn the_scrivener_of_void_magic_is_a_shadow() {
+    const SCRIVENER: u32 = 0x7A9B_3013;
+    let test = Test::with_npcs(vec![scrivener(SCRIVENER)]).await;
+    let mut ari = test.server.log_in("alice").await;
+    let received = ari.enter(test.ari).await;
+    let body = object(&received, SCRIVENER).unwrap().physics_description;
+    let looks = [body.setup_id, body.motion_id, body.sound_id].map(|it| it.unwrap().0);
+    assert_eq!(looks, [0x0200_196F, 0x0900_0001, 0x2000_0001]);
+    let ints = appraise(&mut ari, SCRIVENER).await.int_properties;
+    let expected = [
+        (PropertyInt::CreatureType, CreatureType::Shadow as i32),
+        (PropertyInt::Level, 14),
+        (PropertyInt::Gender, 1),
+        (PropertyInt::HeritageGroup, 5),
+        (PropertyInt::PlayerKillerStatus, 0x10),
+    ];
+    assert_eq!(ints.unwrap().table, expected.into_iter().collect());
 }
 
 /// Their terms, their greeting and the order of their wares are from the captures, where
@@ -566,6 +608,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         (0x7A9B_3018, vec![15271, 6000]),
         (0x7A9B_3015, vec![15270, 2704]),
         (0x7A9B_3017, vec![15268, 2679]),
+        // The one of Void Magic, who has levels I to IV in retail
+        (0x7A9B_3013, vec![43173, 43310, 43302, 43318]),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {

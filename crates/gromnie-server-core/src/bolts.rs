@@ -1,4 +1,4 @@
-//! The bolts that war magic throws: what they look like, how they fly, and what they do.
+//! The bolts that war and void magic throw: what they look like, how they fly, and what they do.
 //! Arrows fly the same way, but fall on theirs.
 //!
 //! Retail servers told clients where a bolt starts and how fast it goes, and then nothing
@@ -7,6 +7,7 @@
 
 use asheron_rs::enums::DamageType;
 
+use crate::combat::NETHER;
 use crate::monsters::Monster;
 use crate::movement::Position;
 
@@ -19,7 +20,8 @@ pub(crate) struct Bolt {
     /// The number of its definition.
     pub(crate) class: u32,
     /// The number of its spell of level I. In the captures, the bolts of the higher levels
-    /// have it too: 18,854 Acid Streams and Shockwaves of all levels on Solclaim.
+    /// have it too: 18,854 Acid Streams and Shockwaves of all levels on Solclaim. Those of nether
+    /// have that of Bael'zharon's Nether Streak or Arc.
     pub(crate) spell: u16,
     pub(crate) name: &'static str,
     /// Without the 0x06000000 that such IDs start with.
@@ -58,9 +60,15 @@ impl Bolt {
 
 const FLAME: [u32; 3] = [0x0200_040D, 0x2000_0037, 0x3400_0005];
 
-/// All bolts, which are the same for each level, a streak and an arc. TODO: The other six of
-/// those two.
-const BOLTS: [Bolt; 9] = [
+const NETHER_LOOKS: [u32; 3] = [0x0200_1A28, 0x2000_00D6, 0x3400_00CC];
+
+/// All bolts, which are the same for each level, and streaks and arcs of flame and nether. TODO:
+/// The other six of those two.
+///
+/// Those of nether are in the captures 1,423, 40 and 46 times, all with the same name, and as
+/// fast as those of flame. ACE World has the object of the streak for the arc, and that of the arc
+/// for the streak.
+const BOLTS: [Bolt; 12] = [
     Bolt::new(1499, 27, "Flame Bolt", DamageType::FIRE, FLAME),
     Bolt {
         scale: Some(0.4),
@@ -125,6 +133,20 @@ const BOLTS: [Bolt; 9] = [
     Bolt {
         flight: ARC,
         ..Bolt::new(20974, 2739, "Flame Bolt", DamageType::FIRE, FLAME)
+    },
+    Bolt {
+        scale: Some(0.5),
+        ..Bolt::new(43230, 5332, "Nether Bolt", NETHER, NETHER_LOOKS)
+    },
+    // Of Nether Streak
+    Bolt {
+        flight: STREAK,
+        ..Bolt::new(43232, 5332, "Nether Bolt", NETHER, NETHER_LOOKS)
+    },
+    // Of Nether Arc
+    Bolt {
+        flight: ARC,
+        ..Bolt::new(43231, 5333, "Nether Bolt", NETHER, NETHER_LOOKS)
     },
 ];
 
@@ -251,6 +273,12 @@ impl Bolt {
                 ["shock", "shocks"],
                 ["jolt", "jolts"],
                 ["blast", "blasts"],
+            ],
+            NETHER => [
+                ["scar", "scars"],
+                ["twist", "twists"],
+                ["wither", "withers"],
+                ["eradicate", "eradicates"],
             ],
             _ => [
                 ["graze", "grazes"],

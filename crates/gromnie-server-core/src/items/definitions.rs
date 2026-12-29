@@ -2601,6 +2601,17 @@ pub(crate) fn temporary() -> Vec<Definition> {
             14,
             "A foci used to cast spells from the School of the Arm.",
         ),
+        // What it looks like is from 105 captured ones, and the text from ACE World.
+        Definition {
+            icon_overlay: Some(0x6E7A),
+            ..focus(
+                43173,
+                "Foci of Shadow",
+                0x1F64,
+                13,
+                "A foci used to cast spells from the School of the Shadow.",
+            )
+        },
         // These two are for buying a house: see `houses`.
         Definition {
             kind: ItemType::MISC.bits(),
@@ -3163,6 +3174,30 @@ pub(crate) fn temporary() -> Vec<Definition> {
             2739,
             "Flame Arc I",
             "Shoots a bolt of flame at the target.  The bolt does 16-30 points of fire damage to the first thing it hits.",
+        ),
+        scroll(
+            43310,
+            "Scroll of Nether Bolt",
+            0x6E71,
+            5349,
+            "Nether Bolt I",
+            "Shoots a bolt of nether at the target. The bolt does 21-52 points of nether damage to the first thing it hits.",
+        ),
+        scroll(
+            43318,
+            "Scroll of Nether Streak",
+            0x6E71,
+            5357,
+            "Nether Streak I",
+            "Sends a bolt of nether streaking towards the target. The bolt does 10-27 points of nether damage to the first thing it hits.",
+        ),
+        scroll(
+            43302,
+            "Scroll of Nether Arc",
+            0x6E71,
+            5369,
+            "Nether Arc I",
+            "Shoots a bolt of nether at the target. The bolt does 21-52 points of nether damage to the first thing it hits.",
         ),
         scroll(
             1639,

@@ -220,6 +220,15 @@ pub(crate) const CREATURE: [u32; 7] = [
     3725,  // Scroll of Magic Yield Other
 ];
 
+/// For the Scrivener of Void Magic, who had levels I to IV of eight spells, and III and IV of
+/// Nether Blast.
+pub(crate) const VOID: [u32; 4] = [
+    43173, // Foci of Shadow
+    43310, // Scroll of Nether Bolt
+    43302, // Scroll of Nether Arc
+    43318, // Scroll of Nether Streak
+];
+
 /// For the Journeyman Scrivener of Item Magic.
 pub(crate) const ITEM: [u32; 9] = [
     15269, // Foci of Artifice

@@ -228,7 +228,7 @@ const BLOOD_DRINKER: u16 = 35;
 /// Impenetrability II, which makes an item's armor better while someone wears it.
 const IMPENETRABILITY: u16 = 1482;
 /// How many of the spells in `temporary` a new character can know. They come first.
-const STARTING: u32 = 19;
+const STARTING: u32 = 22;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -579,7 +579,10 @@ impl Spellbook {
 /// They're what new characters on retail servers knew who had trained one of these
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
-/// Item Enchantment and Void Magic had some too. Those without a `place` aren't among them:
+/// Those of Void Magic are from four new characters, two of whom had specialized it.
+/// TODO: They also had Destructive Curse I, Corrosion I and Corruption I before the first of these,
+/// and those who specialized it Festering Curse I and Weakening Curse I after it.
+/// Item Enchantment had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
 /// items have the others, but players can cast Focus Self II too. Flame Bolt, Focus Self and
@@ -590,11 +593,11 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 101] {
+pub fn temporary() -> [SpellRecord; 104] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
-        WarMagic as War,
+        VoidMagic as Void, WarMagic as War,
     };
     let mut place = 0;
     [
@@ -617,6 +620,9 @@ pub fn temporary() -> [SpellRecord; 101] {
         (17, "Invulnerability Other I", Creature, Trained),
         (1445, "Willpower Self I", Creature, Specialized),
         (653, "Mana Conversion Mastery Self I", Creature, Specialized),
+        (5349, "Nether Bolt I", Void, Trained),
+        (5357, "Nether Streak I", Void, Specialized),
+        (5369, "Nether Arc I", Void, Specialized),
         (BLOOD_DRINKER, "Aura of Blood Drinker Self I", Item, Trained),
         (1177, "Revitalize Self I", Life, Trained),
         (1278, "Health to Mana Self I", Life, Trained),
@@ -736,7 +742,8 @@ pub fn temporary() -> [SpellRecord; 101] {
 /// 0.9.296, and fits the client's texts. The times are medians from the captures: 16
 /// casts of Harm Other I, 250 of Drain Health Other I and 3 of Heal Self I that nothing
 /// else followed at once. Those of the bolts are from 76 of level I, which nobody cast as a
-/// streak or an arc in the captures, those of
+/// streak or an arc of War Magic in the captures. Those of Void Magic have the same gesture, and
+/// 790 requests for Nether Bolt I and 89 for Nether Streak I fit that. Those of
 /// Invulnerability Self I, Focus Self I and Willpower Self I from 30 other spells of level I
 /// on the caster, and those of
 /// Imperil Other I from about 200 spells with the same gesture. The auras for weapons and wands have the
@@ -809,6 +816,11 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         most: 31,
         bolt,
         ..spell
+    };
+    let nether = |bolt, words: &str, spell| SpellRecord {
+        least: 21,
+        most: 52,
+        ..throwing(bolt, words, spell)
     };
     // The scarab of a level, and how likely spells of it use up a component.
     let of_level = |level, spell| {
@@ -1686,6 +1698,16 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             most: 30,
             ..throwing(20974, "Zojak Quaguz", spell)
         },
+        5349 => nether(43230, "Zojak Ves", spell),
+        5357 => SpellRecord {
+            mana: 10,
+            quick: 1,
+            least: 10,
+            most: 27,
+            ..nether(43232, "Jevak Ves", spell)
+        },
+        // Nobody cast this level in the captures. The words are what the client's formula says.
+        5369 => nether(43231, "Zojak Ves", spell),
         1237 => SpellRecord {
             effect: DrainHealth as u32,
             mana: 10,
@@ -2003,7 +2025,7 @@ mod tests {
         let mut ids: Vec<u16> = quick.map(|it| it.id).collect();
         ids.sort_unstable();
         let expected = [
-            18, 20, 24, 165, 1421, 1422, 1423, 1424, 1425, 1426, 1445, 1796, 2067, 4305,
+            18, 20, 24, 165, 1421, 1422, 1423, 1424, 1425, 1426, 1445, 1796, 2067, 4305, 5357,
         ];
         assert_eq!(ids, expected);
     }

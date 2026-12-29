@@ -140,13 +140,12 @@ const LEAD_SCARAB: u32 = 691;
 const TRAINING_WAND: u32 = 12748;
 
 /// The class of each school's focus, as in ACE's `Player_Spells.cs`.
-///
-/// TODO: Void Magic, whose focus is the Foci of Shadow.
-const FOCI: [(SkillId, u32); 4] = [
+const FOCI: [(SkillId, u32); 5] = [
     (SkillId::CreatureEnchantment, 15268),
     (SkillId::ItemEnchantment, 15269),
     (SkillId::LifeMagic, 15270),
     (SkillId::WarMagic, 15271),
+    (SkillId::VoidMagic, 43173),
 ];
 
 impl Scarab {

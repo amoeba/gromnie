@@ -68,14 +68,16 @@ const FOCI_OF_ENCHANTMENT: u32 = 15268;
 const FOCI_OF_ARTIFICE: u32 = 15269;
 const FOCI_OF_VERDANCY: u32 = 15270;
 const FOCI_OF_STRIFE: u32 = 15271;
+const FOCI_OF_SHADOW: u32 = 43173;
 /// What it takes for all spells here.
-const COMPONENTS: [(u32, u32); 8] = [
+const COMPONENTS: [(u32, u32); 9] = [
     (LEAD_SCARAB, 5),
     (PRISMATIC_TAPER, 25),
     (FOCI_OF_ENCHANTMENT, 1),
     (FOCI_OF_ARTIFICE, 1),
     (FOCI_OF_VERDANCY, 1),
     (FOCI_OF_STRIFE, 1),
+    (FOCI_OF_SHADOW, 1),
     (COPPER_SCARAB, 5),
     (SILVER_SCARAB, 5),
 ];
@@ -114,6 +116,9 @@ const FORCE_BOLT: u32 = 86;
 const WHIRLING_BLADE: u32 = 92;
 const FLAME_STREAK: u32 = 1796;
 const FLAME_ARC: u32 = 2739;
+const NETHER_BOLT: u32 = 5349;
+const NETHER_STREAK: u32 = 5357;
+const NETHER_ARC: u32 = 5369;
 const HEAL_OTHER: u32 = 5;
 const INVULNERABILITY_OTHER: u32 = 17;
 const ARMOR_OTHER: u32 = 23;
@@ -585,6 +590,20 @@ fn wizard() -> CharacterStats {
     {
         assert!(stats.spells.learn(spell as u16));
     }
+    stats
+}
+
+/// The same, who also trained Void Magic. That takes a few levels.
+fn warlock() -> CharacterStats {
+    let mut stats = wizard();
+    stats.gain_experience(1_000_000);
+    let void_magic = skills::info(SkillId::VoidMagic as u32).unwrap();
+    let price = void_magic.training_cost;
+    stats.train_skill(void_magic, price, 1).unwrap();
+    for spell in [NETHER_BOLT, NETHER_STREAK, NETHER_ARC] {
+        assert!(stats.spells.learn(spell as u16));
+    }
+    stats.vitals[2].current = 900;
     stats
 }
 
@@ -3161,7 +3180,7 @@ struct Thrown {
     hits: &'static str,
 }
 
-const THROWN: [Thrown; 8] = [
+const THROWN: [Thrown; 11] = [
     Thrown {
         spell: FLAME_BOLT,
         words: "Zojak Quaguz",
@@ -3234,6 +3253,33 @@ const THROWN: [Thrown; 8] = [
         states: [0x0002_8F48, 0x0012_8774],
         hits: "singe Drudge Skulker for | points with Flame Arc I.",
     },
+    Thrown {
+        spell: NETHER_BOLT,
+        words: "Zojak Ves",
+        looks: [43230, 0x0200_1A28, 0x2000_00D6, 0x3400_00CC],
+        object: "Nether Bolt",
+        scale: Some(0.5),
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "scar Drudge Skulker for | points with Nether Bolt I.",
+    },
+    Thrown {
+        spell: NETHER_STREAK,
+        words: "Jevak Ves",
+        looks: [43232, 0x0200_1A28, 0x2000_00D6, 0x3400_00CC],
+        object: "Nether Bolt",
+        scale: None,
+        states: [0x0002_8B48, 0x0012_8374],
+        hits: "scar Drudge Skulker for | points with Nether Streak I.",
+    },
+    Thrown {
+        spell: NETHER_ARC,
+        words: "Zojak Ves",
+        looks: [43231, 0x0200_1A28, 0x2000_00D6, 0x3400_00CC],
+        object: "Nether Bolt",
+        scale: None,
+        states: [0x0002_8F48, 0x0012_8774],
+        hits: "scar Drudge Skulker for | points with Nether Arc I.",
+    },
 ];
 
 #[tokio::test]
@@ -3242,7 +3288,7 @@ async fn every_bolt_looks_like_retails_and_hurts() {
         health: 10_000, // So that any damage is little
         ..far_dummy()
     };
-    let mut mage = Mage::ready(wizard(), std::slice::from_ref(&monster)).await;
+    let mut mage = Mage::ready(warlock(), std::slice::from_ref(&monster)).await;
     for thrown in THROWN {
         let begins = mage.cast(thrown.spell, monster.id).await;
         let words = Words(mage.me, thrown.words.into());
@@ -3258,7 +3304,13 @@ async fn every_bolt_looks_like_retails_and_hurts() {
         let body = object.physics_description;
         let about = object.weenie_description;
         assert_eq!(about.name, thrown.object);
-        assert_eq!(about.spell_id, Some(SpellId(thrown.spell as u16)));
+        let spell = match thrown.spell {
+            // Those of nether have another one.
+            NETHER_BOLT | NETHER_STREAK => 5332,
+            NETHER_ARC => 5333,
+            spell => spell as u16,
+        };
+        assert_eq!(about.spell_id, Some(SpellId(spell)));
         let looks = [
             about.weenie_class_id.0,
             body.setup_id.unwrap().0,
@@ -3413,6 +3465,170 @@ async fn streaks_are_faster_and_arcs_start_higher() {
     let [arc, arc_height] = start_of(FLAME_ARC).await;
     assert!((arc / bolt - 40.0 / 15.0).abs() < 0.001, "{arc} {bolt}");
     assert!((arc_height - 1.835).abs() < 0.001, "{arc_height}");
+}
+
+/// How a spell that's thrown begins and ends. It has to hit, so the target can't resist.
+async fn throw(mage: &mut Mage, spell: u32, target: u32) -> (Vec<Answer>, Vec<Answer>) {
+    let begins = mage.cast(spell, target).await;
+    let mut told = Vec::new();
+    while !told.contains(&Done(WeenieError::None)) {
+        told.extend(answers(&mage.ari.wake().await));
+    }
+    (begins, told)
+}
+
+/// In ACE, it's within 3 to 5 seconds: `GetCastingPreCheckStatus` in `Player_Magic.cs`.
+#[tokio::test]
+async fn war_and_void_magic_get_in_each_others_way() {
+    let monster = MonsterRecord {
+        health: 100_000,
+        ..far_dummy()
+    };
+    let fizzled = Error(WeenieError::YourSpellFizzled);
+    for (first, second, text) in [
+        (
+            FLAME_BOLT,
+            NETHER_BOLT,
+            "The Elemental energies permeating your blood cause this Void magic to fail.",
+        ),
+        (
+            NETHER_BOLT,
+            FLAME_BOLT,
+            "The Nether energies permeating your blood cause this War magic to fail.",
+        ),
+    ] {
+        let mut mage = Mage::ready(warlock(), std::slice::from_ref(&monster)).await;
+        let (_, told) = throw(&mut mage, first, monster.id).await;
+        assert!(!told.contains(&fizzled), "{told:?}");
+        // The same school goes on as before.
+        let (begins, told) = throw(&mut mage, first, monster.id).await;
+        assert!(matches!(begins[0], Words(..)), "{begins:?}");
+        assert!(!told.contains(&fizzled), "{told:?}");
+
+        let mana = |told: &[Answer]| {
+            told.iter().rev().find_map(|it| match it {
+                Vital(CurVitalId::CurrentMana, mana) => Some(*mana),
+                _ => None,
+            })
+        };
+        let before = mana(&told).unwrap();
+        let (begins, told) = throw(&mut mage, second, monster.id).await;
+        assert_eq!(begins[0], Says(MAGIC, text.into()), "{begins:?}");
+        assert!(matches!(begins[1], Words(..)), "{begins:?}");
+        assert!(told.contains(&fizzled), "{told:?}");
+        assert!(!told.iter().any(|it| matches!(it, Flies(_))), "{told:?}");
+        // What a spell costs that fizzles
+        assert_eq!(mana(&told), Some(before - 5));
+
+        // That one didn't work, so it's still about the one before it, and 5 seconds are enough.
+        mage.pass(5);
+        let (begins, told) = throw(&mut mage, second, monster.id).await;
+        assert!(matches!(begins[0], Words(..)), "{begins:?}");
+        assert!(!told.contains(&fizzled), "{told:?}");
+    }
+}
+
+/// As for other spells that fizzle, which got cheaper in the captures.
+#[tokio::test]
+async fn mana_conversion_helps_when_war_and_void_magic_get_in_each_others_way() {
+    let monster = MonsterRecord {
+        health: 100_000,
+        ..far_dummy()
+    };
+    let mut stats = warlock();
+    let mana_conversion = skills::info(SkillId::ManaConversion as u32).unwrap();
+    let price = mana_conversion.training_cost;
+    stats.gain_experience(100_000_000);
+    stats.train_skill(mana_conversion, price, 1).unwrap();
+    // Enough for both chances to work
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 60_000;
+    }
+    let mut mage = Mage::ready(stats, std::slice::from_ref(&monster)).await;
+    let mana = |told: &[Answer]| {
+        told.iter().find_map(|it| match it {
+            Vital(CurVitalId::CurrentMana, mana) => Some(*mana),
+            _ => None,
+        })
+    };
+    let (_, told) = throw(&mut mage, FLAME_BOLT, monster.id).await;
+    let before = mana(&told).unwrap();
+    let (_, told) = throw(&mut mage, NETHER_BOLT, monster.id).await;
+    assert!(told.contains(&Error(WeenieError::YourSpellFizzled)));
+    let spent = before - mana(&told).unwrap();
+    assert!((1..5).contains(&spent), "{spent}");
+}
+
+/// As in ACE, only the last spell that worked counts, whatever its school.
+#[tokio::test]
+async fn another_school_in_between_lets_void_magic_work_at_once() {
+    let monster = MonsterRecord {
+        health: 100_000,
+        ..far_dummy()
+    };
+    let mut mage = Mage::ready(warlock(), std::slice::from_ref(&monster)).await;
+    throw(&mut mage, FLAME_BOLT, monster.id).await;
+    mage.cast(HEAL_SELF, mage.me).await;
+    mage.ari.wake().await;
+    mage.ari.wake().await;
+    let (begins, told) = throw(&mut mage, NETHER_BOLT, monster.id).await;
+    assert!(matches!(begins[0], Words(..)), "{begins:?}");
+    assert!(told.iter().any(|it| matches!(it, Flies(_))), "{told:?}");
+}
+
+/// As in ACE, a spell doesn't count if its target is gone, or is a player whom the caster can't
+/// harm.
+#[tokio::test]
+async fn war_magic_that_did_not_work_does_not_get_in_the_way() {
+    let monster = MonsterRecord {
+        health: 100_000,
+        ..far_dummy()
+    };
+    for is_gone in [true, false] {
+        let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+        let mage = Mage::with(warlock(), store, &COMPONENTS).await;
+        let (mut mage, mut bo, id) = mage.meet_bo(healthy(400), false).await;
+        mage.cast(FLAME_BOLT, id).await;
+        if is_gone {
+            bo.log_off().await;
+        }
+        let mut told = Vec::new();
+        while !told.contains(&Done(WeenieError::None)) {
+            assert!(mage.ari.conn.wakes_in().is_some(), "{told:?}");
+            told.extend(answers(&mage.ari.wake().await));
+        }
+        assert!(!told.contains(&Error(WeenieError::YourSpellFizzled)));
+        let flies = told.iter().any(|it| matches!(it, Flies(_)));
+        assert_eq!(flies, !is_gone, "{told:?}");
+
+        let (begins, told) = throw(&mut mage, NETHER_BOLT, monster.id).await;
+        assert!(matches!(begins[0], Words(..)), "{begins:?}");
+        assert!(told.iter().any(|it| matches!(it, Flies(_))), "{told:?}");
+    }
+}
+
+/// In ACE World, none of the monsters here has a resistance to nether, so that against blunt
+/// weapons doesn't count for it.
+#[tokio::test]
+async fn monsters_have_nothing_against_nether() {
+    let monster = MonsterRecord {
+        bludgeon_resistance: 0.0,
+        fire_resistance: 1.0,
+        health: 1_000_000,
+        ..far_dummy()
+    };
+    let mut taken = Vec::new();
+    for spell in [FLAME_BOLT, NETHER_BOLT] {
+        let store = MemoryStore::new().with_spells(spells(|spell| {
+            spell.loss = 0.0;
+            (spell.least, spell.most) = (100, 100);
+        }));
+        let store = store.with_monsters(vec![monster.clone()]);
+        let mut mage = Mage::with(warlock(), store, &COMPONENTS).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        taken.push(strike(&mut mage, spell, monster.id).await);
+    }
+    assert!(taken[0] >= 100 && taken[0] == taken[1], "{taken:?}");
 }
 
 #[tokio::test]
@@ -6856,6 +7072,56 @@ async fn a_staff_casts_a_spell_of_its_own() {
     };
     assert!(told.iter().any(arrives), "{told:?}");
     assert_eq!(mage.use_staff(monster.id).await, gesture);
+}
+
+/// As in ACE, War and Void Magic also get in each other's way if one of them is from a wand. The
+/// wand pays for its spell that fizzles, and the character for their own.
+#[tokio::test]
+async fn the_spell_of_a_staff_gets_in_the_way_of_void_magic() {
+    let monster = MonsterRecord {
+        health: 100_000,
+        ..far_dummy()
+    };
+    let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+    let mut stats = warlock();
+    stats.attributes[4].innate = 400;
+    let mut mage = Mage::with_staff(stats, store, 520).await;
+    for (class, count) in COMPONENTS {
+        mage.test.give(class, count).await;
+    }
+    let fizzled = Error(WeenieError::YourSpellFizzled);
+    mage.use_staff(monster.id).await;
+    let mut told = Vec::new();
+    while !told.contains(&Done(WeenieError::None)) {
+        told.extend(answers(&mage.ari.wake().await));
+    }
+    assert!(!told.contains(&fizzled), "{told:?}");
+    let left = mana_of(&mut mage.ari, mage.wand).await;
+
+    let (begins, told) = throw(&mut mage, NETHER_BOLT, monster.id).await;
+    let text = "The Elemental energies permeating your blood cause this Void magic to fail.";
+    assert_eq!(begins[0], Says(MAGIC, text.into()), "{begins:?}");
+    assert!(told.contains(&fizzled), "{told:?}");
+    assert_eq!(mana_of(&mut mage.ari, mage.wand).await, left);
+
+    mage.pass(5);
+    let (_, told) = throw(&mut mage, NETHER_BOLT, monster.id).await;
+    assert!(!told.contains(&fizzled), "{told:?}");
+    let left = mana_of(&mut mage.ari, mage.wand).await;
+    let text = "The Nether energies permeating your blood cause this War magic to fail.";
+    let begins = [
+        Says(MAGIC, text.into()),
+        Gesture(mage.me, Command::UseMagicStaff),
+    ];
+    assert_eq!(mage.use_staff(monster.id).await, begins);
+    let mut told = Vec::new();
+    while !told.contains(&Done(WeenieError::None)) {
+        told.extend(answers(&mage.ari.wake().await));
+    }
+    assert!(told.contains(&fizzled), "{told:?}");
+    let is_own = |it: &Answer| matches!(it, Vital(CurVitalId::CurrentMana, _));
+    assert!(!told.iter().any(is_own), "{told:?}");
+    assert_eq!(mana_of(&mut mage.ari, mage.wand).await, left - 5);
 }
 
 /// What the staff lost is stored, and it goes on using mana from there.

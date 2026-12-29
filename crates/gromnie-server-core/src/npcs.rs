@@ -79,6 +79,8 @@ pub(crate) struct Npc {
     pub(crate) name: String,
     pub(crate) template: String,
     pub(crate) setup: CharacterSetup,
+    /// Whether `setup` has its heritage and gender from the record, which has none for some.
+    pub(crate) has_heritage: bool,
     pub(crate) level: u32,
     pub(crate) health: u32,
     pub(crate) greeting: String,
@@ -121,6 +123,7 @@ impl NpcRecord {
             name: self.name,
             template: self.template,
             setup: CharacterSetup::from_raw(self.heritage, self.gender),
+            has_heritage: self.heritage != 0,
             level: self.level,
             health: self.health,
             greeting: self.greeting,
@@ -157,10 +160,15 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// 1,401 times and were examined 264 times, apart from their classes, which are those of ACE World
 /// at the same places. Three didn't always look the same way, and have the most common one.
 ///
+/// The Scrivener of Void Magic stands on the ground floor, and has levels I to IV in retail. All
+/// about them is from the captures, where they appeared 1,401 times and were examined 31 times,
+/// apart from their class, which is that of ACE World. They looked this way 877 times, and two
+/// others the rest.
+///
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 23] {
+pub fn temporary() -> [NpcRecord; 24] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -534,6 +542,22 @@ pub fn temporary() -> [NpcRecord; 23] {
         ])),
         ..item_and_war.clone()
     };
+    let scrivener_of_void = NpcRecord {
+        id: 0x7A9B_3013,
+        class: 43354,
+        name: "Scrivener of Void Magic".into(),
+        heritage: 5, // Umbraen
+        gender: 1,
+        cell: 0xA9B3_0103,
+        x: 177.444,
+        y: 79.747,
+        z: 116.005,
+        qw: 0.9974,
+        qz: -0.0722,
+        looks: npc_looks::scrivener_of_void(),
+        shop: Some(vendors::scrivener(&vendors::VOID)),
+        ..item_and_war.clone()
+    };
     let novedion = NpcRecord {
         id: 0x7A9B_404E,
         class: 9423,
@@ -598,6 +622,7 @@ pub fn temporary() -> [NpcRecord; 23] {
         scrivener_of_war,
         scrivener_of_life,
         scrivener_of_creature,
+        scrivener_of_void,
         novedion,
         cindrue,
     ]

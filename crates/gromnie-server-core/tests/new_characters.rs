@@ -129,6 +129,12 @@ async fn new_mages_start_with_what_their_spells_need() {
     );
     let expected = [(SCARAB, 5), (WAND, 1), (15270, 1), (15271, 1), (TAPER, 25)];
     assert_eq!(two.await, expected);
+    let void = extra(
+        HeritageGroup::Aluvian,
+        &[(SkillId::VoidMagic as u32, TRAINED)],
+    );
+    let expected = [(SCARAB, 5), (WAND, 1), (TAPER, 25), (43173, 1)];
+    assert_eq!(void.await, expected);
 }
 
 #[tokio::test]
