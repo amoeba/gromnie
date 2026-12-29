@@ -641,12 +641,12 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 }
 
 /// The scrolls of levels II to VIII: their class, their spell, its power, their value, the name of
-/// the spell and its points.
+/// the spell and its points, or which tie it's about.
 ///
 /// All of that is from the captures. Vendors sold those up to level VI, and players found the
 /// others. Only the text of the last bolt is the client's, as nobody examined that scroll.
 #[rustfmt::skip]
-const HARDER: [(u32, u16, u32, u32, &str, &str); 20] = [
+const HARDER: [(u32, u16, u32, u32, &str, &str); 24] = [
     (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
     (5999, 82, 100, 20, "Flame Bolt III", "42-84"),
     (6000, 83, 150, 100, "Flame Bolt IV", "52-105"),
@@ -667,6 +667,10 @@ const HARDER: [(u32, u16, u32, u32, &str, &str); 20] = [
     (2705, 1326, 225, 200, "Imperil Other V", "150"),
     (2706, 1327, 275, 1000, "Imperil Other VI", "200"),
     (20246, 2074, 325, 2000, "Gossamer Flesh", "225"),
+    (2905, 158, 225, 200, "Summon Primary Portal II", "Primary"),
+    (2906, 1637, 250, 1000, "Summon Primary Portal III", "Primary"),
+    (20623, 2649, 225, 200, "Summon Secondary Portal II", "Secondary"),
+    (20624, 2650, 250, 1000, "Summon Secondary Portal III", "Secondary"),
 ];
 
 #[tokio::test]
@@ -681,6 +685,9 @@ async fn harder_scrolls_say_what_they_teach() {
             }
             81..=85 | 2128 | 4439 => format!(
                 "Shoots a bolt of flame at the target.  The bolt does {points} points of fire damage to the first thing it hits."
+            ),
+            158 | 1637 | 2649 | 2650 => format!(
+                "Summons a portal that goes to the destination of the caster's linked portal, set with {points} Portal Tie."
             ),
             _ => format!("Increases the caster's Focus by {points} points."),
         };

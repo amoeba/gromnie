@@ -495,7 +495,7 @@ impl Spellbook {
 /// what those of level III take. Those that summon portals take what others of level IV take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 72] {
+pub fn temporary() -> [SpellRecord; 76] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -575,6 +575,10 @@ pub fn temporary() -> [SpellRecord; 72] {
         (1327, "Imperil Other VI", Life, Trained),
         (2074, "Gossamer Flesh", Life, Trained),
         (4312, "Incantation of Imperil Other", Life, Trained),
+        (158, "Summon Primary Portal II", Item, Trained),
+        (1637, "Summon Primary Portal III", Item, Trained),
+        (2649, "Summon Secondary Portal II", Item, Trained),
+        (2650, "Summon Secondary Portal III", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -876,17 +880,22 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         recovers: 1.09,
         ..traveling(effect, words, spell)
     };
-    // TODO: Level II (158 and 2649) takes 90 mana, scarab 5 and a power of 225 and lasts 180
-    // seconds, and level III (1637 and 2650) takes 110 mana, scarab 6 and a power of 250 and
-    // lasts 300. The components are used up more easily at level III: `loss` is 1. The words
-    // are the same.
-    let summoning = |effect, words, spell| SpellRecord {
-        mana: 70,
-        loss: 0.5,
-        scarab: 4,
-        power: 200,
-        lasts: 60,
-        ..recalling(effect, words, spell)
+    // Everything about the higher levels is in the client's table too. The captures have 48 casts
+    // of level II and 70 of level III, with the same words and gesture as level I.
+    let summoning = |level, effect, words, spell| {
+        let [mana, power, scarab, lasts] = match level {
+            1 => [70, 200, 4, 60],
+            2 => [90, 225, 5, 180],
+            _ => [110, 250, 6, 300],
+        };
+        SpellRecord {
+            mana,
+            loss: if level < 3 { 0.5 } else { 1.0 },
+            scarab,
+            power,
+            lasts,
+            ..recalling(effect, words, spell)
+        }
     };
     let like = |id| SpellRecord {
         id: spell.id,
@@ -1178,8 +1187,12 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         2646 => tying(TieSecondPortal, "Quavosh Thiril", spell),
         48 => recalling(RecallFirstPortal, "Shurov Thiloi", spell),
         2647 => recalling(RecallSecondPortal, "Shurov Thiril", spell),
-        157 => summoning(SummonFirstPortal, "Roiga Thiloi", spell),
-        2648 => summoning(SummonSecondPortal, "Roiga Thiril", spell),
+        157 => summoning(1, SummonFirstPortal, "Roiga Thiloi", spell),
+        158 => summoning(2, SummonFirstPortal, "Roiga Thiloi", spell),
+        1637 => summoning(3, SummonFirstPortal, "Roiga Thiloi", spell),
+        2648 => summoning(1, SummonSecondPortal, "Roiga Thiril", spell),
+        2649 => summoning(2, SummonSecondPortal, "Roiga Thiril", spell),
+        2650 => summoning(3, SummonSecondPortal, "Roiga Thiril", spell),
         2645 => recalling(RecallLastPortal, "Shurov Thipaj", spell),
         27 => flame_bolt(spell),
         81 => second(flame_bolt(spell)),
