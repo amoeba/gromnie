@@ -306,7 +306,7 @@ impl Presence {
             let by = self.character;
             state.show_fight(&here, None, &Fight::Sound { by, sound });
         }
-        let flying = shot.and_then(|shot| state.launch(now, &here, Load::Arrow(shot)));
+        let flying = shot.and_then(|shot| state.launch(now, &here, Load::Arrow(shot)).pop());
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return;
         };

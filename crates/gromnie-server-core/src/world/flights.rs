@@ -12,7 +12,7 @@ use super::fights::{Fight, MAX_WAITING, is_due};
 use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
-use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, path};
+use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, volley};
 use crate::combat::{NETHER, splatter};
 use crate::enchantments::Standing;
 use crate::items::{Definition, LAST_ITEM_ID};
@@ -29,6 +29,9 @@ const FIRST_ID: u32 = LAST_ITEM_ID + 1;
 const IDS: u32 = FIRST_HELD_ID - FIRST_ID;
 /// Then come those of what monsters hold.
 pub(super) const FIRST_HELD_ID: u32 = 0xFF00_0000;
+
+/// The target of a bolt that won't hit anyone.
+const NOBODY: u32 = 0;
 
 /// Something that flies.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,7 +73,7 @@ enum Stage {
 }
 
 /// A player or a monster who throws a bolt, and what they need for that.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Throw {
     pub(super) by: u32,
     pub(super) target: u32,
@@ -135,6 +138,14 @@ impl Load {
         }
     }
 
+    /// How many fly at once.
+    fn count(&self) -> u32 {
+        match self {
+            Self::Bolt(throw) => throw.spell.bolts,
+            Self::Arrow(_) => 1,
+        }
+    }
+
     fn ballistics(&self) -> Ballistics {
         match self {
             Self::Bolt(throw) => throw.bolt.flight,
@@ -173,20 +184,65 @@ impl Flights {
 
 impl State {
     /// Send something to a player or a living monster, and show that to everyone near,
-    /// apart from whoever does it. `None` if the target isn't there.
-    pub(super) fn launch(&mut self, now: f64, here: &Position, load: Load) -> Option<Flying> {
+    /// apart from whoever does it. That's several bolts for some spells. The first flies to the
+    /// target, and the others hit whoever is in their way now, if anyone is. Nothing if the target
+    /// isn't there.
+    pub(super) fn launch(&mut self, now: f64, here: &Position, load: Load) -> Vec<Flying> {
         let by = load.by();
-        let target = self.target(now, load.target(), load.kind())?;
+        let Some(target) = self.target(now, load.target(), load.kind()) else {
+            return Vec::new();
+        };
+        let mut ways = volley(
+            load.count(),
+            here,
+            self.build_of(by),
+            &target.place,
+            target.height,
+            load.ballistics(),
+        )
+        .into_iter();
+        let first = ways.next();
+        let mut others = Vec::new();
+        if let Load::Bolt(throw) = &load {
+            for mut path in ways {
+                let met = self.first_met(by, &path, load.ballistics().gravity);
+                let target = met.map_or(NOBODY, |(id, _)| id);
+                path.lasts = met.map_or(path.lasts, |(_, time)| time);
+                let throw = Throw {
+                    target,
+                    ..throw.clone()
+                };
+                others.push((path, Load::Bolt(throw)));
+            }
+        }
+        let first = first.map(|path| (path, load));
+        let all = first.into_iter().chain(others);
+        all.map(|(path, load)| self.let_fly(now, here, path, load))
+            .collect()
+    }
+
+    /// Whom a bolt meets first of those that `by` can harm, and after how many seconds. It flies
+    /// through everyone else.
+    fn first_met(&self, by: u32, path: &Path, gravity: f64) -> Option<(u32, f64)> {
+        let players = self.sessions.iter();
+        let players = players.map(|(id, it)| (*id, *it.body.position(), HUMAN));
+        let monsters = self.monsters.all().map(|it| &it.monster);
+        let monsters = monsters.map(|it| (it.id, it.position, Build::of(it)));
+        let met = players.chain(monsters).filter_map(|(id, there, build)| {
+            let is_near = path.start.can_see(&there, true);
+            let time = path.meets(&there, build, gravity).filter(|_| is_near)?;
+            self.may_attack(by, id).ok()?;
+            Some((id, time))
+        });
+        met.min_by(|one, other| one.1.total_cmp(&other.1).then(one.0.cmp(&other.0)))
+    }
+
+    fn let_fly(&mut self, now: f64, here: &Position, path: Path, load: Load) -> Flying {
+        let by = load.by();
         let flying = Flying {
             id: FIRST_ID + self.flights.count % IDS,
             missile: load.missile(),
-            path: path(
-                here,
-                self.build_of(by),
-                &target.place,
-                target.height,
-                load.ballistics(),
-            ),
+            path,
         };
         self.flights.count = self.flights.count.wrapping_add(1);
         let mut watchers = vec![by];
@@ -204,7 +260,7 @@ impl State {
             stage: Stage::Flies(now + flying.path.lasts),
             watchers,
         });
-        Some(flying)
+        flying
     }
 
     /// Have those hit that arrived, and take away the bolts that did a while ago.
@@ -449,7 +505,7 @@ mod tests {
             boost: 1.0,
         };
         let here = *state.sessions[&1].body.position();
-        state.launch(0.0, &here, Load::Bolt(throw)).unwrap();
+        assert_eq!(state.launch(0.0, &here, Load::Bolt(throw)).len(), 1);
         state.teleport(0.1, 2, place);
         drop(state);
         players[1].finish_loading(0.2);
@@ -537,7 +593,7 @@ mod tests {
             boost: 1.5,
         };
         let here = *state.sessions[&1].body.position();
-        state.launch(0.0, &here, Load::Bolt(throw)).unwrap();
+        assert_eq!(state.launch(0.0, &here, Load::Bolt(throw)).len(), 1);
         drop(state);
         assert!(players[0].go_on_with_bolts(5.0));
         assert_eq!(players[1].next_hit(5.0), None);

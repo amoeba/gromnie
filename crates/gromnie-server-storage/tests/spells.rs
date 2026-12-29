@@ -42,7 +42,7 @@ async fn spells(store: &dyn Store) -> Vec<SpellRecord> {
 #[tokio::test]
 async fn every_store_has_the_temporary_spells() {
     let memory = spells(&MemoryStore::new()).await;
-    assert_eq!(memory.len(), 107);
+    assert_eq!(memory.len(), 108);
     assert_eq!(spells(&SqliteStore::in_memory().unwrap()).await, memory);
 }
 
@@ -56,7 +56,7 @@ async fn the_operator_can_replace_and_add_spells() {
             "UPDATE spells SET name = 'It''s mine', place = 0, temporary = 0 WHERE id = 27;
              UPDATE spells SET name = 'This one is not' WHERE id = 86;
              INSERT INTO spells
-                 VALUES (4000, 'Mine too', 32, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);",
+                 VALUES (4000, 'Mine too', 32, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);",
         )
         .unwrap();
     drop(world);
@@ -96,6 +96,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE spells SET loss = 1.5",
         "UPDATE spells SET scarab = -1",
         "UPDATE spells SET quick = 2",
+        "UPDATE spells SET bolts = 6",
         "UPDATE spells SET lands = -1",
         "UPDATE spells SET recovers = 11",
         "UPDATE spells SET category = 65536",

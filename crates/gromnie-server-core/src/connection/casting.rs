@@ -809,7 +809,10 @@ impl Connection {
             Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
             // `land_cast` has these.
             Landing::Protects | Landing::HarmsItem(_) => Vec::new(),
-            Landing::Launched(flying) => self.build_launch(flying),
+            Landing::Launched(all) => {
+                let launches = all.iter().flat_map(|it| self.build_launch(it));
+                launches.collect()
+            }
             Landing::Resisted(_) | Landing::ItemResisted(..) => {
                 let item = landing.seen_on(cast.target);
                 self.build_sound_of(item, Sound::ResistSpell, 1.0)

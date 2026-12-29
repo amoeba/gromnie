@@ -290,6 +290,12 @@ async fn scrolls_teach_spells_that_nobody_starts_with() {
             "Sends a bolt of corrosion towards the target. The bolt does 76 points of damage over 15 seconds.",
         ),
         (
+            43294,
+            5395,
+            "Corruption I",
+            "Sends 3 bolts of corruption outward from the caster. Each bolt does 56 points of damage over 30 seconds.",
+        ),
+        (
             43318,
             5357,
             "Nether Streak I",
@@ -621,7 +627,10 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         (0x7A9B_3015, vec![15270, 2704]),
         (0x7A9B_3017, vec![15268, 2679]),
         // The one of Void Magic, who has levels I to IV in retail
-        (0x7A9B_3013, vec![43173, 43310, 43302, 43318, 43286, 43320]),
+        (
+            0x7A9B_3013,
+            vec![43173, 43310, 43302, 43318, 43286, 43294, 43320],
+        ),
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {

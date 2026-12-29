@@ -352,6 +352,15 @@ impl Position {
         self
     }
 
+    /// The same place, but facing this many degrees more to the right.
+    pub(crate) fn turned(mut self, degrees: f64) -> Self {
+        let half = -degrees.to_radians() / 2.0;
+        let [w, z] = self.heading.map(f64::from);
+        let (cos, sin) = (half.cos(), half.sin());
+        self.heading = [w * cos - z * sin, w * sin + z * cos].map(|it| it as f32);
+        self
+    }
+
     /// Whether `other` is to the right of where this faces, and whether it's in
     /// front.
     pub(crate) fn side_of(&self, other: &Self) -> [bool; 2] {

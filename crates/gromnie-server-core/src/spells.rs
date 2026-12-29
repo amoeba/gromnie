@@ -98,6 +98,8 @@ pub struct SpellRecord {
     pub returns: f32,
     /// If it throws a bolt: the number of the bolt's definition.
     pub bolt: u32,
+    /// How many of them it throws, if that's more than one: see `bolts::volley`.
+    pub bolts: u32,
     /// If it lasts: which spells don't work at the same time, as in `SpellCategory`.
     pub category: u16,
     /// For how many seconds.
@@ -227,11 +229,13 @@ const LONGEST: i32 = 10;
 /// How far away the target of any spell can be, in meters: ACE's
 /// `MaxRadarRange_Outdoors`.
 const FARTHEST: i32 = 75;
+/// How many bolts a spell can throw at once. Corruption VII and VIII had as many in the captures.
+const MOST_BOLTS: u32 = 5;
 const BLOOD_DRINKER: u16 = 35;
 /// Impenetrability II, which makes an item's armor better while someone wears it.
 const IMPENETRABILITY: u16 = 1482;
 /// How many of the spells in `temporary` a new character can know. They come first.
-const STARTING: u32 = 24;
+const STARTING: u32 = 25;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -599,8 +603,8 @@ impl Spellbook {
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
 /// Those of Void Magic are from four new characters, two of whom had specialized it.
-/// TODO: They also had Corruption I after Corrosion I, and those who specialized it Festering
-/// Curse I and Weakening Curse I after Nether Bolt I.
+/// TODO: Those who specialized it also had Festering Curse I and Weakening Curse I after Nether
+/// Bolt I.
 /// Item Enchantment had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
@@ -612,7 +616,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 107] {
+pub fn temporary() -> [SpellRecord; 108] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -641,6 +645,7 @@ pub fn temporary() -> [SpellRecord; 107] {
         (653, "Mana Conversion Mastery Self I", Creature, Specialized),
         (5339, "Destructive Curse I", Void, Trained),
         (5387, "Corrosion I", Void, Trained),
+        (5395, "Corruption I", Void, Trained),
         (5349, "Nether Bolt I", Void, Trained),
         (5357, "Nether Streak I", Void, Specialized),
         (5369, "Nether Arc I", Void, Specialized),
@@ -1761,6 +1766,19 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 19.0,
             ..throwing(43344, "Zojak Bor", spell)
         },
+        // As many points and bolts as in ACE World. The captures show 5 bolts of levels VII and VIII.
+        5395 => SpellRecord {
+            mana: 10,
+            least: 0,
+            most: 0,
+            bolts: 3,
+            category: SpellCategory::NetherDamageOverTimeRaising3 as u16,
+            lasts: 30,
+            stat: whole_points.bits(),
+            stat_key: PropertyInt::NetherOverTime as u32,
+            points: 8.0,
+            ..throwing(43344, "Jevak Bor", spell)
+        },
         5349 => nether(43230, "Zojak Ves", spell),
         5357 => SpellRecord {
             mana: 10,
@@ -1801,7 +1819,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 35] = [
+const COLUMNS: [(&str, Column); 36] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -1841,6 +1859,7 @@ const COLUMNS: [(&str, Column); 35] = [
     ("share", Column::Real(0, 1)),
     ("returns", Column::Real(0, 10)),
     ("bolt", ANY),
+    ("bolts", Column::Number(0, MOST_BOLTS)),
     ("category", Column::Number(0, u16::MAX as u32)),
     ("lasts", Column::Number(0, MAX_LASTS)),
     ("stat", ANY),
@@ -1854,7 +1873,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -1883,6 +1902,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.share,
             spell.returns,
             spell.bolt,
+            spell.bolts,
             spell.category,
             spell.lasts,
             spell.stat,

@@ -23,6 +23,7 @@ use crate::experience::ATTRIBUTES_COUNT;
 use crate::regeneration::BEAT;
 use crate::skills::{MAGIC_DEFENSE, STRENGTH};
 use crate::spells::SpellRecord;
+use crate::store::{FIRST_CHARACTER_ID, LAST_CHARACTER_ID};
 
 /// What an enchantment changes, as in `StatMod`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -274,11 +275,24 @@ impl Enchantment {
     /// The same for a curse, which has to know the exact age.
     pub(crate) fn curse(spell: &SpellRecord, caster: u32, age: f64) -> Self {
         let (begun, early) = whole(age);
-        Self {
+        let mut curse = Self {
             early,
             ..Self::cast(spell, caster, begun)
+        };
+        if (FIRST_CHARACTER_ID..=LAST_CHARACTER_ID).contains(&caster) {
+            curse.change.points *= Self::MASTERY;
         }
+        curse
     }
+
+    /// What a player's curse has more, whatever the spell is.
+    ///
+    /// In the captures, all 7 Destructive Curses I and III that players cast had just this, such as
+    /// 8.4 instead of 8 points, and all 34 curses of players had at least this. The 7,700 of monsters
+    /// had other factors, and none of them this one. ACE says that it's the
+    /// mastery of a weapon, which every player had with any of them at the end of retail
+    /// (`GetHeritageBonus` in `Player_Skills.cs`).
+    const MASTERY: f32 = 1.05;
 
     /// How long the character will have been played when it's over, in seconds. A curse has its
     /// last tick then, or the first one after that.
@@ -814,6 +828,14 @@ mod tests {
             points: power as f32,
             ..spell
         }
+    }
+
+    #[test]
+    fn curses_of_players_are_stronger_than_those_of_monsters() {
+        let spell = temporary().into_iter().find(|it| it.id == 5339).unwrap();
+        let points = |caster| Enchantment::curse(&spell, caster, 0.0).change.points;
+        assert_eq!(points(FIRST_CHARACTER_ID), 8.4);
+        assert_eq!(points(0x7A9B_4001), 8.0);
     }
 
     #[test]
