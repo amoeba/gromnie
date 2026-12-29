@@ -437,6 +437,18 @@ impl Inventory {
             .filter(move |item| item.container == container)
     }
 
+    /// Where an item is among those in the same pack, as the client counts: packs and what
+    /// takes the place of one apart from everything else. `None` if it's worn.
+    pub(crate) fn position(&self, item: &Item) -> Option<Position> {
+        if item.container == WORN {
+            return None;
+        }
+        let is_pack = item.stack.takes_pack_slot();
+        self.contents(item.container)
+            .filter(|other| other.stack.takes_pack_slot() == is_pack)
+            .position(|other| other.id == item.id)
+    }
+
     fn get(&self, id: u32) -> Result<&Item, Refusal> {
         let mut items = self.items.iter();
         items.find(|item| item.id == id).ok_or(Refusal::NotCarried)

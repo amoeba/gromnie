@@ -20,6 +20,7 @@ pub(crate) mod mana;
 pub mod moves;
 pub mod own;
 pub mod placements;
+pub(crate) mod requirements;
 pub(crate) mod starting;
 pub mod store;
 

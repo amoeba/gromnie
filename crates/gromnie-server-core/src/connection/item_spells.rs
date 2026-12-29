@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use asheron_rs::enums::{ChatFragmentType, GameEvent, SkillId, Sound, WeenieError};
+use asheron_rs::enums::{
+    ChatFragmentType, GameEvent, SkillId, Sound, WeenieError, WeenieErrorWithString,
+};
 use asheron_rs::gameevents::{MagicDispelEnchantment, MagicUpdateEnchantment};
 
 use super::Connection;
@@ -40,19 +42,36 @@ impl WatchedMana {
     }
 }
 
+/// Why the spells of an item don't work.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Trouble {
+    Error(WeenieError),
+    /// The character isn't good enough at the skill with this name.
+    Unskilled(&'static str),
+}
+
 /// Whether the spells of an item can work for this character, or why not. `None` if it has
-/// none.
-fn check(stack: &Stack, stats: &CharacterStats) -> Option<Result<(), WeenieError>> {
+/// none. That Arcane Lore comes first is from ACE (`CheckUseRequirements` in
+/// `WorldObject_Use.cs`).
+fn check(stack: &Stack, stats: &CharacterStats) -> Option<Result<(), Trouble>> {
     let (mana, _) = stack.mana()?;
     if stack.definition.spells().is_empty() {
         return None;
     }
     let lore = skills::info(SkillId::ArcaneLore as u32);
     let lore = lore.map_or(0, |skill| stats.untrained_level(skill));
-    Some(if lore < stack.definition.difficulty.unwrap_or(0) {
-        Err(WeenieError::YourArcaneLoreIsTooLowToUseMagic)
+    let definition = &stack.definition;
+    let other = definition.magic_skill.zip(definition.magic_skill_level);
+    let other = other.and_then(|(skill, least)| Some((skills::info(skill)?, least)));
+    let unskilled = other.filter(|(skill, least)| stats.untrained_level(skill) < *least);
+    Some(if lore < definition.difficulty.unwrap_or(0) {
+        Err(Trouble::Error(
+            WeenieError::YourArcaneLoreIsTooLowToUseMagic,
+        ))
+    } else if let Some((skill, _)) = unskilled {
+        Err(Trouble::Unskilled(skill.name))
     } else if mana == 0 {
-        Err(WeenieError::ItemDoesntHaveEnoughMana)
+        Err(Trouble::Error(WeenieError::ItemDoesntHaveEnoughMana))
     } else {
         Ok(())
     })
@@ -61,7 +80,7 @@ fn check(stack: &Stack, stats: &CharacterStats) -> Option<Result<(), WeenieError
 /// An item as it is once someone put it on, and whether its spells work then.
 pub(super) struct PutOn {
     pub(super) stack: Stack,
-    pub(super) works: Result<(), WeenieError>,
+    pub(super) works: Result<(), Trouble>,
 }
 
 impl PutOn {
@@ -82,6 +101,17 @@ impl PutOn {
 }
 
 impl Connection {
+    /// Tell the player why the spells of an item don't work.
+    pub(super) fn build_trouble(&mut self, trouble: Trouble) -> Vec<Vec<u8>> {
+        match trouble {
+            Trouble::Error(error) => self.build_error(error),
+            Trouble::Unskilled(skill) => {
+                let error = WeenieErrorWithString::YourIsTooLowToUseItemMagic;
+                self.build_error_about(error, skill)
+            }
+        }
+    }
+
     /// The spells of an item that someone wears. `None` if they don't work.
     pub(super) async fn item_spells(
         &self,
