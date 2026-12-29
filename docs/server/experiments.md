@@ -102,8 +102,9 @@ Decided by the maintainer on 2026-12-28: one service for many servers, and alemb
 launcher for now.
 
 Tried on 2026-12-28 with a test account and a real browser: signing in, the way back to alembic,
-and gromnie-server taking the ticket, which had 190 characters. The launch itself ran without
-the game client.
+and gromnie-server taking the ticket, which had 190 characters. The real client then showed the
+character screen, on a server without passwords. When someone else signed in for the same
+account, it said that the name is taken, and isn't linked to their identity.
 
 Missing before real players use it:
 
