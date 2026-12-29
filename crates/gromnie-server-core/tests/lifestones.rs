@@ -450,3 +450,29 @@ async fn whoever_is_somewhere_else_by_the_end_does_not_recall() {
         assert_eq!(told(&ari.player.wake().await), [end]);
     }
 }
+
+/// In the captures of players who stayed in sight, others mostly got the new place no later
+/// than that they're hidden. Nothing removed them.
+#[tokio::test]
+async fn others_hear_where_someone_recalls_to_before_they_are_hidden() {
+    let town = Town::new();
+    let (mut ari, _) = town.visit("Ari", [84.0, 57.0, 94.005], 9).await;
+    let (mut bo, _) = town.visit("Bo", [90.0, 60.0, 94.005], 10).await;
+    ari.player.pushed();
+    bo.player.pushed();
+    ari.act(RECALL, &[]).await;
+    assert_eq!(whereabouts(&bo.player.pushed(), ari.id), []);
+    ari.player.wake().await;
+    let arrives = Whereabouts::At(HOLTBURG, START, 1);
+    let seen = whereabouts(&bo.player.pushed(), ari.id);
+    assert_eq!(seen, [arrives, Whereabouts::Hidden(true)]);
+    // They don't have to move to show there.
+    town.server.wait(8);
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    ari.act(loaded, &[]).await;
+    let seen = whereabouts(&bo.player.pushed(), ari.id);
+    assert_eq!(seen, [Whereabouts::Hidden(false)]);
+    town.server.wait(20);
+    town.server.world.expire(town.server.now());
+    assert_eq!(whereabouts(&bo.player.pushed(), ari.id), []);
+}

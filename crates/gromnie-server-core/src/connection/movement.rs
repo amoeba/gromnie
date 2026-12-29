@@ -643,8 +643,14 @@ impl Connection {
         } = changes;
         let mut outputs = Vec::new();
         let jump = state.jump.filter(|_| jump);
-        if let Some(visibility) = visibility {
-            outputs.extend(self.build_visibility(id, visibility));
+        // Someone who was teleported within sight is only hidden after the position. In the
+        // captures, that mostly came first, and ACE sends it first, too.
+        let (hides, shows) = (
+            visibility.filter(|it| it.hidden),
+            visibility.filter(|it| !it.hidden),
+        );
+        if let Some(shows) = shows {
+            outputs.extend(self.build_visibility(id, shows));
         }
         if position {
             // The client works out the rest of the jump from its start.
@@ -654,6 +660,9 @@ impl Connection {
                 ..state
             };
             outputs.extend(self.build_position(id, &state));
+        }
+        if let Some(hides) = hides {
+            outputs.extend(self.build_visibility(id, hides));
         }
         if let Some(jump) = jump {
             // According to ACE, a jump out of a run looks wrong unless the

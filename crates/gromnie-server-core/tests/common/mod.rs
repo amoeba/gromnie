@@ -1169,3 +1169,34 @@ pub fn finish_soon<T>(future: impl Future<Output = T>) -> T {
     }
     panic!("it still waits");
 }
+
+/// What a client is told about where someone is, and whether they're there and hidden.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Whereabouts {
+    Appears,
+    Gone,
+    Hidden(bool),
+    /// The cell, the place in it, and how often they were teleported.
+    At(u32, [f32; 3], u16),
+}
+
+pub fn whereabouts(received: &[Received], id: u32) -> Vec<Whereabouts> {
+    let about = |(_, payload): &&Received| payload.starts_with(&id.to_le_bytes());
+    let one = |(opcode, payload): &Received| {
+        let word = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().unwrap());
+        Some(match *opcode {
+            CREATE_OBJECT => Whereabouts::Appears,
+            DELETE_OBJECT => Whereabouts::Gone,
+            // SetState, with PhysicsState::HIDDEN
+            0xF74B => Whereabouts::Hidden(word(4) & 0x4000 != 0),
+            // PositionEvent: the ID, the flags, the cell, the place, the rotation, and the
+            // numbers of the instance, the position and the teleport
+            0xF748 => {
+                let place = [12, 16, 20].map(|at| f32::from_bits(word(at)));
+                Whereabouts::At(word(8), place, word(44) as u16)
+            }
+            _ => return None,
+        })
+    };
+    received.iter().filter(about).filter_map(one).collect()
+}

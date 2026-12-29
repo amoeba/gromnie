@@ -10,8 +10,8 @@ use asheron_rs::enums::Sound;
 use asheron_rs::messages::s2c::{EffectsPlayScriptType, EffectsSoundEvent, ItemSetState};
 use asheron_rs::readers::ACDataType;
 use common::{
-    CREATE_OBJECT, DELETE_OBJECT, LOG_OFF, Player, Received, Server, game_action, message, opcodes,
-    packet, train,
+    CREATE_OBJECT, DELETE_OBJECT, LOG_OFF, Player, Received, Server, Whereabouts, game_action,
+    message, opcodes, packet, train, whereabouts,
 };
 use gromnie_server_core::experience::CharacterStats;
 
@@ -201,7 +201,8 @@ async fn every_recall_hides_the_player_until_it_has_loaded() {
         assert_eq!(effects(&received), [State(id, HIDDEN)]);
         assert_eq!(state_numbers(&received), [2]);
         let received = watcher.pushed();
-        assert_eq!(opcodes(&received)[..2], [SET_STATE, POSITION]);
+        // Others hear of the place first, also as in the captures.
+        assert_eq!(opcodes(&received)[..2], [POSITION, SET_STATE]);
         assert_eq!(effects(&received), [State(id, HIDDEN)]);
 
         let received = act(&mut player, LOGIN_COMPLETE, &[]).await;
@@ -410,7 +411,12 @@ async fn walking_away_shows_a_hidden_player() {
     watcher.pushed();
     let received = go_east(&server, &mut player, 50, 50, 0).await;
     assert_eq!(effects(&received), [State(id, VISIBLE)]);
-    assert_eq!(effects(&watcher.pushed()), [State(id, VISIBLE)]);
+    // They're there again before they go anywhere.
+    let seen = whereabouts(&watcher.pushed(), id);
+    assert!(
+        matches!(seen[..], [Whereabouts::Hidden(false), Whereabouts::At(..)]),
+        "{seen:?}"
+    );
 }
 
 #[tokio::test]

@@ -391,3 +391,29 @@ async fn removing_a_guest_removes_everyone_with_that_name() {
     let guests: Vec<_> = houses[0].access.guests.keys().collect();
     assert_eq!(guests, [&2]);
 }
+
+/// In this order, like for every teleport within sight.
+#[tokio::test]
+async fn others_hear_where_a_booted_guest_goes_before_they_are_hidden() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    let mut cy = settlement.visitor("Cy", ROAD).await;
+    ari.act_on(ADD, "Bo").await;
+    bo.act(LOADED, &[]).await;
+    walk_in(&mut bo, &settlement).await;
+    ari.pushed();
+    cy.pushed();
+    let own = ari.act_on(BOOT, "Bo").await;
+    let received = [own, ari.pushed()].concat();
+    let arrives = Whereabouts::At(EXIT.0, EXIT.1, 1);
+    for received in [received, cy.pushed()] {
+        let seen = whereabouts(&received, bo.id);
+        assert_eq!(seen, [arrives, Whereabouts::Hidden(true)]);
+    }
+    bo.act(LOADED, &[]).await;
+    for visitor in [&mut ari, &mut cy] {
+        let seen = whereabouts(&visitor.pushed(), bo.id);
+        assert_eq!(seen, [Whereabouts::Hidden(false)]);
+    }
+}
