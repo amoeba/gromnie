@@ -33,7 +33,7 @@ Decided by the maintainer on 2026-12-28:
 | Prototype | A program outside the server signs in and writes one signed profile. A second one finds and checks it. It also shows if an OAuth crate works in a Worker | Done: [both work](#prototype). OAuth crates were only compiled for a Worker, not run in one |
 | Tickets in the server | gromnie-server takes [signed tickets](#signed-tickets), if the operator turns them on | Done. The maintainer brought optional linking into scope on 2026-12-28 |
 | Accounts linked to DIDs | Tickets say who someone is, and the server knows [whose accounts are whose](#signed-tickets). It can also do without passwords | Done |
-| Sign-in service | Web sign-in, and a ticket for whoever signed in | Next, once it's decided how |
+| Sign-in service | [Web sign-in](#sign-in-service) for many servers, and a ticket for whoever signed in | A basic one runs at `ac.treestats.net` |
 | Public profiles | Publishing for each character, with a preview, and deletion | Needs a decision on scope |
 | Full sheets and copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
@@ -94,6 +94,23 @@ gromnie-server make-ticket --key ticket.key --server localhost --did DID ACCOUNT
 - The format is in [`tickets.rs`](../../crates/gromnie-server-core/src/tickets.rs). The signature
   is Ed25519. With usual names, a ticket has about 200 characters.
 
+### Sign-in service
+
+[`experiments/sign-in`](../../experiments/sign-in) runs at <https://ac.treestats.net>. Players start
+it with `alembic sign-in`, which opens their browser and launches the game when they're done.
+Decided by the maintainer on 2026-12-28: one service for many servers, and alembic's CLI as the
+launcher for now.
+
+Tried on 2026-12-28 with a test account and a real browser: signing in, the way back to alembic,
+and gromnie-server taking the ticket, which had 190 characters. The launch itself ran without
+the game client.
+
+Missing before real players use it:
+
+- DIDs in tickets have to be encrypted, see above.
+- The list of servers is a file, so operators can't add theirs.
+- Nothing limits how often someone can begin a login, apart from how many at once.
+
 ### Prototype
 
 [`experiments/atproto`](../../experiments/atproto) ran against the test PDS on 2026-12-28,
@@ -115,5 +132,4 @@ The prototype uses `atproto-oauth`, which only supports web services that keep a
 own, and doesn't compile for a Worker (0.15.0). `atrium-oauth` (0.3.0), `jacquard-oauth`
 (0.12.2) and `atproto-attestation` (0.15.0), which signs the records, do.
 
-Ideas for later: achievements as records of their own, and a launcher that signs players in
-and gets their ticket.
+An idea for later: achievements as records of their own.
