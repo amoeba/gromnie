@@ -150,6 +150,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Damage modifier of the Light Training Crossbow and the Training Atlatl | 0.8, in 10 and 13 examinations on 5 servers | 1.0 | #455 |
 | Burden of the Light Training Crossbow and the Training Atlatl | 300 and 100, in the same examinations | 850 and 400 | #455 |
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
+| Health of the two scriveners of Item Magic outside the building south of Holtburg | 150: 63 of 63 examinations | 40 | #PR |
 | How often a Small Shadow Child leaves a Dark Speck | 7 of 45 corpses, on 2 servers | 1 of 100 | #555 |
 | What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |

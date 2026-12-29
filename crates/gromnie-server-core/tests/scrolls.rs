@@ -445,6 +445,18 @@ fn scrivener(id: u32) -> NpcRecord {
     }
 }
 
+/// In the captures, they had 150 of 150 in all 63 examinations. ACE World has 40.
+#[tokio::test]
+async fn the_scriveners_outside_have_as_much_health_as_in_retail() {
+    for id in [0x7A9B_301A, 0x7A9B_301B] {
+        let test = Test::with_npcs(vec![scrivener(id)]).await;
+        let mut ari = play(&test).await;
+        let info = appraise(&mut ari, id).await;
+        let creature = info.creature_profile.unwrap();
+        assert_eq!((creature.health, creature.health_max), (150, 150), "{id:X}");
+    }
+}
+
 /// Their terms, their greeting and the order of their wares are from the captures, where
 /// they were used 29 times. Each has the scrolls of all spells that work here.
 #[tokio::test]
