@@ -75,6 +75,9 @@ gromnie-server run
 that's set, and keeps the answers in `config.toml` there. To change something, run it again. For
 scripts, `gromnie-server setup --help` lists the options that answer the questions.
 
+`gromnie-server run --in-memory` tries something without telling the site. If the server should always
+forget everything when it stops, use `setup --in-memory yes`.
+
 What identifies a server is its key, and the site gives it a DID, such as
 `did:web:ac.treestats.net:servers:k3v9x2m7q4w8p5ta`. That never changes. The name does if its
 operator wants, and is only for people to read. Tickets for the server have the DID in them, and so

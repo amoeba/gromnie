@@ -127,7 +127,7 @@ async fn play(server: &TestServer, account: &str) {
 
 /// Set up a server that sends its sheets and reports to the site that this returns, and
 /// start it.
-fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
+fn publishing_with(tag: &str, more: &[&str], run: &[&str]) -> (TestServer, PublicKey, Requests) {
     let site = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", site.local_addr().unwrap());
     // A thread of its own doesn't keep the test from ending.
@@ -157,8 +157,16 @@ fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
         assert_eq!(file.permissions().mode() & 0o777, 0o600);
     }
 
-    let server = TestServer::spawn(tag, Some(dir));
+    let server = TestServer::spawn_with_args(
+        tag,
+        Some(dir),
+        run.iter().map(|it| it.to_string()).collect(),
+    );
     (server, key, requests)
+}
+
+fn publishing(tag: &str, more: &[&str]) -> (TestServer, PublicKey, Requests) {
+    publishing_with(tag, more, &[])
 }
 
 /// The body of the next request to `path`.
@@ -208,6 +216,24 @@ async fn the_server_reports_when_it_starts() {
     let signed = serde_json::from_slice(&next(&mut requests, "/reports").await).unwrap();
     let report = Report::check(&signed, SERVER, &key).await.unwrap();
     assert_eq!(report.accounts, None);
+}
+
+/// The site deletes the characters of a world that's over. Trying something in memory must not
+/// look like that.
+#[tokio::test]
+async fn only_a_server_that_is_always_in_memory_reports_from_there() {
+    let always = &["--in-memory", "yes"];
+    for run in [&[][..], &["--in-memory"]] {
+        let (_server, _key, mut requests) = publishing_with("always-in-memory", always, run);
+        next(&mut requests, "/reports").await;
+    }
+
+    let (server, _key, mut requests) = publishing_with("trial", &[], &["--in-memory"]);
+    // It reports as soon as it starts, if it does.
+    play(&server, "Bob").await;
+    let log = std::fs::read_to_string(server.dir.join("server.log")).unwrap();
+    assert!(log.contains("hears nothing"), "{log}");
+    assert!(requests.try_recv().is_err());
 }
 
 /// The name can change while the server runs, but a new address has to be free.

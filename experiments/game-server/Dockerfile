@@ -3,4 +3,5 @@ FROM gcr.io/distroless/static-debian12
 USER 32767:32767
 COPY gromnie-server /gromnie-server
 ENTRYPOINT ["/gromnie-server"]
-CMD ["run", "--in-memory"]
+# In memory, as chosen in `setup`.
+CMD ["run"]

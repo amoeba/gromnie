@@ -14,6 +14,9 @@ pub struct Config {
     pub listen: IpAddr,
     /// The next port is for the world.
     pub port: u16,
+    /// Whether the world starts over each time, and a site may hear that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_memory: bool,
     /// Where it's listed, if anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<Listing>,

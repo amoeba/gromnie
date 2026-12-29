@@ -62,7 +62,7 @@ the listing, or to make it again, stop the server and run `setup` in its place:
 ssh -t znc.treestats.net
 dokku ps:stop gromnie-server
 docker run --rm -it --init -p 9000:9000/udp -e DATA_DIR=/data \
-  -v /var/lib/dokku/data/storage/gromnie-server:/data dokku/gromnie-server:latest setup
+  -v /var/lib/dokku/data/storage/gromnie-server:/data dokku/gromnie-server:latest setup --in-memory yes
 dokku ps:start gromnie-server
 ```
 

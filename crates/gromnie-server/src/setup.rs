@@ -46,6 +46,10 @@ pub struct SetupArgs {
     /// Which of this computer's addresses to listen on [0.0.0.0, which is all of them]
     #[arg(long, value_name = "IP")]
     listen: Option<IpAddr>,
+    /// Whether to forget all accounts and characters whenever the server stops [no]. The site
+    /// then deletes the records of those characters
+    #[arg(long, value_name = "YES_OR_NO", value_parser = BoolishValueParser::new())]
+    in_memory: Option<bool>,
     /// The site that lists the server [https://ac.treestats.net]
     #[arg(long, value_name = "URL")]
     site: Option<String>,
@@ -135,14 +139,35 @@ fn parse_address(address: &str) -> Result<(String, u16), String> {
     Ok((host.into(), port))
 }
 
+fn parse_url(url: &str) -> Result<String, String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("That's no site. It's like https://ac.treestats.net.".into());
+    }
+    Ok(url.trim_end_matches('/').to_owned())
+}
+
 /// What the operator wants. The site hasn't heard of it yet, so there can be no DID and key.
-fn choose(args: SetupArgs, old: Option<&Config>, asker: &mut Asker) -> Result<Config, String> {
+/// `ask_all` also asks for what's nearly always right.
+fn choose(
+    args: SetupArgs,
+    old: Option<&Config>,
+    ask_all: bool,
+    asker: &mut Asker,
+) -> Result<Config, String> {
     let listing = old.and_then(|it| it.site.as_ref());
     let url = args.site.as_deref();
     let url = url.or(listing.map(|it| &*it.url)).unwrap_or(SITE);
-    let url = url.trim_end_matches('/').to_owned();
+    let mut url = parse_url(url)?;
     let listen = args.listen.or(old.map(|it| it.listen));
-    let listen = listen.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+    let mut listen = listen.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+    let in_memory = args.in_memory.or(old.map(|it| it.in_memory));
+    let in_memory = in_memory.unwrap_or(false);
+    if ask_all {
+        url = asker.ask("Site that lists servers", "--site", Some(&url), parse_url)?;
+        let question = "Address of this computer to listen on, 0.0.0.0 for all";
+        let parse = |it: &str| it.parse().map_err(|_| "That's no IP address.".to_owned());
+        listen = asker.ask(question, "--listen", Some(&listen.to_string()), parse)?;
+    }
     let old_port = old.map_or(PORT, |it| it.port);
 
     // Whoever has a server that isn't listed chose that.
@@ -176,6 +201,7 @@ fn choose(args: SetupArgs, old: Option<&Config>, asker: &mut Asker) -> Result<Co
         return Ok(Config {
             listen,
             port,
+            in_memory,
             site: None,
         });
     }
@@ -213,6 +239,7 @@ fn choose(args: SetupArgs, old: Option<&Config>, asker: &mut Asker) -> Result<Co
     Ok(Config {
         listen,
         port,
+        in_memory,
         site: Some(Listing {
             url,
             name,
@@ -312,7 +339,7 @@ async fn list(
 /// Returns what to tell the operator.
 pub async fn setup(dir: &Path, args: SetupArgs, asker: &mut Asker<'_>) -> Result<String, String> {
     let old = Config::load(dir)?;
-    let mut config = choose(args, old.as_ref(), asker)?;
+    let mut config = choose(args, old.as_ref(), false, asker)?;
     std::fs::create_dir_all(dir).map_err(|err| format!("couldn't make {dir:?}: {err}"))?;
     let old_listing = old.as_ref().and_then(|it| it.site.as_ref());
     let path = dir.join(KEY_FILE);
@@ -340,7 +367,7 @@ pub async fn setup(dir: &Path, args: SetupArgs, asker: &mut Asker<'_>) -> Result
                  that tries it again."
             ))?,
         }
-        config = choose(SetupArgs::default(), Some(&config), asker)?;
+        config = choose(SetupArgs::default(), Some(&config), true, asker)?;
     };
     config.save(dir)?;
 
@@ -374,7 +401,7 @@ mod tests {
             input: Some(&mut input),
             output: &mut output,
         };
-        let chosen = choose(SetupArgs::default(), old, &mut asker);
+        let chosen = choose(SetupArgs::default(), old, false, &mut asker);
         (chosen, String::from_utf8(output).unwrap())
     }
 
@@ -414,11 +441,15 @@ mod tests {
         let old = Config {
             listen: Ipv4Addr::LOCALHOST.into(),
             port: 9000,
+            in_memory: true,
             site: None,
         };
         std::fs::create_dir_all(&dir).unwrap();
         old.save(&dir).unwrap();
-        let (mut input, mut output) = (&b"\n\n\n\n\n\n\nno\n9010\n"[..], Vec::new());
+        let (mut input, mut output) = (
+            &b"\n\n\n127.0.0.2\n\n\n\n\n\n\n127.0.0.1\nno\n9010\n"[..],
+            Vec::new(),
+        );
         let mut asker = Asker {
             input: Some(&mut input),
             output: &mut output,
@@ -436,7 +467,10 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("Name of the server [Dereth]"), "{output}");
         assert!(output.contains("[play.example.org:9000]"), "{output}");
+        assert!(output.contains("0.0.0.0 for all [127.0.0.2]"), "{output}");
+        assert_eq!(config.listen, Ipv4Addr::LOCALHOST);
         assert_eq!((config.port, config.site), (9010, None), "{done}");
+        assert!(config.in_memory);
     }
 
     #[test]
@@ -447,7 +481,7 @@ mod tests {
             output: &mut Vec::new(),
         };
         let args = SetupArgs::default();
-        let why = choose(args, None, &mut asker).unwrap_err();
+        let why = choose(args, None, false, &mut asker).unwrap_err();
         assert!(why.contains("--name"), "{why}");
     }
 }

@@ -85,7 +85,9 @@ struct RunArgs {
 
     /// Keep everything in memory, and forget it when the server stops. It only reads what was
     /// imported into the databases in DATA_DIR, and what `setup` chose, when it starts, and
-    /// never writes there. The other commands don't count for it
+    /// never writes there. The other commands don't count for it. If the server is listed on
+    /// a site, that hears nothing, or it would delete the records of all characters. To list a
+    /// server that always does this, use `setup --in-memory yes`
     #[arg(long)]
     in_memory: bool,
 }
@@ -471,7 +473,14 @@ async fn serve(args: RunArgs) -> Result<(), String> {
     let config = Config::load(&dir)?;
     let listing = config.as_ref().and_then(|it| it.site.as_ref());
     let logins = logins(&args, listing)?;
+    let in_memory = args.in_memory || config.as_ref().is_some_and(|it| it.in_memory);
+    // The site would hear that a new world began, and forget all characters of the real one.
+    let is_trial = args.in_memory && !config.as_ref().is_some_and(|it| it.in_memory);
     let site = match listing {
+        Some(it) if is_trial => {
+            tracing::info!("{} hears nothing of this, as it's only in memory", it.url);
+            None
+        }
         Some(it) => {
             let key = publisher::read_key(&dir.join(KEY_FILE))?;
             Some(publisher::Site::new(&it.url, it.did.clone(), key)?)
@@ -482,7 +491,7 @@ async fn serve(args: RunArgs) -> Result<(), String> {
     let chosen = config.as_ref().map(|it| (it.listen.to_string(), it.port));
     let (host, port) = chosen.unwrap_or_else(|| ("127.0.0.1".into(), 9000));
 
-    let mode = if args.in_memory { " in memory" } else { "" };
+    let mode = if in_memory { " in memory" } else { "" };
     tracing::info!("storage: sqlite{mode} (DATA_DIR={})", dir.display());
     match listing {
         Some(it) => tracing::info!("listed on {} as {:?}, {}", it.url, it.name, it.did),
@@ -491,7 +500,7 @@ async fn serve(args: RunArgs) -> Result<(), String> {
         }
         None => {}
     }
-    let store = open_store(args.in_memory)?;
+    let store = open_store(in_memory)?;
     let notices = [looks::notice(&store).await, rooms::notice(&store).await];
     for notice in notices.into_iter().flatten() {
         tracing::warn!("{notice}");
