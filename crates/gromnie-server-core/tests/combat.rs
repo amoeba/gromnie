@@ -642,6 +642,34 @@ async fn whoever_does_not_charge_runs_as_far_as_they_have_to() {
 }
 
 #[tokio::test]
+async fn a_run_goes_on_as_it_began_if_the_option_to_charge_changes() {
+    for charges in [true, false] {
+        let monster = away(40.0);
+        let server = server(std::slice::from_ref(&monster));
+        let (mut ari, id) = enter(&server, "ari").await;
+        ari.send(charge(charges)).await;
+        ari.send(change_mode(CombatMode::MELEE)).await;
+        let mut received = ari.send(attack(monster.id, AttackHeight::High, 0.0)).await;
+        let walk = motions(&received, id);
+        assert!(matches!(walk[..], [MovementData::Type6(_)]), "{walk:?}");
+        received.extend(ari.send(charge(!charges)).await);
+        for (number, meters) in [(2, 12.0), (3, 25.0), (4, 38.0)] {
+            assert_eq!(endings(&received), [], "{charges}");
+            received = walk_to(&mut ari, number, meters).await;
+            received.extend(pass(&server, &mut ari, 1));
+            if charges && meters > 15.0 {
+                break;
+            }
+        }
+        if charges {
+            assert_eq!(endings(&received), [(ERROR, 0x3D), (DONE, 0x3D)]);
+        } else {
+            assert_eq!(swings(&received, id).len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn what_cannot_be_attacked_is_refused() {
     let far = MonsterRecord {
         id: dummy().id + 1,
