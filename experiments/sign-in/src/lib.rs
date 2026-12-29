@@ -10,12 +10,16 @@
 //!    such as one from the browser's history.
 //! 5. With that, it gets a ticket whenever the player wants to play or create an account.
 //!
+//! Game servers also send it the sheets of characters, see `publishing`.
+//!
 //! It only finds out who someone is. Which accounts are theirs is up to the game servers.
 
+pub mod characters;
 pub mod keys;
 pub mod logins;
 pub mod oauth;
 mod pages;
+mod publishing;
 pub mod servers;
 pub mod sessions;
 
@@ -24,7 +28,7 @@ use std::{sync::Arc, time::SystemTime};
 use atproto_identity::validation::is_valid_handle;
 use axum::{
     Form, Json, Router,
-    extract::{Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -34,8 +38,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+    characters::Characters,
     logins::{Logins, Player, Request, Started},
-    oauth::SignIn,
+    oauth::{SignIn, Signed},
     servers::Server,
     sessions::Sessions,
 };
@@ -48,6 +53,8 @@ const TICKET_SECONDS: u64 = 120;
 const COOKIE: &str = "__Host-login";
 
 pub struct App<S: SignIn> {
+    /// The public name of this service.
+    pub host: String,
     pub sign_in: S,
     pub servers: Vec<Server>,
     pub ticket_key: TicketKey,
@@ -55,14 +62,24 @@ pub struct App<S: SignIn> {
     pub metadata: Value,
     pub logins: Logins<S::Flow>,
     pub sessions: Sessions,
+    pub characters: Characters,
 }
 
-type Shared<S> = State<Arc<App<S>>>;
+pub(crate) type Shared<S> = State<Arc<App<S>>>;
 
 pub fn router<S: SignIn>(app: App<S>) -> Router {
     Router::new()
         .route("/", get(home::<S>))
         .route("/servers", get(servers::<S>))
+        .route("/servers/{server}/did.json", get(publishing::document::<S>))
+        .route(
+            "/servers/{server}/characters/{name}",
+            get(publishing::character::<S>),
+        )
+        .route(
+            gromnie_server_sheets::PATH,
+            post(publishing::take::<S>).layer(DefaultBodyLimit::max(publishing::MAX_BYTES)),
+        )
         .route("/client-metadata.json", get(metadata::<S>))
         .route("/sign-in", get(ask).post(begin::<S>))
         .route("/callback", get(callback::<S>))
@@ -89,7 +106,7 @@ async fn protect(mut response: Response) -> Response {
     response
 }
 
-fn error(status: StatusCode, text: &str) -> Response {
+pub(crate) fn error(status: StatusCode, text: &str) -> Response {
     (status, Html(pages::error(text))).into_response()
 }
 
@@ -107,7 +124,7 @@ async fn metadata<S: SignIn>(State(app): Shared<S>) -> Json<Value> {
 
 async fn ask(Query(request): Query<Request>) -> Response {
     match request.check() {
-        Ok(()) => Html(pages::sign_in(&request, "", None)).into_response(),
+        Ok(()) => Html(pages::sign_in(&request, "", true, None)).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, why),
     }
 }
@@ -120,6 +137,9 @@ struct Begin {
     challenge: String,
     #[serde(default)]
     elsewhere: bool,
+    /// Whether their characters may be published.
+    #[serde(default)]
+    publish: bool,
 }
 
 async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Response {
@@ -135,13 +155,13 @@ async fn begin<S: SignIn>(State(app): Shared<S>, Form(form): Form<Begin>) -> Res
     let Some(_place) = app.logins.place() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "Too busy. Try again soon.");
     };
-    let started = match app.sign_in.begin(handle).await {
+    let started = match app.sign_in.begin(handle, form.publish).await {
         Ok(started) => started,
         Err(err) => {
             // It may name the player, so it isn't logged.
             drop(err);
             let why = "Couldn't reach the provider of that handle. Is it spelled right?";
-            let page = pages::sign_in(&request, handle, Some(why));
+            let page = pages::sign_in(&request, handle, form.publish, Some(why));
             return (StatusCode::BAD_GATEWAY, Html(page)).into_response();
         }
     };
@@ -222,7 +242,11 @@ async fn callback<S: SignIn>(
         .finish(flow, &code, callback.iss.as_deref())
         .await
     {
-        Ok(did) => {
+        Ok(Signed { did, grant }) => {
+            if let Err(err) = publishing::replace_grant(&app, &did, grant).await {
+                eprintln!("couldn't change a grant: {err}");
+                return failed("failed");
+            }
             let player = Player { did, handle };
             let code = app.logins.make_code(player, request.clone());
             if request.elsewhere {
@@ -256,11 +280,11 @@ struct Session {
     handle: Option<String>,
 }
 
-fn refuse(status: StatusCode, why: &str) -> Response {
+pub(crate) fn refuse(status: StatusCode, why: &str) -> Response {
     (status, Json(json!({"error": why}))).into_response()
 }
 
-fn broken(what: &str, err: &impl std::fmt::Display) -> Response {
+pub(crate) fn broken(what: &str, err: &impl std::fmt::Display) -> Response {
     eprintln!("couldn't {what}: {err}");
     refuse(StatusCode::INTERNAL_SERVER_ERROR, "something is broken")
 }

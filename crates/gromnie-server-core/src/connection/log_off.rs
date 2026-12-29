@@ -16,6 +16,7 @@ use crate::protocol::{
     OPCODE_LOGIN_LOG_OFF_CHARACTER, OPCODE_ORDERED_GAME_ACTION, ParsedOrderedGameAction,
     encode_message, parse_communication_talk,
 };
+use crate::sheets;
 use crate::store::Played;
 use crate::world::character_locks::CharacterLocks;
 use crate::world::waits::LogOff;
@@ -98,12 +99,29 @@ impl Connection {
         let logging_off = self.logging_off.take();
         self.forget_character();
         self.save_played(id, played).await;
+        let hands_out_sheet = logging_off.is_none(); // Or else that did.
         if let Some(mut logging_off) = logging_off.filter(|it| it.work.is_some()) {
             logging_off.store().await;
         }
         // This comes last, as the work before it can hold the character's lock.
         self.save_earned(id).await;
         self.leave_corpse_behind(id).await;
+        if hands_out_sheet {
+            let account = self.flow.account.clone().unwrap_or_default();
+            self.hand_out_sheet(&account, id).await;
+        }
+    }
+
+    /// Give the sheet of a character that left to whoever wants it.
+    async fn hand_out_sheet(&self, account: &str, id: u32) {
+        let Some(sheets) = &self.sheets else {
+            return;
+        };
+        match sheets::load(&*self.store, account, id).await {
+            Ok(Some(owned)) => sheets(owned),
+            Ok(None) => {}
+            Err(err) => self.log(&format!("STORE_ERROR sheet of {id}: {err}")),
+        }
     }
 
     fn forget_character(&mut self) {
@@ -191,6 +209,7 @@ impl Connection {
         let (now, log) = (self.now_fn.clone(), self.log_fn.clone());
         Self::new(move || now(), move |line| log(line), self.store.clone())
             .with_world(self.world.clone())
+            .with_sheets(self.sheets.clone())
     }
 
     /// Store how long the character `id` was played and where, and get the roster. This
@@ -206,6 +225,7 @@ impl Connection {
             helper.save_played(id, played).await;
             helper.save_earned(id).await;
             helper.leave_corpse_behind(id).await;
+            helper.hand_out_sheet(&account, id).await;
             let payloads = helper.encode_roster(&account).await.map_err(|err| {
                 helper.log(&format!("STORE_ERROR list_characters({account}): {err}"));
             });

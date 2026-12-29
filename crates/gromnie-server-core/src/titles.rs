@@ -16,6 +16,23 @@ const TEMPLATE_TITLES: [u32; 7] = [ADVENTURER, 9, 12, 10, 13, 14, 11];
 /// but this is what the retail server gave them.
 const OLTHOI_TITLES: [(u32, u32); 2] = [(12, 711), (13, 712)]; // Ripper, Acid Spitter
 
+/// What the titles are called that new characters get. The client knows the names of all
+/// titles, but this server only these.
+pub(crate) fn name(title: u32) -> Option<&'static str> {
+    Some(match title {
+        ADVENTURER => "Adventurer",
+        9 => "Bow Hunter",
+        10 => "Life Caster",
+        11 => "Soldier",
+        12 => "Swashbuckler",
+        13 => "War Mage",
+        14 => "Wayfarer",
+        711 => "Ripper",
+        712 => "Acid Spitter",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Titles {
     earned: BTreeSet<u32>,

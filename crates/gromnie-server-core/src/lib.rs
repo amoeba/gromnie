@@ -127,6 +127,7 @@ pub mod rooms;
 mod salvage;
 mod sent_packets;
 pub mod shard_sql;
+pub mod sheets;
 pub mod shortcuts;
 pub mod skills;
 pub mod spells;

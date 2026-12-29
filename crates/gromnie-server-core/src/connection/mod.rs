@@ -116,6 +116,7 @@ use crate::protocol::{
     name_of_c2s_opcode,
 };
 use crate::received_packets::Held;
+use crate::sheets::Sheets;
 use crate::store::{CharacterRecord, Store, StoreError};
 use crate::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker};
 use crate::world::backlogs::Backlog;
@@ -136,6 +137,8 @@ pub struct Connection {
     world: Arc<World>,
     passwords: Arc<Passwords>,
     logins: Logins,
+    /// Whether anyone wants the sheets of characters.
+    sheets: Option<Sheets>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
     /// While messages from the client wait for a lost packet.
@@ -200,6 +203,7 @@ impl Connection {
             world: Arc::default(),
             passwords: Arc::new(Passwords::inline()),
             logins: Logins::default(),
+            sheets: None,
             presence: None,
             backlog: None,
             logging_off: None,
@@ -257,6 +261,13 @@ impl Connection {
     /// Let people log in with these. Without this, that's only passwords.
     pub fn with_logins(mut self, logins: Logins) -> Self {
         self.logins = logins;
+        self
+    }
+
+    /// Give `sheets` the sheet of each linked character that leaves the world. Without this,
+    /// nobody gets them.
+    pub fn with_sheets(mut self, sheets: Option<Sheets>) -> Self {
+        self.sheets = sheets;
         self
     }
 

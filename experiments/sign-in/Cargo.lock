@@ -77,6 +77,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "atproto-attestation"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe7fec7d1e87b012661a02121f1e1f82f1064bb58ac6a1e992b554174d32d837"
+dependencies = [
+ "anyhow",
+ "atproto-dasl",
+ "atproto-identity",
+ "atproto-record",
+ "base64",
+ "k256",
+ "p256",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "atproto-client"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d66b139d4028b86cca0a94a8813990ce48d8f83489c16292fc98fc7f1a4b23a9"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "atproto-dasl",
+ "atproto-identity",
+ "atproto-oauth",
+ "atproto-record",
+ "bytes",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "atproto-dasl"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -151,6 +190,23 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "atproto-record"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44db114930b2cc7943814c1c92187135bcfbec6d8d68a893012f9f270fd23242"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "atproto-identity",
+ "base64",
+ "chrono",
+ "rand",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -383,6 +439,7 @@ checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
+ "serde",
  "windows-link 0.2.1",
 ]
 
@@ -821,12 +878,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -834,6 +907,17 @@ name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+
+[[package]]
+name = "futures-executor"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
+dependencies = [
+ "futures-core",
+ "futures-task",
+ "futures-util",
+]
 
 [[package]]
 name = "futures-io"
@@ -870,6 +954,7 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
@@ -931,16 +1016,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gromnie-server-sheets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "atproto-attestation",
+ "atproto-identity",
+ "gromnie-server-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "gromnie-sign-in"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "atproto-client",
  "atproto-identity",
  "atproto-oauth",
  "axum",
  "base64ct",
  "chrono",
  "gromnie-server-core",
+ "gromnie-server-sheets",
  "http-body-util",
  "rand",
  "rusqlite",

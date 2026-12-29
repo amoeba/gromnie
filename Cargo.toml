@@ -6,6 +6,7 @@ members = [
   "crates/gromnie-server-worker",
   "crates/gromnie-server-test-client",
   "crates/gromnie-server",
+  "crates/gromnie-server-sheets",
   "crates/gromnie-server-storage",
   "crates/gromnie-cli",
   "crates/gromnie-client",

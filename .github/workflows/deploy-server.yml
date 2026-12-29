@@ -8,6 +8,7 @@ on:
     paths:
       - crates/gromnie-server/**
       - crates/gromnie-server-core/**
+      - crates/gromnie-server-sheets/**
       - crates/gromnie-server-storage/**
       - Cargo.toml
       - Cargo.lock

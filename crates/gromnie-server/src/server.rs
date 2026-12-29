@@ -17,6 +17,7 @@ use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::protocol::{
     MAX_C2S_PACKET_SIZE, Secret, parse_connect_response, parse_login_request,
 };
+use gromnie_server_core::sheets::Sheets;
 use gromnie_server_core::store::Store;
 use gromnie_server_core::tickets::Logins;
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
@@ -45,6 +46,8 @@ pub struct ServerArgs {
     pub idle_timeout: Duration,
     pub passwords: Arc<Passwords>,
     pub logins: Logins,
+    /// Gets the sheets of linked characters, if anyone wants them.
+    pub sheets: Option<Sheets>,
 }
 
 enum ConnectionMsg {
@@ -99,6 +102,7 @@ struct ConnectionCtx {
     world: Arc<World>,
     passwords: Arc<Passwords>,
     logins: Logins,
+    sheets: Option<Sheets>,
 }
 
 impl ConnectionCtx {
@@ -159,6 +163,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         idle_timeout,
         passwords,
         logins,
+        sheets,
     } = args;
 
     let bind = format!("{host}:{port}");
@@ -181,6 +186,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         world: world.clone(),
         passwords: passwords.clone(),
         logins: logins.clone(),
+        sheets: sheets.clone(),
     };
 
     // A host can have more than one UDP client connected at once (for example,
@@ -329,7 +335,8 @@ async fn connection_task(
     .with_cookie(cookie)
     .with_world(ctx.world.clone())
     .with_passwords(ctx.passwords.clone())
-    .with_logins(ctx.logins.clone());
+    .with_logins(ctx.logins.clone())
+    .with_sheets(ctx.sheets.clone());
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
     // Where the last datagram that's surely from the client came from, and which
     // port it was for.
@@ -548,6 +555,7 @@ mod tests {
             world: Arc::new(World::new()),
             passwords: Arc::new(hash_in_background()),
             logins: Logins::default(),
+            sheets: None,
         }
     }
 

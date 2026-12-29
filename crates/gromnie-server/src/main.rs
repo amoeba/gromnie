@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod import;
+mod publisher;
 mod server;
 
 use std::fs::File;
@@ -24,6 +25,7 @@ use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::rooms;
 use gromnie_server_core::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker, TicketKey};
+use gromnie_server_sheets::Key;
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql, rooms_as_sql};
 use tracing_subscriber::EnvFilter;
 
@@ -68,6 +70,26 @@ struct Args {
     /// can't log in then
     #[arg(long, requires = "ticket_key")]
     no_passwords: bool,
+
+    /// Send the character sheets of linked accounts to this site, such as
+    /// https://ac.treestats.net, whenever a character leaves the world. It publishes those of
+    /// players who allowed that. Sheets don't say what the account is called, where the
+    /// character is or what it carries
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "publish_as",
+        requires = "record_key"
+    )]
+    publish_to: Option<String>,
+
+    /// The DID that the site has for this server. Its DID document has the public key
+    #[arg(long, value_name = "DID", requires = "publish_to")]
+    publish_as: Option<String>,
+
+    /// The private key that signs those sheets, from `make-record-key`
+    #[arg(long, value_name = "FILE", requires = "publish_to")]
+    record_key: Option<PathBuf>,
 
     /// Keep everything in memory, and forget it when the server stops. It only reads what was
     /// imported into the databases in DATA_DIR, when it starts, and never writes there. The
@@ -160,6 +182,14 @@ enum Command {
     /// Whoever has the private key can log in to any account that's linked, so keep it where
     /// the tickets are made, and not on the server.
     MakeTicketKey {
+        /// The new file for the private key
+        file: PathBuf,
+    },
+    /// Make a key that signs character sheets, and exit. Prints the public key, for the site
+    /// that publishes them.
+    ///
+    /// The server needs the private key. Whoever has it can make up characters on this server.
+    MakeRecordKey {
         /// The new file for the private key
         file: PathBuf,
     },
@@ -320,6 +350,18 @@ fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String>
 /// Returns the public key.
 fn make_ticket_key(path: &Path) -> Result<String, String> {
     let key = TicketKey::generate()?;
+    write_key(path, &key.secret())?;
+    Ok(key.public())
+}
+
+/// Returns the public key.
+fn make_record_key(path: &Path) -> Result<String, String> {
+    let key = Key::generate()?;
+    write_key(path, &key.secret())?;
+    Ok(key.public()?.to_string())
+}
+
+fn write_key(path: &Path, secret: &str) -> Result<(), String> {
     let mut options = File::options();
     // Don't overwrite anything.
     options.write(true).create_new(true);
@@ -327,9 +369,8 @@ fn make_ticket_key(path: &Path) -> Result<String, String> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options
         .open(path)
-        .and_then(|mut file| writeln!(file, "{}", key.secret()))
-        .map_err(|err| format!("couldn't write {}: {err}", path.display()))?;
-    Ok(key.public())
+        .and_then(|mut file| writeln!(file, "{secret}"))
+        .map_err(|err| format!("couldn't write {}: {err}", path.display()))
 }
 
 fn make_ticket(
@@ -396,6 +437,7 @@ fn run(command: Command) -> Result<String, String> {
         Command::LinkAccount { account, did } => link_account(&account, &did),
         Command::UnlinkAccount { account } => unlink_account(&account),
         Command::MakeTicketKey { file } => make_ticket_key(&file),
+        Command::MakeRecordKey { file } => make_record_key(&file),
         Command::MakeTicket {
             key,
             server,
@@ -432,6 +474,17 @@ async fn main() -> std::io::Result<()> {
         None => None,
     };
 
+    let sheets = match (args.publish_to, args.publish_as, args.record_key) {
+        (Some(site), Some(server), Some(key)) => match publisher::start(&site, server, &key) {
+            Ok(sheets) => Some(sheets),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
+
     let filter =
         EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
@@ -463,6 +516,7 @@ async fn main() -> std::io::Result<()> {
             passwords: !args.no_passwords,
             tickets,
         },
+        sheets,
     })
     .await
 }

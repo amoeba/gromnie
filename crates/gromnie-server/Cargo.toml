@@ -12,7 +12,10 @@ path = "src/main.rs"
 [dependencies]
 asheron-rs.workspace = true
 gromnie-server-core = { path = "../gromnie-server-core" }
+gromnie-server-sheets = { path = "../gromnie-server-sheets" }
 gromnie-server-storage = { path = "../gromnie-server-storage" }
+# Its own certificates, as the server can run where there are none.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "sync", "time", "rt"] }
 clap.workspace = true
 rand = "0.8"
@@ -23,3 +26,4 @@ tracing-subscriber.workspace = true
 gromnie-client = { path = "../gromnie-client" }
 gromnie-events = { path = "../gromnie-events" }
 rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json.workspace = true
