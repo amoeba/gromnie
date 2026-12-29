@@ -1,11 +1,14 @@
 //! Integration tests for food, drink and potions. The messages, their order and the
 //! times are those of retail captures from January 2017.
 
+#[path = "common/afflicted.rs"]
+mod afflicted;
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
 use std::sync::atomic::Ordering;
 
+use afflicted::afflicted;
 use asheron_rs::enums::{
     CombatMode, Command, CurVitalId, GameAction, S2CMessage, Sound, StanceMode, WeenieError,
 };
@@ -15,6 +18,7 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::types::MovementData;
 use common::items::*;
 use common::*;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::store::{Played, Store};
 
@@ -413,4 +417,31 @@ async fn food_that_is_offered_in_a_trade_cannot_be_eaten() {
     let refused = [done(WeenieError::TradeItemBeingTraded)];
     assert_eq!(seen(&ari.send(use_item(apple)).await), refused);
     assert_eq!(ari.sleeps(), None);
+}
+
+/// Its rating of 5 leaves 25 / 1.05 points of health, rounded down. In the captures, stamina potions
+/// still gave everything.
+#[tokio::test]
+async fn a_festering_curse_makes_potions_of_health_weaker() {
+    for (class, name, vital, index, points) in [
+        (POTION_OF_HEALING, "Potion of Healing", "health", 0, 23),
+        (STAMINA_POTION, "Stamina Potion", "stamina", 1, 25),
+        (MANA_POTION, "Mana Potion", "mana", 2, 25),
+    ] {
+        let test = table().await;
+        let item = test.give(class, 1).await;
+        let mut stats = CharacterStats::new();
+        stats = afflicted(stats, &[5371]);
+        test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+        test.set_vitals([10; 3]).await;
+        let mut ari = test.sit_down().await;
+        ari.send(use_item(item)).await;
+        let told = seen(&ari.wake().await);
+        let expected = text(&format!(
+            "The {name} restores {points} points of your {vital}."
+        ));
+        assert!(told.contains(&expected), "{told:?}");
+        // As much is stored.
+        assert_eq!(test.vitals().await[index], 10 + points);
+    }
 }

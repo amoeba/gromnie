@@ -3,6 +3,7 @@
 use asheron_rs::enums::{Sound, WeenieError};
 
 use super::fights::Fight;
+use super::healing::HEALTH;
 use super::{Presence, Session, State};
 use crate::emotes::Pose;
 use crate::experience::VITALS_COUNT;
@@ -15,6 +16,15 @@ impl Session {
         let missing = traits.max_vitals[vital].saturating_sub(traits.vitals[vital]);
         missing.min(amount)
     }
+
+    /// What the spells on the character leave of this much of a vital from food or a potion: see
+    /// `Enchantments::healed_by_food`.
+    fn healed_by_food(&self, vital: usize, amount: u32) -> u32 {
+        match vital {
+            HEALTH => self.details.stats.enchantments.healed_by_food(amount),
+            _ => amount,
+        }
+    }
 }
 
 impl State {
@@ -23,6 +33,22 @@ impl State {
     /// that's more than nothing. Returns how much it is, or `None` if the character
     /// isn't in the world, or just died.
     pub(super) fn restore(
+        &mut self,
+        now: f64,
+        character: u32,
+        vital: usize,
+        amount: u32,
+    ) -> Option<u32> {
+        let session = self.sessions.get(&character)?;
+        let amount = match vital {
+            HEALTH => session.details.stats.enchantments.healed(amount),
+            _ => amount,
+        };
+        self.fill(now, character, vital, amount)
+    }
+
+    /// The same for what isn't healing, which nothing makes weaker.
+    pub(super) fn fill(
         &mut self,
         now: f64,
         character: u32,
@@ -89,13 +115,16 @@ impl Presence {
         let session = state.sessions.get(&self.character);
         let session = session.filter(|it| !it.is_falling())?;
         let mut vitals = session.details.traits.vitals;
-        vitals[vital] += session.missing(vital, amount);
+        vitals[vital] += session.missing(vital, session.healed_by_food(vital, amount));
         Some(vitals)
     }
 
-    /// Give the character this much of a vital back: see `State::restore`.
+    /// Give the character this much of a vital back, from food or a potion: see `State::fill`.
     pub(crate) fn restore(&self, now: f64, vital: usize, amount: u32) -> Option<u32> {
-        self.world()?.restore(now, self.character, vital, amount)
+        let mut state = self.world()?;
+        let session = state.sessions.get(&self.character)?;
+        let amount = session.healed_by_food(vital, amount);
+        state.fill(now, self.character, vital, amount)
     }
 
     /// Let everyone else who's near hear a sound from the character, or near where it was.

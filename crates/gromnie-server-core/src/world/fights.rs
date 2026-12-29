@@ -1025,6 +1025,15 @@ impl State {
         }
     }
 
+    /// What the spells on a player or a monster leave of the damage that they do.
+    pub(super) fn damage_share(&self, now: f64, id: u32) -> f32 {
+        if let Some(player) = self.sessions.get(&id) {
+            return player.details.stats.enchantments.damage_share();
+        }
+        let living = self.monsters.get(id);
+        living.map_or(1.0, |it| it.affected_by(now).damage_share())
+    }
+
     /// Where a player or a living monster is.
     pub(super) fn place_of(&self, id: u32) -> Option<Position> {
         let player = self.sessions.get(&id).map(|it| *it.body.position());
@@ -1468,7 +1477,7 @@ impl State {
             attempt.attribute,
             armor,
             shield,
-        );
+        ) * self.damage_share(now, id);
         let round = if is_monsters {
             points
         } else {
@@ -1737,6 +1746,7 @@ mod tests {
     use crate::items::{Definition, Own, Stack};
     use crate::monsters::{MonsterRecord, PartRecord, temporary};
     use crate::movement::Jump;
+    use crate::spells::SpellRecord;
     use crate::store::MemoryStore;
     use crate::world::tests::{enchant as enchant_item, held_dagger};
     use crate::world::{Sighting, World};
@@ -1916,6 +1926,30 @@ mod tests {
         }
         assert!(lost[0] <= 1, "{lost:?}");
         assert!(lost[1] > 1 && lost[2] > 10 * lost[1], "{lost:?}");
+    }
+
+    /// Weakening Curse I takes 1 point off the damage rating.
+    #[tokio::test]
+    async fn a_weakening_curse_makes_hits_of_players_weaker() {
+        let mut lost = Vec::new();
+        for points in [0.0, 1_000_000.0] {
+            let (world, mut player, id) = ready(|_| {}).await;
+            let mut spells = crate::spells::temporary().into_iter();
+            let spell = spells.find(|it| it.id == 5379).unwrap();
+            let spell = SpellRecord { points, ..spell };
+            world.lock().change_stats(0.0, 1, |stats| {
+                stats.enchantments.add(Enchantment::cast(&spell, 2, 0));
+            });
+            player.hold(&[held_dagger()]);
+            player.change_stance(0.0, CombatMode::MELEE);
+            world.expire(3.0);
+            player.attack(3.0, CombatMode::MELEE, id, AttackHeight::High, 1.0);
+            world.expire(4.5);
+            let struck = |it: &Fight| matches!(it, Fight::Struck { .. });
+            assert_eq!(count(&fights(&mut player, 4.5), struck), 1);
+            lost.push(100_000 - world.lock().monsters.health(id).unwrap().0);
+        }
+        assert!(lost[0] > 1 && lost[1] == 1, "{lost:?}");
     }
 
     #[tokio::test]

@@ -2,11 +2,14 @@
 //! of about 25,000 uses in retail captures from January 2017, unless a test says
 //! something else.
 
+#[path = "common/afflicted.rs"]
+mod afflicted;
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
 use std::sync::atomic::Ordering;
 
+use afflicted::afflicted;
 use asheron_rs::enums::{
     AttackHeight, CombatMode, Command, CurVitalId, GameAction, GameEvent, PropertyInt, S2CMessage,
     SkillId, StanceMode, WeenieError, WeenieErrorWithString,
@@ -708,4 +711,28 @@ async fn whoever_gets_a_used_kit_sees_how_often_they_can_use_it() {
     tell(&mut bob, put(kit, bo, 0)).await;
     let items = test.store.inner.list_items(bo).await.unwrap();
     assert_eq!(items[0].uses, Some(13));
+}
+
+/// Its rating of 5 leaves 45 / 1.05 points, for as much stamina as without it. As in ACE, that's
+/// rounded to the nearest number, so someone who's only missing 1 point gets it.
+#[tokio::test]
+async fn a_festering_curse_makes_a_kit_heal_less() {
+    for (missing, cost, gained, points) in
+        [(45, 9, 43, "43 Health points"), (1, 0, 1, "1 Health point")]
+    {
+        let (test, kit) = hospital(Skill::Perfect).await;
+        let store = &test.store.inner;
+        let mut stats = store.get_stats(test.ari).await.unwrap().unwrap();
+        stats = afflicted(stats, &[5371]);
+        store.save_stats(test.ari, &stats).await.unwrap();
+        test.hurt(test.ari, [55 - missing, 30, 60]).await;
+        let mut ari = test.lie_down().await;
+        ari.send(use_on(kit, test.ari)).await;
+        let told = seen(&ari.wake().await);
+        let expected =
+            format!("You heal yourself for {points}. Your Handy Healing Kit has 19 uses left.");
+        assert!(told.contains(&text(&expected)), "{told:?}");
+        let health = 55 - missing + gained;
+        assert_eq!(test.vitals(test.ari).await, [health, 30 - cost, 60]);
+    }
 }

@@ -458,7 +458,7 @@ impl State {
             strength,
             armor,
             shield,
-        );
+        ) * self.damage_share(now, id);
         let blow = Blow {
             by: id,
             name: &attacker,
@@ -915,6 +915,35 @@ mod tests {
         let (evaded, most) = fight(30.0);
         assert!(evaded > 0);
         assert!(most < Some(10), "{most:?}");
+    }
+
+    #[tokio::test]
+    async fn a_weakening_curse_makes_hits_of_monsters_weaker() {
+        let world = world(|monster| monster.melee_attack = 100_000).await;
+        let mut player = play(&world, 0.0, 1);
+        {
+            let mut state = world.lock();
+            let details = &mut state.sessions.get_mut(&1).unwrap().details;
+            details.stats.vitals[0].innate = 100_000;
+            details.stats.vitals[0].current = 100_000;
+            details.traits = Traits::of(&details.stats);
+        }
+        let mut most = |from: f64| {
+            let seen = pass(&world, &mut player, from, from + 30.0, 0.2);
+            let damage = seen.iter().filter_map(|it| match it {
+                Fight::Hurt { damage, .. } => Some(*damage),
+                _ => None,
+            });
+            damage.max()
+        };
+        assert!(most(0.0) > Some(0));
+        let mut spells = crate::spells::temporary().into_iter();
+        let mut curse = spells.find(|it| it.id == 5379).unwrap();
+        (curse.points, curse.lasts) = (1_000_000.0, 60);
+        for living in world.lock().monsters.all_mut() {
+            living.enchant(30.0, &curse, 2);
+        }
+        assert_eq!(most(30.0), Some(0));
     }
 
     #[tokio::test]

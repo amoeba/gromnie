@@ -220,7 +220,7 @@ impl Connection {
             helper.stamina(),
         );
         if works {
-            let own_health = if is_self { health } else { 0 };
+            let own_health = if is_self { treated.healed(health) } else { 0 };
             let vitals = helper.vitals_after(cost, own_health);
             exchange.deal = exchange.deal.restoring(vitals);
         }

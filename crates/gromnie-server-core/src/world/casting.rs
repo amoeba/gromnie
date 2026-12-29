@@ -599,7 +599,7 @@ impl Presence {
                 [lost, gained]
             };
             state.spend(now, self.character, from, lost);
-            state.restore(now, self.character, to, gained);
+            state.fill(now, self.character, to, gained);
             return Landing::Moved([(lost, from_name), (gained, to_name)]);
         }
         let missing = missing(HEALTH);
@@ -697,7 +697,7 @@ impl Presence {
             let taken = count(taken);
             format!("You lose {taken} of health due to {caster} casting {spell} on you")
         });
-        state.restore(now, me, HEALTH, gained);
+        let gained = state.restore(now, me, HEALTH, gained).unwrap_or(0);
         Landing::Drained(name, gained, kill)
     }
 }

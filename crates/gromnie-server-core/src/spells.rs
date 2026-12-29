@@ -219,6 +219,9 @@ const ENCHANT_DOWN_YELLOW: u32 = 0x3E;
 const ENCHANT_DOWN_WHITE: u32 = 0x8F;
 /// `HealthDownVoid` there. Everyone near also sees it at each tick of a curse.
 pub(crate) const HEALTH_DOWN_VOID: u32 = 0xA7;
+/// `RegenDownVoid` and `SkillDownVoid` there.
+const HEAL_DOWN_VOID: u32 = 0xA8;
+const DAMAGE_DOWN_VOID: u32 = 0xA9;
 /// `DispelLife` and `DispelCreature` there.
 const DISPEL_LIFE: u32 = 0x92;
 const DISPEL_CREATURE: u32 = 0x93;
@@ -235,7 +238,7 @@ const BLOOD_DRINKER: u16 = 35;
 /// Impenetrability II, which makes an item's armor better while someone wears it.
 const IMPENETRABILITY: u16 = 1482;
 /// How many of the spells in `temporary` a new character can know. They come first.
-const STARTING: u32 = 25;
+const STARTING: u32 = 27;
 /// How much a spell can do at most.
 const MOST: u32 = 10_000;
 /// How long a spell can last, in seconds: a day.
@@ -603,8 +606,6 @@ impl Spellbook {
 /// schools, in this order on their first spell bar: 38 logins in captures from
 /// January 2017. ACE has the same spells for each (`starterGear.json`, 5929bee4).
 /// Those of Void Magic are from four new characters, two of whom had specialized it.
-/// TODO: Those who specialized it also had Festering Curse I and Weakening Curse I after Nether
-/// Bolt I.
 /// Item Enchantment had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
@@ -616,7 +617,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 108] {
+pub fn temporary() -> [SpellRecord; 110] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -647,6 +648,8 @@ pub fn temporary() -> [SpellRecord; 108] {
         (5387, "Corrosion I", Void, Trained),
         (5395, "Corruption I", Void, Trained),
         (5349, "Nether Bolt I", Void, Trained),
+        (5371, "Festering Curse I", Void, Specialized),
+        (5379, "Weakening Curse I", Void, Specialized),
         (5357, "Nether Streak I", Void, Specialized),
         (5369, "Nether Arc I", Void, Specialized),
         (BLOOD_DRINKER, "Aura of Blood Drinker Self I", Item, Trained),
@@ -1778,6 +1781,45 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             stat_key: PropertyInt::NetherOverTime as u32,
             points: 8.0,
             ..throwing(43344, "Jevak Bor", spell)
+        },
+        // For the next two, the captures show the change, how long it lasts and the effect at higher
+        // levels. The points of level I are what the client's text says. The words are what its
+        // formula says, and the times those of Destructive Curse, which has the same gesture.
+        5371 => SpellRecord {
+            loss: 0.15,
+            range: 20.0,
+            range_per_skill: 0.0,
+            gesture: Command::MagicHarm as u32,
+            lands: 0.49,
+            recovers: 1.25,
+            lasts: 30,
+            stat: whole_points.bits(),
+            stat_key: PropertyInt::HealingResistRating as u32,
+            points: 5.0,
+            ..weakening(
+                "Drosta Ves",
+                SpellCategory::NetherDamageHealingReductionRaising,
+                HEAL_DOWN_VOID,
+                spell,
+            )
+        },
+        5379 => SpellRecord {
+            loss: 0.0,
+            range: 20.0,
+            range_per_skill: 0.0,
+            gesture: Command::MagicHarm as u32,
+            lands: 0.49,
+            recovers: 1.25,
+            lasts: 15,
+            stat: whole_points.bits(),
+            stat_key: PropertyInt::WeaknessRating as u32,
+            points: 1.0,
+            ..weakening(
+                "Traku Ves",
+                SpellCategory::NetherDamageRatingLowering,
+                DAMAGE_DOWN_VOID,
+                spell,
+            )
         },
         5349 => nether(43230, "Zojak Ves", spell),
         5357 => SpellRecord {

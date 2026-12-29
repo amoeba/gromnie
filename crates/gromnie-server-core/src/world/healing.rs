@@ -4,6 +4,7 @@ use asheron_rs::enums::WeenieError;
 
 use super::fights::Fight;
 use super::{Presence, Session, State};
+use crate::enchantments::Enchantments;
 use crate::experience::VITALS_COUNT;
 use crate::killers::KillerStatus;
 use crate::movement::{Position, Snapshot};
@@ -37,6 +38,16 @@ pub(crate) struct Patient {
     pub(crate) name: String,
     /// How much health they've lost.
     pub(crate) missing: u32,
+    /// The spells on them, which can make healing weaker.
+    enchantments: Enchantments,
+}
+
+impl Patient {
+    /// What they get of this much health. As in ACE (`GetHealAmount` in `Healer.cs`), it costs the
+    /// healer as much stamina as the whole.
+    pub(crate) fn healed(&self, health: u32) -> u32 {
+        self.enchantments.healed(health)
+    }
 }
 
 /// Whoever heals them.
@@ -169,6 +180,7 @@ impl Presence {
         let patient = Patient {
             name: patient.avatar.name.clone(),
             missing: max.saturating_sub(health),
+            enchantments: patient.details.stats.enchantments.clone(),
         };
         Some((helper, patient))
     }

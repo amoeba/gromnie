@@ -361,7 +361,7 @@ impl State {
             true => between_players(kind),
             false => 1.0,
         };
-        let factor = boost * share * hit.resistance;
+        let factor = boost * share * hit.resistance * self.damage_share(now, by);
         let damage = throw.spell.damage(roll(), extra, throw.skill, factor);
         // Whatever the spell was, the effect was in the middle, at this speed.
         let blood = Fight::Effect {
