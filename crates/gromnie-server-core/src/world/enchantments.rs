@@ -309,6 +309,7 @@ mod tests {
             let (effect, pose) = spell.effect().unwrap();
             let enchantment = Enchantment::cast(&spell, 1, 0);
             let cast = Cast {
+                source: None,
                 held: None,
                 is_on_own_item: false,
                 worn: None,

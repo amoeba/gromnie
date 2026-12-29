@@ -13,21 +13,23 @@ use asheron_rs::messages::s2c::CommunicationHearSpeech;
 use asheron_rs::types::{LayeredSpellId, ObjectId};
 
 use super::Connection;
+use super::item_spells::check;
 use super::items::parse;
 use super::waking::time_left;
 use crate::components;
+use crate::emotes::Pose;
 use crate::enchantments::{Enchantment, Standing, WeaponAura};
 use crate::experience::CharacterStats;
-use crate::items::Stack;
 use crate::items::enchanted::Enchanted;
 use crate::items::moves::Inventory;
+use crate::items::{Item, Stack, is_item_id};
 use crate::mana_conversion;
 use crate::movement::Position;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
 use crate::spells::SpellRecord;
 use crate::world::Presence;
-use crate::world::casting::{Cast, FIZZLE, HIDE, Landing, Refusal, count};
+use crate::world::casting::{Cast, FIZZLE, HIDE, Landing, Refusal, Source, count};
 use crate::world::examine::roll;
 use crate::world::fights::Fight;
 
@@ -37,6 +39,11 @@ const LONGEST: f64 = 10.0;
 /// How long after a recall works the character is gone, in seconds. It's the median of the
 /// captures, and ACE has the same.
 const DEPARTURE_TIME: f64 = 2.0;
+
+/// How long the gesture of a staff takes until the spell works, and how long after that until the
+/// next one, in seconds. They're the lengths of `UseMagicStaff` in the motion table of characters
+/// (0x09000001 in client_portal.dat). It took 1.82 and 2.34 seconds in the only captured cast.
+const STAFF_TIME: [f32; 2] = [1.8, 2.27];
 
 /// A spell that the character casts.
 #[derive(Debug)]
@@ -84,7 +91,7 @@ impl Connection {
     /// Cast a spell on something, or on nothing. The client waits until it's told that
     /// this is done, so there's always an answer.
     pub(super) async fn handle_cast(&mut self, targeted: bool, data: &[u8]) -> Vec<Vec<u8>> {
-        let (own, name) = self.actor_identity();
+        let (own, _) = self.actor_identity();
         let request = if targeted {
             let request: Option<MagicCastTargetedSpell> = parse(data);
             request.map(|it| (it.object_id.0, it.spell_id))
@@ -161,6 +168,7 @@ impl Connection {
             .zip(bolt)
             .map(|(wand, bolt)| wand.spell_damage(bolt.kind, &aura));
         let cast = Cast {
+            source: None,
             boost: boost.unwrap_or(1.0),
             fizzles,
             mana: cost.mana,
@@ -179,6 +187,114 @@ impl Connection {
         if let Some(name) = unfit {
             return self.build_refused_cast(&cast, Refusal::WrongTarget(name));
         }
+        self.start_casting(cast, cost.practiced).await
+    }
+
+    /// Cast the spell that a wand has of its own. `None` if it isn't a wand with one that the
+    /// character has.
+    ///
+    /// The order and the errors are from the captures, which have 258 uses of such wands. For low
+    /// mana and Arcane Lore, ACE has other errors.
+    pub(super) async fn cast_from_wand(&mut self, id: u32, target: u32) -> Option<Vec<Vec<u8>>> {
+        if !self.has_character() || !is_item_id(id) {
+            return None;
+        }
+        let (own, _) = self.actor_identity();
+        // Whoever uses something else finds out about a failure there.
+        let inventory = self.load_items(own).await?;
+        let item = inventory.carried(id).ok()?;
+        let number = item.stack.definition.casts_on_others()?;
+        if self.is_busy() {
+            // Without the error that others who are busy get: 28 times.
+            return Some(self.build_use_done(WeenieError::YoureTooBusy));
+        }
+        if self.is_traded(id) {
+            return Some(self.build_use_done(WeenieError::TradeItemBeingTraded));
+        }
+        if item.worn_in().is_none() {
+            // As in ACE (`HandleActionUseWithTarget` in `Player_Use.cs`)
+            let name = &item.stack.definition.name;
+            let mut outputs = self.build_status(&format!("You must wield the {name} to use it."));
+            outputs.extend(self.build_use_done(WeenieError::None));
+            return Some(outputs);
+        }
+        let begun = self.start_wand_spell(item, number, target).await;
+        Some(begun.unwrap_or_else(|reason| self.build_use_done(reason)))
+    }
+
+    async fn start_wand_spell(
+        &mut self,
+        wand: &Item,
+        number: u16,
+        target: u32,
+    ) -> Result<Vec<Vec<u8>>, WeenieError> {
+        let (own, _) = self.actor_identity();
+        let stats = self.load_stats(own).await?;
+        if let Some(Err(trouble)) = check(&wand.stack, &stats) {
+            let mut outputs = self.build_trouble(trouble);
+            outputs.extend(self.build_use_done(WeenieError::None));
+            return Ok(outputs);
+        }
+        let spell = self.world.spell(&*self.store, number).await;
+        let spell = spell.map_err(|err| {
+            self.log(&format!("STORE_ERROR spells: {err}"));
+            WeenieError::ActionCancelled
+        })?;
+        let definition = &wand.stack.definition;
+        let pose = definition.gesture.and_then(Pose::using_wand);
+        let effect = spell.as_ref().and_then(|it| it.effect());
+        // TODO: Spells for items, which can cost more and be for what someone holds.
+        let effect = effect.filter(|(effect, _)| !effect.is_for_items());
+        let Some((spell, (effect, _), pose)) = spell
+            .zip(effect)
+            .zip(pose)
+            .map(|((spell, effect), pose)| (spell, effect, pose))
+        else {
+            let class = definition.class;
+            self.log(&format!("UNUSABLE_SPELL {number} of item {class}"));
+            return Err(WeenieError::ActionCancelled);
+        };
+        let aura = stats.enchantments.weapon_aura();
+        let thrift = skill_level(&stats, MANA_CONVERSION);
+        let thrift = thrift.map(|skill| with_wand(skill, Some(&wand.stack), &aura));
+        let full = (wand_cost(spell.mana), spell.power);
+        // These never fizzle, as in ACE. None of the captured ones did.
+        let cost = mana_conversion::cost(full, false, thrift, roll);
+        let boost = spell.bolt();
+        let boost = boost.map(|bolt| wand.stack.spell_damage(bolt.kind, &aura));
+        let [lands, recovers] = STAFF_TIME;
+        let cast = Cast {
+            held: None,
+            is_on_own_item: false,
+            worn: None,
+            source: Some(Source {
+                item: wand.id,
+                mana: cost.mana,
+                left: wand.stack.mana().map_or(0, |(left, _)| left),
+            }),
+            boost: boost.unwrap_or(1.0),
+            fizzles: false,
+            mana: 0,
+            effect,
+            pose,
+            power_ups: Vec::new(),
+            target,
+            // As in ACE
+            skill: definition.spellcraft.unwrap_or(0),
+            spell: SpellRecord {
+                lands,
+                recovers,
+                ..spell
+            },
+        };
+        Ok(self.start_casting(cast, cost.practiced).await)
+    }
+
+    /// Begin a spell for which the character has everything, unless it can't reach the target.
+    /// `practiced` is `mana_conversion::Cost::practiced`.
+    async fn start_casting(&mut self, cast: Cast, practiced: Option<u32>) -> Vec<Vec<u8>> {
+        let (own, name) = self.actor_identity();
+        let target = cast.target;
         let Some(aimed) = self.presence.as_ref().map(|it| it.aim(&cast)) else {
             return self.build_use_done(WeenieError::ActionCancelled);
         };
@@ -199,7 +315,7 @@ impl Connection {
         }
         outputs.extend(self.drain_mailbox());
         // In the captures, this came at once, long before the spell worked.
-        if let Some(difficulty) = cost.practiced
+        if let Some(difficulty) = practiced
             && let Some(skill) = skills::info(MANA_CONVERSION)
             && let Some(_locks) = self.lock_items(None).await
         {
@@ -255,8 +371,15 @@ impl Connection {
                 outputs.extend(self.build_use_done(WeenieError::None));
                 outputs
             }
+            // For the spells of wands, retail only said that they're done: 27 times.
+            Refusal::Error(reason @ WeenieError::YouAreUnpreparedToCastASpell)
+                if cast.source.is_some() =>
+            {
+                self.build_use_done(reason)
+            }
             Refusal::Error(
                 reason @ (WeenieError::YouDontHaveEnoughManaToCast
+                | WeenieError::ItemDoesntHaveEnoughMana
                 | WeenieError::YouAreUnpreparedToCastASpell),
             ) => self.build_cast_error(reason),
             Refusal::Error(reason) => self.build_use_done(reason),
@@ -283,8 +406,10 @@ impl Connection {
         };
         // The gesture ends a walk that began while the character turned.
         let mut outputs = self.forget_errand();
-        let (id, name) = self.actor_identity();
-        outputs.extend(self.build_spell_words(id, &name, &cast.spell.words));
+        if cast.source.is_none() {
+            let (id, name) = self.actor_identity();
+            outputs.extend(self.build_spell_words(id, &name, &cast.spell.words));
+        }
         outputs.extend(self.build_own_motion(&state, &state.motion));
         self.casting = Some(gesturing(cast, 0, now));
         outputs
@@ -307,13 +432,28 @@ impl Connection {
     }
 
     async fn land_cast(&mut self, cast: &Cast) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        let mut unpaid = None;
+        if let Some(source) = &cast.source {
+            match self.drain_wand(source).await {
+                Some(drained) => outputs = drained,
+                None => {
+                    unpaid = Some(Cast {
+                        fizzles: true,
+                        ..cast.clone()
+                    });
+                }
+            }
+        }
+        let cast = unpaid.as_ref().unwrap_or(cast);
         let now = (self.now_fn)();
         let landing = self
             .presence
             .as_ref()
             .and_then(|it| it.land_cast(now, cast));
         let Some(mut landing) = landing else {
-            return self.build_use_done(WeenieError::ActionCancelled);
+            outputs.extend(self.build_use_done(WeenieError::ActionCancelled));
+            return outputs;
         };
         // Before the mailbox is read, as news of their death in it ends the recall.
         if let Landing::Recalls(to) = landing {
@@ -335,13 +475,14 @@ impl Connection {
         let on_vitals = matches!(landing, Landing::Restored(..) | Landing::Moved(_))
             || landing == Landing::Protects
             || helps && !matches!(landing, Landing::Fizzled(_));
-        let mut outputs = Vec::new();
         if on_vitals {
             outputs.extend(self.build_end_of_gesture(now));
         }
         // Mana comes first, then health.
         outputs.extend(self.drain_mailbox());
-        outputs.extend(self.burn_components(cast).await);
+        if cast.source.is_none() {
+            outputs.extend(self.burn_components(cast).await);
+        }
         let mut suffix = String::new();
         if landing == Landing::Enchanted {
             match self.enchant(&cast.spell).await {
@@ -722,6 +863,39 @@ impl Connection {
         outputs
     }
 
+    /// Take the mana for its spell from a wand, also if the character put it away, as in ACE. `None`
+    /// if that fails, or if it doesn't have enough anymore.
+    async fn drain_wand(&mut self, source: &Source) -> Option<Vec<Vec<u8>>> {
+        let _locks = self.lock_items(None).await?;
+        if self.is_traded(source.item) {
+            return None;
+        }
+        let (own, _) = self.actor_identity();
+        let inventory = self.load_items(own).await?;
+        let mut wand = inventory.carried(source.item).ok()?.clone();
+        wand.stack = wand.stack.drained(source.mana)?;
+        let mut exchange = inventory.update(wand.clone()).ok()?;
+        let moved = match self.store.make_deal(own, &exchange.deal).await {
+            Ok(Some(moved)) => moved,
+            other => {
+                self.log(&match other {
+                    Err(err) => format!("STORE_ERROR make_deal({own}): {err}"),
+                    Ok(_) => format!("OUTDATED_WAND of {own}"),
+                });
+                return None;
+            }
+        };
+        if let Some(presence) = &self.presence
+            && let Some(mana) = wand.stack.mana_in_use()
+        {
+            presence.refill_item((self.now_fn)(), wand.id, mana);
+        }
+        let settled = self.settle_exchange("Wand", wand.id, &inventory, &mut exchange, moved);
+        let (mut outputs, _) = settled;
+        outputs.extend(self.build_watched_mana(&[wand]));
+        Some(outputs)
+    }
+
     /// The words that someone says for a spell.
     pub(super) fn build_spell_words(&mut self, id: u32, name: &str, text: &str) -> Vec<Vec<u8>> {
         let payload = protocol::encode_message(&CommunicationHearSpeech {
@@ -765,6 +939,14 @@ fn wand(items: &Inventory) -> Option<&Stack> {
 fn with_wand(skill: u32, wand: Option<&Stack>, aura: &WeaponAura) -> u32 {
     let bonus = wand.map_or(1.0, |wand| wand.mana_conversion(aura));
     (f64::from(skill) * bonus).round() as u32
+}
+
+/// How much of a wand's mana its own spell takes, before Mana Conversion: two and a half times what
+/// the spell takes from others, rounded down. That's what ACE gives to wands that monsters leave
+/// (`MutateCaster_SpellDID`). Only three captured casts show it: a wand lost 25 with two of
+/// Lightning Bolt I, one of which its other spells can have used, and 37 with one of Frost Bolt III.
+fn wand_cost(mana: u32) -> u32 {
+    mana.saturating_mul(5) / 2
 }
 
 /// How the text goes on if the target had the spell already.

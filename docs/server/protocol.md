@@ -111,7 +111,9 @@ spell use `InventoryUseEvent`, `ItemUseDone`, `MagicUpdateEnchantment`, `MagicRe
 `CommunicationTextboxString`, `CommunicationTransientString`, `EffectsPlayScriptType`,
 `EffectsSoundEvent`, `LoginPlayerDescription` for cooldowns that aren't over, and the messages of
 Carrying items for gems that are used up. Those that open portals also use
-`MovementSetObjectMovement` and the messages of Portals. Food and drink
+`MovementSetObjectMovement` and the messages of Portals. Wands with a spell of their own use
+`InventoryUseWithTargetEvent`, the messages of Casting spells apart from the two actions and
+`CommunicationHearSpeech`, and `ItemQueryItemManaResponse`. Food and drink
 uses those of items that give a contract too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and
 `QualitiesPrivateUpdateAttribute2ndLevel`. Healing kits use `InventoryUseWithTargetEvent`,

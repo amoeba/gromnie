@@ -431,8 +431,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let bools = bools.into_iter();
     let bools = bools.filter_map(|(key, value)| Some((key, value? != 0)));
     info = with_more_bools(info, bools.collect());
-    let magic = sheet.magic.map(|magic| magic.spells);
-    let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
+    // In the captures, the one that a wand casts when it's used came first.
+    let magic = sheet.magic.into_iter().flat_map(|magic| magic.spells);
+    let spells = sheet.spell.into_iter().chain(magic);
     // Those that work on the item now come again, or for the first time if someone cast them.
     // Not the auras of whoever holds it: in the captures, none of 24,315 weapons and wands with
     // changed numbers listed one.
@@ -441,7 +442,7 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         layer: WORKS,
         ..layered(spell)
     });
-    let spells = spells.unwrap_or_default().into_iter().map(layered);
+    let spells = spells.map(layered);
     let list: Vec<_> = spells.chain(working).collect();
     if !list.is_empty() {
         info.flags |= SPELL_BOOK;

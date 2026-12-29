@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AmmoType, ArmorType, AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask,
+    AmmoType, ArmorType, AttunedStatus, BondedStatus, CombatUse, Command, ContractId, CoverageMask,
     CurVitalId, DamageType, EquipMask, HookType, IconHighlight, ItemType, ObjectDescriptionFlag,
     SkillId, Sound, Usable, WeaponType, WieldRequirement,
 };
@@ -143,8 +143,10 @@ pub struct Definition {
     /// What a lockpick adds to the skill of whoever uses it. `None` if it isn't one.
     pub lockpick_bonus: Option<u32>,
     /// The number of the spell that using it teaches, if it's a scroll, or casts, if it's a
-    /// gem: see `spells`, `teaches` and `casts`.
+    /// gem or a wand: see `spells`, `teaches`, `casts` and `casts_on_others`.
     pub spell: Option<u16>,
+    /// `Command`: the gesture of whoever casts that with a wand.
+    pub gesture: Option<u32>,
     /// The numbers of the spells that it casts on whoever wears it or on itself, with
     /// spaces between them, in the order in which players see them.
     pub spells: Option<String>,
@@ -231,7 +233,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 81] = [
+const COLUMNS: [(&str, Column); 82] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -278,6 +280,7 @@ const COLUMNS: [(&str, Column); 81] = [
     ("healing_factor", Column::OptionalLength),
     ("lockpick_bonus", Column::OptionalNumber),
     ("spell", Column::OptionalShort),
+    ("gesture", Column::OptionalNumber),
     ("spells", Column::OptionalNumbers),
     ("spellcraft", Column::OptionalNumber),
     ("difficulty", Column::OptionalNumber),
@@ -410,12 +413,19 @@ impl Definition {
 
     /// The number of the spell that using it teaches, if it's a scroll.
     pub(crate) fn teaches(&self) -> Option<u16> {
-        self.spell.filter(|_| self.kind != ItemType::GEM.bits())
+        let casts = [ItemType::GEM, ItemType::CASTER].map(|kind| kind.bits());
+        self.spell.filter(|_| !casts.contains(&self.kind))
     }
 
     /// The number of the spell that using it casts, if it's a gem.
     pub(crate) fn casts(&self) -> Option<u16> {
         self.spell.filter(|_| self.kind == ItemType::GEM.bits())
+    }
+
+    /// The number of the spell that whoever holds it can cast on something with it, if it's a
+    /// wand.
+    pub(crate) fn casts_on_others(&self) -> Option<u16> {
+        self.spell.filter(|_| self.kind == ItemType::CASTER.bits())
     }
 
     /// The number of the cooldown that using it starts, and how many seconds that takes.
@@ -546,6 +556,7 @@ impl Definition {
             length(self.healing_factor),
             number(self.lockpick_bonus),
             number(self.spell.map(Into::into)),
+            number(self.gesture),
             self.spells.as_deref().map_or("NULL".into(), quote),
             number(self.spellcraft),
             number(self.difficulty),
@@ -655,6 +666,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         healing_factor: None,
         lockpick_bonus: None,
         spell: None,
+        gesture: None,
         spells: None,
         spellcraft: None,
         difficulty: None,
@@ -1170,7 +1182,10 @@ pub(crate) fn temporary() -> Vec<Definition> {
             food(class, name, None, icon, 0x0200_0151),
         )
     };
-    vec![
+    // Without optimization, a function has room on the stack for each item that it makes, so
+    // this is in two parts. Some lines are too long for rustfmt, which would only add braces.
+    #[rustfmt::skip]
+    let first = || vec![
         restoring(
             CurVitalId::CurrentStamina,
             4,
@@ -2325,6 +2340,48 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 ),
             )
         },
+        // The Staff of Frost, as someone had it in the captures. Its material and workmanship are
+        // left out, as they were different for each. How it's colored and the gesture are also
+        // in ACE World. It casts Frost Bolt I.
+        Definition {
+            usable: Some(
+                (Usable::SOURCE_UNUSABLE
+                    | Usable::SOURCE_WIELDED
+                    | Usable::TARGET_REMOTE
+                    | Usable::TARGET_NO_APPROACH)
+                    .bits(),
+            ),
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            scale: Some(0.8),
+            value: 1398,
+            burden: 50,
+            hooks: Some(HookType::WALL.bits()),
+            spell: Some(28),
+            gesture: Some(Command::UseMagicStaff as u32),
+            // Aura of Hermetic Link Self III, Creature Enchantment Mastery Self II and Aura of
+            // Spirit Drinker Self II. None of them is in `spells` so far.
+            spells: Some("1477 558 3254".into()),
+            spellcraft: Some(103),
+            difficulty: Some(103),
+            max_mana: Some(521),
+            mana_rate: Some(0.025),
+            melee_defense: Some(4),
+            mana_conversion: Some(0.01),
+            description: Some("Staff of Frost".into()),
+            ..colored(
+                0x1000_0154,
+                4,
+                wearable(
+                    2547,
+                    "Staff",
+                    ItemType::CASTER,
+                    EquipMask::WAND,
+                    0x16A7,
+                    0x0200_024E,
+                ),
+            )
+        },
         // The next four need something before someone can wield them. All about them is from the
         // captures, apart from where they go, and what they're made of, which is from ACE World.
         Definition {
@@ -2452,6 +2509,9 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 ),
             )
         },
+    ];
+    #[rustfmt::skip]
+    let rest = || vec![
         Definition {
             value: 10,
             burden: 4,
@@ -3743,7 +3803,10 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 trophy(ACADEMY_STAMP, "Academy Stamp", 0x26DB, 0x0200_09BA, None, 100, 10),
             )
         },
-    ]
+    ];
+    let mut all = first();
+    all.extend(rest());
+    all
 }
 
 /// The clothing IDs of all items that have one, for what those look like.
@@ -3846,11 +3909,13 @@ pub fn list(prefix: Option<&str>) -> String {
     format!("{select} WHERE class IN (SELECT value FROM json_each(?1))")
 }
 
-/// Parameter: a name, in any case. If there are several, the lowest class
-/// counts.
+/// Parameter: a name, in any case, or a class as text. If there are several, the lowest
+/// class counts.
 pub fn find(prefix: Option<&str>) -> String {
     let select = select(prefix);
-    format!("{select} WHERE name = ?1 COLLATE NOCASE ORDER BY class LIMIT 1")
+    format!(
+        "{select} WHERE name = ?1 COLLATE NOCASE OR CAST(class AS TEXT) = ?1 ORDER BY class LIMIT 1"
+    )
 }
 
 /// Parameter: how many. Selects `name`.
