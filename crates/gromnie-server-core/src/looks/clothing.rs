@@ -94,8 +94,8 @@ pub(crate) fn worn_clothes(items: &[Item]) -> Vec<Worn> {
 /// captures, and every Pathwarden Helm.
 const CLOTHES_PALETTE: u32 = 0x0400_007E;
 
-/// The one of all other items there, such as bows, sacks and potions. Only the Training
-/// Spadone had another, 0x04001A25. Nobody sees any of it, as each item replaces all of it.
+/// The one of most other items there, such as bows, sacks and potions. Those with another one have
+/// it in `Definition::base_palette`: it's often that of the item's texture, but not always.
 const ITEM_PALETTE: u32 = 0x0400_0BEF;
 
 impl Clothing {
@@ -106,10 +106,11 @@ impl Clothing {
         self.fits.get(&item.setup_id)?;
         let mut description = Description::default();
         self.put_on(&worn, [item.setup_id; 2], &mut description);
-        description.with_palette(match item.coverage {
+        let usual = match item.coverage {
             Some(_) => CLOTHES_PALETTE,
             None => ITEM_PALETTE,
-        })
+        };
+        description.with_palette(item.base_palette.unwrap_or(usual))
     }
 
     /// `palette_set` reads one by its ID.
@@ -188,6 +189,7 @@ fn groups(offset: u32, colors: u32) -> Result<(u8, u8), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::definitions::temporary;
     use asheron_rs::dat::{
         CloObjectEffect, CloSubPalEffect, CloSubPalette, CloSubPaletteRange, CloTextureEffect,
     };
@@ -207,6 +209,47 @@ mod tests {
         assert!(is_helm(CoverageMask::HEAD));
         assert!(!is_helm(CoverageMask::HEAD | CoverageMask::CHEST));
         assert!(!is_helm(CoverageMask::CHEST));
+    }
+
+    /// The base palette that's sent for an item of this kind that has some color.
+    fn base_palette(item: &Definition) -> u32 {
+        let dyes = vec![Dye {
+            palettes: vec![0x0400_0001],
+            ranges: vec![(0, 0)],
+        }];
+        let template = item.palette_template.unwrap_or(0);
+        let look = Clothing {
+            fits: [(item.setup_id, Changes::default())].into(),
+            colors: [(template, Color { icon: 0, dyes })].into(),
+        };
+        look.describe(item).unwrap().palette.unwrap().0
+    }
+
+    #[test]
+    fn items_have_the_base_palettes_that_retail_sent() {
+        let items = temporary().into_iter();
+        let items = items.filter(|it| it.clothing_id.is_some() && it.coverage.is_none());
+        let (usual, others): (Vec<_>, Vec<_>) = items
+            .map(|it| (it.class, base_palette(&it)))
+            .partition(|(_, palette)| *palette == 0xBEF);
+        let expected = [
+            (12743, 0x1E9C), // Training Stick
+            (27881, 0x195D), // Searing Orb, from ACE World
+            (31779, 0x1E9C), // Spine Glaive
+            (41512, 0x1A25), // Training Spadone
+            (45549, 0x1D8C), // Training Bastone
+            (45557, 0x1A24), // Training Handwraps
+            (45558, 0x1A24), // Training Knuckles
+        ];
+        assert_eq!(
+            others.into_iter().collect::<BTreeMap<_, _>>(),
+            expected.into()
+        );
+        let usual: BTreeMap<_, _> = usual.into_iter().collect();
+        // Light Crossbow, War Axe, Training Shortbow, Foci of Shadow
+        for class in [312, 31769, 12741, 43173] {
+            assert!(usual.contains_key(&class), "{class}");
+        }
     }
 
     fn table(offset: u32, num_colors: u32) -> ClothingTable {

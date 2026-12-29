@@ -19,6 +19,10 @@ use gromnie_server_core::store::MemoryStore;
 const BOW: u32 = 12741;
 const BOW_CLOTHING: u32 = 0x1000_0130;
 
+/// The same for a Spine Glaive
+const GLAIVE: u32 = 31779;
+const GLAIVE_CLOTHING: u32 = 0x1000_0626;
+
 /// Say that the client has loaded the world.
 fn loaded() -> Vec<u8> {
     let kind = GameAction::CharacterLoginCompleteNotification as u32;
@@ -132,4 +136,39 @@ async fn a_store_that_fails_only_leaves_out_the_colors() {
     bob.pushed();
     tell(&mut alice, drop_item(bow)).await;
     assert_eq!(seen(&bob.pushed(), bow), olive());
+}
+
+#[tokio::test]
+async fn a_spine_glaive_names_the_palette_that_its_colors_replace() {
+    // Its feathers, shaft and wraps, for wood. Retail sent this 17 times on one server.
+    let palettes = [(0x1E9C, 1, 100), (0x1EA1, 101, 100), (0x1E9F, 201, 55)];
+    let dyes = palettes.map(|(palette, offset, length)| Dye {
+        palettes: vec![0x0400_0000 | palette],
+        ranges: vec![(offset, length)],
+    });
+    let changes = Changes {
+        textures: vec![(0, 0x0500_2BF9, 0x0500_2BF9)],
+        parts: vec![(0, 0x0100_3C26)],
+    };
+    let color = Color {
+        icon: 0x0600_60E3,
+        dyes: dyes.into(),
+    };
+    let glaive = Clothing {
+        fits: [(0x0200_144A, changes)].into(),
+        colors: [(4, color)].into(),
+    };
+    let store = MemoryStore::new();
+    let clothing = [(GLAIVE_CLOTHING, glaive)].into();
+    let tables = Tables {
+        clothing,
+        ..Tables::default()
+    };
+    store.set_look_tables(tables).unwrap();
+    let test = Test::with_store(store).await;
+    let glaive = test.give(GLAIVE, 1).await;
+    let mut alice = test.server.log_in("alice").await;
+    let received = alice.enter(test.ari).await;
+    let expected = (Some(0x1E9C), palettes.into(), vec![0x2BF9], vec![0x3C26]);
+    assert_eq!(seen(&received, glaive), Some(expected));
 }
