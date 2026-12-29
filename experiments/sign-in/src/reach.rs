@@ -34,17 +34,16 @@ pub async fn challenge(
 
     let failed = |err: std::io::Error| format!("couldn't ask {address}: {err}");
     let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(failed)?;
-    // So that only answers from there arrive.
-    socket.connect(address).await.map_err(failed)?;
     let challenge = Challenge::new(rand::random());
     let mut buffer = [0; MAX_ANSWER];
     for _ in 0..TRIES {
-        // This also fails if the last one was refused, so try again.
-        let _ = socket.send(&challenge.question()).await;
+        // Some systems say here that the last one was refused, so try again.
+        let _ = socket.send_to(&challenge.question(), address).await;
         let until = Instant::now() + ANSWER_TIME;
-        while let Ok(received) = timeout_at(until, socket.recv(&mut buffer)).await {
+        // From wherever: only what's at the address got the random bytes.
+        while let Ok(received) = timeout_at(until, socket.recv_from(&mut buffer)).await {
             match received {
-                Ok(length) if challenge.is_answer(&buffer[..length], key) => return Ok(()),
+                Ok((length, _)) if challenge.is_answer(&buffer[..length], key) => return Ok(()),
                 Ok(_) => {}
                 Err(_) => {
                     tokio::time::sleep_until(until).await;
@@ -63,6 +62,25 @@ mod tests {
     use gromnie_server_sheets::Key;
 
     use super::*;
+
+    /// Such as from the internal address of a server that runs on the same computer. That it
+    /// knows the random bytes shows that they arrived there.
+    #[tokio::test]
+    async fn answers_can_come_from_another_address() {
+        let asked = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = asked.local_addr().unwrap().port();
+        let key = Key::generate().unwrap();
+        let public = key.public().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = [0; MAX_ANSWER];
+            let (length, from) = asked.recv_from(&mut buffer).await.unwrap();
+            let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            other.send_to(b"something else", from).await.unwrap();
+            let answer = key.answer(&buffer[..length]).unwrap();
+            other.send_to(&answer, from).await.unwrap();
+        });
+        challenge("127.0.0.1", port, &public, true).await.unwrap();
+    }
 
     /// Anyone could have the site send datagrams around its own network.
     #[tokio::test]
