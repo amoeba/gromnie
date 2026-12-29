@@ -46,6 +46,44 @@ async fn rooms_from_another_version_are_an_error() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[tokio::test]
+async fn stores_in_memory_can_take_what_was_imported_from_the_files() {
+    let dir = std::env::temp_dir().join(format!("gromnie-imported-{}", std::process::id()));
+    let nothing = SqliteStore::in_memory_from(&dir).unwrap();
+    assert_eq!(nothing.rooms(1).await.unwrap(), None);
+    assert!(!dir.exists(), "it only reads");
+
+    let files = SqliteStore::open_file(&dir).unwrap();
+    files.set_rooms(&[(1, small())].into()).unwrap();
+    drop(files);
+    // A newer server couldn't use the rest of this file.
+    let path = dir.join("world.db");
+    let world = Connection::open(&path).unwrap();
+    let old = "DROP TABLE item_definitions; CREATE TABLE item_definitions (id INTEGER);";
+    world.execute_batch(old).unwrap();
+    drop(world);
+    assert!(SqliteStore::open_file(&dir).is_err());
+    let before = std::fs::read(&path).unwrap();
+    let store = SqliteStore::in_memory_from(&dir).unwrap();
+    assert_eq!(store.rooms(1).await.unwrap(), Some(small()));
+    assert!(store.find_definition("Dagger").unwrap().is_some());
+    store.set_rooms(&[(2, small())].into()).unwrap();
+    drop(store);
+    assert!(std::fs::read(&path).unwrap() == before, "it only reads");
+
+    // From before there were any rooms.
+    let world = Connection::open(&path).unwrap();
+    world.execute_batch("DROP TABLE rooms").unwrap();
+    drop(world);
+    let store = SqliteStore::in_memory_from(&dir).unwrap();
+    assert_eq!(store.rooms(1).await.unwrap(), None);
+
+    std::fs::write(&path, "not a database ".repeat(1000)).unwrap();
+    let error = SqliteStore::in_memory_from(&dir).unwrap_err();
+    assert!(error.to_string().contains("world.db"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn the_sql_for_d1_works_more_than_once() {
     let sql: String = rooms_as_sql(&[(1, small()), (2, large())].into()).collect();

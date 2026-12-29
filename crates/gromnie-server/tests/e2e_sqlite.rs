@@ -82,6 +82,30 @@ async fn login_roster_enter_world_and_chat() {
 }
 
 #[tokio::test]
+async fn in_memory_servers_keep_nothing() {
+    let dir = temp_data_dir("in-memory");
+    // Another password makes the account again, as nobody has it anymore.
+    for password in ["first", "second"] {
+        let args = vec!["--in-memory".to_string()];
+        let server = TestServer::spawn_with_args("in-memory", Some(dir.clone()), args);
+        let client = GromnieClient::builder()
+            .with_server(format!("127.0.0.1:{}", server.port))
+            .with_account("e2e-memory", password)
+            .with_connect_timeout(Duration::from_secs(45))
+            .connect()
+            .await
+            .expect("login");
+        assert_eq!(client.list_characters(), []);
+        client.create_character("Hero").await.expect("create Hero");
+        server.kill();
+        let files = std::fs::read_dir(&dir).unwrap();
+        let names: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(names, ["server.log"]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn login_failure_rejected() {
     let server = TestServer::spawn("login-failure", None);
 

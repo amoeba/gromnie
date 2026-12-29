@@ -1,0 +1,62 @@
+# Test server
+
+A gromnie-server that anyone with an AT Protocol identity can try, at `znc.treestats.net`, UDP ports
+9000 and 9001. It doesn't take passwords, only tickets from the [sign-in service](../sign-in):
+
+```bash
+alembic account login https://ac.treestats.net --server znc.treestats.net --account NAME
+```
+
+If the name is free, that creates the account. Everything is only in memory, so **accounts and
+characters are gone whenever the server restarts**, such as after most changes to it on main.
+That also means that nobody is a moderator: roles belong to accounts.
+
+## Deploy
+
+[`deploy-server.yml`](../../.github/workflows/deploy-server.yml) deploys main whenever a commit
+changes the server. It doesn't wait for the tests. To deploy what's checked out instead, with the
+same tools as the sign-in service:
+
+```bash
+./deploy.sh znc.treestats.net
+```
+
+The Dokku app was set up once, like this:
+
+```bash
+dokku apps:create gromnie-server
+dokku storage:ensure-directory --chown herokuish gromnie-server
+dokku storage:mount gromnie-server /var/lib/dokku/data/storage/gromnie-server:/data:ro
+dokku config:set --no-restart gromnie-server DATA_DIR=/data
+dokku resource:limit --memory 256m gromnie-server
+dokku proxy:disable gromnie-server     # it's no website
+dokku domains:disable gromnie-server
+dokku checks:disable gromnie-server    # the old one has to free the ports first
+dokku docker-options:add gromnie-server deploy "--init -p 9000:9000/udp -p 9001:9001/udp"
+```
+
+Docker opens the ports itself, whatever `ufw` says.
+
+**Looks and rooms** come from the game's files, which aren't on the VPS. The server reads them
+from `world.db` in that folder when it starts, ignores the rest of the file, and never writes there. To make that file, or a new
+one after an update that needs another [import](../../docs/server/mechanics.md#looks), do this on
+your computer:
+
+```bash
+export DATA_DIR=$(mktemp -d)
+gromnie-server import-looks "path/to/client_portal.dat"
+gromnie-server import-rooms "path/to/client_cell_1.dat"
+scp "$DATA_DIR/world.db" znc.treestats.net:
+ssh znc.treestats.net sudo install -m 644 world.db /var/lib/dokku/data/storage/gromnie-server/
+ssh znc.treestats.net dokku ps:restart gromnie-server
+```
+
+**GitHub's key** is the secret `DEPLOY_KEY` of the environment `test-server`, which only main can
+use. It's in `~/.ssh/authorized_keys` on the VPS with a fixed command, so it can replace this app
+and do nothing else:
+
+```
+restrict,command="env -u SSH_ORIGINAL_COMMAND dokku git:from-archive gromnie-server --" ssh-ed25519 ...
+```
+
+Without `env -u`, Dokku would run whatever command the key's owner sends.

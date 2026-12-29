@@ -9,7 +9,8 @@
 //!
 //! `open_file(dir)` attaches three files under `dir` and creates them
 //! (recursively creating the directory). `in_memory()` attaches three
-//! `:memory:` databases — same queries, no files, wiped on drop.
+//! `:memory:` databases — same queries, no files, wiped on drop. `in_memory_from(dir)`
+//! also takes what the operator imported into the files.
 //!
 //! Both run the same schema migrations (canonical schemas live in
 //! `gromnie_server_core::store`). `rusqlite::Connection` is not `Sync`; it is
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::time::Duration;
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::contracts::{self, ContractRecord, Tracked, TrackedRow};
@@ -63,10 +65,12 @@ use gromnie_server_core::store::{
     vitals_text, world_schema,
 };
 use gromnie_server_core::ties::Ties;
+use rusqlite::backup::Backup;
 use rusqlite::limits::Limit;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
-    Connection, OptionalExtension, Params, Transaction, TransactionBehavior, params_from_iter,
+    Connection, MAIN_DB, OpenFlags, OptionalExtension, Params, Transaction, TransactionBehavior,
+    params_from_iter,
 };
 
 /// The alias of the shard database.
@@ -128,6 +132,33 @@ fn attach(conn: &Connection, path: &Path, alias: &str) -> rusqlite::Result<()> {
     conn.pragma_update(Some(alias), "user_version", version)
 }
 
+/// Copy the database at `path` over the attached one. This only reads the file.
+fn copy(path: &Path, conn: &mut Connection, alias: &str) -> rusqlite::Result<()> {
+    let file = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let backup = Backup::new_with_names(&file, MAIN_DB, conn, alias)?;
+    // All pages in one step. If a running server is writing, this waits and tries again.
+    backup.run_to_completion(i32::MAX, Duration::from_millis(100), None)
+}
+
+/// The tables of the world database that the operator imports from their game client. The
+/// server fills the others itself.
+const IMPORTED: [&str; 3] = ["looks", "clothing", "rooms"];
+
+/// Take the imported tables from the world database at `path`. The rest of it can be from
+/// another version.
+fn copy_imported(path: &Path, conn: &mut Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("ATTACH ':memory:' AS imported;")?;
+    copy(path, conn, "imported")?;
+    for table in IMPORTED {
+        if conn.table_exists(Some("imported"), table)? {
+            conn.execute_batch(&format!(
+                "INSERT INTO world.{table} SELECT * FROM imported.{table};"
+            ))?;
+        }
+    }
+    conn.execute_batch("DETACH imported;")
+}
+
 /// SQLite with the limits that hosted D1 has, so that queries which it would refuse fail
 /// here too. From https://developers.cloudflare.com/d1/platform/limits/ in December 2026.
 fn connect() -> rusqlite::Result<Connection> {
@@ -160,6 +191,19 @@ impl SqliteStore {
             data_dir: None,
         };
         store.migrate()?;
+        Ok(store)
+    }
+
+    /// The same, but with the looks and rooms that were imported into the `world.db` under
+    /// `dir`, if there is one. It never writes there.
+    pub fn in_memory_from<P: AsRef<Path>>(dir: P) -> Result<Self, StoreError> {
+        let store = Self::in_memory()?;
+        let path = dir.as_ref().join("world.db");
+        let failed =
+            |error: &dyn std::fmt::Display| StoreError::new(format!("{}: {error}", path.display()));
+        if path.try_exists().map_err(|error| failed(&error))? {
+            copy_imported(&path, &mut *store.lock()?).map_err(|error| failed(&error))?;
+        }
         Ok(store)
     }
 

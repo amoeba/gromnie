@@ -1,5 +1,11 @@
 [
   {
+    "id": "znc.treestats.net",
+    "name": "gromnie test server",
+    "host": "znc.treestats.net",
+    "port": 9000
+  },
+  {
     "id": "localhost",
     "name": "A server on your own computer",
     "host": "127.0.0.1",
