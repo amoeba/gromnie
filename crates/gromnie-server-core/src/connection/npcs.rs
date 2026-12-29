@@ -273,25 +273,30 @@ impl Connection {
             Some(false) => return self.build_use_done(WeenieError::YoureTooBusy),
             Some(true) => {}
         }
-        match self.open_book(target).await {
-            Ok(Some(mut outputs)) => {
-                outputs.extend(self.build_use_done(WeenieError::None));
-                outputs
-            }
-            Ok(None) => match self.use_contract_item(target).await {
-                Ok(Some(outputs)) => outputs,
-                Ok(None) => match self.use_scroll(target).await {
-                    Ok(Some(outputs)) => outputs,
-                    Ok(None) => match self.start_meal(target).await {
-                        Some(outputs) => outputs,
-                        None => self.go_and_do(Task::Use(target)).await,
-                    },
-                    Err(reason) => self.build_use_done(reason),
-                },
-                Err(reason) => self.build_use_done(reason),
-            },
+        match self.use_carried(target).await {
+            Ok(Some(outputs)) => outputs,
+            Ok(None) => self.go_and_do(Task::Use(target)).await,
             Err(reason) => self.build_use_done(reason),
         }
+    }
+
+    /// Use something that the character has. Returns `None` if it isn't that, or if it's of no
+    /// use by itself.
+    async fn use_carried(&mut self, id: u32) -> Result<Option<Vec<Vec<u8>>>, WeenieError> {
+        if let Some(mut outputs) = self.open_book(id).await? {
+            outputs.extend(self.build_use_done(WeenieError::None));
+            return Ok(Some(outputs));
+        }
+        if let Some(outputs) = self.use_contract_item(id).await? {
+            return Ok(Some(outputs));
+        }
+        if let Some(outputs) = self.use_gem(id).await? {
+            return Ok(Some(outputs));
+        }
+        if let Some(outputs) = self.use_scroll(id).await? {
+            return Ok(Some(outputs));
+        }
+        Ok(self.start_meal(id).await)
     }
 
     /// Tell the client that it can use something else now.

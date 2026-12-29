@@ -1267,7 +1267,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     client.enter_world("Ari").await.expect("enter the world");
     let mut items = Vec::new();
     let all = async {
-        while items.len() < 7 {
+        while items.len() < 8 {
             let event = events.recv().await.unwrap();
             if let ClientEvent::Protocol(ProtocolEvent::S2C(S2CEvent::ItemCreateObject {
                 object_id,
@@ -1288,14 +1288,15 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         (1, "Pyreal", 10_000),
         (2, "Ust", 1),
         (3, "Pathwarden Token", 1),
-        (4, "Bread", 1),
-        (5, "Letter From Home", 1),
-        (8, "Apple", 5),
+        (4, "Blackmoor's Favor", 1),
+        (5, "Bread", 1),
+        (6, "Letter From Home", 1),
+        (9, "Apple", 5),
     ];
     assert_eq!(items, expected.map(|(id, name, n)| (id, name.into(), n)));
     let database = rusqlite::Connection::open(&file).unwrap();
     let count = database.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0));
-    assert_eq!(count, Ok(9));
+    assert_eq!(count, Ok(10));
 
     // Then the player splits the stack, and merges it again.
     let owner: u32 = {
@@ -1306,7 +1307,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
     };
     let stacks = || {
         let shard = rusqlite::Connection::open(&file).ok()?;
-        let sql = "SELECT id, amount FROM items WHERE id > 0x80000007 ORDER BY id";
+        let sql = "SELECT id, amount FROM items WHERE id > 0x80000008 ORDER BY id";
         let mut stmt = shard.prepare(sql).ok()?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
         rows.ok()?.collect::<Result<Vec<(u32, u32)>, _>>().ok()
@@ -1318,7 +1319,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
-    let [old, new, newer, newest] = [8, 9, 10, 11].map(|index| 0x8000_0000 + index);
+    let [old, new, newer, newest] = [9, 10, 11, 12].map(|index| 0x8000_0000 + index);
     drop(client);
     let client = SkillClient::connect_as(port, "ari");
     client.enter_as("ari", owner);
@@ -1353,7 +1354,7 @@ async fn worker_d1_shows_first_items_and_what_the_operator_gave() {
         loop {
             let shard = rusqlite::Connection::open(&file).unwrap();
             let sql =
-                "SELECT id FROM items WHERE owner = 1 AND location IS NOT NULL AND id > 0x80000007";
+                "SELECT id FROM items WHERE owner = 1 AND location IS NOT NULL AND id > 0x80000008";
             let found = shard.query_row(sql, [], |row| row.get::<_, u32>(0));
             if found.ok() == expected.then_some(newest) {
                 break;
@@ -3004,12 +3005,13 @@ async fn worker_d1_keeps_contracts_in_a_new_world_database() {
 }
 
 /// What new characters like Ari have, in the order of their IDs: a sack, pyreals, an Ust, a
-/// Pathwarden Token, bread and a letter.
-const FIRST_ITEMS: [(u32, u32); 6] = [
+/// Pathwarden Token, Blackmoor's Favor, bread and a letter.
+const FIRST_ITEMS: [(u32, u32); 7] = [
     (166, 1),
     (273, 10_000),
     (20646, 1),
     (33613, 1),
+    (31000, 1),
     (259, 1),
     (30988, 1),
 ];

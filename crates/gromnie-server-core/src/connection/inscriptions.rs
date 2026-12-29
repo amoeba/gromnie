@@ -13,7 +13,7 @@ use asheron_rs::types::{ArmorProfile, LayeredSpellId, ObjectId, PackableList, We
 use super::Connection;
 use super::examine::{
     ARMOR_HIGHLIGHT, ARMOR_PROFILE, RESIST_HIGHLIGHT, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE,
-    int, properties, with_bool, with_floats,
+    int, properties, with_floats, with_more_bools,
 };
 use super::item_spells::WatchedMana;
 use super::items::parse;
@@ -103,8 +103,13 @@ pub(super) struct ItemSheet {
     /// How to use it.
     pub(super) use_text: Option<String>,
     pub(super) short_description: Option<String>,
-    /// The spell that it teaches.
+    /// The spell that it teaches or casts, and whether it's the former.
     pub(super) spell: Option<u16>,
+    pub(super) is_scroll: bool,
+    /// Its number, and how many seconds it takes.
+    pub(super) cooldown: Option<(u16, u32)>,
+    /// 1 if using it doesn't use it up.
+    pub(super) unlimited_use: Option<u8>,
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
     /// How much mana it gives to other items.
@@ -328,6 +333,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         let numbers = [needs.kind, needs.what, needs.least].map(int);
         ints.extend(keys.into_iter().zip(numbers));
     }
+    if let Some((id, _)) = sheet.cooldown {
+        ints.push((PropertyInt::SharedCooldown, id.into()));
+    }
     if let Some(charge) = sheet.charge {
         ints.push((PropertyInt::ItemCurMana, int(charge)));
     }
@@ -373,7 +381,7 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(name) = sheet.tinkerer {
         strings.push((PropertyString::TinkerName, name.to_string()));
     }
-    if sheet.spell.is_some() {
+    if sheet.is_scroll {
         strings.push((PropertyString::Use, READ.into()));
     } else if let Some(text) = sheet.use_text {
         strings.push((PropertyString::Use, text));
@@ -403,6 +411,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
             floats.push((PropertyFloat::ElementalDamageMod, factor));
         }
     }
+    if let Some((_, seconds)) = sheet.cooldown {
+        floats.push((PropertyFloat::CooldownDuration, seconds.into()));
+    }
     if let Some(magic) = &sheet.magic {
         floats.push((PropertyFloat::ManaRate, -f64::from(magic.rate)));
     }
@@ -412,9 +423,13 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         floats.push((PropertyFloat::ManaStoneDestroyChance, 1.0));
     }
     let mut info = with_floats(properties(target, ints, strings), floats);
-    if let Some(sellable) = sheet.sellable {
-        info = with_bool(info, PropertyBool::IsSellable, sellable != 0);
-    }
+    let bools = [
+        (PropertyBool::IsSellable, sheet.sellable),
+        (PropertyBool::UnlimitedUse, sheet.unlimited_use),
+    ];
+    let bools = bools.into_iter();
+    let bools = bools.filter_map(|(key, value)| Some((key, value? != 0)));
+    info = with_more_bools(info, bools.collect());
     let magic = sheet.magic.map(|magic| magic.spells);
     let spells = sheet.spell.map(|spell| vec![spell]).or(magic);
     // Those that work on the item now come again, or for the first time if someone cast them.
@@ -593,6 +608,9 @@ impl Connection {
             use_text: stack.definition.use_text.clone(),
             short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
+            is_scroll: stack.definition.teaches().is_some(),
+            cooldown: stack.definition.cooldown(),
+            unlimited_use: stack.definition.unlimited_use,
             magic: Magic::of(stack),
             charge: stack.charge(),
             working,

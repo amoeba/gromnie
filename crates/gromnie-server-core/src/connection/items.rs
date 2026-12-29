@@ -88,6 +88,8 @@ const ICON_OVERLAY: u32 = 0x4000_0000;
 const MATERIAL: u32 = 0x8000_0000;
 /// In the second header, which `ObjectDescriptionFlag` says whether there is.
 const ICON_UNDERLAY: u32 = 0x1;
+const COOLDOWN_ID: u32 = 0x2;
+const COOLDOWN_DURATION: u32 = 0x4;
 
 /// A character can carry this many burden units for each point of strength. Up to
 /// here, it doesn't slow them down. From ACE's `EncumbranceSystem`.
@@ -276,8 +278,14 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.spell.is_some(), SPELL)
         | when(burden.is_some(), BURDEN);
     let mut behavior = ObjectDescriptionFlag::from_bits_retain(definition.behavior);
-    let has_header2 = definition.icon_underlay.is_some();
-    behavior.set(ObjectDescriptionFlag::INCLUDES_SECOND_HEADER, has_header2);
+    let header2 = when(definition.icon_underlay.is_some(), ICON_UNDERLAY)
+        | when(definition.cooldown_id.is_some(), COOLDOWN_ID)
+        | when(definition.cooldown.is_some(), COOLDOWN_DURATION);
+    let header2 = Some(header2).filter(|flags| *flags != 0);
+    behavior.set(
+        ObjectDescriptionFlag::INCLUDES_SECOND_HEADER,
+        header2.is_some(),
+    );
 
     ItemCreateObject {
         object_id: ObjectId(item.id),
@@ -331,7 +339,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             icon: PackedDWORD(definition.icon),
             type_: ItemType::from_bits_retain(definition.kind),
             behavior,
-            header2: has_header2.then_some(ICON_UNDERLAY),
+            header2,
             plural_name: definition.plural.clone(),
             items_capacity: definition.items_capacity,
             container_capacity: None,
@@ -365,8 +373,10 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             icon_overlay: definition.icon_overlay.map(PackedDWORD),
             icon_underlay: definition.icon_underlay.map(PackedDWORD),
             material,
-            cooldown_id: None,
-            cooldown_duration: None,
+            cooldown_id: definition.cooldown_id.map(Into::into),
+            // asheron-rs has a `u64` here, as in ACProtocol, but retail sent an `f64`: 30.0 for
+            // Blackmoor's Favor. Both are 8 bytes, so these are its bits, until that's fixed: #187.
+            cooldown_duration: definition.cooldown.map(|it| f64::from(it).to_bits()),
             pet_owner_id: None,
         },
     }
@@ -1652,6 +1662,38 @@ mod tests {
         let retail = [(44900, 191), (44902, 192), (44907, 199)];
         assert_eq!(numbers[..3], retail);
         assert_eq!(numbers[3..], [(51222, 279)]);
+    }
+
+    /// Apart from the size of the stack, which is left out, this is what retail sent in the
+    /// captures.
+    #[test]
+    fn blackmoors_favor_is_as_in_retail() {
+        let mut all = temporary().into_iter();
+        let gem = all.find(|it| it.class == 31000).unwrap();
+        let item = Item {
+            id: 0x8000_0000,
+            stack: Stack::new(gem, 1).unwrap(),
+            container: 0,
+            place: 0,
+        };
+        let sent = describe(&item, Place::In(7), 0);
+        let physics = sent.physics_description;
+        assert_eq!(physics.flags, 0x2_1801);
+        assert_eq!(physics.setup_id, Some(DataId(0x0200_0179)));
+        let weenie = sent.weenie_description;
+        let header = 0x1048_7090 & !(STACK_SIZE | MAX_STACK_SIZE);
+        assert_eq!((weenie.header, weenie.header2), (header, Some(6)));
+        assert_eq!(weenie.icon, PackedDWORD(0x4D8D));
+        assert_eq!(weenie.type_, ItemType::GEM);
+        assert_eq!(weenie.behavior.bits(), 0x0400_0012);
+        assert_eq!(weenie.useability, Some(Usable::SOURCE_CONTAINED));
+        assert_eq!(weenie.target_type, Some(ItemType::CREATURE));
+        assert_eq!(weenie.effects, Some(IconHighlight::MAGICAL));
+        assert_eq!(weenie.spell_id, Some(SpellId(3811)));
+        assert_eq!(weenie.hook_type.map(|it| it.bits()), Some(0xB));
+        let cooldown = (weenie.cooldown_id, weenie.cooldown_duration);
+        // The last 8 bytes
+        assert_eq!(cooldown, (Some(3), Some(0x403E_0000_0000_0000)));
     }
 
     /// This is what retail sent about Handy Healing Kits in the captures.

@@ -47,6 +47,20 @@ impl Connection {
         &mut self,
         spell: &SpellRecord,
     ) -> Option<(Vec<Vec<u8>>, Standing)> {
+        let (id, _) = self.actor_identity();
+        let added = self.change_enchantments(|enchantments, age| {
+            enchantments.add(Enchantment::cast(spell, id, age))
+        });
+        let (enchantment, standing) = added.await?;
+        Some((self.build_enchantment(&enchantment), standing))
+    }
+
+    /// Change the enchantments of the player's own character, which has been played for as
+    /// many seconds as `change` gets, and store that. `None` if that fails.
+    pub(super) async fn change_enchantments<T>(
+        &mut self,
+        change: impl Fn(&mut Enchantments, u32) -> T,
+    ) -> Option<T> {
         let _locks = self.lock_items(None).await?;
         let presence = self.presence.as_ref()?;
         // A death has to be stored first, as that ends all spells.
@@ -55,13 +69,12 @@ impl Connection {
         }
         let (id, _) = self.actor_identity();
         let age = presence.age((self.now_fn)())?;
-        let enchantment = Enchantment::cast(spell, id, age);
-        let change = |stats: &mut CharacterStats| stats.enchantments.add(enchantment.clone());
-        let (stats, (enchantment, standing)) = self.update_stats(id, change).await?;
+        let change = |stats: &mut CharacterStats| change(&mut stats.enchantments, age);
+        let (stats, outcome) = self.update_stats(id, change).await?;
         if let Some(presence) = &self.presence {
             presence.set_stats((self.now_fn)(), &stats);
         }
-        Some((self.build_enchantment(&enchantment), standing))
+        Some(outcome)
     }
 
     /// Put a spell on another player's character, store that, and show it to everyone
@@ -208,6 +221,8 @@ pub(super) fn registry(enchantments: &Enchantments, age: u32) -> Option<Enchantm
             let kind = it.stat_mod.type_;
             kind.contains(EnchantmentTypeFlags::MULTIPLICATIVE)
         });
+    let cooldowns = enchantments.cooldowns().iter();
+    let cooldowns: Vec<_> = cooldowns.map(|it| to_client(it, age)).collect();
     let vitae = (enchantments.vitae() > 0).then(|| vitae_to_client(enchantments.vitae()));
     // asheron-rs calls the lists those of life and creature spells, but in the 2013
     // client and in ACE's `EnchantmentMask`, the first is for enchantments that multiply
@@ -219,6 +234,7 @@ pub(super) fn registry(enchantments: &Enchantments, age: u32) -> Option<Enchantm
         !points.is_empty(),
     );
     flags.set(EnchantmentRegistryFlags::VITAE, vitae.is_some());
+    flags.set(EnchantmentRegistryFlags::COOLDOWNS, !cooldowns.is_empty());
     let list = |list: Vec<EnchantmentData>| {
         (!list.is_empty()).then_some(PackableList {
             count: list.len() as u32,
@@ -230,7 +246,7 @@ pub(super) fn registry(enchantments: &Enchantments, age: u32) -> Option<Enchantm
         life_spells: list(factors),
         creature_spells: list(points),
         vitae,
-        cooldowns: None,
+        cooldowns: list(cooldowns),
     })
 }
 

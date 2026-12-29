@@ -36,6 +36,7 @@ mod fellowship;
 mod fixtures;
 mod friends;
 mod game_actions;
+mod gems;
 mod gifts;
 mod guests;
 mod hand_ins;

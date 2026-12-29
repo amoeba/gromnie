@@ -74,7 +74,7 @@ impl Connection {
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
         let item = inventory.carried(id).ok();
-        let Some(spell) = item.and_then(|item| item.stack.definition.spell) else {
+        let Some(spell) = item.and_then(|item| item.stack.definition.teaches()) else {
             return Ok(None);
         };
         if self.is_traded(id) {

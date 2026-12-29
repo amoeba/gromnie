@@ -130,6 +130,14 @@ impl Presence {
         let details = &state.sessions.get(&self.character)?.details;
         details.time_until(now, details.stats.enchantments.next_end()?)
     }
+
+    /// How many seconds are left of this cooldown. `None` if it's over.
+    pub(crate) fn cooldown_left(&self, now: f64, cooldown: u16) -> Option<f64> {
+        let state = self.world()?;
+        let details = &state.sessions.get(&self.character)?.details;
+        let end = details.stats.enchantments.cooldown_end(cooldown)?;
+        details.time_until(now, end).filter(|left| *left > 0.0)
+    }
 }
 
 #[cfg(test)]

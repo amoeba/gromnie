@@ -106,8 +106,11 @@ these two, `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` if a
 messages of Wearing and holding items. Item requirements also use `InventoryGetAndWieldItem`,
 `CharacterServerSaysAttemptFailed`, `ItemServerSaysContainId`, `QualitiesUpdateInstanceId`,
 `ItemAppraise` and `ItemSetAppraiseInfo`. Items that give a
-contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Food and drink
-uses these too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
+contract use `InventoryUseEvent`, `ItemUseDone` and the messages of Carrying items. Gems that cast a
+spell use `InventoryUseEvent`, `ItemUseDone`, `MagicUpdateEnchantment`, `MagicRemoveEnchantment`,
+`CommunicationTextboxString`, `CommunicationTransientString`, `EffectsPlayScriptType`,
+`EffectsSoundEvent`, and `LoginPlayerDescription` for cooldowns that aren't over. Food and drink
+uses those of items that give a contract too, and `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and
 `QualitiesPrivateUpdateAttribute2ndLevel`. Healing kits use `InventoryUseWithTargetEvent`,
 `QualitiesUpdateInt`, `CombatHandleAttackDoneEvent`, `CommunicationTransientString`,

@@ -430,7 +430,7 @@ some Prismatic Tapers. `scarab` is the scarab's number in the client: 1 for lead
 3 for copper, 4 for silver, 5 for gold, 6 for pyreal, 112 for platinum and 193 for mana. It decides how many tapers it takes, which gesture comes before
 the spell's own, unless `quick` is 1, and how strong the effect looks: see
 `crates/gromnie-server-core/src/components.rs`. With any other number, nobody can cast the
-spell. `loss`, from 0 to 1, is how likely someone whose skill isn't above `power` uses up each
+spell, but gems still can. `loss`, from 0 to 1, is how likely someone whose skill isn't above `power` uses up each
 taper. With more skill it's less, and for the scarab it's a tenth, or 3% for platinum and mana. Changes need a restart. `name` is what players read.
 
 The spells that are there are temporary, like the NPCs: the server puts them back
@@ -439,7 +439,12 @@ characters shouldn't get it, set `place` to 0 as well, as a deleted row comes ba
 `crates/gromnie-server-core/src/spells.rs` says where they come from.
 
 Players also learn a spell from an item whose `spell` in `item_definitions` is its
-number. That uses the item up. The spell has to be in `spells`.
+number. That uses the item up. If the item's `kind` is 2048, it's a gem, which casts the spell on
+whoever uses it instead. So far, that only works if its `unlimited_use` is 1, so that it isn't
+used up, and the spell's `effect` is 5. Either way, the spell has to be in `spells`. Such a
+gem with a `cooldown_id` and a `cooldown` can't be used again for that many seconds, and neither can
+others with the same `cooldown_id`. For other items, these two don't do anything yet, although
+clients show them.
 
 What spells tied characters to is in `ties` of `character_played` in the shard database: the ID of
 a lifestone, the classes of two portals and that of the last portal that they went through, or 0 for

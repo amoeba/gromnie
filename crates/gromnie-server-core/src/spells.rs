@@ -263,6 +263,13 @@ impl SpellEffect {
 impl SpellRecord {
     /// What casting it does, and how that looks. `None` if no player can cast it.
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
+        // Nobody has the components for others.
+        let effect = self.does().filter(|_| self.scarab().is_some())?;
+        Some((effect, Pose::casting(self.gesture)?))
+    }
+
+    /// What it does, also if only items cast it. `None` if that doesn't work yet.
+    pub(crate) fn does(&self) -> Option<SpellEffect> {
         use SpellEffect::{
             Bolt, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther, EnchantSelf,
             Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
@@ -321,11 +328,7 @@ impl SpellRecord {
             SummonFirstPortal | SummonSecondPortal => self.lasts > 0,
             DrainStamina => false,
         };
-        // Nobody has the components for others.
-        if !is_complete || self.scarab().is_none() {
-            return None;
-        }
-        Some((effect, Pose::casting(self.gesture)?))
+        is_complete.then_some(effect)
     }
 
     /// Whether a spell for items is for one like this. As in ACE, those that change what a
@@ -557,7 +560,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 92] {
+pub fn temporary() -> [SpellRecord; 93] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -657,6 +660,7 @@ pub fn temporary() -> [SpellRecord; 92] {
         (1487, "Brittlemail I", Item, Trained),
         (36, "Blood Loather I", Item, Trained),
         (1606, "Lure Blade I", Item, Trained),
+        (3811, "Blackmoor’s Favor", Life, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -1141,6 +1145,22 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 .bits(),
             stat_key: PropertyFloat::GlobalXpMod as u32,
             points: 0.04,
+            ..spell
+        },
+        // Only gems cast it, so it has no scarab here. What it does is from the captures.
+        3811 => SpellRecord {
+            effect: EnchantSelf as u32,
+            script: SHIELD_UP_GREY,
+            scarab: 0,
+            power: 100,
+            category: SpellCategory::ACTDPurchaseRewardSpell as u16,
+            lasts: MAX_LASTS,
+            stat: (EnchantmentTypeFlags::BODY_ARMOR_VALUE
+                | EnchantmentTypeFlags::MULTIPLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            points: 50.0,
             ..spell
         },
         5 => SpellRecord {
@@ -1876,6 +1896,16 @@ mod tests {
         assert_eq!(reach, [75.0, 75.0, 75.0, 60.0, 45.0, 30.0, 30.0, 30.0]);
         let best = &family[7];
         assert!(best.chance(349) == 0.0 && best.chance(350) > 0.0);
+    }
+
+    #[test]
+    fn only_gems_cast_blackmoors_favor() {
+        let favor = spell(3811);
+        assert_eq!(favor.does(), Some(SpellEffect::EnchantSelf));
+        assert_eq!((favor.effect(), favor.place), (None, 0));
+        assert!(favor.scarab().is_none());
+        // Like a spell of level I
+        assert_eq!(favor.intensity(), 0.0);
     }
 
     #[test]
