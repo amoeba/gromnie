@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 /// How many sheets can wait. If the site is slower than that, the rest is lost until those
-/// characters leave again.
+/// characters hand out their next one.
 const MAX_WAITING: usize = 1_000;
 /// The site asks the player's provider before it answers.
 const PATIENCE: Duration = Duration::from_secs(60);

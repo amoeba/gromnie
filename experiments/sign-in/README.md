@@ -64,7 +64,8 @@ All servers share the key, but a ticket only counts on the server that it names.
 
 ## Character sheets
 
-A game server can send the sheet of each linked character that leaves the world, signed with a key
+A game server can send the sheet of each linked character when it leaves the world, and now and then
+before that, signed with a key
 of its own. If the player allowed it, the service writes the record to their repository and shows it
 at `/servers/ID/characters/NAME`. If not, it keeps nothing of it.
 
@@ -116,7 +117,8 @@ used. If that's lost, everyone has to sign in again. Deleting it signs everyone 
 
 **Published characters** are in `characters.db` there, along with what lets the service write the
 records of testers. Together with the private keys, whoever has it can write their character records,
-but nothing else of theirs. If it's lost, the records stay, but the pages are gone until the
-characters leave the world again, and testers have to sign in again.
+but nothing else of theirs. If it's lost, the records stay, but the pages are gone until testers
+sign in again and their characters' next sheets arrive. That's when they leave the world, or within
+4 hours.
 
 Logins that aren't done yet are only in memory, so a deploy ends them.
