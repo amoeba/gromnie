@@ -18,6 +18,7 @@ use super::examine::roll;
 use super::flights::Flying;
 use super::foes::Hit;
 use super::healing::STAMINA;
+use super::holding::SeenHeld;
 use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
@@ -34,7 +35,7 @@ use crate::combat::{
 };
 use crate::deaths::describe_kill;
 use crate::enchantments::Enchantment;
-use crate::items::{Item, Stack, Weapon, hand};
+use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
 use crate::skills::{
@@ -137,6 +138,8 @@ pub(crate) enum Fight {
         script: i32,
         speed: f32,
     },
+    /// A sound from one of the player's own items.
+    SoundOfItem(u32, Sound),
     Swing(Strike),
     /// A monster swings at a player.
     MonsterSwing(Strike),
@@ -316,11 +319,15 @@ impl Fight {
         me: u32,
         now: f64,
         seen: &mut BTreeMap<u32, Seen>,
-        monsters: &BTreeMap<u32, Shown>,
+        (monsters, in_monsters_hands): (&BTreeMap<u32, Shown>, &BTreeMap<u32, SeenHeld>),
         fixtures: &BTreeMap<u32, fixtures::Seen>,
         lying: &BTreeMap<u32, ground::Seen>,
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
+        let is_with_monster = |item: &u32| {
+            let mut held = in_monsters_hands.iter();
+            held.any(|(by, held)| held.contains_key(item) && knows(monsters.get(by)))
+        };
         match self {
             Self::Struck { target, .. }
             | Self::Health { target, .. }
@@ -337,7 +344,8 @@ impl Fight {
                     || knows(lying.get(target).map(ground::Seen::shown))
                     // Spells on what someone holds
                     || matches!(self, Self::Effect { .. })
-                        && seen.values().any(|it| sees(it) && it.held.contains_key(target))
+                        && (is_with_monster(target)
+                            || seen.values().any(|it| sees(it) && it.held.contains_key(target)))
             }
             // Their client still has whoever was just teleported away. They hear what someone who
             // died loses, for example.
@@ -347,6 +355,9 @@ impl Fight {
                     || knows(monsters.get(by))
                     || knows(fixtures.get(by).map(fixtures::Seen::shown))
                     || seen.get(by).is_some_and(hears)
+                    // What someone holds resisted a spell.
+                    || is_with_monster(by)
+                    || seen.values().any(|it| hears(it) && it.held.contains_key(by))
             }
             Self::MonsterSwing(Strike { by: monster, .. })
             | Self::Casts { monster, .. }
@@ -502,7 +513,7 @@ pub(super) fn since(at: f64, now: f64) -> f64 {
 
 /// A skill with the factor of a weapon and its spells. The precision and the rounding are those of
 /// ACE's `GetEffectiveAttackSkill` and `GetTargetEffectiveDefenseSkill` (`Player_Combat.cs`).
-fn multiplied(skill: u32, factor: f32) -> u32 {
+pub(super) fn multiplied(skill: u32, factor: f32) -> u32 {
     (skill as f32 * factor).round_ties_even() as u32
 }
 
@@ -580,9 +591,13 @@ impl Session {
     /// The weapon that the character holds in this hand, if it's one to fight with. One that
     /// takes both is in the right one.
     fn weapon(&self, hand: Hand) -> Option<Weapon> {
+        self.weapon_with_id(hand).map(|(_, weapon)| weapon)
+    }
+
+    fn weapon_with_id(&self, hand: Hand) -> Option<(u32, Weapon)> {
         let held = self.held.iter();
         let mut held = held.filter(|item| item.is_second_weapon() == (hand == Hand::Left));
-        held.find_map(|item| item.stack.definition.weapon())
+        held.find_map(|item| Some((item.id, item.stack.definition.weapon()?)))
     }
 
     fn has_two_weapons(&self) -> bool {
@@ -627,39 +642,42 @@ impl Session {
             Hand::Left => traits.left_attack(skill_used),
         };
         let aura = traits.aura.attack;
-        let factor = self.best_in_hands(|weapon| weapon.attack() as f32 + aura);
+        let factor = self.best_in_hands(|item| item.stack.attack() as f32 + aura);
         multiplied(skill, factor)
     }
 
     /// How good the character is at evading melee attacks now. In the captures, those
     /// without stamina hardly ever did.
-    pub(super) fn melee_defense(&self) -> u32 {
+    pub(super) fn melee_defense(&self, now: f64) -> u32 {
         if self.is_exhausted() {
             return 0;
         }
         let skill = self.details.traits.melee_defense;
-        multiplied(skill, self.weapon_defense())
+        multiplied(skill, self.weapon_defense(now))
     }
 
     /// What the weapon in the character's hand multiplies that by, which it only does in
     /// a fighting stance, as in ACE.
-    fn weapon_defense(&self) -> f32 {
+    fn weapon_defense(&self, now: f64) -> f32 {
         if !self.body.state().motion.stance.fights() {
             return 1.0;
         }
-        let aura = self.details.traits.aura.defense;
-        self.best_in_hands(|weapon| weapon.melee_defense() as f32 + aura)
+        let aura = self.details.traits.aura;
+        self.best_in_hands(|item| {
+            let aura = aura.and(&self.spells_on(now, item.id));
+            item.stack.melee_defense() as f32 + aura.defense
+        })
     }
 
     /// The highest factor of the weapons and the wand in the character's hands. 1 without any.
-    fn best_in_hands(&self, factor: impl Fn(&Stack) -> f32) -> f32 {
+    /// Spells can make it less than 1.
+    fn best_in_hands(&self, factor: impl Fn(&Item) -> f32) -> f32 {
         let is_weapon = |item: &&Item| {
             let place = item.hand().map(|(place, _)| place);
             place.is_some_and(|place| place != ParentLocation::Shield)
         };
         let held = self.held.iter().filter(is_weapon);
-        let factors = held.map(|item| factor(&item.stack));
-        factors.reduce(f32::max).unwrap_or(1.0)
+        held.map(factor).reduce(f32::max).unwrap_or(1.0)
     }
 
     /// The same for arrows, as in ACE.
@@ -981,7 +999,7 @@ impl State {
                 name: player.avatar.name.clone(),
                 place: *player.body.position(),
                 height: HUMAN.height as f32,
-                melee_defense: player.melee_defense(),
+                melee_defense: player.melee_defense(now),
                 missile_defense: player.missile_defense(),
                 magic_defense: player.details.traits.magic_defense,
                 armor: 0.0,
@@ -997,7 +1015,7 @@ impl State {
             name: monster.name.clone(),
             place: monster.position,
             height: monster.height * monster.scale,
-            melee_defense: monster.melee_defense,
+            melee_defense: living.melee_defense(now),
             missile_defense: monster.missile_defense,
             magic_defense: spells.skill(MAGIC_DEFENSE, monster.magic_defense),
             armor: spells.armor(),
@@ -1241,7 +1259,7 @@ impl State {
         let hit_power = if session.is_exhausted() { 0.0 } else { power };
         let traits = &session.details.traits;
         let hand = session.swinging_hand();
-        let weapon = session.weapon(hand);
+        let (weapon_id, weapon) = session.weapon_with_id(hand).unzip();
         let skill_used = weapon.as_ref().map(|weapon| weapon.skill);
         let skill = session.melee_attack(hand);
         // As in ACE (`GetAttributeMod` in `Creature_Combat.cs`).
@@ -1252,7 +1270,8 @@ impl State {
         let attribute = traits.attributes[attribute];
         // Spells add to weapons only, and before the variance (ACE's `BaseDamageMod.cs`).
         // TODO: Weapons that no spell can change (`ResistMagic`). There are none yet.
-        let bonus = traits.aura.damage;
+        let on_weapon = weapon_id.map(|id| session.spells_on(now, id));
+        let bonus = traits.aura.and(&on_weapon.unwrap_or_default()).damage;
         let (whole, kind) = weapon.map_or((UNARMED, DamageType::BLUDGEONING), |weapon| {
             let most = (weapon.damage.most + bonus).max(0.0);
             (
@@ -1632,11 +1651,11 @@ mod tests {
     use crate::items::enchanted::Enchanted;
     use crate::items::own::Values;
     use crate::items::starting::ROUND_SHIELD;
-    use crate::items::{Definition, Own};
+    use crate::items::{Definition, Own, Stack};
     use crate::monsters::{MonsterRecord, PartRecord, temporary};
     use crate::movement::Jump;
     use crate::store::MemoryStore;
-    use crate::world::tests::held_dagger;
+    use crate::world::tests::{enchant as enchant_item, held_dagger};
     use crate::world::{Sighting, World};
 
     /// A world with this monster 1 m from a player who's ready to fight.
@@ -1733,7 +1752,7 @@ mod tests {
         };
         let defense = || {
             let session = &world.lock().sessions[&1];
-            (session.melee_defense(), session.missile_defense())
+            (session.melee_defense(0.0), session.missile_defense())
         };
         change(225, 10);
         player.hold(&[held_dagger()]);
@@ -1763,6 +1782,105 @@ mod tests {
         change(225, 10);
         player.change_stance(0.0, CombatMode::NON_COMBAT);
         assert_eq!(defense(), (225, 225), "at peace");
+    }
+
+    /// That it takes the better one of two weapons is from ACE.
+    #[tokio::test]
+    async fn a_weapon_that_lures_blades_makes_it_harder_to_evade_them() {
+        const LURE_BLADE: u16 = 1606;
+        let (world, player, _) = ready(|_| {}).await;
+        player.set_age(0.0, 0);
+        let change = |session: &mut Session| session.details.traits.melee_defense = 225;
+        change(world.lock().sessions.get_mut(&1).unwrap());
+        let defense = |held: &[Item], stance| {
+            player.hold(held);
+            player.change_stance(0.0, stance);
+            world.lock().sessions[&1].melee_defense(0.0)
+        };
+        let mut dagger = held_dagger();
+        enchant_item(&mut dagger, LURE_BLADE, -0.03);
+        let one = std::slice::from_ref(&dagger);
+        assert_eq!(defense(one, CombatMode::MELEE), 218, "218.25 is rounded");
+        assert_eq!(defense(one, CombatMode::NON_COMBAT), 225, "at peace");
+
+        let mut second = held_dagger();
+        (second.id, second.place) = (second.id + 1, EquipMask::SHIELD.bits());
+        let both = [dagger.clone(), second];
+        assert_eq!(defense(&both, CombatMode::MELEE), 225);
+
+        dagger.place = EquipMask::WAND.bits();
+        Arc::make_mut(&mut dagger.stack.definition).kind = ItemType::CASTER.bits();
+        assert_eq!(defense(&[dagger], CombatMode::MAGIC), 218);
+    }
+
+    #[tokio::test]
+    async fn spells_on_a_weapon_change_its_damage() {
+        const BLOOD_LOATHER: u16 = 36;
+        let mut lost = Vec::new();
+        for points in [-1000.0, 0.0, 1000.0] {
+            let (world, mut player, id) = ready(|_| {}).await;
+            player.set_age(0.0, 0);
+            let mut dagger = held_dagger();
+            enchant_item(&mut dagger, BLOOD_LOATHER, points);
+            player.hold(&[dagger]);
+            player.change_stance(0.0, CombatMode::MELEE);
+            world.expire(3.0);
+            player.attack(3.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
+            world.expire(4.5);
+            let struck = |it: &Fight| matches!(it, Fight::Struck { .. });
+            assert_eq!(count(&fights(&mut player, 4.5), struck), 1);
+            lost.push(100_000 - world.lock().monsters.health(id).unwrap().0);
+        }
+        assert!(lost[0] <= 1, "{lost:?}");
+        assert!(lost[1] > 1 && lost[2] > 10 * lost[1], "{lost:?}");
+    }
+
+    #[tokio::test]
+    async fn a_weapons_own_numbers_auras_and_spells_on_it_count_together() {
+        const LURE_BLADE: u16 = 1606;
+        const BLOOD_LOATHER: u16 = 36;
+        let (world, player, _) = ready(|_| {}).await;
+        player.set_age(0.0, 0);
+        let own = Own::new(Values {
+            melee_defense: Some(2),
+            ..Values::default()
+        });
+        let mut dagger = held_dagger();
+        dagger.stack.own = own;
+        enchant_item(&mut dagger, LURE_BLADE, -0.03);
+        enchant(&world, |aura| aura.defense = 0.05);
+        let change = |session: &mut Session| session.details.traits.melee_defense = 200;
+        change(world.lock().sessions.get_mut(&1).unwrap());
+        player.hold(&[dagger]);
+        player.change_stance(0.0, CombatMode::MELEE);
+        assert_eq!(world.lock().sessions[&1].melee_defense(0.0), 208);
+
+        // The two spells only take all of the weapon's damage together.
+        for (aura, on_weapon, hurts) in [
+            (-1500.0, -1500.0, false),
+            (-1500.0, 0.0, true),
+            (0.0, -1500.0, true),
+        ] {
+            let (world, mut player, id) = ready(|_| {}).await;
+            player.set_age(0.0, 0);
+            enchant(&world, |it| it.damage = aura);
+            let mut dagger = held_dagger();
+            let own = Own::new(Values {
+                damage: Some(3000),
+                ..Values::default()
+            });
+            dagger.stack = Stack::with_own(&dagger.stack.definition, 1, None, own).unwrap();
+            enchant_item(&mut dagger, BLOOD_LOATHER, on_weapon);
+            player.hold(&[dagger]);
+            player.change_stance(0.0, CombatMode::MELEE);
+            world.expire(3.0);
+            player.attack(3.0, CombatMode::MELEE, id, AttackHeight::High, 0.0);
+            world.expire(4.5);
+            let struck = |it: &Fight| matches!(it, Fight::Struck { .. });
+            assert_eq!(count(&fights(&mut player, 4.5), struck), 1);
+            let lost = 100_000 - world.lock().monsters.health(id).unwrap().0;
+            assert_eq!(lost > 100, hurts, "{aura} {on_weapon}: {lost}");
+        }
     }
 
     /// That it multiplies the skill, that the better one of two weapons counts for both hands,
@@ -1821,7 +1939,11 @@ mod tests {
         let current = || {
             let session = &world.lock().sessions[&1];
             let attack = session.melee_attack(Hand::Right);
-            (attack, session.melee_defense(), session.missile_defense())
+            (
+                attack,
+                session.melee_defense(0.0),
+                session.missile_defense(),
+            )
         };
         skills(200);
         enchant(&world, |aura| (aura.attack, aura.defense) = (0.03, 0.05));

@@ -25,7 +25,7 @@ use crate::mana_conversion;
 use crate::movement::Position;
 use crate::protocol::{self, OPCODE_COMMUNICATION_HEAR_SPEECH};
 use crate::skills;
-use crate::spells::{SpellEffect, SpellRecord};
+use crate::spells::SpellRecord;
 use crate::world::Presence;
 use crate::world::casting::{Cast, FIZZLE, HIDE, Landing, Refusal, count};
 use crate::world::examine::roll;
@@ -124,27 +124,27 @@ impl Connection {
         let wand = wand(&items);
         let aura = stats.enchantments.weapon_aura();
         let thrift = thrift.map(|skill| with_wand(skill, wand, &aura));
-        let is_for_armor = effect == SpellEffect::EnchantArmor;
-        let presence = self.presence.as_ref().filter(|_| is_for_armor);
+        let is_for_items = effect.is_for_items();
+        let presence = self.presence.as_ref().filter(|_| is_for_items);
         // As in ACE (`CalculateManaUsage` in `Creature_Magic.cs`), this also counts what the spell
         // won't work on, if it's for another player. The captured costs fit for the caster.
         let pieces = presence.and_then(|it| it.pieces_worn_by(target));
         let more = spell.mana_per_piece.saturating_mul(pieces.unwrap_or(0));
         let mana = spell.mana.saturating_add(more);
         let cost = mana_conversion::cost((mana, spell.power), fizzles, thrift, roll);
-        // The target can be an item too. A shield in someone's hand is as good as that player.
-        let own_item = items.carried(target).ok().filter(|_| is_for_armor);
+        // The target can be an item too. One in someone's hands is as good as whoever holds it.
+        let own_item = items.carried(target).ok().filter(|_| is_for_items);
         let held = presence.and_then(|it| it.holder_of(target));
         let held = held.filter(|_| own_item.is_none());
         let lying = presence.and_then(|it| it.lying_item(target));
         let lying = lying.map(|(item, _)| item.stack.definition);
         let unfit = match (own_item, &held) {
-            (Some(item), _) if !item.stack.definition.is_vestment() => {
+            (Some(item), _) if !spell.fits(&item.stack.definition) => {
                 Some(item.stack.definition.name.clone())
             }
-            (None, Some((_, name, false))) => Some(name.clone()),
+            (None, Some((_, item))) if !spell.fits(item) => Some(item.name.clone()),
             (None, None) => {
-                let unfit = lying.filter(|item| !item.is_vestment());
+                let unfit = lying.filter(|item| !spell.fits(item));
                 unfit.map(|item| item.name.clone())
             }
             _ => None,
@@ -160,8 +160,12 @@ impl Connection {
             effect,
             pose,
             power_up: spell.power_up(),
-            target: held.map_or(target, |(holder, ..)| holder),
+            held: held.is_some().then_some(target),
+            target: held.map_or(target, |(holder, _)| holder),
             is_on_own_item: own_item.is_some(),
+            worn: own_item
+                .filter(|item| item.worn_in().is_some())
+                .map(|item| item.stack.definition.name.clone()),
             skill,
             spell,
         };
@@ -357,18 +361,25 @@ impl Connection {
             }
         }
         let mut protected = Vec::new();
-        if landing == Landing::Protects {
+        let harmed = match landing {
+            Landing::HarmsItem(item) => Some(item),
+            _ => None,
+        };
+        if landing == Landing::Protects || harmed.is_some() {
             let is_lying = |it: &Presence| it.lying_item(cast.target).is_some();
-            let protected_items = match self.presence.as_ref().is_some_and(is_lying) {
-                true => self.protect_on_ground(cast).await,
-                false => self.protect(cast).await,
+            let changed = match self.presence.as_ref().is_some_and(is_lying) {
+                true => self.enchant_on_ground(cast).await,
+                false => self.enchant_items(cast, harmed).await,
             };
-            match protected_items {
+            match changed {
                 Some(items) => protected = items,
                 None => landing = Landing::Failed(WeenieError::ActionCancelled),
             }
         }
-        if let Landing::Weakened(_, standing) | Landing::EnchantedLock(_, standing) = &landing {
+        if let Landing::Weakened(_, standing)
+        | Landing::EnchantedLock(_, standing)
+        | Landing::WeakenedItem(_, _, standing) = &landing
+        {
             suffix = self.describe_standing(&cast.spell, *standing).await;
         }
         if let Some(presence) = &self.presence
@@ -387,7 +398,9 @@ impl Connection {
                 outputs.extend(self.build_error(reason.clone()));
                 None
             }
-            Landing::Resisted(name) => Some(format!("{name} resists your spell")),
+            Landing::Resisted(name) | Landing::ItemResisted(_, name) => {
+                Some(format!("{name} resists your spell"))
+            }
             Landing::Restored(points, vital) => Some(format!(
                 "You cast {spell} and restore {} of your {vital}.",
                 count(*points)
@@ -411,7 +424,8 @@ impl Connection {
             )),
             Landing::Weakened(name, _)
             | Landing::EnchantedOther(name)
-            | Landing::EnchantedLock(name, _) => {
+            | Landing::EnchantedLock(name, _)
+            | Landing::WeakenedItem(_, name, _) => {
                 Some(format!("You cast {spell} on {name}{suffix}"))
             }
             Landing::Harmed(name, points, _) => Some(format!(
@@ -421,16 +435,21 @@ impl Connection {
             // About a sixth of the captured players' spells had the effect but no text.
             // That fits those who had all of their health.
             Landing::Drained(_, 0, _) | Landing::Launched(_) => None,
-            Landing::Refused | Landing::Shielded | Landing::Protects => None,
+            Landing::Refused | Landing::Shielded => None,
+            // Each item has its own.
+            Landing::Protects | Landing::HarmsItem(_) => None,
             Landing::Recalls(_) | Landing::Summons(_) => None,
             Landing::Drained(name, points, _) => Some(format!(
                 "You gain {} of health due to casting {spell} on {name}",
                 count(*points)
             )),
         };
-        // In the captures, the effect on a lock also came before the text.
-        let is_on_lock = matches!(landing, Landing::EnchantedLock(..));
-        if on_vitals || is_on_lock {
+        // In the captures, the effect on a lock or another item also came before the text.
+        let is_on_item = matches!(
+            landing,
+            Landing::EnchantedLock(..) | Landing::WeakenedItem(..)
+        );
+        if on_vitals || is_on_item {
             outputs.extend(self.build_effect(cast, &landing));
         }
         // In the captures, the effects on all items came first, and then the texts.
@@ -460,7 +479,7 @@ impl Connection {
             outputs.extend(self.build_end_of_gesture(now));
         } else if !on_vitals {
             outputs.extend(self.build_end_of_gesture(now));
-            if !is_on_lock {
+            if !is_on_item {
                 outputs.extend(self.build_effect(cast, &landing));
             }
         }
@@ -483,10 +502,14 @@ impl Connection {
         outputs
     }
 
-    /// Put a spell on the items that it's for, store that, and show it to everyone but the
-    /// caster. Returns the items' IDs, and their names with how the spell gets along with others.
-    /// `None` if that fails.
-    async fn protect(&mut self, cast: &Cast) -> Option<Vec<(u32, String)>> {
+    /// Put a spell on the items that it's for, or on this one that it harms, store that, and show
+    /// it to everyone but the caster. Returns the items' IDs, and their names with how the
+    /// spell gets along with others. `None` if that fails.
+    async fn enchant_items(
+        &mut self,
+        cast: &Cast,
+        harmed: Option<u32>,
+    ) -> Option<Vec<(u32, String)>> {
         let (me, name) = self.actor_identity();
         let owner = if cast.is_on_own_item { me } else { cast.target };
         let is_own = owner == me;
@@ -499,9 +522,17 @@ impl Connection {
             true => presence.age(now),
             false => presence.age_of_target(now, cast),
         }?;
-        let items = match cast.is_on_own_item {
-            true => vec![inventory.carried(cast.target).ok()?.id],
-            false => inventory.vestments(!is_own),
+        let items = match harmed {
+            // They can have put it away since.
+            Some(id) => vec![
+                inventory
+                    .carried(id)
+                    .ok()
+                    .filter(|it| it.worn_in().is_some())?
+                    .id,
+            ],
+            None if cast.is_on_own_item => vec![inventory.carried(cast.target).ok()?.id],
+            None => inventory.vestments(!is_own),
         };
         // As in ACE, casters who wear nothing like that see and read nothing.
         if items.is_empty() && !is_own {
@@ -536,12 +567,12 @@ impl Connection {
         let texts: Vec<_> = texts.collect();
         let presence = self.presence.as_ref()?;
         presence.enchant_items(owner, &changed);
-        presence.show_protected(cast, owner, &texts);
+        presence.show_protected(now, cast, owner, &texts);
         Some(protected)
     }
 
     /// The same for an item on the ground, whose spells end by the clock.
-    async fn protect_on_ground(&mut self, cast: &Cast) -> Option<Vec<(u32, String)>> {
+    async fn enchant_on_ground(&mut self, cast: &Cast) -> Option<Vec<(u32, String)>> {
         let (me, _) = self.actor_identity();
         let _locks = self.lock_items(None).await?;
         let mut inventory = self.load_items(me).await?;
@@ -604,9 +635,12 @@ impl Connection {
             }
             Landing::Failed(_) | Landing::Refused | Landing::Shielded => Vec::new(),
             // `land_cast` has these.
-            Landing::Protects => Vec::new(),
+            Landing::Protects | Landing::HarmsItem(_) => Vec::new(),
             Landing::Launched(flying) => self.build_launch(flying),
-            Landing::Resisted(_) => self.build_sound_of(cast.target, Sound::ResistSpell, 1.0),
+            Landing::Resisted(_) | Landing::ItemResisted(..) => {
+                let item = landing.seen_on(cast.target);
+                self.build_sound_of(item, Sound::ResistSpell, 1.0)
+            }
             Landing::Tied(_) | Landing::Useless(_) | Landing::Recalls(_) | Landing::Summons(_) => {
                 let (id, _) = self.actor_identity();
                 let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
@@ -618,7 +652,7 @@ impl Connection {
             }
             _ => {
                 let (script, speed) = (cast.spell.script as i32, cast.spell.intensity());
-                self.build_script(cast.target, script, speed)
+                self.build_script(landing.seen_on(cast.target), script, speed)
             }
         }
     }

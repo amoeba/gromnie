@@ -376,6 +376,15 @@ impl Definition {
         self.kind & (ItemType::ARMOR | ItemType::CLOTHING).bits() != 0
     }
 
+    /// Whether spells for weapons work on it. As in ACE, they don't work on arrows
+    /// (`VerifyNonComponentTargetType` in `Player_Magic.cs`). TODO: Things to throw, as stacks
+    /// can't have spells here.
+    pub(crate) fn is_weapon(&self) -> bool {
+        self.kind & (ItemType::MELEE_WEAPON | ItemType::MISSILE_WEAPON).bits() != 0
+            && self.slots != Some(EquipMask::AMMUNITION.bits())
+            && self.max_stack == 1
+    }
+
     /// Whether it takes the place of a pack in the main one. That's so for packs, and for
     /// what casters focus with. Then it doesn't fit in others.
     pub(crate) fn takes_pack_slot(&self) -> bool {
@@ -2865,6 +2874,30 @@ pub(crate) fn temporary() -> Vec<Definition> {
             51,
             "Impenetrability I",
             "Improves a shield or piece of armor's armor value by 20 points. Target yourself to cast this spell on all of your equipped armor.",
+        ),
+        scroll(
+            1589,
+            "Scroll of Blood Loather",
+            0x3430,
+            36,
+            "Blood Loather I",
+            "Decreases a weapon's damage value by 2 points.",
+        ),
+        scroll(
+            1879,
+            "Scroll of Brittlemail",
+            0x3431,
+            1487,
+            "Brittlemail I",
+            "Worsens a shield or piece of armor's armor value by 20 points.",
+        ),
+        scroll(
+            1891,
+            "Scroll of Lure Blade",
+            0x343E,
+            1606,
+            "Lure Blade I",
+            "Decreases the Melee Defense skill modifier of a weapon or magic caster by 3%.",
         ),
         scroll(
             1894,

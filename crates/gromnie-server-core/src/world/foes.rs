@@ -441,7 +441,7 @@ impl State {
             return;
         };
         let attacker = monster.name.clone();
-        let defense = session.melee_defense();
+        let defense = session.melee_defense(now);
         let location = hit_location(&attack.target_height, roll());
         let [armor, shield, resistance] =
             session.protection(now, &location, attack.kind, &monster.position);

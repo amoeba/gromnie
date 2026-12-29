@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use asheron_rs::enums::{
-    AttributeId, Command, CurVitalId, EnchantmentTypeFlags, PropertyFloat, PropertyInt,
+    AttributeId, Command, CurVitalId, EnchantmentTypeFlags, ItemType, PropertyFloat, PropertyInt,
     SkillAdvancementClass, SkillId, SpellBookFilterOptions, SpellCategory,
 };
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::components::Scarab;
 use crate::emotes::Pose;
 use crate::enchantments::Change;
 use crate::experience::{CharacterStats, find_vital};
+use crate::items::Definition;
 use crate::npcs::{ANY, Column, table, table_name};
 use crate::skills::{self, Skills};
 
@@ -149,22 +150,24 @@ pub(crate) enum SpellEffect {
     /// Changes how hard the lock of a door or a chest is to pick, for some time.
     EnchantLock = 20,
     /// Changes how well items protect whoever wears them, for some time: all that the caster
-    /// wears, one of the caster's items, or the shield of another player.
+    /// wears, one item of the caster or on the ground, or the shield of another player.
     EnchantArmor = 21,
+    /// Makes an item worse for some time: the shield, weapon or wand in the hands of someone else, or
+    /// a single item of the caster or on the ground.
+    HarmItem = 22,
 }
 
 /// The number of the last `SpellEffect`.
-pub(crate) const LAST_EFFECT: u32 = SpellEffect::EnchantArmor as u32;
+pub(crate) const LAST_EFFECT: u32 = SpellEffect::HarmItem as u32;
 
 /// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
 /// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
 /// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
 /// `EnchantUpOrange`, `EnchantUpYellow`, `EnchantUpGreen`, `EnchantUpPurple`,
-/// `EnchantDownOrange`,
-/// `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red`, `SwapHealth_Yellow_To_Blue` and
-/// `EnchantUpWhite` in
-/// ACE's `PlayScript`. asheron-rs has no names for these.
+/// `EnchantDownOrange`, `SwapHealth_Red_To_Blue`, `SwapHealth_Yellow_To_Red`,
+/// `SwapHealth_Yellow_To_Blue`, `EnchantUpWhite`, `EnchantDownRed`, `EnchantDownYellow` and
+/// `EnchantDownWhite` in ACE's `PlayScript`. asheron-rs has no names for these.
 const ATTRIBUTE_UP_RED: u32 = 0x06;
 const ATTRIBUTE_DOWN_RED: u32 = 0x07;
 const ATTRIBUTE_UP_ORANGE: u32 = 0x08;
@@ -194,6 +197,9 @@ const HEALTH_TO_MANA: u32 = 0x4A;
 const STAMINA_TO_HEALTH: u32 = 0x4B;
 const STAMINA_TO_MANA: u32 = 0x4C;
 const ENCHANT_UP_WHITE: u32 = 0x8E;
+const ENCHANT_DOWN_RED: u32 = 0x3A;
+const ENCHANT_DOWN_YELLOW: u32 = 0x3E;
+const ENCHANT_DOWN_WHITE: u32 = 0x8F;
 
 /// The longest that a gesture and the time after it can take, in seconds.
 const LONGEST: i32 = 10;
@@ -240,6 +246,11 @@ impl SpellEffect {
         self.is_tie() || self == Self::EnchantLock
     }
 
+    /// Whether it's for items that someone holds or carries.
+    pub(crate) fn is_for_items(self) -> bool {
+        matches!(self, Self::EnchantArmor | Self::HarmItem)
+    }
+
     /// Whether it does any player good.
     pub(crate) fn helps_others(self) -> bool {
         matches!(
@@ -254,7 +265,7 @@ impl SpellRecord {
     pub(crate) fn effect(&self) -> Option<(SpellEffect, Pose)> {
         use SpellEffect::{
             Bolt, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther, EnchantSelf,
-            Harm, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
+            Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
             RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal,
             SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
         };
@@ -279,6 +290,7 @@ impl SpellRecord {
             SummonSecondPortal,
             EnchantLock,
             EnchantArmor,
+            HarmItem,
         ];
         let effect = effects.into_iter().find(|it| *it as u32 == self.effect)?;
         let is_complete = match effect {
@@ -294,6 +306,13 @@ impl SpellRecord {
             EnchantOther => self.change().works_on_monsters() && self.lasts > 0,
             EnchantLock => self.change().is_of_lock() && self.lasts > 0,
             EnchantArmor => self.change().is_of_protection() && self.lasts > 0,
+            HarmItem => {
+                let change = self.change();
+                let is_known = change.is_of_protection()
+                    || change.is_of_item_damage()
+                    || change.is_of_item_defense();
+                is_known && self.lasts > 0
+            }
             RestoreSelf | RestoreOther => find_vital(self.vital).is_some(),
             MoveOwn => self.vital != self.from_vital && self.moves().is_some(),
             Harm | DrainHealth => true,
@@ -307,6 +326,17 @@ impl SpellRecord {
             return None;
         }
         Some((effect, Pose::casting(self.gesture)?))
+    }
+
+    /// Whether a spell for items is for one like this. As in ACE, those that change what a
+    /// weapon does for the Melee Defense also work on wands.
+    pub(crate) fn fits(&self, item: &Definition) -> bool {
+        let change = self.change();
+        if change.is_of_protection() {
+            return item.is_vestment();
+        }
+        let is_wand = item.kind & ItemType::CASTER.bits() != 0;
+        item.is_weapon() || is_wand && change.is_of_item_defense()
     }
 
     pub(crate) fn scarab(&self) -> Option<&'static Scarab> {
@@ -527,7 +557,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 89] {
+pub fn temporary() -> [SpellRecord; 92] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -624,6 +654,9 @@ pub fn temporary() -> [SpellRecord; 89] {
         (1586, "Weaken Lock VI", Item, Trained),
         (51, "Impenetrability I", Item, Trained),
         (37, "Blade Bane I", Item, Trained),
+        (1487, "Brittlemail I", Item, Trained),
+        (36, "Blood Loather I", Item, Trained),
+        (1606, "Lure Blade I", Item, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -680,9 +713,9 @@ fn castable(spell: SpellRecord) -> SpellRecord {
     use CurVitalId::{CurrentHealth, CurrentMana, CurrentStamina};
     use SpellEffect::{
         Bolt, DrainHealth, DrainStamina, EnchantArmor, EnchantLock, EnchantOther, EnchantSelf,
-        Harm, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone, RecallSecondPortal,
-        RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal, SummonSecondPortal,
-        TieFirstPortal, TieLifestone, TieSecondPortal,
+        Harm, HarmItem, MoveOwn, RecallFirstPortal, RecallLastPortal, RecallLifestone,
+        RecallSecondPortal, RestoreOther, RestoreSelf, StrengthenOther, SummonFirstPortal,
+        SummonSecondPortal, TieFirstPortal, TieLifestone, TieSecondPortal,
     };
     // What the spells on the caster's own vitals have in common.
     let on_vitals = |effect: SpellEffect, words: &str, vital: CurVitalId, spell| SpellRecord {
@@ -1028,6 +1061,11 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         mana_per_piece: 2,
         lasts: 1800,
         ..on_item(EnchantArmor, words, category, script, spell)
+    };
+    let harming = |words: &str, category, script, spell| SpellRecord {
+        power: 25,
+        lasts: 60,
+        ..on_item(HarmItem, words, category, script, spell)
     };
     // What the spells for the level of an item's armor change.
     let armor_level = EnchantmentTypeFlags::INT
@@ -1395,6 +1433,44 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 "Malar Quaguz",
                 SpellCategory::SlashResistanceRaising,
                 ENCHANT_UP_YELLOW,
+                spell,
+            )
+        },
+        1487 => SpellRecord {
+            stat: armor_level.bits(),
+            stat_key: PropertyInt::ArmorLevel as u32,
+            points: -20.0,
+            ..harming(
+                "Equin Quasith",
+                SpellCategory::ArmorValueLowering,
+                ENCHANT_DOWN_WHITE,
+                spell,
+            )
+        },
+        36 => SpellRecord {
+            loss: 0.05,
+            // The same kind of number as the level of armor
+            stat: armor_level.bits(),
+            stat_key: PropertyInt::Damage as u32,
+            points: -2.0,
+            ..harming(
+                "Equin Aeril",
+                SpellCategory::DamageLowering,
+                ENCHANT_DOWN_RED,
+                spell,
+            )
+        },
+        1606 => SpellRecord {
+            stat: (EnchantmentTypeFlags::FLOAT
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE)
+                .bits(),
+            stat_key: PropertyFloat::WeaponDefense as u32,
+            points: -0.03,
+            ..harming(
+                "Equin Aeguz",
+                SpellCategory::DefenseModLowering,
+                ENCHANT_DOWN_YELLOW,
                 spell,
             )
         },

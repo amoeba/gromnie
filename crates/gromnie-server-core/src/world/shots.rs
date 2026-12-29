@@ -49,6 +49,7 @@ impl Shot {
         monster: &Monster,
         target: u32,
         height: AttackHeight,
+        damage: Damage,
         bow: &Bow,
     ) -> Self {
         Self {
@@ -56,7 +57,7 @@ impl Shot {
             target,
             height,
             skill: monster.melee_attack,
-            damage: bow.damage,
+            damage,
             kind: bow.kind,
             factor: coordination_factor(monster.strength),
             arrow: bow.arrow.clone(),
@@ -268,6 +269,9 @@ impl Presence {
         } else {
             order.power
         };
+        // As in ACE's `BaseDamageMod.cs`, this is about the bow and not about the arrow.
+        let on_bow = session.bow().map(|bow| session.spells_on(now, bow.id));
+        let bonus = traits.aura.and(&on_bow.unwrap_or_default()).damage;
         let shot = arrow.missile_damage().map(|(damage, kind)| Shot {
             by: self.character,
             target: order.target,
@@ -275,7 +279,7 @@ impl Presence {
             skill: effective_skill(traits.missile_weapons, accuracy),
             damage: Damage {
                 // Spells count before the bow: `MaxDamage` in ACE's `BaseDamageMod.cs`.
-                most: (damage.most + traits.aura.damage).max(0.0) * factor,
+                most: (damage.most + bonus).max(0.0) * factor,
                 ..damage
             },
             kind,
@@ -645,6 +649,29 @@ mod tests {
         let (same_skill, forward) = shoot(|aura| (aura.attack, aura.haste) = (0.5, 10.0));
         assert_eq!(same_skill, skill);
         assert!(matches!(forward, Some(Forward::Reload(faster)) if faster > speed));
+    }
+
+    #[test]
+    fn spells_on_a_bow_change_the_damage_of_its_arrows() {
+        const BLOOD_LOATHER: u16 = 36;
+        let lost = |points| {
+            let (world, archer, _target) = aiming();
+            archer.set_age(0.0, 0);
+            let mut state = world.lock();
+            let held = &mut state.sessions.get_mut(&1).unwrap().held;
+            let bow = held.iter_mut().find(|it| it.id != ARROWS).unwrap();
+            crate::world::tests::enchant(bow, BLOOD_LOATHER, points);
+            let held = held.clone();
+            drop(state);
+            archer.hold(&held);
+            archer.draw_arrow(SHOT);
+            archer.release(SHOT, Some(7));
+            let before = health(&world);
+            world.expire(LATER);
+            before - health(&world)
+        };
+        let [less, same, more] = [-1000.0, 0.0, 1000.0].map(lost);
+        assert!(less < same && same * 10 < more, "{less} {same} {more}");
     }
 
     /// Change the archer's bow.

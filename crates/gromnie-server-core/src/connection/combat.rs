@@ -204,6 +204,7 @@ impl Connection {
                 script,
                 speed,
             } => self.build_script(item, script, speed),
+            Fight::SoundOfItem(item, sound) => self.build_sound_of(item, sound, 1.0),
             Fight::Effect { on, script, speed } => self.build_script(on, script, speed),
             Fight::Swing(strike) | Fight::MonsterSwing(strike) => self.build_swing(&strike),
             Fight::Casts { monster, state } => {
