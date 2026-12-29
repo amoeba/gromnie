@@ -6,9 +6,6 @@
 //! The columns are for what retail servers sent about nearly every kind of
 //! item, or about many, when somebody carried it. What was different
 //! for each item, such as its workmanship, is in `own`.
-//!
-//! TODO: what someone needs to wear or hold it, such as a skill, and what it does
-//! for them.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -16,7 +13,7 @@ use std::sync::Arc;
 use asheron_rs::enums::{
     AmmoType, ArmorType, AttunedStatus, BondedStatus, CombatUse, ContractId, CoverageMask,
     CurVitalId, DamageType, EquipMask, HookType, IconHighlight, ItemType, ObjectDescriptionFlag,
-    SkillId, Sound, Usable, WeaponType,
+    SkillId, Sound, Usable, WeaponType, WieldRequirement,
 };
 use serde::Deserialize;
 
@@ -93,6 +90,10 @@ pub struct Definition {
     pub max_pages: Option<u8>,
     /// `EquipMask`: where it's worn or held, if it can be.
     pub slots: Option<u32>,
+    /// What someone needs to wear or hold it: for each of up to four things, the
+    /// `WieldRequirement`, the number of the skill or attribute, and how much of it, with
+    /// spaces between all of them. See `requirements`.
+    pub requirements: Option<String>,
     /// `CoverageMask`: what it covers, if it's clothing.
     pub coverage: Option<u32>,
     /// `CombatUse`
@@ -138,6 +139,9 @@ pub struct Definition {
     pub spellcraft: Option<u32>,
     /// How much Arcane Lore someone needs for them.
     pub difficulty: Option<u32>,
+    /// `SkillId`: another skill that someone needs for them, and how much of it.
+    pub magic_skill: Option<u32>,
+    pub magic_skill_level: Option<u32>,
     /// How much mana a new one has for them. What's left is in `Own`. If it's a mana charge,
     /// how much it gives to other items.
     pub max_mana: Option<u32>,
@@ -212,7 +216,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 72] = [
+const COLUMNS: [(&str, Column); 75] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -235,6 +239,7 @@ const COLUMNS: [(&str, Column); 72] = [
     ("items_capacity", Column::OptionalCapacity),
     ("max_pages", Column::OptionalCapacity),
     ("slots", Column::OptionalNumber),
+    ("requirements", Column::OptionalNumbers),
     ("coverage", Column::OptionalNumber),
     ("combat_use", Column::OptionalCapacity),
     ("clothing_id", Column::OptionalNumber),
@@ -256,6 +261,8 @@ const COLUMNS: [(&str, Column); 72] = [
     ("spells", Column::OptionalNumbers),
     ("spellcraft", Column::OptionalNumber),
     ("difficulty", Column::OptionalNumber),
+    ("magic_skill", Column::OptionalNumber),
+    ("magic_skill_level", Column::OptionalNumber),
     ("max_mana", Column::OptionalNumber),
     ("mana_rate", Column::OptionalLength),
     ("description", Column::OptionalText),
@@ -463,6 +470,7 @@ impl Definition {
             number(self.items_capacity.map(Into::into)),
             number(self.max_pages.map(Into::into)),
             number(self.slots),
+            self.requirements.as_deref().map_or("NULL".into(), quote),
             number(self.coverage),
             number(self.combat_use.map(Into::into)),
             number(self.clothing_id),
@@ -484,6 +492,8 @@ impl Definition {
             self.spells.as_deref().map_or("NULL".into(), quote),
             number(self.spellcraft),
             number(self.difficulty),
+            number(self.magic_skill),
+            number(self.magic_skill_level),
             number(self.max_mana),
             length(self.mana_rate),
             self.description.as_deref().map_or("NULL".into(), quote),
@@ -563,6 +573,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         items_capacity: None,
         max_pages: None,
         slots: None,
+        requirements: None,
         coverage: None,
         combat_use: None,
         clothing_id: None,
@@ -584,6 +595,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
         spells: None,
         spellcraft: None,
         difficulty: None,
+        magic_skill: None,
+        magic_skill_level: None,
         max_mana: None,
         mana_rate: None,
         description: None,
@@ -899,6 +912,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
         quest: Some(quest.into()),
         ..kept(description, definition)
     };
+    let needs =
+        |kind: WieldRequirement, what: u32, least: u32| format!("{} {what} {least}", kind as u32);
     let casting = |spells: &str, definition| Definition {
         spells: Some(spells.into()),
         spellcraft: Some(100),
@@ -2124,7 +2139,6 @@ pub(crate) fn temporary() -> Vec<Definition> {
             )
         },
         // From ACE World, and the same as in the captures.
-        // TODO: Its spells need a War Magic of 200 (`ItemSkillLevelLimit`).
         Definition {
             target_kind: Some(ItemType::CREATURE.bits()),
             icon_effects: Some(IconHighlight::MAGICAL.bits()),
@@ -2134,6 +2148,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
             // Willpower Self VI, Focus Self VI and War Magic Mastery Self VI
             spells: Some("1450 1426 634".into()),
             spellcraft: Some(225),
+            magic_skill: Some(SkillId::WarMagic as u32),
+            magic_skill_level: Some(200),
             max_mana: Some(1500),
             mana_rate: Some(0.05),
             mana_conversion: Some(0.05),
@@ -2173,6 +2189,133 @@ pub(crate) fn temporary() -> Vec<Definition> {
                     EquipMask::WAND,
                     0x1532,
                     0x0200_11F0,
+                ),
+            )
+        },
+        // The next four need something before someone can wield them. All about them is from the
+        // captures, apart from where they go, and what they're made of, which is from ACE World.
+        Definition {
+            requirements: Some(needs(WieldRequirement::RawSkill, SkillId::HeavyWeapons as u32, 250)),
+            scale: Some(2.0),
+            value: 750,
+            burden: 5000,
+            damage: Some(27),
+            damage_variance: Some(0.5),
+            damage_type: Some(DamageType::SLASHING.bits()),
+            weapon_skill: Some(SkillId::HeavyWeapons as u32),
+            weapon_time: Some(120),
+            weapon_type: Some(WeaponType::Axe as u32),
+            attack_type: Some(SLASHES),
+            combat_use: Some(CombatUse::Melee as u8),
+            hooks: Some(HookType::WALL.bits()),
+            ..colored(
+                0x1000_0144,
+                20,
+                wearable(
+                    540,
+                    "Lugian Axe",
+                    ItemType::MELEE_WEAPON,
+                    EquipMask::MELEE_WEAPON,
+                    0x2556,
+                    0x0200_0126,
+                ),
+            )
+        },
+        // Impenetrability V, and two spells that protect from fire and cold
+        Definition {
+            requirements: Some(needs(WieldRequirement::Skill, SkillId::Leadership as u32, 170)),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            value: 12500,
+            burden: 240,
+            coverage: Some((CoverageMask::CHEST | CoverageMask::UPPER_ARMS).bits()),
+            spells: Some("1485 2618 2619".into()),
+            spellcraft: Some(250),
+            difficulty: Some(120),
+            max_mana: Some(1320),
+            mana_rate: Some(0.033),
+            short_description: Some(
+                "This chain mail shirt has been modified with a silken lining. It seems to breath better and offer better protection from heat and cold".into(),
+            ),
+            ..clothing(
+                0x1000_0472,
+                2,
+                1.0,
+                protecting(
+                    210,
+                    [1.1, 0.8, 0.9, 0.75, 0.75, 0.4, 0.4],
+                    ArmorType::Chainmail,
+                    wearable(
+                        24174,
+                        "Jaleh's Chain Shirt",
+                        ItemType::ARMOR,
+                        EquipMask::CHEST | EquipMask::UPPER_ARMS,
+                        0x2AE2,
+                        0x0200_01C3,
+                    ),
+                ),
+            )
+        },
+        Definition {
+            requirements: Some(needs(WieldRequirement::RawAttrib, 1, 200)), // Strength
+            sellable: Some(0),
+            value: 6000,
+            burden: 1550,
+            coverage: Some(
+                (CoverageMask::CHEST
+                    | CoverageMask::ABDOMEN
+                    | CoverageMask::UPPER_ARMS
+                    | CoverageMask::LOWER_ARMS)
+                    .bits(),
+            ),
+            // The two spaces are retail's.
+            description: Some(
+                "A chestplate worn by Lugian Renegades.  The armor is brutally simplistic, and sturdily crafted.".into(),
+            ),
+            ..clothing(
+                0x1000_02C8,
+                14,
+                0.66,
+                protecting(
+                    380,
+                    [1.0, 1.0, 1.0, 0.75, 0.75, 0.8, 1.3],
+                    ArmorType::Metal,
+                    wearable(
+                        27453,
+                        "Renegade Hauberk",
+                        ItemType::ARMOR,
+                        EquipMask::CHEST
+                            | EquipMask::ABDOMEN
+                            | EquipMask::UPPER_ARMS
+                            | EquipMask::LOWER_ARMS,
+                        0x3351,
+                        0x0200_00D4,
+                    ),
+                ),
+            )
+        },
+        Definition {
+            requirements: Some(needs(WieldRequirement::Level, 1, 30)),
+            bonded: Some(BondedStatus::Bonded as u8),
+            sellable: Some(0),
+            value: 1610,
+            burden: 1375,
+            coverage: Some(CoverageMask::ABDOMEN.bits()),
+            ..clothing(
+                0x1000_0183,
+                24,
+                0.6,
+                protecting(
+                    210,
+                    [1.3, 1.0, 1.0, 0.8, 0.8, 0.8, 0.5],
+                    ArmorType::Metal,
+                    wearable(
+                        14838,
+                        "Greater Celdon Shadow Girth",
+                        ItemType::ARMOR,
+                        EquipMask::ABDOMEN,
+                        0x2467,
+                        0x0200_00D7,
+                    ),
                 ),
             )
         },

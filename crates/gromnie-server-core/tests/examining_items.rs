@@ -362,6 +362,8 @@ async fn examining_a_wand_shows_what_it_adds_to_skills() {
         (PropertyInt::ItemSpellcraft, 225),
         (PropertyInt::ItemCurMana, 1500),
         (PropertyInt::ItemMaxMana, 1500),
+        (PropertyInt::AppraisalItemSkill, 34), // War Magic
+        (PropertyInt::ItemSkillLevelLimit, 200),
     ];
     let text = "An orb of the type carried by the Yalaini Order of Hieromancers, as an emblem of their station.";
     let mut expected = Seen::new(&numbers, &[(PropertyString::LongDesc, text)]);

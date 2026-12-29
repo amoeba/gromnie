@@ -825,6 +825,9 @@ impl Connection {
             }
             Request::Wear(wear) => {
                 let id = wear.object_id.0;
+                if !self.can_wield(character_id, &inventory, id).await? {
+                    return Ok(self.build_not_wielded(character_id, &inventory, id));
+                }
                 let put_on = self.put_on(character_id, &inventory, id).await?;
                 if let Some((put_on, _)) = &put_on {
                     inventory.replace(id, put_on.stack.clone());
@@ -851,7 +854,7 @@ impl Connection {
                             }
                         }
                         // The character wears it anyway.
-                        Err(error) => outputs.extend(self.build_error(error)),
+                        Err(trouble) => outputs.extend(self.build_trouble(trouble)),
                     }
                 }
                 let hand = after.iter().find(|item| item.id == id);
@@ -893,6 +896,52 @@ impl Connection {
                 Ok(outputs)
             }
         }
+    }
+
+    /// Whether the character has what it takes to wear or hold an item. Those that nobody has
+    /// are refused later, for other reasons.
+    pub(super) async fn can_wield(
+        &self,
+        character_id: u32,
+        inventory: &Inventory,
+        id: u32,
+    ) -> Result<bool, WeenieError> {
+        let item = inventory.items().iter().find(|item| item.id == id);
+        let definition = item.map(|item| &item.stack.definition);
+        match definition.filter(|it| it.requirements.is_some()) {
+            Some(definition) => {
+                let stats = self.load_stats(character_id).await?;
+                Ok(definition.can_be_put_on(&stats))
+            }
+            None => Ok(true),
+        }
+    }
+
+    /// The character can't wear or hold this. Retail had the same error for all kinds of
+    /// requirements, also for levels, which isn't so in ACE. It also told the client where the
+    /// item still is. No capture shows that for one in a corpse or chest, so it's done as for
+    /// those that the character has.
+    fn build_not_wielded(
+        &mut self,
+        character_id: u32,
+        inventory: &Inventory,
+        id: u32,
+    ) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_item_refusal(id, WeenieError::SkillTooLow);
+        let item = inventory.items().iter().find(|item| item.id == id);
+        if item.is_some_and(|item| item.container == ON_GROUND) {
+            outputs.extend(self.build_item_container(id, 0));
+        } else if let Some(item) = item
+            && let Some(position) = inventory.position(item)
+        {
+            let is_in = match item.container {
+                ELSEWHERE => inventory.reached().unwrap_or_default(),
+                container => container_id(container, character_id),
+            };
+            outputs.extend(self.build_item_position(id, is_in, position, container_type(item)));
+            outputs.extend(self.build_item_container(id, is_in));
+        }
+        outputs
     }
 
     /// What becomes of an item with spells when the character puts it on. `None` if it has none,

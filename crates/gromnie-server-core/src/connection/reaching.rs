@@ -135,7 +135,13 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await?;
         let planned = match request {
-            Request::Wear(wear) => inventory.wear(id, wear.slot).ok()?.0,
+            Request::Wear(wear) => {
+                // Nobody changes their stance for what they can't wield.
+                if !self.can_wield(character_id, &inventory, id).await.ok()? {
+                    return None;
+                }
+                inventory.wear(id, wear.slot).ok()?.0
+            }
             Request::Put(put) => {
                 let to = match put.container_id.0 {
                     to if to == character_id => 0,

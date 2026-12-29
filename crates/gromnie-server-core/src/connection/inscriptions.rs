@@ -21,6 +21,7 @@ use super::spells::layered;
 use crate::armor::Armor;
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
+use crate::items::requirements::Requirement;
 use crate::items::{Definition, Own, Stack, Weapon, is_item_id};
 use crate::protocol;
 use crate::world::{ItemSpells, Presence};
@@ -35,6 +36,31 @@ const READ: &str = "Use this item to attempt to learn its spell.";
 /// `PrependWorkmanship` in ACE's `AppraisalLongDescDecorations.cs`. Retail sent more only
 /// about items with gems, and for 19 of 2,347 others.
 const WITH_WORKMANSHIP: i32 = 1;
+
+/// Where clients find up to four requirements: the kind, the skill or attribute, and how much
+/// of it.
+const REQUIREMENTS: [[PropertyInt; 3]; 4] = [
+    [
+        PropertyInt::WieldRequirements,
+        PropertyInt::WieldSkillType,
+        PropertyInt::WieldDifficulty,
+    ],
+    [
+        PropertyInt::WieldRequirements2,
+        PropertyInt::WieldSkillType2,
+        PropertyInt::WieldDifficulty2,
+    ],
+    [
+        PropertyInt::WieldRequirements3,
+        PropertyInt::WieldSkillType3,
+        PropertyInt::WieldDifficulty3,
+    ],
+    [
+        PropertyInt::WieldRequirements4,
+        PropertyInt::WieldSkillType4,
+        PropertyInt::WieldDifficulty4,
+    ],
+];
 
 /// What there is to know about an item.
 pub(super) struct ItemSheet {
@@ -55,6 +81,8 @@ pub(super) struct ItemSheet {
     pub(super) attuned: Option<u8>,
     /// 0 if no vendor buys it.
     pub(super) sellable: Option<u8>,
+    /// What someone needs to wear or hold it.
+    pub(super) requirements: Vec<Requirement>,
     pub(super) description: Option<String>,
     /// How to use it.
     pub(super) use_text: Option<String>,
@@ -85,6 +113,8 @@ pub(super) struct Magic {
     spells: Vec<u16>,
     spellcraft: u32,
     difficulty: Option<u32>,
+    /// `SkillId`: another skill that someone needs, and how much of it.
+    skill: Option<(u32, u32)>,
     mana: u32,
     max_mana: u32,
     /// How much of it they use each second.
@@ -99,6 +129,7 @@ impl Magic {
             spells: definition.spells(),
             spellcraft: definition.spellcraft.unwrap_or(0),
             difficulty: definition.difficulty,
+            skill: definition.magic_skill.zip(definition.magic_skill_level),
             mana,
             max_mana,
             rate: definition.mana_rate.unwrap_or(0.0),
@@ -218,6 +249,15 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         // Retail sent none for items that need no Arcane Lore at all, but also 0 for some.
         let difficulty = magic.difficulty.map(int);
         ints.extend(difficulty.map(|it| (PropertyInt::ItemDifficulty, it)));
+        if let Some((skill, level)) = magic.skill {
+            ints.push((PropertyInt::AppraisalItemSkill, int(skill)));
+            ints.push((PropertyInt::ItemSkillLevelLimit, int(level)));
+        }
+    }
+    // The client makes texts of these, such as "Wield requires level 30".
+    for (keys, needs) in REQUIREMENTS.into_iter().zip(&sheet.requirements) {
+        let numbers = [needs.kind, needs.what, needs.least].map(int);
+        ints.extend(keys.into_iter().zip(numbers));
     }
     if let Some(charge) = sheet.charge {
         ints.push((PropertyInt::ItemCurMana, int(charge)));
@@ -451,6 +491,7 @@ impl Connection {
             bonded: stack.definition.bonded,
             attuned: stack.definition.attuned,
             sellable: stack.definition.sellable,
+            requirements: stack.definition.requirements().unwrap_or_default(),
             description,
             use_text: stack.definition.use_text.clone(),
             short_description: stack.definition.short_description.clone(),

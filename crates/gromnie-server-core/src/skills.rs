@@ -542,7 +542,7 @@ impl CharacterStats {
     /// The same without enchantments, which the client adds itself.
     pub(crate) fn base_skill_level(&self, skill: &SkillInfo) -> Option<u32> {
         self.skills.get(skill.id)?;
-        Some(self.skill_points(skill, |index| self.attributes[index].base()))
+        Some(self.base_untrained_level(skill))
     }
 
     /// The same for a skill that also works without training. Then only the attributes
@@ -550,6 +550,11 @@ impl CharacterStats {
     pub(crate) fn untrained_level(&self, skill: &SkillInfo) -> u32 {
         let level = self.skill_points(skill, |index| self.attribute(index));
         self.enchantments.skill(skill.id, level)
+    }
+
+    /// The same without enchantments.
+    pub(crate) fn base_untrained_level(&self, skill: &SkillInfo) -> u32 {
+        self.skill_points(skill, |index| self.attributes[index].base())
     }
 
     /// What these attributes and the training add up to for a skill.
