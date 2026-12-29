@@ -717,6 +717,24 @@ impl Store for SqliteStore {
         })
     }
 
+    fn use_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        expires: f64,
+        forget: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let conn = self.lock()?;
+            let sql = "DELETE FROM auth.used_tickets WHERE expires <= ?1";
+            conn.execute(sql, [forget]).map_err(err)?;
+            let added = conn.execute(
+                "INSERT OR IGNORE INTO auth.used_tickets (id, expires) VALUES (?1, ?2)",
+                (id, expires),
+            );
+            Ok(added.map_err(err)? > 0)
+        })
+    }
+
     fn create_character<'a>(
         &'a self,
         account: &'a str,

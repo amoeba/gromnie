@@ -2,7 +2,7 @@
 //! (captured from a real client). The captured datagram's checksum is read
 //! but not verified: parsing is what we care about here.
 
-use gromnie_server_core::protocol::ParsedLoginRequest;
+use gromnie_server_core::protocol::{ParsedLoginRequest, Secret};
 
 /// Byte-for-byte capture of a 65-byte retail LoginRequest from the Thwarg
 /// launcher / retail client (account "root", password "root").
@@ -21,5 +21,16 @@ fn parses_retail_login_request() {
     assert_eq!(req.length, 0x21);
     assert_eq!(req.login_type, 2, "NetAuthType.AccountPassword");
     assert_eq!(req.account, "root");
-    assert_eq!(req.password.as_deref(), Some("root"));
+    assert!(req.secret == Some(Secret::Password("root".into())));
+}
+
+/// From the final client, started with `-a tickettest -glsticketdirect made-up.TICKET_123-abc`.
+const TICKET: &[u8] = b"\x00\x00\x00\x00\x00\x00\x01\x00VZ\xf0\xf6\x00\x00\x00\x00C\x00\x00\x00\x04\x001802\x00\x007\x00\x00\x00\x02\x00\x00@\x00\x00\x00\x00\xac\x1c3k\n\x00tickettest\x00\x00\x00\x00\x17\x00\x00\x00\x16made-up.TICKET_123-abc";
+
+#[test]
+fn parses_a_login_with_a_ticket() {
+    let req = ParsedLoginRequest::parse(TICKET).expect("should parse");
+    assert_eq!(req.login_type, 0x4000_0002, "NetAuthType.GlsTicket");
+    assert_eq!(req.account, "tickettest");
+    assert!(req.secret == Some(Secret::Ticket("made-up.TICKET_123-abc".into())));
 }

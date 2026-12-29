@@ -69,7 +69,7 @@
 //! `time_played` how long they have been
 //! played, `world` what connections share, `recipes` what they can make out of items, `contracts` the list of
 //! their quests, `throttle` how often things may
-//! happen, `passwords` how those are stored, and `store` the persistence
+//! happen, `passwords` how those are stored, `tickets` what can take their place, and `store` the persistence
 //! contract.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -133,6 +133,7 @@ pub mod squelch;
 pub mod stamps;
 pub mod store;
 mod throttle;
+pub mod tickets;
 pub mod ties;
 mod time_played;
 mod tinkering;

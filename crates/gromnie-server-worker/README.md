@@ -110,6 +110,25 @@ databases. To start over, delete the databases for accounts (`gromnie-auth`) and
 characters (`gromnie-shard`) and create them again, as in `wrangler.toml`. On
 your own machine, delete `data` instead.
 
+## Login tickets
+
+Players can also log in with a ticket that something else signed, such as a website where
+they sign in. [experiments.md](../../docs/server/experiments.md#login-tickets) explains
+them. To try it, make a key, and keep the file with the private one off Cloudflare:
+
+```bash
+cargo run -p gromnie-server -- make-ticket-key ticket.key
+```
+
+Put the public key that this prints into `wrangler.toml` as `TICKET_KEY`, and a name for the
+server as `TICKET_SERVER`. This makes a ticket, which logs in once within a minute:
+
+```bash
+cargo run -p gromnie-server -- make-ticket --key ticket.key --server THAT_NAME ACCOUNT
+```
+
+If one of the variables is wrong, only passwords work, and the log says why.
+
 ## Items
 
 What new characters start with is in

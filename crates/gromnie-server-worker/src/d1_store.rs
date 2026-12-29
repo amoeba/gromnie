@@ -751,6 +751,32 @@ impl Store for D1Store {
         })
     }
 
+    fn use_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        expires: f64,
+        forget: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let old = self
+                .auth
+                .prepare("DELETE FROM used_tickets WHERE expires <= ?")
+                .bind(&[JsValue::from_f64(forget)])
+                .map_err(err)?;
+            SendFuture::new(old.run()).await.map_err(err)?;
+            let stmt = self
+                .auth
+                .prepare(
+                    "INSERT OR IGNORE INTO used_tickets (id, expires) VALUES (?, ?) RETURNING id",
+                )
+                .bind(&[JsValue::from_str(id), JsValue::from_f64(expires)])
+                .map_err(err)?;
+            let added: Option<String> =
+                SendFuture::new(stmt.first(Some("id"))).await.map_err(err)?;
+            Ok(added.is_some())
+        })
+    }
+
     fn create_character<'a>(
         &'a self,
         account: &'a str,

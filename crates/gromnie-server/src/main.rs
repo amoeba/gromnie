@@ -22,6 +22,7 @@ use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::rooms;
+use gromnie_server_core::tickets::{MAX_SECONDS, Ticket, TicketChecker, TicketKey};
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql, rooms_as_sql};
 use tracing_subscriber::EnvFilter;
 
@@ -45,6 +46,21 @@ struct Args {
     /// Idle timeout for per-connection tasks, in seconds
     #[arg(long, default_value_t = 120)]
     idle_timeout_secs: u64,
+
+    /// Also take login tickets that were signed with this public key, from
+    /// `make-ticket-key`. Without this, only passwords count
+    #[arg(
+        long,
+        value_name = "PUBLIC_KEY",
+        requires = "ticket_server",
+        allow_hyphen_values = true
+    )]
+    ticket_key: Option<String>,
+
+    /// The name that those tickets have for this server, such as its address. A ticket for
+    /// another name doesn't count
+    #[arg(long, value_name = "NAME", requires = "ticket_key")]
+    ticket_server: Option<String>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -103,6 +119,30 @@ enum Command {
         /// How many, as one stack
         #[arg(default_value_t = 1)]
         amount: u32,
+    },
+    /// Make a key that signs login tickets, and exit. Prints the public key, for
+    /// `--ticket-key`.
+    ///
+    /// Whoever has the private key can log in to any account, so keep it where the tickets
+    /// are made, and not on the server.
+    MakeTicketKey {
+        /// The new file for the private key
+        file: PathBuf,
+    },
+    /// Make a login ticket for testing, and exit. Prints the ticket, which logs in once.
+    MakeTicket {
+        /// The private key, from `make-ticket-key`
+        #[arg(long)]
+        key: PathBuf,
+        /// The server's name, the same as its `--ticket-server`
+        #[arg(long)]
+        server: String,
+        /// How long someone can log in with it
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=MAX_SECONDS))]
+        seconds: u64,
+        /// The exact name, in the same case. If there's no such account, logging in
+        /// creates it
+        account: String,
     },
 }
 
@@ -214,6 +254,28 @@ fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String>
     }
 }
 
+/// Returns the public key.
+fn make_ticket_key(path: &Path) -> Result<String, String> {
+    let key = TicketKey::generate()?;
+    let mut options = File::options();
+    // Don't overwrite anything.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .and_then(|mut file| writeln!(file, "{}", key.secret()))
+        .map_err(|err| format!("couldn't write {}: {err}", path.display()))?;
+    Ok(key.public())
+}
+
+fn make_ticket(key: &Path, server: &str, account: &str, seconds: u64) -> Result<String, String> {
+    let key = std::fs::read_to_string(key)
+        .map_err(|err| format!("couldn't read {}: {err}", key.display()))?;
+    let expires = now_secs() as u64 + seconds;
+    TicketKey::from_secret(&key)?.sign(&Ticket::new(server, account, expires)?)
+}
+
 fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -253,6 +315,13 @@ fn run(command: Command) -> Result<String, String> {
             item,
             amount,
         } => give_item(&character, &item, amount),
+        Command::MakeTicketKey { file } => make_ticket_key(&file),
+        Command::MakeTicket {
+            key,
+            server,
+            seconds,
+            account,
+        } => make_ticket(&key, &server, &account, seconds),
     }
 }
 
@@ -269,6 +338,17 @@ async fn main() -> std::io::Result<()> {
         }
         return Ok(());
     }
+
+    let tickets = match args.ticket_server.zip(args.ticket_key) {
+        Some((server, key)) => match TicketChecker::new(&server, &key) {
+            Ok(checker) => Some(Arc::new(checker)),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
 
     let filter =
         EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
@@ -296,6 +376,20 @@ async fn main() -> std::io::Result<()> {
         log_fn: Arc::new(|msg: &str| tracing::info!(target: "gromnie_server", "{msg}")),
         idle_timeout: Duration::from_secs(args.idle_timeout_secs),
         passwords: Arc::new(server::hash_in_background()),
+        tickets,
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One in 64 does.
+    #[test]
+    fn keys_can_start_with_a_dash() {
+        let args = "gromnie-server --ticket-server here --ticket-key -AbC";
+        let args = Args::try_parse_from(args.split(' ')).unwrap();
+        assert_eq!(args.ticket_key.as_deref(), Some("-AbC"));
+    }
 }

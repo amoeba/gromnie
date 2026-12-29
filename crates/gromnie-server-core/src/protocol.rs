@@ -856,6 +856,14 @@ pub fn encode_message<W: ACWritable>(msg: &W) -> Vec<u8> {
     cursor.into_inner()
 }
 
+/// How a client proves whose account it is.
+#[derive(Clone, PartialEq)]
+pub enum Secret {
+    Password(String),
+    /// What it got from whoever hands out login tickets.
+    Ticket(String),
+}
+
 pub struct ParsedLoginRequest {
     pub client_version: String,
     pub length: u32,
@@ -863,7 +871,7 @@ pub struct ParsedLoginRequest {
     pub timestamp: i32,
     pub account: String,
     /// `None` for the types of login that don't use one.
-    pub password: Option<String>,
+    pub secret: Option<Secret>,
 }
 
 impl ParsedLoginRequest {
@@ -872,7 +880,7 @@ impl ParsedLoginRequest {
     /// Implements the LoginRequestHeader layout from protocol.xml:
     ///   ClientVersion (string) | Length (uint) | AuthType (NetAuthType) |
     ///   Flags (AuthFlags) | Sequence (uint) | Account (string) |
-    ///   AccountToLoginAs (string) | Password (string32l, WString)
+    ///   AccountToLoginAs (string) | Password or ticket (string32l)
     ///
     /// asheron-rs can only read the types that end with a password or a
     /// ticket, so this doesn't use its `LoginRequestHeader`.
@@ -893,8 +901,10 @@ impl ParsedLoginRequest {
         let timestamp = read_i32(&mut cursor).ok()?;
         let account = read_string(&mut cursor).ok()?;
         let _account_to_login_as = read_string(&mut cursor).ok()?;
-        let password = if login_type == NetAuthType::AccountPassword as u32 {
-            Some(read_string32l(&mut cursor, false).ok()?)
+        let secret = if login_type == NetAuthType::AccountPassword as u32 {
+            Some(Secret::Password(read_string32l(&mut cursor, false).ok()?))
+        } else if login_type == NetAuthType::GlsTicket as u32 {
+            Some(Secret::Ticket(read_string32l(&mut cursor, false).ok()?))
         } else {
             None
         };
@@ -904,7 +914,7 @@ impl ParsedLoginRequest {
             login_type,
             timestamp,
             account,
-            password,
+            secret,
         })
     }
 }
