@@ -3103,6 +3103,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Decreases the target's natural armor by 225 points.",
             )
         },
+        // Only the operator can give these four so far. Nobody examined them in the captures, so
+        // their texts are those of the client's spells.
         Definition {
             value: 200,
             ..scroll(
