@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use asheron_rs::enums::{
     Command, HouseBitfield, ItemType, MovementOption, ObjectDescriptionFlag, PhysicsState,
-    Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, RadarColor, StanceMode,
-    Usable, WeenieError,
+    Placement, PropertyBool, PropertyInt, PropertyString, RadarBehavior, RadarColor, Sound,
+    StanceMode, Usable, WeenieError,
 };
 use asheron_rs::gameevents::{HouseHouseProfile, ItemSetAppraiseInfo};
 use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
@@ -34,10 +34,10 @@ use crate::killers::Altar;
 use crate::looks::tables::plain_description;
 use crate::movement::INSTANCE_SEQUENCE;
 use crate::protocol;
-use crate::world::Door;
 use crate::world::altars::Answer;
 use crate::world::homes::{Home, Tenancy};
 use crate::world::hooks::Hung;
+use crate::world::{Door, DoorUse};
 
 // Which fields a PublicWeenieDesc has, from ACProtocol's protocol.xml. See those for
 // NPCs.
@@ -69,7 +69,6 @@ const CRYSTAL_SCALE: f32 = 1.2;
 const LIFESTONE_SOUNDS: u32 = 0x2000_0014;
 const DARK_ALTAR_SOUNDS: u32 = 0x2000_0034;
 const BRIGHT_ALTAR_SOUNDS: u32 = 0x2000_0035;
-const CHEST_SOUNDS: u32 = 0x2000_0021;
 const CHEST_EFFECTS: u32 = 0x3400_002B;
 
 fn switch(is_on: bool) -> Command {
@@ -205,7 +204,7 @@ pub(super) fn describe(
             body.object_server_control_sequence = door.moves;
             body.autonomous = Some(false);
             body.motion_id = Some(DataId(fixture.motions));
-            body.sound_id = Some(DataId(CHEST_SOUNDS));
+            body.sound_id = Some(DataId(fixture.sounds));
             body.physics_script_id = Some(DataId(CHEST_EFFECTS));
             desc.header |= ITEMS_CAPACITY | CONTAINERS_CAPACITY | VALUE | USE_RADIUS | BURDEN;
             desc.type_ = ItemType::CONTAINER;
@@ -301,13 +300,21 @@ pub(super) fn restrictions(home: Option<&Home>) -> RestrictionDB {
 }
 
 /// `contents` is how much what's in it weighs. In the retail captures of January 2017, chests
-/// in cottages had 6,000 units and that.
+/// in cottages had 6,000 units and that. `chance` is how likely the player is to pick its lock,
+/// in percent, if it has one.
 pub(super) fn describe_examined(
     fixture: &Fixture,
     door: Door,
     tenancy: &Tenancy,
     contents: u32,
+    chance: u32,
 ) -> ItemSetAppraiseInfo {
+    let lock = |resistance| {
+        [
+            (PropertyInt::ResistLockpick, int(resistance)),
+            (PropertyInt::AppraisalLockpickSuccessPercent, int(chance)),
+        ]
+    };
     let worth = || {
         vec![
             (PropertyInt::Value, int(fixture.value)),
@@ -336,13 +343,27 @@ pub(super) fn describe_examined(
                 about("This house is available for purchase.\n"),
             ),
         },
-        // TODO: Retail also said how hard its lock is, and how likely the player
-        // could pick it, even if it wasn't locked.
+        // TODO: Retail also said the value, how hard the lock is and how likely the player could
+        // pick it for doors in houses, which nobody ever saw locked.
         Kind::Door => {
             let (is_open, does) = (door.is_open, if door.is_open { "close" } else { "open" });
-            let bools = [(PropertyBool::Open, is_open), (PropertyBool::Locked, false)];
+            let bools = [
+                (PropertyBool::Open, is_open),
+                (PropertyBool::Locked, door.is_locked),
+            ];
             let usage = format!("Use this item to {does} it.");
-            with_bools(fixture.id, bools, vec![(PropertyString::Use, usage)])
+            let answer = with_bools(fixture.id, bools, vec![(PropertyString::Use, usage)]);
+            let Some(resistance) = fixture.lock() else {
+                return answer;
+            };
+            let mut ints = vec![(PropertyInt::Value, int(fixture.value))];
+            ints.extend(lock(resistance));
+            let others = properties(fixture.id, ints, vec![]);
+            ItemSetAppraiseInfo {
+                flags: answer.flags | others.flags,
+                int_properties: others.int_properties,
+                ..answer
+            }
         }
         // What's on it says more: see `hooks::describe_examined`.
         Kind::Hook(_) => {
@@ -383,11 +404,9 @@ pub(super) fn describe_examined(
                 ..answer
             }
         }
-        // TODO: how likely the player could pick the lock, once that's possible.
         Kind::Chest(Chest::Treasure(chest)) => {
             let mut ints = worth();
-            ints.push((PropertyInt::ResistLockpick, int(chest.resistance)));
-            ints.push((PropertyInt::AppraisalLockpickSuccessPercent, 0));
+            ints.extend(lock(chest.resistance));
             let bools = [
                 (PropertyBool::Open, door.is_open),
                 (PropertyBool::Locked, door.is_locked),
@@ -560,10 +579,16 @@ impl Connection {
             Kind::Lifestone => return self.start_attuning(now, fixture),
             Kind::Altar(altar) => return self.start_praying(now, fixture, *altar),
             Kind::Door => {
-                if let Some(presence) = &self.presence {
-                    presence.use_door(now, fixture);
-                }
+                let presence = self.presence.as_ref();
+                let used = presence.and_then(|it| it.use_door(now, fixture));
                 outputs.extend(self.drain_mailbox());
+                if used == Some(DoorUse::Locked) {
+                    // Retail said this about all doors, whatever their names were.
+                    outputs.extend(self.build_use_done(WeenieError::None));
+                    outputs.extend(self.build_status("The door is locked!"));
+                    outputs.extend(self.build_sound_of(fixture.id, Sound::OpenFailDueToLock, 1.0));
+                    return outputs;
+                }
             }
             Kind::Crystal(offer) => {
                 outputs.extend(self.build_house_profile(fixture, offer));
@@ -602,6 +627,10 @@ mod tests {
 
     /// The Armory Door in the Cave of Alabree while it's closed, from the same.
     const ARMORY_DOOR: &str = "122016701100000003980100180001000C00000000003D00020000000C000000000000008E0162010000B44200401BC30000C0400000803F00000000000000000000000016000009220000202B0000344F020002010002000000000000000200000000006C020000300000000B0041726D6F727920446F6F72000000A613171380000000141000002000000000000040";
+
+    /// The locked door in the Holtburg Dungeon and the sarcophagus behind it, from the same.
+    const LOCKED_DOOR: &str = "06601F701100000003980100180001000C00000000003D00020000000C000000000000002701F6010000DC4200402FC3000090C10000803F00000000000000000000000016000009220000202B000034810200020100020000000000000002000000000047010000300000000400446F6F7200001205121480000000141000002000000000000040";
+    const SARCOPHAGUS: &str = "9B601F701100000003980100180400000C00000000003D00020000000C000000000000002F01F6012F5DDD422D3255C3000090C1F30435BF0000000000000000F30435BF24000009250000202B000034CE00000201000200000000000000020000000000470100003E0020000B00536172636F706861677573000000DE12C7120002000015000000780AC8000000300000000000803F9617";
 
     /// The client drops those that aren't in the order of its buckets.
     #[test]
@@ -663,6 +692,22 @@ mod tests {
         // The same number as in the capture where it was open: players can go through.
         let (ours, _) = compare(ARMORY_DOOR, open);
         assert_eq!(ours.physics_description.state.bits(), 0x0001_001C);
+    }
+
+    #[test]
+    fn what_can_be_picked_looks_as_in_retail() {
+        let locked = Door {
+            is_locked: true,
+            ..Door::default()
+        };
+        let (ours, retail) = compare(LOCKED_DOOR, locked);
+        assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
+        let (mut ours, mut retail) = compare(SARCOPHAGUS, Door::default());
+        // Somebody had unlocked it. What's in it counts too, and that wasn't the same each time.
+        let burden = &mut retail.weenie_description.burden;
+        assert_eq!(burden.take(), Some(6038));
+        assert_eq!(ours.weenie_description.burden.take(), Some(6000));
+        assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
     }
 
     #[test]

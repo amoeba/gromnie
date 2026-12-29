@@ -51,7 +51,7 @@ async fn every_store_has_the_temporary_portals() {
 #[tokio::test]
 async fn the_operator_can_replace_and_move_portals() {
     let dir = TempDir::new("replace");
-    let [first, second, hotel, way_out] = temporary();
+    let [first, second, rest @ ..] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -76,10 +76,9 @@ async fn the_operator_can_replace_and_move_portals() {
         ..mine.clone()
     };
     let moved = PortalRecord { x: 1.0, ..second };
-    assert_eq!(
-        portals(&dir.open()).await,
-        [moved, way_out, mine, copy, hotel]
-    );
+    let mut expected = [vec![moved, mine, copy], rest.to_vec()].concat();
+    expected.sort_by_key(|it| it.id);
+    assert_eq!(portals(&dir.open()).await, expected);
 }
 
 #[test]

@@ -61,11 +61,14 @@ pub struct FixtureRecord {
     pub icon: u32,
     /// How doors, crystals, lifestones, altars and chests move. 0 for the others, which don't.
     pub motions: u32,
-    /// How a door sounds. 0 for the others: those of a kind all sound the same.
+    /// How a door or a chest sounds. 0 for the others: those of a kind all sound the same.
     pub sounds: u32,
     /// The physics state of a door that's closed: some have more flags than others. 0 for
     /// the others, where it depends on the kind.
     pub state: u32,
+    /// How hard it is to pick the lock of a door, which is locked when nobody used it. 0 for
+    /// doors without a lock, and for the others: `chest` has that of chests.
+    pub resistance: u32,
     pub value: u32,
     pub burden: u32,
     /// The landblock in the upper half, and the cell in the lower one.
@@ -100,8 +103,11 @@ pub(crate) enum Kind {
 }
 
 /// How far a chest reaches from its center, in meters: the radius of its setup in
-/// `client_portal.dat`. Both kinds here have the same (0x0200007C and 0x02000A97).
-pub(crate) const CHEST_WIDTH: f64 = 0.45;
+/// `client_portal.dat`. Those here have the same (0x0200007C and 0x02000A97), except for the
+/// sarcophagus.
+const CHEST_WIDTH: f64 = 0.45;
+const SARCOPHAGUS: u32 = 0x0200_00CE;
+const SARCOPHAGUS_WIDTH: f64 = 0.785;
 
 impl Kind {
     /// How close players have to be to use it, in meters. It's what retail said.
@@ -143,6 +149,8 @@ pub(crate) struct Fixture {
     pub(crate) sounds: u32,
     /// `FixtureRecord::state`
     pub(crate) state: PhysicsState,
+    /// `FixtureRecord::resistance`
+    pub(crate) resistance: u32,
     pub(crate) value: u32,
     pub(crate) burden: u32,
     pub(crate) position: Position,
@@ -166,6 +174,23 @@ impl Fixture {
         let north = [x, y + NORTH_OF_LIFESTONE, z];
         // `None` beyond the edge of a landblock.
         Position::new(cell, north, [w, 0.0, 0.0, turn]).unwrap_or(self.position)
+    }
+
+    /// How hard it is to pick its lock. `None` if it has none.
+    pub(crate) fn lock(&self) -> Option<u32> {
+        match &self.kind {
+            Kind::Door => Some(self.resistance).filter(|resistance| *resistance > 0),
+            Kind::Chest(chest) => chest.treasure().map(|treasure| treasure.resistance),
+            _ => None,
+        }
+    }
+
+    /// How far a chest reaches from its center, in meters.
+    pub(crate) fn chest_width(&self) -> f64 {
+        match self.setup {
+            SARCOPHAGUS => SARCOPHAGUS_WIDTH,
+            _ => CHEST_WIDTH,
+        }
     }
 
     /// The number of the house that this shows the owner of.
@@ -227,6 +252,7 @@ impl FixtureRecord {
             motions: self.motions,
             sounds: self.sounds,
             state: PhysicsState::from_bits_retain(self.state),
+            resistance: self.resistance,
             value: self.value,
             burden: self.burden,
             position,
@@ -239,6 +265,8 @@ impl FixtureRecord {
 /// Everything about them is from retail captures of January 2017, apart from the places of
 /// some hooks.
 ///
+/// A door and a sarcophagus in the Holtburg Dungeon, whose locks can be picked.
+///
 /// The altars and the lifestone of Hotel Swank, too. The captures have the same altars in
 /// other places, and where these stand is from ACE-World.
 ///
@@ -248,6 +276,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
     /// All doors in the captures had these flags while they were closed, and some had more.
     const DOOR_STATE: PhysicsState =
         PhysicsState::REPORT_COLLISION.union(PhysicsState::HAS_PHYSICS_BSP);
+    const CHEST_SOUNDS: u32 = 0x2000_0021;
     /// Retail numbered them in the order of their IDs.
     const FIRST_HOUSE: u32 = 127;
     // Each has its cell in the landblock, its place, and which way it faces.
@@ -386,6 +415,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
             motions: 0,
             sounds: 0,
             state: 0,
+            resistance: 0,
             value: 125,
             burden: 9000,
             cell: 0,
@@ -444,6 +474,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
     let storage = CHESTS.map(|(id, at)| {
         let chest = FixtureRecord {
             motions: 0x0900_0004,
+            sounds: CHEST_SOUNDS,
             value: 200,
             burden: 6000,
             ..plain(9687, STORAGE, "Storage", 0x0200_0A97, 0x218D)
@@ -466,6 +497,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
     fixtures.push(FixtureRecord {
         id: 0x7A9B_4072,
         motions: 0x0900_0004,
+        sounds: CHEST_SOUNDS,
         value: 2500,
         burden: 15_900,
         cell: 0xA9B4_0022,
@@ -499,6 +531,39 @@ pub fn temporary() -> Vec<FixtureRecord> {
         qw: 1.0,
         qz: 0.0,
         ..plain(5030, DOOR, "Armory Door", 0x0200_024F, 0x1317)
+    });
+    // A locked door in the Holtburg Dungeon, and the sarcophagus in the room behind it. Players
+    // picked both in the captures. Their resistance is what examining them showed, and only
+    // their burden is from ACE World.
+    fixtures.push(FixtureRecord {
+        id: 0x701F_6006,
+        motions: 0x0900_0016,
+        sounds: 0x2000_0022,
+        state: (DOOR_STATE | PhysicsState::IGNORE_COLLISION).bits(),
+        resistance: 122,
+        burden: 500,
+        cell: 0x01F6_0127,
+        x: 110.0,
+        y: -175.25,
+        z: -18.0,
+        qw: 1.0,
+        qz: 0.0,
+        ..plain(1298, DOOR, "Door", 0x0200_0281, 0x1412)
+    });
+    fixtures.push(FixtureRecord {
+        id: 0x701F_609B,
+        motions: 0x0900_0024,
+        sounds: 0x2000_0025,
+        value: 200,
+        burden: 6000,
+        cell: 0x01F6_012F,
+        x: 110.682,
+        y: -213.196,
+        z: -18.0,
+        qw: -std::f32::consts::FRAC_1_SQRT_2,
+        qz: -std::f32::consts::FRAC_1_SQRT_2,
+        chest: Some(chests::temporary_sarcophagus()),
+        ..plain(4830, CHEST, "Sarcophagus", SARCOPHAGUS, 0x12C7)
     });
     let altar = |class, kind, name, setup| plain(class, kind, name, setup, 0x134F);
     fixtures.push(FixtureRecord {
@@ -546,7 +611,7 @@ pub fn temporary() -> Vec<FixtureRecord> {
 }
 
 /// The columns of `fixture_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 11] = [
+const DEFINITIONS: [(&str, Column); 12] = [
     ("class", CLASS),
     ("kind", Column::Number(SIGN, YARD_HOOK)),
     ("name", Column::Name),
@@ -556,6 +621,7 @@ const DEFINITIONS: [(&str, Column); 11] = [
     ("motions", ANY),
     ("sounds", ANY),
     ("state", ANY),
+    ("resistance", ANY),
     ("value", ANY),
     ("burden", ANY),
 ];
@@ -568,7 +634,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let mut definitions: Vec<String> = Vec::new();
     for it in &fixtures {
         let row = format!(
-            "{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
+            "{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
             it.class,
             it.kind,
             text(&it.name),
@@ -578,6 +644,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             it.motions,
             it.sounds,
             it.state,
+            it.resistance,
             it.value,
             it.burden
         );
@@ -677,7 +744,7 @@ mod tests {
     fn everything_in_hotel_swank_is_in_the_room_that_clients_have_there() {
         let fixtures = temporary().into_iter().map(|it| (it.id, it.cell));
         let mut rooms: Vec<_> = fixtures.filter(|(_, cell)| cell >> 16 == 0x018A).collect();
-        let [_, _, way_in, way_out] = crate::portals::temporary();
+        let [_, _, way_in, way_out, ..] = crate::portals::temporary();
         rooms.extend([(way_in.id, way_in.to_cell), (way_out.id, way_out.cell)]);
         let expected = [
             (0x7018_A0D7, 0x018A_0289), // The lifestone

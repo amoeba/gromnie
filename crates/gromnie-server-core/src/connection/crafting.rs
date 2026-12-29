@@ -222,6 +222,9 @@ impl Connection {
         if let Some(outputs) = self.start_unlocking(source, target).await {
             return outputs;
         }
+        if let Some(outputs) = self.start_picking(source, target).await {
+            return outputs;
+        }
         if let Some(outputs) = self.use_charge(source, target).await {
             return outputs;
         }

@@ -1704,12 +1704,41 @@ mod tests {
         assert_eq!(weenie.spell_id, Some(SpellId(7)));
     }
 
+    /// How a new item of the same class looks in the same place, and what a retail server sent.
+    fn compare(hex: &str) -> (String, String) {
+        const HOOK_TYPE: u32 = 0x1000_0000;
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect();
+        let mut retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
+        let weenie = &mut retail.weenie_description;
+        let class = weenie.weenie_class_id.0;
+        let definition = temporary().into_iter().find(|it| it.class == class);
+        let item = Item {
+            id: retail.object_id.0,
+            stack: Stack::new(definition.unwrap(), 1).unwrap(),
+            container: 0,
+            place: 0,
+        };
+        if class == 4616 {
+            weenie.header &= !HOOK_TYPE;
+            weenie.hook_type = None;
+        }
+        let mut ours = describe(&item, Place::In(weenie.container_id.unwrap().0), 0);
+        retail.object_description = ours.object_description.clone();
+        // Each server counts how often it created and moved an object.
+        let physics = &mut ours.physics_description;
+        physics.object_instance_sequence = retail.physics_description.object_instance_sequence;
+        physics.object_position_sequence = retail.physics_description.object_position_sequence;
+        (format!("{ours:#?}"), format!("{retail:#?}"))
+    }
+
     /// What Thorolf takes and gives, and what's in his chest, from the captures and without
     /// the opcode. What the colors are is left out, as clients don't show those here, and
     /// so is that the mana charge could hang on a hook in a house.
     #[test]
     fn what_newcomers_get_is_as_in_retail() {
-        const HOOK_TYPE: u32 = 0x1000_0000;
         let captured = [
             "89D6ADD71100020100001C041C00011C021C002B21000000811802001404000065000000140000202B0000340E0A00021F852B3F00000000000000000000000000000000010000001070200010005061746877617264656E20546F6B656E000000804D8300809564800000001000000001000000010064003E7B1E500A000000", // Token
             "5B09ACAE11000000011802001404000065000000140000202B000034600100020200000000000000000000000000000001000000104C280015005061746877617264656E20537570706C79204B657900008048831914004000001200000000000800200080020000010001001BB60F500A000000", // Supply Key
@@ -1723,31 +1752,21 @@ mod tests {
             "04B9A8AE11000000811802001404000065000000140000202B000034790100021F852B3F000000000000000000000000000000006CE900001840210012005061746877617264656E205472696E6B6574008029A20080A46A0800000012000000320000000100000072409B7A000000043C000000", // Trinket
         ];
         for hex in captured {
-            let bytes: Vec<u8> = (0..hex.len())
-                .step_by(2)
-                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-                .collect();
-            let mut retail = ItemCreateObject::read(&mut Cursor::new(&bytes)).unwrap();
-            let weenie = &mut retail.weenie_description;
-            let class = weenie.weenie_class_id.0;
-            let definition = temporary().into_iter().find(|it| it.class == class);
-            let item = Item {
-                id: retail.object_id.0,
-                stack: Stack::new(definition.unwrap(), 1).unwrap(),
-                container: 0,
-                place: 0,
-            };
-            if class == 4616 {
-                weenie.header &= !HOOK_TYPE;
-                weenie.hook_type = None;
-            }
-            let mut ours = describe(&item, Place::In(weenie.container_id.unwrap().0), 0);
-            retail.object_description = ours.object_description.clone();
-            // Each server counts how often it created and moved an object.
-            let physics = &mut ours.physics_description;
-            physics.object_instance_sequence = retail.physics_description.object_instance_sequence;
-            physics.object_position_sequence = retail.physics_description.object_position_sequence;
-            assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
+            let (ours, retail) = compare(hex);
+            assert_eq!(ours, retail);
+        }
+    }
+
+    /// The same for lockpicks that nobody had used, from other captures.
+    #[test]
+    fn lockpicks_look_as_in_retail() {
+        let captured = [
+            "12A410D81100000081000200140400006500000066010002000000400100000000000000000000000000000005000000184C28000E00506C61696E204C6F636B7069636B01026C1D0040000012000200C80000000800200080020000140014004793DED732000000", // Plain Lockpick
+            "AFE441D81100000081000200140400006500000066010002000000400100000000000000000000000000000003000000184C28001200457863656C6C656E74204C6F636B7069636B0202681D0040000012000200EE0200000800200080020000230023004AC247D832000000", // Excellent Lockpick
+        ];
+        for hex in captured {
+            let (ours, retail) = compare(hex);
+            assert_eq!(ours, retail);
         }
     }
 

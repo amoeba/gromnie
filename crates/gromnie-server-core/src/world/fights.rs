@@ -22,7 +22,7 @@ use super::monsters::share;
 use super::player_deaths::{Blow, Fall};
 use super::view::Shown;
 use super::waits::LogOff;
-use super::{Presence, Seen, Session, State};
+use super::{Presence, Seen, Session, State, fixtures};
 use crate::armor::{Armor, hit_sound};
 use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
@@ -311,6 +311,7 @@ impl Fight {
         now: f64,
         seen: &mut BTreeMap<u32, Seen>,
         monsters: &BTreeMap<u32, Shown>,
+        fixtures: &BTreeMap<u32, fixtures::Seen>,
     ) -> bool {
         let knows = |shown: Option<&Shown>| shown.is_some_and(|it| !it.is_forgotten(now));
         match self {
@@ -326,7 +327,10 @@ impl Fight {
             // died loses, for example.
             Self::Sound { by, .. } => {
                 let hears = |seen: &Seen| seen.gone_at.is_some() || knows(seen.shown.as_ref());
-                *by == me || knows(monsters.get(by)) || seen.get(by).is_some_and(hears)
+                *by == me
+                    || knows(monsters.get(by))
+                    || knows(fixtures.get(by).map(fixtures::Seen::shown))
+                    || seen.get(by).is_some_and(hears)
             }
             Self::MonsterSwing(Strike { by: monster, .. })
             | Self::Casts { monster, .. }

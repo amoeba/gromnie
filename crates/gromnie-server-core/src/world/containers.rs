@@ -311,6 +311,9 @@ impl Presence {
             state.may_open(now, self.character, id).err()
         };
         if let Some(refusal) = refusal {
+            if let (Opening::Locked(_), Some(fixture)) = (&refusal, self.world.fixture(id)) {
+                state.show_locked(self.character, fixture);
+            }
             drop(state);
             self.contents = contents;
             return Some(refusal);

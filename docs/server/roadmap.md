@@ -68,7 +68,7 @@ so T is right only where they agree with it.
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
 | Open chests | 2 to 4 random items (90 looks, C). They refill after 10 minutes (A) | None. Those in houses only keep what players put in | All of it |
-| Picking locks | Skill, lockpicks with uses, chance shown when examining. 66 picked, 41 failed (C) | None. A chest's difficulty is stored and shown | All of it. In scope since 2026-12-28 |
+| Picking locks | Skill, lockpicks with uses, chance shown when examining. 508 picked, 316 failed (C) | A door and a sarcophagus in the Holtburg Dungeon, and two lockpicks (`lockpicks.rs`) | Other locks and lockpicks |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, armor level, damage, melee defense, attack skill, material, workmanship, the mana that's left (`items/own.rs`) | Color, burden, speed, variance, protections, gems, wield requirements, spells, how much mana fits |
@@ -92,7 +92,7 @@ mostly because random loot is for later, or because they touch something else th
 | 3 | Mundane treasure | Medium, 1 to 2 PRs | 1 | Yes |
 | 4 | Random plain items, tier 1 | Large, 3 to 4 PRs | 3 | Yes |
 | 5 | Open chests that refill | Medium, 1 to 2 PRs | 3, better with 4 | Yes |
-| 6 | Picking locks | Medium, 1 to 2 PRs | Better with 5 | In scope since 2026-12-28 |
+| 6 | Picking locks: done (#579) | Medium, 1 PR | | |
 | 7 | Magic items | Large, 4 to 5 PRs | 4, more spells | Yes |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
 
@@ -171,16 +171,10 @@ Done in #517. Corpses with rare items, which retail didn't share (A), are left o
 
 #### 6. Picking locks
 
-- **Players notice:** the Lockpick skill does something: they use a lockpick on a locked chest, and
-  see their chance when they examine it.
-- **Evidence:** texts and 107 tries (C), the curve for the chance (A), which other skills share.
-  Missing: what a lockpick adds. ACE's own comment doubts its reading, but the chances shown
-  in the captures can settle it.
-- **Data:** one or two lockpicks with a bonus and uses, like healing kits; a locked chest with a
-  difficulty that can be picked.
-- **Doors** too: they're in scope as well.
-- **Leaves out:** keys that others can make, practice for the skill.
-- **Decided:** it's in scope (the maintainer's decision of 2026-12-28), and doesn't have to wait for 5.
+Done in #579, for a door and a chest: see [Locks](mechanics.md#locks). What a lockpick adds is ACE
+World's number, which fits 833 uses in the captures.
+
+- **Left out:** keys that others can make, and lockpicks as loot.
 
 #### 7. Magic items
 

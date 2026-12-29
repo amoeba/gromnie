@@ -130,6 +130,8 @@ async fn using_a_vendor_opens_the_shop() {
             (0x7F00_0011, 31717, "Arrow", Some(1), Some(1)),
             (0x7F00_0012, 20646, "Ust", Some(10), None),
             (0x7F00_0013, 686, "Copper Scarab", Some(100), Some(1)),
+            (0x7F00_0014, 513, "Plain Lockpick", Some(200), None),
+            (0x7F00_0015, 514, "Excellent Lockpick", Some(750), None),
         ]
     );
 }

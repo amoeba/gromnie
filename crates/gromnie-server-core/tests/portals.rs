@@ -738,8 +738,8 @@ async fn players_can_enter_while_the_portals_cannot_be_loaded() {
     }
 }
 
-/// The numbers are ACE-World's: 0x10 is for those that can't be summoned, and 0x20 for those
-/// that nobody can tie or recall to. The client shows both.
+/// The first four numbers are ACE-World's, the others from the captures. 0x10 is for those that
+/// can't be summoned, and 0x20 for those that nobody can tie or recall to. The client shows both.
 #[tokio::test]
 async fn examining_a_portal_shows_what_spells_cannot_do_with_it() {
     let near = |i: usize, portal: PortalRecord| PortalRecord {
@@ -759,5 +759,5 @@ async fn examining_a_portal_shows_what_spells_cannot_do_with_it() {
         let info: ItemSetAppraiseInfo = read(&events(&received, EXAMINED)[0]);
         seen.push(info.int_properties.unwrap().table[&PropertyInt::PortalBitmask]);
     }
-    assert_eq!(seen, [1, 1, 17, 49]);
+    assert_eq!(seen, [1, 1, 17, 49, 1, 1]);
 }
