@@ -583,11 +583,24 @@ async fn worker_d1_takes_a_ticket_once() {
     let mut worker = WorkerGuard::new("tickets", port_udp, port_http, &persist, "first");
     let ready = worker.wait_ready(Duration::from_secs(120));
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-    let ticket = Ticket::new("here", "ari", now + MAX_SECONDS - 5).unwrap();
+    let ticket = Ticket::new(
+        "here",
+        "ari",
+        "did:web:ari.example.org",
+        now + MAX_SECONDS - 5,
+    )
+    .unwrap();
     let ticket = ticket_key().sign(&ticket).unwrap();
     let request = login_request_of(NetAuthType::GlsTicket, "ari", &ticket);
     let first = gets_in(port_udp, &request);
     let second = gets_in(port_udp, &request);
+    let new_ticket = |did| {
+        let ticket = Ticket::new("here", "ari", did, now + MAX_SECONDS - 5).unwrap();
+        let ticket = ticket_key().sign(&ticket).unwrap();
+        login_request_of(NetAuthType::GlsTicket, "ari", &ticket)
+    };
+    let someone = gets_in(port_udp, &new_ticket("did:web:someone.example.org"));
+    let again = gets_in(port_udp, &new_ticket("did:web:ari.example.org"));
     worker.kill();
 
     // The object forgets everything when it stops, but the database doesn't.
@@ -599,6 +612,8 @@ async fn worker_d1_takes_a_ticket_once() {
     let _ = std::fs::remove_dir_all(&persist);
     assert!(ready, "worker did not become ready");
     assert_eq!([first, second, third], [true, false, false].map(Some));
+    let linked = [someone, again];
+    assert_eq!(linked, [false, true].map(Some), "only for its owner");
 }
 
 /// The real client's login has to fail at once, and say why.

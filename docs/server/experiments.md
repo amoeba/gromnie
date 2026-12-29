@@ -32,7 +32,8 @@ Decided by the maintainer on 2026-12-28:
 | Ticket test | Whether the real client logs in with a ticket that we made up | Done: [it does](#login-tickets) |
 | Prototype | A program outside the server signs in and writes one signed profile. A second one finds and checks it. It also shows if an OAuth crate works in a Worker | Done: [both work](#prototype). OAuth crates were only compiled for a Worker, not run in one |
 | Tickets in the server | gromnie-server takes [signed tickets](#signed-tickets), if the operator turns them on | Done. The maintainer brought optional linking into scope on 2026-12-28 |
-| Sign-in service | Web sign-in, accounts linked to DIDs, and a ticket for whoever signed in | Next |
+| Accounts linked to DIDs | Tickets say who someone is, and the server knows [whose accounts are whose](#signed-tickets). It can also do without passwords | Done |
+| Sign-in service | Web sign-in, and a ticket for whoever signed in | Next, once it's decided how |
 | Public profiles | Publishing for each character, with a preview, and deletion | Needs a decision on scope |
 | Full sheets and copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
@@ -60,31 +61,38 @@ way, through alembic's library. With it, the real client sent the ticket unchang
 #### Signed tickets
 
 gromnie-server only takes tickets if the operator gives it a public key. Whatever has the private
-key decides who can log in to which account, and the server doesn't ask it anything. Passwords
-still work as before.
+key says who someone is, by their DID. Which accounts that lets them into is up to the server,
+which keeps its own list and doesn't ask anybody.
 
 ```bash
 gromnie-server make-ticket-key ticket.key    # prints the public key
 gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
-gromnie-server make-ticket --key ticket.key --server localhost ACCOUNT    # for testing
+gromnie-server make-ticket --key ticket.key --server localhost --did DID ACCOUNT    # for testing
 ```
 
-- **What a ticket says:** the account, the server, when it expires and a random ID. The server's
-  name is whatever the operator chose. A ticket for another server doesn't count, even with the
-  same key.
+- **What a ticket says:** the DID, the account that they asked for, the server, when it expires and
+  a random ID. The server's name is whatever the operator chose. A ticket for another server
+  doesn't count, even with the same key.
+- **New accounts:** if the name is free, a ticket creates the account and links it to the DID.
+  Nobody knows a password for it.
+- **Accounts that exist** only take tickets if they're linked to the DID. The operator does that
+  with `gromnie-server link-account ACCOUNT DID`, and undoes it with `unlink-account`. That's
+  also how someone who lost their identity gets their account back. If they tried to log in,
+  the log has their DID.
+- **Passwords** still work, also for linked accounts that have one, and moderators can use either.
+  With `--no-passwords`, the server only takes tickets.
 - **Time:** the server refuses tickets that last for more than 5 minutes, and those from
   `make-ticket` last for one. So both computers need the right time.
 - **Once:** used tickets stay in the database until 5 minutes after they expire, as a
   Worker forgets everything when it stops. A repeat from the same address and port gets the
   same answer again, as clients send those. A player who lost the session can come back from the
   same port with a new ticket, but not with the used one.
-- **New accounts:** a ticket for an account that doesn't exist creates it, as a password does.
-  Nobody knows a password for it.
-- **Accounts that exist:** the server trusts the key for every account, also for those with
-  a password and those of moderators. The sign-in service has to find out whose they are.
-- **The private key** can log in to any account, so it shouldn't be on the server.
+- **The private key** can log in to every account that's linked, so it shouldn't be on the server.
+  To replace it, give the server both public keys for a while, with `--ticket-key` twice.
+- **Not private yet:** tickets are signed, but not encrypted. Whoever sees a player's network
+  traffic can read the DID. That has to change before real players use this.
 - The format is in [`tickets.rs`](../../crates/gromnie-server-core/src/tickets.rs). The signature
-  is Ed25519. With usual names, a ticket has about 170 characters.
+  is Ed25519. With usual names, a ticket has about 200 characters.
 
 ### Prototype
 

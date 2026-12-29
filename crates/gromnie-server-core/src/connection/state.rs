@@ -118,6 +118,10 @@ pub(crate) enum Mistake {
     WrongPassword,
     NoPassword,
     BadTicket,
+    /// The ticket is good, but the account isn't theirs.
+    NotLinked,
+    /// The server only takes tickets.
+    PasswordsOff,
 }
 
 /// How the client logged in, or tried to, for if it does that again.

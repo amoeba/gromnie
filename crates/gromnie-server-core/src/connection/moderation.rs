@@ -23,7 +23,7 @@ const NOTHING_DONE: &str = "The server couldn't do that, so nothing changed. Try
 /// Why someone can't log in.
 pub(super) enum Refusal {
     /// With why, for the log.
-    Mistake(Mistake, &'static str),
+    Mistake(Mistake, String),
     Banned(Sanction),
     Unavailable(StoreError),
 }
@@ -107,8 +107,8 @@ impl Connection {
         self.build_ui_message(OPCODE_LOGIN_ACCOUNT_BOOTED, &payload)
     }
 
-    /// Tell a client why it can't log in, as ACE does. The text about tickets is
-    /// our own.
+    /// Tell a client why it can't log in, as ACE does. The texts about tickets
+    /// are our own.
     pub(super) fn build_mistake(&mut self, mistake: Mistake) -> Vec<Vec<u8>> {
         match mistake {
             Mistake::WrongPassword => self.build_account_booted(
@@ -116,6 +116,12 @@ impl Connection {
             ),
             Mistake::BadTicket => self.build_account_booted(
                 " because the login ticket isn't valid, has expired or was used before",
+            ),
+            Mistake::NotLinked => self.build_account_booted(
+                " because the account name is taken, and isn't linked to your identity",
+            ),
+            Mistake::PasswordsOff => self.build_account_booted(
+                " because this server doesn't take passwords. Start the game with its launcher instead",
             ),
             Mistake::NoPassword => self.build_character_error(CharacterErrorType::AccountInvalid),
         }

@@ -124,7 +124,9 @@ gromnie-server checks this for everything that clients send:
   them or hears that they're gone, but only so often, as anyone could have sent it.
 - A repeated LoginRequest gets the same answer again. Once the client has used
   its keys, it starts a new session instead, but only with the same account and
-  password, and after 5 seconds without anything encrypted.
+  password, and after 5 seconds without anything encrypted. With a
+  [login ticket](server/experiments.md#signed-tickets), that takes a new one from
+  whoever the account is linked to, as the used one doesn't count anymore.
 
 Messages are handled in the order of their packets. If one is missing, those in later
 packets wait. The server asks for it 0.2 seconds after a newer packet, and then every

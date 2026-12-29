@@ -322,8 +322,14 @@ impl TwoSocketClient {
 }
 
 fn operator(args: &[&str]) -> Result<String, String> {
+    operator_in(None, args)
+}
+
+/// The same, for the server with this data.
+fn operator_in(dir: Option<&std::path::Path>, args: &[&str]) -> Result<String, String> {
     let output = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
         .args(args)
+        .envs(dir.map(|dir| ("DATA_DIR", dir)))
         .output()
         .unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap().trim().to_string();
@@ -352,7 +358,9 @@ async fn a_ticket_logs_in_once() {
     let args = args.map(String::from).to_vec();
     let server = TestServer::spawn_with_args("tickets", Some(dir.clone()), args);
 
-    let ticket = operator(&["make-ticket", "--key", file, "--server", "here", "ari"]).unwrap();
+    let ticket = ["make-ticket", "--key", file, "--server", "here"];
+    let ticket = [&ticket[..], &["--did", "did:web:ari.example.org", "ari"]].concat();
+    let ticket = operator(&ticket).unwrap();
     let client = TwoSocketClient::connect(&server, "ari").await;
     let request = client.login_request_with(0x4000_0002, &ticket); // NetAuthType::GlsTicket
     let cookie = client.request_login_with(request.clone()).await;
@@ -368,6 +376,69 @@ async fn a_ticket_logs_in_once() {
     thief.world.send(&thief.seal(&packet)).await.unwrap();
     let told = recv(&thief.world).await;
     assert!(contains(&told, b"was used before"), "{told:?}");
+}
+
+/// The operator gives an account to someone else, on a server without passwords.
+#[tokio::test]
+async fn an_operator_links_accounts() {
+    let dir = temp_data_dir("links");
+    let file = dir.join("ticket.key");
+    let file = file.to_str().unwrap();
+    let key = operator(&["make-ticket-key", file]).unwrap();
+    let args = [
+        "--ticket-server",
+        "here",
+        "--ticket-key",
+        &key,
+        "--no-passwords",
+    ];
+    let args = args.map(String::from).to_vec();
+    let server = TestServer::spawn_with_args("links", Some(dir.clone()), args);
+    let ticket = |did| {
+        let args = [
+            "make-ticket",
+            "--key",
+            file,
+            "--server",
+            "here",
+            "--did",
+            did,
+            "ari",
+        ];
+        operator(&args).unwrap()
+    };
+    let on_server = |args: &[&str]| operator_in(Some(&dir), args);
+    // What the server says if it doesn't let them in
+    let refusal = async |login_type, secret: &str| {
+        let client = TwoSocketClient::connect(&server, "ari").await;
+        let request = client.login_request_with(login_type, secret);
+        let cookie = client.request_login_with(request).await.to_le_bytes();
+        let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+        let packet = build_c2s_packet(0, flags, 0, 0, 8, 1, &cookie);
+        client.world.send(&client.seal(&packet)).await.unwrap();
+        let told = recv(&client.world).await;
+        let texts = ["linked to your identity", "take passwords"];
+        texts.into_iter().find(|it| contains(&told, it.as_bytes()))
+    };
+    let (old, new) = ("did:web:old.example.org", "did:web:new.example.org");
+    const TICKET: u32 = 0x4000_0002; // NetAuthType::GlsTicket
+
+    assert!(
+        on_server(&["link-account", "ari", new]).is_err(),
+        "no account"
+    );
+    assert_eq!(refusal(TICKET, &ticket(old)).await, None);
+    let not_linked = Some("linked to your identity");
+    assert_eq!(refusal(TICKET, &ticket(new)).await, not_linked);
+    assert!(on_server(&["link-account", "ari", "new.example.org"]).is_err());
+    on_server(&["link-account", "ari", new]).unwrap();
+    assert_eq!(refusal(TICKET, &ticket(new)).await, None);
+    assert_eq!(refusal(TICKET, &ticket(old)).await, not_linked);
+    on_server(&["unlink-account", "ari"]).unwrap();
+    assert!(on_server(&["unlink-account", "ari"]).is_err());
+    assert_eq!(refusal(TICKET, &ticket(new)).await, not_linked);
+    let password = 0x0000_0002; // NetAuthType::AccountPassword
+    assert_eq!(refusal(password, "pw").await, Some("take passwords"));
 }
 
 #[test]

@@ -19,10 +19,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand, ValueEnum};
 use gromnie_server_core::items::definitions;
 use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack};
+use gromnie_server_core::links::check_did;
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::rooms;
-use gromnie_server_core::tickets::{MAX_SECONDS, Ticket, TicketChecker, TicketKey};
+use gromnie_server_core::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker, TicketKey};
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql, rooms_as_sql};
 use tracing_subscriber::EnvFilter;
 
@@ -48,19 +49,25 @@ struct Args {
     idle_timeout_secs: u64,
 
     /// Also take login tickets that were signed with this public key, from
-    /// `make-ticket-key`. Without this, only passwords count
+    /// `make-ticket-key`. Without this, only passwords count. To replace the key, give this
+    /// twice for a while, with the old and the new one
     #[arg(
         long,
         value_name = "PUBLIC_KEY",
         requires = "ticket_server",
         allow_hyphen_values = true
     )]
-    ticket_key: Option<String>,
+    ticket_key: Vec<String>,
 
     /// The name that those tickets have for this server, such as its address. A ticket for
     /// another name doesn't count
     #[arg(long, value_name = "NAME", requires = "ticket_key")]
     ticket_server: Option<String>,
+
+    /// Only take login tickets, and no passwords. Accounts that aren't linked to anybody
+    /// can't log in then
+    #[arg(long, requires = "ticket_key")]
+    no_passwords: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -120,11 +127,32 @@ enum Command {
         #[arg(default_value_t = 1)]
         amount: u32,
     },
+    /// Let someone log in to an account with their login tickets, and exit. The server can be
+    /// running.
+    ///
+    /// Accounts that a ticket created are linked already. This is for older ones, and for
+    /// players who lost their identity. An account has one identity, so this replaces the one
+    /// that it had. The password keeps working, if it has one.
+    LinkAccount {
+        /// The exact name, in the same case
+        account: String,
+        /// Who gets the account, such as did:plc:ewvi7nxzyoun6zhxrhs64oiz. That's not the
+        /// handle, which can change. If they tried to log in, the server's log has it
+        did: String,
+    },
+    /// Undo that, and exit. The server can be running.
+    ///
+    /// It counts from the next login. If a ticket created the account, nobody can log in to
+    /// it until you link it again, as it has no password.
+    UnlinkAccount {
+        /// The exact name, in the same case
+        account: String,
+    },
     /// Make a key that signs login tickets, and exit. Prints the public key, for
     /// `--ticket-key`.
     ///
-    /// Whoever has the private key can log in to any account, so keep it where the tickets
-    /// are made, and not on the server.
+    /// Whoever has the private key can log in to any account that's linked, so keep it where
+    /// the tickets are made, and not on the server.
     MakeTicketKey {
         /// The new file for the private key
         file: PathBuf,
@@ -140,8 +168,12 @@ enum Command {
         /// How long someone can log in with it
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=MAX_SECONDS))]
         seconds: u64,
+        /// Who it's for, such as did:plc:ewvi7nxzyoun6zhxrhs64oiz. The account has to be
+        /// linked to them
+        #[arg(long)]
+        did: String,
         /// The exact name, in the same case. If there's no such account, logging in
-        /// creates it
+        /// creates and links it
         account: String,
     },
 }
@@ -168,6 +200,29 @@ fn set_role(account: &str, role: Role) -> Result<(), String> {
         Err(format!(
             "there's no account {account:?}. Log in with it first, and check the case: clients can send names in lowercase"
         ))
+    }
+}
+
+/// Returns what to tell the operator.
+fn link_account(account: &str, did: &str) -> Result<String, String> {
+    check_did(did)?;
+    let store = SqliteStore::open_file(data_dir());
+    let exists = store.and_then(|store| store.link_account(account, did));
+    match exists.map_err(|err| format!("couldn't link the account: {err}"))? {
+        true => Ok(format!("{account:?} now belongs to {did}")),
+        false => Err(format!(
+            "there's no account {account:?}. Check the case. A new one doesn't need this: it's linked to whoever creates it with a ticket"
+        )),
+    }
+}
+
+/// Returns what to tell the operator.
+fn unlink_account(account: &str) -> Result<String, String> {
+    let store = SqliteStore::open_file(data_dir());
+    let was_linked = store.and_then(|store| store.unlink_account(account));
+    match was_linked.map_err(|err| format!("couldn't unlink the account: {err}"))? {
+        true => Ok(format!("tickets don't count for {account:?} anymore")),
+        false => Err(format!("{account:?} isn't linked. Check the case")),
     }
 }
 
@@ -269,11 +324,17 @@ fn make_ticket_key(path: &Path) -> Result<String, String> {
     Ok(key.public())
 }
 
-fn make_ticket(key: &Path, server: &str, account: &str, seconds: u64) -> Result<String, String> {
+fn make_ticket(
+    key: &Path,
+    server: &str,
+    did: &str,
+    account: &str,
+    seconds: u64,
+) -> Result<String, String> {
     let key = std::fs::read_to_string(key)
         .map_err(|err| format!("couldn't read {}: {err}", key.display()))?;
     let expires = now_secs() as u64 + seconds;
-    TicketKey::from_secret(&key)?.sign(&Ticket::new(server, account, expires)?)
+    TicketKey::from_secret(&key)?.sign(&Ticket::new(server, account, did, expires)?)
 }
 
 fn now_secs() -> f64 {
@@ -315,13 +376,16 @@ fn run(command: Command) -> Result<String, String> {
             item,
             amount,
         } => give_item(&character, &item, amount),
+        Command::LinkAccount { account, did } => link_account(&account, &did),
+        Command::UnlinkAccount { account } => unlink_account(&account),
         Command::MakeTicketKey { file } => make_ticket_key(&file),
         Command::MakeTicket {
             key,
             server,
             seconds,
+            did,
             account,
-        } => make_ticket(&key, &server, &account, seconds),
+        } => make_ticket(&key, &server, &did, &account, seconds),
     }
 }
 
@@ -339,8 +403,8 @@ async fn main() -> std::io::Result<()> {
         return Ok(());
     }
 
-    let tickets = match args.ticket_server.zip(args.ticket_key) {
-        Some((server, key)) => match TicketChecker::new(&server, &key) {
+    let tickets = match args.ticket_server {
+        Some(server) => match TicketChecker::new(&server, &args.ticket_key) {
             Ok(checker) => Some(Arc::new(checker)),
             Err(err) => {
                 eprintln!("{err}");
@@ -376,7 +440,10 @@ async fn main() -> std::io::Result<()> {
         log_fn: Arc::new(|msg: &str| tracing::info!(target: "gromnie_server", "{msg}")),
         idle_timeout: Duration::from_secs(args.idle_timeout_secs),
         passwords: Arc::new(server::hash_in_background()),
-        tickets,
+        logins: Logins {
+            passwords: !args.no_passwords,
+            tickets,
+        },
     })
     .await
 }
@@ -390,6 +457,17 @@ mod tests {
     fn keys_can_start_with_a_dash() {
         let args = "gromnie-server --ticket-server here --ticket-key -AbC";
         let args = Args::try_parse_from(args.split(' ')).unwrap();
-        assert_eq!(args.ticket_key.as_deref(), Some("-AbC"));
+        assert_eq!(args.ticket_key, ["-AbC"]);
+    }
+
+    #[test]
+    fn a_server_without_passwords_needs_tickets() {
+        let parse = |args: &str| Args::try_parse_from(args.split(' '));
+        assert!(parse("gromnie-server --no-passwords").is_err());
+        let both = "gromnie-server --ticket-server here --ticket-key a --ticket-key b";
+        assert_eq!(parse(both).unwrap().ticket_key, ["a", "b"]);
+        assert!(!parse(both).unwrap().no_passwords);
+        let only = format!("{both} --no-passwords");
+        assert!(parse(&only).unwrap().no_passwords);
     }
 }
