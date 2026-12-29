@@ -31,7 +31,8 @@ Decided by the maintainer on 2026-12-28:
 | Test PDS | A place for test accounts, at `pds.treestats.net` | Done: 2 test accounts can write, read and delete records |
 | Ticket test | Whether the real client logs in with a ticket that we made up | Done: [it does](#login-tickets) |
 | Prototype | A program outside the server signs in and writes one signed profile. A second one finds and checks it. It also shows if an OAuth crate works in a Worker | Done: [both work](#prototype). OAuth crates were only compiled for a Worker, not run in one |
-| Optional linking | Web sign-in, accounts linked to DIDs, tickets | Needs a decision on scope |
+| Tickets in the server | gromnie-server takes [signed tickets](#signed-tickets), if the operator turns them on | Done. The maintainer brought optional linking into scope on 2026-12-28 |
+| Sign-in service | Web sign-in, accounts linked to DIDs, and a ticket for whoever signed in | Next |
 | Public profiles | Publishing for each character, with a preview, and deletion | Needs a decision on scope |
 | Full sheets and copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
@@ -51,10 +52,38 @@ acclient.exe -h HOST -p PORT -a ACCOUNT -glsticketdirect TICKET
 - It sends the same packet every 2 seconds until the server answers. So a ticket that works
   once must still allow repeats from the same address and port.
 - With a server changed for the test to take the ticket as a password, the client reached the
-  character screen. gromnie-server itself still refuses tickets.
+  character screen.
 
 [`experiments/ticket-launcher`](../../experiments/ticket-launcher) launches the client this
 way, through alembic's library. With it, the real client sent the ticket unchanged.
+
+#### Signed tickets
+
+gromnie-server only takes tickets if the operator gives it a public key. Whatever has the private
+key decides who can log in to which account, and the server doesn't ask it anything. Passwords
+still work as before.
+
+```bash
+gromnie-server make-ticket-key ticket.key    # prints the public key
+gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
+gromnie-server make-ticket --key ticket.key --server localhost ACCOUNT    # for testing
+```
+
+- **What a ticket says:** the account, the server, when it expires and a random ID. The server's
+  name is whatever the operator chose. A ticket for another server doesn't count, even with the
+  same key.
+- **Time:** the server refuses tickets that last for more than 5 minutes, and those from
+  `make-ticket` last for one. So both computers need the right time.
+- **Once:** used tickets are in the database until they expire, as a Worker forgets everything
+  when it stops. A repeat from the same address and port gets the same answer again, as clients
+  send those. Unlike a password, a used ticket can't start a silent session over.
+- **New accounts:** a ticket for an account that doesn't exist creates it, as a password does.
+  Nobody knows a password for it.
+- **Accounts that exist:** the server trusts the key for every account, also for those with
+  a password and those of moderators. The sign-in service has to find out whose they are.
+- **The private key** can log in to any account, so it shouldn't be on the server.
+- The format is in [`tickets.rs`](../../crates/gromnie-server-core/src/tickets.rs). The signature
+  is Ed25519. With usual names, a ticket has about 170 characters.
 
 ### Prototype
 

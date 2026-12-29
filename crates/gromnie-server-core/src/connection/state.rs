@@ -14,6 +14,7 @@ use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::movement::Position;
 use crate::packet_keys::{FIRST_SEQUENCE, PacketKeys};
+use crate::protocol::Secret;
 use crate::received_packets::ReceivedPackets;
 use crate::sent_packets::SentPackets;
 use crate::throttle::Throttle;
@@ -116,13 +117,14 @@ impl Phase {
 pub(crate) enum Mistake {
     WrongPassword,
     NoPassword,
+    BadTicket,
 }
 
 /// How the client logged in, or tried to, for if it does that again.
 pub(crate) struct Credentials {
     pub(crate) account: String,
     /// `None` if it came without one
-    pub(crate) password: Option<String>,
+    pub(crate) secret: Option<Secret>,
     /// What the server answered. It's kept until the client shows that it
     /// arrived.
     pub(crate) reply: Vec<Vec<u8>>,

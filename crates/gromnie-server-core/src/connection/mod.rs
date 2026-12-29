@@ -104,7 +104,7 @@ use crate::moderation::{Login, is_break};
 use crate::movement::Snapshot;
 use crate::passwords::Passwords;
 use crate::protocol;
-use crate::protocol::{ClientPacket, ParsedLoginRequest, ParsedSendEnterWorld};
+use crate::protocol::{ClientPacket, ParsedLoginRequest, ParsedSendEnterWorld, Secret};
 use crate::protocol::{
     OPCODE_CHARACTER_DELETE, OPCODE_CHARACTER_RESTORE, OPCODE_CHARACTER_SEND_CHAR_GEN_RESULT,
     OPCODE_COMMUNICATION_TURBINE_CHAT, OPCODE_DDD_RESPONSE_UP_TO_DATE,
@@ -115,6 +115,7 @@ use crate::protocol::{
 };
 use crate::received_packets::Held;
 use crate::store::{CharacterRecord, Store, StoreError};
+use crate::tickets::TicketChecker;
 use crate::world::{Avatar, Presence, World};
 
 /// The account that launchers and server lists log in as, without a password,
@@ -131,6 +132,7 @@ pub struct Connection {
     now_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
     world: Arc<World>,
     passwords: Arc<Passwords>,
+    tickets: Option<Arc<TicketChecker>>,
     /// The character's place in the world, once it has entered.
     presence: Option<Presence>,
     /// While the character logs off.
@@ -192,6 +194,7 @@ impl Connection {
             now_fn: Arc::new(now),
             world: Arc::default(),
             passwords: Arc::new(Passwords::inline()),
+            tickets: None,
             presence: None,
             logging_off: None,
             waiting: None,
@@ -242,6 +245,12 @@ impl Connection {
     /// Without this, everything on this thread waits until that's done.
     pub fn with_passwords(mut self, passwords: Arc<Passwords>) -> Self {
         self.passwords = passwords;
+        self
+    }
+
+    /// Also take login tickets. Without this, only passwords count.
+    pub fn with_tickets(mut self, tickets: Arc<TicketChecker>) -> Self {
+        self.tickets = Some(tickets);
         self
     }
 
@@ -318,6 +327,55 @@ impl Connection {
             Some(account) => self.passwords.verify(password, account.password_hash).await,
             None => Ok(false),
         }
+    }
+
+    /// Log in to the account of a ticket, and use the ticket up. Creates the account if
+    /// there's none, as a password would, but with one that nobody knows. Returns what the
+    /// account is called.
+    async fn log_in_with_ticket(
+        &mut self,
+        checker: &TicketChecker,
+        ticket: &str,
+        account: &str,
+    ) -> Result<String, Refusal> {
+        let refused = |why| Refusal::Mistake(Mistake::BadTicket, why);
+        let ticket = checker.check(ticket, account, (self.now_fn)());
+        let ticket = ticket.map_err(|bad| refused(bad.as_str()))?;
+        let account = ticket.account();
+        if self.store.get_account(account).await?.is_none() {
+            let hash = self.passwords.hash_unknown().await?;
+            // If another connection just registered the name, the ticket is for that one.
+            let now = (self.now_fn)();
+            self.store.create_account(account, &hash, now).await?;
+        }
+        self.log_in(account).await?;
+        // Last, so that the client can send it again if the store failed before.
+        let used = self
+            .store
+            .use_ticket(&ticket.id(), ticket.expires(), (self.now_fn)())
+            .await;
+        if !matches!(used, Ok(true)) {
+            self.log_out();
+        }
+        if used? {
+            Ok(account.to_string())
+        } else {
+            Err(refused("used before"))
+        }
+    }
+
+    /// Log in with a password. Returns what the account is called.
+    async fn log_in_with_password(
+        &mut self,
+        account: &str,
+        password: &str,
+    ) -> Result<String, Refusal> {
+        if !self.ensure_account(account, password).await? {
+            let why = "password mismatch";
+            return Err(Refusal::Mistake(Mistake::WrongPassword, why));
+        }
+        self.log_in(account).await?;
+        Ok(account.to_string())
     }
 
     /// List the characters of an account (empty if the account is unknown).
@@ -602,25 +660,23 @@ impl Connection {
         match self.flow.phase {
             Phase::AwaitLogin => {
                 if let Some(req) = ParsedLoginRequest::parse(datagram) {
-                    let Some(password) = &req.password else {
-                        return self.refuse_without_password(req);
-                    };
-                    let authenticated = match self.ensure_account(&req.account, password).await {
-                        Ok(ok) => ok,
-                        Err(err) => {
-                            self.log(&format!(
-                                "STORE_ERROR ensure_account({}): {err}",
-                                req.account
-                            ));
-                            return outputs;
+                    let tickets = self.tickets.clone();
+                    let logged_in = match (&req.secret, tickets) {
+                        (Some(Secret::Password(password)), _) => {
+                            self.log_in_with_password(&req.account, password).await
                         }
+                        (Some(Secret::Ticket(ticket)), Some(checker)) => {
+                            self.log_in_with_ticket(&checker, ticket, &req.account)
+                                .await
+                        }
+                        _ => return self.refuse_without_password(req),
                     };
-                    if !authenticated {
-                        self.log(&format!("LOGIN_FAILED {} (password mismatch)", req.account));
-                        return self.refuse(req, Mistake::WrongPassword);
-                    }
-                    match self.log_in(&req.account).await {
-                        Ok(()) => {}
+                    let account = match logged_in {
+                        Ok(account) => account,
+                        Err(Refusal::Mistake(mistake, why)) => {
+                            self.log(&format!("LOGIN_FAILED {} ({why})", req.account));
+                            return self.refuse(req, mistake);
+                        }
                         Err(Refusal::Banned(ban)) => {
                             self.log(&format!("LOGIN_FAILED {} (banned)", req.account));
                             // The client can only read the reason with the seed
@@ -630,21 +686,18 @@ impl Connection {
                             return outputs;
                         }
                         Err(Refusal::Unavailable(err)) => {
-                            self.log(&format!(
-                                "STORE_ERROR get_sanctions({}): {err}",
-                                req.account
-                            ));
+                            self.log(&format!("STORE_ERROR log_in({}): {err}", req.account));
                             return outputs;
                         }
-                    }
+                    };
                     self.log(&format!(
-                        "LOGIN_REQUEST account={} client_version={} len={}",
-                        req.account, req.client_version, req.length
+                        "LOGIN_REQUEST account={account} client_version={} len={}",
+                        req.client_version, req.length
                     ));
                     let Some(request) = self.build_connect_request((self.now_fn)()) else {
                         return outputs;
                     };
-                    self.flow.account = Some(req.account.clone());
+                    self.flow.account = Some(account);
                     outputs.extend(self.connect(req, request));
                 } else {
                     self.log_unhandled(
@@ -1076,7 +1129,7 @@ impl Connection {
         }
         self.flow.credentials = Some(Credentials {
             account: login.account,
-            password: login.password,
+            secret: login.secret,
             reply: reply.clone(),
         });
         reply

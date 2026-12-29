@@ -8,7 +8,9 @@ use asheron_rs::enums::PacketHeaderFlags;
 
 use super::Connection;
 use super::state::Phase;
-use crate::protocol::{ClientPacket, ParsedLoginRequest, parse_connect_response, read_c2s_packet};
+use crate::protocol::{
+    ClientPacket, ParsedLoginRequest, Secret, parse_connect_response, read_c2s_packet,
+};
 
 /// How long a client that says goodbye with a plain checksum, as retail clients
 /// did when they quit, has to prove that it wasn't. Those that are still there
@@ -127,13 +129,14 @@ impl Connection {
     /// Once the client has it, a login can only mean that the player is back
     /// after losing the session, so it starts a new one. That takes the
     /// password, or anyone could do it, and some silence, as a repeat can also
-    /// arrive late.
+    /// arrive late. A ticket isn't enough, as it only works once.
     fn log_in_again(&self, datagram: &[u8], packet: ClientPacket) -> Admission {
         let same = ParsedLoginRequest::parse(datagram).is_some_and(|l| self.is_logged_in_as(&l));
         let Some(credentials) = self.flow.credentials.as_ref().filter(|_| same) else {
             return Admission::Answered(Vec::new());
         };
-        if credentials.reply.is_empty() && self.is_silent() {
+        let is_ticket = matches!(credentials.secret, Some(Secret::Ticket(_)));
+        if credentials.reply.is_empty() && !is_ticket && self.is_silent() {
             return Admission::Again(packet);
         }
         Admission::Answered(credentials.reply.clone())
@@ -149,10 +152,10 @@ impl Connection {
         self.flow
             .credentials
             .as_ref()
-            .is_some_and(|known| login.account == known.account && login.password == known.password)
+            .is_some_and(|known| login.account == known.account && login.secret == known.secret)
     }
 
-    /// Whether the client had the wrong password, or none.
+    /// Whether the client had the wrong password or ticket, or none.
     pub(crate) fn is_refused(&self) -> bool {
         self.flow.mistake.is_some()
     }

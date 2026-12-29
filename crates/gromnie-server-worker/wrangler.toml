@@ -20,6 +20,12 @@ new_sqlite_classes = ["WorldObject"]
 [build]
 command = "worker-build --release --panic-unwind"
 
+# Optional: let players log in with tickets that something else signed, see the README.
+#
+# [vars]
+# TICKET_SERVER = "<the name of this server in tickets>"
+# TICKET_KEY = "<public key from `gromnie-server make-ticket-key`>"
+
 # Optional: persistent storage via three D1 databases.
 #
 # 1. Create the three databases (once per account):

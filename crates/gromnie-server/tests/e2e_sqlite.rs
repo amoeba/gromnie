@@ -15,6 +15,7 @@
 mod common;
 
 use std::io::Cursor;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use asheron_rs::enums::PacketHeaderFlags;
@@ -268,16 +269,20 @@ impl TwoSocketClient {
     }
 
     fn login_request(&self) -> Vec<u8> {
+        self.login_request_with(2, "pw") // NetAuthType::AccountPassword
+    }
+
+    fn login_request_with(&self, auth_type: u32, secret: &str) -> Vec<u8> {
         let mut payload = Vec::new();
         let mut cursor = Cursor::new(&mut payload);
         write_string(&mut cursor, "1802").unwrap();
         write_u32(&mut cursor, 0).unwrap();
-        write_u32(&mut cursor, 2).unwrap();
+        write_u32(&mut cursor, auth_type).unwrap();
         write_u32(&mut cursor, 0).unwrap();
         write_i32(&mut cursor, 0).unwrap();
         write_string(&mut cursor, self.account).unwrap();
         write_string(&mut cursor, "").unwrap();
-        write_string32l(&mut cursor, "pw", false).unwrap();
+        write_string32l(&mut cursor, secret, false).unwrap();
         let size = payload.len() as u16;
         let flags = PacketHeaderFlags::LOGIN_REQUEST;
         self.seal(&build_c2s_packet(0, flags, 0, 0, size, 0, &payload))
@@ -285,7 +290,11 @@ impl TwoSocketClient {
 
     /// Returns the cookie from the server's reply.
     async fn request_login(&self) -> u64 {
-        self.login.send(&self.login_request()).await.unwrap();
+        self.request_login_with(self.login_request()).await
+    }
+
+    async fn request_login_with(&self, request: Vec<u8>) -> u64 {
+        self.login.send(&request).await.unwrap();
         // The cookie follows the header and an 8-byte time.
         let reply = recv(&self.login).await;
         self.sealer.lock().unwrap().receive(&reply);
@@ -310,6 +319,62 @@ impl TwoSocketClient {
             }
         }
     }
+}
+
+fn operator(args: &[&str]) -> Result<String, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_gromnie-server"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap().trim().to_string();
+    match output.status.success() {
+        true => Ok(text(output.stdout)),
+        false => Err(text(output.stderr)),
+    }
+}
+
+/// With what the operator uses for that.
+#[tokio::test]
+async fn a_ticket_logs_in_once() {
+    let dir = temp_data_dir("tickets");
+    let file = dir.join("ticket.key");
+    let file = file.to_str().unwrap();
+    let key = operator(&["make-ticket-key", file]).unwrap();
+    let again = operator(&["make-ticket-key", file]);
+    assert!(again.is_err(), "it would overwrite the key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let args = ["--ticket-server", "here", "--ticket-key", &key];
+    let args = args.map(String::from).to_vec();
+    let server = TestServer::spawn_with_args("tickets", Some(dir.clone()), args);
+
+    let ticket = operator(&["make-ticket", "--key", file, "--server", "here", "ari"]).unwrap();
+    let client = TwoSocketClient::connect(&server, "ari").await;
+    let request = client.login_request_with(0x4000_0002, &ticket); // NetAuthType::GlsTicket
+    let cookie = client.request_login_with(request.clone()).await;
+    // Clients repeat it until the answer arrives.
+    assert_eq!(client.request_login_with(request.clone()).await, cookie);
+    client.respond(cookie).await;
+    client.roster().await;
+
+    let thief = TwoSocketClient::connect(&server, "ari").await;
+    let cookie = thief.request_login_with(request).await;
+    let flags = PacketHeaderFlags::CONNECT_RESPONSE;
+    let packet = build_c2s_packet(0, flags, 0, 0, 8, 1, &cookie.to_le_bytes());
+    thief.world.send(&thief.seal(&packet)).await.unwrap();
+    let told = recv(&thief.world).await;
+    assert!(contains(&told, b"was used before"), "{told:?}");
+}
+
+#[test]
+fn a_server_needs_a_real_key_for_tickets() {
+    let error = operator(&["--ticket-server", "here", "--ticket-key", "nonsense"]).unwrap_err();
+    assert!(error.contains("no public key"), "{error}");
+    assert!(operator(&["--ticket-server", "here"]).is_err());
 }
 
 /// This is also up to the host, which has to wait for the right time.

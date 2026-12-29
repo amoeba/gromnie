@@ -36,6 +36,21 @@ async fn accounts_are_created_once_and_remembered() {
 }
 
 #[tokio::test]
+async fn tickets_are_used_once_and_forgotten_when_they_expire() {
+    for store in [
+        Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
+        Box::new(MemoryStore::new()) as Box<dyn Store>,
+    ] {
+        assert!(store.use_ticket("a", 100.0, 50.0).await.unwrap());
+        assert!(store.use_ticket("b", 200.0, 50.0).await.unwrap());
+        assert!(!store.use_ticket("a", 100.0, 99.0).await.unwrap());
+        // The server doesn't take it anymore by then.
+        assert!(store.use_ticket("a", 100.0, 100.0).await.unwrap());
+        assert!(!store.use_ticket("b", 200.0, 100.0).await.unwrap());
+    }
+}
+
+#[tokio::test]
 async fn characters_are_listed_in_id_order() {
     for store in [
         Box::new(gromnie_server_storage::SqliteStore::in_memory().unwrap()) as Box<dyn Store>,
