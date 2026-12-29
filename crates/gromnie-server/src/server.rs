@@ -15,9 +15,10 @@ use std::time::Duration;
 use gromnie_server_core::Connection;
 use gromnie_server_core::passwords::Passwords;
 use gromnie_server_core::protocol::{
-    MAX_C2S_PACKET_SIZE, parse_connect_response, parse_login_request,
+    MAX_C2S_PACKET_SIZE, Secret, parse_connect_response, parse_login_request,
 };
 use gromnie_server_core::store::Store;
+use gromnie_server_core::tickets::TicketChecker;
 use gromnie_server_core::world::{UPKEEP_INTERVAL, World};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -43,6 +44,7 @@ pub struct ServerArgs {
     pub log_fn: Arc<dyn Fn(&str) + Send + Sync>,
     pub idle_timeout: Duration,
     pub passwords: Arc<Passwords>,
+    pub tickets: Option<Arc<TicketChecker>>,
 }
 
 enum ConnectionMsg {
@@ -67,7 +69,7 @@ struct HalfOpen {
     handle: ConnectionHandle,
     account: String,
     /// `None` if it came without one
-    password: Option<String>,
+    secret: Option<Secret>,
 }
 
 /// The oldest one makes room, so only that many later logins can push a player's
@@ -96,6 +98,7 @@ struct ConnectionCtx {
     idle_timeout: Duration,
     world: Arc<World>,
     passwords: Arc<Passwords>,
+    tickets: Option<Arc<TicketChecker>>,
 }
 
 impl ConnectionCtx {
@@ -155,6 +158,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         log_fn,
         idle_timeout,
         passwords,
+        tickets,
     } = args;
 
     let bind = format!("{host}:{port}");
@@ -176,6 +180,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
         idle_timeout,
         world: world.clone(),
         passwords: passwords.clone(),
+        tickets: tickets.clone(),
     };
 
     // A host can have more than one UDP client connected at once (for example,
@@ -261,7 +266,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
             let known = half_open.iter().position(|half_open| {
                 half_open.handle.peer == peer
                     && half_open.account == login.account
-                    && half_open.password == login.password
+                    && half_open.secret == login.secret
                     && !half_open.handle.tx.is_closed()
             });
             let index = known.unwrap_or_else(|| {
@@ -269,7 +274,7 @@ pub async fn run(args: ServerArgs) -> std::io::Result<()> {
                 let login = HalfOpen {
                     handle: ConnectionHandle::spawn(peer, ctx()),
                     account: login.account,
-                    password: login.password,
+                    secret: login.secret,
                 };
                 add_half_open(&mut half_open, login);
                 half_open.len() - 1
@@ -324,6 +329,9 @@ async fn connection_task(
     .with_cookie(cookie)
     .with_world(ctx.world.clone())
     .with_passwords(ctx.passwords.clone());
+    if let Some(tickets) = ctx.tickets.clone() {
+        conn = conn.with_tickets(tickets);
+    }
     let mut idle = IdleTimer::spawn(ctx.idle_timeout);
     // Where the last datagram that's surely from the client came from, and which
     // port it was for.
@@ -446,13 +454,13 @@ mod tests {
                 peer: (ip, port).into(),
                 cookie: 0,
             };
-            let (account, password) = Default::default();
+            let (account, secret) = Default::default();
             add_half_open(
                 &mut half_open,
                 HalfOpen {
                     handle,
                     account,
-                    password,
+                    secret,
                 },
             );
             half_open.iter().any(|h| h.handle.peer.port() == 1)
@@ -484,7 +492,7 @@ mod tests {
                 cookie: 0,
             },
             account: String::new(),
-            password: None,
+            secret: None,
         };
         let (open, _receiver) = mpsc::channel(1);
         let closed = mpsc::channel(1).0;
@@ -541,6 +549,7 @@ mod tests {
             idle_timeout,
             world: Arc::new(World::new()),
             passwords: Arc::new(hash_in_background()),
+            tickets: None,
         }
     }
 

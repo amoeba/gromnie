@@ -14,6 +14,7 @@ use crate::looks::wardrobe::Wardrobe;
 use crate::moderation::Role;
 use crate::movement::Position;
 use crate::packet_keys::{FIRST_SEQUENCE, PacketKeys};
+use crate::protocol::Secret;
 use crate::received_packets::ReceivedPackets;
 use crate::sent_packets::SentPackets;
 use crate::throttle::Throttle;
@@ -116,13 +117,14 @@ impl Phase {
 pub(crate) enum Mistake {
     WrongPassword,
     NoPassword,
+    BadTicket,
 }
 
 /// How the client logged in, or tried to, for if it does that again.
 pub(crate) struct Credentials {
     pub(crate) account: String,
     /// `None` if it came without one
-    pub(crate) password: Option<String>,
+    pub(crate) secret: Option<Secret>,
     /// What the server answered. It's kept until the client shows that it
     /// arrived.
     pub(crate) reply: Vec<Vec<u8>>,
@@ -138,6 +140,8 @@ pub(crate) struct FlowState {
     /// Whether the client's `ConnectResponse` can reach this connection.
     pub(crate) has_world_port: bool,
     pub(crate) account: Option<String>,
+    /// The id of a ticket that was used up to start over, before the login itself.
+    pub(crate) used_ticket: Option<String>,
     /// What the account could do when it logged in, which is the most that this
     /// connection can.
     pub(crate) role: Role,
@@ -270,6 +274,7 @@ impl FlowState {
             sent: SentPackets::new(),
             acknowledgments: Acknowledgments::new(),
             received: ReceivedPackets::new(),
+            used_ticket: None,
             credentials: None,
             mistake: None,
             last_heard: 0.0,

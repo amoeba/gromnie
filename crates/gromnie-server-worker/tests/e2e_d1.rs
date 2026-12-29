@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use asheron_rs::enums::{
     AttackHeight, C2SMessage, CombatMode, ConfirmationType, ContractId, ContractStage, GameAction,
-    GameEvent, PacketHeaderFlags, S2CMessage, SkillId,
+    GameEvent, NetAuthType, PacketHeaderFlags, S2CMessage, SkillId,
 };
 use asheron_rs::writers::{write_i32, write_string, write_string32l, write_u32};
 use gromnie_client::api::{ApiError, GromnieClient};
@@ -35,6 +35,7 @@ use gromnie_server_core::protocol::{
 };
 use gromnie_server_core::rooms::{self, Rooms};
 use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::tickets::{MAX_SECONDS, Ticket, TicketKey};
 use gromnie_server_core::{fixtures, monsters, npcs, portals, skills};
 
 /// The ID of the first character on a new server.
@@ -95,6 +96,10 @@ main = "{worker_dir}/build/index.js"
 compatibility_date = "2026-12-18"
 compatibility_flags = ["udp_ingress"]
 
+[vars]
+TICKET_SERVER = "here"
+TICKET_KEY = "{ticket_key}"
+
 [[connect]]
 protocol = "udp"
 port = {port_udp}
@@ -122,7 +127,8 @@ binding = "WORLD"
 database_name = "gromnie-world"
 database_id = "00000000-0000-0000-0000-000000000003"
 "#,
-            worker_dir = worker_dir.display()
+            worker_dir = worker_dir.display(),
+            ticket_key = ticket_key().public()
         );
         std::fs::write(&config, &toml).unwrap();
 
@@ -435,16 +441,20 @@ fn login_request(account: &str) -> Vec<u8> {
 }
 
 fn login_request_with(account: &str, password: &str) -> Vec<u8> {
+    login_request_of(NetAuthType::AccountPassword, account, password)
+}
+
+fn login_request_of(auth_type: NetAuthType, account: &str, secret: &str) -> Vec<u8> {
     let mut payload = Vec::new();
     let mut cursor = Cursor::new(&mut payload);
     write_string(&mut cursor, "1802").unwrap();
     write_u32(&mut cursor, 0).unwrap();
-    write_u32(&mut cursor, 2).unwrap();
+    write_u32(&mut cursor, auth_type as u32).unwrap();
     write_u32(&mut cursor, 0).unwrap();
     write_i32(&mut cursor, 0).unwrap();
     write_string(&mut cursor, account).unwrap();
     write_string(&mut cursor, "").unwrap();
-    write_string32l(&mut cursor, password, false).unwrap();
+    write_string32l(&mut cursor, secret, false).unwrap();
     let size = payload.len() as u16;
     let flags = PacketHeaderFlags::LOGIN_REQUEST;
     let packet = build_c2s_packet(0, flags, 0, 0, size, 0, &payload);
@@ -527,9 +537,12 @@ async fn worker_d1_registers_a_name_with_one_password() {
 
 /// Whether the server lets someone in, or `None` if it doesn't answer.
 fn logs_in(port: u16, account: &str, password: &str) -> Option<bool> {
+    gets_in(port, &login_request_with(account, password))
+}
+
+fn gets_in(port: u16, request: &[u8]) -> Option<bool> {
     let socket = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    let request = login_request_with(account, password);
-    socket.send_to(&request, ("127.0.0.1", port)).unwrap();
+    socket.send_to(request, ("127.0.0.1", port)).unwrap();
     is_let_in(&socket)
 }
 
@@ -546,6 +559,46 @@ fn is_let_in(socket: &UdpSocket) -> Option<bool> {
             _ => {}
         }
     }
+}
+
+/// The key that signs login tickets in these tests.
+fn ticket_key() -> TicketKey {
+    TicketKey::from_secret("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE").unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_takes_a_ticket_once() {
+    if uses_workerd() {
+        return; // `workerd.capnp` has no key for tickets.
+    }
+    require_worker();
+
+    let port_udp = free_udp_port();
+    let port_http = free_http_port();
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-tickets",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("tickets", port_udp, port_http, &persist, "first");
+    let ready = worker.wait_ready(Duration::from_secs(120));
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let ticket = Ticket::new("here", "ari", now + MAX_SECONDS - 5).unwrap();
+    let ticket = ticket_key().sign(&ticket).unwrap();
+    let request = login_request_of(NetAuthType::GlsTicket, "ari", &ticket);
+    let first = gets_in(port_udp, &request);
+    let second = gets_in(port_udp, &request);
+    worker.kill();
+
+    // The object forgets everything when it stops, but the database doesn't.
+    let (port_udp, port_http) = (free_udp_port(), free_http_port());
+    let mut worker = WorkerGuard::new("tickets2", port_udp, port_http, &persist, "second");
+    let ready = ready && worker.wait_ready(Duration::from_secs(120));
+    let third = gets_in(port_udp, &request);
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+    assert!(ready, "worker did not become ready");
+    assert_eq!([first, second, third], [true, false, false].map(Some));
 }
 
 /// The real client's login has to fail at once, and say why.

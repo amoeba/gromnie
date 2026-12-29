@@ -1415,6 +1415,10 @@ impl Store for FlakyStore {
         self.inner.create_account(name, hash, created_at)
     }
 
+    fn use_ticket<'a>(&'a self, id: &'a str, expires: f64, forget: f64) -> StoreFuture<'a, bool> {
+        self.inner.use_ticket(id, expires, forget)
+    }
+
     fn create_character<'a>(
         &'a self,
         account: &'a str,

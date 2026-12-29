@@ -361,6 +361,16 @@ pub trait Store: Send + Sync + 'static {
         created_at: f64,
     ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
 
+    /// Use a login ticket up. Returns whether it wasn't used before, which has to be atomic,
+    /// or two connections could use the same one. Tickets that expired by `forget` can be
+    /// forgotten. Both times are in seconds since 1970.
+    fn use_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        expires: f64,
+        forget: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>>;
+
     /// Add a character with its stats and `items` to `account`, unless any account has one
     /// with this name. Case doesn't matter. An account can have
     /// `MAX_CHARACTERS`. The checks and all insertions have to be atomic. IDs
@@ -859,7 +869,8 @@ pub trait Store: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Report>, StoreError>> + Send + '_>>;
 }
 
-/// Canonical schema for the auth database (accounts, and what moderators do).
+/// Canonical schema for the auth database (accounts, login tickets that were used, and
+/// what moderators do).
 ///
 /// `prefix` is the SQLite attach alias ("auth"); pass `None` for a bare
 /// database (Cloudflare D1 has no alias).
@@ -868,9 +879,13 @@ pub fn auth_schema(prefix: Option<&str>) -> String {
         Some(p) => format!("{p}.accounts"),
         None => "accounts".to_string(),
     };
+    let tickets = match prefix {
+        Some(p) => format!("{p}.used_tickets"),
+        None => "used_tickets".to_string(),
+    };
     let moderation = moderation_store::schema(prefix);
     format!(
-        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); {moderation}"
+        "CREATE TABLE IF NOT EXISTS {table} (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, created_at REAL NOT NULL); CREATE TABLE IF NOT EXISTS {tickets} (id TEXT PRIMARY KEY, expires REAL NOT NULL); {moderation}"
     )
 }
 
@@ -1039,6 +1054,8 @@ pub struct MemoryStore {
     progress: Arc<Mutex<HashMap<u32, Played>>>,
     friends: Arc<Mutex<HashMap<u32, BTreeMap<u32, String>>>>,
     moderation: Arc<Mutex<Tables>>,
+    /// When each login ticket that was used expires.
+    used_tickets: Arc<Mutex<HashMap<String, f64>>>,
     /// The highest ID that a removed character had. Lock `inner` first.
     last_removed: Arc<Mutex<u32>>,
     /// By vassal. Lock the others first.
@@ -1250,6 +1267,19 @@ impl Store for MemoryStore {
                 },
             );
             Ok(true)
+        })
+    }
+
+    fn use_ticket<'a>(
+        &'a self,
+        id: &'a str,
+        expires: f64,
+        forget: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut used = lock(&self.used_tickets)?;
+            used.retain(|_, expires| *expires > forget);
+            Ok(used.insert(id.to_string(), expires).is_none())
         })
     }
 

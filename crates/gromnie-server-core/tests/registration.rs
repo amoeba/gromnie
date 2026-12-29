@@ -92,7 +92,7 @@ async fn nobody_gets_in_with_a_damaged_hash() {
             bob.send(login_request_with("bob", password)).await;
             assert!(!got_in(&mut bob).await, "{damaged}");
             let log = bob.log();
-            assert!(log.contains("STORE_ERROR ensure_account(bob)"), "{log}");
+            assert!(log.contains("STORE_ERROR log_in(bob)"), "{log}");
             assert!(log.contains("hash is damaged"), "{log}");
             assert!(!log.contains("password mismatch"), "{log}");
             assert!(!log.contains("$argon2"), "{log}");
