@@ -77,7 +77,7 @@ fn launches_the_client_with_the_ticket() {
     let output = launch(&script, &args, "");
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(text, "Launched the client (process 32).\n");
+    assert_eq!(text, "Launched the client.\n");
 }
 
 #[test]
@@ -107,6 +107,15 @@ fn reads_the_ticket_from_standard_input() {
     let script = expect("first", "9000", "abc");
     let output = launch(&script, &["--client", "first"], "abc\n");
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn shows_warnings() {
+    let script = "echo 'Warning: the DLL failed'; echo PID 32";
+    let output = launch(script, &["--client", "first"], "abc");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stderr, b"Warning: the DLL failed\n");
+    assert_eq!(output.stdout, b"Launched the client.\n");
 }
 
 #[test]

@@ -78,7 +78,7 @@ fn main() -> Result<()> {
     for warning in launched.warnings {
         eprintln!("Warning: {warning}");
     }
-    println!("Launched the client (process {}).", launched.pid);
+    println!("Launched the client.");
     Ok(())
 }
 

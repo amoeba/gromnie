@@ -11,7 +11,7 @@ publish = false
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 # https://github.com/amoeba/alembic/pull/141, until it's merged.
-libalembic = { git = "https://github.com/amoeba/alembic", rev = "248271c37459a6175dbcab6093b8a04e1c191111" }
+libalembic = { git = "https://github.com/amoeba/alembic", rev = "0f548b2fde939f5a2b6ea581eab25b4b9f6ea3cb" }
 
 [dev-dependencies]
 serde_json = "1"
