@@ -1,0 +1,96 @@
+//! Runs the program with a shell script in place of Wine.
+#![cfg(unix)]
+
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Output, Stdio},
+};
+
+use serde_json::json;
+
+/// Launch with these arguments and this standard input. The settings have two clients,
+/// `first` and `second`. Neither is selected.
+fn launch(script: &str, args: &[&str], input: &str) -> Output {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("Alembic");
+    fs::create_dir(&folder).unwrap();
+    let client = |name: &str| {
+        json!({
+            "type": "wine",
+            "name": name,
+            "client_path": format!(r"C:\{name}\acclient.exe"),
+            "launch_command": { "program": "sh", "args": ["-c", script, "sh"], "env": {} },
+            "dlls": [],
+        })
+    };
+    let config = json!({
+        "version": 1,
+        "clients": [client("first"), client("second")],
+        "servers": [],
+        "accounts": [],
+    });
+    fs::write(folder.join("config.json"), config.to_string()).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ticket-launcher"))
+        .args([
+            "--cork",
+            "/cork.exe",
+            "--host",
+            "example.org",
+            "--account",
+            "me",
+        ])
+        .args(args)
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("XDG_STATE_HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It doesn't read this if something else is wrong first.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn expect(client: &str, port: &str, ticket: &str) -> String {
+    format!(
+        r#"[ "$*" = '/cork.exe launch --client C:\{client}\acclient.exe --hostname example.org --port {port} --account me --ticket {ticket}' ] && echo PID 32"#
+    )
+}
+
+#[test]
+fn launches_the_client_with_the_ticket() {
+    let script = expect("second", "9100", "abc");
+    let args = ["--client", "second", "--port", "9100", "--ticket", "abc"];
+    let output = launch(&script, &args, "");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text, "Launched the client (process 32).\n");
+}
+
+#[test]
+fn reads_the_ticket_from_standard_input() {
+    let script = expect("first", "9000", "abc");
+    let output = launch(&script, &["--client", "first"], "abc\n");
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn says_what_went_wrong() {
+    let error = |script, args: &[&str], input| {
+        let output = launch(script, args, input);
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(error("", &["--client", "third"], "abc").contains("no client named \"third\""));
+    assert!(error("", &[], "abc").contains("No client is selected"));
+    assert!(error("", &["--client", "first"], "\n").contains("ticket is empty"));
+    let text = error(
+        "echo \"Error: $*\"; exit 1",
+        &["--client", "first"],
+        "s3cret",
+    );
+    assert!(text.contains("--ticket <hidden>"), "{text}");
+}
