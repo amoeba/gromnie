@@ -18,7 +18,7 @@ it with one that you made yourself, run this from the root of the repository:
 
 ```bash
 cargo run -p gromnie-server -- make-ticket --key ticket.key --server localhost \
-  --did did:web:me.example.org me |
+  --did did:web:me.example.org --create me |
   cargo run --manifest-path experiments/ticket-launcher/Cargo.toml -- --host localhost --account me
 ```
 
