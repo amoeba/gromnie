@@ -777,6 +777,10 @@ async fn players_choose_where_each_character_goes() {
             "{place}"
         );
 
+        let page = get(&service, "/account", &bob).await.body;
+        let waits = page.contains("uploaded when you next play");
+        assert_eq!(waits, !own && place != "nowhere", "{place}");
+
         let next = submit(&service, &key, level, first + level as u64).await;
         assert_eq!(next, StatusCode::NO_CONTENT);
         let level = Some(u64::from(level));
@@ -946,9 +950,15 @@ async fn players_can_delete_it_all() {
     let bob = visit(&service, true).await;
     let page = get(&service, "/account", &bob).await.body;
     assert!(
-        page.contains(r#"<option value="public" selected>"#),
+        page.contains(r#"<option value="nowhere" selected>"#),
         "{page}"
     );
+    for id in [7, 9] {
+        let mut newer = sheet(3);
+        newer.character_id = id;
+        submit_sheet(&service, &key, newer, now() + 1).await;
+    }
+    assert!(fake.lock().records.is_empty());
 }
 
 /// Whoever signs in without the tick keeps their records, but may want them gone later.

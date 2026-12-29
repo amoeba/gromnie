@@ -226,9 +226,19 @@ pub fn account(account: &Account) -> String {
         } else {
             name.clone()
         };
+        let can_go = match it.place {
+            Place::Public => true,
+            Place::Private => private,
+            Place::Nowhere => false,
+        };
+        let waits = if can_go && it.record.is_none() {
+            ", uploaded when you next play"
+        } else {
+            ""
+        };
         let options = options(it.place);
         format!(
-            "<tr><td>{link}<br><small>{server}</small></td><td><select name=\"{key}\" \
+            "<tr><td>{link}<br><small>{server}{waits}</small></td><td><select name=\"{key}\" \
              aria-label=\"{name}\">{options}</select></td></tr>\n"
         )
     };
