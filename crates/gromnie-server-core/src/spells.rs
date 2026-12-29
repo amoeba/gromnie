@@ -492,7 +492,8 @@ impl Spellbook {
 /// items have the others, but players can cast Focus Self II too. Flame Bolt, Focus Self and
 /// Imperil Other are the examples for all higher levels. No scroll teaches the last of these at
 /// level VIII, see `items::definitions`. The ties and recalls have no level in their names, but take
-/// what those of level III take. Those that summon portals take what others of level IV take.
+/// what those of level III take. Those that summon portals at levels I, II and III take what others
+/// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
 pub fn temporary() -> [SpellRecord; 76] {
