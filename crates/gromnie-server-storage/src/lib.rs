@@ -10,7 +10,7 @@
 //! `open_file(dir)` attaches three files under `dir` and creates them
 //! (recursively creating the directory). `in_memory()` attaches three
 //! `:memory:` databases — same queries, no files, wiped on drop. `in_memory_from(dir)`
-//! starts those with a copy of the files.
+//! also takes what the operator imported into the files.
 //!
 //! Both run the same schema migrations (canonical schemas live in
 //! `gromnie_server_core::store`). `rusqlite::Connection` is not `Sync`; it is
@@ -135,10 +135,28 @@ fn attach(conn: &Connection, path: &Path, alias: &str) -> rusqlite::Result<()> {
 /// Copy the database at `path` over the attached one. This only reads the file.
 fn copy(path: &Path, conn: &mut Connection, alias: &str) -> rusqlite::Result<()> {
     let file = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    // All pages in one step, waiting if a running server is writing.
-    file.busy_timeout(Duration::from_secs(5))?;
     let backup = Backup::new_with_names(&file, MAIN_DB, conn, alias)?;
+    // All pages in one step. If a running server is writing, this waits and tries again.
     backup.run_to_completion(i32::MAX, Duration::from_millis(100), None)
+}
+
+/// The tables of the world database that the operator imports from their game client. The
+/// server fills the others itself.
+const IMPORTED: [&str; 3] = ["looks", "clothing", "rooms"];
+
+/// Take the imported tables from the world database at `path`. The rest of it can be from
+/// another version.
+fn copy_imported(path: &Path, conn: &mut Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("ATTACH ':memory:' AS imported;")?;
+    copy(path, conn, "imported")?;
+    for table in IMPORTED {
+        if conn.table_exists(Some("imported"), table)? {
+            conn.execute_batch(&format!(
+                "INSERT INTO world.{table} SELECT * FROM imported.{table};"
+            ))?;
+        }
+    }
+    conn.execute_batch("DETACH imported;")
 }
 
 /// SQLite with the limits that hosted D1 has, so that queries which it would refuse fail
@@ -160,40 +178,32 @@ fn connect() -> rusqlite::Result<Connection> {
 impl SqliteStore {
     /// Ephemeral store: three `:memory:` databases, no files.
     pub fn in_memory() -> Result<Self, StoreError> {
-        Self::in_memory_with(|_, _| Ok(()))
-    }
-
-    /// The same, but it starts with a copy of the databases that `open_file` keeps under
-    /// `dir`, if they exist. It never writes there.
-    pub fn in_memory_from<P: AsRef<Path>>(dir: P) -> Result<Self, StoreError> {
-        Self::in_memory_with(|conn, alias| {
-            let path = dir.as_ref().join(format!("{alias}.db"));
-            let failed = |error: &dyn std::fmt::Display| {
-                StoreError::new(format!("{}: {error}", path.display()))
-            };
-            if !path.try_exists().map_err(|error| failed(&error))? {
-                return Ok(());
-            }
-            copy(&path, conn, alias).map_err(|error| failed(&error))
-        })
-    }
-
-    /// `fill` can put something into each database, by its alias.
-    fn in_memory_with(
-        fill: impl Fn(&mut Connection, &str) -> Result<(), StoreError>,
-    ) -> Result<Self, StoreError> {
-        let mut conn = connect().map_err(err)?;
+        let conn = connect().map_err(err)?;
         // A separate attach per database, each a private `:memory:` db.
-        for alias in ["auth", "shard", "world"] {
-            conn.execute_batch(&format!("ATTACH ':memory:' AS {alias};"))
-                .map_err(err)?;
-            fill(&mut conn, alias)?;
-        }
+        conn.execute_batch("ATTACH ':memory:' AS auth;")
+            .map_err(err)?;
+        conn.execute_batch("ATTACH ':memory:' AS shard;")
+            .map_err(err)?;
+        conn.execute_batch("ATTACH ':memory:' AS world;")
+            .map_err(err)?;
         let store = Self {
             conn: Mutex::new(conn),
             data_dir: None,
         };
         store.migrate()?;
+        Ok(store)
+    }
+
+    /// The same, but with the looks and rooms that were imported into the `world.db` under
+    /// `dir`, if there is one. It never writes there.
+    pub fn in_memory_from<P: AsRef<Path>>(dir: P) -> Result<Self, StoreError> {
+        let store = Self::in_memory()?;
+        let path = dir.as_ref().join("world.db");
+        let failed =
+            |error: &dyn std::fmt::Display| StoreError::new(format!("{}: {error}", path.display()));
+        if path.try_exists().map_err(|error| failed(&error))? {
+            copy_imported(&path, &mut *store.lock()?).map_err(|error| failed(&error))?;
+        }
         Ok(store)
     }
 

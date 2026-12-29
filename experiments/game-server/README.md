@@ -37,8 +37,8 @@ dokku docker-options:add gromnie-server deploy "--init -p 9000:9000/udp -p 9001:
 
 Docker opens the ports itself, whatever `ufw` says.
 
-**Looks and rooms** come from the game's files, which aren't on the VPS. The server copies them
-from `world.db` in that folder when it starts, and never writes there. To make that file, or a new
+**Looks and rooms** come from the game's files, which aren't on the VPS. The server reads them
+from `world.db` in that folder when it starts, ignores the rest of the file, and never writes there. To make that file, or a new
 one after an update that needs another [import](../../docs/server/mechanics.md#looks), do this on
 your computer:
 

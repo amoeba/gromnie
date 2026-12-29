@@ -2,7 +2,7 @@
 //!
 //! Storage: SQLite in three databases (auth/shard/world) at the `DATA_DIR`
 //! env var (default `./gromnie-data`). If they can't be used, it exits with
-//! status 1. With `--in-memory`, it only reads them. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive, default
+//! status 1. With `--in-memory`, it only reads imports from them. Logging: `GROMNIE_LOG_LEVEL` (RUST_LOG-style directive, default
 //! `info`).
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
@@ -69,9 +69,9 @@ struct Args {
     #[arg(long, requires = "ticket_key")]
     no_passwords: bool,
 
-    /// Keep everything in memory, and forget it when the server stops. It starts with a copy of
-    /// the databases in DATA_DIR, if there are any, and never writes them. The commands
-    /// below only change those, so they count when the server starts again
+    /// Keep everything in memory, and forget it when the server stops. It only reads what was
+    /// imported into the databases in DATA_DIR, when it starts, and never writes there. The
+    /// other commands below don't count for it
     #[arg(long)]
     in_memory: bool,
 

@@ -82,35 +82,27 @@ async fn login_roster_enter_world_and_chat() {
 }
 
 #[tokio::test]
-async fn in_memory_servers_start_from_the_files_and_leave_them_alone() {
+async fn in_memory_servers_keep_nothing() {
     let dir = temp_data_dir("in-memory");
-    let on_disk = TestServer::spawn("in-memory", Some(dir.clone()));
-    drop(enter_as_new_hero(&on_disk, "e2e-kept").await);
-    on_disk.kill();
-    let files = || ["auth.db", "shard.db", "world.db"].map(|name| std::fs::read(dir.join(name)));
-    let before = files().map(Result::unwrap);
-
-    let spawn = || {
+    // Another password makes the account again, as nobody has it anymore.
+    for password in ["first", "second"] {
         let args = vec!["--in-memory".to_string()];
-        TestServer::spawn_with_args("in-memory", Some(dir.clone()), args)
-    };
-    let connect = |server: &TestServer, account: &str, password: &str| {
-        GromnieClient::builder()
+        let server = TestServer::spawn_with_args("in-memory", Some(dir.clone()), args);
+        let client = GromnieClient::builder()
             .with_server(format!("127.0.0.1:{}", server.port))
-            .with_account(account, password)
+            .with_account("e2e-memory", password)
             .with_connect_timeout(Duration::from_secs(45))
             .connect()
-    };
-    let server = spawn();
-    let kept = connect(&server, "e2e-kept", "pw").await.expect("login");
-    assert_eq!(kept.list_characters().len(), 1);
-    drop(connect(&server, "e2e-new", "first").await.expect("login"));
-    server.kill();
-    assert!(before == files().map(Result::unwrap), "the files changed");
-
-    // Nobody has the new account anymore, so another password makes it again.
-    let server = spawn();
-    drop(connect(&server, "e2e-new", "second").await.expect("login"));
+            .await
+            .expect("login");
+        assert_eq!(client.list_characters(), []);
+        client.create_character("Hero").await.expect("create Hero");
+        server.kill();
+        let files = std::fs::read_dir(&dir).unwrap();
+        let names: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(names, ["server.log"]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
