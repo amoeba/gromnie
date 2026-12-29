@@ -7,12 +7,14 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+mod config;
 mod import;
 mod publisher;
 mod server;
+mod setup;
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,11 +27,15 @@ use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::rooms;
 use gromnie_server_core::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker, TicketKey};
-use gromnie_server_sheets::Key;
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql, rooms_as_sql};
 use tracing_subscriber::EnvFilter;
 
+use config::{Config, Listing};
+use setup::{Asker, SetupArgs};
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// In DATA_DIR. The key that says which server this is, for the site that lists it.
+const KEY_FILE: &str = "server.key";
 
 #[derive(Parser)]
 #[command(
@@ -38,20 +44,26 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
     about = "Asheron's Call prototype server (local binary)"
 )]
 struct Args {
-    /// Address to bind
-    #[arg(long, default_value = "127.0.0.1")]
-    host: String,
+    #[command(subcommand)]
+    command: Command,
+}
 
-    /// Port to bind
-    #[arg(long, default_value_t = 9000)]
-    port: u16,
+#[derive(clap::Args)]
+struct RunArgs {
+    /// Address to bind. Without `setup`, it's 127.0.0.1, so only this computer can connect
+    #[arg(long)]
+    host: Option<String>,
+
+    /// Port to bind, 9000 without `setup`. The next one is for the world
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=65534))]
+    port: Option<u16>,
 
     /// Idle timeout for per-connection tasks, in seconds
     #[arg(long, default_value_t = 120)]
     idle_timeout_secs: u64,
 
     /// Also take login tickets that were signed with this public key, from
-    /// `make-ticket-key`. Without this, only passwords count. To replace the key, give this
+    /// `make-ticket-key`, instead of those from the site that lists the server. To replace the key, give this
     /// twice for a while, with the old and the new one
     #[arg(
         long,
@@ -68,47 +80,26 @@ struct Args {
 
     /// Only take login tickets, and no passwords. Accounts that aren't linked to anybody
     /// can't log in then
-    #[arg(long, requires = "ticket_key")]
+    #[arg(long)]
     no_passwords: bool,
 
-    /// Send the character sheets of linked accounts to this site, such as
-    /// https://ac.treestats.net, whenever a character leaves the world, and every 15
-    /// minutes before that if it changed, or every 4 hours if not. It publishes those of
-    /// players who allowed that. Sheets don't say what the account is called, where the
-    /// character is or what it carries. When the server starts and every 15 minutes, it also
-    /// tells the site since when its world exists, and how many accounts it has
-    #[arg(
-        long,
-        value_name = "URL",
-        requires = "publish_as",
-        requires = "record_key"
-    )]
-    publish_to: Option<String>,
-
-    /// The DID that the site has for this server. Its DID document has the public key
-    #[arg(long, value_name = "DID", requires = "publish_to")]
-    publish_as: Option<String>,
-
-    /// Don't tell the site how many accounts there are
-    #[arg(long, requires = "publish_to")]
-    hide_accounts: bool,
-
-    /// The private key that signs those sheets, from `make-record-key`
-    #[arg(long, value_name = "FILE", requires = "publish_to")]
-    record_key: Option<PathBuf>,
-
     /// Keep everything in memory, and forget it when the server stops. It only reads what was
-    /// imported into the databases in DATA_DIR, when it starts, and never writes there. The
-    /// other commands below don't count for it
+    /// imported into the databases in DATA_DIR, and what `setup` chose, when it starts, and
+    /// never writes there. The other commands don't count for it
     #[arg(long)]
     in_memory: bool,
-
-    #[command(subcommand)]
-    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the server, as `setup` chose. The options here only count this time.
+    Run(RunArgs),
+    /// Choose how to run the server, list it on a site if you want, and exit.
+    ///
+    /// Do it again to change something, also the name or address. The server stays the same one
+    /// as long as it has its key. It can only be running meanwhile if its address stays. If it's
+    /// running, start it again afterwards.
+    Setup(SetupArgs),
     /// Choose what an account may do, and exit. The server can be running.
     ///
     /// Nobody is a moderator until you do this. The account has to exist, so log
@@ -183,19 +174,11 @@ enum Command {
         account: String,
     },
     /// Make a key that signs login tickets, and exit. Prints the public key, for
-    /// `--ticket-key`.
+    /// `run --ticket-key`.
     ///
     /// Whoever has the private key can log in to any account that's linked, so keep it where
     /// the tickets are made, and not on the server.
     MakeTicketKey {
-        /// The new file for the private key
-        file: PathBuf,
-    },
-    /// Make a key that signs character sheets, and exit. Prints the public key, for the site
-    /// that publishes them.
-    ///
-    /// The server needs the private key. Whoever has it can make up characters on this server.
-    MakeRecordKey {
         /// The new file for the private key
         file: PathBuf,
     },
@@ -204,7 +187,7 @@ enum Command {
         /// The private key, from `make-ticket-key`
         #[arg(long)]
         key: PathBuf,
-        /// The server's name, the same as its `--ticket-server`
+        /// The server's name, the same as its `--ticket-server`, or its DID if a site lists it
         #[arg(long)]
         server: String,
         /// How long someone can log in with it
@@ -360,13 +343,6 @@ fn make_ticket_key(path: &Path) -> Result<String, String> {
     Ok(key.public())
 }
 
-/// Returns the public key.
-fn make_record_key(path: &Path) -> Result<String, String> {
-    let key = Key::generate()?;
-    write_key(path, &key.secret())?;
-    Ok(key.public()?.to_string())
-}
-
 fn write_key(path: &Path, secret: &str) -> Result<(), String> {
     let mut options = File::options();
     // Don't overwrite anything.
@@ -421,8 +397,21 @@ fn open_store(in_memory: bool) -> Result<SqliteStore, String> {
 }
 
 /// Do what the operator asked for. Returns what to tell them.
-fn run(command: Command) -> Result<String, String> {
+async fn run(command: Command) -> Result<String, String> {
     match command {
+        Command::Run(args) => {
+            serve(args).await?;
+            Ok("stopped".into())
+        }
+        Command::Setup(args) => {
+            let stdin = std::io::stdin();
+            let mut input = stdin.is_terminal().then(|| stdin.lock());
+            let mut asker = Asker {
+                input: input.as_mut().map(|it| it as &mut dyn BufRead),
+                output: &mut std::io::stdout(),
+            };
+            setup::setup(&data_dir(), args, &mut asker).await
+        }
         Command::SetRole { account, role } => {
             let role = match role {
                 RoleArg::Player => Role::Player,
@@ -443,7 +432,6 @@ fn run(command: Command) -> Result<String, String> {
         Command::LinkAccount { account, did } => link_account(&account, &did),
         Command::UnlinkAccount { account } => unlink_account(&account),
         Command::MakeTicketKey { file } => make_ticket_key(&file),
-        Command::MakeRecordKey { file } => make_record_key(&file),
         Command::MakeTicket {
             key,
             server,
@@ -455,41 +443,38 @@ fn run(command: Command) -> Result<String, String> {
     }
 }
 
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let args = Args::parse();
-    if let Some(command) = args.command {
-        match run(command) {
-            Ok(done) => println!("{done}"),
-            Err(err) => {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
-        }
-        return Ok(());
+/// The options count before what `setup` chose.
+fn logins(args: &RunArgs, listing: Option<&Listing>) -> Result<Logins, String> {
+    let checker = match (&args.ticket_server, listing) {
+        (Some(server), _) => Some(TicketChecker::new(server, &args.ticket_key)?),
+        (None, Some(it)) => Some(TicketChecker::new(&it.did, [&it.ticket_key])?),
+        (None, None) => None,
+    };
+    if args.no_passwords && checker.is_none() {
+        return Err("nobody could log in: --no-passwords needs --ticket-key, or `setup`".into());
     }
+    let passwords = listing.is_none_or(|it| it.passwords || args.ticket_server.is_some());
+    Ok(Logins {
+        passwords: passwords && !args.no_passwords,
+        tickets: checker.map(Arc::new),
+    })
+}
 
-    let tickets = match args.ticket_server {
-        Some(server) => match TicketChecker::new(&server, &args.ticket_key) {
-            Ok(checker) => Some(Arc::new(checker)),
-            Err(err) => {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
-        },
+async fn serve(args: RunArgs) -> Result<(), String> {
+    let dir = data_dir();
+    let config = Config::load(&dir)?;
+    let listing = config.as_ref().and_then(|it| it.site.as_ref());
+    let logins = logins(&args, listing)?;
+    let site = match listing {
+        Some(it) => {
+            let key = publisher::read_key(&dir.join(KEY_FILE))?;
+            Some(publisher::Site::new(&it.url, it.did.clone(), key)?)
+        }
         None => None,
     };
-
-    let site = match (args.publish_to, args.publish_as, args.record_key) {
-        (Some(site), Some(server), Some(key)) => match publisher::Site::new(&site, server, &key) {
-            Ok(site) => Some(site),
-            Err(err) => {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
-        },
-        _ => None,
-    };
+    let count_accounts = listing.is_some_and(|it| it.count_accounts);
+    let chosen = config.as_ref().map(|it| (it.listen.to_string(), it.port));
+    let (host, port) = chosen.unwrap_or_else(|| ("127.0.0.1".into(), 9000));
 
     let filter =
         EnvFilter::try_from_env("GROMNIE_LOG_LEVEL").unwrap_or_else(|_| EnvFilter::new("info"));
@@ -497,14 +482,15 @@ async fn main() -> std::io::Result<()> {
 
     tracing::info!("starting v{VERSION} ({})", std::env::consts::ARCH);
     let mode = if args.in_memory { " in memory" } else { "" };
-    tracing::info!("storage: sqlite{mode} (DATA_DIR={})", data_dir().display());
-    let store = match open_store(args.in_memory) {
-        Ok(store) => store,
-        Err(err) => {
-            eprintln!("{err}");
-            std::process::exit(1);
+    tracing::info!("storage: sqlite{mode} (DATA_DIR={})", dir.display());
+    match listing {
+        Some(it) => tracing::info!("listed on {} as {:?}, {}", it.url, it.name, it.did),
+        None if config.is_none() => {
+            tracing::info!("to let others play here, run `gromnie-server setup`");
         }
-    };
+        None => {}
+    }
+    let store = open_store(args.in_memory)?;
     let notices = [looks::notice(&store).await, rooms::notice(&store).await];
     for notice in notices.into_iter().flatten() {
         tracing::warn!("{notice}");
@@ -512,46 +498,89 @@ async fn main() -> std::io::Result<()> {
 
     let store = Arc::new(store);
     if let Some(site) = &site {
-        site.report(store.clone(), !args.hide_accounts);
+        site.report(store.clone(), count_accounts);
     }
 
-    server::run(server::ServerArgs {
-        host: args.host,
-        port: args.port,
+    let served = server::run(server::ServerArgs {
+        host: args.host.unwrap_or(host),
+        port: args.port.unwrap_or(port),
         store,
         now: Arc::new(now_secs),
         log_fn: Arc::new(|msg: &str| tracing::info!(target: "gromnie_server", "{msg}")),
         idle_timeout: Duration::from_secs(args.idle_timeout_secs),
         passwords: Arc::new(server::hash_in_background()),
-        logins: Logins {
-            passwords: !args.no_passwords,
-            tickets,
-        },
+        logins,
         sheets: site.map(|site| site.sheets()),
-    })
-    .await
+    });
+    served.await.map_err(|err| format!("couldn't run: {err}"))
+}
+
+#[tokio::main]
+async fn main() {
+    match run(Args::parse().command).await {
+        Ok(done) => println!("{done}"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse(args: &str) -> Result<RunArgs, String> {
+        let args = ["gromnie-server", "run"]
+            .into_iter()
+            .chain(args.split_whitespace());
+        match Args::try_parse_from(args)
+            .map_err(|err| err.to_string())?
+            .command
+        {
+            Command::Run(args) => Ok(args),
+            _ => panic!("not run"),
+        }
+    }
+
     /// One in 64 does.
     #[test]
     fn keys_can_start_with_a_dash() {
-        let args = "gromnie-server --ticket-server here --ticket-key -AbC";
-        let args = Args::try_parse_from(args.split(' ')).unwrap();
+        let args = parse("--ticket-server here --ticket-key -AbC").unwrap();
         assert_eq!(args.ticket_key, ["-AbC"]);
+        let two = parse("--ticket-server here --ticket-key a --ticket-key b").unwrap();
+        assert_eq!(two.ticket_key, ["a", "b"]);
     }
 
     #[test]
-    fn a_server_without_passwords_needs_tickets() {
-        let parse = |args: &str| Args::try_parse_from(args.split(' '));
-        assert!(parse("gromnie-server --no-passwords").is_err());
-        let both = "gromnie-server --ticket-server here --ticket-key a --ticket-key b";
-        assert_eq!(parse(both).unwrap().ticket_key, ["a", "b"]);
-        assert!(!parse(both).unwrap().no_passwords);
-        let only = format!("{both} --no-passwords");
-        assert!(parse(&only).unwrap().no_passwords);
+    fn options_count_before_what_setup_chose() {
+        let key = TicketKey::generate().unwrap().public();
+        let chosen = |passwords| Listing {
+            url: "https://site.example.org".into(),
+            name: "Dereth".into(),
+            host: "play.example.org".into(),
+            did: "did:web:site.example.org:servers:here".into(),
+            ticket_key: key.clone(),
+            passwords,
+            count_accounts: true,
+        };
+        let logins = |args: &str, listing: Option<bool>| {
+            let listing = listing.map(chosen);
+            let logins = logins(&parse(args).unwrap(), listing.as_ref())?;
+            Ok::<_, String>((logins.passwords, logins.tickets.is_some()))
+        };
+        let own = format!("--ticket-server here --ticket-key {key}");
+        assert_eq!(logins("", None), Ok((true, false)));
+        assert_eq!(logins("", Some(true)), Ok((true, true)));
+        assert_eq!(logins("", Some(false)), Ok((false, true)));
+        assert_eq!(logins("--no-passwords", Some(true)), Ok((false, true)));
+        assert_eq!(logins(&own, None), Ok((true, true)));
+        assert_eq!(logins(&own, Some(false)), Ok((true, true)));
+        let only = format!("{own} --no-passwords");
+        assert_eq!(logins(&only, None), Ok((false, true)));
+        assert!(
+            logins("--no-passwords", None).is_err(),
+            "nobody could log in"
+        );
     }
 }

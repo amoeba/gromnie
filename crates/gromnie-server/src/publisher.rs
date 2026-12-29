@@ -20,6 +20,21 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// How often the server reports.
 const REPORT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
+/// What talks to a site.
+pub fn client(patience: Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(patience)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|err| format!("couldn't get ready to talk to a site: {err}"))
+}
+
+pub fn read_key(path: &Path) -> Result<Key, String> {
+    let secret = std::fs::read_to_string(path);
+    let secret = secret.map_err(|err| format!("couldn't read {}: {err}", path.display()))?;
+    Key::from_secret(&secret)
+}
+
 /// Where this sends things, and as whom.
 #[derive(Clone)]
 pub struct Site {
@@ -31,23 +46,15 @@ pub struct Site {
 }
 
 impl Site {
-    pub fn new(url: &str, server: String, key: &Path) -> Result<Self, String> {
+    pub fn new(url: &str, server: String, key: Key) -> Result<Self, String> {
         check_did(&server)?;
-        let secret = std::fs::read_to_string(key)
-            .map_err(|err| format!("couldn't read {}: {err}", key.display()))?;
-        let key = Arc::new(Key::from_secret(&secret)?);
         let parsed = reqwest::Url::parse(url.trim_end_matches('/'));
         let url = parsed.map_err(|err| format!("{url:?} is no URL: {err}"))?;
-        let http = reqwest::Client::builder()
-            .timeout(PATIENCE)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|err| format!("couldn't get ready to send sheets: {err}"))?;
         Ok(Self {
-            http,
+            http: client(PATIENCE)?,
             url,
             server,
-            key,
+            key: Arc::new(key),
         })
     }
 

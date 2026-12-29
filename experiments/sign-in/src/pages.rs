@@ -174,8 +174,12 @@ pub fn home(servers: &[(Server, Numbers)], key: &str) -> String {
          Bluesky account, instead of a password. Your launcher opens this site when it \
          needs it.</p>\n\
          <p><a href=\"/account\">Your characters</a></p>\n<h2>Servers</h2>\n<ul>\n{servers}</ul>\n\
-         <h2>For operators</h2>\n<p>Your server takes these logins with this public \
-         key:</p>\n<p><code>{key}</code></p>\n\
+         <h2>For operators</h2>\n<p>Anyone can list a \
+         <a href=\"https://github.com/amoeba/gromnie\">gromnie-server</a>. \
+         <code>gromnie-server setup</code> asks for everything, and then \
+         <code>gromnie-server run</code> starts it.</p>\n\
+         <p>For a server that isn't listed, this public key is for its \
+         <code>--ticket-key</code>:</p>\n<p><code>{key}</code></p>\n\
          <p>This is an experiment. It can change or disappear at any time.</p>"
     );
     page("Asheron's Call sign-in", &body)

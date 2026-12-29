@@ -32,7 +32,7 @@ pub struct Server {
     pub name: String,
     pub host: String,
     pub port: u16,
-    /// The public key of the character sheets that it sends, from `make-record-key`. Without
+    /// The public key of the character sheets that it sends. Without
     /// one, this site takes none. Launchers don't need it.
     #[serde(default, skip_serializing)]
     pub record_key: Option<String>,

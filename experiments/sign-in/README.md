@@ -11,11 +11,12 @@ alembic account create server.treestats.net me
 alembic launch --server server.treestats.net --account me
 ```
 
-That's our [test server](../game-server). For one on your own computer, use `localhost`, and
-start it with the public key from the site:
+That's our [test server](../game-server). To let others play on yours, [list it](#servers). For one
+that only you use, on your own computer, use `localhost`, and start it with the public key from the
+site:
 
 ```bash
-gromnie-server --ticket-server localhost --ticket-key PUBLIC_KEY
+gromnie-server run --ticket-server localhost --ticket-key PUBLIC_KEY
 ```
 
 Which accounts are theirs is up to the game servers: a player can
@@ -63,7 +64,18 @@ page.
 
 ## Servers
 
-Anyone can list theirs. What identifies a server is its key, and the site gives it a DID, such as
+Anyone can list theirs:
+
+```bash
+gromnie-server setup    # asks for its name and address, and lists it
+gromnie-server run
+```
+
+`setup` makes a key for the server, `server.key` in the folder `gromnie-data`, or in `DATA_DIR` if
+that's set, and keeps the answers in `config.toml` there. To change something, run it again. For
+scripts, `gromnie-server setup --help` lists the options that answer the questions.
+
+What identifies a server is its key, and the site gives it a DID, such as
 `did:web:ac.treestats.net:servers:k3v9x2m7q4w8p5ta`. That never changes. The name does if its
 operator wants, and is only for people to read. Tickets for the server have the DID in them, and so
 do the sheets that it sends.
@@ -83,7 +95,7 @@ No server can pass for another:
 The site doesn't check who runs a server, or what it does. If an operator loses the key, they
 register again, as a new server.
 
-gromnie-server can't register itself yet: `gromnie-server setup` comes next. `POST /servers` takes a
+`setup` sends `POST /servers`, which takes a
 [registration](../../crates/gromnie-server-sheets/src/registration.rs): the
 name, address and time, signed with the key. It returns `{"did", "ticket_key", "page"}`, or
 `{"error"}` with what to tell the operator. To change the name or address, send another one with the
@@ -131,12 +143,7 @@ permission. If they allow it again, nothing is uploaded until they choose that. 
 also counts: without the tick, the service stops writing records and showing characters, but those
 at the provider stay.
 
-To let a server send sheets, make a key with `gromnie-server make-record-key FILE`, and add the public
-one to `servers.json` as `record_key`. The server then starts with these:
-
-```bash
---publish-to https://ac.treestats.net --publish-as did:web:ac.treestats.net:servers:ID --record-key FILE
-```
+Servers that are listed send them by themselves.
 
 The server also reports when its world began, at `/reports`. After it starts over, such as our test
 server on each restart, the service hides the characters from before and deletes their records. If a

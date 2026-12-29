@@ -354,7 +354,7 @@ fn start_server(args: &StartArgs) -> Result<Session> {
     fs::create_dir_all(&dir)?;
     let server = spawn(
         Command::new(server)
-            .args(["--host", HOST, "--port", &port.to_string()])
+            .args(["run", "--host", HOST, "--port", &port.to_string()])
             .env("DATA_DIR", &data)
             .env("NO_COLOR", "1"),
         &server_log()?,
