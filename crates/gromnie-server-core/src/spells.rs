@@ -2329,6 +2329,21 @@ mod tests {
     }
 
     #[test]
+    fn volleys_reach_less_far_than_blasts_and_take_the_same() {
+        for ([blast, volley], power, loss, reach) in [
+            ([115, 143], 125, 0.15, [80.0, 65.0]),
+            ([118, 146], 275, 0.4, [50.0, 35.0]),
+        ] {
+            for (id, reach) in [(blast, reach[0]), (volley, reach[1])] {
+                let spell = spell(id);
+                let takes = (spell.power, spell.loss, spell.lands, spell.recovers);
+                assert_eq!(takes, (power, loss, 0.42, 1.32), "{id}");
+                assert_eq!(spell.reach(100).round(), f32::min(reach, 75.0), "{id}");
+            }
+        }
+    }
+
+    #[test]
     fn only_gems_cast_some_spells() {
         for id in [2393, 2400] {
             let of_gem = spell(id);

@@ -225,8 +225,10 @@ pub(crate) struct Spread {
 const GAP: f64 = 1.2;
 /// If the target is nearer than this, in meters, they start closer to the caster, or that could be
 /// behind the target. That's from ACE's `CalculateProjectileOrigins` again, but its own limit would
-/// be 1.96 m between two humans. In the captures, they started as usual down to 1.56 m, and no
-/// target was nearer. So the limit is our own, from where the captures end.
+/// be 1.96 m between two humans. In the captures, bolts of Corruption started as usual down to
+/// 1.56 m, where these captures end, and that's where our own limit is from. War bolts did down to
+/// 1.4 m. As they start nearer to the caster anyway, the limit only makes a difference of 0.07 m
+/// for them.
 const SPREAD_CLOSE: f64 = 1.5;
 /// A bolt that hits nobody bursts after the time in which it would get this far at its top speed, in
 /// meters, however fast it really is. In the captures, those of players did: 88 bolts of Corrosion

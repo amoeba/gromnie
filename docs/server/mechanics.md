@@ -1065,7 +1065,8 @@ captures show best, with 92 and 142 requests to cast them, and III is what playe
   they hit a wall first.
 - **Casting:** they take the mana and the components of other spells of their level: 15 mana, a Copper Scarab and
   three tapers for III, and 30 mana, a Pyreal Scarab and four tapers for VI. They use them up more often than bolts
-  do, and are a bit harder to cast. Volleys only reach 15 m, and a bit more with skill, and blasts 30.
+  do, and are a bit harder to cast. Volleys reach 15 m and blasts 30, and both 0.5 m more for each point of skill
+  at level III and 0.2 m at VI, but never more than 75 m.
 - **Scrolls:** the Journeyman Scrivener of War Magic near Holtburg sells both of level III, as in the captures, and
   monsters leave them now and then. Those of level VI are only from the operator: elsewhere, vendors sold them.
 
