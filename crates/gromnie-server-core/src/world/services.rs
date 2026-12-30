@@ -549,6 +549,47 @@ mod tests {
         assert!(world.lock().sessions[&1].services.is_empty());
     }
 
+    /// Both spells land before the connection sees to them. Each vendor goes on by itself.
+    #[test]
+    fn two_vendors_serve_a_player_at_once() {
+        for is_lost in [false, true] {
+            let world = Arc::new(World::new());
+            let first = vendor();
+            let second = Arc::new(Npc {
+                id: first.id + 1,
+                ..(*first).clone()
+            });
+            let (player, other) = (enter(&world, 1), enter(&world, 2));
+            let vendors = [&first, &second];
+            for vendor in vendors {
+                order(&player, 0.0, vendor, vec![SpellRecord::default()]);
+                order(&other, 0.0, vendor, vec![SpellRecord::default()]);
+            }
+            let now = wait_for(&world, &first, 0.0, |it| matches!(it, Stage::Landed(..)));
+            assert_eq!(world.lock().sessions[&1].services.len(), 2);
+            // The second one doesn't wait, as the first one's comes before.
+            let rests = |vendor| matches!(stage(&world, vendor), Some(Stage::Resting(_)));
+            assert_eq!(vendors.map(|it| rests(it)), [false, true]);
+            if is_lost {
+                player.log_off(now);
+                assert!(player.take_services(now).is_empty());
+            } else {
+                let taken = player.take_services(now);
+                let by: Vec<u32> = taken.iter().map(|it| it.vendor).collect();
+                assert_eq!(by, [first.id, second.id]);
+                for service in &taken {
+                    player.end_service(now, service);
+                }
+            }
+            assert_eq!(vendors.map(|it| rests(it)), [true, true]);
+
+            // Then it's the other player's turn, with both.
+            wait_for(&world, &first, now, |it| matches!(it, Stage::Landed(..)));
+            assert_eq!(world.lock().sessions[&2].services.len(), 2, "{is_lost}");
+            assert!(world.lock().sessions[&1].services.is_empty());
+        }
+    }
+
     /// They paid, and died before the store was done with that.
     #[test]
     fn whoever_died_while_they_paid_gets_nothing() {

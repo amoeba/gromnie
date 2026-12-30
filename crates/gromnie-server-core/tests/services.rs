@@ -264,6 +264,38 @@ async fn a_vendor_casts_what_a_player_pays_for() {
     assert_eq!(left(&test).await, [IMPERIL_VIII]);
 }
 
+#[tokio::test]
+async fn two_vendors_can_serve_a_player_at_once() {
+    let other = NpcRecord {
+        id: CINDRUE + 1,
+        name: "Someone Else".into(),
+        ..cindrue()
+    };
+    let test = Test::with_npcs(vec![cindrue(), other]).await;
+    test.fill(&[NewItem::new(PYREAL, 5400)]).await;
+    let spells = [ARMOR, FORCE_ARMOR].map(u32::from);
+    let stats = afflicted(CharacterStats::new(), &spells);
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let mut ari = play(&test).await;
+    ari.send(buy(&[EVAPORATE_ID])).await;
+    // What they sell has other IDs, after those of Cindrue's four things.
+    let cleanse = CLEANSE_ID + 4;
+    ari.send(buy_from(CINDRUE + 1, &[(cleanse, 1)])).await;
+    assert_eq!(test.has().await, []);
+    // They land at the same time, so sooner than one vendor could cast both.
+    let [own] = pass(&test, 3000, [&mut ari]).await;
+    let texts = own.iter().filter_map(|(_, it)| match it {
+        Reads(text) => Some(text.as_str()),
+        _ => None,
+    });
+    let expected = [
+        "Archmage Cindrue casts Evaporate All Magic Other on you and dispels: Armor Self I.",
+        "Someone Else casts Cleanse All Magic Other on you and dispels: Force Armor.",
+    ];
+    assert_eq!(texts.collect::<Vec<_>>(), expected);
+    assert!(left(&test).await.is_empty());
+}
+
 /// 7 of the 8 dispels in the captures failed like this.
 #[tokio::test]
 async fn a_service_costs_as_much_if_there_is_nothing_to_dispel() {
