@@ -59,7 +59,8 @@ pub struct Values {
     pub magic_skill_level: Option<u32>,
     /// How much mana a new one has.
     pub max_mana: Option<u32>,
-    /// How many seconds its spells take to use up a point of mana, at least 1.
+    /// How many seconds its spells take to use up a point of mana, at least 1. That's the rate that
+    /// players see. As in retail, `mana` only counts it every 5 seconds, so 24 is really 25.
     pub mana_time: Option<u32>,
     /// The numbers of the spells that work while someone wears or holds it.
     pub own_spells: Option<Vec<u16>>,
@@ -402,6 +403,8 @@ mod tests {
         let values = Values {
             spell: Some(28),
             spellcraft: Some(103),
+            magic_skill: Some(34),
+            magic_skill_level: Some(123),
             mana_time: Some(40),
             own_spells: Some(vec![1477, 558]),
             description: Some("Staff of Frost".into()),
@@ -410,7 +413,7 @@ mod tests {
         let own = Own::new(values.clone()).unwrap();
         assert_eq!(
             &**own.text(),
-            "spell=28;spellcraft=103;mana_time=40;own_spells=1477 558;description=Staff of Frost"
+            "spell=28;spellcraft=103;magic_skill=34;magic_skill_level=123;mana_time=40;own_spells=1477 558;description=Staff of Frost"
         );
         assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
         let staff = own.apply(&known[&STAFF], None).unwrap();
@@ -419,6 +422,8 @@ mod tests {
             (Some(28), vec![1477, 558])
         );
         assert_eq!(staff.mana_rate, Some(0.025));
+        let skill = (staff.magic_skill, staff.magic_skill_level);
+        assert_eq!(skill, (Some(34), Some(123)));
         // An axe can't cast, and must not teach the spell like a scroll.
         let axe = own.apply(&known[&SPINE_GLAIVE], None).unwrap();
         assert_eq!((axe.spell, axe.spells()), (None, vec![1477, 558]));

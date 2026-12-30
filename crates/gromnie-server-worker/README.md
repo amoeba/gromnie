@@ -414,7 +414,7 @@ Single items can also have magic of their own, with or without any in their defi
 the numbers of the spells that work while someone wears or holds it, with spaces between them, `spellcraft` and
 `difficulty` are how strong they are and how much Arcane Lore they need, `magic_skill` and
 `magic_skill_level` the other skill that they need, `max_mana` is how much mana the item can have,
-and `mana_time` how many seconds they take to use up a point of it. Wands can have a `spell` that whoever holds them casts with
+and `mana_time` how many seconds they take to use up a point of it, rounded up to a multiple of 5 as in retail if it's more than that. Wands can have a `spell` that whoever holds them casts with
 them, and `mana_conversion` in percent. `description` is the text that players read about the item, which can't have a semicolon. The
 Staff of Frost is the Staff (2547) with
 `value=1398;melee_defense=4;mana_conversion=1;spell=28;spellcraft=103;difficulty=103;max_mana=521;mana_time=40;own_spells=1477 558 3254;description=Staff of Frost`.
