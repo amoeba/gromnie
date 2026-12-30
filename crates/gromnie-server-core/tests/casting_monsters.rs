@@ -219,9 +219,10 @@ async fn a_golem_throws_a_shock_wave_at_a_player_whom_it_notices() {
         panic!("{flies:?}");
     };
     assert_eq!(on, wave);
-    // Two thirds of its height above the ground, as in the captures, and in front of it.
-    assert!((start[2] - SPAWN[2] - 1.529).abs() < 0.001, "{start:?}");
-    assert!((golem.y - start[1] - 1.41).abs() < 0.001, "{start:?}");
+    // Its line of flight comes from two thirds of the golem's height, 1.529 m, and goes a bit down. So it
+    // starts a bit lower, right in front of the golem.
+    assert!((start[2] - SPAWN[2] - 1.505).abs() < 0.001, "{start:?}");
+    assert!((golem.y - start[1] - 0.784).abs() < 0.001, "{start:?}");
     assert!((13.0..15.0).contains(&-speed[1]), "{speed:?}");
     assert!(speed[0].abs() < 0.001 && speed[2] < 0.0, "{speed:?}");
 
@@ -332,9 +333,10 @@ async fn a_sludge_lord_casts_a_shock_wave_of_level_two() {
     let (wave, start) = start.unwrap();
     // Those of level I are at 0.
     assert!(flies.contains(&Effect(wave, LAUNCH, 0.2)), "{flies:?}");
-    // It's twice as big as its setup.
-    assert!((start[2] - SPAWN[2] - 2.78).abs() < 0.001, "{start:?}");
-    assert!((lord.y - start[1] - 2.4).abs() < 0.001, "{start:?}");
+    // It's twice as big as its setup. The bolt's line of flight comes from 2.78 m
+    // and goes down, so it starts lower.
+    assert!((start[2] - SPAWN[2] - 2.592).abs() < 0.001, "{start:?}");
+    assert!((lord.y - start[1] - 1.209).abs() < 0.001, "{start:?}");
     let hits = fight.until(is_text);
     assert!(hits.contains(&Effect(wave, EXPLODE, 0.2)), "{hits:?}");
     let Some(Reads(ChatFragmentType::Magic, text)) = hits.iter().find(|it| is_text(it)) else {

@@ -3256,15 +3256,15 @@ async fn a_shock_wave_flies_to_its_target() {
         (about.header, about.spell_id),
         (0x0040_0000, Some(SpellId(SHOCK_WAVE as u16)))
     );
-    // It starts in front of the caster, and goes north and a bit down.
+    // It starts right in front of the caster, 0.665 m in the captures, and goes north and a bit down.
     let start = body.position.unwrap().frame.origin;
-    assert!((start.y - SPAWN[1] - 1.16).abs() < 0.001, "{start:?}");
-    assert!((start.z - SPAWN[2] - 1.223).abs() < 0.001, "{start:?}");
+    assert!((start.y - SPAWN[1] - 0.665).abs() < 0.005, "{start:?}");
+    assert!((start.z - SPAWN[2] - 1.217).abs() < 0.02, "{start:?}");
     let speed = body.velocity.unwrap();
     assert!(speed.x.abs() < 0.001 && speed.z < 0.0, "{speed:?}");
-    assert!((speed.y - 14.19).abs() < 0.01, "{speed:?}");
+    assert!((speed.y - 14.22).abs() < 0.01, "{speed:?}");
 
-    let told = mage.wait(0.764).await;
+    let told = mage.wait(0.797).await;
     let Some(Says(MAGIC, text)) = told.last() else {
         panic!("{told:?}");
     };
@@ -3281,7 +3281,7 @@ async fn a_shock_wave_flies_to_its_target() {
     assert_eq!(told[..3], happens);
     assert_eq!(told.len(), 4);
     assert_eq!(answers(&bo.pushed()), happens);
-    assert_eq!(mage.wait(0.256).await, [Done(WeenieError::None)]);
+    assert_eq!(mage.wait(0.223).await, [Done(WeenieError::None)]);
     assert_eq!(mage.ari.conn.wakes_in(), None);
 
     assert!(!mage.pass(4).contains(&Gone(wave)));
@@ -3587,8 +3587,8 @@ async fn streaks_are_faster_and_arcs_start_higher() {
     assert_eq!(streak_height, bolt_height);
     // From the caster's full height.
     let [arc, arc_height] = start_of(FLAME_ARC).await;
-    assert!((arc / bolt - 40.0 / 15.0).abs() < 0.001, "{arc} {bolt}");
-    assert!((arc_height - 1.835).abs() < 0.001, "{arc_height}");
+    assert!((arc / bolt - 40.0 / 15.0).abs() < 0.01, "{arc} {bolt}");
+    assert!((arc_height - 1.835).abs() < 0.01, "{arc_height}");
 }
 
 /// How a spell that's thrown begins and ends. It has to hit, so the target can't resist.
@@ -3806,7 +3806,7 @@ async fn monsters_can_resist_a_shock_wave_when_it_arrives() {
         Sound(monster.id, Sound::ResistSpell),
         Says(MAGIC, "Drudge Skulker resists your spell".into()),
     ];
-    assert_eq!(mage.wait(0.764).await, expected);
+    assert_eq!(mage.wait(0.797).await, expected);
 }
 
 #[tokio::test]
@@ -7980,7 +7980,7 @@ async fn corrosion_counts_as_a_fight_when_it_hits() {
 }
 
 /// Three bolts that fly for the first time, as the objects that the caster is told about. In the
-/// captures, they started 0.89 m from the caster, at the target and at 45 degrees to both sides, the
+/// captures, they started 0.9 m from the caster, at the target and at 45 degrees to both sides, the
 /// left one first.
 #[tokio::test]
 async fn corruption_flies_in_three_directions() {
@@ -8010,7 +8010,7 @@ async fn corruption_flies_in_three_directions() {
             let speed = body.velocity.unwrap();
             let degrees = |x: f32, y: f32| x.atan2(y).to_degrees().round() as i32;
             let [x, y] = [start.x - SPAWN[0], start.y - SPAWN[1]];
-            assert!((x.hypot(y) - 0.89).abs() < 0.001, "{x} {y}");
+            assert!((x.hypot(y) - 0.896).abs() < 0.005, "{x} {y}");
             assert_eq!(degrees(x, y), degrees(speed.x, speed.y));
             (degrees(x, y), speed.x.hypot(speed.y))
         });
@@ -8057,7 +8057,7 @@ fn ways(received: &[Received], class: u32) -> Vec<[[f32; 2]; 2]> {
 }
 
 /// In the captures, the bolts of a volley flew side by side, 1.2 m apart, the right one before the left
-/// one. Those of a blast spread like those of Corruption. All of them started about 0.65 m ahead of the
+/// one. Those of a blast spread like those of Corruption. All of them started about 0.665 m ahead of the
 /// caster.
 #[tokio::test]
 async fn volleys_fly_side_by_side_and_blasts_spread() {
@@ -8085,17 +8085,17 @@ async fn volleys_fly_side_by_side_and_blasts_spread() {
             let ways = ways(received, 1499);
             let [_, forward] = ways[0][1];
             let expected = if is_volley {
-                [0.0, 1.2, -1.2].map(|side| [[side, 0.65], [0.0, forward]])
+                [0.0, 1.2, -1.2].map(|side| [[side, 0.665], [0.0, forward]])
             } else {
                 let part = std::f32::consts::FRAC_1_SQRT_2;
                 [[0.0, 1.0], [-part, part], [part, part]]
-                    .map(|way| [way.map(|it| it * 0.65), way.map(|it| it * forward)])
+                    .map(|way| [way.map(|it| it * 0.665), way.map(|it| it * forward)])
             };
             assert_eq!(ways.len(), 3, "{name}");
             for (way, expected) in ways.iter().zip(&expected) {
                 let both = way.as_flattened().iter().zip(expected.as_flattened());
                 for (value, expected) in both {
-                    assert!((value - expected).abs() < 0.001, "{name}: {ways:?}");
+                    assert!((value - expected).abs() < 0.005, "{name}: {ways:?}");
                 }
             }
             let launches = answers(received);

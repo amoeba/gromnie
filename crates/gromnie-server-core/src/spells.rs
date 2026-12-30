@@ -101,7 +101,7 @@ pub struct SpellRecord {
     pub returns: f32,
     /// If it throws a bolt: the number of the bolt's definition.
     pub bolt: u32,
-    /// How many of them it throws, if that's more than one: see `bolts::volley`.
+    /// How many of them it throws, if that's more than one: see `Bolt::volley`.
     pub bolts: u32,
     /// How many degrees there are between the outer ones, or 0 if they fly side by side.
     pub spread: u32,
