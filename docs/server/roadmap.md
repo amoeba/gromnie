@@ -159,7 +159,8 @@ Done for one chest, with tier 1: see
   kinds were in them (C). That they keep what's left and get more in front of it is captured too. The 10 minutes
   are A, and fit C.
 - **Decided on 2026-12-29:** one chest in the Cave of Alabree, with the treasure of tier 1 that's there, as tier 2
-  belongs to phase 8. It's often empty until there are magic items (phase 7).
+  belongs to phase 8. It's still empty about half of the time, as
+  most classes of items and most of their spells are missing.
 - **Then:** its treasure type in ACE World is 457, which has the same lists as 459, but tier 2. So with phase 8,
   only its row in `chest_refills` has to change.
 - **Left out:** the cave's other three chests. One of them doesn't fit its treasure type: it had 15 weapons in 13

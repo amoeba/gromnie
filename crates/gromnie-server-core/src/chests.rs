@@ -71,6 +71,8 @@ pub struct RefillRecord {
     pub mundane: TreasureRecord,
     /// The same for the plain items.
     pub plain: TreasureRecord,
+    /// The same for the magic items.
+    pub magic: TreasureRecord,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,7 +121,7 @@ impl Treasure {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Refill {
     every: u32,
-    parts: [treasure::Treasure; 2],
+    parts: [treasure::Treasure; 3],
 }
 
 impl Refill {
@@ -140,7 +142,8 @@ impl Refill {
 impl RefillRecord {
     /// Every item that it can have.
     pub(crate) fn items(&self) -> impl Iterator<Item = u32> {
-        let items = self.mundane.items.iter().chain(&self.plain.items);
+        let parts = [&self.mundane, &self.plain, &self.magic];
+        let items = parts.into_iter().flat_map(|part| &part.items);
         items.map(|it| it.item)
     }
 
@@ -150,7 +153,11 @@ impl RefillRecord {
         definitions: &HashMap<u32, Arc<Definition>>,
         details: &AllDetails,
     ) -> Option<Refill> {
-        let mut parts = [self.mundane.treasure()?, self.plain.treasure()?];
+        let mut parts = [
+            self.mundane.treasure()?,
+            self.plain.treasure()?,
+            self.magic.magic()?,
+        ];
         for part in &mut parts {
             part.weigh(definitions, details);
         }
@@ -237,6 +244,7 @@ pub(crate) fn temporary_refill() -> RefillRecord {
         every: 600,
         mundane: treasure::mundane(TYPE),
         plain: treasure::plain(TYPE),
+        magic: treasure::magic(TYPE),
     }
 }
 
@@ -303,10 +311,10 @@ pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
 /// The same for the `RefillRecord`.
 pub(crate) fn select_refill(prefix: Option<&str>, class: &str) -> String {
     let refills = table_name(prefix, "chest_refills");
-    let [mundane, plain] =
-        ["mundane", "plain"].map(|part| treasure::part_of(prefix, "f.treasure", part));
+    let [mundane, plain, magic] =
+        ["mundane", "plain", "magic"].map(|part| treasure::part_of(prefix, "f.treasure", part));
     format!(
-        "json((SELECT json_object('treasure', f.treasure, 'every', f.every, 'mundane', {mundane}, 'plain', {plain}) FROM {refills} f WHERE f.class = {class}))"
+        "json((SELECT json_object('treasure', f.treasure, 'every', f.every, 'mundane', {mundane}, 'plain', {plain}, 'magic', {magic}) FROM {refills} f WHERE f.class = {class}))"
     )
 }
 
@@ -328,10 +336,11 @@ mod tests {
         ] {
             assert_eq!(good.is_due(since, now), is_due, "{since} to {now}");
         }
-        let changes: [fn(&mut RefillRecord); 3] = [
+        let changes: [fn(&mut RefillRecord); 4] = [
             |it| it.every = 0,
             |it| it.mundane = TreasureRecord::default(),
             |it| it.plain.amounts[0].chance = 2.0,
+            |it| it.magic.kinds.clear(),
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut bad = temporary_refill();

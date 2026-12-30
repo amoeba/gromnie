@@ -8,13 +8,17 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{Command, GameAction, PropertyBool, PropertyInt, WeenieError};
+use asheron_rs::enums::{
+    Command, GameAction, MaterialType, PropertyBool, PropertyInt, WeenieError,
+};
 use common::examining::{appraise, examine};
 use common::items::*;
 use common::*;
 use gromnie_server_core::fixtures::{FixtureRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
-use gromnie_server_core::treasure::{ChanceRecord, TreasureItemRecord, TreasureRecord};
+use gromnie_server_core::treasure::{
+    ChanceRecord, DetailsRecord, MagicRecord, TreasureItemRecord, TreasureRecord,
+};
 use gromnie_server_core::world::World;
 
 const CHEST: u32 = 0x7016_2014;
@@ -51,6 +55,7 @@ fn chest() -> FixtureRecord {
     let refill = chest.refill.as_mut().unwrap();
     refill.mundane = always(2, PYREAL, 7);
     refill.plain = always(1, APPLE, 1);
+    refill.magic = always(0, APPLE, 1);
     chest
 }
 
@@ -265,6 +270,48 @@ async fn it_is_filled_later_if_the_store_fails() {
     assert_eq!(tell(&mut ari, use_it()).await, failed);
     test.store.failing_moves.store(false, Ordering::Relaxed);
     assert_eq!(open(&mut ari).await.len(), 5);
+}
+
+/// In the captures, there were one or two in every such chest.
+#[tokio::test]
+async fn it_gets_items_with_spells() {
+    const WAR_AXE: u32 = 31769;
+    const BLOOD_DRINKER: u32 = 35;
+    let only = |result| {
+        vec![ChanceRecord {
+            result,
+            chance: 1.0,
+        }]
+    };
+    let axes = DetailsRecord {
+        tier: 1,
+        item: WAR_AXE,
+        workmanships: only(1),
+        materials: only(MaterialType::Pine as u32),
+        colors: None,
+        armors: None,
+        worth: 360.0,
+        lighter: 0,
+        weapon: None,
+        magic: Some(vec![MagicRecord {
+            slot: 1,
+            spell: BLOOD_DRINKER,
+            level: 1,
+            chance: 1.0,
+            name: "Blood Drinker".into(),
+        }]),
+    };
+    let mut chest = chest();
+    chest.refill.as_mut().unwrap().magic = always(1, WAR_AXE, 1);
+    let store = MemoryStore::new()
+        .with_fixtures(vec![chest])
+        .with_treasure_details(vec![axes]);
+    let test = Test::with_store(store).await;
+    let mut ari = test.play().await;
+    let axe = *open(&mut ari).await.last().unwrap();
+    let spells = appraise(&mut ari, axe).await.spell_book.unwrap().list;
+    let spells: Vec<_> = spells.iter().map(|it| u32::from(it.id.0)).collect();
+    assert_eq!(spells, [BLOOD_DRINKER]);
 }
 
 /// Things that nobody wants pile up, but only until it's full.

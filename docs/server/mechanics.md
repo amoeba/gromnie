@@ -486,10 +486,10 @@ things out, as with the others. It has [random treasure](#random-treasure):
 
 **It has less in it than in retail:**
 
-- Without magic items, it's empty in about 52 of 100 fills: it gets a mundane thing in 44, and a plain
-  item or scroll that the server has in 6. Retail's always had one or two magic items as well. An empty
+- It's empty in about 51 of 100 fills: it gets a mundane thing in 44, a plain
+  item or scroll that the server has in 6, and a magic item or another scroll in 2. Retail's always had one plain item and one or two magic ones. An empty
   one, or one that got nothing more, has another chance at the next ten minutes. The server doesn't roll again before that, as nothing
-  shows that retail did. Magic items will fill most of that gap later.
+  shows that retail did. More classes of items, and more spells, would fill that gap.
 - Its treasure is of type 459 and tier 1, as a simplification. In ACE World it's of type 457, which has the same
   lists, but tier 2. The captures fit that: they have Gifted Healing Kits, Good Lockpicks, Iron Peas, up to 107
   pyreals, and items with a workmanship of 2 to 6, and as many things of the same kinds as the lists
