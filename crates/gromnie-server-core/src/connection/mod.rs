@@ -28,6 +28,7 @@ mod containers;
 mod contracts;
 mod corpses;
 mod crafting;
+mod dyes;
 mod effects;
 mod enchantments;
 mod errands;

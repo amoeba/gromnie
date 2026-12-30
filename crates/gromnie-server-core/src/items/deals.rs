@@ -346,6 +346,24 @@ impl Inventory {
         self.exchange(vec![bag, target], &[])
     }
 
+    /// Use up a pot of dye, by its ID, on an item, which is as it is after it, and get the empty
+    /// pot back.
+    pub(crate) fn dye(
+        &self,
+        pot: u32,
+        dyed: Item,
+        empty: &Arc<Definition>,
+    ) -> Result<Exchange, NoDeal> {
+        let pot = self.carried(pot).map_err(|_| NoDeal::BadRequest)?;
+        let mut pot = pot.clone();
+        let left = pot.stack.amount.checked_sub(1);
+        pot.stack.amount = left.ok_or(NoDeal::BadRequest)?;
+        if pot.id == dyed.id {
+            return Err(NoDeal::BadRequest);
+        }
+        self.exchange(vec![pot, dyed], &[(empty.clone(), 1)])
+    }
+
     /// Use up a mana charge for more mana in these items, which are as they are after it.
     pub(crate) fn charge(&self, charge: u32, filled: Vec<Item>) -> Result<Exchange, NoDeal> {
         let mut charge = self

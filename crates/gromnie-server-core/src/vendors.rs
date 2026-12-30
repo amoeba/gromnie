@@ -15,6 +15,7 @@ use serde::Deserialize;
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
 use crate::items::Definition;
 use crate::items::deals::Terms;
+use crate::items::definitions::{HENNACIN_DYE_POT, LAPYAN_DYE_POT};
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
 use crate::salvage::UST;
 
@@ -332,6 +333,19 @@ pub(crate) fn archmage() -> ShopRecord {
             20631, // Prismatic Taper
             8976,  // Holtburg Portal Gem
         ],
+    }
+}
+
+/// What Jeeves sells, from ACE World alone: no capture shows him. There, he has 200 more wares, and
+/// also buys things for twice their value, which can't be right. Here, he buys nothing.
+pub(crate) fn jeeves() -> ShopRecord {
+    ShopRecord {
+        kinds: 0,
+        min_value: 0,
+        max_value: 0,
+        buy_rate: 0.0,
+        sell_rate: 1.0,
+        goods: vec![HENNACIN_DYE_POT, LAPYAN_DYE_POT],
     }
 }
 

@@ -9,7 +9,7 @@ use asheron_rs::types::ObjDesc;
 
 use super::World;
 use crate::items::definitions::{Definition, clothing_ids};
-use crate::looks::clothing::ClothingTables;
+use crate::looks::clothing::{Clothing, ClothingTables};
 use crate::store::{Store, StoreError};
 
 /// The files that items have, by ID, once there are any.
@@ -42,7 +42,12 @@ impl World {
     /// How an item looks different from its setup. `None` if it doesn't, or if that wasn't
     /// imported.
     pub(crate) fn item_look(&self, item: &Definition) -> Option<ObjDesc> {
-        let look = self.item_looks.0.get()?.get(&item.clothing_id?)?;
-        look.describe(item)
+        self.clothing_look(item)?.describe(item)
+    }
+
+    /// The clothing file of an item, with all of its colors. `None` if it has none, or if that
+    /// wasn't imported.
+    pub(crate) fn clothing_look(&self, item: &Definition) -> Option<&Clothing> {
+        self.item_looks.0.get()?.get(&item.clothing_id?)
     }
 }

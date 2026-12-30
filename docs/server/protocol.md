@@ -97,7 +97,8 @@ and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 chance first uses the same messages as the one to accept gifts, and
 `LoginPlayerDescription`. Salvaging also uses `CommunicationWeenieError` and the messages of
 Carrying items. Tinkering also uses all messages of Basic crafting, and
-`QualitiesUpdateString` and `ItemUpdateObject` from Signs, doors and houses. Items also use `ItemAppraise`
+`QualitiesUpdateString` and `ItemUpdateObject` from Signs, doors and houses. Dyes use the same
+messages as Tinkering without `QualitiesUpdateString`, and `QualitiesUpdateInt` for the color and the armor level. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Spells on items also use
 these two, `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` if a skill is too low,
 `CommunicationTextboxString`, `EffectsSoundEvent`,
