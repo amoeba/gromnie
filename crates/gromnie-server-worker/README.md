@@ -756,8 +756,7 @@ others with the same `cooldown_id`. That also works for items that give a contra
 items, these two don't do anything yet, although
 clients show them.
 
-If the item's `kind` is 1048576, it's a service, which nobody has: a vendor casts the spell on whoever buys
-it, and nobody learns it. That only works if the spell's `effect` is 24.
+If the item's `kind` is 1048576, it's a service. Nobody learns its spell: a vendor casts it, see above.
 
 If the item's `kind` is 32768, it's a wand, whose holder can cast the spell on a monster or a
 player in magic mode, with the item's own mana. That needs a `gesture`, the number of the

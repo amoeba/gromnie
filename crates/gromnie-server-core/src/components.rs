@@ -327,7 +327,7 @@ mod tests {
         }
         // What the spells take that players can learn
         for spell in spells::temporary() {
-            let is_taught = temporary().iter().any(|it| it.spell == Some(spell.id));
+            let is_taught = temporary().iter().any(|it| it.teaches() == Some(spell.id));
             if let Some(needed) = needed(&spell).filter(|_| is_taught) {
                 assert!(needed.iter().all(|it| find(it.class).is_some()));
             }
