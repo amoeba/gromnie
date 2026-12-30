@@ -264,7 +264,7 @@ impl C2SPacketExt for C2SPacket {
         debug_assert!(
             self.validate().is_ok(),
             "Packet validation failed: {:?}",
-            self.validate().unwrap_err()
+            self.validate()
         );
 
         let mut buffer = Vec::new();

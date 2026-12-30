@@ -40,11 +40,10 @@ use crate::client::scene::{
 use crate::client::session::{Account, ClientSession, ConnectionState, SessionState};
 
 use asheron_rs::network::RawMessage;
-use asheron_rs::network::packet::PacketHeader;
 use asheron_rs::packets::c2s_packet::C2SPacket;
 use asheron_rs::packets::s2c_packet::S2CPacket;
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{BlobFragments, ConnectRequestHeader, PackableList};
+use asheron_rs::types::{BlobFragments, PackableList};
 use asheron_rs::writers::{ACWritable, write_string, write_u32};
 use tracing::{debug, error, info, warn};
 
@@ -231,6 +230,7 @@ impl Client {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::expect_used, reason = "nothing works without a socket")]
     pub async fn new_with_reconnect(
         id: u32,
         address: String,
@@ -855,7 +855,7 @@ impl Client {
             {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .unwrap_or_default()
                     .as_secs()
             }
             #[cfg(target_arch = "wasm32")]
@@ -1629,13 +1629,31 @@ impl Client {
         }
     }
 
+    /// Handle a packet from the server. One that can't be read is ignored as a whole,
+    /// as in retail clients. It doesn't count as a sign of life either.
     pub async fn process_packet(&mut self, buffer: &[u8], size: usize, peer: &SocketAddr) {
+        let Some(buffer) = buffer.get(..size) else {
+            warn!(target: "net", "Ignored a packet from {}: only {} of {} bytes are there", peer, buffer.len(), size);
+            return;
+        };
+        let mut cursor = Cursor::new(buffer);
+        // Of 240,607 packets from servers in retail captures, none had another length.
+        let packet = match S2CPacket::read(&mut cursor) {
+            Ok(packet) if usize::from(packet.size) == size - PACKET_HEADER_SIZE => Ok(packet),
+            Ok(packet) => Err(format!("its header says {} bytes follow", packet.size)),
+            Err(e) => Err(e.to_string()),
+        };
+        let packet = match packet {
+            Ok(packet) => packet,
+            Err(e) => {
+                // The sender, the length and the flags help to find out where it's from.
+                let header = &buffer[..size.min(PACKET_HEADER_SIZE)];
+                warn!(target: "net", "Ignored a broken packet of {} bytes from {}, header {:02X?}: {}", size, peer, header, e);
+                return;
+            }
+        };
         // Track last receive time for disconnect detection
         self.last_receive_time = Some(crate::instant::Instant::now());
-
-        // Pull out TransitHeader first and inspect
-        let mut cursor = std::io::Cursor::new(buffer);
-        let packet = PacketHeader::read(&mut cursor).unwrap();
 
         debug!(target: "net", "Received {} bytes from {}", size, peer);
 
@@ -1667,24 +1685,19 @@ impl Client {
             connection.unanswered_since = None;
         }
 
-        if flags.contains(PacketHeaderFlags::CONNECT_REQUEST) {
-            debug!(target: "net", "Raw ConnectRequest bytes: {:02X?}", &buffer[..size]);
-            let mut cursor = Cursor::new(&buffer[..size]);
-            // Skip past the packet header (20 bytes) to read the ConnectRequest payload
-            cursor.set_position(PACKET_HEADER_SIZE as u64);
-            let connect_req_packet = ConnectRequestHeader::read(&mut cursor).unwrap();
-
+        if let Some(connect_req_packet) = packet.connect_request {
+            debug!(target: "net", "Raw ConnectRequest bytes: {:02X?}", buffer);
             debug!(target: "net", "Received ConnectRequest from server");
             debug!(target: "net", "  Cookie: 0x{:016X}", connect_req_packet.cookie);
-            debug!(target: "net", "  Server ID from header: {}", packet.id);
+            debug!(target: "net", "  Server ID from header: {}", packet.recipient_id);
             debug!(target: "net", "  Client ID (our session index) from payload: {}", connect_req_packet.net_id);
 
             // Store session data from ConnectRequest
-            // IMPORTANT: Use net_id from payload (our ClientId/session index), NOT packet.id (ServerId)!
-            // The server uses packet.Header.Id for the SERVER's ID, not ours
+            // IMPORTANT: Use net_id from payload (our ClientId/session index), NOT recipient_id from the header (ServerId)!
+            // The server uses the header's recipient_id for the SERVER's ID, not ours
             // Our session index is in the payload's net_id field
             debug!(target: "net", "🔑 Session established: client_id={}, table={}, server_id={}, cookie=0x{:016X}",
-                connect_req_packet.net_id, packet.iteration, packet.id, connect_req_packet.cookie);
+                connect_req_packet.net_id, packet.iteration, packet.recipient_id, connect_req_packet.cookie);
             // The server repeats this if it got more than one login request. Like
             // retail clients, do nothing then: the session goes on where it is,
             // and `repeat_connect_response` answers. A new seed starts over.
@@ -1747,96 +1760,57 @@ impl Client {
             info!(target: "net", "Emitted Connected event - connection handshake complete");
         }
 
-        if flags.intersects(PacketHeaderFlags::ACK_SEQUENCE | PacketHeaderFlags::REQUEST_RETRANSMIT)
+        if let Some(acknowledged) = packet.ack_sequence {
+            debug!(target: "net", "Server acknowledged our packet {}", acknowledged);
+            // Like retail clients, keep the one that's named
+            self.sent_packets = self.sent_packets.split_off(&acknowledged);
+        }
+        if let Some(lost) = packet.retransmit_sequences
+            && let Err(e) = self.resend(&lost.list).await
         {
-            let (acknowledged, lost) = match S2CPacket::read(&mut Cursor::new(&buffer[..size])) {
-                Ok(packet) => (packet.ack_sequence, packet.retransmit_sequences),
-                Err(e) => {
-                    warn!(target: "net", "Failed to read the packet's headers: {}", e);
-                    (None, None)
-                }
-            };
-            if let Some(acknowledged) = acknowledged {
-                debug!(target: "net", "Server acknowledged our packet {}", acknowledged);
-                // Like retail clients, keep the one that's named
-                self.sent_packets = self.sent_packets.split_off(&acknowledged);
-            }
-            if let Some(lost) = lost
-                && let Err(e) = self.resend(&lost.list).await
-            {
-                warn!(target: "net", "Failed to send lost packets again: {}", e);
-            }
+            warn!(target: "net", "Failed to send lost packets again: {}", e);
         }
 
-        if flags.contains(PacketHeaderFlags::TIME_SYNC) {
-            // Read the server time (8-byte double)
-            let mut cursor = Cursor::new(&buffer[..size]);
-            cursor.set_position(PACKET_HEADER_SIZE as u64);
-            let server_time = f64::from_le_bytes([
-                buffer[PACKET_HEADER_SIZE],
-                buffer[PACKET_HEADER_SIZE + 1],
-                buffer[PACKET_HEADER_SIZE + 2],
-                buffer[PACKET_HEADER_SIZE + 3],
-                buffer[PACKET_HEADER_SIZE + 4],
-                buffer[PACKET_HEADER_SIZE + 5],
-                buffer[PACKET_HEADER_SIZE + 6],
-                buffer[PACKET_HEADER_SIZE + 7],
-            ]);
-
+        if let Some(server_time) = packet.time {
             debug!(target: "net", "⏰ Received TIME_SYNC from server: time={:.3}, seq={}, recv_count={}",
                 server_time, packet.sequence, self.recv_count);
 
             // TODO: Store server time if needed for future use
         }
 
-        if flags.contains(PacketHeaderFlags::BLOB_FRAGMENTS) {
-            // Parse the full S2CPacket to get fragment data
-            let mut cursor = Cursor::new(&buffer[..size]);
-            match S2CPacket::read(&mut cursor) {
-                Ok(s2c_packet) => {
-                    if let Some(blob_fragments) = s2c_packet.fragments {
-                        self.handle_fragment(blob_fragments);
-                        // A packet can carry several fragments back to back; the generated
-                        // S2CPacket reader only takes the first. Read the rest here.
-                        let mut extra = 0;
-                        while (cursor.position() as usize) + FRAGMENT_HEADER_SIZE <= size {
-                            let fragment_start = cursor.position() as usize;
-                            // BlobFragments::read subtracts the 16-byte header size from
-                            // the declared size, so reject invalid/truncated sizes first.
-                            let fragment_size = u16::from_le_bytes([
-                                buffer[fragment_start + 10],
-                                buffer[fragment_start + 11],
-                            ]) as usize;
-                            if fragment_size < FRAGMENT_HEADER_SIZE
-                                || fragment_size > size - fragment_start
-                            {
-                                warn!(target: "net", "Invalid trailing fragment size: {} ({} bytes remain)", fragment_size, size - fragment_start);
-                                break;
-                            }
-                            match BlobFragments::read(&mut cursor) {
-                                Ok(frag) => {
-                                    extra += 1;
-                                    self.handle_fragment(frag);
-                                }
-                                Err(e) => {
-                                    warn!(target: "net", "Failed to read trailing fragment: {}", e);
-                                    break;
-                                }
-                            }
-                        }
-                        if extra > 0 {
-                            debug!(target: "net", "Processed {} additional fragment(s) in packet", extra);
-                        }
-                    } else {
-                        warn!(target: "net", "BLOB_FRAGMENTS flag set but no fragments in packet");
+        if let Some(blob_fragments) = packet.fragments {
+            self.handle_fragment(blob_fragments);
+            // A packet can carry several fragments back to back; the generated
+            // S2CPacket reader only takes the first. Read the rest here.
+            let mut extra = 0;
+            while (cursor.position() as usize) + FRAGMENT_HEADER_SIZE <= size {
+                let fragment_start = cursor.position() as usize;
+                // BlobFragments::read subtracts the 16-byte header size from
+                // the declared size, so reject invalid/truncated sizes first.
+                let fragment_size =
+                    u16::from_le_bytes([buffer[fragment_start + 10], buffer[fragment_start + 11]])
+                        as usize;
+                if fragment_size < FRAGMENT_HEADER_SIZE || fragment_size > size - fragment_start {
+                    warn!(target: "net", "Invalid trailing fragment size: {} ({} bytes remain)", fragment_size, size - fragment_start);
+                    break;
+                }
+                match BlobFragments::read(&mut cursor) {
+                    Ok(frag) => {
+                        extra += 1;
+                        self.handle_fragment(frag);
+                    }
+                    Err(e) => {
+                        warn!(target: "net", "Failed to read trailing fragment: {}", e);
+                        break;
                     }
                 }
-                Err(e) => {
-                    error!(target: "net", "Error parsing S2CPacket: {}", e);
-                }
+            }
+            if extra > 0 {
+                debug!(target: "net", "Processed {} additional fragment(s) in packet", extra);
             }
         }
     }
+
     /// Send LoginRequest to server (part of Connecting state)
     pub async fn do_login(&mut self) -> Result<(), std::io::Error> {
         let account = self.account.name.to_lowercase();
@@ -1845,7 +1819,7 @@ impl Client {
         #[cfg(not(target_arch = "wasm32"))]
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs() as u32;
         #[cfg(target_arch = "wasm32")]
         let timestamp = (js_sys::Date::now() / 1000.0) as u32;
@@ -1908,7 +1882,7 @@ impl Client {
             .session
             .connection
             .as_mut()
-            .expect("Session not established - ConnectRequest not received yet");
+            .ok_or_else(|| std::io::Error::other("Session not established"))?;
         connection.unanswered_since = Some(crate::instant::Instant::now());
 
         let cookie = connection.cookie;
@@ -2244,6 +2218,7 @@ mod tests {
     use asheron_rs::gameactions::TradeAcceptTrade as TradeAcceptTradeAction;
     use asheron_rs::gameevents::TradeClearTradeAcceptance;
     use asheron_rs::message::GameEventMessage;
+    use asheron_rs::network::packet::PacketHeader;
     use asheron_rs::types::{ContentProfile, ObjectId, PackableList};
 
     /// A transport that never talks to the network.
@@ -2869,6 +2844,65 @@ mod tests {
             ),
             "{states:?}"
         );
+    }
+
+    /// A packet from the server with only a header and `body`.
+    fn server_packet(flags: PacketHeaderFlags, sequence: u32, body: &[u8]) -> Vec<u8> {
+        let mut header = PacketHeader::with_flags(flags);
+        header.sequence = sequence;
+        header.size = body.len() as u16;
+        let mut packet = Cursor::new(Vec::new());
+        header.write(&mut packet).unwrap();
+        [packet.into_inner(), body.to_vec()].concat()
+    }
+
+    /// Retail clients dropped them as a whole. Mag-nus/acclient-AI-RE at 6d74cf58,
+    /// 2013 build: `SharedNet::ReadNextPacket` and `SharedNet::SplitPacketData`.
+    #[tokio::test]
+    async fn broken_packets_are_ignored() {
+        let server = "127.0.0.1:9000".parse().unwrap();
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        client.set_ui_delay(std::time::Duration::ZERO);
+        let connect_request = server_packet(PacketHeaderFlags::CONNECT_REQUEST, 0, &[0; 32]);
+        let mut broken: Vec<_> = (0..connect_request.len())
+            .map(|length| connect_request[..length].to_vec())
+            .collect();
+        for flags in [
+            PacketHeaderFlags::ACK_SEQUENCE,
+            PacketHeaderFlags::TIME_SYNC,
+            PacketHeaderFlags::REQUEST_RETRANSMIT,
+            PacketHeaderFlags::BLOB_FRAGMENTS,
+            PacketHeaderFlags::ACK_SEQUENCE | PacketHeaderFlags::TIME_SYNC,
+        ] {
+            broken.push(server_packet(flags, 7, &[]));
+            broken.push(server_packet(flags, 7, &[0; 3]));
+        }
+        // What the flags say is there, but the length in the header is wrong.
+        for size in [0u16, 7, 9, 16, u16::MAX] {
+            let mut packet = server_packet(PacketHeaderFlags::TIME_SYNC, 7, &[0; 8]);
+            packet[16..18].copy_from_slice(&size.to_le_bytes());
+            broken.push(packet);
+        }
+        for packet in &broken {
+            client.process_packet(packet, packet.len(), &server).await;
+            client.process_messages();
+            assert!(client.session.connection.is_none(), "{packet:02x?}");
+            assert_eq!(client.recv_count, 0, "{packet:02x?}");
+            assert!(client.last_receive_time.is_none(), "{packet:02x?}");
+        }
+        // There's less than the caller says.
+        client.process_packet(&connect_request, 53, &server).await;
+        assert!(client.session.connection.is_none());
+
+        let size = connect_request.len();
+        client.process_packet(&connect_request, size, &server).await;
+        assert!(client.session.connection.is_some(), "it still works");
+    }
+
+    #[tokio::test]
+    async fn answering_without_a_session_is_an_error() {
+        let (mut client, _event_rx, _action_tx) = test_client().await;
+        assert!(client.do_connect_response().await.is_err());
     }
 
     #[tokio::test]

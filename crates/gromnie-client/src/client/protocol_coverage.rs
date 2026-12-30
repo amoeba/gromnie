@@ -178,8 +178,8 @@ where
 fn character_char_gen_verification_response_handler(client: &mut Client, message: RawMessage) {
     // asheron-rs only reads the message for success. The others are just a
     // reason.
-    if let Some(reason) = message.data.get(4..8) {
-        let reason = u32::from_le_bytes(reason.try_into().expect("four bytes"));
+    if let Some(reason) = message.data.get(4..).and_then(|rest| rest.first_chunk()) {
+        let reason = u32::from_le_bytes(*reason);
         if reason != CharGenResponseType::OK as u32 {
             tracing::info!(target: "net", "Character creation refused: {reason}");
             client.emit_protocol(S2CEvent::CharacterCreationFailed { reason });

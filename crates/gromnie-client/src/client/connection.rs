@@ -17,12 +17,6 @@ impl ServerInfo {
         }
     }
 
-    /// Check if the given peer address matches this server (either port)
-    pub fn is_from(&self, peer: &SocketAddr) -> bool {
-        let peer_ip = peer.ip().to_string();
-        peer_ip == self.host || peer_ip == "127.0.0.1" || peer_ip == "::1"
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     async fn resolve_addr(&self, port: u16) -> Result<SocketAddr, std::io::Error> {
         let addr = format!("{}:{}", self.host, port);
