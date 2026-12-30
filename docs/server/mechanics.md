@@ -448,8 +448,8 @@ things out, as with the others. It has [random treasure](#random-treasure):
 
 **It has less in it than in retail:**
 
-- Without magic items, it's empty in about 53 of 100 fills: it gets a mundane thing in 44, and a plain
-  item that the server has in 5. Retail's always had one or two magic items as well. An empty
+- Without magic items, it's empty in about 52 of 100 fills: it gets a mundane thing in 44, and a plain
+  item or scroll that the server has in 6. Retail's always had one or two magic items as well. An empty
   one, or one that got nothing more, has another chance at the next ten minutes. The server doesn't roll again before that, as nothing
   shows that retail did. Magic items will fill most of that gap later.
 - Its treasure is of type 459 and tier 1, as a simplification. In ACE World it's of type 457, which has the same
