@@ -300,8 +300,8 @@ impl Bolt {
         let above = inside - (build.height - build.bump);
         let clear = build.bump + RADIUSES * self.radius + CLEARANCE;
         let along = (clear.powi(2) - (above * cos).powi(2)).max(0.0).sqrt() - above * sin;
-        // It mustn't start behind the target or the caster. Nobody was that near or that thin in
-        // the captures.
+        // It mustn't start behind the caster, and if it's aimed at the target, not behind that either.
+        // Nobody was that thin or that near in the captures.
         let along = along.max(0.0);
         if !is_aimed {
             return [along * cos, inside + along * sin];
