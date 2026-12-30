@@ -53,7 +53,9 @@ Casting spells also uses `QualitiesPrivateUpdateSkill`, `ItemUseDone`, `Communic
 `CombatChangeCombatMode`, `CombatHandleVictimNotificationEventOther` and
 `QualitiesPrivateUpdateAttribute2ndLevel`, and those of Carrying items and
 `QualitiesPrivateUpdateInt` for the components. Bolts also use `ItemCreateObject`,
-`ItemSetState` and `ItemDeleteObject`. Spells that last also use `LoginPlayerDescription`.
+`ItemSetState` and `ItemDeleteObject`. Retail also sent `MovementPositionEvent` for bolts in flight, which we
+don't: 32,178 of 70,245 bolts of flame in the captures (46%) got at least one, mostly when they came to another
+cell. Spells that last also use `LoginPlayerDescription`.
 Spells on armor and those that harm items also use `ItemAppraise` and `ItemSetAppraiseInfo`.
 Recalling with a spell also uses the messages of Recall commands.
 Summoning a portal also uses `ItemCreateObject` and `ItemDeleteObject`.

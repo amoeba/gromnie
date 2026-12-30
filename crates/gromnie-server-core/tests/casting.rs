@@ -33,7 +33,9 @@ use asheron_rs::messages::s2c::{
     MovementPositionEvent, MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{Enchantment, EnchantmentRegistry, MovementData, PackableList, SpellId};
+use asheron_rs::types::{
+    Enchantment, EnchantmentRegistry, Frame, MovementData, PackableList, SpellId,
+};
 use common::allegiance::{events, sworn};
 use common::examining::{appraise, mana_of, query, share};
 use common::items::*;
@@ -7981,7 +7983,7 @@ async fn corrosion_counts_as_a_fight_when_it_hits() {
 
 /// Three bolts that fly for the first time, as the objects that the caster is told about. In the
 /// captures, they started 0.9 m from the caster, at the target and at 45 degrees to both sides, the
-/// left one first.
+/// left one first. All of them were turned like the middle one.
 #[tokio::test]
 async fn corruption_flies_in_three_directions() {
     let monster = far_dummy();
@@ -8006,7 +8008,9 @@ async fn corruption_flies_in_three_directions() {
             let object: ItemCreateObject = read(payload);
             assert_eq!(object.weenie_description.weenie_class_id.0, 43344);
             let body = object.physics_description;
-            let start = body.position.unwrap().frame.origin;
+            let frame = body.position.unwrap().frame;
+            assert_eq!(rotation(&frame), TO_THE_NORTH);
+            let start = frame.origin;
             let speed = body.velocity.unwrap();
             let degrees = |x: f32, y: f32| x.atan2(y).to_degrees().round() as i32;
             let [x, y] = [start.x - SPAWN[0], start.y - SPAWN[1]];
@@ -8040,8 +8044,17 @@ const SEVERAL_FLAMES: [Several; 4] = [
     (118, "Flame Blast VI", "Tugak Quaguz", [PYREAL_SCARAB, 4, 30], Command::MagicPowerUp10, 1.8, 1.0),
 ];
 
+/// The W, X, Y and Z of the rotation of what faces north.
+const TO_THE_NORTH: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
+/// The W, X, Y and Z of the rotation.
+fn rotation(frame: &Frame) -> [f32; 4] {
+    let turn = &frame.orientation;
+    [turn.w, turn.x, turn.y, turn.z]
+}
+
 /// Where each of several bolts starts, compared to the caster, and which way it flies, in m/s: to the
-/// east and to the north.
+/// east and to the north. All of them face north, where the target is.
 fn ways(received: &[Received], class: u32) -> Vec<[[f32; 2]; 2]> {
     let is_object = |it: &&Received| it.0 == S2CMessage::ItemCreateObject as u32;
     let objects = received.iter().filter(is_object);
@@ -8049,7 +8062,9 @@ fn ways(received: &[Received], class: u32) -> Vec<[[f32; 2]; 2]> {
         let object: ItemCreateObject = read(payload);
         assert_eq!(object.weenie_description.weenie_class_id.0, class);
         let body = object.physics_description;
-        let start = body.position.unwrap().frame.origin;
+        let frame = body.position.unwrap().frame;
+        assert_eq!(rotation(&frame), TO_THE_NORTH);
+        let start = frame.origin;
         let speed = body.velocity.unwrap();
         [[start.x - SPAWN[0], start.y - SPAWN[1]], [speed.x, speed.y]]
     });
@@ -8058,7 +8073,7 @@ fn ways(received: &[Received], class: u32) -> Vec<[[f32; 2]; 2]> {
 
 /// In the captures, the bolts of a volley flew side by side, 1.2 m apart, the right one before the left
 /// one. Those of a blast spread like those of Corruption. All of them started about 0.665 m ahead of the
-/// caster.
+/// caster, and were turned like the middle one.
 #[tokio::test]
 async fn volleys_fly_side_by_side_and_blasts_spread() {
     let monster = MonsterRecord {
