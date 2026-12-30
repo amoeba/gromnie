@@ -494,6 +494,8 @@ struct Room {
     contracts: usize,
     /// The quests that it stamped or erased already.
     stamped: Vec<String>,
+    /// The classes of what it took or gave since the player last did something.
+    changed: BTreeSet<u32>,
 }
 
 struct Sets<'a> {
@@ -532,6 +534,11 @@ impl Sets<'_> {
                 }
                 room.stamped.push(quest.name.clone());
             }
+            match &step.action {
+                Action::Give(stack) => room.changed.insert(stack.class()),
+                Action::Take(definition, _) => room.changed.insert(definition.class),
+                _ => false,
+            };
         }
         // TODO: Only one for now, which is all that the store can change at once.
         room.contracts = room.contracts.checked_sub(contracts)?;
@@ -541,6 +548,14 @@ impl Sets<'_> {
         room.tests = room.tests.checked_sub(1)?;
         let question = test.question(self.definitions);
         let question = question.filter(|_| test.delay == 0.0)?;
+        match question {
+            // All before a question is stored in one go with what comes after it, so the server
+            // would count what the player had before.
+            Question::Owns(class, _) if room.changed.contains(&class) => return None,
+            // By the time that the player answers, it's stored.
+            Question::Wants(_) => room.changed.clear(),
+            _ => {}
+        }
         let [yes, no] = test.answers()?;
         let mut follow = |category: EmoteCategory| {
             self.reaction((category as u32, 0, test.text.clone()), room.clone())
@@ -578,6 +593,7 @@ pub(crate) fn reactions(
         tests: MAX_TESTS,
         contracts: 1,
         stamped: Vec::new(),
+        changed: BTreeSet::new(),
     };
     let mut all = Reactions::default();
     let [given, examined, used] = [
@@ -1953,6 +1969,40 @@ mod tests {
         let again = dialog.yes.test.as_ref().unwrap();
         assert_eq!(again.question, Question::Owns(TRADE_NOTE, 20));
         assert_eq!(again.no, Reaction::default());
+    }
+
+    /// The server counts what the player had before, so it would count too many or too few.
+    #[test]
+    fn an_npc_can_not_count_what_it_just_took_or_gave() {
+        let shown = (EmoteCategory::RefuseEmoteCategory, TRADE_NOTE, "");
+        let after = |before: Vec<EmoteRecord>, ask| {
+            let steps = before.into_iter().chain([ask]).map(|emote| (0.0, emote));
+            all(set(shown.clone(), steps.collect()))
+        };
+        let key = (shown.0.clone() as u32, TRADE_NOTE, String::new());
+        for change in [take(TRADE_NOTE, 2), gift(TRADE_NOTE, 2)] {
+            let count = ask_for("Has3", TRADE_NOTE, 3);
+            let same = after(vec![change.clone()], count.clone());
+            assert_eq!((same.examines, same.unusable), (vec![], vec![key.clone()]));
+            // Other items don't matter.
+            let other = after(vec![change.clone()], ask_for("Has3", WOOD_HEART, 3));
+            assert_eq!((other.examines.len(), other.unusable), (1, vec![]));
+
+            // Another question in between changes nothing, unless the player answers it: all
+            // before that is stored by then.
+            let yes = |name| (EmoteCategory::TestSuccessEmoteCategory, 0, name);
+            let between = |name, ask| {
+                all(all_of([
+                    set(shown.clone(), vec![(0.0, change.clone()), (0.0, ask)]),
+                    set(yes(name), vec![(0.0, count.clone())]),
+                ]))
+            };
+            assert_eq!(
+                between("Hearts", ask_for("Hearts", WOOD_HEART, 1)).examines,
+                []
+            );
+            assert_eq!(between("More?", ask_player("More?")).examines.len(), 1);
+        }
     }
 
     #[test]

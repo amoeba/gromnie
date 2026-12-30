@@ -530,7 +530,7 @@ one before. `category` and `action` are the numbers of `EmoteCategory` and `Emot
 in asheron-rs. These categories work so far:
 
 - 6: it gets the `item`.
-- 1: it only looks at the `item`, and the player keeps it.
+- 1: it only looks at the `item`, and the player keeps it. This goes before 6, if there are both for an item.
 - 2: a player uses it, and it's a vendor. Each row has a chance, `percent`, where 1 is always. With
   action 12, that's how often it turns to the player and says its `greeting`, which it always does without
   such a row. With action 5, it's a gesture, and the vendor makes one of them at most. The gestures can't
@@ -554,7 +554,9 @@ And these actions:
   even if it says something before. If the player has less, the NPC does nothing at all, so
   ask with 76 first.
 - 76: ask whether the player has `amount` of the item `gift`, and go on with 22 or 23. `text` can
-  be any name for the question. Like the other questions, this has to be the last step.
+  be any name for the question. Like the other questions, this has to be the last step. It can't count an
+  item that the NPC took or gave just before, unless the player answered a question since: the server
+  leaves out such a set and those that lead to it, and says so in its log (`UNUSABLE_EMOTES`).
 - 75: have the player answer `text` with yes or no, and go on with 22 or 23.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
   has to be the last step. After the name of the quest, there can be an `@` and more

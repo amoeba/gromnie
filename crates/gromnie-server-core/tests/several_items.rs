@@ -370,6 +370,32 @@ fn taking_four_apples() -> NpcRecord {
     }
 }
 
+/// As in ACE, an NPC that has both for an item only looks at it.
+#[tokio::test]
+async fn an_npc_that_looks_at_an_item_does_not_take_it() {
+    let mut npc = taking_four_apples();
+    npc.emotes.push(EmoteRecord {
+        category: EmoteCategory::RefuseEmoteCategory as u32,
+        item: APPLE,
+        step: 1,
+        action: EmoteType::TellEmoteType as u32,
+        text: "Nice.".into(),
+        ..Default::default()
+    });
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let apples = test.fill(&[NewItem::new(APPLE, 5)]).await;
+    let mut ari = test.play().await;
+    let told = tell(&mut ari, give(npc.id, apples[0], 1)).await;
+    let looks = format!("You allow {} to examine your Apple.", npc.name);
+    let expected = [
+        text(&looks),
+        Told::Refused(apples[0], WeenieError::TradeAiRefuseEmote),
+        Told::Says(npc.id, "Nice.".into()),
+    ];
+    assert_eq!(told, expected);
+    assert_eq!(test.owns().await, [(APPLE, 5)]);
+}
+
 /// The one that the NPC gets doesn't count among those that it takes then.
 #[tokio::test]
 async fn an_npc_can_take_more_of_what_it_is_given() {
