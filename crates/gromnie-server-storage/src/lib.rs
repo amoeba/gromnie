@@ -393,7 +393,8 @@ impl SqliteStore {
         let mut conn = self.lock()?;
         let transaction = conn.transaction().map_err(err)?;
         let is_pack = stack.takes_pack_slot();
-        let params = (name, stack.class(), stack.amount(), is_pack);
+        let own = stack.own_text();
+        let params = (name, stack.class(), stack.amount(), is_pack, own.as_deref());
         let given = transaction
             .query_row(&item_store::give_item("shard", "world"), params, |row| {
                 row.get(0)

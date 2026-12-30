@@ -62,7 +62,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, eleven classes of plain items, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -142,8 +142,8 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   hundreds that retail had. More keys in `own_values`.
 - **PRs:** the lists, and a Chainmail Girth with all of it: done, see [Plain items](mechanics.md#plain-items).
   Weapons (Light Crossbow, Spine Glaive, War Axe), armor and clothes (Studded Leather Girth, Chainmail
-  Leggings and Breastplate, Steel Toed Boots, Cloth Gloves, Shoes, Doublet): done as well. The Staff has to
-  wait for phase 7, as the server's only one has spells that belong to the class.
+  Leggings and Breastplate, Steel Toed Boots, Cloth Gloves, Shoes, Doublet): done as well, and the plain Staff
+  with the first PR of phase 7.
 - **Leaves out:** spells, gems on items, jewelry's use, summoning essences (they'd need pets), tableware.
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
@@ -177,8 +177,7 @@ World's number, which fits 833 uses in the captures.
   mana, and need Arcane Lore. Mana stones get their use, and scrolls come as loot.
 - **Evidence:** which spells at which tier (T), about 500 examined ones of tier 1 (C), the formulas (A). Missing: a check of
   mana, spellcraft and Arcane Lore against those.
-- **Data:** spells and mana of single items. The mana that's left is in `own_values` already
-  (`items/own.rs`).
+- **Data:** spells and mana of single items: done, in `own_values` (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
   scrolls as loot.
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).

@@ -54,7 +54,7 @@ const WAND: u32 = 12748;
 /// Hieromancer's Orb
 const ORB: u32 = 9064;
 const SEARING_ORB: u32 = 27881;
-/// The Staff of Frost, whose name is only this.
+/// Only some of these have spells, such as the Staff of Frost.
 const STAFF: u32 = 2547;
 const LEAD_SCARAB: u32 = 691;
 const COPPER_SCARAB: u32 = 686;
@@ -7118,7 +7118,7 @@ impl Mage {
         // Putting it on takes a point.
         let values = Values {
             mana: Some(mana + 1),
-            ..Values::default()
+            ..staff_of_frost()
         };
         let staff = mage.test.fill(&[special(STAFF, values)]).await[0];
         mage.ari.send(put(mage.wand, mage.me, 0)).await;
@@ -7175,6 +7175,26 @@ async fn a_staff_casts_a_spell_of_its_own() {
     };
     assert!(told.iter().any(arrives), "{told:?}");
     assert_eq!(mage.use_staff(monster.id).await, gesture);
+}
+
+#[tokio::test]
+async fn a_plain_staff_casts_nothing() {
+    let monster = far_dummy();
+    let store = MemoryStore::new().with_monsters(vec![monster.clone()]);
+    let mut mage = Mage::with(layman(), store, &[]).await;
+    let plain = Values {
+        workmanship: Some(1),
+        ..Values::default()
+    };
+    let staff = mage.test.fill(&[special(STAFF, plain)]).await[0];
+    mage.ari.send(put(mage.wand, mage.me, 0)).await;
+    mage.ari.send(wear(staff, EquipMask::WAND)).await;
+    mage.wand = staff;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let told = mage.use_staff(monster.id).await;
+    assert!(matches!(told[..], [.., Done(_)]), "{told:?}");
+    let casts = |it: &Answer| matches!(it, Gesture(..) | Turns(..) | Flies(_));
+    assert!(!told.iter().any(casts), "{told:?}");
 }
 
 /// As in ACE, War and Void Magic also get in each other's way if one of them is from a wand. The

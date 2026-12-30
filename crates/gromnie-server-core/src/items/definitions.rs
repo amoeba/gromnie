@@ -620,6 +620,7 @@ pub(crate) const STEEL_TOED_BOOTS: u32 = 7897;
 pub(crate) const CHAINMAIL_GIRTH: u32 = 415;
 pub(crate) const WAR_AXE: u32 = 31769;
 pub(crate) const LIGHT_CROSSBOW: u32 = 312;
+pub(crate) const STAFF: u32 = 2547;
 pub(crate) const SPINE_GLAIVE: u32 = 31779;
 /// What else Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
@@ -2617,40 +2618,22 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 ),
             )
         },
-        // The Staff of Frost, as someone had it in the captures. Its material and workmanship are
-        // left out, as they were different for each. How it's colored and the gesture are also
-        // in ACE World. It casts Frost Bolt I.
+        // How it's colored, its usual value and the gesture are from ACE World, and the rest is as in the
+        // captures. Some of these have spells, such as the Staff of Frost, but only as values of
+        // the single item: see `own`.
         Definition {
-            usable: Some(
-                (Usable::SOURCE_UNUSABLE
-                    | Usable::SOURCE_WIELDED
-                    | Usable::TARGET_REMOTE
-                    | Usable::TARGET_NO_APPROACH)
-                    .bits(),
-            ),
+            usable: Some(Usable::SOURCE_UNUSABLE.bits()),
             target_kind: Some(ItemType::CREATURE.bits()),
-            icon_effects: Some(IconHighlight::MAGICAL.bits()),
             scale: Some(0.8),
-            value: 1398,
+            value: 200,
             burden: 50,
             hooks: Some(HookType::WALL.bits()),
-            spell: Some(28),
             gesture: Some(Command::UseMagicStaff as u32),
-            // Aura of Hermetic Link Self III, Creature Enchantment Mastery Self II and Aura of
-            // Spirit Drinker Self II. None of them is in `spells` so far.
-            spells: Some("1477 558 3254".into()),
-            spellcraft: Some(103),
-            difficulty: Some(103),
-            max_mana: Some(521),
-            mana_rate: Some(0.025),
-            melee_defense: Some(4),
-            mana_conversion: Some(0.01),
-            description: Some("Staff of Frost".into()),
             ..colored(
                 0x1000_0154,
                 4,
                 wearable(
-                    2547,
+                    STAFF,
                     "Staff",
                     ItemType::CASTER,
                     EquipMask::WAND,
@@ -4169,7 +4152,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' plain_kinds ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' plain_kinds ') = 0) OR (name = 'treasure_weapons' AND instr(sql, ' mana_conversions ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
     )
 }
 

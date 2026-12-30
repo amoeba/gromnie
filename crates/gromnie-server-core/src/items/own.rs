@@ -5,13 +5,13 @@
 
 use std::sync::Arc;
 
-use asheron_rs::enums::MaterialType;
+use asheron_rs::enums::{IconHighlight, ItemType, MaterialType, Usable};
 
 use super::Definition;
 use super::enchanted::Enchanted;
 
-/// These values are its own. The first eight, and those of its color, replace those of its
-/// definition.
+/// These values are its own. The first eight, those of its color and those of its magic replace
+/// those of its definition.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
     pub value: Option<u32>,
@@ -47,6 +47,24 @@ pub struct Values {
     pub palette: Option<u32>,
     pub shade: Option<f32>,
     pub icon: Option<u32>,
+    /// The next two are for wands: by how many percent it raises Mana Conversion, and the number of
+    /// the spell that whoever holds it can cast with it.
+    pub mana_conversion: Option<u32>,
+    pub spell: Option<u32>,
+    /// How strong its spells are, and how much Arcane Lore they need.
+    pub spellcraft: Option<u32>,
+    pub difficulty: Option<u32>,
+    /// `SkillId`: another skill that they need, and how much of it.
+    pub magic_skill: Option<u32>,
+    pub magic_skill_level: Option<u32>,
+    /// How much mana a new one has.
+    pub max_mana: Option<u32>,
+    /// How many seconds its spells take to use up a point of mana, at least 1.
+    pub mana_time: Option<u32>,
+    /// The numbers of the spells that work while someone wears or holds it.
+    pub own_spells: Option<Vec<u16>>,
+    /// What players read about it, such as "Staff of Frost".
+    pub description: Option<Arc<str>>,
     /// The name of the player who did it last.
     pub tinkerer: Option<Arc<str>>,
     /// The spells that someone cast on it.
@@ -60,14 +78,29 @@ const BY_CLOCK: &str = "clock_spells";
 const TINKERER: &str = "tinkerer";
 const SHADE: &str = "shade";
 const TINKERED_VARIANCE: &str = "tinkered_variance";
+const OWN_SPELLS: &str = "own_spells";
+const DESCRIPTION: &str = "description";
 
 /// The bags of salvage that NPCs give are always full. They're only called this, without the
 /// number of units that all others have in their name.
 const FULL_BAG: &str = "Salvage";
 
+/// How to use a wand with a spell, as in the captures: only while holding it, and from afar.
+const ON_CREATURES: u32 = Usable::SOURCE_UNUSABLE
+    .union(Usable::SOURCE_WIELDED)
+    .union(Usable::TARGET_REMOTE)
+    .union(Usable::TARGET_NO_APPROACH)
+    .bits();
+
+/// As in `Definition::spells`
+fn numbers(spells: &[u16]) -> String {
+    let numbers: Vec<_> = spells.iter().map(u16::to_string).collect();
+    numbers.join(" ")
+}
+
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 17] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 25] {
         [
             ("value", &mut self.value),
             ("burden", &mut self.burden),
@@ -86,6 +119,14 @@ impl Values {
             ("tinkers", &mut self.tinkers),
             ("palette", &mut self.palette),
             ("icon", &mut self.icon),
+            ("mana_conversion", &mut self.mana_conversion),
+            ("spell", &mut self.spell),
+            ("spellcraft", &mut self.spellcraft),
+            ("difficulty", &mut self.difficulty),
+            ("magic_skill", &mut self.magic_skill),
+            ("magic_skill_level", &mut self.magic_skill_level),
+            ("max_mana", &mut self.max_mana),
+            ("mana_time", &mut self.mana_time),
         ]
     }
 
@@ -96,6 +137,20 @@ impl Values {
             let (name, number) = part.split_once('=')?;
             if name == TINKERER {
                 if number.is_empty() || values.tinkerer.replace(number.into()).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            if name == DESCRIPTION {
+                if number.is_empty() || values.description.replace(number.into()).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            if name == OWN_SPELLS {
+                let spells = number.split(' ').map(|it| it.parse().ok());
+                let spells = spells.collect::<Option<_>>()?;
+                if values.own_spells.replace(spells).is_some() {
                     return None;
                 }
                 continue;
@@ -126,7 +181,9 @@ impl Values {
                 return None;
             }
         }
-        Some(values)
+        let is_spell = |spell| u16::try_from(spell).is_ok();
+        let fits = values.spell.is_none_or(is_spell) && values.mana_time != Some(0);
+        fits.then_some(values)
     }
 
     fn text(mut self) -> String {
@@ -138,6 +195,12 @@ impl Values {
         }
         if let Some(variance) = self.tinkered_variance {
             there.push(format!("{TINKERED_VARIANCE}={variance}"));
+        }
+        if let Some(spells) = &self.own_spells {
+            there.push(format!("{OWN_SPELLS}={}", numbers(spells)));
+        }
+        if let Some(description) = &self.description {
+            there.push(format!("{DESCRIPTION}={description}"));
         }
         if let Some(name) = &self.tinkerer {
             there.push(format!("{TINKERER}={name}"));
@@ -158,7 +221,7 @@ impl Values {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Own {
     text: Arc<str>,
-    values: Values,
+    values: Arc<Values>,
 }
 
 impl Own {
@@ -166,13 +229,14 @@ impl Own {
     pub fn new(values: Values) -> Option<Self> {
         let text = values.clone().text();
         let own = Self::parse(&text.into())?;
-        (own.values == values).then_some(own)
+        (*own.values == values).then_some(own)
     }
 
-    pub(crate) fn parse(text: &Arc<str>) -> Option<Self> {
+    /// `None` if it makes no sense.
+    pub fn parse(text: &Arc<str>) -> Option<Self> {
         Some(Self {
             text: text.clone(),
-            values: Values::parse(text)?,
+            values: Arc::new(Values::parse(text)?),
         })
     }
 
@@ -181,9 +245,9 @@ impl Own {
         let Some(own) = Self::parse(text) else {
             return Some(text.clone());
         };
-        let mut values = own.values.clone();
+        let mut values = Values::clone(&own.values);
         change(&mut values);
-        if values == own.values {
+        if values == *own.values {
             return Some(text.clone());
         }
         Some(Self::new(values)?.text)
@@ -211,6 +275,12 @@ impl Own {
     pub(super) fn apply(&self, definition: &Definition, uses: Option<u16>) -> Option<Definition> {
         let own = &self.values;
         let hundredths = |number: Option<u32>| Some(number? as f32 / 100.0);
+        // Other things with a spell to use would teach it, or be used up.
+        let spell = own.spell.and_then(|it| it.try_into().ok());
+        let spell = spell.filter(|_| definition.kind == ItemType::CASTER.bits());
+        let is_magical = spell.is_some() || own.own_spells.is_some();
+        let glow = is_magical.then_some(IconHighlight::MAGICAL.bits());
+        let spells = own.own_spells.as_deref().map(numbers);
         let units = uses.or(definition.max_uses).unwrap_or_default();
         (definition.max_stack == 1).then(|| Definition {
             name: match own.items {
@@ -231,6 +301,27 @@ impl Own {
             palette_template: own.palette.or(definition.palette_template),
             shade: own.shade.or(definition.shade),
             icon: own.icon.unwrap_or(definition.icon),
+            mana_conversion: hundredths(own.mana_conversion).or(definition.mana_conversion),
+            usable: spell.map(|_| ON_CREATURES).or(definition.usable),
+            icon_effects: glow
+                .map(|glow| glow | definition.icon_effects.unwrap_or(0))
+                .or(definition.icon_effects),
+            spell: spell.or(definition.spell),
+            spells: spells.or_else(|| definition.spells.clone()),
+            spellcraft: own.spellcraft.or(definition.spellcraft),
+            difficulty: own.difficulty.or(definition.difficulty),
+            magic_skill: own.magic_skill.or(definition.magic_skill),
+            magic_skill_level: own.magic_skill_level.or(definition.magic_skill_level),
+            max_mana: own.max_mana.or(definition.max_mana),
+            mana_rate: own
+                .mana_time
+                .map(|it| 1.0 / it as f32)
+                .or(definition.mana_rate),
+            description: own
+                .description
+                .as_ref()
+                .map(|it| it.to_string())
+                .or_else(|| definition.description.clone()),
             ..definition.clone()
         })
     }
@@ -251,7 +342,7 @@ impl Own {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::definitions::{SPINE_GLAIVE, by_class, temporary};
+    use crate::items::definitions::{SPINE_GLAIVE, STAFF, by_class, temporary};
 
     #[test]
     fn values_are_read_as_they_were_written() {
@@ -306,6 +397,34 @@ mod tests {
     }
 
     #[test]
+    fn an_item_has_magic_of_its_own() {
+        let known = by_class(temporary());
+        let values = Values {
+            spell: Some(28),
+            spellcraft: Some(103),
+            mana_time: Some(40),
+            own_spells: Some(vec![1477, 558]),
+            description: Some("Staff of Frost".into()),
+            ..Values::default()
+        };
+        let own = Own::new(values.clone()).unwrap();
+        assert_eq!(
+            &**own.text(),
+            "spell=28;spellcraft=103;mana_time=40;own_spells=1477 558;description=Staff of Frost"
+        );
+        assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
+        let staff = own.apply(&known[&STAFF], None).unwrap();
+        assert_eq!(
+            (staff.casts_on_others(), staff.spells()),
+            (Some(28), vec![1477, 558])
+        );
+        assert_eq!(staff.mana_rate, Some(0.025));
+        // An axe can't cast, and must not teach the spell like a scroll.
+        let axe = own.apply(&known[&SPINE_GLAIVE], None).unwrap();
+        assert_eq!((axe.spell, axe.spells()), (None, vec![1477, 558]));
+    }
+
+    #[test]
     fn text_that_makes_no_sense_has_no_values() {
         for text in [
             "",
@@ -315,6 +434,12 @@ mod tests {
             "tinkers=1;tinkers=2",
             "color=1",
             "shade=NaN",
+            "spell=65536",
+            "mana_time=0",
+            "own_spells=",
+            "own_spells=1477  558",
+            "own_spells=1;own_spells=2",
+            "description=",
             "shade=1.1",
             "shade=0;shade=1",
             "tinkered_variance=1.1",

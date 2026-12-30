@@ -218,8 +218,8 @@ async fn the_operator_can_change_what_treasure_is_like() {
              INSERT INTO treasure_colors (list, material, palette, chance) VALUES ('red', 64, 14, 1.0);
              INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter) VALUES
                  (2, 415, 'steel', 'steel', 'red', '', 1.5, 0), (2, 416, 'steel', 'steel', '', 'steel', 1.5, 1);
-             INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, faster) VALUES
-                 (2, 416, 'steel', '', 'steel', '', '', 1);
+             INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, mana_conversions, faster) VALUES
+                 (2, 416, 'steel', '', 'steel', '', '', 'steel', 1);
              UPDATE treasure_weapons SET faster = 0, temporary = 0 WHERE tier = 1;
              UPDATE treasure_details SET worth = 2.5, temporary = 0 WHERE tier = 1;",
         )
@@ -257,7 +257,8 @@ async fn the_operator_can_change_what_treasure_is_like() {
         lighter: 1,
         weapon: Some(WeaponRecord {
             damages: Some(steel.clone()),
-            attacks: Some(steel),
+            attacks: Some(steel.clone()),
+            mana_conversions: Some(steel),
             faster: 1,
             ..WeaponRecord::default()
         }),
@@ -330,7 +331,7 @@ async fn treasure_that_the_server_no_longer_has_goes() {
             "INSERT INTO treasure_chances (list, result, chance, temporary) VALUES ('mundane 7', 99, 0.5, {temporary});
              INSERT INTO treasure_items (tier, kind, item, least, most, chance, temporary) VALUES (1, 14, 691, 1, 1, 0.5, {temporary});
              INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter, temporary) VALUES (1, 691, 'one', 'one', '', '', 1.0, 0, {temporary});
-             INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, faster, temporary) VALUES (1, 415, '', '', '', '', '', 1, {temporary});
+             INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, mana_conversions, faster, temporary) VALUES (1, 415, '', '', '', '', '', '', 1, {temporary});
              INSERT INTO treasure_colors (list, material, palette, chance, temporary) VALUES ('metal armor', 64, 99, 0.5, {temporary});"
         );
         world.execute_batch(&rows).unwrap();
@@ -546,6 +547,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE treasure_weapons SET attacks = NULL",
         "UPDATE treasure_weapons SET defenses = NULL",
         "UPDATE treasure_weapons SET factors = NULL",
+        "UPDATE treasure_weapons SET mana_conversions = NULL",
         "UPDATE treasure_weapons SET faster = 2",
         "UPDATE treasure_colors SET list = ''",
         "UPDATE treasure_colors SET material = -1",
