@@ -113,6 +113,19 @@ impl Clothing {
         description.with_palette(item.base_palette.unwrap_or(usual))
     }
 
+    /// The same for something with this setup that isn't an item, such as a chest. It has none of
+    /// the colors.
+    pub(crate) fn describe_setup(&self, setup: u32) -> Option<ObjDesc> {
+        let changes = self.fits.get(&setup)?;
+        let mut description = Description::default();
+        description.change(changes);
+        // Without other colors, retail named no palette.
+        Some(ObjDesc {
+            palette: None,
+            ..description.with_palette(ITEM_PALETTE)?
+        })
+    }
+
     /// `palette_set` reads one by its ID.
     pub(super) fn from_data_file(
         table: &ClothingTable,

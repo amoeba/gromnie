@@ -132,6 +132,10 @@ impl Opening {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Reached {
     pub(crate) container: u32,
+    /// Whether the world put everything there that's in it: it's the corpse of a monster, or a
+    /// chest that isn't in a house. Whoever takes a quest item from it gets a stamp. In ACE,
+    /// that's also so for the corpses of other players.
+    pub(crate) is_loot: bool,
     /// How much fits in, if the player can put something there.
     pub(crate) room: Option<Capacity>,
     /// What it is, if it's a hook, and how many more items the house can have on them.
@@ -427,6 +431,7 @@ impl Presence {
         let is_near = state.container(id)?.is_near(session.body.position(), width);
         let reached = Reached {
             container: id,
+            is_loot: state.corpses.is_of_monster(id) || state.chests.has_loot(id),
             room: state.room(id),
             hook: state
                 .hooks

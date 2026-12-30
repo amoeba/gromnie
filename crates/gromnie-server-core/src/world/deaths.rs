@@ -325,7 +325,7 @@ impl State {
     fn credit(&mut self, slayers: &[u32], quest: &Arc<KillQuest>) {
         let place = |state: &Self, id: u32| {
             let session = state.sessions.get(&id)?;
-            let has = quest.is_silent || session.quests.contains(&quest.name);
+            let has = quest.is_silent || session.quests.contains_key(&quest.name);
             has.then(|| *session.body.position())
         };
         let mut credited = BTreeSet::new();
@@ -436,25 +436,14 @@ impl World {
 }
 
 impl Presence {
-    /// These are all quests that the character has a stamp for.
-    pub(crate) fn set_quests(&self, quests: BTreeSet<String>) {
+    /// These are all stamps that the character has, by the names of their quests.
+    pub(crate) fn set_quests(&self, quests: BTreeMap<String, Stamp>) {
         let mut state = self.world();
         let session = state
             .as_mut()
             .and_then(|it| it.sessions.get_mut(&self.character));
         if let Some(session) = session {
             session.quests = quests;
-        }
-    }
-
-    /// The character has a stamp for this quest, which a kill may have begun.
-    pub(crate) fn add_quest(&self, quest: String) {
-        let mut state = self.world();
-        let session = state
-            .as_mut()
-            .and_then(|it| it.sessions.get_mut(&self.character));
-        if let Some(session) = session {
-            session.quests.insert(quest);
         }
     }
 
@@ -474,7 +463,8 @@ impl Presence {
         for quest in erased {
             session.quests.remove(quest);
         }
-        let new = new.into_iter().map(|(quest, _)| quest.to_string());
+        let new = new.into_iter();
+        let new = new.map(|(quest, stamp)| (quest.to_string(), stamp));
         session.quests.extend(new);
     }
 
@@ -687,7 +677,11 @@ mod tests {
             world.load_monsters(&store).await.unwrap();
             let players = [1, 2, 3].map(|it| enter(&world, it));
             for player in have_it {
-                players[*player as usize - 1].set_quests([quest.clone()].into());
+                let stamp = Stamp {
+                    times: 0,
+                    stamped_at: 0.0,
+                };
+                players[*player as usize - 1].set_quests([(quest.clone(), stamp)].into());
             }
             let mut state = world.lock();
             state.fellowships.found(&[1, 2], false);
@@ -718,9 +712,10 @@ mod tests {
             times: 0,
             stamped_at: 0.0,
         };
-        players[0].set_quests(["A".to_string(), "B".to_string()].into());
+        let has = |quests: [&str; 2]| BTreeMap::from(quests.map(|it| (it.to_string(), stamp)));
+        players[0].set_quests(has(["A", "B"]));
         players[0].change_quests([("C", stamp)], ["A"]);
-        assert_eq!(quests(), ["B".to_string(), "C".to_string()].into());
+        assert_eq!(quests(), has(["B", "C"]));
     }
 
     /// Neither the first one to hit it, nor the last.

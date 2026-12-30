@@ -345,10 +345,12 @@ async fn a_reward_can_erase_a_stamp() {
                 store.count_kill(id, QUEST, 9, false, NOON).await.unwrap(),
                 None
             );
-            assert_eq!(
-                store.tracked(id).await.unwrap().quests,
-                [(OTHER_QUEST.to_string(), 1)]
-            );
+            let left = store.tracked(id).await.unwrap().quests;
+            let left: Vec<_> = left
+                .iter()
+                .map(|(it, stamp)| (&**it, stamp.times))
+                .collect();
+            assert_eq!(left, [(OTHER_QUEST, 1)]);
         }
     }
 }
@@ -356,9 +358,13 @@ async fn a_reward_can_erase_a_stamp() {
 /// The same for contracts, which can come alone too.
 #[tokio::test]
 async fn contracts_come_with_the_reward_until_they_are_abandoned() {
+    let stamp = Stamp {
+        times: 1,
+        stamped_at: NOON,
+    };
     let has = |contracts: &[u32], quests: &[&str]| Tracked {
         contracts: contracts.into(),
-        quests: quests.iter().map(|quest| (quest.to_string(), 1)).collect(),
+        quests: quests.iter().map(|it| (it.to_string(), stamp)).collect(),
     };
     for store in stores() {
         let store = store.as_ref();

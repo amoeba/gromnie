@@ -572,6 +572,28 @@ async fn the_client_hears_what_is_left_of_a_gift() {
     }
 }
 
+/// Until the NPC speaks of them, given coins don't count for the client, whatever else the player
+/// does.
+#[tokio::test]
+async fn given_coins_do_not_count_before_they_are_told() {
+    let coins = |told: Vec<Told>| -> Vec<i32> {
+        let coins = told.into_iter().filter_map(|told| match told {
+            Told::Coins(coins) => Some(coins),
+            _ => None,
+        });
+        coins.collect()
+    };
+    let npc = giver();
+    let test = Test::with_npcs(vec![npc.clone()]).await;
+    let dropped = test.give(PYREAL, 7).await;
+    test.give(PYREAL, 3).await;
+    let mut ari = test.play().await;
+    assert_eq!(coins(tell(&mut ari, use_npc(&npc)).await), []);
+    assert_eq!(test.amount().await, 40, "the 30 are stored already");
+    assert_eq!(coins(tell(&mut ari, drop_item(dropped)).await), [3]);
+    assert_eq!(coins(next(&mut ari).await.1), [33]);
+}
+
 #[tokio::test]
 async fn a_gift_is_shown_even_if_the_store_fails_by_then() {
     let npc = giver();

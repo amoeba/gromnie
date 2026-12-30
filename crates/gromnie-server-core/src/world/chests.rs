@@ -125,6 +125,11 @@ impl Chests {
         }
     }
 
+    /// Whether it's a chest with something for players to take, and not one for their things.
+    pub(super) fn has_loot(&self, id: u32) -> bool {
+        self.0.contains_key(&id) && self.storage(id).is_none()
+    }
+
     /// Whether its lock lets them.
     pub(super) fn may_open(&self, now: f64, character: u32, id: u32) -> Result<(), Opening> {
         let placed = self.0.get(&id).filter(|it| it.treasure().is_some());

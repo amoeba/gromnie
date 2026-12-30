@@ -10,8 +10,9 @@
 //! kills, an NPC gives a stamp with 0 times, and each kill adds one (see `world::deaths`).
 //! The limit of such a quest is how many it asks for. Some begin with the first kill instead.
 //!
-//! TODO: undecided: other things that gave stamps or needed them, such as doors and
-//! portals.
+//! NPCs ask for them, and some portals only open for those who have one (see `portals`).
+//!
+//! TODO: undecided: other things that gave stamps or needed them, such as doors.
 
 use serde::Deserialize;
 
@@ -133,7 +134,10 @@ pub(crate) fn duration(seconds: u32) -> String {
 /// Those of Aun Akuarea have ACE's names. The first counts five Mud Golem Sludge Lords, as
 /// in the captures, where ACE has a limit of 11. The second is for having that task, and the
 /// third counts all of them, for a contract too, whose list in the client says 10.
-const TEMPORARY: [(&str, u32, u32); 11] = [
+///
+/// The last four are the Holtburg part of Regicide, with ACE World's names, waits and limits. In
+/// the captures, players were told to wait as long for the note.
+const TEMPORARY: [(&str, u32, u32); 15] = [
     (AXE_QUEST, 20 * 60 * 60, 0),
     (LETTER_QUEST, 20 * 60 * 60, 0),
     (LIFESTONE_QUEST, 0, 1),
@@ -145,6 +149,10 @@ const TEMPORARY: [(&str, u32, u32); 11] = [
     (SLUDGE_LORD_COUNTER, 0, 5),
     (SLUDGE_LORD_QUEST, 0, 1),
     (SLUDGE_LORD_TOTAL, 0, 10),
+    (NOTE_QUEST, 20 * 60 * 60, 0),
+    (TEMPLE_QUEST, 0, 1),
+    (SPHERULE_QUEST, 20 * 60 * 60, 0),
+    (HOLTBURG_QUEST, 20 * 60 * 60, 0),
 ];
 pub(crate) const AXE_QUEST: &str = "AxeBrogordQuest";
 pub(crate) const LETTER_QUEST: &str = "HoltburgNoteBrogord1204";
@@ -161,6 +169,15 @@ pub(crate) const SLUDGE_LORD_COUNTER: &str = "GolemMudSludgeLordSlayerQuest";
 pub(crate) const SLUDGE_LORD_QUEST: &str = "OnGolemMudSludgeLordSlayerQuest";
 /// How many they killed at all.
 pub(crate) const SLUDGE_LORD_TOTAL: &str = "TotalGolemMudSludgeLordDead";
+
+/// Taking A Cryptic Note from the corpse of a Hollow Minion.
+pub(crate) const NOTE_QUEST: &str = "NoteRegicideHoltburgPickUp";
+/// Giving that to Sir Rylanan, which opens the portal to the Asuger Temple.
+pub(crate) const TEMPLE_QUEST: &str = "PortalAsugerTemplePermissionGiven";
+/// Taking the Glass Spherule from the chest there.
+pub(crate) const SPHERULE_QUEST: &str = "SpheruleRegicidePickUp";
+/// Giving that to him, too.
+pub(crate) const HOLTBURG_QUEST: &str = "HoltburgComplete";
 
 fn temporary(quest: &str) -> Option<&(&str, u32, u32)> {
     TEMPORARY.iter().find(|(name, ..)| *name == quest)

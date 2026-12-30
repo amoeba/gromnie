@@ -68,7 +68,7 @@ Books are opened with
 `InventoryUseEvent` and `ItemUseDone` too, which are listed under NPCs.
 Portals use those two and the messages of Examining players as well,
 `EffectsPlayerTeleport` from Recall commands, `MovementPositionEvent`, and
-`CommunicationWeenieError` to say why they refuse someone.
+`CommunicationWeenieError` to say why they refuse someone, such as a quest that they have to do first.
 Signs, doors and houses also use those two, `ItemCreateObject`, `ItemSetState`,
 `QualitiesUpdateBool`,
 `ItemDeleteObject`, `MovementSetObjectMovement` and the messages of Examining players.

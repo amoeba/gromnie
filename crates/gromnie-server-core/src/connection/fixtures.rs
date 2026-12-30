@@ -206,6 +206,10 @@ pub(super) fn describe(
             body.motion_id = Some(DataId(fixture.motions));
             body.sound_id = Some(DataId(fixture.sounds));
             body.physics_script_id = Some(DataId(CHEST_EFFECTS));
+            if fixture.scale != 1.0 {
+                body.flags |= SCALE;
+                body.scale = Some(fixture.scale);
+            }
             desc.header |= ITEMS_CAPACITY | CONTAINERS_CAPACITY | VALUE | USE_RADIUS | BURDEN;
             desc.type_ = ItemType::CONTAINER;
             let can_open = !door.is_locked;
@@ -502,7 +506,8 @@ impl Connection {
         }
     }
 
-    /// A hook looks like what hangs there, with its colors and textures.
+    /// A hook looks like what hangs there, with its colors and textures, and some chests have
+    /// textures of their own.
     pub(super) fn describe_fixture(
         &self,
         fixture: &Fixture,
@@ -511,9 +516,10 @@ impl Connection {
         hung: &Hung,
     ) -> ItemCreateObject {
         let mut object = describe(fixture, door, tenancy, hung);
-        let look = hung
-            .stack()
-            .and_then(|it| self.world.item_look(&it.definition));
+        let look = match hung.stack() {
+            Some(it) => self.world.item_look(&it.definition),
+            None => self.world.fixture_look(fixture),
+        };
         if let Some(look) = look {
             object.object_description = look;
         }
@@ -616,12 +622,15 @@ impl Connection {
 mod tests {
     use asheron_rs::enums::GameEvent;
 
+    use std::collections::BTreeMap;
     use std::io::Cursor;
 
     use asheron_rs::readers::ACDataType;
 
     use super::*;
     use crate::items::definitions;
+    use crate::looks::clothing::Clothing;
+    use crate::looks::tables::Changes;
     use crate::ownership::{Access, OwnedHouse};
     use crate::protocol::encode_message;
     use crate::treasure::AllDetails;
@@ -635,6 +644,9 @@ mod tests {
     /// The chest in a cottage of Evensong Settlement that nobody owned, with
     /// nothing in it, from the same.
     const STORAGE: &str = "10302B7B1100000003980100180400000C00000000003D00020000000C000000000000000601B3B2993B1E424EA219438300E04208D44FBF0000000000000000277A153F04000009210000202B000034970A000200000200000000000000020000000000775300003E002000070053746F72616765000000D7258D2100020000150000001A01C8000000300000000000803F7017";
+
+    /// The Storage Chest in the Asuger Temple, locked and with the spherule in it, from the same.
+    const STORAGE_CHEST: &str = "31B0107011000602006E0A6E1E006F0A6D1E00700A6C1E016E0A6E1E016F0A6D1E01700A6C1E008F0501920583980100180400000C00000000003D00020000000C000000000000003E010B0187560B43F47D25C2000040C15A836C3F00000000000000002BEFC3BE04000009210000202B0000347C0000026666E63F01000200000000000000020000000000B10000003E0020000D0053746F72616765204368657374006138D3230002000014000000780AC8000000300000000000803F0618";
 
     /// Two altars of the same kinds as those in Hotel Swank, but somewhere else.
     const ALTARS: [&str; 2] = [
@@ -790,6 +802,46 @@ mod tests {
         let burden = &mut retail.weenie_description.burden;
         assert!(burden.take() > Some(9000));
         assert_eq!(ours.weenie_description.burden.take(), Some(9000));
+        assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
+    }
+
+    /// It's bigger than its setup, and has textures and parts of its own. Here, those come
+    /// from the client's file, which `clothing` says it has.
+    #[test]
+    fn the_storage_chest_looks_as_in_retail() {
+        let locked = Door {
+            is_locked: true,
+            ..Door::default()
+        };
+        let (mut ours, mut retail) = compare(STORAGE_CHEST, locked);
+        // The spherule's 150 were in it.
+        let burden = &mut retail.weenie_description.burden;
+        assert_eq!(burden.take(), Some(6150));
+        assert_eq!(ours.weenie_description.burden.take(), Some(6000));
+        let texture = |part, old: u32, new: u32| (part, 0x0500_0000 | old, 0x0500_0000 | new);
+        let changes = Changes {
+            textures: (0..2)
+                .flat_map(|part| {
+                    [(0xA6E, 0x1E6E), (0xA6F, 0x1E6D), (0xA70, 0x1E6C)]
+                        .map(|(old, new)| texture(part, old, new))
+                })
+                .collect(),
+            parts: vec![(0, 0x0100_058F), (1, 0x0100_0592)],
+        };
+        let clothing = Clothing {
+            fits: [(0x0200_007C, changes)].into(),
+            colors: BTreeMap::new(),
+        };
+        ours.object_description = clothing.describe_setup(0x0200_007C).unwrap();
+        // The order doesn't matter: each changes something else.
+        for looks in [&mut ours, &mut retail].map(|it| &mut it.object_description) {
+            looks
+                .tm_changes
+                .sort_by_key(|it| (it.part_index, it.old_tex_id.0));
+            looks.ap_changes.sort_by_key(|it| it.part_index);
+        }
+        // The server rounds which way something faces.
+        ours.physics_description.position = retail.physics_description.position.clone();
         assert_eq!(format!("{ours:#?}"), format!("{retail:#?}"));
     }
 

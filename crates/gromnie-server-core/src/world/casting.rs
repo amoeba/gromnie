@@ -720,6 +720,9 @@ impl Presence {
     /// (`HandleCastSpell_PortalLink` in `WorldObject_Magic.cs`), only those can tie to it who
     /// could go through it now, and not soon after a fight with another player. ACE also refuses
     /// them for a moment after they went through any portal.
+    ///
+    /// TODO: This and the next one don't check the quest of a portal. The only one that has a
+    /// quest doesn't let anyone tie to it.
     fn tie_to_portal(&self, state: &mut State, now: f64, portal: u32, which: usize) -> Landing {
         let here = state.sessions.get(&self.character);
         let here = here.map(|it| *it.body.position());

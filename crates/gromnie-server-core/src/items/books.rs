@@ -9,6 +9,7 @@ use super::starting::{
     LETTER_TO_A_GEARKNIGHT, LETTER_TO_A_SHADOW,
 };
 use super::store::{quote, table};
+use super::{CRYPTIC_NOTE, LETTER_TO_TENSHIN};
 use crate::moderation::store::Value;
 
 /// How many characters fit on a page. Retail servers told clients this about
@@ -57,7 +58,7 @@ const LETTER: [&str; 1] = [
 ];
 
 /// The books with temporary pages: their class, the author and the pages.
-const TEMPORARY: [(u32, &str, &[&str]); 8] = [
+const TEMPORARY: [(u32, &str, &[&str]); 10] = [
     (GUIDE_TO_CHAT, GUIDE_AUTHOR, &GUIDE),
     (LETTER_TO_RYNDYA, LETTER_AUTHOR, &LETTER),
     // What new characters have, also from captures. Only the one to Umbraen and Penumbraen is
@@ -102,6 +103,22 @@ const TEMPORARY: [(u32, &str, &[&str]); 8] = [
         "Primus Atamarr",
         &[
             "You have been selected for a very important task.  Of those of our people who were willing to see the truth in this world, you had the rare gifts necessary to excel outside the structure of the Houses.  Use those gifts, and the skills I have added to your core, to interact and join with the diverse peoples of this world.  Only through integration and alliance can we thrive here, where we are cut off from our world by the insane Iron Blade Primus.  Remember the honor of our people, and make them proud to call you both friend and ally.\n",
+        ],
+    ),
+    // Both of the quest Regicide, with the same words in the captures and ACE World.
+    (
+        CRYPTIC_NOTE,
+        "",
+        &[
+            "(The creases in the parchment have obscured much of the writing, but some of it is still discernible.)\n\n...the perfect place to conduct our part of the plan. Asuger Temple ... A delicious irony that it would be here, under their very noses. We are close to refining the required amount of the substance--bide your time among the town's unwitting inhabitants until you are called to transport the cargo.\n",
+        ],
+    ),
+    (
+        LETTER_TO_TENSHIN,
+        "Sir Rylanan",
+        &[
+            "Sir Tenshin,\n\nThe bearer of this message has done me a great service in Holtburg. I have recently been keeping surveillance on one of the newer citizens of this town - a \"reformed\" bandit from Marae Lassel claiming to have turned over a new leaf. It appears that this stranger is not as he claimed. A note found in his possession implied that he was employed to transport a cargo of some sort of substance being collected in the depths of Asuger Temple.\n",
+            "The adventurer you see before you penetrated the depths of the temple and found a band of Hollow Minions laboring over a strange device, collecting what looks to be concentrated portal space energy inside emulsified spherules of glass. I cannot fathom the purpose of these spherules--thinking better of performing my own analysis, I have sent the object to the Arcanum for examination. It would be best to get to the heart of this matter without delay.\n\nWith regards and congratulations for your latest promotion,\n\nRylanan\n",
         ],
     ),
 ];

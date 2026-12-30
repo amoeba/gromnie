@@ -794,5 +794,5 @@ async fn examining_a_portal_shows_what_spells_cannot_do_with_it() {
         let info: ItemSetAppraiseInfo = read(&events(&received, EXAMINED)[0]);
         seen.push(info.int_properties.unwrap().table[&PropertyInt::PortalBitmask]);
     }
-    assert_eq!(seen, [1, 1, 17, 49, 1, 1]);
+    assert_eq!(seen, [1, 1, 17, 49, 1, 1, 49, 1]);
 }

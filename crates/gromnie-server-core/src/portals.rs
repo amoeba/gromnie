@@ -14,6 +14,7 @@ use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
+use crate::stamps::{Quest, Stamp, TEMPLE_QUEST, temporary_limit, temporary_wait};
 
 /// What portals can look like. These setups are all shaped the same, and nine out
 /// of ten portals in ACE-World have one of them. The server doesn't know how to
@@ -57,6 +58,11 @@ pub struct PortalRecord {
     /// The levels that a player can have to pass. 0 for no limit.
     pub min_level: u32,
     pub max_level: u32,
+    /// Only those can pass who did this quest and can't do it again now. It can be empty.
+    pub quest: String,
+    /// The wait and limit of that quest: see `Quest`. `None` if there's no such quest.
+    pub min_delta: Option<u32>,
+    pub max_solves: Option<u32>,
     /// What it doesn't allow, as the bits of `PortalBitmask`. Clients show that. The server
     /// itself only knows `NoSummon` and `NoRecall` so far. The latter also keeps players from
     /// tying to it.
@@ -91,6 +97,7 @@ pub(crate) struct Portal {
     pub(crate) leads_to: String,
     pub(crate) min_level: u32,
     pub(crate) max_level: u32,
+    pub(crate) quest: Option<Quest>,
     pub(crate) restrictions: u32,
     pub(crate) setup: u32,
     pub(crate) destination: Position,
@@ -107,7 +114,8 @@ const GATEWAY_SETUP: u32 = 0x0200_06F4;
 const GATEWAY_USE_RADIUS: f32 = 0.75;
 
 impl PortalRecord {
-    /// `None` if clients couldn't be told about it, or it leads nowhere.
+    /// `None` if clients couldn't be told about it, it leads nowhere, or it needs an unknown
+    /// quest: everyone could pass then.
     pub(crate) fn portal(self) -> Option<Portal> {
         let to = [self.to_x, self.to_y, self.to_z];
         let destination = Position::new(self.to_cell, to, [self.to_qw, 0.0, 0.0, self.to_qz])?;
@@ -115,6 +123,14 @@ impl PortalRecord {
         let position = match self.id {
             0 => destination,
             _ => Position::new(self.cell, origin, [self.qw, 0.0, 0.0, self.qz])?,
+        };
+        let quest = match self.quest.is_empty() {
+            true => None,
+            false => Some(Quest {
+                name: self.quest,
+                wait: self.min_delta?,
+                max_solves: self.max_solves?,
+            }),
         };
         let texts = [&self.name, &self.description, &self.leads_to];
         let fits = (self.id == 0 || (FIRST_NPC_ID..=LAST_NPC_ID).contains(&self.id))
@@ -132,6 +148,7 @@ impl PortalRecord {
             leads_to: self.leads_to,
             min_level: self.min_level,
             max_level: self.max_level,
+            quest,
             restrictions: self.restrictions,
             setup: self.setup,
             destination,
@@ -163,6 +180,17 @@ impl Portal {
         }
     }
 
+    /// Whether someone with this stamp for its quest can pass now, as in ACE
+    /// (`Portal.CheckUseRequirements`): not before they did it, and not when they can do it
+    /// again.
+    ///
+    /// TODO: Those who can do it again should hear `QuestSolvedTooLongAgo` instead, as in 8
+    /// captures at other portals. With the one quest here, that can't happen.
+    pub(crate) fn is_open_to(&self, stamp: Option<Stamp>, now: f64) -> bool {
+        let quest = self.quest.as_ref();
+        quest.is_none_or(|quest| stamp.is_some() && !quest.is_open(stamp, now))
+    }
+
     /// The gateway that a spell summons to lead players where this does, from the captures.
     pub(crate) fn gateway(&self, id: u32, position: Position) -> Self {
         let place = self.destination.coordinates();
@@ -177,6 +205,7 @@ impl Portal {
             },
             min_level: self.min_level,
             max_level: self.max_level,
+            quest: self.quest.clone(),
             restrictions: self.restrictions | PortalBitmask::NoSummon as u32,
             setup: GATEWAY_SETUP,
             destination: self.destination,
@@ -269,10 +298,15 @@ fn height_in(jump: &Jump, from: &Position, [east, north]: [f64; 2]) -> Option<f6
 /// from the captures, apart from the exact places where players arrive and which way they face,
 /// which are ACE World's.
 ///
+/// Then the way into the Asuger Temple, which only opens after a part of the quest Regicide
+/// (see `npc_emotes::rylanan`), and out of it. Where they stand and what players see is from the
+/// captures. Its quest and the exact places where players arrive are from ACE World, but one
+/// capture of each journey fits.
+///
 /// The restrictions of the first four are from ACE-World.
 ///
 /// TODO: These are temporary, until there's data for all of them.
-pub fn temporary() -> [PortalRecord; 6] {
+pub fn temporary() -> [PortalRecord; 8] {
     let cave = PortalRecord {
         id: 0x7A7B_3007,
         class: 4937,
@@ -281,6 +315,9 @@ pub fn temporary() -> [PortalRecord; 6] {
         leads_to: "Cave of Alabree".into(),
         min_level: 1,
         max_level: 20,
+        quest: String::new(),
+        min_delta: None,
+        max_solves: None,
         restrictions: PortalBitmask::Unrestricted as u32,
         setup: 0x0200_05D2,
         to_cell: 0x0162_01D1,
@@ -304,7 +341,6 @@ pub fn temporary() -> [PortalRecord; 6] {
         leads_to: "Surface (41.8N, 32.0E).".into(),
         min_level: 0,
         max_level: 0,
-        restrictions: PortalBitmask::Unrestricted as u32,
         setup: 0x0200_01B3,
         to_cell: 0xA7B3_001E,
         to_x: 92.3,
@@ -318,6 +354,7 @@ pub fn temporary() -> [PortalRecord; 6] {
         z: 11.937,
         qw: -std::f32::consts::FRAC_1_SQRT_2,
         qz: -std::f32::consts::FRAC_1_SQRT_2,
+        ..cave.clone()
     };
     let no_summoning = PortalBitmask::Unrestricted as u32 | PortalBitmask::NoSummon as u32;
     let hotel = PortalRecord {
@@ -326,8 +363,6 @@ pub fn temporary() -> [PortalRecord; 6] {
         name: "Hotel Swank! Portal".into(),
         description: String::new(),
         leads_to: String::new(),
-        min_level: 0,
-        max_level: 0,
         restrictions: no_summoning,
         setup: 0x0200_01B3,
         to_cell: 0x018A_0273,
@@ -342,6 +377,7 @@ pub fn temporary() -> [PortalRecord; 6] {
         z: 94.0,
         qw: 1.0,
         qz: 0.0,
+        ..surface.clone()
     };
     let way_out = PortalRecord {
         id: 0x7018_A0F0,
@@ -403,7 +439,61 @@ pub fn temporary() -> [PortalRecord; 6] {
         restrictions: PortalBitmask::Unrestricted as u32,
         ..hotel.clone()
     };
-    [cave, surface, hotel, way_out, dungeon, out_of_dungeon]
+    let temple = PortalRecord {
+        id: 0x7A5B_7000,
+        class: 7198,
+        name: "Asuger Temple Portal".into(),
+        leads_to: "Asuger Temple Portal".into(),
+        min_level: 20,
+        quest: TEMPLE_QUEST.into(),
+        min_delta: temporary_wait(TEMPLE_QUEST),
+        max_solves: temporary_limit(TEMPLE_QUEST),
+        restrictions: no_summoning | PortalBitmask::NoRecall as u32,
+        setup: 0x0200_05D3,
+        to_cell: 0x010B_0101,
+        to_x: 0.0,
+        to_y: 0.0,
+        to_z: 0.0,
+        to_qw: -0.087156,
+        to_qz: -0.996195,
+        cell: 0xA5B7_001F,
+        x: 76.7235,
+        y: 148.413,
+        z: 99.1497,
+        qw: 0.278249,
+        qz: -0.960509,
+        ..hotel.clone()
+    };
+    let out_of_temple = PortalRecord {
+        id: 0x7010_B01C,
+        class: 7199,
+        name: "Surface Portal".into(),
+        leads_to: "Surface Portal (45.0N, 30.4E).".into(),
+        restrictions: PortalBitmask::Unrestricted as u32,
+        to_cell: 0xA5B7_001E,
+        to_x: 90.619,
+        to_y: 120.471,
+        to_z: 96.909,
+        to_qw: 0.38432,
+        to_qz: -0.9232,
+        cell: 0x010B_019E,
+        x: -0.3497,
+        y: -23.1029,
+        z: -0.063,
+        qw: 1.0,
+        qz: 0.0,
+        ..hotel.clone()
+    };
+    [
+        cave,
+        surface,
+        hotel,
+        way_out,
+        dungeon,
+        out_of_dungeon,
+        temple,
+        out_of_temple,
+    ]
 }
 
 /// Portals that stand nowhere, for gems that open gateways.
@@ -422,6 +512,9 @@ pub fn unplaced() -> [PortalRecord; 1] {
         leads_to: String::new(),
         min_level: 0,
         max_level: 0,
+        quest: String::new(),
+        min_delta: None,
+        max_solves: None,
         restrictions: PortalBitmask::Unrestricted as u32
             | PortalBitmask::NoSummon as u32
             | PortalBitmask::NoRecall as u32,
@@ -442,13 +535,14 @@ pub fn unplaced() -> [PortalRecord; 1] {
 }
 
 /// The columns of `portal_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 14] = [
+const DEFINITIONS: [(&str, Column); 15] = [
     ("class", CLASS),
     ("name", Column::Name),
     ("description", Column::Text),
     ("leads_to", Column::Text),
     ("min_level", ANY),
     ("max_level", ANY),
+    ("quest", Column::Text),
     ("restrictions", ANY),
     ("setup", ANY),
     ("to_cell", ANY),
@@ -468,11 +562,12 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let definitions = portals.iter().map(|portal| {
         let texts = [&portal.name, &portal.description, &portal.leads_to];
         format!(
-            "{}, {}, {}, {}, {}, {}, {}, {}",
+            "{}, {}, {}, {}, {}, {}, {}, {}, {}",
             portal.class,
             texts.map(|t| text(t)).join(", "),
             portal.min_level,
             portal.max_level,
+            text(&portal.quest),
             portal.restrictions,
             portal.setup,
             portal.to_cell,
@@ -506,10 +601,15 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
 }
 
 /// Selects `portal`: a `PortalRecord` as JSON. Leaves out placements of a class
-/// that has no definition. A definition without any has 0 for the ID and the place.
+/// that has no definition. A definition without any has 0 for the ID and the place. Also has
+/// the wait and limit of its quest.
 pub fn list(prefix: Option<&str>) -> String {
-    let [definitions, placements] =
-        ["portal_definitions", "portal_placements"].map(|name| table_name(prefix, name));
+    let [definitions, placements, quests] = [
+        "portal_definitions",
+        "portal_placements",
+        "quest_definitions",
+    ]
+    .map(|name| table_name(prefix, name));
     let of_placement = PLACEMENTS.iter().filter(|(name, _)| *name != "class");
     let of_placement = of_placement.map(|(name, _)| format!("'{name}', COALESCE(p.{name}, 0)"));
     let of_definition = DEFINITIONS.iter();
@@ -517,7 +617,7 @@ pub fn list(prefix: Option<&str>) -> String {
     let fields: Vec<String> = of_placement.chain(of_definition).collect();
     let fields = fields.join(", ");
     format!(
-        "SELECT json_object({fields}) AS portal FROM {definitions} d LEFT JOIN {placements} p ON p.class = d.class ORDER BY COALESCE(p.id, 0), d.class"
+        "SELECT json_object({fields}, 'min_delta', q.min_delta, 'max_solves', q.max_solves) AS portal FROM {definitions} d LEFT JOIN {placements} p ON p.class = d.class LEFT JOIN {quests} q ON q.name = d.quest ORDER BY COALESCE(p.id, 0), d.class"
     )
 }
 
@@ -564,7 +664,7 @@ mod tests {
     fn clients_are_not_told_about_portals_that_would_confuse_them() {
         let [good, ..] = temporary();
         assert!(good.clone().portal().is_some());
-        let changes: [fn(&mut PortalRecord); 14] = [
+        let changes: [fn(&mut PortalRecord); 15] = [
             |portal| portal.id = 0x5000_0001, // A player's
             |portal| portal.id = 0x7F00_0000, // For what vendors sell
             |portal| portal.id = 0x8000_0000, // An item's
@@ -579,6 +679,7 @@ mod tests {
             |portal| portal.to_cell = 0xFFFF_0001, // Off the map
             |portal| portal.to_z = f32::NAN,
             |portal| portal.to_qz = 0.5,
+            |portal| portal.quest = "Unknown".into(),
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut portal = good.clone();

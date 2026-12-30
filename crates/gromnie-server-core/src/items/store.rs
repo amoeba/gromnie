@@ -616,7 +616,7 @@ impl Items {
                 .collect(),
             quests: quests
                 .filter(|((other, _), _)| is_theirs(*other))
-                .map(|((_, quest), stamp)| (quest.clone(), stamp.times))
+                .map(|((_, quest), stamp)| (quest.clone(), *stamp))
                 .collect(),
         }
     }

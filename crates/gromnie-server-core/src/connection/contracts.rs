@@ -1,7 +1,7 @@
 //! What the client is told about contracts, using items that give one, and abandoning
 //! them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{GameEvent, PropertyInt, WeenieError};
@@ -19,6 +19,7 @@ use crate::hand_ins::HandIn;
 use crate::items::moves::Inventory;
 use crate::items::{Item, is_item_id};
 use crate::protocol;
+use crate::stamps::Stamp;
 use crate::store::StoreError;
 use crate::world::character_locks::CharacterLocks;
 
@@ -48,13 +49,14 @@ pub(super) struct UsedUp {
 }
 
 impl Connection {
-    /// Load a character's contracts. `None` if that failed.
-    pub(super) async fn load_tracker(&self, id: u32) -> Option<Tracker> {
+    /// Load a character's contracts, and their stamps by quest. `None` if that failed.
+    pub(super) async fn load_tracker(&self, id: u32) -> Option<(Tracker, BTreeMap<String, Stamp>)> {
         let loaded = async {
             let (all, problems) = self.world.contracts(&*self.store).await?;
             problems.iter().for_each(|problem| self.log(problem));
             let tracked = self.store.tracked(id).await?;
-            Ok::<_, StoreError>(Tracker::new(tracked, all))
+            let tracker = Tracker::new(&tracked, all);
+            Ok::<_, StoreError>((tracker, tracked.quests.into_iter().collect()))
         };
         let loaded = loaded.await;
         loaded

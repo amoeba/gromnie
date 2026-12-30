@@ -41,6 +41,27 @@ pub(super) fn upright(armor: [u32; 9]) -> Vec<PartRecord> {
         .collect()
 }
 
+/// Head, chest, abdomen, upper arms, lower arms, hands and tail. ACE World has other chances for
+/// the left and the right side at the lowest height. These are in the middle.
+pub(super) fn hollow_minion() -> Vec<PartRecord> {
+    let sides =
+        |number, armor, front, [high_behind, medium_behind, low_behind]: [f32; 3]| PartRecord {
+            high_behind,
+            medium_behind,
+            low_behind,
+            ..part(number, armor, front)
+        };
+    vec![
+        part(0, 130, [0.33, 0.0, 0.0]),
+        sides(1, 130, [0.44, 0.23, 0.0], [0.44, 0.17, 0.0]),
+        sides(2, 130, [0.0, 0.23, 0.15], [0.0, 0.17, 0.45]),
+        sides(3, 115, [0.23, 0.04, 0.15], [0.23, 0.03, 0.0]),
+        sides(4, 115, [0.0, 0.3, 0.35], [0.0, 0.3, 0.1]),
+        sides(5, 115, [0.0, 0.2, 0.25], [0.0, 0.2, 0.0]),
+        sides(17, 115, [0.0, 0.0, 0.1], [0.0, 0.13, 0.45]),
+    ]
+}
+
 /// Head, torso and tail
 pub(super) fn rat() -> Vec<PartRecord> {
     vec![

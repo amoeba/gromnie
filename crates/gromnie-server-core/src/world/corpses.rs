@@ -162,11 +162,15 @@ impl Corpses {
         })
     }
 
+    pub(super) fn is_of_monster(&self, id: u32) -> bool {
+        let corpse = self.get(id);
+        corpse.is_some_and(|corpse| matches!(corpse.of, Body::Monster(_)))
+    }
+
     /// Who killed the monster that this is the corpse of. Nobody shares what players leave.
     pub(super) fn killer(&self, id: u32) -> Option<u32> {
         let lying = self.all.get(&id)?;
-        let is_monster = matches!(lying.corpse.of, Body::Monster(_));
-        lying.first.filter(|_| is_monster)
+        lying.first.filter(|_| self.is_of_monster(id))
     }
 
     /// Whether this character may open the corpse, apart from what others let them.

@@ -206,6 +206,7 @@ mod tests {
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::spells::{SpellRecord, temporary as spells};
+    use crate::stamps::Stamp;
     use crate::store::{MemoryStore, Played};
     use crate::world::player_deaths::Life;
     use crate::world::{Presence, World};
@@ -498,7 +499,11 @@ mod tests {
         let store = MemoryStore::new().with_monsters(vec![mukkir]);
         world.load_monsters(&store).await.unwrap();
         let players = killers(&world);
-        players[1].set_quests([quest.clone()].into());
+        let stamp = Stamp {
+            times: 0,
+            stamped_at: 0.0,
+        };
+        players[1].set_quests([(quest.clone(), stamp)].into());
         let mut state = world.lock();
         let living = state.monsters.get_mut(id).unwrap();
         living.enchant(0.5, &destructive(), BO);

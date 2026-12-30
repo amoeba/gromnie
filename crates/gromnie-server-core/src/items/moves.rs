@@ -356,7 +356,8 @@ impl Inventory {
         });
     }
 
-    /// Stamp the character if they do something with the item on the ground.
+    /// Stamp the character if this happens, such as when they take the item of a quest off the
+    /// ground or out of a corpse or chest, or when an NPC does something for them.
     pub fn stamp_with(&mut self, change: StampChange) {
         self.stamp = Some(change);
     }

@@ -176,7 +176,7 @@ pub(crate) fn is_readable(text: &str) -> bool {
 ///
 /// Jeeves is in Hotel Swank, and everything about him is from ACE World, as no capture shows him. The
 /// client's data has another number for his room, see `fixtures`.
-pub fn temporary() -> [NpcRecord; 26] {
+pub fn temporary() -> [NpcRecord; 28] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -299,6 +299,40 @@ pub fn temporary() -> [NpcRecord; 26] {
         looks: npc_looks::aun_akuarea(),
         shop: None,
         emotes: npc_emotes::aun_akuarea(),
+    };
+    // Where the next two stand, their levels and their looks are from the captures. Their health is
+    // ACE World's.
+    let rylanan = NpcRecord {
+        id: 0x7EDE_E007,
+        class: 14413,
+        name: "Sir Rylanan".into(),
+        template: "Senior Guard".into(),
+        level: 45,
+        health: 195,
+        cell: 0xAAB3_0100,
+        x: 34.9576,
+        y: 87.9917,
+        z: 116.005,
+        qw: -0.499852,
+        qz: -0.866111,
+        looks: npc_looks::rylanan(),
+        emotes: npc_emotes::rylanan(),
+        ..alcott.clone()
+    };
+    let bandit = NpcRecord {
+        id: 0x7EDE_E008,
+        class: 14410,
+        name: "Reformed Bandit".into(),
+        template: "Guard".into(),
+        cell: 0xA4B4_0018,
+        x: 70.7892,
+        y: 188.356,
+        z: 96.005,
+        qw: 0.9897,
+        qz: 0.1433,
+        looks: npc_looks::reformed_bandit(),
+        emotes: npc_emotes::reformed_bandit(),
+        ..rylanan.clone()
     };
     let item_and_war = NpcRecord {
         id: 0x7A9B_3008,
@@ -678,6 +712,8 @@ pub fn temporary() -> [NpcRecord; 26] {
         cindrue,
         renald,
         jeeves,
+        rylanan,
+        bandit,
     ]
 }
 
@@ -845,10 +881,10 @@ mod tests {
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
         let [greeter, others @ ..] = temporary().map(|record| record.npc().unwrap());
         let here = Position::HOLTBURG;
-        // Aun Akuarea lives far away from there, and Jeeves in Hotel Swank.
+        // Aun Akuarea and the Reformed Bandit live far away from there, and Jeeves in Hotel Swank.
         for other in others
             .iter()
-            .filter(|it| ![27266, 6826].contains(&it.class))
+            .filter(|it| ![27266, 14410, 6826].contains(&it.class))
         {
             assert!(here.can_see(&other.position, false), "{}", other.name);
         }

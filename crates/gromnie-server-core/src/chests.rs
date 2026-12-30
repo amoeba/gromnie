@@ -14,8 +14,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::fixtures::FixtureRecord;
-use crate::items::NewItem;
 use crate::items::definitions::Definition;
+use crate::items::{GLASS_SPHERULE, NewItem};
 use crate::npcs::{ANY, CLASS, Column, table, table_name};
 use crate::treasure::{self, AllDetails, TreasureRecord};
 
@@ -39,6 +39,8 @@ const STORAGE: Capacity = Capacity {
 
 /// What the key for the Pathwardens' chests has to be for. It's ACE's name.
 pub(crate) const PATHWARDEN_LOCK: &str = "pathwardenchestkey";
+/// The same for the chest in the Asuger Temple.
+pub(crate) const STORAGE_LOCK: &str = "keyregicide1";
 
 /// What makes a fixture a chest, as it's stored.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -204,6 +206,19 @@ pub(crate) fn temporary() -> ChestRecord {
             one(40439), // Robe
             one(41513), // Trinket
         ],
+    }
+}
+
+/// The chest in the Asuger Temple. What's in it is from the captures, and that this is always
+/// so is ACE World's, as is how hard its lock is.
+pub(crate) fn temporary_storage() -> ChestRecord {
+    ChestRecord {
+        lock: STORAGE_LOCK.into(),
+        resistance: 9999,
+        contents: vec![ContentRecord {
+            item: GLASS_SPHERULE,
+            amount: 1,
+        }],
     }
 }
 

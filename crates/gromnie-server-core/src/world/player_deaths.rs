@@ -571,6 +571,7 @@ mod tests {
         player.look_into(0.0, corpse, vec![apple]);
         let reached = Reached {
             container: corpse,
+            is_loot: true,
             room: None,
             hook: None,
         };

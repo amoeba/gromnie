@@ -229,6 +229,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Whether vendors buy potions | Appraisals of the Stamina Potion said nothing about it, 23 of 23, but those of the four starter foci said that they can't be sold | Neither the three potions nor the foci can be sold | #479 |
 | What the scrolls of level I say | Texts of their own, with the numbers of the spell | "When learned, this spell…", with other numbers for some | #479 |
 | What Swift Killer adds, as clients are told | Points above 0: 10 at level I to 80 at level VIII. They make weapons faster all the same | Points below 0, such as -10 | #607 |
+| Experience from Sir Rylanan for the Glass Spherule | 50,000, in the captures of this quest (5 have all of it) | 5,000 | #701 |
+| Portals whose quest a player did too long ago | Only `QuestSolvedTooLongAgo`, 19 times in 8 captures | Also a text. A comment there says that it isn't from captures | `WorldObjects/Portal.cs`, `CheckUseRequirements` | #701 |
+| Heights of the portals into and out of the Asuger Temple | 99.1497, and -0.063 | 99.2244, and 0 | #701 |
 
 ## Less certain
 
