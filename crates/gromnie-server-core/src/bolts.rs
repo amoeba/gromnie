@@ -248,7 +248,7 @@ pub(crate) struct Path {
 }
 
 /// How fast something flies that gets this fast at most, and whose target is this far from
-/// its start.
+/// its start: see `Ballistics::speed_to`.
 ///
 /// The formula is in ACE's `GetProjectileSpeed` in `WorldObject_Magic.cs`, but ACE doesn't
 /// use it. In the captures, 30 bolts of level I flew at just this speed, from 2 to 70 m
@@ -275,12 +275,12 @@ impl Bolt {
         height: f32,
     ) -> Path {
         let [x, y, up] = here.offset_to(target);
-        let flat = x.hypot(y).max(0.01);
+        let flat = x.hypot(y);
         // It flies as if it came from inside the caster, and starts on that line: from their middle, or
         // from their full height for arcs.
         let inside = build.height * self.flight.from;
         let up = up + f64::from(height) * self.flight.to - inside;
-        let speed = speed(self.flight.speed, flat);
+        let speed = self.flight.speed_to(flat.max(0.01), up);
         let (sin, cos) = self.flight.angle(speed, flat, up).sin_cos();
         // The upper sphere ends as high as the caster.
         let above = inside - (build.height - build.bump);
@@ -288,8 +288,8 @@ impl Bolt {
         let along = (clear.powi(2) - (above * cos).powi(2)).max(0.0).sqrt() - above * sin;
         // It mustn't start behind the target or the caster. Nobody was that near or that thin in
         // the captures.
-        let ahead = (along * cos).clamp(0.0, flat - 0.01);
-        let start = [ahead, inside + ahead * sin / cos];
+        let along = along.clamp(0.0, (flat.hypot(up) - 0.01).max(0.0));
+        let start = [(along * cos).min(flat), inside + along * sin];
         path_from(start, here, target, height, self.flight)
     }
 
@@ -443,6 +443,23 @@ const ARC: Ballistics = Ballistics {
 };
 
 impl Ballistics {
+    /// How fast it flies to something this far away and this much higher.
+    ///
+    /// For what flies straight, the whole distance counts. That's our best fit, and not proven: 27
+    /// captured bolts had a sure target and would fly at clearly other speeds if only the way ahead
+    /// counted. 23 of them were closer to this, and so were all four within 2% of either, but these four
+    /// are from only two or three casts.
+    ///
+    /// TODO: None of them were arcs, streaks or arrows. For those that fall, only the way ahead counts
+    /// here.
+    fn speed_to(&self, flat: f64, up: f64) -> f64 {
+        let distance = match self.gravity == 0.0 {
+            true => flat.hypot(up),
+            false => flat,
+        };
+        speed(self.speed, distance)
+    }
+
     /// How far up to throw it at this speed, in radians, to hit something this far away
     /// and this much higher. There are two ways if it falls, and this is the lower one. If
     /// there's none, it gets as far as possible.
@@ -501,7 +518,7 @@ fn path_from(
     let up = up + f64::from(height) * throw.to - high;
     // It has to go somewhere.
     let flat = x.hypot(y).max(0.01);
-    let speed = speed(throw.speed, flat);
+    let speed = throw.speed_to(flat, up);
     let angle = throw.angle(speed, flat, up);
     let along = angle.cos() * speed;
     // If it starts right at the target, it flies 1 cm ahead, as the others of a volley need a direction.
@@ -831,6 +848,39 @@ mod tests {
         assert!(way.meets(&here, HUMAN, 0.0).is_some(), "{way:?}");
     }
 
+    /// At targets almost or exactly above and below: how far to the side and how much higher they
+    /// are. The bolts start clear of the caster there too, and fly as fast as at others that are as
+    /// far away.
+    #[test]
+    fn bolts_fly_as_fast_up_and_down_as_ahead() {
+        for class in [1499, 1635, 43344] {
+            let bolt = bolt(class);
+            for meters in [0.0, 0.005, 0.3, 1.0] {
+                for higher in [-20.0, -5.0, 5.0, 20.0] {
+                    let [here, mut there] = north(meters);
+                    there.origin[2] += higher;
+                    let way = bolt.path(&here, HUMAN, &there, 1.835);
+                    let about = format!("{class} {meters} {higher}: {way:?}");
+                    let [_, ahead, up] = here.offset_to(&way.start);
+                    let from_sphere = ahead.hypot(up - (HUMAN.height - HUMAN.bump));
+                    let clear = HUMAN.bump + 1.5 * bolt.radius + 0.05;
+                    assert!((from_sphere - clear).abs() < 0.001, "{from_sphere} {about}");
+                    let [x, y, up] = way.start.offset_to(&there);
+                    let far = x.hypot(y).hypot(up + 1.835 * MIDDLE);
+                    let [x, y, z] = way.velocity.map(f64::from);
+                    let fast = x.hypot(y).hypot(z);
+                    assert!((fast - speed(15.0, far)).abs() < 0.01, "{fast} {about}");
+                    assert!((way.lasts - far / fast).abs() < 0.001, "{far} {about}");
+                }
+            }
+        }
+        // It took 4.2 seconds when only the way ahead counted.
+        let [here, mut there] = north(0.3);
+        there.origin[2] += 5.0;
+        let lasts = bolt(1499).path(&here, HUMAN, &there, 1.835).lasts;
+        assert!((lasts - 0.32).abs() < 0.01, "{lasts}");
+    }
+
     /// Arcs do too, though they come from the full height.
     #[test]
     fn arcs_start_where_they_are_clear_of_the_caster() {
@@ -857,7 +907,10 @@ mod tests {
                         let way = bolt.path(&here, build, &there, 1.5);
                         let about = format!("{} {build:?} {meters} {higher}: {way:?}", bolt.class);
                         let [_, ahead, _] = here.offset_to(&way.start);
-                        assert!((0.0..=f64::from(meters)).contains(&ahead), "{about}");
+                        assert!(
+                            (0.0..=f64::from(meters) + 0.0001).contains(&ahead),
+                            "{about}"
+                        );
                         assert!(way.velocity[1] > 0.0 && way.lasts > 0.0, "{about}");
                         // Those that fall can't get to everything that's higher, or that's so near that
                         // they're slow.
