@@ -140,7 +140,8 @@ impl Magic {
             None => self.name.clone(),
         };
         let levels: u32 = spells.iter().map(|it| it.record.level).sum();
-        let worth = WORTH_OF_MANA.saturating_mul(max_mana) + WORTH_OF_LEVEL * levels;
+        let worth = WORTH_OF_MANA.saturating_mul(max_mana);
+        let worth = worth.saturating_add(WORTH_OF_LEVEL * levels);
         let numbers = spells.iter().map(|it| it.record.spell.try_into().ok());
         values.own_spells = Some(numbers.collect::<Option<_>>()?);
         values.value = values.value.map(|it| it.saturating_add(worth));
@@ -461,6 +462,31 @@ mod tests {
             }
         }
         assert_eq!(works, [35, 1612, 1613, 49, 1599, 1587]);
+    }
+
+    /// The world database can have any number there.
+    #[test]
+    fn a_spell_that_costs_too_much_mana_is_worth_the_most() {
+        let known = by_class(temporary());
+        let blood_drinker = super::spells().into_iter().find(|it| it.1.spell == 35);
+        let record = MagicRecord {
+            chance: 1.0,
+            ..blood_drinker.unwrap().1
+        };
+        let spell = SpellRecord {
+            id: 35,
+            power: 1,
+            mana: u32::MAX,
+            ..SpellRecord::default()
+        };
+        let magic = Magic::new(&[record], &known[&WAR_AXE], &[spell]).unwrap();
+        let mut values = Values {
+            value: Some(100),
+            ..Values::default()
+        };
+        magic.add(&mut values, || 0.0).unwrap();
+        assert_eq!(values.value, Some(u32::MAX));
+        assert_eq!(values.max_mana, Some(u32::MAX));
     }
 
     #[test]

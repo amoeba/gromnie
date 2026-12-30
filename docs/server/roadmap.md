@@ -50,8 +50,9 @@ type, on all nine servers, there were this many of each kind per 100 corpses:
 - **What doesn't fit:** retail's corpses had fewer items. With this type, it was always one plain item
   instead of one or two. With the Mud Golem's, it was one magic item instead of two or three. With
   these numbers, all kinds fit. An earlier count had taken tableware for weapons.
-- **What isn't confirmed:** ACE's formulas for an item's value, mana and Arcane Lore. In a quick
-  check of 80 plain weapons, only 22 had a value that ACE's could give.
+- **What isn't confirmed:** ACE's formula for an item's value. In a quick
+  check of 80 plain weapons, only 22 had a value that ACE's could give. Mana and Arcane Lore are checked for
+  tier 1, where a third of the items need less Arcane Lore: see [`ace-differences.md`](ace-differences.md).
 
 **What changed over the years (W).** The system is from before 2004 and was redone that year.
 Later, level 7 spells, tier 7 and tier 8 came. The captures are from after all of that,
@@ -68,7 +69,7 @@ so T is right only where they agree with it.
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
-| Open chests | 2 to 4 random items (78 looks, C). After someone took something, they get more, about every 10 minutes (C, A) | One in the Cave of Alabree, with random treasure of tier 1 (`chests.rs`, `world/chests.rs`) | Magic items, tier 2, more chests |
+| Open chests | 2 to 4 random items (78 looks, C). After someone took something, they get more, about every 10 minutes (C, A) | One in the Cave of Alabree, with random treasure of tier 1 (`chests.rs`, `world/chests.rs`) | More plain and magic items, tier 2, more chests |
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 508 picked, 316 failed (C) | A door and a sarcophagus in the Holtburg Dungeon, and three lockpicks (`lockpicks.rs`) | Other locks and lockpicks |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
