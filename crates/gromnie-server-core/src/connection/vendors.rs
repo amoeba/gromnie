@@ -305,6 +305,8 @@ impl Connection {
             // while it was being stored, it had worked before, and the client has to know.
             if let Some((ended, what)) = self.end_own(spell).await {
                 outputs.extend(ended);
+                // Such as their health, if they have less without those spells
+                outputs.extend(self.drain_mailbox());
                 let suffix = what.describe("dispels");
                 let text = format!("{} casts {} on you{suffix}", service.by, spell.name);
                 outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
@@ -329,6 +331,8 @@ impl Connection {
                 presence.end_service((self.now_fn)(), &service);
             }
         }
+        // The vendor stands again.
+        outputs.extend(self.drain_mailbox());
         outputs
     }
 

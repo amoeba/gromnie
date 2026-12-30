@@ -510,7 +510,7 @@ An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 `vendor_goods`, by the class of the item. `buy_rate` is how much of an item's value
 the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
 can't be less than 1. So nobody can make money by selling what they just bought.
-If the item's `kind` in `item_definitions` is 1048576, it's a service: the vendor casts its `spell` on
+If the item's `kind` in `item_definitions` is 1048576, with no other bit set, it's a service: the vendor casts its `spell` on
 whoever buys it, who gets no item. So far, that only works if the spell's `effect` in `spells` is 24.
 
 `npc_emotes` says what an NPC does, by its class, when it gets an item that it wants

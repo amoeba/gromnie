@@ -431,9 +431,9 @@ impl Definition {
 
     /// The number of the spell that using it teaches, if it's a scroll.
     pub(crate) fn teaches(&self) -> Option<u16> {
-        let casts = [ItemType::GEM, ItemType::CASTER, ItemType::SERVICE];
-        let casts = casts.map(|kind| kind.bits());
-        self.spell.filter(|_| !casts.contains(&self.kind))
+        let casts = [ItemType::GEM, ItemType::CASTER].map(|kind| kind.bits());
+        let is_scroll = !casts.contains(&self.kind) && self.kind & ItemType::SERVICE.bits() == 0;
+        self.spell.filter(|_| is_scroll)
     }
 
     /// The number of the spell that using it casts, if it's a gem.
@@ -4404,7 +4404,8 @@ mod tests {
             (service.is_service(), service.teaches())
         };
         assert_eq!(is_service(ItemType::SERVICE), (true, None));
-        assert!(!is_service(ItemType::SERVICE | ItemType::GEM).0);
+        let both = is_service(ItemType::SERVICE | ItemType::GEM);
+        assert_eq!(both, (false, None));
     }
 
     #[test]

@@ -314,6 +314,20 @@ async fn a_service_costs_as_much_if_there_is_nothing_to_dispel() {
     assert_eq!(own[own.len() - 4..], expected);
 }
 
+/// The client needn't wait for the rest of it.
+#[tokio::test]
+async fn all_that_a_service_does_is_told_at_once() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    pass(&test, 2600, [&mut ari]).await;
+    test.server.wait_millis(200);
+    let kinds = seen(&ari.woken().await);
+    assert!(
+        matches!(kinds[..], [Dispelled(_), Reads(_), Shows(..), Stands]),
+        "{kinds:?}"
+    );
+}
+
 /// The limits are ACE World's. Those of the first two are below the power of Force Armor.
 #[tokio::test]
 async fn weaker_services_end_weaker_spells() {
