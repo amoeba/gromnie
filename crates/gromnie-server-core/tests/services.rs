@@ -26,7 +26,9 @@ use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::NewItem;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
-use gromnie_server_core::store::Store;
+use gromnie_server_core::spells;
+use gromnie_server_core::store::{MemoryStore, Store};
+use std::sync::atomic::Ordering;
 
 const PYREAL: u32 = 273;
 const CINDRUE: u32 = 0x7A9B_4033;
@@ -359,6 +361,78 @@ async fn a_service_that_is_too_expensive_is_refused() {
     assert_eq!(reason, "You don't have enough pyreals.");
     let [own] = pass(&test, 4000, [&mut ari]).await;
     assert_eq!(own, []);
+}
+
+/// As in ACE, which looks at the amounts first.
+#[tokio::test]
+async fn an_invalid_amount_counts_before_the_price() {
+    let (test, mut ari) = enter(&[ARMOR], 1).await;
+    for wanted in [
+        &[(CLEANSE_ID, 2)][..],
+        // More than anyone could pay
+        &[(CLEANSE_ID, 0x00FF_FFFF)],
+        &[(CLEANSE_ID, 1), (CLEANSE_ID, 1)],
+    ] {
+        let reason = refused(&test, &mut ari, buy_from(CINDRUE, wanted)).await;
+        assert_eq!(reason, "Invalid amount");
+    }
+}
+
+/// As in ACE (`ItemsToReceive.cs`), although services weigh nothing. No capture shows it.
+#[tokio::test]
+async fn whoever_carries_too_much_cannot_buy_services() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    test.give(APPLE, 100).await;
+    let reason = refused(&test, &mut ari, buy(&[CLEANSE_ID])).await;
+    assert_eq!(reason, "You are too encumbered to buy that!");
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    assert_eq!(own, []);
+}
+
+/// The operator can have services with spells that vendors can't cast, or that don't exist.
+#[tokio::test]
+async fn services_without_a_spell_that_vendors_can_cast_are_refused() {
+    let without = || spells::temporary().into_iter().filter(|it| it.id != 1859);
+    let mut other: Vec<_> = spells::temporary().into();
+    let flame = other.iter().find(|it| it.id == 27).unwrap().effect;
+    let cleanse = other.iter_mut().find(|it| it.id == 1859).unwrap();
+    assert_eq!(cleanse.effect, 24);
+    cleanse.effect = flame;
+    for spells in [without().collect(), other] {
+        let store = MemoryStore::new().with_npcs(vec![cindrue()]);
+        let test = Test::with_store(store.with_spells(spells)).await;
+        test.fill(&[NewItem::new(PYREAL, 8100)]).await;
+        let mut ari = play(&test).await;
+        let reason = refused(&test, &mut ari, buy(&[CLEANSE_ID])).await;
+        assert_eq!(reason, "You can't buy that.");
+        let [own] = pass(&test, 4000, [&mut ari]).await;
+        assert_eq!(own, []);
+        // The others still work.
+        ari.send(buy(&[EVAPORATE_ID])).await;
+        let [own] = pass(&test, 4000, [&mut ari]).await;
+        assert!(without_times(&own).contains(&Shows(test.ari, DISPEL_ALL, 0.0)));
+    }
+}
+
+/// The vendor doesn't wait for that, but whoever paid gets the spell later.
+#[tokio::test]
+async fn a_service_that_cannot_be_stored_works_later() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    test.store.failing_stats.store(true, Ordering::Relaxed);
+    let [own] = pass(&test, 9000, [&mut ari]).await;
+    let kinds = without_times(&own);
+    assert!(kinds.contains(&Stands), "{kinds:?}");
+    let works = |it: &Seen| matches!(it, Shows(..) | Reads(_) | Dispelled(_));
+    assert!(!kinds.iter().any(works), "{kinds:?}");
+    assert_eq!(left(&test).await, [ARMOR]);
+    // It isn't tried all the time.
+    assert!(!ari.conn.wakes_in().is_some_and(|left| left.is_zero()));
+    test.store.failing_stats.store(false, Ordering::Relaxed);
+    let [own] = pass(&test, 5500, [&mut ari]).await;
+    let kinds = without_times(&own);
+    assert_eq!(kinds.iter().filter(|it| works(it)).count(), 3, "{kinds:?}");
+    assert!(left(&test).await.is_empty());
 }
 
 /// The vendor goes on with the next player.

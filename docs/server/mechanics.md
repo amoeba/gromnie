@@ -625,7 +625,9 @@ Nobody bought Evaporate, or anything of this from her. All 197 windows of hers h
   fails, which costs as much: 7 of the 8 did. Everyone near sees her and the effect.
 - **Several:** she casts one after the other, for one player or for several, and stands for 0.87 seconds after
   each spell worked. As in ACE, nobody can buy the same one twice at once. Whoever logs off, dies or is out of sight when it's their
-  turn doesn't get it, and the pyreals are gone.
+  turn doesn't get it, and the pyreals are gone. In the captures, 17 of the 742 services never came. In all of those
+  that we looked at, the player had bought something else while the vendor was still turning or casting. Here,
+  they always come.
 - **Nobody resists them,** and they work soon after a fight with another player too. None of the 8 was
   resisted. The second part is as in ACE.
 - **Afterwards,** she goes on looking to where she turned. In the captures, vendors turned back after a few

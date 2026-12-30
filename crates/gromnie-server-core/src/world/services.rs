@@ -238,6 +238,15 @@ impl Presence {
         session.map_or_else(Vec::new, |it| std::mem::take(&mut it.services))
     }
 
+    /// These couldn't be stored, so they're for later, before all that come after them.
+    pub(crate) fn keep_services(&self, services: impl Iterator<Item = Service>) {
+        if let Some(mut state) = self.world()
+            && let Some(session) = state.sessions.get_mut(&self.character)
+        {
+            session.services.splice(0..0, services);
+        }
+    }
+
     /// The player knows what the spell did, so the vendor can go on. If it did that already, this
     /// does nothing.
     pub(crate) fn end_service(&self, service: &Service) {

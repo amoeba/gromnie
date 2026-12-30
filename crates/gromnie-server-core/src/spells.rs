@@ -663,7 +663,8 @@ impl Spellbook {
 /// examples for blasts and volleys, which begin at level III. Flame Bolt, Focus Self and
 /// Imperil Other are the examples for all higher levels, and Aura of Blood Drinker Self at levels II
 /// to IV for spells on weapons. No scroll teaches Imperil Other at level VIII, see
-/// `items::definitions`. The dispels are at levels VII and VIII. The ties and recalls have no level in their names, but take
+/// `items::definitions`. The dispels are at levels VII and VIII, except for the three at the end of
+/// the list that only vendors cast. The ties and recalls have no level in their names, but take
 /// what those of level III take. Those that summon portals at levels I, II and III take what others
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,

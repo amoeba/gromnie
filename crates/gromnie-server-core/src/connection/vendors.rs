@@ -4,7 +4,9 @@
 //! WintersEbb, they sent it 243 times that asheron-rs can read.
 
 use std::io::Cursor;
+use std::iter;
 use std::sync::Arc;
+use std::time::Duration;
 
 use asheron_rs::enums::{
     ChatFragmentType, ContainerProperties, GameEvent, PropertyInt, Sound, WeenieError,
@@ -16,6 +18,8 @@ use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1, ObjectId, PackableList
 
 use super::Connection;
 use super::items::{Load, Place, container_type, describe, total_burden};
+use super::kills::RETRY_AFTER;
+use super::waking::time_left;
 use crate::items::deals::{Exchange, NoDeal, PYREAL, Unsold};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
@@ -225,7 +229,7 @@ impl Connection {
         let after = purchase.after(&inventory, &vec![0; purchase.given.len()]);
         let max_burden = self.max_burden(character_id).await;
         if total_burden(after.iter()) > max_burden.map_err(|_| Refused::Impossible)? {
-            // As in ACE
+            // As in ACE, where that's also so for services, which weigh nothing (`ItemsToReceive.cs`).
             return Err(Refused::because("You are too encumbered to buy that!"));
         }
         let stored = self.store_deal(vendor, &inventory, &mut purchase).await;
@@ -297,6 +301,10 @@ impl Connection {
     /// is told.
     pub(super) async fn receive_services(&mut self) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
+        // The store failed a moment ago.
+        if time_left(self.services_wait_until, now, RETRY_AFTER) > Duration::ZERO {
+            return Vec::new();
+        }
         let services = self.presence.as_ref().map(|it| it.take_services(now));
         let services = services.unwrap_or_default();
         if services.is_empty() {
@@ -304,9 +312,10 @@ impl Connection {
         }
         let mut outputs = self.drain_mailbox();
         let (me, _) = self.actor_identity();
-        for service in services {
+        let mut services = services.into_iter();
+        while let Some(service) = services.next() {
             let spell = &service.spell;
-            // It doesn't work if the player died or the store fails.
+            // It doesn't work if the player died.
             if let Some((ended, what)) = self.end_own(spell).await {
                 outputs.extend(ended);
                 let suffix = what.describe("dispels");
@@ -317,6 +326,13 @@ impl Connection {
                 if let Some(presence) = &self.presence {
                     presence.show_effect(script, speed);
                 }
+            } else if let Some(presence) = &self.presence
+                && !presence.has_unstored_death()
+            {
+                // The store failed. The player paid, so that's for later. The vendor goes on.
+                self.services_wait_until = now + RETRY_AFTER;
+                presence.keep_services(iter::once(service).chain(services));
+                break;
             }
             if let Some(presence) = &self.presence {
                 presence.end_service(&service);

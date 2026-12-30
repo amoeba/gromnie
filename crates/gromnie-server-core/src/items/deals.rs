@@ -171,16 +171,16 @@ impl Inventory {
         if wanted.is_empty() || wanted.iter().any(|(_, amount)| *amount == 0) {
             return Err(NoDeal::BadRequest);
         }
-        let mut total: u32 = 0;
-        for (definition, amount) in wanted {
-            let price = price(definition.value, *amount, rate).ok_or(NoDeal::TooExpensive)?;
-            total = total.checked_add(price).ok_or(NoDeal::TooExpensive)?;
-        }
         let is_service = |(definition, _): &&(Arc<Definition>, u32)| definition.is_service();
         let mut services = HashSet::new();
         let mut bought = wanted.iter().filter(is_service);
         if bought.any(|(service, amount)| *amount > 1 || !services.insert(service.class)) {
             return Err(NoDeal::TooMany);
+        }
+        let mut total: u32 = 0;
+        for (definition, amount) in wanted {
+            let price = price(definition.value, *amount, rate).ok_or(NoDeal::TooExpensive)?;
+            total = total.checked_add(price).ok_or(NoDeal::TooExpensive)?;
         }
         let goods: Vec<_> = wanted
             .iter()

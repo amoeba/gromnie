@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use super::Connection;
+use super::kills::RETRY_AFTER;
 
 impl Connection {
     /// How long until something that the character waits for is due. A host should
@@ -29,6 +30,9 @@ impl Connection {
         let bolt = bolt.map(Duration::from_secs_f64);
         let service = self.presence.as_ref().and_then(|it| it.next_service(now));
         let service = service.map(Duration::from_secs_f64);
+        // The store may have failed.
+        let service =
+            service.map(|left| left.max(time_left(self.services_wait_until, now, RETRY_AFTER)));
         let shot = self.presence.as_ref().and_then(|it| it.next_shot(now));
         let shot = shot.map(Duration::from_secs_f64);
         let view = self.presence.as_ref().and_then(|it| it.sees_more_in(now));
