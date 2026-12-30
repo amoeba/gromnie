@@ -96,7 +96,11 @@ impl State {
                 Stage::Casting(lands) if is_due(lands, now) => {
                     self.land_service(vendor, since(lands, now), now);
                 }
-                Stage::Landed(_, until, _) if is_due(until, now) => {
+                Stage::Landed(_, until, customer) if is_due(until, now) => {
+                    let mut sessions = self.sessions.values_mut();
+                    if let Some(session) = sessions.find(|it| it.customer == customer) {
+                        session.is_slow = true;
+                    }
                     self.end_service(vendor, now);
                 }
                 Stage::Resting(until) if is_due(until, now) => {
@@ -188,8 +192,9 @@ impl State {
         let Some((session, order)) = session else {
             return self.end_service(vendor, now);
         };
-        // If earlier ones still wait, the connection won't get to this one soon.
-        let is_next = session.services.is_empty();
+        // If earlier ones have to wait, the connection won't get to this one soon either.
+        let first = session.services.first();
+        let is_soon = !session.is_slow && first.is_none_or(|it| is_due(it.waits_until, now));
         let customer = session.customer;
         let service = Service {
             vendor,
@@ -203,7 +208,7 @@ impl State {
         let place = session.services.partition_point(|it| it.at <= at);
         session.services.insert(place, service);
         match self.services.0.get_mut(&vendor) {
-            Some(server) if is_next => server.stage = Stage::Landed(at, now + PATIENCE, customer),
+            Some(server) if is_soon => server.stage = Stage::Landed(at, now + PATIENCE, customer),
             _ => self.end_service(vendor, now),
         }
     }
@@ -325,6 +330,7 @@ impl Presence {
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return Vec::new();
         };
+        session.is_slow = false;
         let first = session.services.first();
         if !first.is_some_and(|first| is_due(first.waits_until, now)) {
             return Vec::new();
@@ -341,6 +347,7 @@ impl Presence {
         let Some(session) = state.sessions.get_mut(&self.character) else {
             return;
         };
+        session.is_slow = false;
         for service in &mut services {
             service.waits_until = until;
         }
@@ -359,6 +366,9 @@ impl Presence {
     /// does nothing.
     pub(crate) fn end_service(&self, now: f64, service: &Service) {
         if let Some(mut state) = self.world() {
+            if let Some(session) = state.sessions.get_mut(&self.character) {
+                session.is_slow = false;
+            }
             state.finish_service(now, service);
         }
     }
@@ -567,9 +577,8 @@ mod tests {
             }
             let now = wait_for(&world, &first, 0.0, |it| matches!(it, Stage::Landed(..)));
             assert_eq!(world.lock().sessions[&1].services.len(), 2);
-            // The second one doesn't wait, as the first one's comes before.
             let rests = |vendor| matches!(stage(&world, vendor), Some(Stage::Resting(_)));
-            assert_eq!(vendors.map(|it| rests(it)), [false, true]);
+            assert_eq!(vendors.map(|it| rests(it)), [false, false]);
             if is_lost {
                 player.log_off(now);
                 assert!(player.take_services(now).is_empty());
@@ -705,13 +714,24 @@ mod tests {
         let landed = |stage: &Stage| matches!(stage, Stage::Landed(..));
         let now = wait_for(&world, &vendor, 0.0, landed);
         let first = player.take_services(now);
+        // The vendor lost its patience once, and that's enough.
         let now = wait_for(&world, &vendor, now, |it| matches!(it, Stage::Casting(_)));
-        let now = wait_for(&world, &vendor, now, landed);
+        let now = wait_for(&world, &vendor, now, |it| !matches!(it, Stage::Casting(_)));
+        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
+        assert_eq!(world.lock().sessions[&1].services.len(), 1);
         player.keep_services(now, now + 5.0, first);
         assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
         assert_eq!(player.next_service(now), Some(5.0));
         assert!(player.take_services(now + 4.9).is_empty());
-        assert_eq!(player.take_services(now + 5.0).len(), 2);
+        let taken = player.take_services(now + 5.0);
+        assert_eq!(taken.len(), 2);
+        for service in &taken {
+            player.end_service(now + 5.0, service);
+        }
+
+        // Now that the store works again, it waits for that again.
+        order(&player, now + 5.0, &vendor, vec![SpellRecord::default()]);
+        wait_for(&world, &vendor, now + 5.0, landed);
     }
 
     /// Its connection may have the spell already, but can't tell the vendor anymore.

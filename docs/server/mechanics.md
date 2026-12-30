@@ -631,7 +631,8 @@ Nobody bought Evaporate, or anything of this from her. All 197 windows of hers h
 - **Who misses one:** whoever dies, logs off or loses the connection before the spell works, even if they're
   back by then, and whoever is out of sight when it's their turn. The pyreals are gone then, as they are if the
   server restarts before that.
-- **If the database is slow,** she waits up to 5 seconds for it before she stands. If it fails, she goes on, and
+- **If the database is slow,** she waits up to 5 seconds for it before she stands, but not again for the same
+  player until it answers. If it fails, she goes on, and
   the spell is tried again every 5 seconds. Whoever dies, logs off or loses the connection between two tries
   misses it too. If that happens during a try that succeeds, the spell counts.
 - **Nobody resists them,** and they work soon after a fight with another player too. None of the 8 was

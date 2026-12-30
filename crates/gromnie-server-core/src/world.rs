@@ -515,6 +515,9 @@ struct Session {
     /// Tells what the player paid vendors for in this life and session from what was before. It's
     /// another one after they die or start to log off, and unlike all others.
     customer: u64,
+    /// Whether a vendor lost its patience with the connection, which hasn't come back to `services`
+    /// since. Then no vendor waits for it.
+    is_slow: bool,
     /// The curses that the player threw and that hit, which its connection hasn't seen to yet.
     landed_curses: Vec<flights::LandedCurse>,
     /// The school of the last spell that worked, and when it did.
@@ -917,6 +920,7 @@ impl World {
                 left_magic: false,
                 services: Vec::new(),
                 customer: token,
+                is_slow: false,
                 landed_curses: Vec::new(),
                 last_school: None,
                 attack: None,

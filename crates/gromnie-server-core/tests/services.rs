@@ -269,7 +269,7 @@ async fn a_vendor_casts_what_a_player_pays_for() {
 #[tokio::test]
 async fn two_vendors_can_serve_a_player_at_once() {
     let other = NpcRecord {
-        id: CINDRUE + 1,
+        id: CINDRUE - 1,
         name: "Someone Else".into(),
         ..cindrue()
     };
@@ -279,10 +279,9 @@ async fn two_vendors_can_serve_a_player_at_once() {
     let stats = afflicted(CharacterStats::new(), &spells);
     test.store.inner.save_stats(test.ari, &stats).await.unwrap();
     let mut ari = play(&test).await;
-    ari.send(buy(&[EVAPORATE_ID])).await;
-    // What they sell has other IDs, after those of Cindrue's four things.
-    let cleanse = CLEANSE_ID + 4;
-    ari.send(buy_from(CINDRUE + 1, &[(cleanse, 1)])).await;
+    ari.send(buy_from(CINDRUE - 1, &[(EVAPORATE_ID, 1)])).await;
+    // Here, what Cindrue sells has other IDs, after those of the other vendor's four things.
+    ari.send(buy(&[CLEANSE_ID + 4])).await;
     assert_eq!(test.has().await, []);
     // They land at the same time, so sooner than one vendor could cast both.
     let [own] = pass(&test, 3000, [&mut ari]).await;
@@ -291,10 +290,18 @@ async fn two_vendors_can_serve_a_player_at_once() {
         _ => None,
     });
     let expected = [
-        "Archmage Cindrue casts Evaporate All Magic Other on you and dispels: Armor Self I.",
-        "Someone Else casts Cleanse All Magic Other on you and dispels: Force Armor.",
+        "Someone Else casts Evaporate All Magic Other on you and dispels: Armor Self I.",
+        "Archmage Cindrue casts Cleanse All Magic Other on you and dispels: Force Armor.",
     ];
     assert_eq!(texts.collect::<Vec<_>>(), expected);
+    // Cindrue's comes second. She only stands after that, too.
+    let shows = Shows(test.ari, DISPEL_ALL, 0.4);
+    let kinds = without_times(&own);
+    let place = |one: &Seen| kinds.iter().position(|it| it == one);
+    assert!(
+        place(&shows).is_some() && place(&shows) < place(&Stands),
+        "{own:?}"
+    );
     assert!(left(&test).await.is_empty());
 }
 
