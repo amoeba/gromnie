@@ -321,7 +321,11 @@ impl Connection {
                 if let Some(presence) = &self.presence {
                     presence.show_effect(script, speed);
                 }
-            } else if let Some(presence) = &self.presence {
+            } else {
+                // If someone else plays the character now, the vendor sees that.
+                let Some(presence) = &self.presence else {
+                    break;
+                };
                 // The store failed, now or for an earlier death. The player paid, so that's for
                 // later, unless they just died. The vendor goes on.
                 let now = (self.now_fn)();

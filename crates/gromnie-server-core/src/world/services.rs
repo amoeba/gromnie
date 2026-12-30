@@ -41,9 +41,9 @@ enum Stage {
     Turning(f64),
     /// The spell works then.
     Casting(f64),
-    /// The spell worked at the first time. The player's connection stores that, but the vendor
-    /// goes on at the second one in any case.
-    Landed(f64, f64),
+    /// The spell worked at the first time. The connection of the session with this token stores
+    /// that, but the vendor goes on at the second one in any case.
+    Landed(f64, f64, u64),
     /// It's done with that order, and takes the next one then.
     Resting(f64),
 }
@@ -91,13 +91,21 @@ impl State {
                 Stage::Casting(lands) if is_due(lands, now) => {
                     self.land_service(vendor, since(lands, now), now);
                 }
-                Stage::Landed(_, until) if is_due(until, now) => self.end_service(vendor, now),
+                Stage::Landed(_, until, token) if is_due(until, now) || !self.is_here(token) => {
+                    self.end_service(vendor, now);
+                }
                 Stage::Resting(until) if is_due(until, now) => {
                     self.next_service(vendor, since(until, now));
                 }
                 _ => return,
             }
         }
+    }
+
+    /// Whether this session goes on. If not, its connection may not store anything anymore.
+    fn is_here(&self, token: u64) -> bool {
+        let mut sessions = self.sessions.values();
+        sessions.any(|session| session.token == token && session.leaves_at.is_none())
     }
 
     /// Whether a spell of this NPC reaches the player.
@@ -173,25 +181,26 @@ impl State {
         let Some(server) = self.services.0.get_mut(&vendor) else {
             return;
         };
-        server.stage = Stage::Landed(at, now + PATIENCE);
         let npc = server.npc.clone();
         let order = server.orders.pop_front();
         let order = order.filter(|order| self.is_served_by(&npc, order.buyer));
         let session = order.and_then(|order| Some((self.sessions.get_mut(&order.buyer)?, order)));
-        let mut is_done = true;
-        if let Some((session, order)) = session {
-            // If earlier ones still wait, the connection won't get to this one soon.
-            is_done = !session.services.is_empty();
-            session.services.push(Service {
-                vendor,
-                at,
-                waits_until: at,
-                by: npc.name.clone(),
-                spell: order.spell,
-            });
-        }
-        if is_done {
-            self.end_service(vendor, now);
+        let Some((session, order)) = session else {
+            return self.end_service(vendor, now);
+        };
+        // If earlier ones still wait, the connection won't get to this one soon.
+        let is_next = session.services.is_empty();
+        let token = session.token;
+        session.services.push(Service {
+            vendor,
+            at,
+            waits_until: at,
+            by: npc.name.clone(),
+            spell: order.spell,
+        });
+        match self.services.0.get_mut(&vendor) {
+            Some(server) if is_next => server.stage = Stage::Landed(at, now + PATIENCE, token),
+            _ => self.end_service(vendor, now),
         }
     }
 
@@ -223,7 +232,7 @@ impl State {
     /// The vendor can go on after this one, if it didn't do that already.
     fn finish_service(&mut self, now: f64, service: &Service) {
         let server = self.services.0.get(&service.vendor);
-        if let Some(Stage::Landed(at, _)) = server.map(|it| it.stage)
+        if let Some(Stage::Landed(at, ..)) = server.map(|it| it.stage)
             && at == service.at
         {
             self.end_service(service.vendor, now);
@@ -288,7 +297,7 @@ impl Presence {
     }
 
     /// These couldn't be stored, so they wait until then, and so do all that come after them. Not
-    /// if the player died meanwhile. The vendors go on in any case.
+    /// if the player died meanwhile. The vendors go on.
     pub(crate) fn keep_services(&self, now: f64, until: f64, mut services: Vec<Service>) {
         let Some(mut state) = self.world() else {
             return;
@@ -512,5 +521,35 @@ mod tests {
         assert_eq!(player.next_service(now), Some(5.0));
         assert!(player.take_services(now + 4.9).is_empty());
         assert_eq!(player.take_services(now + 5.0).len(), 2);
+    }
+
+    /// Its connection may have the spell already, but can't tell the vendor anymore.
+    #[test]
+    fn a_vendor_does_not_wait_for_someone_who_is_gone() {
+        let is_landed = |it: &Stage| matches!(it, Stage::Landed(..));
+        for (is_taken, comes_back) in [(false, false), (false, true), (true, false), (true, true)] {
+            let world = Arc::new(World::new());
+            let vendor = vendor();
+            let player = enter(&world, 1);
+            player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+            let now = wait_for(&world, &vendor, 0.0, is_landed);
+            if is_taken {
+                assert_eq!(player.take_services(now).len(), 1);
+            }
+            world.expire(now + 0.1);
+            assert!(stage(&world, &vendor).as_ref().is_some_and(is_landed));
+            let other = match comes_back {
+                // On another connection, which takes the place of the first
+                true => Some(enter(&world, 1)),
+                false => {
+                    player.log_off(now + 0.1);
+                    None
+                }
+            };
+            world.expire(now + 0.2);
+            let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(_)));
+            assert!(rests, "{is_taken} {comes_back}");
+            drop(other);
+        }
     }
 }
