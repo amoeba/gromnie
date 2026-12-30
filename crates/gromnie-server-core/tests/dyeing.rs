@@ -203,7 +203,7 @@ async fn failing_botches_the_color_and_damages_the_armor() {
         let second = told(&dye(&mut ari, pot, girth).await);
         if [&first, &second]
             .iter()
-            .any(|it| it[0] == Told::ColorIs(girth, BLUE))
+            .any(|it| it.contains(&Told::ColorIs(girth, BLUE)))
         {
             continue;
         }

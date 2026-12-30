@@ -949,8 +949,8 @@ before anything is used up, and the server's log says why.
 their texts, both dyes' colors, and that a failure takes 20 armor level and gives that other color. That the
 target isn't dyeable was there once. **Only from ACE World:** Jeeves with his place, looks, words and
 prices, which armor can be dyed, the difficulty, how many pots are in a stack, and the description of the
-Hennacin pot, which nobody examined in the captures. In retail, Jeeves had about 200 more wares there. ACE World also
-has him buy for twice the value, which we take for a mistake. **Our own choice:** what happens without
+Hennacin pot, which nobody examined in the captures. There, Jeeves has about 200 more
+wares, and also buys for twice the value, which we take for a mistake. **Our own choice:** what happens without
 room, that worn armor can be dyed as other crafting works with it too, and that the armor level doesn't
 get below 0.
 
