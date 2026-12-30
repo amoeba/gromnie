@@ -76,7 +76,7 @@ so T is right only where they agree with it.
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | Level, a skill with or without spells, or an attribute, for four items (`items/requirements.rs`) | Values of their own for each item |
 | Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same | Mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
-| Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`) | Other materials |
+| Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`). Tinkering also takes granite (`tinkering.rs`), which no loot is made of | Other materials |
 
 The messages for opening, looking and taking are all there, and so are those about items' mana.
 

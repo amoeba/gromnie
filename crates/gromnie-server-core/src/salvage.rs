@@ -18,6 +18,9 @@ pub(crate) const UST: u32 = 20646;
 pub(crate) const STEEL_BAG: u32 = 20993;
 pub(crate) const PINE_BAG: u32 = 20990;
 
+/// A full bag that Pathwardens gave, with values of its own that are always the same.
+pub(crate) const FULL_GRANITE_BAG: u32 = 33620;
+
 /// The most that a bag is worth, as in ACE and GDLE.
 const MAX_VALUE: u32 = 75_000;
 

@@ -36,7 +36,7 @@ use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{
     Damage, PUNCHES, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE, THRUSTS, THRUSTS_AND_SLASHES,
 };
-use crate::salvage::{PINE_BAG, STEEL_BAG, UST};
+use crate::salvage::{FULL_GRANITE_BAG, PINE_BAG, STEEL_BAG, UST};
 use crate::skills::{ONE_HANDED, TWO_HANDED};
 use crate::spells::LAST_EFFECT;
 use crate::stamps;
@@ -2299,6 +2299,19 @@ pub(crate) fn temporary() -> Vec<Definition> {
             ),
             ..colored(0x1000_03CE, 8, food(PINE_BAG, "Salvaged Pine", None, 0x26C1, 0x0200_0181))
         }),
+        // Retail's wasn't bonded, but it is in ACE World.
+        Definition {
+            value: 10,
+            bonded: None,
+            target_kind: Some((ItemType::MELEE_WEAPON | ItemType::MISSILE_WEAPON).bits()),
+            use_text: Some("Apply this material to a treasure-generated weapon to improve the weapon's variance by 20%.".into()),
+            description: Some("A bag of granite material salvaged from old items.".into()),
+            ..salvage(colored(
+                0x1000_058A,
+                14,
+                food(FULL_GRANITE_BAG, "Salvage", None, 0x361E, 0x0200_0181),
+            ))
+        },
         // ACE World says that the bow weighs 400, and that it doesn't change the damage of its
         // arrows. What an arrow does is from there too.
         Definition {

@@ -10,7 +10,7 @@ use asheron_rs::enums::MaterialType;
 use super::Definition;
 use super::enchanted::Enchanted;
 
-/// These values are its own. The first seven, and those of its color, replace those of its
+/// These values are its own. The first eight, and those of its color, replace those of its
 /// definition.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
@@ -21,6 +21,9 @@ pub struct Values {
     /// The next two are in hundredths.
     pub damage_variance: Option<u32>,
     pub damage_factor: Option<u32>,
+    /// From 0 to 1, and instead of `damage_variance`: what granite made of it doesn't fit in
+    /// hundredths.
+    pub tinkered_variance: Option<f32>,
     pub weapon_time: Option<u32>,
     /// By how many percent it raises Melee Defense in the hand of whoever fights with it.
     pub melee_defense: Option<u32>,
@@ -56,6 +59,11 @@ const CARRIED: &str = "spells";
 const BY_CLOCK: &str = "clock_spells";
 const TINKERER: &str = "tinkerer";
 const SHADE: &str = "shade";
+const TINKERED_VARIANCE: &str = "tinkered_variance";
+
+/// The bags of salvage that NPCs give are always full. They're only called this, without the
+/// number of units that all others have in their name.
+const FULL_BAG: &str = "Salvage";
 
 impl Values {
     /// Each number with the name that it has in the text.
@@ -99,10 +107,15 @@ impl Values {
                 }
                 continue;
             }
-            if name == SHADE {
-                let shade = number.parse().ok();
-                let shade = shade.filter(|shade| (0.0..=1.0).contains(shade))?;
-                if values.shade.replace(shade).is_some() {
+            let share = match name {
+                SHADE => Some(&mut values.shade),
+                TINKERED_VARIANCE => Some(&mut values.tinkered_variance),
+                _ => None,
+            };
+            if let Some(share) = share {
+                let number = number.parse().ok();
+                let number = number.filter(|number| (0.0..=1.0).contains(number))?;
+                if share.replace(number).is_some() {
                     return None;
                 }
                 continue;
@@ -122,6 +135,9 @@ impl Values {
         let mut there: Vec<_> = there.collect();
         if let Some(shade) = self.shade {
             there.push(format!("{SHADE}={shade}"));
+        }
+        if let Some(variance) = self.tinkered_variance {
+            there.push(format!("{TINKERED_VARIANCE}={variance}"));
         }
         if let Some(name) = &self.tinkerer {
             there.push(format!("{TINKERER}={name}"));
@@ -199,14 +215,17 @@ impl Own {
         (definition.max_stack == 1).then(|| Definition {
             name: match own.items {
                 // As in retail, whatever the material is
-                Some(_) => format!("Salvage ({units})"),
-                None => definition.name.clone(),
+                Some(_) if definition.name != FULL_BAG => format!("Salvage ({units})"),
+                _ => definition.name.clone(),
             },
             value: own.value.unwrap_or(definition.value),
             burden: Self::burden_of(Some(self), definition),
             armor: own.armor.or(definition.armor),
             damage: own.damage.or(definition.damage),
-            damage_variance: hundredths(own.damage_variance).or(definition.damage_variance),
+            damage_variance: own
+                .tinkered_variance
+                .or(hundredths(own.damage_variance))
+                .or(definition.damage_variance),
             damage_factor: hundredths(own.damage_factor).or(definition.damage_factor),
             weapon_time: own.weapon_time.or(definition.weapon_time),
             palette_template: own.palette.or(definition.palette_template),
@@ -275,6 +294,12 @@ mod tests {
         let better = own.apply(&usual, None).unwrap();
         let expected = (Some(18), (Some(0.63), Some(2.2)), Some(33));
         assert_eq!(numbers(&better), expected);
+        // It stays the same however often that's done, such as when its spells change.
+        let tinkered = Own::parse(&"damage_variance=93;tinkered_variance=0.744".into()).unwrap();
+        let once = tinkered.apply(&usual, None).unwrap();
+        assert_eq!(once.damage_variance, Some(0.744));
+        let twice = tinkered.apply(&once, None).unwrap();
+        assert_eq!(twice.damage_variance, Some(0.744));
         let other = Own::parse(&"value=1".into()).unwrap();
         let same = other.apply(&usual, None).unwrap();
         assert_eq!(numbers(&same), numbers(&usual));
@@ -292,6 +317,8 @@ mod tests {
             "shade=NaN",
             "shade=1.1",
             "shade=0;shade=1",
+            "tinkered_variance=1.1",
+            "tinkered_variance=0;tinkered_variance=1",
             "spells=",
             "clock_spells=51,160,1,7,1800,900,36868,28",
             "spells=51,160,1,7,1800,900,36868,28,NaN",
