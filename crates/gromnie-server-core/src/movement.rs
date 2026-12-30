@@ -143,6 +143,12 @@ pub struct Position {
     pub(crate) heading: [f32; 2],
 }
 
+/// The outdoor cell at this place in the landblock of `cell`.
+fn outdoor_cell(cell: u32, [x, y, _]: [f32; 3]) -> u32 {
+    let index = |v: f32| ((v / CELL_SIZE) as u32).min(7);
+    cell & 0xFFFF_0000 | (index(x) * 8 + index(y) + 1)
+}
+
 impl Position {
     /// A place for tests, where nearly every character starts.
     #[cfg(test)]
@@ -165,8 +171,7 @@ impl Position {
                 if !(block.contains(&x) && block.contains(&y)) {
                     return None;
                 }
-                let index = |v: f32| ((v / CELL_SIZE) as u32).min(7);
-                cell & 0xFFFF_0000 | (index(x) * 8 + index(y) + 1)
+                outdoor_cell(cell, origin)
             }
             0x100..=0xFFFD if x.abs().max(y.abs()) <= MAX_INDOOR_OFFSET => cell,
             _ => return None,
@@ -222,6 +227,11 @@ impl Position {
 
     pub(crate) fn is_indoors(&self) -> bool {
         self.cell & 0xFFFF >= 0x100
+    }
+
+    /// The cell of the same place outdoors, as if there were no building.
+    pub(crate) fn outdoor_cell(&self) -> u32 {
+        outdoor_cell(self.cell, self.origin)
     }
 
     /// The landblock as one number, and the cell in it. Indoors, that's a room.
@@ -1737,6 +1747,21 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    /// These are three of the villas in the captures. The places of their crystals are from ACE World.
+    #[test]
+    fn a_house_is_in_a_cell_outdoors_too() {
+        for (block, [x, y], expected) in [
+            (0x40BF_0000, [145.426, 88.4125], 0x40BF_0034),
+            (0xD6BA_0000, [149.146, 96.5527], 0xD6BA_0035),
+            (0x912A_0000, [167.473, 149.321], 0x912A_0037),
+        ] {
+            let room = Position::new(block | 0x100, [x, y, 8.0], [1.0, 0.0, 0.0, 0.0]).unwrap();
+            assert_eq!(room.outdoor_cell(), expected);
+        }
+        let corner = Position::new(0x40BF_0040, [192.0, 192.0, 8.0], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(corner.unwrap().outdoor_cell(), 0x40BF_0040);
     }
 
     /// The body of a character whose client has loaded the world.

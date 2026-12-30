@@ -695,6 +695,8 @@ Players can own the 8 cottages of Evensong Settlement:
   house happens completely or not at all, so two players can't buy the same one.
   Retail also took trade notes, which this server doesn't have. Only the operator can
   hand out Writs so far.
+- **Houses for sale:** `@hslist cottage`, and the same for villas, mansions and apartments, says how many of
+  them nobody owns, and where on the map they are. Only the cottages can be more than 0 here.
 - **Owner:** everyone sees whose cottage it is by its crystal, which sparkles and has
   the owner's name. As in retail, those who are near already only see the new name
   once they come back.
