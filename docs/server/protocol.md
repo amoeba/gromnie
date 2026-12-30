@@ -225,9 +225,9 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Experience for using skills | S2C | `QualitiesPrivateUpdateSkill` |
-| Signs, doors and houses | Action | `HouseQueryHouse`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList`, `HouseSetHooksVisibility` |
+| Signs, doors and houses | Action | `HouseQueryHouse`, `HouseListAvailableHouses`, `HouseBuyHouse`, `HouseRentHouse`, `HouseAbandonHouse`, `HouseQueryLord`, `HouseAddPermanentGuest`, `HouseRemovePermanentGuest`, `HouseRemoveAllPermanentGuests`, `HouseChangeStoragePermission`, `HouseAddAllStoragePermission`, `HouseRemoveAllStoragePermission`, `HouseSetOpenHouseStatus`, `HouseBootSpecificHouseGuest`, `HouseBootEveryone`, `HouseRequestFullGuestList`, `HouseSetHooksVisibility` |
 | Signs, doors and houses | S2C | `HouseUpdateRestrictions`, `QualitiesUpdateString`, `ItemUpdateObject` |
-| Signs, doors and houses | Event | `HouseHouseProfile`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime`, `HouseUpdateHAR` |
+| Signs, doors and houses | Event | `HouseHouseProfile`, `HouseAvailableHouses`, `HouseHouseStatus`, `HouseHouseData`, `HouseHouseTransaction`, `HouseUpdateRentPayment`, `HouseUpdateRentTime`, `HouseUpdateHAR` |
 | Recall commands | Action | `CharacterTeleToLifestone`, `CharacterTeleToMarketplace`, `CharacterTeleToPKArena`, `CharacterTeleToPKLArena`, `HouseTeleToHouse`, `HouseTeleToMansion` |
 | Recall commands | S2C | `EffectsPlayerTeleport` |
 | Teleport and training effects | S2C | `ItemSetState`, `EffectsSoundEvent`, `EffectsPlayScriptType` |
@@ -275,8 +275,6 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
 | Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
-| Housing | Action | `HouseListAvailableHouses` |
-| Housing | Event | `HouseAvailableHouses` |
 
 ## Undecided
 

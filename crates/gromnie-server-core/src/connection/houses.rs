@@ -12,16 +12,18 @@ use asheron_rs::enums::{
     ChatFragmentType, GameEvent, PropertyInstanceId, PropertyInt, PropertyString, S2CMessage,
     WeenieError, WeenieErrorWithString,
 };
-use asheron_rs::gameactions::{HouseBuyHouse, HouseQueryLord, HouseRentHouse};
+use asheron_rs::gameactions::{
+    HouseBuyHouse, HouseListAvailableHouses, HouseQueryLord, HouseRentHouse,
+};
 use asheron_rs::gameevents::{
-    HouseHouseData, HouseHouseStatus, HouseHouseTransaction, HouseUpdateRentPayment,
-    HouseUpdateRentTime,
+    HouseAvailableHouses, HouseHouseData, HouseHouseStatus, HouseHouseTransaction,
+    HouseUpdateRentPayment, HouseUpdateRentTime,
 };
 use asheron_rs::messages::s2c::{
     HouseUpdateRestrictions, QualitiesUpdateInstanceId, QualitiesUpdateString,
 };
 use asheron_rs::readers::ACDataType;
-use asheron_rs::types::{HouseData, ObjectId};
+use asheron_rs::types::{HouseData, ObjectId, PackableList};
 
 use super::Connection;
 use super::examine::int;
@@ -459,6 +461,29 @@ impl Connection {
             Some((crystal, Kind::Crystal(offer))) => self.build_house_profile(crystal, offer),
             _ => Vec::new(),
         }
+    }
+
+    /// Answer which houses of a kind nobody owns. The client shows how many there are, and where they
+    /// are on the map, apart from apartments.
+    ///
+    /// TODO: The client says that it only shows the first 400 if there are more. No capture has
+    /// that many, and neither does this server.
+    pub(super) async fn handle_list_houses(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
+        let mut request = Cursor::new(action_data);
+        let Ok(HouseListAvailableHouses { type_ }) = HouseListAvailableHouses::read(&mut request)
+        else {
+            return Vec::new();
+        };
+        self.settle_rents().await;
+        let list = self.world.free_houses(&type_);
+        let count = list.len() as u32;
+        let payload = protocol::encode_message(&HouseAvailableHouses {
+            type_,
+            houses: PackableList { count, list },
+            num_houses: count as i32,
+        });
+        let (id, _) = self.actor_identity();
+        self.build_ordered_game_event(id, GameEvent::HouseAvailableHouses as u32, &payload)
     }
 
     /// Tell the client that its character had to leave a house, or came back after dying.

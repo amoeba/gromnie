@@ -1,7 +1,9 @@
 //! Who owns which house, as players see it, and when its rent is due.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+
+use asheron_rs::enums::HouseType;
 
 use super::{News, State, World};
 use crate::fixtures::Kind;
@@ -183,6 +185,19 @@ impl World {
         let state = self.lock();
         let mut homes = state.homes.all();
         homes.find(|it| it.house.account == account).cloned()
+    }
+
+    /// Where the houses of this kind are that nobody owns: the cell of each crystal, but outdoors, in
+    /// the order of the houses' numbers. All 20 lists in the captures were like that.
+    pub(crate) fn free_houses(&self, kind: &HouseType) -> Vec<u32> {
+        let state = self.lock();
+        let offers = self.offers().filter(|(offer, _)| {
+            offer.kind == *kind && state.homes.get(Some(offer.number)).home.is_none()
+        });
+        let free: BTreeMap<u32, u32> = offers
+            .map(|(offer, position)| (offer.number, position.outdoor_cell()))
+            .collect();
+        free.into_values().collect()
     }
 
     /// Who owns this house.

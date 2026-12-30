@@ -165,6 +165,7 @@ pub const GAME_ACTION_CHARACTER_TELE_TO_PKL_ARENA: u32 = action_opcode!(Characte
 pub const GAME_ACTION_CHARACTER_TELE_TO_PK_ARENA: u32 = action_opcode!(CharacterTeleToPKArena);
 pub const GAME_ACTION_CHARACTER_TELE_TO_LIFESTONE: u32 = action_opcode!(CharacterTeleToLifestone);
 pub const GAME_ACTION_HOUSE_QUERY_HOUSE: u32 = action_opcode!(HouseQueryHouse);
+pub const GAME_ACTION_HOUSE_LIST_AVAILABLE: u32 = action_opcode!(HouseListAvailableHouses);
 pub const GAME_ACTION_HOUSE_BUY_HOUSE: u32 = action_opcode!(HouseBuyHouse);
 pub const GAME_ACTION_HOUSE_RENT_HOUSE: u32 = action_opcode!(HouseRentHouse);
 pub const GAME_ACTION_HOUSE_ABANDON_HOUSE: u32 = action_opcode!(HouseAbandonHouse);

@@ -14,7 +14,7 @@ use super::view::{Outlook, Pace, Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::chests::{Chest, RefillRecord};
 use crate::fixtures::{Fixture, Kind};
-use crate::houses::Grounds;
+use crate::houses::{Grounds, Offer};
 use crate::items::definitions::by_class;
 use crate::movement::Position;
 use crate::store::{Store, StoreError};
@@ -383,6 +383,14 @@ impl World {
         let crystal =
             parts.find(|it| matches!(&it.kind, Kind::Crystal(offer) if offer.number == house));
         crystal.cloned()
+    }
+
+    /// What each crystal sells, and where it is.
+    pub(super) fn offers(&self) -> impl Iterator<Item = (&Offer, &Position)> {
+        self.fixtures.all().filter_map(|it| match &it.kind {
+            Kind::Crystal(offer) => Some((offer, &it.position)),
+            _ => None,
+        })
     }
 
     /// Whatever has items of players in it at a house: its chest and its hooks.

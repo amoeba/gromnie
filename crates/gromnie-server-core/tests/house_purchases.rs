@@ -7,8 +7,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ChatFragmentType, Command, GameAction, PropertyInstanceId, PropertyInt, PropertyString,
-    S2CMessage, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, Command, GameAction, HouseType, PropertyInstanceId, PropertyInt,
+    PropertyString, S2CMessage, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, ItemCreateObject, MovementSetObjectMovement,
@@ -228,6 +228,54 @@ async fn two_players_cannot_buy_the_same_house_at_once() {
     let expected = if bought(&first) { [0, 14] } else { [14, 0] };
     assert_eq!(left, expected);
     assert_eq!(settlement.owned().await.len(), 1);
+}
+
+/// The client shows how many there are, and where, from anywhere in the world. The cells are those that
+/// the crystals stand in, but outdoors, in the order of the houses' numbers.
+#[tokio::test]
+async fn players_see_which_houses_nobody_owns() {
+    let settlement = Settlement::new();
+    let mut bo = settlement.visitor("Bo", "2847146009 84 7 94 1 0").await;
+    let [cottage, villa] = [HouseType::Cottage, HouseType::Villa].map(|it| it as u32);
+    let free = |cells: &[u32]| {
+        let count = cells.len() as u32;
+        let cells: Vec<u32> = cells.iter().map(|cell| 0xB2B3_0000 | cell).collect();
+        words(&[&[cottage, count], &cells[..], &[count]].concat())
+    };
+    let all = [0x0B, 0x0D, 0x0F, 0x1F, 0x2F, 0x2D, 0x2B, 0x1B];
+    let received = bo.act(LIST_AVAILABLE, &[cottage]).await;
+    assert_eq!(events(&received, AVAILABLE), [free(&all)]);
+
+    // The one in the north, 130
+    let mut ari = settlement.owner("Ari").await;
+    let received = bo.act(LIST_AVAILABLE, &[cottage]).await;
+    let others = [0x0B, 0x0D, 0x0F, 0x2F, 0x2D, 0x2B, 0x1B];
+    assert_eq!(events(&received, AVAILABLE), [free(&others)]);
+    ari.act(ABANDON, &[]).await;
+    let received = bo.act(LIST_AVAILABLE, &[cottage]).await;
+    assert_eq!(events(&received, AVAILABLE), [free(&all)]);
+
+    let received = bo.act(LIST_AVAILABLE, &[villa]).await;
+    assert_eq!(events(&received, AVAILABLE), [words(&[villa, 0, 0])]);
+    for unreadable in [&[5][..], &[]] {
+        let received = bo.act(LIST_AVAILABLE, unreadable).await;
+        assert_eq!(events(&received, AVAILABLE), [[0u8; 0]; 0]);
+    }
+}
+
+/// There's no timer for the rent, so the list has to look.
+#[tokio::test]
+async fn a_house_is_available_once_its_rent_was_not_paid() {
+    let settlement = Settlement::new();
+    settlement.owner("Ari").await;
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    let mut count = async || {
+        let received = bo.act(LIST_AVAILABLE, &[HouseType::Cottage as u32]).await;
+        word(&events(&received, AVAILABLE)[0], 4)
+    };
+    assert_eq!(count().await, 7);
+    settlement.server.wait(30 * DAY);
+    assert_eq!(count().await, 8);
 }
 
 #[tokio::test]
