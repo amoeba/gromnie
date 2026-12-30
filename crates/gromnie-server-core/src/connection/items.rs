@@ -186,13 +186,11 @@ impl Load {
         self.0.contains_key(&id)
     }
 
-    /// The same without the items with these IDs, as far as they're there.
-    pub(super) fn without(&self, ids: impl Iterator<Item = u32>) -> Self {
-        let mut left = Self(self.0.clone());
-        ids.for_each(|id| {
-            left.remove(id);
-        });
-        left
+    /// What these items weigh and how many coins they are, as far as they're there.
+    pub(super) fn of(&self, ids: impl Iterator<Item = u32>) -> (i32, i32) {
+        let items: BTreeMap<_, _> = ids.filter_map(|id| Some((id, *self.0.get(&id)?))).collect();
+        let part = Self(items);
+        (part.burden(), part.coins())
     }
 
     /// Returns whether it was there.
@@ -1482,11 +1480,11 @@ impl Connection {
     /// gifts are stored before it speaks of them, and the client hears of those later. So they
     /// don't count until then.
     pub(super) fn build_item_total(&mut self, key: PropertyInt, value: i32) -> Vec<Vec<u8>> {
-        let load = &self.flow.load;
-        let told = load.without(self.flow.talks.iter().flat_map(Talk::untold_gifts));
+        let gifts = self.flow.talks.iter().flat_map(Talk::untold_gifts);
+        let (burden, coins) = self.flow.load.of(gifts);
         let untold = match key {
-            PropertyInt::EncumbranceVal => load.burden() - told.burden(),
-            PropertyInt::CoinValue => load.coins() - told.coins(),
+            PropertyInt::EncumbranceVal => burden,
+            PropertyInt::CoinValue => coins,
             _ => 0,
         };
         let value = value - untold;
