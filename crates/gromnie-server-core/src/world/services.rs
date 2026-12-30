@@ -31,11 +31,9 @@ const PATIENCE: f64 = 5.0;
 #[derive(Clone, Debug)]
 struct Order {
     buyer: u32,
-    /// Of the buyer's session. If they log off and come back, that's another one.
-    token: u64,
-    /// Whether the buyer died since. The order stays until the vendor is done with it, as it may
-    /// have turned to them already.
-    is_lost: bool,
+    /// The `customer` of the buyer's session then. If they die or log off, the order is lost. It
+    /// stays until the vendor is done with it, as it may have turned to them already.
+    customer: u64,
     spell: SpellRecord,
 }
 
@@ -46,7 +44,7 @@ enum Stage {
     Turning(f64),
     /// The spell works then.
     Casting(f64),
-    /// The spell worked at the first time. The connection of the session with this token stores
+    /// The spell worked at the first time. The connection of the session with this `customer` stores
     /// that, but the vendor goes on at the second one in any case.
     Landed(f64, f64, u64),
     /// It's done with that order, and takes the next one then.
@@ -68,6 +66,8 @@ pub(super) struct Services(BTreeMap<u32, Server>);
 #[derive(Clone, Debug)]
 pub(crate) struct Service {
     vendor: u32,
+    /// As in the order
+    customer: u64,
     /// When it landed, which tells it from the vendor's other spells.
     at: f64,
     /// Not before then, if it couldn't be stored.
@@ -96,7 +96,9 @@ impl State {
                 Stage::Casting(lands) if is_due(lands, now) => {
                     self.land_service(vendor, since(lands, now), now);
                 }
-                Stage::Landed(_, until, token) if is_due(until, now) || !self.is_here(token) => {
+                Stage::Landed(_, until, customer)
+                    if is_due(until, now) || !self.is_here(customer) =>
+                {
                     self.end_service(vendor, now);
                 }
                 Stage::Resting(until) if is_due(until, now) => {
@@ -108,16 +110,15 @@ impl State {
     }
 
     /// Whether this session goes on. If not, its connection may not store anything anymore.
-    fn is_here(&self, token: u64) -> bool {
+    fn is_here(&self, customer: u64) -> bool {
         let mut sessions = self.sessions.values();
-        sessions.any(|session| session.token == token && session.leaves_at.is_none())
+        sessions.any(|session| session.customer == customer)
     }
 
     /// Whether a spell of this NPC reaches whoever paid for it.
     fn is_served_by(&self, npc: &Npc, order: &Order) -> bool {
         self.sessions.get(&order.buyer).is_some_and(|session| {
-            !order.is_lost
-                && session.token == order.token
+            session.customer == order.customer
                 && session.leaves_at.is_none()
                 && !session.is_falling()
                 && session.body.position().can_see(&npc.position, true)
@@ -197,16 +198,17 @@ impl State {
         };
         // If earlier ones still wait, the connection won't get to this one soon.
         let is_next = session.services.is_empty();
-        let token = session.token;
+        let customer = session.customer;
         session.services.push(Service {
             vendor,
+            customer,
             at,
             waits_until: at,
             by: npc.name.clone(),
             spell: order.spell,
         });
         match self.services.0.get_mut(&vendor) {
-            Some(server) if is_next => server.stage = Stage::Landed(at, now + PATIENCE, token),
+            Some(server) if is_next => server.stage = Stage::Landed(at, now + PATIENCE, customer),
             _ => self.end_service(vendor, now),
         }
     }
@@ -227,15 +229,13 @@ impl State {
 }
 
 impl State {
-    /// Whoever died doesn't get what they paid for before, not even once they're back.
+    /// Whoever dies or logs off doesn't get what they paid for before, not even once they're back.
     pub(super) fn lose_services(&mut self, now: f64, player: u32) {
         let Some(session) = self.sessions.get_mut(&player) else {
             return;
         };
-        for order in self.services.0.values_mut().flat_map(|it| &mut it.orders) {
-            order.is_lost |= order.buyer == player;
-        }
-        session.is_served = false;
+        self.last_token += 1;
+        session.customer = self.last_token;
         let lost = std::mem::take(&mut session.services);
         for service in lost {
             self.finish_service(now, &service);
@@ -254,14 +254,36 @@ impl State {
 }
 
 impl Presence {
-    /// The player paid this vendor for these spells.
-    pub(crate) fn order_services(&self, now: f64, npc: &Arc<Npc>, spells: Vec<SpellRecord>) {
+    /// Tells what the player buys now from what they buy after they died or logged off.
+    pub(crate) fn customer(&self) -> Option<u64> {
+        let state = self.world()?;
+        Some(state.sessions.get(&self.character)?.customer)
+    }
+
+    /// Whether the player didn't die or log off since they paid for this.
+    pub(crate) fn still_gets(&self, service: &Service) -> bool {
+        self.customer() == Some(service.customer)
+    }
+
+    /// The player paid this vendor for these spells. They were this [`customer`](Self::customer)
+    /// when they began to. If they died since, they get nothing.
+    pub(crate) fn order_services(
+        &self,
+        now: f64,
+        npc: &Arc<Npc>,
+        customer: u64,
+        spells: Vec<SpellRecord>,
+    ) {
         if spells.is_empty() {
             return;
         }
         let Some(mut state) = self.world() else {
             return;
         };
+        let session = state.sessions.get(&self.character);
+        if !session.is_some_and(|session| session.customer == customer) {
+            return;
+        }
         // So that it isn't too late for what was due before.
         state.go_on_with_vendor(npc.id, now);
         let server = state.services.0.entry(npc.id).or_insert_with(|| Server {
@@ -271,8 +293,7 @@ impl Presence {
         });
         let orders = spells.into_iter().map(|spell| Order {
             buyer: self.character,
-            token: self.token,
-            is_lost: false,
+            customer,
             spell,
         });
         server.orders.extend(orders);
@@ -283,9 +304,10 @@ impl Presence {
     /// that's still to come, so that it isn't late, or until a spell that landed can be stored.
     pub(crate) fn next_service(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
-        let landed = state.sessions.get(&self.character)?.services.first();
+        let session = state.sessions.get(&self.character)?;
+        let landed = session.services.first();
         let servers = state.services.0.values();
-        let is_mine = |order: &Order| order.token == self.token && !order.is_lost;
+        let is_mine = |order: &Order| order.customer == session.customer;
         let steps = servers.filter(|server| server.orders.iter().any(is_mine));
         let times = steps.filter_map(|server| match server.stage {
             Stage::Turning(at) | Stage::Casting(at) | Stage::Resting(at) => Some(at),
@@ -312,12 +334,11 @@ impl Presence {
         if !first.is_some_and(|first| is_due(first.waits_until, now)) {
             return Vec::new();
         }
-        session.is_served = true;
         std::mem::take(&mut session.services)
     }
 
     /// These couldn't be stored, so they wait until then, and so do all that come after them. Not
-    /// if the player died meanwhile, even if they're back. The vendors go on.
+    /// if the player died or logged off meanwhile, even if they're back. The vendors go on.
     pub(crate) fn keep_services(&self, now: f64, until: f64, mut services: Vec<Service>) {
         let Some(mut state) = self.world() else {
             return;
@@ -328,7 +349,8 @@ impl Presence {
         for service in &mut services {
             service.waits_until = until;
         }
-        if session.is_served {
+        let is_kept = |it: &Service| it.customer == session.customer;
+        if services.iter().all(is_kept) {
             // Those that landed while the store still worked on these
             services.append(&mut session.services);
             session.services.clone_from(&services);
@@ -370,6 +392,11 @@ mod tests {
         player.finish_loading(0.0);
         player.look(0.0);
         player
+    }
+
+    fn order(player: &Presence, now: f64, vendor: &Arc<Npc>, spells: Vec<SpellRecord>) {
+        let customer = player.customer().unwrap();
+        player.order_services(now, vendor, customer, spells);
     }
 
     /// A vendor right where players arrive.
@@ -423,7 +450,7 @@ mod tests {
             let world = Arc::new(World::new());
             let vendor = vendor();
             let player = enter(&world, 1);
-            player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+            order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
             let casts = |stage: &Stage| matches!(stage, Stage::Casting(_));
             let now = wait_for(&world, &vendor, 0.0, casts);
             change(world.lock().sessions.get_mut(&1).unwrap(), now);
@@ -442,8 +469,8 @@ mod tests {
         let world = Arc::new(World::new());
         let vendor = vendor();
         let (first, second) = (enter(&world, 1), enter(&world, 2));
-        first.order_services(0.0, &vendor, vec![SpellRecord::default()]);
-        second.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+        order(&first, 0.0, &vendor, vec![SpellRecord::default()]);
+        order(&second, 0.0, &vendor, vec![SpellRecord::default()]);
         let landed = |stage: &Stage| matches!(stage, Stage::Landed(..));
         let rests = |stage: &Stage| matches!(stage, Stage::Resting(_));
         let now = wait_for(&world, &vendor, 0.0, landed);
@@ -470,7 +497,7 @@ mod tests {
         let vendor = vendor();
         let (first, second) = (enter(&world, 1), enter(&world, 2));
         for player in [&first, &second] {
-            player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+            order(player, 0.0, &vendor, vec![SpellRecord::default()]);
         }
         let mut state = world.lock();
         if let Some(server) = state.services.0.get_mut(&vendor.id) {
@@ -487,7 +514,7 @@ mod tests {
         assert!(first.take_services(now).is_empty());
 
         // If nobody else is there, it's done.
-        second.order_services(now, &vendor, vec![SpellRecord::default()]);
+        order(&second, now, &vendor, vec![SpellRecord::default()]);
         let mut state = world.lock();
         if let Some(server) = state.services.0.get_mut(&vendor.id) {
             server.stage = Stage::Turning(now + 1.0);
@@ -503,7 +530,7 @@ mod tests {
         let world = Arc::new(World::new());
         let vendor = vendor();
         let player = enter(&world, 1);
-        player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+        order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
         let now = wait_for(&world, &vendor, 0.0, |it| matches!(it, Stage::Landed(..)));
         let blow = Blow {
             by: 9,
@@ -527,6 +554,37 @@ mod tests {
         assert!(world.lock().sessions[&1].services.is_empty());
     }
 
+    /// They paid, and died before the store was done with that.
+    #[test]
+    fn whoever_died_while_they_paid_gets_nothing() {
+        let world = Arc::new(World::new());
+        let vendor = vendor();
+        let player = enter(&world, 1);
+        let customer = player.customer().unwrap();
+        world.lock().lose_services(0.0, 1);
+        player.order_services(0.0, &vendor, customer, vec![SpellRecord::default()]);
+        assert!(stage(&world, &vendor).is_none());
+        order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
+        assert!(stage(&world, &vendor).is_some());
+    }
+
+    /// The character is still there for some seconds, and so is its connection.
+    #[test]
+    fn whoever_logs_off_misses_a_spell_that_is_not_stored_yet() {
+        let world = Arc::new(World::new());
+        let vendor = vendor();
+        let player = enter(&world, 1);
+        order(&player, 0.0, &vendor, vec![SpellRecord::default(); 2]);
+        let now = wait_for(&world, &vendor, 0.0, |it| matches!(it, Stage::Landed(..)));
+        let taken = player.take_services(now);
+        player.keep_services(now, now + 1.0, taken.clone());
+        assert!(player.still_gets(&taken[0]));
+        player.log_off(now);
+        assert!(!player.still_gets(&taken[0]));
+        assert_eq!(player.next_service(now), None);
+        assert!(player.take_services(now + 1.0).is_empty());
+    }
+
     /// Whether the vendor was still turning to them or cast already, and whether they died or
     /// logged off. What they buy after that works.
     #[test]
@@ -548,8 +606,8 @@ mod tests {
                 ..(*vendor()).clone()
             });
             let (mut player, other) = (enter(&world, 1), enter(&world, 2));
-            player.order_services(0.0, &vendor, vec![SpellRecord::default(); 2]);
-            other.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+            order(&player, 0.0, &vendor, vec![SpellRecord::default(); 2]);
+            order(&other, 0.0, &vendor, vec![SpellRecord::default()]);
             let now = if stages[is_there](&stage(&world, &vendor).unwrap()) {
                 0.0
             } else {
@@ -576,7 +634,7 @@ mod tests {
             };
             other.end_service(now, own);
 
-            player.order_services(now, &vendor, vec![SpellRecord::default()]);
+            order(&player, now, &vendor, vec![SpellRecord::default()]);
             let now = wait_for(&world, &vendor, now, landed);
             assert_eq!(player.take_services(now).len(), 1, "{case}");
         }
@@ -588,7 +646,7 @@ mod tests {
         let world = Arc::new(World::new());
         let vendor = vendor();
         let player = enter(&world, 1);
-        player.order_services(0.0, &vendor, vec![SpellRecord::default(); 2]);
+        order(&player, 0.0, &vendor, vec![SpellRecord::default(); 2]);
         let landed = |stage: &Stage| matches!(stage, Stage::Landed(..));
         let now = wait_for(&world, &vendor, 0.0, landed);
         let first = player.take_services(now);
@@ -609,7 +667,7 @@ mod tests {
             let world = Arc::new(World::new());
             let vendor = vendor();
             let player = enter(&world, 1);
-            player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+            order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
             let now = wait_for(&world, &vendor, 0.0, is_landed);
             if is_taken {
                 assert_eq!(player.take_services(now).len(), 1);

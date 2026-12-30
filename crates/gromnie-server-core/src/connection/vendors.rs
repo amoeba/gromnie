@@ -197,6 +197,8 @@ impl Connection {
 
     async fn buy(&mut self, vendor: u32, items: &Items) -> Result<Vec<Vec<u8>>, Refused> {
         let npc = self.vendor(vendor)?;
+        // They can die before it's stored.
+        let customer = self.presence.as_ref().and_then(|it| it.customer());
         let shop = npc.shop.as_ref().ok_or(Refused::Impossible)?;
         let wanted = wanted(items).ok_or(Refused::Impossible)?.into_iter();
         let wanted = wanted.map(|(id, amount)| {
@@ -242,7 +244,7 @@ impl Connection {
             outputs.extend(self.build_shop(vendor, shop));
             outputs.extend(self.build_use_done(WeenieError::None));
             outputs.extend(self.build_taken(&purchase.taken));
-            self.order(&npc, services);
+            self.order(&npc, customer, services);
             return Ok(outputs);
         }
         outputs.extend(self.build_taken(&purchase.taken));
@@ -254,7 +256,7 @@ impl Connection {
         // Retail did this too. It empties the client's list of what to buy.
         outputs.extend(self.build_shop(vendor, shop));
         outputs.extend(self.build_use_done(WeenieError::None));
-        self.order(&npc, services);
+        self.order(&npc, customer, services);
         Ok(outputs)
     }
 
@@ -278,10 +280,10 @@ impl Connection {
         Some(spells)
     }
 
-    /// Have the vendor cast what the player paid for.
-    fn order(&self, vendor: &Arc<Npc>, spells: Vec<SpellRecord>) {
-        if let Some(presence) = &self.presence {
-            presence.order_services((self.now_fn)(), vendor, spells);
+    /// Have the vendor cast what this customer paid for.
+    fn order(&self, vendor: &Arc<Npc>, customer: Option<u64>, spells: Vec<SpellRecord>) {
+        if let Some((presence, customer)) = self.presence.as_ref().zip(customer) {
+            presence.order_services((self.now_fn)(), vendor, customer, spells);
         }
     }
 
@@ -298,6 +300,11 @@ impl Connection {
         let (me, _) = self.actor_identity();
         let mut services = services.into_iter();
         while let Some(service) = services.next() {
+            // They can have died while the one before was stored.
+            let presence = self.presence.as_ref();
+            if !presence.is_some_and(|it| it.still_gets(&service)) {
+                break;
+            }
             let spell = &service.spell;
             if let Some((ended, what)) = self.end_own(spell).await {
                 outputs.extend(ended);

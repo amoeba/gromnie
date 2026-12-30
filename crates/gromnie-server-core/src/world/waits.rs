@@ -97,6 +97,7 @@ impl State {
         let seconds = session.clock.take();
         self.keep_played(character, Played::for_seconds(seconds));
         self.end_trade(character);
+        self.lose_services(now, character);
         self.announce(character, now);
         Some(LogOff {
             shown,
