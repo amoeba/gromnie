@@ -206,8 +206,9 @@ impl Connection {
             Some((good.definition.clone(), amount))
         });
         let wanted: Vec<_> = wanted.collect::<Option<_>>().ok_or(Refused::Impossible)?;
-        let services = wanted.iter().map(|(definition, _)| &**definition);
-        let services = self.services(services.filter(|it| it.is_service())).await;
+        let services = wanted.iter().map(|(definition, _)| definition);
+        let services: Vec<_> = services.filter(|it| it.is_service()).cloned().collect();
+        let services = self.services(&services).await;
         let services = services.ok_or(Refused::Impossible)?;
 
         let (character_id, _) = self.actor_identity();
@@ -271,14 +272,14 @@ impl Connection {
     }
 
     /// The spells of these services. `None` if a vendor can't cast one of them.
-    async fn services(
-        &self,
-        services: impl Iterator<Item = &Definition>,
-    ) -> Option<Vec<SpellRecord>> {
+    async fn services(&self, services: &[Arc<Definition>]) -> Option<Vec<SpellRecord>> {
         let mut spells = Vec::new();
+        if services.is_empty() {
+            return Some(spells);
+        }
         let world = self.world.clone();
+        let known = self.known_spells(&world).await?;
         for service in services {
-            let known = self.known_spells(&world).await?;
             let spell = known.iter().find(|it| Some(it.id) == service.spell);
             // TODO: Retail's vendors also cast spells that last.
             let spell = spell.filter(|it| it.does() == Some(SpellEffect::DispelOther));
@@ -331,7 +332,11 @@ impl Connection {
             {
                 // The store failed. The player paid, so that's for later. The vendor goes on.
                 self.services_wait_until = now + RETRY_AFTER;
-                presence.keep_services(iter::once(service).chain(services));
+                let waiting: Vec<_> = iter::once(service).chain(services).collect();
+                for service in &waiting {
+                    presence.end_service(service);
+                }
+                presence.keep_services(waiting);
                 break;
             }
             if let Some(presence) = &self.presence {

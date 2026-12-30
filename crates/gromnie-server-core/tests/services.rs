@@ -422,7 +422,9 @@ async fn a_service_that_cannot_be_stored_works_later() {
     test.store.failing_stats.store(true, Ordering::Relaxed);
     let [own] = pass(&test, 9000, [&mut ari]).await;
     let kinds = without_times(&own);
-    assert!(kinds.contains(&Stands), "{kinds:?}");
+    let casts = time_of(&own, &Casts(2.0));
+    let stands = time_of(&own, &Stands);
+    assert!((550..=600).contains(&(stands - casts)), "{own:?}");
     let works = |it: &Seen| matches!(it, Shows(..) | Reads(_) | Dispelled(_));
     assert!(!kinds.iter().any(works), "{kinds:?}");
     assert_eq!(left(&test).await, [ARMOR]);
@@ -456,6 +458,26 @@ async fn whoever_leaves_misses_what_they_paid_for() {
     );
     assert!(all.contains(&Shows(id, DISPEL_ALL, 0.0)), "{all:?}");
     assert_eq!(left(&test).await, [ARMOR]);
+}
+
+/// The vendor looks where it turned to, also if whoever was there left meanwhile.
+#[tokio::test]
+async fn a_vendor_does_not_turn_twice_to_the_same_place() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    test.give_to("Bo", PYREAL, 1350).await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    bo.send(buy(&[EVAPORATE_ID])).await;
+    assert_eq!(seen(&bo.pushed()), [Turns(test.ari)]);
+    // This takes 5 seconds.
+    ari.log_off().await;
+    let [others] = pass(&test, 4000, [&mut bo]).await;
+    let kinds = without_times(&others);
+    assert!(!kinds.iter().any(|it| matches!(it, Turns(_))), "{kinds:?}");
+    // So she casts right away.
+    assert_eq!(time_of(&others, &Casts(2.0)), 10);
 }
 
 /// The vendor doesn't wait for a connection that's stuck. That player still gets the spell.

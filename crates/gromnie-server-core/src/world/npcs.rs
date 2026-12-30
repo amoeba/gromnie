@@ -192,6 +192,12 @@ impl State {
         self.poses.state_of(npc)
     }
 
+    /// An NPC turns to someone at `there`, which clients were told already.
+    pub(super) fn npc_faces(&mut self, npc: &Npc, there: &Position) {
+        let pose = self.poses.0.entry(npc.id).or_insert_with(|| Pose::of(npc));
+        pose.position = pose.position.facing(there);
+    }
+
     fn is_talking(&self, now: f64, npc: u32) -> bool {
         match self.talking.get(&npc) {
             None => false,

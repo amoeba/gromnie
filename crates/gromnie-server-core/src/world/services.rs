@@ -129,12 +129,14 @@ impl State {
         server.stage = Stage::Turning(at + if turns { angle / TURNING_SPEED } else { 0.0 });
         self.services.0.insert(vendor, server);
         if turns {
+            // Clients turn it from where it looked before.
             let turn = Fight::Turn {
                 by: vendor,
                 state: self.npc_moves(&npc, None),
                 target,
             };
             self.show_fight(&npc.position, None, &turn);
+            self.npc_faces(&npc, &there);
         }
     }
 
@@ -269,7 +271,7 @@ impl Presence {
 
     /// These couldn't be stored, so they're for later, before all that come after them. Not if the
     /// player died meanwhile.
-    pub(crate) fn keep_services(&self, services: impl Iterator<Item = Service>) {
+    pub(crate) fn keep_services(&self, services: Vec<Service>) {
         if let Some(mut state) = self.world()
             && let Some(session) = state.sessions.get_mut(&self.character)
             && !session.is_falling()
@@ -453,14 +455,14 @@ mod tests {
         };
         let taken = player.take_services(now);
         assert_eq!(taken.len(), 1);
-        player.keep_services(taken.clone().into_iter());
+        player.keep_services(taken.clone());
         assert_eq!(world.lock().sessions[&1].services.len(), 1);
         assert!(world.lock().hurt_player(now, 1, 100_000, &blow).is_fatal);
         assert!(world.lock().sessions[&1].services.is_empty());
         // The vendor goes on.
         assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
         // It's too late to keep them now.
-        player.keep_services(taken.into_iter());
+        player.keep_services(taken);
         assert!(world.lock().sessions[&1].services.is_empty());
     }
 }
