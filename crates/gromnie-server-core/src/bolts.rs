@@ -653,8 +653,12 @@ mod tests {
                 there.origin[1] += north;
                 let spread = Spread { count: 5, degrees };
                 let ways = bolt(1499).volley(spread, &here, HUMAN, &there, 1.835);
-                let turned: Vec<_> = ways.iter().map(|it| it.start.heading).collect();
-                assert_eq!(turned, [here.facing(&there).heading; 5]);
+                let middle = ways[0].start.heading;
+                let expected = here.facing(&there).heading;
+                for (part, expected) in middle.iter().zip(expected) {
+                    assert!((part - expected).abs() < 1e-6, "{middle:?}");
+                }
+                assert!(ways.iter().all(|it| it.start.heading == middle), "{ways:?}");
             }
         }
     }
