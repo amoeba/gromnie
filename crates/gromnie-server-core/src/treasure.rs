@@ -1230,7 +1230,7 @@ const SCROLLS_OF_LEVEL: [&[u32]; 3] = [
         43294, 43302, 43310, 43318, 43320, 43329, 43338,
     ],
     &[1782, 2702, 2782, 5998],
-    &[1783, 2703, 2783, 5999],
+    &[1783, 2135, 2703, 2783, 5492, 5999],
 ];
 
 /// Each scroll, and how likely it is among all of them. The others, together, are nothing.
@@ -1986,13 +1986,13 @@ mod tests {
                 scroll.is_some_and(|scroll| scroll.value == value)
             });
             let of_level: Vec<_> = of_level.collect();
-            assert_eq!(of_level.len(), [51, 4, 4][level]);
+            assert_eq!(of_level.len(), [51, 4, 6][level]);
             for it in of_level {
                 assert!(known[&it.item].teaches().is_some(), "{}", it.item);
                 assert_eq!(it.chance, [0.25 / 256.0, 0.5 / 256.0, 0.25 / 270.0][level]);
             }
         }
-        assert_eq!((scrolls.len(), scrolls[0].item), (60, NOTHING));
+        assert_eq!((scrolls.len(), scrolls[0].item), (62, NOTHING));
         // The others that the server has are for lifestones and portals, and none was in a corpse.
         let of_these_levels =
             |it: &&Arc<Definition>| it.teaches().is_some() && [1, 5, 20].contains(&it.value);
@@ -2002,8 +2002,8 @@ mod tests {
             .collect();
         others.sort_unstable();
         assert_eq!(others, [1564, 2903, 20618, 20620, 20621]);
-        // One in 82 corpses of a skulker: 20% of them have a scroll, and 6.1% of these are here.
-        assert!((0.2 * (1.0 - scrolls[0].chance) - 0.01226).abs() < 0.0001);
+        // One in 79 corpses of a skulker: 20% of them have a scroll, and 6.3% of these are here.
+        assert!((0.2 * (1.0 - scrolls[0].chance) - 0.01263).abs() < 0.0001);
         assert!(treasure.treasure().is_some());
     }
 

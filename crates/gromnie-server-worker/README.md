@@ -309,9 +309,13 @@ Scrolls:
 - Scroll of Fire Protection Self (1577)
 - Scroll of Fire Vulnerability Other (1578)
 - Scroll of Flame Arc I (21302)
+- Scroll of Flame Blast III (5492)
+- Scroll of Flame Blast VI (2927)
 - Scroll of Flame Bolt (1569)
 - Scroll of Flame Bolt II to VI (5998 to 6002)
 - Scroll of Flame Streak (8920)
+- Scroll of Flame Volley III (2135)
+- Scroll of Flame Volley VI (2930)
 - Scroll of Focus Self (1776)
 - Scroll of Focus Self II to VI (1782, 1783 and 2679 to 2681)
 - Scroll of Force Bolt (1639)
@@ -705,7 +709,7 @@ bar. Changes to these apply to the next character that's created.
 
 `effect` says what casting the spell does: 1 gives the caster points of `vital`, 7 moves them there from the caster's `from_vital`, 2 takes health from the
 target, 3 also gives it to the caster, and 4 throws a `bolt`: the number of one of those
-in `crates/gromnie-server-core/src/bolts.rs`. It does from `least` to `most` damage, or takes health like a curse of 6 if `stat_key` says so. If `bolts` is more than 1, that many fly at once, up to 5, and each hits whoever is in its way. 3 and 5 of them spread evenly over 90 degrees. With 2 or 4, as in ACE, the one farthest to the right of those is missing. The target of 2, 3, 4 and 6 is a monster, or
+in `crates/gromnie-server-core/src/bolts.rs`. It does from `least` to `most` damage, or takes health like a curse of 6 if `stat_key` says so. If `bolts` is more than 1, that many fly at once, up to 5, and each hits whoever is in its way. 3 and 5 of them spread evenly over the degrees that `spread` says, up to 180, such as 90. With 2 or 4, as in ACE, the one farthest to the right of those is missing. If `spread` is 0, they fly side by side, 1.2 m apart, and it's the left one that's missing. The target of 2, 3, 4 and 6 is a monster, or
 another player if both are Player Killers, or both Player Killers Lite. 5 changes one of the caster's skills or attributes, or the
 damage, speed, attack or Melee Defense of any weapon that they hold (bare hands only get slower, see below), what a wand that they hold adds to war spells and Mana Conversion, their armor, what one kind of damage does to them, or how fast their health comes back, by `points` for as many seconds as `lasts` says.
 6 changes one of the last three for the target, or their Strength or Magic Defense, or takes `points` of health from them about every 5 seconds. 8 does the same as 1, and 9 the same as 5, for any player whom the caster may help, or the caster. 10 takes a `share` of a player's stamina, up to `most`, and gives the caster `returns` times as much, but no more than it lacks. Only monsters can cast it. 11 ties the caster to a lifestone, and 12 takes them to it. 13 and 14 tie them to a portal, as the first and the second one, and 15 and 16 take them where that leads. 17 takes them where the portal leads that they went through last. 18 and 19 open a gateway for `lasts` seconds, which leads where the first or the second tie does. 20 changes how hard the lock of a door or a chest is to pick by `points`, for `lasts` seconds. 21 does the same for the armor level of armor and clothes, or for how well these protect from one kind of damage: on oneself, that's everything that the caster wears, and on another player only the shield. 22 changes an item in the hands of the target, who is as for 6: the shield if it's about armor, or else the weapon, or a wand if it's about Melee Defense. The target can also be one item of the caster or on the ground. 23 ends spells on the caster that do them no good: from `least` to `most` of them, or all if `most` is 0, out of those with a `power` of up to `dispel_limit` whose `skill` is `dispels`, or any if that's 0. 24 does the same for any player whom the caster may help, or the caster. `stat` and `stat_key`

@@ -443,7 +443,9 @@ pub fn temporary() -> [NpcRecord; 25] {
         looks: npc_looks::journeyman_of_war(),
         shop: Some(vendors::scrivener(&[
             15271, // Foci of Strife
+            5492,  // Scroll of Flame Blast III
             5999,  // Scroll of Flame Bolt III
+            2135,  // Scroll of Flame Volley III
         ])),
         ..item_and_war.clone()
     };

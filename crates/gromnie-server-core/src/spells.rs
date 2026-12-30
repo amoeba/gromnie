@@ -101,6 +101,8 @@ pub struct SpellRecord {
     pub bolt: u32,
     /// How many of them it throws, if that's more than one: see `bolts::volley`.
     pub bolts: u32,
+    /// How many degrees there are between the outer ones, or 0 if they fly side by side.
+    pub spread: u32,
     /// If it lasts: which spells don't work at the same time, as in `SpellCategory`.
     pub category: u16,
     /// For how many seconds.
@@ -236,6 +238,8 @@ const LONGEST: i32 = 10;
 const FARTHEST: i32 = 75;
 /// How many bolts a spell can throw at once. Corruption VII and VIII had as many in the captures.
 const MOST_BOLTS: u32 = 5;
+/// How far apart the outer ones can fly, in degrees. TODO: Rings have 360, but work differently.
+const WIDEST: u32 = 180;
 const BLOOD_DRINKER: u16 = 35;
 /// Impenetrability II, which makes an item's armor better while someone wears it.
 const IMPENETRABILITY: u16 = 1482;
@@ -641,7 +645,8 @@ impl Spellbook {
 /// Item Enchantment had some too. Those without a `place` aren't among them:
 /// they have to be learned from their scrolls, or no player can cast them. The latter are those
 /// of level II up to Drain Stamina Other I: only monsters cast that and the two bolts, and only
-/// items have the others, but players can cast Focus Self II too. Flame Bolt, Focus Self and
+/// items have the others, but players can cast Focus Self II too. Flame Blast and Flame Volley are the
+/// examples for blasts and volleys, which begin at level III. Flame Bolt, Focus Self and
 /// Imperil Other are the examples for all higher levels, and Aura of Blood Drinker Self at levels II
 /// to IV for spells on weapons. No scroll teaches Imperil Other at level VIII, see
 /// `items::definitions`. The dispels are at levels VII and VIII. The ties and recalls have no level in their names, but take
@@ -649,7 +654,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 110] {
+pub fn temporary() -> [SpellRecord; 114] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -724,6 +729,10 @@ pub fn temporary() -> [SpellRecord; 110] {
         (85, "Flame Bolt VI", War, Trained),
         (2128, "Ilservian's Flame", War, Trained),
         (4439, "Incantation of Flame Bolt", War, Trained),
+        (115, "Flame Blast III", War, Trained),
+        (118, "Flame Blast VI", War, Trained),
+        (143, "Flame Volley III", War, Trained),
+        (146, "Flame Volley VI", War, Trained),
         (1423, "Focus Self III", Creature, Trained),
         (1424, "Focus Self IV", Creature, Trained),
         (1425, "Focus Self V", Creature, Trained),
@@ -829,6 +838,8 @@ pub fn temporary() -> [SpellRecord; 110] {
 /// portal (59), and those of the recalls from 2,366 that took someone somewhere. The
 /// spells that summon portals make the same gesture as the recalls: 238 of them opened one.
 ///
+/// Those of the blasts and volleys are from 223 casts of any level, and the words from 73 with flame.
+///
 /// Those of the spells for other players are from fewer than ten casts of Heal Other I, 4 of Armor
 /// Other I, and 46 of any level with the gesture of Invulnerability Other I.
 ///
@@ -923,6 +934,30 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             };
             of_level(level, spell)
         };
+    // Of level III or VI. The two take the same, but volleys don't reach as far.
+    let several_flames = |level, range, spread, words, spell| {
+        let ([mana, power], range_per_skill, loss, [least, most]) = match level {
+            3 => ([15, 125], 0.5, 0.15, [15, 31]),
+            _ => ([30, 275], 0.2, 0.4, [34, 69]),
+        };
+        SpellRecord {
+            mana,
+            power,
+            range,
+            range_per_skill,
+            loss,
+            least,
+            most,
+            gesture: Command::MagicBlast as u32,
+            lands: 0.42,
+            recovers: 1.32,
+            bolts: 3,
+            spread,
+            ..of_level(level, throwing(1499, words, spell))
+        }
+    };
+    let flame_blast = |level, spell| several_flames(level, 30.0, 90, "Tugak Quaguz", spell);
+    let flame_volley = |level, spell| several_flames(level, 15.0, 0, "Jevak Quaguz", spell);
     // What the auras for the caster's weapons have in common. What each changes (`stat`,
     // `stat_key` and `points`) is from `on_weapon_factor` or `on_weapon_number`.
     let on_weapons = |words: &str, category: SpellCategory, script, spell| SpellRecord {
@@ -1758,6 +1793,10 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         85 => harder_flame(6, [30, 250], 0.2, [84, 168]),
         2128 => harder_flame(7, [35, 300], 0.2, [115, 189]),
         4439 => harder_flame(8, [40, 400], 0.2, [142, 204]),
+        115 => flame_blast(3, spell),
+        118 => flame_blast(6, spell),
+        143 => flame_volley(3, spell),
+        146 => flame_volley(6, spell),
         28 => SpellRecord {
             loss: 0.01,
             ..throwing(1503, "Zojak Quapaj", spell)
@@ -1826,6 +1865,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             least: 0,
             most: 0,
             bolts: 3,
+            spread: 90,
             category: SpellCategory::NetherDamageOverTimeRaising3 as u16,
             lasts: 30,
             stat: whole_points.bits(),
@@ -1912,7 +1952,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 36] = [
+const COLUMNS: [(&str, Column); 37] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -1953,6 +1993,7 @@ const COLUMNS: [(&str, Column); 36] = [
     ("returns", Column::Real(0, 10)),
     ("bolt", ANY),
     ("bolts", Column::Number(0, MOST_BOLTS)),
+    ("spread", Column::Number(0, WIDEST)),
     ("category", Column::Number(0, u16::MAX as u32)),
     ("lasts", Column::Number(0, MAX_LASTS)),
     ("stat", ANY),
@@ -1966,7 +2007,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -1996,6 +2037,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.returns,
             spell.bolt,
             spell.bolts,
+            spell.spread,
             spell.category,
             spell.lasts,
             spell.stat,
@@ -2170,6 +2212,10 @@ mod tests {
             (85, [84, 168]),
             (2128, [115, 189]),
             (4439, [142, 204]),
+            (115, [15, 31]),
+            (118, [34, 69]),
+            (143, [15, 31]),
+            (146, [34, 69]),
         ] {
             assert_eq!([0.0, 0.999].map(|roll| points(id, roll)), damage, "{id}");
         }
@@ -2280,6 +2326,21 @@ mod tests {
         assert_eq!(reach, [75.0, 75.0, 75.0, 60.0, 45.0, 30.0, 30.0, 30.0]);
         let best = &family[7];
         assert!(best.chance(349) == 0.0 && best.chance(350) > 0.0);
+    }
+
+    #[test]
+    fn volleys_reach_less_far_than_blasts_and_take_the_same() {
+        for ([blast, volley], power, loss, reach) in [
+            ([115, 143], 125, 0.15, [80.0, 65.0]),
+            ([118, 146], 275, 0.4, [50.0, 35.0]),
+        ] {
+            for (id, reach) in [(blast, reach[0]), (volley, reach[1])] {
+                let spell = spell(id);
+                let takes = (spell.power, spell.loss, spell.lands, spell.recovers);
+                assert_eq!(takes, (power, loss, 0.42, 1.32), "{id}");
+                assert_eq!(spell.reach(100).round(), f32::min(reach, 75.0), "{id}");
+            }
+        }
     }
 
     #[test]

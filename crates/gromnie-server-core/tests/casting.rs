@@ -131,6 +131,8 @@ const NETHER_BOLT: u32 = 5349;
 const DESTRUCTIVE_CURSE: u32 = 5339;
 const CORROSION: u32 = 5387;
 const CORRUPTION: u32 = 5395;
+const FLAME_VOLLEY: u32 = 143;
+const FLAME_BLAST: u32 = 115;
 const FESTERING_CURSE: u32 = 5371;
 const WEAKENING_CURSE: u32 = 5379;
 const NETHER_STREAK: u32 = 5357;
@@ -633,6 +635,7 @@ fn wizard() -> CharacterStats {
         .chain(HARDER_FOCUS.iter().map(|it| it.spell))
         .chain(HARDER_BLOOD_DRINKER.iter().map(|it| it.spell))
         .chain(HARDER_IMPERIL.iter().map(|it| it.spell))
+        .chain(SEVERAL_FLAMES.iter().map(|it| it.0))
         .chain(DISPELS.iter().map(|it| it.spell))
         .chain(DISPELS_FOR_OTHERS.iter().map(|it| it.spell))
     {
@@ -7957,6 +7960,143 @@ async fn corruption_flies_in_three_directions() {
         let launches = launches.iter().filter(|it| matches!(it, Effect(_, 4, _)));
         assert_eq!(launches.count(), 3);
     }
+}
+
+/// The volleys and blasts of flame: their names, their words, their components and mana, the gesture
+/// of the scarab and how long it takes, and how strong the bolts' effects are.
+///
+/// The words, gestures and times are from the captures, with 39 and 33 casts at level VI. The rest is the
+/// client's.
+type Several = (u32, &'static str, &'static str, [u32; 3], Command, f64, f32);
+#[rustfmt::skip]
+const SEVERAL_FLAMES: [Several; 4] = [
+    (FLAME_VOLLEY, "Flame Volley III", "Jevak Quaguz", [COPPER_SCARAB, 3, 15], Command::MagicPowerUp04, 1.07, 0.4),
+    (146, "Flame Volley VI", "Jevak Quaguz", [PYREAL_SCARAB, 4, 30], Command::MagicPowerUp10, 1.8, 1.0),
+    (FLAME_BLAST, "Flame Blast III", "Tugak Quaguz", [COPPER_SCARAB, 3, 15], Command::MagicPowerUp04, 1.07, 0.4),
+    (118, "Flame Blast VI", "Tugak Quaguz", [PYREAL_SCARAB, 4, 30], Command::MagicPowerUp10, 1.8, 1.0),
+];
+
+/// Where each of several bolts starts, compared to the caster, and which way it flies, in m/s: to the
+/// east and to the north.
+fn ways(received: &[Received], class: u32) -> Vec<[[f32; 2]; 2]> {
+    let is_object = |it: &&Received| it.0 == S2CMessage::ItemCreateObject as u32;
+    let objects = received.iter().filter(is_object);
+    let ways = objects.map(|(_, payload)| {
+        let object: ItemCreateObject = read(payload);
+        assert_eq!(object.weenie_description.weenie_class_id.0, class);
+        let body = object.physics_description;
+        let start = body.position.unwrap().frame.origin;
+        let speed = body.velocity.unwrap();
+        [[start.x - SPAWN[0], start.y - SPAWN[1]], [speed.x, speed.y]]
+    });
+    ways.collect()
+}
+
+/// In the captures, the bolts of a volley flew side by side, 1.2 m apart, the right one before the left
+/// one. Those of a blast spread like those of Corruption. All of them started about 0.65 m ahead of the
+/// caster.
+#[tokio::test]
+async fn volleys_fly_side_by_side_and_blasts_spread() {
+    let monster = MonsterRecord {
+        health: 100_000,
+        ..far_dummy()
+    };
+    for (spell, name, words, [scarab, tapers, mana], power_up, takes, intensity) in SEVERAL_FLAMES {
+        let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+        let mut mage = Mage::with(wizard(), store, &just_enough(scarab, tapers)).await;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        let mut bo = mage.watcher().await;
+        let me = mage.me;
+        let begins = [Words(me, words.into()), Gesture(me, power_up)];
+        assert_eq!(mage.cast(spell, monster.id).await, begins, "{name}");
+        let goes_on = [Gesture(me, Command::MagicBlast)];
+        assert_eq!(mage.wait(takes).await, goes_on, "{name}");
+        let received = mage.ari.wake().await;
+        let told = answers(&received);
+        assert_eq!(told[0], Vital(CurVitalId::CurrentMana, 50 - mana), "{name}");
+
+        let is_volley = name.contains("Volley");
+        let seen = bo.pushed();
+        for received in [&received, &seen] {
+            let ways = ways(received, 1499);
+            let [_, forward] = ways[0][1];
+            let expected = if is_volley {
+                [0.0, 1.2, -1.2].map(|side| [[side, 0.65], [0.0, forward]])
+            } else {
+                let part = std::f32::consts::FRAC_1_SQRT_2;
+                [[0.0, 1.0], [-part, part], [part, part]]
+                    .map(|way| [way.map(|it| it * 0.65), way.map(|it| it * forward)])
+            };
+            assert_eq!(ways.len(), 3, "{name}");
+            for (way, expected) in ways.iter().zip(&expected) {
+                let both = way.as_flattened().iter().zip(expected.as_flattened());
+                for (value, expected) in both {
+                    assert!((value - expected).abs() < 0.001, "{name}: {ways:?}");
+                }
+            }
+            let launches = answers(received);
+            let launches = launches
+                .iter()
+                .filter(|it| matches!(it, Effect(_, 4, how) if *how == intensity));
+            assert_eq!(launches.count(), 3, "{name}");
+        }
+
+        // Only the middle one hits someone who stands alone.
+        let bolts = told.iter().filter_map(|it| match it {
+            Flies(bolt) => Some(*bolt),
+            _ => None,
+        });
+        let bolts: Vec<_> = bolts.collect();
+        let mut told = Vec::new();
+        for _ in 0..8 {
+            told.extend(mage.pass(1));
+        }
+        for bolt in bolts {
+            assert!(told.contains(&Bursts(bolt)), "{name}: {told:?}");
+        }
+        let with = format!(" points with {name}.");
+        let hits = told
+            .iter()
+            .filter(|it| matches!(it, Says(MAGIC, text) if text.ends_with(&with)));
+        assert_eq!(hits.count(), 1, "{name}: {told:?}");
+    }
+}
+
+/// In the captures, each bolt had a text of its own, and monsters resisted some bolts of a cast and not
+/// others.
+#[tokio::test]
+async fn each_bolt_of_a_volley_hits_or_is_resisted_by_itself() {
+    let at = |id: u32, name: &str, x: f32, magic_defense| MonsterRecord {
+        id: dummy().id + id,
+        name: name.into(),
+        x: SPAWN[0] + x,
+        magic_defense,
+        ..far_dummy()
+    };
+    let monsters = [
+        at(0, "Middle", 0.0, 0),
+        at(1, "Left", -1.6, 1_000_000),
+        at(2, "Right", 1.6, 0),
+        // The bolt flies past this one.
+        at(3, "Farther right", 2.0, 0),
+    ];
+    let mut mage = Mage::ready(wizard(), &monsters).await;
+    mage.cast(FLAME_VOLLEY, monsters[0].id).await;
+    mage.ari.wake().await;
+    mage.ari.wake().await;
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        told.extend(mage.pass(1));
+    }
+    let about = |name: &str, with: &str| {
+        let is_about = |it: &&Answer| matches!(it, Says(MAGIC, text) if text.contains(name) && text.contains(with));
+        told.iter().filter(is_about).count()
+    };
+    let with = "points with Flame Volley III.";
+    assert_eq!(about(" Middle for ", with), 1, "{told:?}");
+    assert_eq!(about(" Right for ", with), 1, "{told:?}");
+    assert_eq!(about("Left resists your spell", ""), 1, "{told:?}");
+    assert_eq!(about("", ""), 3, "{told:?}");
 }
 
 /// In the captures, a cast of Corruption often had a text for each of several targets.

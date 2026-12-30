@@ -632,7 +632,7 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         (0x7A9B_300D, vec![15269, 15271, 2782, 5998]),
         (0x7A9B_300C, vec![15270, 2702]),
         (0x7A9B_300B, vec![15268, 1782]),
-        (0x7A9B_3019, vec![15271, 5999]),
+        (0x7A9B_3019, vec![15271, 5492, 5999, 2135]),
         (0x7A9B_3014, vec![15270, 2703]),
         (0x7A9B_3016, vec![15268, 1783]),
         (0x7A9B_3018, vec![15271, 6000]),
@@ -670,7 +670,7 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
                 1565 | 20619 | 2904 | 20622 => 100, // Ties to portals, and summoning them
                 _ if id == 0x7A9B_301A => 20,
                 5998 | 1782 | 2702 | 2782 => 5,
-                5999 | 1783 | 2703 => 20,
+                5492 | 5999 | 2135 | 1783 | 2703 => 20,
                 6000 | 2679 | 2704 | 2784 => 100,
                 _ => 1,
             };
@@ -802,7 +802,7 @@ async fn scrolls_of_harder_spells_take_some_skill() {
 /// nobody examined those scrolls. Those for Incantation of Nullify Life Magic are from ACE
 /// World, as nobody had them.
 #[rustfmt::skip]
-const HARDER: [(u32, u16, u32, u32, &str, &str); 34] = [
+const HARDER: [(u32, u16, u32, u32, &str, &str); 38] = [
     (5998, 81, 50, 5, "Flame Bolt II", "26-52"),
     (5999, 82, 100, 20, "Flame Bolt III", "42-84"),
     (6000, 83, 150, 100, "Flame Bolt IV", "52-105"),
@@ -810,6 +810,10 @@ const HARDER: [(u32, u16, u32, u32, &str, &str); 34] = [
     (6002, 85, 250, 1000, "Flame Bolt VI", "84-168"),
     (20440, 2128, 300, 2000, "Ilservian's Flame", "115-189"),
     (37777, 4439, 400, 60_000, "Incantation of Flame Bolt", "142-204"),
+    (2135, 143, 125, 20, "Flame Volley III", "15-31"),
+    (2930, 146, 275, 1000, "Flame Volley VI", "34-69"),
+    (5492, 115, 125, 20, "Flame Blast III", "15-31"),
+    (2927, 118, 275, 1000, "Flame Blast VI", "34-69"),
     (1782, 1422, 50, 5, "Focus Self II", "15"),
     (1783, 1423, 100, 20, "Focus Self III", "20"),
     (2679, 1424, 150, 100, "Focus Self IV", "25"),
@@ -853,6 +857,15 @@ async fn harder_scrolls_say_what_they_teach() {
             81..=85 | 2128 | 4439 => format!(
                 "Shoots a bolt of flame at the target.  The bolt does {points} points of fire damage to the first thing it hits."
             ),
+            115 | 118 | 143 | 146 => {
+                let whither = match spell {
+                    143 | 146 => "toward the target",
+                    _ => "outward from the caster",
+                };
+                format!(
+                    "Shoots three bolts of flame {whither}. Each bolt does {points} points of fire damage to the first thing it hits."
+                )
+            }
             1586 => {
                 format!("Decreases a lock's resistance to picking by {points} points.")
             }
