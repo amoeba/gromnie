@@ -283,8 +283,8 @@ So far, five of them can have spells. A roll for another class leaves nothing:
   - **Staff:** it casts one of the seven bolts of War Magic on what its holder uses it on, about as often each, see Wands with a spell of their own
     [above](#in). It always has Hermetic Link, 25% Spirit Drinker, 25% Defender, and 60% something for the holder, such as
     Willpower Self or Focus Self.
-- **Spells that the server lacks:** it has nearly all of these at level I, but only one of the banes and one of the
-  protections. At levels II and III, it has Blood Drinker, Flame Bolt and Focus Self, and at level II also Impenetrability, Willpower Self, Acid Stream and Shock Wave. In retail, 5% of
+- **Spells that the server lacks:** at level I, it has all of these for weapons and girths but six of the seven banes. For a Doublet, it only has Armor Self
+  and Fire Protection. For a Staff, only six of the nine for its holder are missing: it has Willpower Self, Focus Self and Mana Conversion Mastery Self. At levels II and III, it has Blood Drinker, Flame Bolt and Focus Self, and at level II also Impenetrability, Willpower Self, Acid Stream and Shock Wave. In retail, 5% of
   magic items also had a cantrip, which the server has none of. If an item would have one of these, there's nothing instead, so that the others
   are as likely as in retail. That leaves 60 of 100 crossbows, 49 axes, 24 girths, 9 Doublets and 4 Staffs. Each new spell makes them more common.
 - **Spellcraft:** 90 to 110% of the power of its strongest spell, so 1 or 2 at level I, 46 to 55 at level II and 91 to 110 at
