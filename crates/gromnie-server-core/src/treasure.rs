@@ -1075,7 +1075,7 @@ const NOTHING: u32 = 0;
 ///
 /// TODO: The draughts, the tincture and seven kinds of food have no definition yet, and neither
 /// have the other plain items: those are `NOTHING`.
-const ITEMS: [(u32, u32, f32); 43] = [
+const ITEMS: [(u32, u32, f32); 42] = [
     (GEMS, NOTHING, 1.0),
     (JEWELRY, NOTHING, 1.0),
     (TABLEWARE, NOTHING, 1.0),
@@ -1094,7 +1094,6 @@ const ITEMS: [(u32, u32, f32); 43] = [
     (CLOTHING, CLOTH_GLOVES, 0.09164),
     (CLOTHING, SHOES, 0.04804),
     (CLOTHING, DOUBLET, 0.04537),
-    (SCROLLS, NOTHING, 1.0),
     (MANA_STONES, 2434, 0.25),       // Lesser Mana Stone
     (MANA_STONES, 27331, 0.75),      // Minor Mana Stone
     (FOOD_AND_POTIONS, 258, 0.01),   // Apple
@@ -1121,11 +1120,44 @@ const ITEMS: [(u32, u32, f32); 43] = [
     (PET_DEVICES, NOTHING, 1.0),
 ];
 
+/// How many spells the scrolls of a corpse can have, each as likely, and how likely each level is.
+///
+/// Both are ACE's (`ScrollSpells.cs` and `ScrollLevelChance.cs`). In the captures, 1,677 scrolls in corpses with
+/// tier 1 had 262 of these spells, the commonest one 14 times, and 27, 49 and 24% were of level I to III.
+const SPELLS_ON_SCROLLS: f64 = 272.0;
+const LEVELS_OF_SCROLLS: [f64; 3] = [0.25, 0.5, 0.25];
+
+/// The scrolls of these levels that the server has. Those for portals and lifestones aren't in ACE's list,
+/// and none was in a corpse.
+const SCROLLS_OF_LEVEL: [&[u32]; 3] = [
+    &[
+        1549, 1550, 1552, 1554, 1555, 1556, 1559, 1569, 1573, 1577, 1578, 1584, 1585, 1588, 1589,
+        1638, 1639, 1640, 1641, 1642, 1658, 1776, 1778, 1785, 1837, 1857, 1859, 1862, 1872, 1874,
+        1879, 1880, 1885, 1887, 1891, 1894, 1895, 1896, 1898, 3725, 8920, 21302, 28002, 43286,
+        43294, 43302, 43310, 43318, 43320, 43329, 43338,
+    ],
+    &[1782, 2702, 2782, 5998],
+    &[1783, 2703, 2783, 5999],
+];
+
+/// Each scroll, and how likely it is among all of them. The others, together, are nothing.
+fn scrolls() -> Vec<(u32, f32)> {
+    let levels = SCROLLS_OF_LEVEL.into_iter().zip(LEVELS_OF_SCROLLS);
+    let chances = levels.flat_map(|(classes, chance)| {
+        let chance = (chance / SPELLS_ON_SCROLLS) as f32;
+        classes.iter().map(move |class| (*class, chance))
+    });
+    let mut scrolls: Vec<_> = chances.collect();
+    let known: f64 = scrolls.iter().map(|it| f64::from(it.1)).sum();
+    scrolls.push((NOTHING, (1.0 - known) as f32));
+    scrolls
+}
+
 /// All items, each with its tier.
 ///
 /// The 647 stacks of pyreals in the captures had 5 to 50, each number about as often, as in ACE
 /// (`coinRanges` in `LootGenerationFactory.cs`).
-fn items() -> impl Iterator<Item = TreasureItemRecord> {
+fn items() -> Vec<TreasureItemRecord> {
     let coins = TreasureItemRecord {
         tier: 1,
         kind: PYREALS,
@@ -1134,7 +1166,10 @@ fn items() -> impl Iterator<Item = TreasureItemRecord> {
         most: 50,
         chance: 1.0,
     };
-    let others = ITEMS.map(|(kind, item, chance)| TreasureItemRecord {
+    let scrolls = scrolls().into_iter();
+    let scrolls = scrolls.map(|(item, chance)| (SCROLLS, item, chance));
+    let others = ITEMS.into_iter().chain(scrolls);
+    let others = others.map(|(kind, item, chance)| TreasureItemRecord {
         tier: 1,
         kind,
         item,
@@ -1142,7 +1177,9 @@ fn items() -> impl Iterator<Item = TreasureItemRecord> {
         most: 1,
         chance,
     });
-    [coins].into_iter().chain(others)
+    let mut items: Vec<_> = [coins].into_iter().chain(others).collect();
+    items.sort_by_key(|it| (it.tier, it.kind, it.item));
+    items
 }
 
 /// The mundane part of this treasure type, from those that come with the server.
@@ -1167,7 +1204,8 @@ fn list(name: &str) -> Vec<ChanceRecord> {
 fn part(tier: u32, [amounts, kinds]: [&str; 2]) -> TreasureRecord {
     let kinds = list(kinds);
     let has = |kind| kinds.iter().any(|it| it.result == kind);
-    let items = items().filter(|item| item.tier == tier && has(item.kind));
+    let items = items().into_iter();
+    let items = items.filter(|item| item.tier == tier && has(item.kind));
     TreasureRecord {
         amounts: list(amounts),
         items: items.collect(),
@@ -1261,7 +1299,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let types = table(&of_types, &TYPE_COLUMNS, 1, &types);
     let chances = CHANCES.map(|(list, result, chance)| format!("'{list}', {result}, {chance:?}"));
     let chances = table(&of_chances, &CHANCE_COLUMNS, 2, &chances);
-    let rows = items().map(|it| {
+    let rows = items().into_iter().map(|it| {
         let TreasureItemRecord {
             tier,
             kind,
@@ -1294,7 +1332,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     // What an older version had would make the chances of a list more than 1 together.
     let known_chances = CHANCES.map(|(list, result, _)| format!("('{list}', {result})"));
     let known_chances = known_chances.join(", ");
-    let known_items = items().map(|it| format!("({}, {}, {})", it.tier, it.kind, it.item));
+    let known_items = items().into_iter();
+    let known_items = known_items.map(|it| format!("({}, {}, {})", it.tier, it.kind, it.item));
     let known_items = known_items.collect::<Vec<_>>().join(", ");
     let known_details = DETAILS.map(|(item, ..)| format!("(1, {item})")).join(", ");
     let known_weapons = WEAPON_DETAILS.map(|(item, ..)| format!("(1, {item})"));
@@ -1430,7 +1469,7 @@ mod tests {
     fn only_these_ten_items_are_missing() {
         let known = known();
         let mut missing = Vec::new();
-        for it in items().filter(|it| it.item != NOTHING) {
+        for it in items().into_iter().filter(|it| it.item != NOTHING) {
             match known.get(&it.item) {
                 Some(definition) => {
                     let stack = 1..=u32::from(definition.max_stack);
@@ -1774,6 +1813,31 @@ mod tests {
                 assert!((all - expected).abs() < 0.000_01, "{number}: {class} {all}");
             }
         }
+    }
+
+    /// A scroll is as its definition says, so it has the value that all of its level had in the captures.
+    #[test]
+    fn scrolls_are_as_likely_as_in_retail() {
+        let known = known();
+        let treasure = plain(453);
+        let of_kind = |it: &&TreasureItemRecord| it.kind == SCROLLS;
+        let scrolls: Vec<_> = treasure.items.iter().filter(of_kind).collect();
+        for (level, value) in [1, 5, 20].into_iter().enumerate() {
+            let of_level = scrolls.iter().filter(|it| {
+                let scroll = known.get(&it.item);
+                scroll.is_some_and(|scroll| scroll.value == value)
+            });
+            let of_level: Vec<_> = of_level.collect();
+            assert_eq!(of_level.len(), [51, 4, 4][level]);
+            for it in of_level {
+                assert!(known[&it.item].teaches().is_some(), "{}", it.item);
+                assert_eq!(it.chance, [0.25 / 272.0, 0.5 / 272.0, 0.25 / 272.0][level]);
+            }
+        }
+        assert_eq!((scrolls.len(), scrolls[0].item), (60, NOTHING));
+        // One in 86 corpses of a skulker: 20% of them have a scroll, and 5.8% of these are here.
+        assert!((0.2 * (1.0 - scrolls[0].chance) - 0.0116).abs() < 0.0001);
+        assert!(treasure.treasure().is_some());
     }
 
     /// All items that come with the server can be made, and each has details if it has a

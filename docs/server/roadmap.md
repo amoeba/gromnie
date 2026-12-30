@@ -62,7 +62,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -180,7 +180,7 @@ World's number, which fits 833 uses in the captures.
   mana, spellcraft and Arcane Lore against those.
 - **Data:** spells and mana of single items: done, in `own_values` (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
-  scrolls as loot.
+  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items).
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
 - **To decide:** which spells random items may have. *Recommended: only those of level I that
   players can cast here already.* Most of tier 1's spells are others, so this gets better with each
