@@ -81,6 +81,12 @@ const GESTURES: [Command; 4] = [
 /// The longest time that an NPC can take, in seconds, without turning.
 pub(crate) const MAX_DURATION: f64 = MAX_DELAY as f64 * MAX_STEPS as f64;
 
+/// How long a player has to answer an NPC, in seconds. After that, it's a no. In the captures, 5
+/// of 2,625 questions ended without an answer, each after 10.0 seconds, and no answer came after
+/// 10.04. Two of the 5 NPCs had something to do after a no, and did it at once. ACE waits for 30
+/// seconds.
+pub(crate) const QUESTION_SECONDS: f64 = 10.0;
+
 /// An emote as it's stored: a row of `npc_emotes`, without the NPC that has it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct EmoteRecord {

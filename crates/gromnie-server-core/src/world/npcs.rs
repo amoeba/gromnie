@@ -18,7 +18,7 @@ use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::{Position, Snapshot};
-use crate::npc_emotes::{MAX_DURATION, Welcome, reactions};
+use crate::npc_emotes::{MAX_DURATION, QUESTION_SECONDS, Welcome, reactions};
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::store::{Store, StoreError};
@@ -36,11 +36,19 @@ const LINGERS: (f64, f64) = (2.0, 2.0);
 const LONGEST_TURN: f64 = std::f64::consts::PI / TURNING_SPEED;
 /// If an NPC has more than this left to say, in seconds, the clock was set back, and it's free. Any
 /// limit frees it early after some such changes, but without one, it could be busy for as long as
-/// the clock went back. This is about 1202, which no talk reaches otherwise: a script has at most 20
-/// steps with pauses of up to 60 seconds, so 1200. A turn only adds to that once it begins, when the
-/// pause before it is over: that leaves 19 pauses and the turn, so 1142. Each turn only begins after
-/// the one before, so there's never more than one left.
-pub(crate) const LONGEST_TALK: f64 = MAX_DURATION + LONGEST_TURN;
+/// the clock went back. This is about 1212, which no talk reaches otherwise: a script has at most 20
+/// steps with pauses of up to 60 seconds, so 1200, and can end with a question, which adds 10. A
+/// turn only adds to that once it begins, when the pause before it is over: that leaves 19 pauses,
+/// the turn and the question, so 1152. Each turn only begins after the one before, so there's never
+/// more than one left.
+pub(crate) const LONGEST_TALK: f64 = MAX_DURATION + LONGEST_TURN + QUESTION_SECONDS;
+
+/// Who an NPC talks to.
+pub(super) struct Attended {
+    character: u32,
+    /// When it's free again. `None` while what the player gets is stored.
+    until: Option<f64>,
+}
 
 /// All NPCs, by ID. They're loaded once, and don't change after that.
 ///
@@ -338,7 +346,8 @@ impl State {
                 },
             },
         );
-        if let Some(Some(until)) = self.talking.get_mut(&npc.id) {
+        let talk = self.talking.get_mut(&npc.id);
+        if let Some(until) = talk.and_then(|talk| talk.until.as_mut()) {
             *until += takes;
         }
         if is_vendor {
@@ -389,11 +398,13 @@ impl State {
     }
 
     fn is_talking(&self, now: f64, npc: u32) -> bool {
-        match self.talking.get(&npc) {
-            None => false,
-            Some(None) => true,
+        let Some(talk) = self.talking.get(&npc) else {
+            return false;
+        };
+        match talk.until {
+            None => true,
             // If the clock went back a lot, it doesn't count anymore.
-            Some(Some(until)) => {
+            Some(until) => {
                 let left = until - now;
                 left > 0.0 && left <= LONGEST_TALK
             }
@@ -408,13 +419,18 @@ impl State {
 pub(crate) struct Talking {
     world: Arc<World>,
     npc: u32,
+    character: u32,
     is_known: bool,
 }
 
 impl Talking {
     /// What the player gets is stored, and the NPC talks until then.
     pub(crate) fn until(mut self, end: f64) {
-        self.world.lock().talking.insert(self.npc, Some(end));
+        let talk = Attended {
+            character: self.character,
+            until: Some(end),
+        };
+        self.world.lock().talking.insert(self.npc, talk);
         self.is_known = true;
     }
 }
@@ -522,12 +538,52 @@ impl Presence {
         if state.is_talking(now, npc) {
             return None;
         }
-        state.talking.insert(npc, None);
-        Some(Talking {
+        Some(self.attend(&mut state, npc))
+    }
+
+    /// The same for an NPC that waited for an answer of this player. Returns `None` if it talks to
+    /// someone else by now.
+    pub(crate) fn go_on_with(&self, now: f64, npc: u32) -> Option<Talking> {
+        let mut state = self.world()?;
+        let talk = state.talking.get(&npc);
+        let waits = talk.is_some_and(|it| it.character == self.character && it.until.is_some());
+        if !waits && state.is_talking(now, npc) {
+            return None;
+        }
+        Some(self.attend(&mut state, npc))
+    }
+
+    fn attend(&self, state: &mut State, npc: u32) -> Talking {
+        let talk = Attended {
+            character: self.character,
+            until: None,
+        };
+        state.talking.insert(npc, talk);
+        Talking {
             world: self.world.clone(),
             npc,
+            character: self.character,
             is_known: false,
-        })
+        }
+    }
+
+    /// An NPC that talks to this player has nothing left to do but to wait for an answer, until
+    /// then.
+    pub(crate) fn wait_for_answer(&self, npc: u32, until: f64) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let talk = state.talking.get_mut(&npc);
+        if let Some(talk) = talk.filter(|it| it.character == self.character) {
+            talk.until = Some(until);
+        }
+    }
+
+    /// The NPC with this ID, if the player sees it.
+    pub(crate) fn sees_npc(&self, id: u32) -> Option<Arc<Npc>> {
+        let state = self.world()?;
+        let here = *state.sessions.get(&self.character)?.body.position();
+        self.npc_in_sight(&here, id)
     }
 
     /// Find something in the world that the client named, to use it once
@@ -757,13 +813,15 @@ mod tests {
             ..npc
         };
         let npc = Arc::new(npc.npc().unwrap());
-        player.start_talk(0.0, npc.id).unwrap().until(MAX_DURATION);
+        // The script ends with a question.
+        let script = MAX_DURATION + QUESTION_SECONDS;
+        player.start_talk(0.0, npc.id).unwrap().until(script);
         let turn = player.turn_npc(0.0, &npc);
         assert!(turn > 2.0, "{turn}");
-        for now in [0.0, 1.0, turn + 0.1, MAX_DURATION + turn - 0.1] {
+        for now in [0.0, 1.0, turn + 0.1, script + turn - 0.1] {
             assert!(player.is_talking(now, npc.id), "{now}");
         }
-        assert!(!player.is_talking(MAX_DURATION + turn, npc.id));
+        assert!(!player.is_talking(script + turn, npc.id));
         // Another turn only begins after that one, so there's never more than one left.
         let there = Position {
             origin: [x, y + 4.0, z],
@@ -775,7 +833,7 @@ mod tests {
         drop(state);
         let second = player.turn_npc(turn, &npc);
         assert!(second > 2.0, "{second}");
-        for now in [turn + 0.001, MAX_DURATION + turn + second - 0.1] {
+        for now in [turn + 0.001, script + turn + second - 0.1] {
             assert!(player.is_talking(now, npc.id), "{now}");
         }
         // Not if the clock was set back a lot

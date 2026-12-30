@@ -7,10 +7,11 @@
 mod common;
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use asheron_rs::enums::{
-    ConfirmationType, EmoteCategory, EmoteType, GameAction, GameEvent, Sound, WeenieError,
-    WeenieErrorWithString,
+    ConfirmationType, EmoteCategory, EmoteType, GameAction, GameEvent, S2CMessage, Sound,
+    WeenieError, WeenieErrorWithString,
 };
 use common::allegiance::events;
 use common::items::*;
@@ -21,10 +22,12 @@ use gromnie_server_core::items::NewItem;
 use gromnie_server_core::monsters::{MonsterRecord, temporary};
 use gromnie_server_core::npc_emotes::EmoteRecord;
 use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::portals::{self, PortalRecord};
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const NOTE: u32 = 20630;
 const TOKEN: u32 = 44717;
+const TELEPORT: u32 = S2CMessage::EffectsPlayerTeleport as u32;
 const QUESTION: &str = "Would you like to buy 10 High Stakes tokens?";
 
 /// How long he takes to turn halfway around.
@@ -237,34 +240,205 @@ async fn the_reward_is_lost_if_the_pack_is_full() {
     assert!(!owned.iter().any(|(class, _)| *class == TOKEN));
 }
 
-/// Whoever shows him a note again gets a new question instead of the first.
+/// What the client is told when nobody answered for 10 seconds.
+fn too_late(number: u32) -> [Told; 2] {
+    [
+        text("You waited too long to answer the question!"),
+        Told::AsksNoMore(number),
+    ]
+}
+
+/// What it's told when Monty takes two of 20 notes, as after a no.
+fn two_of_twenty(note: u32) -> [Told; 3] {
+    [
+        Told::Burden(18),
+        Told::Size(note, 18, 4_500_000),
+        text("You hand over 2 of your Trade Notes (250,000)."),
+    ]
+}
+
+/// Whether Monty has time for this player, who uses him.
+async fn has_time_for(player: &mut Player) -> bool {
+    player.send(use_npc(&monty())).await;
+    player.conn.wakes_in().is_some()
+}
+
+/// In the captures, that happened 344 times.
 #[tokio::test]
-async fn only_the_last_question_counts() {
+async fn monty_is_busy_while_he_waits_for_an_answer() {
     let (test, mut ari, notes) = ready(&[20]).await;
-    let first = ask(&mut ari, notes[0], 1).await;
-    let told = tell(&mut ari, give(monty().id, notes[0], 1)).await;
-    assert_eq!(told[..2], shown(notes[0]));
-    let second = first + 1;
-    let asks = [Told::AsksNoMore(first), Told::Asks(second, QUESTION.into())];
-    assert_eq!(told[2..], asks);
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let number = ask(&mut ari, notes[0], 1).await;
+    let error = WeenieErrorWithString::AiRefuseItemDuringEmote;
+    let refused = [
+        Told::Error(error, monty().name),
+        Told::Refused(notes[0], WeenieError::AiRefuseItemDuringEmote),
+    ];
+    let again = tell(&mut ari, give(monty().id, notes[0], 1)).await;
+    assert_eq!(again, refused);
+    test.server.wait_millis(9_900);
+    assert!(!has_time_for(&mut bob).await);
+    // The first question still counts.
+    assert_eq!(tell(&mut ari, answer(number, true)).await.len(), 3);
+    assert_eq!(test.owns().await, [(TOKEN, 10)]);
+    assert!(!has_time_for(&mut bob).await);
+    next(&mut ari).await;
+    assert!(has_time_for(&mut bob).await);
+}
+
+/// All 5 captured questions that nobody answered ended after 10.0 seconds. Then it went on as
+/// after a no.
+#[tokio::test]
+async fn no_answer_is_a_no_after_ten_seconds() {
+    let (test, mut ari, notes) = ready(&[20]).await;
+    let number = ask(&mut ari, notes[0], 1).await;
+    let (pause, told) = next(&mut ari).await;
+    assert!((pause - 10.0).abs() < 0.01, "{pause}");
+    assert_eq!(told[..2], too_late(number));
+    assert_eq!(told[2..], two_of_twenty(notes[0]));
+    // The client says no by itself when the question ends.
     for is_yes in [false, true] {
-        assert_eq!(tell(&mut ari, answer(first, is_yes)).await, []);
+        assert_eq!(tell(&mut ari, answer(number, is_yes)).await, []);
     }
-    assert_eq!(test.owns().await, [(NOTE, 20)]);
-    assert_eq!(tell(&mut ari, answer(second, true)).await.len(), 3);
+    let (_, told) = next(&mut ari).await;
+    assert_eq!(told, sold(&test, test.token().await, 28, 1));
+    assert_eq!(test.owns().await, [(NOTE, 18), (TOKEN, 1)]);
+    assert_eq!(ari.conn.wakes_in(), None);
+}
+
+/// Also if the server gets to the answer before it has ended the question.
+#[tokio::test]
+async fn an_answer_at_the_end_is_too_late() {
+    for late in [10_000, 25_000] {
+        let (test, mut ari, notes) = ready(&[20]).await;
+        let number = ask(&mut ari, notes[0], 1).await;
+        test.server.wait_millis(late);
+        let told = tell(&mut ari, answer(number, true)).await;
+        assert_eq!(told[..2], too_late(number));
+        assert_eq!(told[2..], two_of_twenty(notes[0]));
+        next(&mut ari).await;
+        assert_eq!(ari.conn.wakes_in(), None);
+        assert_eq!(test.owns().await, [(NOTE, 18), (TOKEN, 1)]);
+    }
+    let (test, mut ari, notes) = ready(&[20]).await;
+    let number = ask(&mut ari, notes[0], 1).await;
+    test.server.wait_millis(9_990);
+    assert_eq!(tell(&mut ari, answer(number, true)).await.len(), 3);
+    next(&mut ari).await;
+    assert_eq!(ari.conn.wakes_in(), None);
     assert_eq!(test.owns().await, [(TOKEN, 10)]);
 }
 
+/// As in ACE, the player only has to see him.
 #[tokio::test]
-async fn whoever_went_away_keeps_the_notes() {
+async fn those_who_step_back_can_still_answer() {
     let (test, mut ari, notes) = ready(&[20]).await;
     let number = ask(&mut ari, notes[0], 1).await;
     let [x, y, z] = SPAWN;
-    test.server.wait(20);
+    test.server.wait(5);
     ari.send(stand_at(1, [x + 30.0, y, z])).await;
-    let told = tell(&mut ari, answer(number, true)).await;
-    assert_eq!(told, [Told::Mistake(WeenieError::YouHaveMovedTooFar)]);
+    assert_eq!(tell(&mut ari, answer(number, true)).await.len(), 3);
+    assert_eq!(test.owns().await, [(TOKEN, 10)]);
+}
+
+/// Nothing happens to those who are out of sight, whether they answer or not.
+#[tokio::test]
+async fn whoever_went_away_keeps_the_notes() {
+    for is_answered in [true, false] {
+        let [cave, ..] = portals::temporary();
+        let portal = PortalRecord {
+            cell: SPAWN_CELL,
+            x: SPAWN[0] + 4.0,
+            y: SPAWN[1],
+            z: SPAWN[2],
+            ..cave
+        };
+        let store = MemoryStore::new()
+            .with_npcs(vec![monty()])
+            .with_portals(vec![portal.clone()]);
+        let test = Test::with_store(store).await;
+        let notes = test.fill(&[NewItem::new(NOTE, 20)]).await;
+        let mut ari = test.play().await;
+        let number = ask(&mut ari, notes[0], 1).await;
+        let bo = test.server.add("bob", "Bo").await;
+        let mut bob = test.server.enter("bob", bo).await;
+        let mut received = ari
+            .send(action(GameAction::InventoryUseEvent, &[portal.id]))
+            .await;
+        if !opcodes(&received).contains(&TELEPORT) {
+            received = ari.wake().await;
+        }
+        assert!(opcodes(&received).contains(&TELEPORT));
+        if is_answered {
+            assert_eq!(tell(&mut ari, answer(number, true)).await, []);
+        } else {
+            assert!(!has_time_for(&mut bob).await);
+            test.server.wait(10);
+            assert_eq!(told(&ari.woken().await), too_late(number));
+        }
+        assert_eq!(test.owns().await, [(NOTE, 20)]);
+        assert!(has_time_for(&mut bob).await);
+    }
+}
+
+#[tokio::test]
+async fn monty_is_free_ten_seconds_after_the_player_left() {
+    let (test, mut ari, notes) = ready(&[20]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let number = ask(&mut ari, notes[0], 1).await;
+    ari.log_off().await;
+    assert_eq!(tell(&mut ari, answer(number, true)).await, []);
+    test.server.wait(5);
+    assert_eq!(told(&ari.woken().await), []);
+    assert!(has_time_for(&mut bob).await);
     assert_eq!(test.owns().await, [(NOTE, 20)]);
+}
+
+/// If the server only gets to the end of a question after he began to talk to someone else, nothing
+/// is taken.
+#[tokio::test]
+async fn a_late_no_does_not_interrupt_monty() {
+    let (test, mut ari, notes) = ready(&[20]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bob = test.server.enter("bob", bo).await;
+    let number = ask(&mut ari, notes[0], 1).await;
+    test.server.wait(10);
+    assert!(has_time_for(&mut bob).await);
+    ari.pushed();
+    let told = told(&ari.woken().await);
+    assert_eq!(told[..2], too_late(number));
+    let error = WeenieErrorWithString::AiRefuseItemDuringEmote;
+    assert_eq!(told[2..], [Told::Error(error, monty().name)]);
+    assert_eq!(test.owns().await, [(NOTE, 20)]);
+    // He still talks to Bo.
+    assert_eq!(tell(&mut ari, give(monty().id, notes[0], 1)).await.len(), 2);
+    assert_eq!(next(&mut bob).await.1.len(), 2);
+}
+
+/// As in ACE, there's only one such question at a time, and an NPC that can't ask goes on as
+/// after a no.
+#[tokio::test]
+async fn a_second_npc_does_not_ask() {
+    let other = NpcRecord {
+        id: monty().id + 1000,
+        ..monty()
+    };
+    let test = Test::with_npcs(vec![monty(), other.clone()]).await;
+    let notes = test.fill(&[NewItem::new(NOTE, 40)]).await;
+    let mut ari = test.play().await;
+    let number = ask(&mut ari, notes[0], 1).await;
+    let mut told = tell(&mut ari, give(other.id, notes[0], 1)).await;
+    assert_eq!(told[..2], shown(notes[0]));
+    while ari.conn.wakes_in() == Some(Duration::ZERO) {
+        told.extend(common::items::told(&ari.woken().await));
+    }
+    let handed_over = text("You hand over 2 of your Trade Notes (250,000).");
+    assert_eq!((told.len(), &told[4]), (5, &handed_over));
+    // The first question is still open.
+    assert_eq!(tell(&mut ari, answer(number, true)).await.len(), 3);
+    assert_eq!(test.owns().await, [(NOTE, 18), (TOKEN, 1), (TOKEN, 10)]);
 }
 
 /// A drudge beside Ari that kills with one hit.
@@ -285,6 +459,18 @@ fn killer() -> MonsterRecord {
     }
 }
 
+/// Wait until the drudge has killed Ari, for 9 seconds at most.
+async fn dies(test: &Test, ari: &mut Player) -> bool {
+    ari.send(action(GameAction::CharacterLoginCompleteNotification, &[]))
+        .await;
+    let died = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
+    (0..9).any(|_| {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+        !events(&ari.pushed(), died).is_empty()
+    })
+}
+
 #[tokio::test]
 async fn the_dead_keep_their_notes() {
     let store = MemoryStore::new()
@@ -294,41 +480,32 @@ async fn the_dead_keep_their_notes() {
     let notes = test.fill(&[NewItem::new(NOTE, 20)]).await;
     let mut ari = test.play().await;
     let number = ask(&mut ari, notes[0], 1).await;
-    ari.send(action(GameAction::CharacterLoginCompleteNotification, &[]))
-        .await;
-    let died = GameEvent::CombatHandleVictimNotificationEventSelf as u32;
-    let dies = |_| {
-        test.server.wait(1);
-        test.server.world.expire(test.server.now());
-        !events(&ari.pushed(), died).is_empty()
-    };
-    assert!((0..10).any(dies), "nobody died");
+    assert!(dies(&test, &mut ari).await, "nobody died");
     assert_eq!(tell(&mut ari, answer(number, true)).await, []);
     assert_eq!(test.owns().await, [(NOTE, 20)]);
 }
 
-/// The answer isn't lost if he talks to someone else.
 #[tokio::test]
-async fn monty_asks_again_if_he_was_busy() {
-    let (test, mut ari, notes) = ready(&[20]).await;
+async fn no_answer_from_the_dead_is_nothing() {
+    let store = MemoryStore::new()
+        .with_npcs(vec![monty()])
+        .with_monsters(vec![killer()]);
+    let test = Test::with_store(store).await;
+    let notes = test.fill(&[NewItem::new(NOTE, 20)]).await;
+    let mut ari = test.play().await;
     let number = ask(&mut ari, notes[0], 1).await;
-    let bo = test.server.add("bob", "Bo").await;
-    let mut bob = test.server.enter("bob", bo).await;
-    bob.send(use_npc(&monty())).await;
-    ari.pushed();
-    let busy = WeenieErrorWithString::AiRefuseItemDuringEmote;
-    let again = [
-        Told::Error(busy, monty().name),
-        Told::Asks(number + 1, QUESTION.into()),
-    ];
-    assert_eq!(tell(&mut ari, answer(number, true)).await, again);
-    assert_eq!(test.owns().await, [(NOTE, 20)]);
-    test.server.wait(4);
+    assert!(dies(&test, &mut ari).await, "nobody died");
+    test.server.wait(10);
+    let mut received = Vec::new();
+    while ari.conn.wakes_in() == Some(Duration::ZERO) {
+        received.extend(ari.woken().await);
+    }
+    // Those about dying aren't in `told`.
+    let ended = GameEvent::CharacterConfirmationDone as u32;
+    assert_eq!(events(&received, ended).len(), 1);
     assert_eq!(tell(&mut ari, answer(number, true)).await, []);
-    // He looks here already, so the tokens come at once.
-    let told = tell(&mut ari, answer(number + 1, true)).await;
-    assert_eq!(told[3..], sold(&test, test.token().await, 100, 10));
-    assert_eq!(test.owns().await, [(TOKEN, 10)]);
+    let owned = test.owns().await;
+    assert!(!owned.iter().any(|(class, _)| *class == TOKEN), "{owned:?}");
 }
 
 /// An NPC that keeps the apple that it's given, and takes three more if the player has them.
@@ -464,6 +641,10 @@ async fn nothing_is_taken_if_the_store_fails() {
     assert_eq!(told, [Told::Mistake(WeenieError::ActionCancelled)]);
     test.store.failing.store(false, Ordering::Relaxed);
     assert_eq!(test.owns().await, [(NOTE, 20)]);
+    // The answer counted, and he's free again.
+    assert_eq!(tell(&mut ari, answer(number, true)).await, []);
+    assert_eq!(ari.conn.wakes_in(), None);
+    assert!(has_time_for(&mut ari).await);
 }
 
 /// He says both at once: 5 of 5 times in the captures.

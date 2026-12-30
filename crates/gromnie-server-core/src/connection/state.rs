@@ -229,8 +229,8 @@ pub(crate) struct FlowState {
     pub(crate) motion_table_sequence: u8,
     /// What NPCs still have to say to the player.
     pub(crate) talks: Vec<Talk>,
-    /// What an NPC wants to know from the player.
-    pub(crate) dialog: Option<Dialog>,
+    /// What NPCs want to know from the player. The client shows one of them at most.
+    pub(crate) dialogs: Vec<Dialog>,
     /// The player's contracts, as far as the client knows.
     pub(crate) tracker: Tracker,
     /// How often the player can choose a title.
@@ -321,7 +321,7 @@ impl FlowState {
             at_barber: false,
             motion_table_sequence: 0,
             talks: Vec::new(),
-            dialog: None,
+            dialogs: Vec::new(),
             tracker: Tracker::default(),
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
@@ -373,7 +373,7 @@ impl FlowState {
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
         self.talks.clear();
-        self.dialog = None;
+        self.dialogs.clear();
         self.tracker = Tracker::default();
     }
 }

@@ -184,6 +184,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | When vendors turn back | 2 to 4 seconds after the last thing they did for a player, 296 times | After 300 seconds, unless the vendor's data has another time | The same, `PrepareResetToHome` | #707 |
 | Potions and rations under a Festering Curse | Rounded down, and the curse is taken off the bonus of whoever drinks before that: 82 of 100 points with 35 and 14, 8 times, and 12 of 12 fit. Stamina potions gave everything, 2 of 2 | Multiplies by both and rounds to the nearest number, which would give 84. Stamina and mana are less too | `WorldObjects/Food.cs`, `BoostVital` and `WorldObjects/Creature_Rating.cs`, `GetHealingRatingMod` | #669 |
 | "You hand over all of your X.", when an NPC takes everything of a kind | Also for something that the player didn't have, 5 times. Nothing here does that yet | Only if something was taken | `WorldObjects/Managers/EmoteManager.cs`, `TakeItems` | #713 |
+| Portals whose quest a player did too long ago | Only `QuestSolvedTooLongAgo`, 19 times in 8 captures | Also a text. A comment there says that it isn't from captures | `WorldObjects/Portal.cs`, `CheckUseRequirements` | #701 |
+| Time to answer a question of an NPC with yes or no | 10 seconds: 5 of 5 that nobody answered, and none of 2,625 was answered after 10.04. Then the player reads "You waited too long to answer the question!", and the NPC goes on as after a no | 30 seconds | `WorldObjects/Managers/ConfirmationManager.cs`, `confirmationTimeout` | #713 |
+| Showing an item to an NPC that waits for the player's answer | Refused, as it's busy, 344 times. 13 times, nothing came back | The NPC isn't busy once it has asked | `WorldObjects/Managers/EmoteManager.cs`, `Enqueue` | #713 |
 
 ## ACE World
 
@@ -231,7 +234,6 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What the scrolls of level I say | Texts of their own, with the numbers of the spell | "When learned, this spell…", with other numbers for some | #479 |
 | What Swift Killer adds, as clients are told | Points above 0: 10 at level I to 80 at level VIII. They make weapons faster all the same | Points below 0, such as -10 | #607 |
 | Experience from Sir Rylanan for the Glass Spherule | 50,000, in the captures of this quest (5 have all of it) | 5,000 | #701 |
-| Portals whose quest a player did too long ago | Only `QuestSolvedTooLongAgo`, 19 times in 8 captures | Also a text. A comment there says that it isn't from captures | `WorldObjects/Portal.cs`, `CheckUseRequirements` | #701 |
 | Heights of the portals into and out of the Asuger Temple | 99.1497, and -0.063 | 99.2244, and 0 | #701 |
 | When Monty the Munificent turns to someone who shows him notes | Only once he has taken them, never while he counts and asks, in 43 trades. The tokens come when he looks at the player | Before he counts them and asks. The tokens come at once | #713 |
 | What Monty the Munificent says when he's used | Two lines at once, 5 of 5 times | A second between them, and "Best of luck to you." after another | #713 |

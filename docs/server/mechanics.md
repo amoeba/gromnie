@@ -525,10 +525,18 @@ did that 40 times:
   the smaller notes, 7 times: one token for one note, without asking.
 - **Whoever uses him** hears two lines at once, a second after he turned to them: 5 of 5 times in the
   captures.
-- **The question waits** until the player answers, leaves the world or shows him a note again. Then a
-  new question takes its place. Whoever answers from too far away is told so, and whoever answers while he
-  talks to someone else is asked again. The captures don't show any of
-  this. ACE gives up after 30 seconds.
+- **The question ends after 10 seconds.** The player reads "You waited too long to answer the question!",
+  and Monty goes on at once as after a no, so he sells one token. All 5 of 2,625 captured
+  questions of NPCs that nobody answered ended like that, with other NPCs: two of them had something to
+  do after a no, and did it. A later answer does nothing.
+- **He's busy while he waits,** for everybody. In the captures, NPCs refused what the player who
+  still had to answer showed them, 344 times. They don't show what others got. That it's the same for them is ours,
+  as our NPCs do one thing at a time. In ACE, the NPC is free as soon as it has asked.
+- **Whoever walks away** can still answer as long as they see him, as in ACE. For those who are out of
+  sight or dead when they answer, or when the question ends, nothing happens. That the dead can't
+  answer is ours. He's also free 10 seconds after he asked someone who left the world.
+- **Only one NPC can ask at a time.** Another one goes on as after a no, without asking. That's from ACE:
+  it never happened in the captures.
 
 What's still missing:
 
