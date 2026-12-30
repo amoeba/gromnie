@@ -486,6 +486,74 @@ async fn services_work_soon_after_a_fight_with_a_player() {
     assert!(left(&test).await.is_empty());
 }
 
+/// The first one worked before they died, and the store only took long. The second one didn't.
+#[tokio::test]
+async fn whoever_dies_while_one_service_is_stored_misses_the_others() {
+    let (test, mut ari) = enter(&[ARMOR, FORCE_ARMOR], 5400).await;
+    let id = test.server.add("bo", "Bo").await;
+    // Bo always hits, and kills.
+    let mut theirs = CharacterStats::new();
+    theirs.attributes[0].innate = 100_000;
+    theirs.attributes[3].innate = 100_000;
+    test.store.inner.save_stats(id, &theirs).await.unwrap();
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    for player in [&mut ari, &mut bo] {
+        let lite = GameAction::CharacterEnterPKLite as u32;
+        player.send(game_action(lite, &[])).await;
+        player.wake().await;
+    }
+    let mode = GameAction::CombatChangeCombatMode;
+    bo.send(action(mode, &[CombatMode::MELEE.bits()])).await;
+    ari.pushed();
+    bo.pushed();
+
+    // Both wait for the store.
+    test.store.failing_stats.store(true, Ordering::Relaxed);
+    ari.send(buy(&[EVAPORATE_ID, CLEANSE_ID])).await;
+    let [own] = pass(&test, 6000, [&mut ari]).await;
+    let works = |it: &Seen| matches!(it, Shows(..) | Reads(_) | Dispelled(_));
+    assert!(!own.iter().any(|(_, it)| works(it)), "{own:?}");
+    test.store.failing_stats.store(false, Ordering::Relaxed);
+    test.store.hanging_stats.store(true, Ordering::Relaxed);
+    let wait = ari.conn.wakes_in().unwrap();
+    test.server.wait_millis(wait.as_millis() as u64 + 1);
+    let dies = async {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let how = [test.ari, AttackHeight::High as u32, 0];
+        bo.send(action(GameAction::CombatTargetedMeleeAttack, &how))
+            .await;
+        // Until they're back
+        let mut received = Vec::new();
+        for _ in 0..30 {
+            test.server.wait_millis(100);
+            test.server.world.expire(test.server.now());
+            received.extend(bo.pushed());
+        }
+        let death = S2CMessage::CombatHandlePlayerDeathEvent as u32;
+        assert!(received.iter().any(|(opcode, _)| *opcode == death));
+        test.store.hanging_stats.store(false, Ordering::Relaxed);
+        // So that it's looked at again
+        tokio::task::yield_now().await;
+    };
+    let (mut received, ()) = tokio::join!(ari.woken(), dies);
+    for _ in 0..100 {
+        test.server.wait_millis(100);
+        test.server.world.expire(test.server.now());
+        received.extend(ari.pushed());
+        received.extend(ari.woken().await);
+    }
+    let texts = received.iter().filter_map(|(opcode, payload)| {
+        let is_text = *opcode == S2CMessage::CommunicationTextboxString as u32;
+        is_text.then(|| read::<CommunicationTextboxString>(payload).text)
+    });
+    let casts: Vec<_> = texts.filter(|it| it.contains("Cindrue casts")).collect();
+    let text = "Archmage Cindrue casts Evaporate All Magic Other on you and dispels: Armor Self I.";
+    assert_eq!(casts, [text]);
+}
+
 /// The operator can have services with spells that vendors can't cast, or that don't exist.
 #[tokio::test]
 async fn services_without_a_spell_that_vendors_can_cast_are_refused() {
@@ -720,13 +788,13 @@ async fn a_vendor_does_not_turn_twice_to_the_same_place() {
     ari.send(buy(&[CLEANSE_ID])).await;
     bo.send(buy(&[EVAPORATE_ID])).await;
     assert_eq!(seen(&bo.pushed()), [Turns(test.ari)]);
-    // This takes 5 seconds.
-    ari.log_off().await;
+    ari.start_log_off().await;
     let [others] = pass(&test, 4000, [&mut bo]).await;
     let kinds = without_times(&others);
     assert!(!kinds.iter().any(|it| matches!(it, Turns(_))), "{kinds:?}");
-    // So she casts right away.
-    assert_eq!(time_of(&others, &Casts(2.0)), 10);
+    // So she casts as soon as she has turned, and doesn't wait until Ari is gone.
+    let casts = time_of(&others, &Casts(2.0));
+    assert!((2090..=2110).contains(&casts), "{casts}");
 }
 
 /// The vendor doesn't wait for a connection that's stuck. That player still gets the spell.

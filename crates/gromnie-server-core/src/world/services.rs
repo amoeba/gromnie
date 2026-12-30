@@ -260,11 +260,6 @@ impl Presence {
         Some(state.sessions.get(&self.character)?.customer)
     }
 
-    /// Whether the player didn't die or log off since they paid for this.
-    pub(crate) fn still_gets(&self, service: &Service) -> bool {
-        self.customer() == Some(service.customer)
-    }
-
     /// The player paid this vendor for these spells. They were this [`customer`](Self::customer)
     /// when they began to. If they died since, they get nothing.
     pub(crate) fn order_services(
@@ -577,10 +572,8 @@ mod tests {
         order(&player, 0.0, &vendor, vec![SpellRecord::default(); 2]);
         let now = wait_for(&world, &vendor, 0.0, |it| matches!(it, Stage::Landed(..)));
         let taken = player.take_services(now);
-        player.keep_services(now, now + 1.0, taken.clone());
-        assert!(player.still_gets(&taken[0]));
+        player.keep_services(now, now + 1.0, taken);
         player.log_off(now);
-        assert!(!player.still_gets(&taken[0]));
         assert_eq!(player.next_service(now), None);
         assert!(player.take_services(now + 1.0).is_empty());
     }

@@ -300,12 +300,9 @@ impl Connection {
         let (me, _) = self.actor_identity();
         let mut services = services.into_iter();
         while let Some(service) = services.next() {
-            // They can have died while the one before was stored.
-            let presence = self.presence.as_ref();
-            if !presence.is_some_and(|it| it.still_gets(&service)) {
-                break;
-            }
             let spell = &service.spell;
+            // If they died since, that fails, as the death has to be stored first. If they only died
+            // while it was being stored, it had worked before, and the client has to know.
             if let Some((ended, what)) = self.end_own(spell).await {
                 outputs.extend(ended);
                 let suffix = what.describe("dispels");
