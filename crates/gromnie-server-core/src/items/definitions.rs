@@ -3620,6 +3620,51 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Shoots a bolt of flame at the target.  The bolt does 142-204 points of fire damage to the first thing it hits.",
             )
         },
+        // The captures have no text of the first one, so it's the client's.
+        Definition {
+            value: 20,
+            ..scroll(
+                5492,
+                "Scroll of Flame Blast III",
+                0x359E,
+                115,
+                "Flame Blast III",
+                "Shoots three bolts of flame outward from the caster. Each bolt does 15-31 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 1000,
+            ..scroll(
+                2927,
+                "Scroll of Flame Blast VI",
+                0x359E,
+                118,
+                "Flame Blast VI",
+                "Shoots three bolts of flame outward from the caster. Each bolt does 34-69 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 20,
+            ..scroll(
+                2135,
+                "Scroll of Flame Volley III",
+                0x359E,
+                143,
+                "Flame Volley III",
+                "Shoots three bolts of flame toward the target. Each bolt does 15-31 points of fire damage to the first thing it hits.",
+            )
+        },
+        Definition {
+            value: 1000,
+            ..scroll(
+                2930,
+                "Scroll of Flame Volley VI",
+                0x359E,
+                146,
+                "Flame Volley VI",
+                "Shoots three bolts of flame toward the target. Each bolt does 34-69 points of fire damage to the first thing it hits.",
+            )
+        },
         Definition {
             value: 5,
             ..scroll(
@@ -4153,7 +4198,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' magic_kinds ') = 0) OR (name = 'treasure_details' AND instr(sql, ' magic ') = 0) OR (name = 'treasure_weapons' AND instr(sql, ' mana_conversions ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' magic_kinds ') = 0) OR (name = 'treasure_details' AND instr(sql, ' magic ') = 0) OR (name = 'treasure_weapons' AND instr(sql, ' mana_conversions ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, ' spread ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
     )
 }
 

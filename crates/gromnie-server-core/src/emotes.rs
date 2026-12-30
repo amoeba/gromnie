@@ -104,7 +104,7 @@ const RESTING_POSE: u32 = 0x4100;
 const ATOYOT_POSE: u32 = 0x4200;
 
 /// The gestures for spells.
-const CASTING: [Command; 18] = [
+const CASTING: [Command; 19] = [
     Command::MagicSelfHeart,
     Command::MagicHarm,
     Command::MagicTransfer,
@@ -122,6 +122,8 @@ const CASTING: [Command; 18] = [
     Command::MagicBonus,
     // For bolts of war magic
     Command::MagicRecoilMissile,
+    // For several of them at once
+    Command::MagicBlast,
     // For locks
     Command::MagicEnchantItem,
     // For ties to lifestones
