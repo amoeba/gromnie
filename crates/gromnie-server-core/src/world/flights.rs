@@ -12,7 +12,7 @@ use super::fights::{Fight, MAX_WAITING, is_due};
 use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
-use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, Spread, volley};
+use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, Spread, path};
 use crate::combat::{NETHER, splatter};
 use crate::enchantments::Standing;
 use crate::items::{Definition, LAST_ITEM_ID};
@@ -140,22 +140,6 @@ impl Load {
         }
     }
 
-    /// How many fly at once, and how.
-    fn spread(&self) -> Spread {
-        match self {
-            Self::Bolt(throw) => Spread {
-                count: throw.spell.bolts,
-                degrees: throw.spell.spread,
-                ahead: throw.bolt.ahead,
-            },
-            Self::Arrow(_) => Spread {
-                count: 1,
-                degrees: 0,
-                ahead: 0.0,
-            },
-        }
-    }
-
     fn ballistics(&self) -> Ballistics {
         match self {
             Self::Bolt(throw) => throw.bolt.flight,
@@ -202,15 +186,18 @@ impl State {
         let Some(target) = self.target(now, load.target(), load.kind()) else {
             return Vec::new();
         };
-        let mut ways = volley(
-            load.spread(),
-            here,
-            self.build_of(by),
-            &target.place,
-            target.height,
-            load.ballistics(),
-        )
-        .into_iter();
+        let (build, there, height) = (self.build_of(by), &target.place, target.height);
+        let ways = match &load {
+            Load::Bolt(Throw { bolt, spell, .. }) => {
+                let spread = Spread {
+                    count: spell.bolts,
+                    degrees: spell.spread,
+                };
+                bolt.volley(spread, here, build, there, height)
+            }
+            Load::Arrow(shot) => vec![path(here, build, there, height, shot.ballistics)],
+        };
+        let mut ways = ways.into_iter();
         let first = ways.next();
         let mut others = Vec::new();
         if let Load::Bolt(throw) = &load {

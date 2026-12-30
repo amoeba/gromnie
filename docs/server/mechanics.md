@@ -1095,7 +1095,7 @@ level III on, for each of the seven kinds of damage. Levels III and VI are the e
 captures show best, with 92 and 142 requests to cast them, and III is what players can get.
 
 - **Volleys** fly side by side, 1.2 m apart, and all as fast. **Blasts** spread: one flies at the target, and one
-  at 45 degrees to each side of it. All of them start at once, about 0.65 m in front of the caster.
+  at 45 degrees to each side of it. All of them start at once, about 0.665 m in front of the caster.
 - **Each bolt** is on its own: it can be resisted, do another amount of damage or be a critical hit, and the
   player reads a text for each. At level III, a bolt does 15 to 31 points of damage, and at VI 34 to 69, and 5%
   more, see [Damage rating](#damage-rating).

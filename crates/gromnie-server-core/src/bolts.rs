@@ -32,8 +32,8 @@ pub(crate) struct Bolt {
     pub(crate) scale: Option<f32>,
     pub(crate) kind: DamageType,
     pub(crate) flight: Ballistics,
-    /// How far in front of the caster several of them start, in meters: see `volley`.
-    pub(crate) ahead: f64,
+    /// The radius of the sphere in its setup, in meters. `scale` doesn't change where bolts start.
+    pub(crate) radius: f64,
 }
 
 impl Bolt {
@@ -56,7 +56,7 @@ impl Bolt {
             scale: None,
             kind,
             flight: BOLT,
-            ahead: 0.65,
+            radius: RADIUS,
         }
     }
 }
@@ -100,13 +100,16 @@ const BOLTS: [Bolt; 13] = [
         DamageType::BLUDGEONING,
         [0x0200_03FA, 0x2000_003B, 0x3400_0009],
     ),
-    Bolt::new(
-        1635,
-        75,
-        "Lightning Bolt",
-        DamageType::ELECTRIC,
-        [0x0200_03F0, 0x2000_0038, 0x3400_0007],
-    ),
+    Bolt {
+        radius: 0.15,
+        ..Bolt::new(
+            1635,
+            75,
+            "Lightning Bolt",
+            DamageType::ELECTRIC,
+            [0x0200_03F0, 0x2000_0038, 0x3400_0007],
+        )
+    },
     Bolt {
         scale: Some(0.5),
         ..Bolt::new(
@@ -154,12 +157,12 @@ const BOLTS: [Bolt; 13] = [
     // Of Corrosion and Corruption, 145 times in the captures
     Bolt {
         setup: 0x0200_1A29,
-        ahead: 0.89,
+        radius: 0.25,
         ..Bolt::new(43344, 5332, "Nether Bolt", NETHER, NETHER_LOOKS)
     },
 ];
 
-/// How big they are: the first sphere of the setup in client_portal.dat. It's the same
+/// How big most of them are: the first sphere of the setup in client_portal.dat. It's the same
 /// for arrows.
 const RADIUS: f64 = 0.1;
 
@@ -203,8 +206,14 @@ impl Build {
 pub(crate) const MIDDLE: f64 = 2.0 / 3.0;
 /// In m/s²: `PhysicsGlobals.Gravity` in ACE. It fits the captures.
 pub(crate) const GRAVITY: f64 = 9.8;
-/// With less than this between the caster and the target, the bolt starts closer to the
-/// caster: `CalculateProjectileOrigins` in ACE's `WorldObject_Magic.cs`.
+/// Bolts start this far from the caster's upper sphere, in meters: this much, and this many times their
+/// own radius. That's our fit for the three radiuses in the captures. With it, 96% of 158,000 bolts
+/// of monsters started within 5 cm of where they should, as did 257 of 260 of players. All kinds of
+/// casters, targets as near as 1 m, single bolts and several at once were like that.
+const CLEARANCE: f64 = 0.05;
+const RADIUSES: f64 = 1.5;
+/// With less than this between the archer and the target, an arrow starts closer to the
+/// archer: `CalculateProjectileOrigins` in ACE's `WorldObject_Magic.cs`, which is for spells.
 const CLOSE: f64 = 0.6;
 
 /// How several bolts fly that are thrown at once.
@@ -215,21 +224,11 @@ pub(crate) struct Spread {
     /// `SpellProperties.cs`. In the captures, 16 casts of Corruption with three bolts, 1,500 with five
     /// and those of the blasts of War Magic had 90, and those of the volleys 0.
     pub(crate) degrees: u32,
-    /// How far in front of the caster each of them starts, in meters. In the captures, that was
-    /// mostly 0.89 for Corruption, and 0.62 to 0.68 for war bolts. It hardly depended on the target.
-    pub(crate) ahead: f64,
 }
 
 /// How far apart bolts fly side by side, in meters. All volleys in the captures had this, and it's what
 /// ACE adds up: 1 m and the size of a bolt.
 const GAP: f64 = 1.2;
-/// If the target is nearer than this, in meters, they start closer to the caster, or that could be
-/// behind the target. That's from ACE's `CalculateProjectileOrigins` again, but its own limit would
-/// be 1.96 m between two humans. In the captures, bolts of Corruption started as usual down to
-/// 1.56 m, where these captures end, and that's where our own limit is from. War bolts did down to
-/// 1.4 m. As they start nearer to the caster anyway, the limit only makes a difference of 0.07 m
-/// for them.
-const SPREAD_CLOSE: f64 = 1.5;
 /// A bolt that hits nobody bursts after the time in which it would get this far at its top speed, in
 /// meters, however fast it really is. In the captures, those of players did: 88 bolts of Corrosion
 /// and Corruption that flew at 0.96 to 15.1 m/s burst within 0.1 seconds of 5.0, and only 2 of 1,617
@@ -265,6 +264,73 @@ fn speed(max: f64, distance: f64) -> f64 {
 impl Bolt {
     pub(crate) fn find(class: u32) -> Option<&'static Self> {
         BOLTS.iter().find(|bolt| bolt.class == class)
+    }
+
+    /// The way of a single one from someone here to something this high at `target`.
+    pub(crate) fn path(
+        &self,
+        here: &Position,
+        build: Build,
+        target: &Position,
+        height: f32,
+    ) -> Path {
+        let [x, y, up] = here.offset_to(target);
+        let flat = x.hypot(y).max(0.01);
+        // It flies as if it came from the middle of the caster, and starts on that line.
+        let inside = build.height * self.flight.from;
+        let up = up + f64::from(height) * self.flight.to - inside;
+        let speed = speed(self.flight.speed, flat);
+        let (sin, cos) = self.flight.angle(speed, flat, up).sin_cos();
+        // The upper sphere ends as high as the caster.
+        let above = inside - (build.height - build.bump);
+        let clear = build.bump + RADIUSES * self.radius + CLEARANCE;
+        let along = (clear.powi(2) - (above * cos).powi(2)).max(0.0).sqrt() - above * sin;
+        // Nobody was as near as this in the captures. It mustn't start behind the target.
+        let ahead = (along * cos).min(flat - 0.01);
+        let start = [ahead, inside + ahead * sin / cos];
+        path_from(start, here, target, height, self.flight)
+    }
+
+    /// The ways of several that are thrown at once. The first is that of a single one. The others fly
+    /// just like it, but to the sides: to the left, to the right, and then farther out. Side by side,
+    /// the right one comes first, as in 14 of 14 captured volleys that show the order. They last as
+    /// long as a bolt that hits nobody.
+    pub(crate) fn volley(
+        &self,
+        spread: Spread,
+        here: &Position,
+        build: Build,
+        target: &Position,
+        height: f32,
+    ) -> Vec<Path> {
+        let first = self.path(here, build, target, height);
+        let step = f64::from(spread.degrees) / f64::from((spread.count / 2 * 2).max(1));
+        let [x, y, up] = here.offset_to(&first.start);
+        let ahead = x.hypot(y);
+        let [east, north, rise] = first.velocity.map(f64::from);
+        let along = east.hypot(north);
+        let facing = here.facing(target);
+        let lasts = FARTHEST / self.flight.speed;
+        let sides = (1..spread.count).map(|number| {
+            let side = if number % 2 == 1 { -1.0 } else { 1.0 };
+            let side = side * f64::from(number.div_ceil(2));
+            if spread.degrees == 0 {
+                return Path {
+                    start: facing.beside([-side * GAP, ahead], up),
+                    lasts,
+                    ..first
+                };
+            }
+            let facing = facing.turned(side * step);
+            let [x, y, _] = facing.offset_to(&facing.ahead(1.0, 0.0));
+            let velocity = [x * along, y * along, rise];
+            Path {
+                start: facing.ahead(ahead, up),
+                velocity: velocity.map(|part| part as f32),
+                lasts,
+            }
+        });
+        std::iter::once(first.clone()).chain(sides).collect()
     }
 
     /// Whether it turns over in the air, instead of pointing where it flies.
@@ -389,9 +455,11 @@ impl Ballistics {
     }
 }
 
-/// The way of a bolt or an arrow from someone here to something this high at `target`. The
-/// start and the aim are those of ACE's spells, and fit the captures. ACE has arrows start
-/// and end elsewhere.
+/// The way of an arrow from someone here to something this high at `target`. The start and the aim
+/// are those of ACE's spells. ACE has arrows start and end elsewhere.
+///
+/// TODO: Bolts start elsewhere in the captures, see `Bolt::path`. We haven't compared arrows again
+/// since we found that.
 ///
 /// TODO: Nearly all shots in the captures were at medium height. Here, the others hit the
 /// same place.
@@ -408,83 +476,40 @@ pub(crate) fn path(
     let between = distance - 2.0 * build.radius;
     let ahead = build.bump + RADIUS;
     let ahead = if between < CLOSE { ahead } else { 2.0 * ahead };
-    path_from(ahead, here, build, target, height, throw)
+    path_from(
+        [ahead, build.height * throw.from],
+        here,
+        target,
+        height,
+        throw,
+    )
 }
 
-/// The same for something that starts this far ahead.
+/// The way of something that starts this far ahead of someone here, and this high.
 fn path_from(
-    ahead: f64,
+    [ahead, high]: [f64; 2],
     here: &Position,
-    build: Build,
     target: &Position,
     height: f32,
     throw: Ballistics,
 ) -> Path {
     let [_, _, up] = here.offset_to(target);
-    let start = here.facing(target).ahead(ahead, build.height * throw.from);
+    let start = here.facing(target).ahead(ahead, high);
     let [x, y, _] = start.offset_to(target);
-    let up = up + f64::from(height) * throw.to - build.height * throw.from;
+    let up = up + f64::from(height) * throw.to - high;
     // It has to go somewhere.
     let flat = x.hypot(y).max(0.01);
     let speed = speed(throw.speed, flat);
     let angle = throw.angle(speed, flat, up);
     let along = angle.cos() * speed;
-    let velocity = [x / flat * along, y / flat * along, angle.sin() * speed];
+    // The target can be right here.
+    let [x, y, _] = start.offset_to(&start.ahead(1.0, 0.0));
+    let velocity = [x * along, y * along, angle.sin() * speed];
     Path {
         start,
         velocity: velocity.map(|part| part as f32),
         lasts: flat / along,
     }
-}
-
-/// The ways of several bolts that are thrown at once. The first is that of a bolt to `target`. The
-/// others fly just like it, but to the sides: to the left, to the right, and then farther out. Side by
-/// side, the right one comes first, as in 14 of 14 captured volleys that show the order. They last as
-/// long as a bolt that hits nobody.
-pub(crate) fn volley(
-    spread: Spread,
-    here: &Position,
-    build: Build,
-    target: &Position,
-    height: f32,
-    throw: Ballistics,
-) -> Vec<Path> {
-    let count = spread.count;
-    if count < 2 {
-        return vec![path(here, build, target, height, throw)];
-    }
-    let [x, y, _] = here.offset_to(target);
-    let ahead = match x.hypot(y) < SPREAD_CLOSE {
-        true => build.bump + RADIUS,
-        false => spread.ahead,
-    };
-    let first = path_from(ahead, here, build, target, height, throw);
-    let step = f64::from(spread.degrees) / f64::from(count / 2 * 2);
-    let up = build.height * throw.from;
-    let [east, north, rise] = first.velocity.map(f64::from);
-    let along = east.hypot(north);
-    let facing = here.facing(target);
-    let lasts = FARTHEST / throw.speed;
-    let sides = (1..count).map(|number| {
-        let side = if number % 2 == 1 { -1.0 } else { 1.0 };
-        let side = side * f64::from(number.div_ceil(2));
-        if spread.degrees == 0 {
-            return Path {
-                start: facing.beside([-side * GAP, ahead], up),
-                lasts,
-                ..first
-            };
-        }
-        let facing = facing.turned(side * step);
-        let [x, y, _] = facing.offset_to(&facing.ahead(1.0, 0.0));
-        let velocity = [x * along, y * along, rise];
-        Path {
-            start: facing.ahead(ahead, up),
-            velocity: velocity.map(|part| part as f32),
-            lasts,
-        }
-    });
-    std::iter::once(first.clone()).chain(sides).collect()
 }
 
 impl Path {
@@ -513,19 +538,19 @@ impl Path {
 mod tests {
     use super::*;
 
+    fn bolt(class: u32) -> &'static Bolt {
+        Bolt::find(class).unwrap()
+    }
+
     /// So many of Corruption
     fn spread(count: u32) -> Spread {
-        Spread {
-            count,
-            degrees: 90,
-            ahead: 0.89,
-        }
+        Spread { count, degrees: 90 }
     }
 
     /// Three bolts from Holtburg's start to someone this far to the north.
     fn three(meters: f32) -> Vec<Path> {
         let [here, there] = north(meters);
-        volley(spread(3), &here, HUMAN, &there, 1.835, BOLT)
+        bolt(43344).volley(spread(3), &here, HUMAN, &there, 1.835)
     }
 
     fn degrees(path: &Path) -> f64 {
@@ -538,31 +563,31 @@ mod tests {
     fn several_bolts_spread_as_in_the_captures() {
         let [here, there] = north(10.0);
         let degrees_of = |count| {
-            let all = volley(spread(count), &here, HUMAN, &there, 1.835, BOLT);
+            let all = bolt(43344).volley(spread(count), &here, HUMAN, &there, 1.835);
             all.iter().map(degrees).collect::<Vec<_>>()
         };
         assert_eq!(degrees_of(1), [0.0]);
         assert_eq!(degrees_of(3), [0.0, -45.0, 45.0]);
         assert_eq!(degrees_of(5), [0.0, -22.5, 22.5, -45.0, 45.0]);
-        // A single one starts farther away.
-        let single = volley(spread(1), &here, HUMAN, &there, 1.835, BOLT);
-        assert_eq!(single, [path(&here, HUMAN, &there, 1.835, BOLT)]);
+        let single = bolt(43344).volley(spread(1), &here, HUMAN, &there, 1.835);
+        assert_eq!(single, [bolt(43344).path(&here, HUMAN, &there, 1.835)]);
         let paths = three(10.0);
         for path in &paths {
             let [x, y, _] = here.offset_to(&path.start);
-            assert!((x.hypot(y) - 0.89).abs() < 0.001, "{x} {y}");
+            // 0.896 in the captures
+            assert!((x.hypot(y) - 0.896).abs() < 0.005, "{x} {y}");
             // They face where they fly.
             let ahead = path.start.offset_to(&path.start.ahead(1.0, 0.0));
             let turned = ahead[0].atan2(ahead[1]).to_degrees();
             assert!((turned - degrees(path)).abs() < 0.1, "{turned}");
         }
-        // They start nearer if the target is right next to the caster.
-        for (meters, start) in [(1.56, 0.89), (0.7, 0.58)] {
+        // They never start behind the target.
+        for (meters, start) in [(1.56, 0.896), (0.7, 0.69)] {
             let near = three(meters);
             let speed = |path: &Path| path.velocity[0].hypot(path.velocity[1]);
             for (path, expected) in near.iter().zip([0.0, -45.0, 45.0]) {
                 let [x, y, _] = here.offset_to(&path.start);
-                assert!((x.hypot(y) - start).abs() < 0.001, "{x} {y}");
+                assert!((x.hypot(y) - start).abs() < 0.005, "{x} {y}");
                 assert!((degrees(path) - expected).abs() < 0.2, "{path:?}");
                 assert!((speed(path) - speed(&near[0])).abs() < 0.001, "{path:?}");
             }
@@ -577,12 +602,8 @@ mod tests {
     #[test]
     fn bolts_side_by_side_have_the_same_way() {
         let side_by_side = |count, there: &Position| {
-            let spread = Spread {
-                count,
-                degrees: 0,
-                ahead: 0.65,
-            };
-            volley(spread, &Position::HOLTBURG, HUMAN, there, 1.0, BOLT)
+            let spread = Spread { count, degrees: 0 };
+            bolt(1499).volley(spread, &Position::HOLTBURG, HUMAN, there, 1.0)
         };
         // To the east, and up. The right is south then.
         let mut there = Position::HOLTBURG;
@@ -593,10 +614,11 @@ mod tests {
             assert_eq!(path.velocity, paths[0].velocity);
             let [x, y, up] = Position::HOLTBURG.offset_to(&path.start);
             assert!(
-                (x - 0.65).abs() < 0.001 && (y + side).abs() < 0.001,
+                (x - 0.68).abs() < 0.005 && (y + side).abs() < 0.001,
                 "{x} {y}"
             );
-            assert!((up - 1.835 * MIDDLE).abs() < 0.001, "{up}");
+            // On the line from the caster's middle to the target's, which goes up 0.244 m each meter
+            assert!((up - 1.835 * MIDDLE - 0.68 * 0.244).abs() < 0.005, "{up}");
         }
         assert!(paths[0].velocity[2] > 0.0);
         assert!(paths[1..].iter().all(|it| it.lasts == 5.0));
@@ -643,7 +665,7 @@ mod tests {
         assert_eq!(at(-0.5, 0.5, 0.0), Some(0.0));
         // Arcs fall onto someone as far away as the target.
         let [here, there] = north(20.0);
-        let arcs = volley(spread(3), &here, HUMAN, &there, 1.835, ARC);
+        let arcs = bolt(43231).volley(spread(3), &here, HUMAN, &there, 1.835);
         let side = 20.0 * std::f32::consts::FRAC_1_SQRT_2;
         let mut there = here;
         there.origin[0] -= side;
@@ -687,7 +709,7 @@ mod tests {
     #[test]
     fn a_bolt_flies_to_the_middle_of_its_target() {
         let [here, there] = north(12.0);
-        let path = path(&here, HUMAN, &there, 1.5, BOLT);
+        let path = bolt(1499).path(&here, HUMAN, &there, 1.5);
         let lasts = path.lasts as f32;
         let end: [f32; 3] =
             std::array::from_fn(|i| path.start.origin[i] + path.velocity[i] * lasts);
@@ -729,12 +751,52 @@ mod tests {
     #[test]
     fn an_arc_falls_onto_the_upper_part_of_its_target() {
         let [here, there] = north(30.0);
-        let path = path(&here, HUMAN, &there, 1.8, ARC);
-        assert!((path.start.origin[2] - here.origin[2] - 1.835).abs() < 0.001);
-        assert!(path.velocity[2] > 0.0);
+        let path = bolt(43231).path(&here, HUMAN, &there, 1.8);
+        // It starts on its way up from the caster's full height.
+        let [_, ahead, up] = here.offset_to(&path.start);
+        let slope = f64::from(path.velocity[2] / path.velocity[1]);
+        assert!(ahead > 0.0 && slope > 0.0, "{path:?}");
+        assert!((up - 1.835 - ahead * slope).abs() < 0.01, "{path:?}");
         let fallen = path.lasts * (f64::from(path.velocity[2]) - GRAVITY / 2.0 * path.lasts);
         let end = f64::from(path.start.origin[2] - there.origin[2]) + fallen;
         assert!((end - 1.5).abs() < 0.001, "{end}");
+    }
+
+    /// Medians of captured bolts: the caster's height and radius, the spell, the slope of the
+    /// flight, and how many there were. Then how far ahead of the caster they started, and how high.
+    #[test]
+    fn bolts_start_where_they_are_clear_of_the_caster() {
+        let [human, large] = [[1.835, 0.679], [2.6, 1.838]];
+        for ([height, radius], class, slope, _count, expected) in [
+            (human, 1499, -0.388, 24, [0.582, 1.017]),
+            (human, 1499, -0.195, 291, [0.632, 1.11]),
+            (human, 1499, -0.01, 1491, [0.665, 1.217]),
+            (human, 1499, 0.203, 94, [0.68, 1.352]),
+            // Lightning is larger, and Corruption even more.
+            (human, 1635, -0.009, 335, [0.742, 1.217]),
+            (human, 1635, 0.217, 19, [0.754, 1.376]),
+            (human, 43344, 0.0, 451, [0.896, 1.224]),
+            (large, 1499, -0.012, 67, [1.437, 1.716]),
+            (large, 1635, -0.095, 228, [1.546, 1.591]),
+            ([2.386, 0.882], 43344, -0.015, 140, [1.031, 1.574]),
+        ] {
+            let build = Build::new(height, radius);
+            let bolt = bolt(class);
+            for meters in [3.0, 20.0] {
+                let [here, mut there] = north(meters);
+                // So that the line from the caster to the target has this slope
+                there.origin[2] += (f64::from(meters) * slope + (height - 1.5) * MIDDLE) as f32;
+                let way = bolt.path(&here, build, &there, 1.5);
+                let [_, ahead, up] = here.offset_to(&way.start);
+                let is_near = |a: f64, b: f64| (a - b).abs() < 0.01;
+                assert!(
+                    is_near(ahead, expected[0]) && (up - expected[1]).abs() < 0.02,
+                    "{class} {slope}: {ahead} {up}"
+                );
+                let [_, north, rise] = way.velocity.map(f64::from);
+                assert!(is_near(rise / north, slope), "{slope}: {way:?}");
+            }
+        }
     }
 
     /// This is only for show, as the server lets it hit anyway.
