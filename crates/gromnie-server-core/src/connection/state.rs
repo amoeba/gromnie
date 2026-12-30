@@ -56,9 +56,11 @@ const SHORTCUT_CHANGES: (u32, f64) = (60, 1.0);
 const SPELL_BAR_CHANGES: (u32, f64) = (300, 1.0);
 
 /// The same for adding and changing pages. Those that stay the same don't count.
+/// What does count isn't also one of the `BOOK_READS`.
 ///
-/// The maintainer chose this. It's enough to write a book at the speed of typing.
-const PAGE_CHANGES: (u32, f64) = (10, 3.0);
+/// The maintainer chose this, it isn't from retail. A new page takes two, so it's
+/// enough to fill a whole book of 50 pages at once.
+const PAGE_CHANGES: (u32, f64) = (100, 1.0);
 
 /// Update sequence numbers of an item.
 #[derive(Default)]

@@ -403,9 +403,12 @@ impl Connection {
     fn build_added(&mut self, id: u32, added: Option<(u32, Added)>) -> Vec<Vec<u8>> {
         let (page_number, outcome) = added.unwrap_or((0, Added::Refused));
         let success = outcome == Added::Yes;
-        if outcome == Added::Refused {
+        match outcome {
+            // It only counts as a change.
+            Added::Yes => self.flow.book_reads.give_back(""),
             // Nothing was written.
-            self.flow.page_changes.give_back("");
+            Added::Refused => self.flow.page_changes.give_back(""),
+            Added::Failed => {}
         }
         // If this fails, the client asks for the book again. If that's empty, it
         // adds a page again, which would never end.
@@ -538,7 +541,13 @@ impl Connection {
                 return false;
             }
         }
-        self.store_page(character_id, id, number, change).await
+        let is_stored = self.store_page(character_id, id, number, change).await;
+        if is_stored {
+            // It only counts as a change. Otherwise, writing quickly would use up what
+            // can be read, and then text would be lost.
+            self.flow.book_reads.give_back("");
+        }
+        is_stored
     }
 
     /// The book that a player wants to change, if they carry it.

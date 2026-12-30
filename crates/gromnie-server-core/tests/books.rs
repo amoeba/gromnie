@@ -674,19 +674,33 @@ async fn only_real_changes_count_towards_the_limit() {
         ari.send(change_page(book, 0, "0")).await;
     }
     test.server.wait(60);
-    let mut written = 0;
-    for number in 1..=25 {
-        let text = number.to_string();
-        ari.send(change_page(book, 0, &text)).await;
-        if texts(&test, book).await != [text] {
-            break;
-        }
-        written = number;
+    for number in 1..=100 {
+        let written = told(&ari.send(change_page(book, 0, &number.to_string())).await);
+        assert_eq!(written, [Told::Written(book, 0, true)], "{number}");
     }
-    assert!((5..25).contains(&written), "{written}");
-    test.server.wait(10);
-    ari.send(change_page(book, 0, "later")).await;
-    assert_eq!(texts(&test, book).await, ["later"]);
+    for later in ["later", "even later"] {
+        let refused = told(&ari.send(change_page(book, 0, later)).await);
+        assert_eq!(refused, [Told::Written(book, 0, false)]);
+        test.server.wait(1);
+        ari.send(change_page(book, 0, later)).await;
+        assert_eq!(texts(&test, book).await, [later]);
+    }
+}
+
+/// Each of them takes two changes: adding the page, and what it says.
+#[tokio::test]
+async fn short_pages_that_are_written_very_quickly_are_all_saved() {
+    let test = Test::new().await;
+    let book = test.give(BOOK, 1).await;
+    let mut ari = test.play().await;
+    let pages: Vec<_> = (0..50).map(|page| format!("Page {page}")).collect();
+    for (number, text) in pages.iter().enumerate() {
+        let added = told(&ari.send(add_page(book)).await);
+        assert_eq!(added, [Told::Added(book, number as u32, true)]);
+        let written = told(&ari.send(change_page(book, number as i32, text)).await);
+        assert_eq!(written, [Told::Written(book, number as u32, true)]);
+    }
+    assert_eq!(texts(&test, book).await, pages);
 }
 
 #[tokio::test]
@@ -816,9 +830,9 @@ async fn adding_pages_is_limited_but_removing_them_is_not() {
         let removed = told(&ari.send(remove_page(book, 1)).await);
         assert_eq!(removed, [Told::Removed(book, 1, true)]);
         added += 1;
-        assert!(added < 25, "there's no limit");
+        assert!(added <= 100, "there's no limit");
     }
-    assert!(added >= 5, "{added}");
+    assert_eq!(added, 100);
     let removed = told(&ari.send(remove_page(book, 0)).await);
     assert_eq!(removed, [Told::Removed(book, 0, true)]);
     test.server.wait(10);
@@ -860,11 +874,21 @@ async fn asking_for_a_whole_book_is_limited() {
     assert_eq!(open.page_data.pages.count, 3);
 }
 
-/// Add pages until the server doesn't answer at once. Returns how many it added.
+/// Add a page and remove it again, until the server doesn't answer at once.
+/// Returns how often that worked. The book stays as it was.
 async fn use_up_pages(test: &Test, player: &mut Player, book: u32) -> usize {
-    let before = texts(test, book).await.len();
-    while !player.send(add_page(book)).await.is_empty() {}
-    texts(test, book).await.len() - before
+    let number = texts(test, book).await.len() as u32;
+    let mut added = 0;
+    loop {
+        let answer = told(&player.send(add_page(book)).await);
+        if answer.is_empty() {
+            return added;
+        }
+        assert_eq!(answer, [Told::Added(book, number, true)]);
+        player.send(remove_page(book, number as i32)).await;
+        added += 1;
+        assert!(added < 1000, "there's no limit");
+    }
 }
 
 /// The client can't turn pages until it hears about the page.
@@ -874,19 +898,18 @@ async fn a_page_that_is_added_too_soon_is_added_later() {
     let book = test.give(BOOK, 1).await;
     let mut ari = test.play().await;
     let added = use_up_pages(&test, &mut ari, book).await;
-    assert_eq!(added, 10);
-    test.server.wait(1);
+    assert_eq!(added, 100);
     keep_current(&test);
     assert_eq!(ari.pushed(), [], "it's too early");
-    test.server.wait(2);
+    test.server.wait(1);
     test.store.slow_items.store(true, Ordering::Relaxed);
     let mut received = Vec::new();
     for _ in 0..20 {
         keep_current(&test);
         received.extend(ari.pushed());
     }
-    assert_eq!(told(&received), [Told::Added(book, 10, true)]);
-    assert_eq!(texts(&test, book).await.len(), 11, "it's added once");
+    assert_eq!(told(&received), [Told::Added(book, 0, true)]);
+    assert_eq!(texts(&test, book).await.len(), 1, "it's added once");
 }
 
 #[tokio::test]
@@ -901,7 +924,7 @@ async fn adding_pages_to_a_full_book_does_not_count_towards_the_limit() {
             assert_eq!(refused, [Told::Added(id, pages, false)]);
         }
     }
-    assert_eq!(use_up_pages(&test, &mut ari, book).await, 10);
+    assert_eq!(use_up_pages(&test, &mut ari, book).await, 100);
 }
 
 /// The same limit counts for reading. Waiting for one doesn't use up the other.
@@ -917,8 +940,8 @@ async fn a_page_that_is_added_after_reading_too_fast_is_added_later() {
     test.server.wait(1);
     keep_current(&test);
     assert_eq!(told(&ari.pushed()), [Told::Added(book, 1, true)]);
-    test.server.wait(60);
-    assert_eq!(use_up_pages(&test, &mut ari, book).await, 10);
+    test.server.wait(120);
+    assert_eq!(use_up_pages(&test, &mut ari, book).await, 100);
 }
 
 #[tokio::test]
@@ -941,7 +964,7 @@ async fn a_late_page_is_added_before_the_book_can_be_offered_in_a_trade() {
     let book = test.give(BOOK, 1).await;
     let mut ari = test.play().await;
     let _bob = test.server.enter("bob", bo).await;
-    let pages = use_up_pages(&test, &mut ari, book).await;
+    use_up_pages(&test, &mut ari, book).await;
     ari.send(action(GameAction::TradeOpenTradeNegotiations, &[bo]))
         .await;
     test.server.wait(5);
@@ -951,9 +974,9 @@ async fn a_late_page_is_added_before_the_book_can_be_offered_in_a_trade() {
     let received = ari
         .send(action(GameAction::TradeAddToTrade, &[book, 0]))
         .await;
-    let added = Told::Added(book, pages as u32, true);
+    let added = Told::Added(book, 0, true);
     assert_eq!(told(&received[..1]), [added]);
-    assert_eq!(texts(&test, book).await.len(), pages + 1);
+    assert_eq!(texts(&test, book).await.len(), 1);
     assert_eq!(ari.pushed(), []);
 }
 
@@ -963,13 +986,13 @@ async fn a_late_page_that_is_being_added_is_finished_before_anything_else() {
     let test = Test::new().await;
     let book = test.give(BOOK, 1).await;
     let mut ari = test.play().await;
-    let pages = use_up_pages(&test, &mut ari, book).await as u32;
+    use_up_pages(&test, &mut ari, book).await;
     test.server.wait(5);
     keep_current(&test);
     test.store.slow_items.store(true, Ordering::Relaxed);
     ari.pushed(); // The server starts to load the book.
     let answer = told(&ari.send(ask_for_page(book, 0)).await);
-    assert_eq!(answer[0], Told::Added(book, pages, true));
+    assert_eq!(answer[0], Told::Added(book, 0, true));
     assert_eq!(number_of(&answer[1..]), 0);
 }
 
@@ -988,7 +1011,7 @@ async fn a_late_page_does_not_block_what_the_player_does_next() {
             let flour = test.give(FLOUR, 1).await;
             let water = test.give(WATER, 1).await;
             let mut ari = test.play().await;
-            let pages = use_up_pages(&test, &mut ari, book).await;
+            use_up_pages(&test, &mut ari, book).await;
             if is_crafting {
                 let use_on = GameAction::InventoryUseWithTargetEvent;
                 ari.send(action(use_on, &[flour, water])).await;
@@ -999,7 +1022,7 @@ async fn a_late_page_does_not_block_what_the_player_does_next() {
                 Err(pushed) => pushed,
                 Ok(_) => panic!("the host waits for it"),
             };
-            if told(&pushed).contains(&Told::Added(book, pages as u32, true)) {
+            if told(&pushed).contains(&Told::Added(book, 0, true)) {
                 assert!(has_paused, "it never waits for the store");
                 break;
             }
@@ -1014,7 +1037,7 @@ async fn a_late_page_does_not_block_what_the_player_does_next() {
             assert!(done, "stuck after {uses} uses, crafting: {is_crafting}");
             drop(next);
             ari.pushed();
-            assert_eq!(texts(&test, book).await.len(), pages + 1);
+            assert_eq!(texts(&test, book).await.len(), 1);
             let items = test.store.inner.list_items(test.ari).await.unwrap();
             assert!(items.iter().all(|item| item.id != flour), "it's still here");
         }
@@ -1032,7 +1055,7 @@ async fn a_late_page_does_not_block_the_end_of_a_session() {
         let book = test.give(BOOK, 1).await;
         let flour = test.give(FLOUR, 1).await;
         let mut ari = test.play().await;
-        let pages = use_up_pages(&test, &mut ari, book).await;
+        use_up_pages(&test, &mut ari, book).await;
         let [_, next] = [talk("Hi"), drop_item(flour)].map(|it| ari.sealer.seal(&it));
         ari.conn.handle_datagram(&next).await;
         test.server.wait(5);
@@ -1041,7 +1064,7 @@ async fn a_late_page_does_not_block_the_end_of_a_session() {
             Err(pushed) => pushed,
             Ok(_) => panic!("the host waits for it"),
         };
-        if told(&pushed).contains(&Told::Added(book, pages as u32, true)) {
+        if told(&pushed).contains(&Told::Added(book, 0, true)) {
             assert!(has_paused, "it never waits for the store");
             break;
         }
@@ -1049,7 +1072,7 @@ async fn a_late_page_does_not_block_the_end_of_a_session() {
         let mut end: Later<_> = Box::pin(ari.conn.close());
         let done = (0..POLLS).any(|_| poll_once(&mut end).is_some());
         assert!(done, "stuck after {uses} uses");
-        assert_eq!(texts(&test, book).await.len(), pages + 1);
+        assert_eq!(texts(&test, book).await.len(), 1);
         let items = test.store.inner.list_items(test.ari).await.unwrap();
         assert!(items.iter().all(|item| item.id != flour), "it's still here");
     }
