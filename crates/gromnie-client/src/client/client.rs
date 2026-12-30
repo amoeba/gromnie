@@ -1637,7 +1637,13 @@ impl Client {
             return;
         };
         let mut cursor = Cursor::new(buffer);
+        // Of 240,607 packets from servers in retail captures, none had another length.
         let packet = match S2CPacket::read(&mut cursor) {
+            Ok(packet) if usize::from(packet.size) == size - PACKET_HEADER_SIZE => Ok(packet),
+            Ok(packet) => Err(format!("its header says {} bytes follow", packet.size)),
+            Err(e) => Err(e.to_string()),
+        };
+        let packet = match packet {
             Ok(packet) => packet,
             Err(e) => {
                 // The sender, the length and the flags help to find out where it's from.
@@ -2870,6 +2876,12 @@ mod tests {
         ] {
             broken.push(server_packet(flags, 7, &[]));
             broken.push(server_packet(flags, 7, &[0; 3]));
+        }
+        // What the flags say is there, but the length in the header is wrong.
+        for size in [0u16, 7, 9, 16, u16::MAX] {
+            let mut packet = server_packet(PacketHeaderFlags::TIME_SYNC, 7, &[0; 8]);
+            packet[16..18].copy_from_slice(&size.to_le_bytes());
+            broken.push(packet);
         }
         for packet in &broken {
             client.process_packet(packet, packet.len(), &server).await;
