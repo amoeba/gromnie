@@ -276,7 +276,8 @@ impl Bolt {
     ) -> Path {
         let [x, y, up] = here.offset_to(target);
         let flat = x.hypot(y).max(0.01);
-        // It flies as if it came from the middle of the caster, and starts on that line.
+        // It flies as if it came from inside the caster, and starts on that line: from their middle, or
+        // from their full height for arcs.
         let inside = build.height * self.flight.from;
         let up = up + f64::from(height) * self.flight.to - inside;
         let speed = speed(self.flight.speed, flat);
@@ -503,15 +504,12 @@ fn path_from(
     let speed = speed(throw.speed, flat);
     let angle = throw.angle(speed, flat, up);
     let along = angle.cos() * speed;
-    let [x, y] = match x.hypot(y) {
-        // The target is right here.
-        0.0 => {
-            let [x, y, _] = start.offset_to(&start.ahead(1.0, 0.0));
-            [x, y]
-        }
-        flat => [x / flat, y / flat],
+    // If it starts right at the target, it flies 1 cm ahead, as the others of a volley need a direction.
+    let [x, y, _] = match x == 0.0 && y == 0.0 {
+        true => start.offset_to(&start.ahead(flat, 0.0)),
+        false => [x, y, 0.0],
     };
-    let velocity = [x * along, y * along, angle.sin() * speed];
+    let velocity = [x / flat * along, y / flat * along, angle.sin() * speed];
     Path {
         start,
         velocity: velocity.map(|part| part as f32),
@@ -810,7 +808,8 @@ mod tests {
     /// An arrow can start behind a target that's this near, and flies back to it then.
     #[test]
     fn arrows_at_something_near_end_there() {
-        for meters in [0.3, 0.7, 5.0] {
+        // It starts at 0.58 m.
+        for meters in [0.3, 0.575, 0.585, 0.7, 5.0] {
             let [here, there] = north(meters);
             let way = path(&here, HUMAN, &there, 1.5, ARROW);
             let [_, north, _] = way.start.offset_to(&there);
