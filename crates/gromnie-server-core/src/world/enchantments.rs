@@ -76,8 +76,7 @@ impl State {
         change: impl FnOnce(&mut CharacterStats),
     ) {
         let has_died = self.earned.get(&id).is_some_and(Earned::has_died);
-        let session = self.sessions.get_mut(&id);
-        let Some(session) = session.filter(|it| it.leaves_at.is_none()) else {
+        let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
         let details = &mut session.details;

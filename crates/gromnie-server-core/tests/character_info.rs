@@ -83,15 +83,15 @@ async fn a_player_asks_how_long_they_have_played() {
     play(&server, &mut player, 3661).await;
     assert_eq!(age(&mut player).await, "1h 1m 1s");
 
-    // Time away doesn't count.
+    // Time away doesn't count, only the animation.
     player.send(packet(DISCONNECT, &[])).await;
     server.wait(1_000_000);
     let mut player = server.log_in("one").await;
     let received = player.enter(id).await;
-    let age_property = [&[0][..], &125u32.to_le_bytes(), &3661u32.to_le_bytes()].concat();
+    let age_property = [&[0][..], &125u32.to_le_bytes(), &3666u32.to_le_bytes()].concat();
     assert_eq!(only(&received, UPDATE_INT), age_property);
     server.wait(4);
-    assert_eq!(age(&mut player).await, "1h 1m 5s");
+    assert_eq!(age(&mut player).await, "1h 1m 10s");
 }
 
 #[tokio::test]
@@ -200,7 +200,8 @@ async fn logging_off_to_character_select_stores_the_time() {
     assert_eq!(player.pushed(), []);
     assert_eq!(stored(&server, id).await, 90);
 
-    // Neither the animation nor time at character select counts.
+    // As in ACE, the animation counts, once the character comes back. Time at character select
+    // doesn't.
     server.wait(5);
     server.world.expire(server.now());
     assert_eq!(opcodes(&player.pushed())[0], LOG_OFF);
@@ -208,7 +209,7 @@ async fn logging_off_to_character_select_stores_the_time() {
     server.wait(200);
     player.enter(id).await;
     server.wait(5);
-    assert_eq!(age(&mut player).await, "1m 35s");
+    assert_eq!(age(&mut player).await, "1m 40s");
 }
 
 #[tokio::test]
@@ -275,13 +276,13 @@ async fn time_that_could_not_be_stored_waits_for_the_character() {
     server.wait(1000);
 
     let mut player = server.enter("one", id).await;
-    assert_eq!(stored(&server, id).await, 100);
+    assert_eq!(stored(&server, id).await, 105);
     // A host can fail to close a connection.
     server.wait(10);
     player.send(packet(KEEP_ALIVE, &[0; 4])).await;
     drop(player);
     server.enter("one", id).await;
-    assert_eq!(stored(&server, id).await, 110);
+    assert_eq!(stored(&server, id).await, 115);
 }
 
 #[tokio::test]

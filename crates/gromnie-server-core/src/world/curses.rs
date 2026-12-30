@@ -4,6 +4,8 @@
 //! - All curses on someone take health at once, on the same beat of about 5 seconds on which health
 //!   comes back.
 //! - The last tick is the first one at or after the end of the curse: 644 of 659 times.
+//! - They go on while their target logs off: 4 ticks in 3 logoffs, up to 5.0 seconds after someone
+//!   asked for it.
 //! - Curses go on when their caster is gone, 224 of 224 times. ACE stops them.
 //! - Players read how much they lost, but neither whose curse it was, nor what theirs did to others.
 //! - Players take half from other players, whatever their strength and endurance are.
@@ -72,9 +74,8 @@ impl State {
     pub(super) fn go_on_with_curses(&mut self, now: f64) {
         let mut ticks = Vec::new();
         for (id, session) in &self.sessions {
-            let is_there = session.leaves_at.is_none() || session.frozen_until.is_some();
             let enchantments = &session.details.stats.enchantments;
-            if !is_there || enchantments.next_curse_end().is_none() {
+            if enchantments.next_curse_end().is_none() {
                 continue;
             }
             let Some(age) = session.details.exact_age(now) else {
@@ -82,8 +83,8 @@ impl State {
             };
             // Beats at which the character wasn't played, as the clock jumped, don't count.
             let uncounted = session.details.uncounted(now);
-            // Whoever logs off only takes them while they stand frozen.
-            let until = session.frozen_until.unwrap_or(now);
+            // Whoever logs off takes them until they're gone.
+            let until = session.leaves_at.unwrap_or(now);
             for beat in session.regeneration.due(now).take_while(|at| *at <= until) {
                 let then = age + uncounted - (now - beat);
                 if then > age {
@@ -363,15 +364,21 @@ mod tests {
         }
     }
 
-    /// As in ACE, the curse goes on while its target stands frozen after a fight, and so there's
-    /// less of it left when they come back.
+    /// As in ACE, the curse goes on until its target is gone, and so there's less of it left when
+    /// they come back.
     #[test]
-    fn logging_off_after_a_fight_does_not_give_a_curse_more_ticks() {
+    fn logging_off_does_not_give_a_curse_more_ticks() {
+        // With 20 seconds more after a fight
+        does_not_give_more_ticks(None, 1);
+        does_not_give_more_ticks(Some(0.0), 5);
+    }
+
+    fn does_not_give_more_ticks(fought_at: Option<f64>, expected: usize) {
         let (world, [ari, _bo]) = cursed(100.0, 50_000);
         let stats = {
             let mut state = world.lock();
             let session = state.sessions.get_mut(&ARI).unwrap();
-            session.fought_at = Some(0.0);
+            session.fought_at = fought_at;
             session.details.stats.clone()
         };
         let ticks = |from: u32| {
@@ -385,9 +392,10 @@ mod tests {
                 })
                 .count()
         };
-        assert!(ari.log_off(0.0).unwrap().is_delayed);
-        let while_frozen = ticks(0);
-        assert_eq!(while_frozen, 4);
+        let is_delayed = ari.log_off(0.0).unwrap().is_delayed;
+        assert_eq!(is_delayed, fought_at.is_some());
+        let while_leaving = ticks(0);
+        assert_eq!(while_leaving, expected);
         assert!(!world.has(ARI));
 
         let left = world.take_played(ARI, 40.0);
@@ -402,24 +410,33 @@ mod tests {
         session.details.traits.max_vitals[HEALTH] = 100_000;
         drop(state);
         world.expire(40.0);
-        assert_eq!(while_frozen + ticks(8), 7);
+        assert_eq!(while_leaving + ticks(8), 7);
     }
 
-    /// Hosts can be late, and then the curse still takes health until the target isn't frozen anymore.
+    /// Hosts can be late, and then the curse still takes health until the target is gone.
     #[test]
-    fn no_tick_is_lost_while_someone_stands_frozen() {
+    fn no_tick_is_lost_while_someone_logs_off() {
         let one = lost(&cursed(100.0, 50_000).0, 5.0);
-        let lost = |go_on: fn(&World)| {
+        let lost = |fought_at, go_on: fn(&World)| {
             let (world, [ari, _bo]) = cursed(100.0, 50_000);
-            world.lock().sessions.get_mut(&ARI).unwrap().fought_at = Some(0.0);
-            assert!(ari.log_off(0.0).unwrap().is_delayed);
+            world.lock().sessions.get_mut(&ARI).unwrap().fought_at = fought_at;
+            let is_delayed = ari.log_off(0.0).unwrap().is_delayed;
+            assert_eq!(is_delayed, fought_at.is_some());
             let before = health(&world);
             go_on(&world);
             before - health(&world)
         };
-        // They leave at 25, and it's still in the world until then.
-        assert_eq!(lost(|world| world.expire(24.99)), 4 * one);
-        assert_eq!(lost(|world| world.lock().regenerate(60.0)), 4 * one);
+        // They leave on a beat: at 25, or at 5 without a fight.
+        let fight = Some(0.0);
+        assert_eq!(lost(fight, |world| world.expire(24.99)), 4 * one);
+        let late: [fn(&World); 2] = [
+            |world| world.lock().regenerate(60.0),
+            |world| world.lock().regenerate_the_leaving(60.0),
+        ];
+        for go_on in late {
+            assert_eq!(lost(fight, go_on), 5 * one);
+            assert_eq!(lost(None, go_on), one);
+        }
     }
 
     /// It gets 7 ticks as always, but none from a beat that was due before it was cast.

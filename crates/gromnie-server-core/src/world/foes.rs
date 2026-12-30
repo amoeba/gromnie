@@ -946,8 +946,9 @@ mod tests {
         assert_eq!(most(30.0), Some(0));
     }
 
+    /// Only how long that took
     #[tokio::test]
-    async fn nothing_is_kept_of_those_who_leave_unharmed() {
+    async fn nothing_else_is_kept_of_those_who_leave_unharmed() {
         let world = world(|monster| monster.melee_attack = 0).await;
         let mut player = play(&world, 0.0, 1);
         player.recall(0.0);
@@ -958,7 +959,7 @@ mod tests {
         let lately = |world: &World| world.lock().unsaved.get(&1).copied();
         world.expire(1000.0);
         assert!(!world.has(1));
-        assert_eq!(lately(&world), None);
+        assert_eq!(lately(&world), Some(Played::for_seconds(5)));
     }
 
     /// The stored stats don't have the health that someone lost.

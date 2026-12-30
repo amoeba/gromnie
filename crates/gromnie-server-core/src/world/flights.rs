@@ -553,8 +553,9 @@ mod tests {
         Vec::from_iter(lost.collect::<BTreeSet<_>>())
     }
 
-    /// What a player loses to many bolts of a monster, if the spell does this much.
-    async fn bolts_of_a_monster(least: u32, most: u32) -> BTreeSet<u32> {
+    /// What a player, who may be logging off, loses to many bolts of a monster, if the spell does
+    /// this much.
+    async fn bolts_of_a_monster(least: u32, most: u32, leaves: bool) -> BTreeSet<u32> {
         let [mut drudge, ..] = crate::monsters::temporary();
         let start = Position::HOLTBURG;
         drudge.cell = start.cell;
@@ -571,6 +572,9 @@ mod tests {
         let setup = CharacterSetup::default();
         let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
         player.finish_loading(0.0);
+        if leaves {
+            player.log_off(0.0).unwrap();
+        }
         let spell = temporary().into_iter().find(|it| it.id == 27).unwrap();
         let throw = Throw {
             by,
@@ -598,14 +602,21 @@ mod tests {
     /// As in ACE, they have no damage rating of their own, and what they do is rounded once.
     #[tokio::test]
     async fn bolts_of_monsters_do_no_more_than_the_spell() {
-        let taken = bolts_of_a_monster(1001, 1001).await;
+        let taken = bolts_of_a_monster(1001, 1001, false).await;
+        assert_eq!(Vec::from_iter(taken), [1001, 1502]);
+    }
+
+    /// As Turbine said in 2002, only those with weapons and the body are.
+    #[tokio::test]
+    async fn not_all_bolts_are_critical_on_those_who_log_off() {
+        let taken = bolts_of_a_monster(1001, 1001, true).await;
         assert_eq!(Vec::from_iter(taken), [1001, 1502]);
     }
 
     /// Half of the least is only for players who hit each other.
     #[tokio::test]
     async fn critical_bolts_of_monsters_add_half_of_the_most() {
-        let taken = bolts_of_a_monster(1000, 1400).await;
+        let taken = bolts_of_a_monster(1000, 1400, false).await;
         let critical: Vec<_> = taken.into_iter().filter(|it| *it > 1400).collect();
         assert!(!critical.is_empty());
         assert!(critical.iter().all(|it| *it >= 1700), "{critical:?}");
@@ -700,6 +711,45 @@ mod tests {
         world.lock().teleport(5.0, 1, far).unwrap();
         assert!(!far.can_see(&here, true));
         assert!(players[0].age_of_target(5.0, &curse.spell, 2).is_some());
+    }
+
+    /// As in ACE, neither helpful nor harmful ones reach anyone in a portal. Harmful ones do reach
+    /// those who log off.
+    #[test]
+    fn who_gets_a_lasting_spell() {
+        // Imperil Other I, Corruption I and Armor Other I
+        for (spell, reaches_leaving) in [(25, true), (5387, true), (23, false)] {
+            let spell = temporary().into_iter().find(|it| it.id == spell).unwrap();
+            assert_eq!(spell.helps_others(), !reaches_leaving);
+            for (leaves, is_hidden) in [(false, false), (true, false), (false, true)] {
+                let world = Arc::new(World::new());
+                let mut players = [(1, "Ari"), (2, "Bo")].map(|(id, name)| {
+                    let stats = CharacterStats::new();
+                    let fellow = Fellow::new(id, name, &stats);
+                    let setup = CharacterSetup::default();
+                    let played = Played::default();
+                    let player = world.enter(0.0, fellow, setup, name.into(), stats, played);
+                    player.set_age(0.0, 50);
+                    player.finish_loading(0.0);
+                    player
+                });
+                for session in world.lock().sessions.values_mut() {
+                    session.avatar.killer_status = KillerStatus::Lite;
+                }
+                players[0].look(0.0);
+                if leaves {
+                    players[1].log_off(0.0).unwrap();
+                }
+                if is_hidden {
+                    let mut state = world.lock();
+                    let here = *state.sessions[&2].body.position();
+                    state.teleport(0.0, 2, here);
+                }
+                let expected = !is_hidden && (!leaves || reaches_leaving);
+                let age = players[0].age_of_target(0.0, &spell, 2);
+                assert_eq!(age.is_some(), expected, "{}: {leaves}", spell.name);
+            }
+        }
     }
 
     /// Half of it for any player, whatever their endurance is, and half of that from another one.

@@ -643,13 +643,11 @@ impl Presence {
         if state.is_shielded(cast.target) {
             return Landing::Shielded;
         }
-        // TODO: These should work on someone who's logging off, as long as they're frozen, as in
-        // ACE: see `Session::is_there`. For now, nothing changes their stats anymore.
         let is_player = state.sessions.contains_key(&cast.target);
         let is_for_item = cast.effect == SpellEffect::HarmItem;
         if (cast.effect == SpellEffect::EnchantOther || is_for_item)
             && is_player
-            && self.find_patient(state, cast.target).is_none()
+            && self.find_victim(state, cast.target).is_none()
         {
             return Landing::Failed(WeenieError::TargetNotAcquired);
         }
@@ -946,8 +944,12 @@ impl Presence {
         let caster = state.sessions.get(&self.character)?;
         let patient = match spell.bolt() {
             // It has hit already, wherever the caster is by now.
-            Some(_) => state.sessions.get(&target).filter(|it| it.is_there())?,
-            None => self.find_patient(&state, target)?,
+            Some(_) => {
+                let victim = state.sessions.get(&target);
+                victim.filter(|it| it.can_be_harmed())?
+            }
+            None if spell.helps_others() => self.find_patient(&state, target)?,
+            None => self.find_victim(&state, target)?,
         };
         if spell.helps_others() {
             let status = patient.avatar.killer_status;

@@ -540,7 +540,7 @@ async fn the_animation_does_not_wait_for_the_store() {
             .await
             .unwrap()
             .seconds,
-        40
+        45
     );
 }
 

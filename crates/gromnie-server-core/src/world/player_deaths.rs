@@ -222,12 +222,7 @@ impl State {
             age.saturating_add((FALLING_TIME + RESPITE).round() as u32)
         });
         if respite_until.is_some() {
-            // `change_stats` does nothing for those who are logging off.
             session.details.stats.respite_until = respite_until;
-        }
-        if session.leaves_at.is_some() {
-            // The same goes for this. They may still stand frozen, and curses would go on.
-            session.details.stats.enchantments.purge();
         }
         let name = session.avatar.name.clone();
         let death = (!by_themselves)
