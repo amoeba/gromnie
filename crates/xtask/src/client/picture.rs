@@ -9,6 +9,13 @@ use super::parse::MacWindow;
 /// Points inside the red Credits and Exit buttons, clear of their labels.
 const CHARACTER_SCREEN_BUTTONS: [(u32, u32); 2] = [(502, 570), (652, 570)];
 
+/// Points on the toolbar at the bottom right, which is there in the world: its first empty
+/// shortcut and its frame.
+const TOOLBAR: [((u32, u32), [u8; 3]); 2] =
+    [((740, 745), [0, 24, 68]), ((720, 670), [103, 85, 59])];
+/// Where "In Portal Space..." starts at the top, next to the window that covers its middle.
+const PORTAL_TEXT: [u32; 4] = [410, 20, 20, 20];
+
 /// Makes a pixel in the picture the same as a point to click: undoes Retina
 /// scaling, then cuts the title bar off.
 pub fn client_area(capture: &RgbaImage, window: &MacWindow, height: u32) -> Result<RgbaImage> {
@@ -27,6 +34,29 @@ pub fn is_character_screen(picture: &RgbaImage) -> bool {
             let [red, green, blue, _] = picture.get_pixel(x, y).0;
             red > 30 && green < 10 && blue < 10
         })
+}
+
+/// Whether the world is showing, and not the tunnel that leads there. The toolbar has to be
+/// where new characters have it.
+pub fn is_world(picture: &RgbaImage) -> bool {
+    picture.dimensions() == (1024, 768)
+        && TOOLBAR.iter().all(|&((x, y), color)| {
+            let [red, green, blue, _] = picture.get_pixel(x, y).0;
+            let found = [red, green, blue].into_iter().zip(color);
+            found
+                .into_iter()
+                .all(|(one, other)| one.abs_diff(other) < 8)
+        })
+        && !is_in_portal_space(picture)
+}
+
+fn is_in_portal_space(picture: &RgbaImage) -> bool {
+    let [x, y, width, height] = PORTAL_TEXT;
+    let text = crop_imm(picture, x, y, width, height).to_image();
+    text.pixels().any(|pixel| {
+        let [red, green, blue, _] = pixel.0;
+        red > 200 && green > 200 && blue < 60
+    })
 }
 
 #[cfg(test)]
@@ -82,5 +112,19 @@ mod tests {
     fn the_world_is_not_the_character_screen() {
         assert!(!is_character_screen(&RgbaImage::from_pixel(1024, 768, RED)));
         assert!(!is_character_screen(&RgbaImage::new(1, 1)));
+    }
+
+    #[test]
+    fn the_world_has_a_toolbar() {
+        let mut picture = RgbaImage::from_pixel(1024, 768, Rgba([0, 0, 0, 255]));
+        assert!(!is_world(&picture));
+        for ((x, y), [red, green, blue]) in TOOLBAR {
+            picture.put_pixel(x, y, Rgba([red, green, blue, 255]));
+        }
+        assert!(is_world(&picture));
+        // The tunnel has the toolbar too, but also a yellow text.
+        picture.put_pixel(417, 25, Rgba([254, 254, 0, 255]));
+        assert!(!is_world(&picture));
+        assert!(!is_world(&RgbaImage::new(800, 600)));
     }
 }

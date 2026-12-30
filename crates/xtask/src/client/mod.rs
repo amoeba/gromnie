@@ -18,7 +18,7 @@ mod shared;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::net::UdpSocket;
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -55,7 +55,7 @@ const SERVER: &str = "gromnie-server";
 const OVERRIDES: &str = "winemenubuilder.exe=d;d3d9,*d3d9=b";
 /// The same with the prefix's DXVK, which draws with a graphics card.
 const GPU_OVERRIDES: &str = "winemenubuilder.exe=d;d3d9,*d3d9=n";
-const HOST: &str = "127.0.0.1";
+const HOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const FIRST_PORT: u16 = 9100;
 const DEFAULT_PLAYER: &str = "harness";
 
@@ -86,6 +86,7 @@ pub struct ClientArgs {
 #[derive(Subcommand)]
 enum ClientCommand {
     /// Start a client at the character screen, and a server if there isn't one
+    /// or --server
     Start(StartArgs),
     /// Stop one player's client, or every client and the server without --as
     Stop {
@@ -138,6 +139,10 @@ struct StartArgs {
     /// the port after it too
     #[arg(long)]
     port: Option<u16>,
+    /// Join your own server on another computer instead, such as 192.168.1.5:9100. It
+    /// gets accounts with a password that everyone knows, so never name a public one
+    #[arg(long, value_name = "IP:PORT", conflicts_with_all = ["fresh", "port"])]
+    server: Option<SocketAddrV4>,
     #[arg(long, env = "GROMNIE_WINE", default_value = WINE)]
     wine: String,
     /// The prefix to clone [default: ~/.local/share/wineprefixes/asherons-call]
@@ -159,7 +164,10 @@ struct StartArgs {
 /// What `start` launched, saved for the commands that follow.
 #[derive(Serialize, Deserialize)]
 struct Session {
-    server_pid: u32,
+    /// `None` if the server runs elsewhere. Then it isn't ours to stop
+    server_pid: Option<u32>,
+    #[serde(default = "local")] // So that `stop` works on sessions from older versions
+    host: Ipv4Addr,
     port: u16,
     wine: String,
     /// By player name
@@ -170,6 +178,8 @@ struct Session {
 #[derive(Serialize, Deserialize, Clone)]
 struct Client {
     player: String,
+    #[serde(default = "local")]
+    host: Ipv4Addr,
     port: u16,
     wine: String,
     /// The input driver, wherever cargo put it
@@ -218,6 +228,10 @@ pub fn run(args: ClientArgs) -> Result<()> {
         ClientCommand::CreateCharacter { name } => client()?.create_character(&name),
         ClientCommand::EnterWorld => client()?.enter_world(),
     }
+}
+
+fn local() -> Ipv4Addr {
+    HOST
 }
 
 fn dir() -> Result<PathBuf> {
@@ -290,6 +304,15 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
             if args.port.is_some_and(|port| port != session.port) {
                 bail!("a server is already running on port {}", session.port);
             }
+            if args
+                .server
+                .is_some_and(|server| server != session.address())
+            {
+                bail!(
+                    "the other clients use {}. Run `cargo xtask client stop` first",
+                    session.address()
+                );
+            }
             if let Some(client) = session.clients.get(player) {
                 if client.pid()?.is_some() {
                     bail!("{player} is already playing. Choose another name with --as");
@@ -298,10 +321,14 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
             }
             session
         }
-        None => start_server(&args)?,
+        None => match args.server {
+            Some(server) => join_server(server, &args)?,
+            None => start_server(&args)?,
+        },
     };
     let mut client = Client {
         player: player.to_owned(),
+        host: session.host,
         port: session.port,
         wine: session.wine.clone(),
         driver,
@@ -336,8 +363,21 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
     session.clients.insert(player.to_owned(), client);
     session.save()?;
     println!("{player} is at the character screen.");
-    println!("Server log: {}", server_log()?.display());
-    Ok(())
+    session.print_log()
+}
+
+/// Uses a server that runs elsewhere, which we never stop.
+fn join_server(server: SocketAddrV4, args: &StartArgs) -> Result<Session> {
+    fs::create_dir_all(dir()?)?;
+    let session = Session {
+        server_pid: None,
+        host: *server.ip(),
+        port: server.port(),
+        wine: args.wine.clone(),
+        clients: BTreeMap::new(),
+    };
+    session.save()?;
+    Ok(session)
 }
 
 fn start_server(args: &StartArgs) -> Result<Session> {
@@ -354,13 +394,15 @@ fn start_server(args: &StartArgs) -> Result<Session> {
     fs::create_dir_all(&dir)?;
     let server = spawn(
         Command::new(server)
-            .args(["run", "--host", HOST, "--port", &port.to_string()])
+            .args(["run", "--host", &HOST.to_string()])
+            .args(["--port", &port.to_string()])
             .env("DATA_DIR", &data)
             .env("NO_COLOR", "1"),
         &server_log()?,
     )?;
     let session = Session {
-        server_pid: server.id(),
+        server_pid: Some(server.id()),
+        host: HOST,
         port,
         wine: args.wine.clone(),
         clients: BTreeMap::new(),
@@ -428,12 +470,14 @@ fn stop(player: Option<&str>, clean: bool) -> Result<()> {
 fn status() -> Result<()> {
     let session = Session::load()?;
     let describe = |running| if running { "running" } else { "not running" };
-    println!("Server: {}", describe(session.server_running()?));
+    match session.server_pid {
+        Some(_) => println!("Server: {}", describe(session.server_running()?)),
+        None => println!("Server: elsewhere, at {}", session.address()),
+    }
     for (player, client) in &session.clients {
         println!("{player}: {}", describe(client.pid()?.is_some()));
     }
-    println!("Server log: {}", server_log()?.display());
-    Ok(())
+    session.print_log()
 }
 
 impl Session {
@@ -458,19 +502,35 @@ impl Session {
         })
     }
 
+    fn address(&self) -> SocketAddrV4 {
+        SocketAddrV4::new(self.host, self.port)
+    }
+
+    /// Only our own server's log is here.
+    fn print_log(&self) -> Result<()> {
+        if self.server_pid.is_some() {
+            println!("Server log: {}", server_log()?.display());
+        }
+        Ok(())
+    }
+
     /// The end of the server's command. Other checkouts have other ports.
     fn server(&self) -> String {
         format!("{SERVER} run --host {HOST} --port {}", self.port)
     }
 
+    /// We can't tell for one that runs elsewhere, but its clients would close without it.
     fn server_running(&self) -> Result<bool> {
-        is_running(self.server_pid, &self.server())
+        self.server_pid
+            .map_or(Ok(true), |pid| is_running(pid, &self.server()))
     }
 
     fn stop(&self) -> Result<()> {
         // One that doesn't stop shouldn't keep the rest running.
         let clients: Vec<_> = self.clients.values().map(Client::stop).collect();
-        end(self.server_pid, &self.server())?;
+        if let Some(pid) = self.server_pid {
+            end(pid, &self.server())?;
+        }
         // The session stays if a client does, so that you can try again.
         clients.into_iter().collect::<Result<()>>()?;
         fs::remove_file(session_file()?)?;
@@ -510,8 +570,9 @@ impl Client {
         spawn(
             self.isolate(&mut Command::new("alembic"))
                 .args(["exec", "--mode", "wine", "--client-path", client_path])
-                // Always the local server: alembic's saved servers can be live ones.
-                .args(["--hostname", HOST, "--port", &self.port.to_string()])
+                // Always a server that we chose: alembic's saved servers can be live ones.
+                .args(["--hostname", &self.host.to_string()])
+                .args(["--port", &self.port.to_string()])
                 // The server creates accounts on first login.
                 .args(["--username", &self.player, "--password", "harness"])
                 .args(["--launcher-path", &self.wine])
@@ -549,7 +610,7 @@ impl Client {
     fn pid(&self) -> Result<Option<u32>> {
         // `ww` stops ps from cutting long command lines short.
         let ps = output(Command::new("ps").args(["-axww", "-o", "pid=,command="]))?;
-        let mut pids = parse::client_pids(&ps, self.port, &self.player);
+        let mut pids = parse::client_pids(&ps, self.host, self.port, &self.player);
         if !LINUX {
             return Ok(pids.next());
         }
@@ -744,6 +805,9 @@ impl Client {
 
     /// Clicks a button that leads into the world, and waits to get there.
     fn enter_world_at(&self, x: u16, y: u16) -> Result<()> {
+        if Session::load()?.server_pid.is_none() {
+            return self.enter_world_elsewhere(x, y);
+        }
         let entering = format!("LOGIN_SEND_ENTER_WORLD received account={} ", self.player);
         let entered = count_in_log(&entering)?;
         let loading = format!("WORLD_LOADED account={} ", self.player);
@@ -754,6 +818,27 @@ impl Client {
         // What's typed before that gets lost.
         wait_for_log(&loading, loaded + 1, Duration::from_secs(120))
             .context("the world didn't load. Take a screenshot to see why")?;
+        println!("In the world.");
+        Ok(())
+    }
+
+    /// The same without the server's log.
+    fn enter_world_elsewhere(&self, x: u16, y: u16) -> Result<()> {
+        self.click(x, y, false, 1)?;
+        let mut since = None;
+        wait_for("the world", Duration::from_secs(120), || {
+            self.running_pid()?;
+            // The picture can fail while the window changes its size.
+            if !self.picture().is_ok_and(|it| picture::is_world(&it)) {
+                since = None;
+                return Ok(None);
+            }
+            // It looks the same for a moment before the tunnel. What's typed before the world
+            // is there gets lost.
+            let since = *since.get_or_insert_with(Instant::now);
+            Ok((since.elapsed() >= Duration::from_secs(3)).then_some(()))
+        })
+        .context("couldn't enter the world. Take a screenshot to see why")?;
         println!("In the world.");
         Ok(())
     }
@@ -1127,6 +1212,7 @@ mod tests {
     fn wine_never_gets_your_own_desktop() {
         let client = Client {
             player: "ann".into(),
+            host: HOST,
             port: 9100,
             wine: "wine".into(),
             driver: PathBuf::new(),

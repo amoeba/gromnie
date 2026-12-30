@@ -1,5 +1,6 @@
 //! The parts of the client harness that don't touch the system.
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -84,10 +85,15 @@ pub fn display(output: &str) -> Option<u32> {
     Some(display)
 }
 
-/// Finds the game clients logged in to an account on a local port, in
+/// Finds the game clients logged in to an account on this server, in
 /// `ps -axo pid=,command=` output.
-pub fn client_pids(ps: &str, port: u16, account: &str) -> impl Iterator<Item = u32> {
-    let login = format!(" -h 127.0.0.1 -p {port} -a {account} ");
+pub fn client_pids(
+    ps: &str,
+    host: Ipv4Addr,
+    port: u16,
+    account: &str,
+) -> impl Iterator<Item = u32> {
+    let login = format!(" -h {host} -p {port} -a {account} ");
     ps.lines()
         .filter(move |line| {
             // Other programs, such as the launchers, only name the game in
@@ -153,7 +159,7 @@ mod tests {
     use super::*;
 
     fn client_pid(ps: &str, port: u16, account: &str) -> Option<u32> {
-        client_pids(ps, port, account).next()
+        client_pids(ps, Ipv4Addr::LOCALHOST, port, account).next()
     }
 
     #[test]
@@ -221,9 +227,13 @@ mod tests {
     8 Z:\\cork.exe launch --client C:\\acclient.exe -h 127.0.0.1 -p 9100 -a ann -v x
   123 C:\\Asheron's Call\\acclient.exe -h play.example.com -p 9100 -a ann -v x
   124 C:\\Asheron's Call\\acclient.exe -h 127.0.0.1 -p 9100 -a ann -v x
+  125 C:\\Asheron's Call\\acclient.exe -h 192.168.1.5 -p 9100 -a bob -v x
 ";
         assert_eq!(client_pid(ps, 9100, "ann"), Some(124));
         assert_eq!(client_pid(ps, 9100, "bob"), None);
+        let elsewhere = Ipv4Addr::new(192, 168, 1, 5);
+        assert_eq!(client_pids(ps, elsewhere, 9100, "bob").next(), Some(125));
+        assert_eq!(client_pids(ps, elsewhere, 9100, "ann").next(), None);
     }
 
     #[test]
