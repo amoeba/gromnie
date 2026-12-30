@@ -627,8 +627,8 @@ Nobody bought Evaporate, or anything of this from her. All 197 windows of hers h
   each spell worked. As in ACE, nobody can buy the same one twice at once. In the captures, 17 of the 742
   services never came. In all of those that we looked at, the player had bought something else while the vendor
   was still turning or casting. Here, that loses nothing.
-- **Who misses one:** whoever dies, logs off or is out of sight before the spell works, even if they're back
-  soon. The pyreals are gone then, as they are if the server restarts before that.
+- **Who misses one:** whoever dies or logs off before the spell works, even if they're back by then, and whoever
+  is out of sight when it's their turn. The pyreals are gone then, as they are if the server restarts before that.
 - **If the database is slow,** she waits up to 5 seconds for it before she stands. If it fails, she goes on, and
   the spell is tried again every 5 seconds, unless the player dies or logs off.
 - **Nobody resists them,** and they work soon after a fight with another player too. None of the 8 was
