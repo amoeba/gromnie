@@ -1838,6 +1838,15 @@ mod tests {
             }
         }
         assert_eq!((scrolls.len(), scrolls[0].item), (60, NOTHING));
+        // The others that the server has are for lifestones and portals, and none was in a corpse.
+        let of_these_levels =
+            |it: &&Arc<Definition>| it.teaches().is_some() && [1, 5, 20].contains(&it.value);
+        let others = known.values().filter(of_these_levels).map(|it| it.class);
+        let mut others: Vec<_> = others
+            .filter(|class| scrolls.iter().all(|it| it.item != *class))
+            .collect();
+        others.sort_unstable();
+        assert_eq!(others, [1564, 2903, 20618, 20620, 20621]);
         // One in 82 corpses of a skulker: 20% of them have a scroll, and 6.1% of these are here.
         assert!((0.2 * (1.0 - scrolls[0].chance) - 0.01226).abs() < 0.0001);
         assert!(treasure.treasure().is_some());

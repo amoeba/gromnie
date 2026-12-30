@@ -2965,7 +2965,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
             ..food(TASTY_PUDDING, "Tasty Pudding", None, 0x332D, 0x0200_0600)
         },
         // For a new spell, add its scroll here, and its class to what a scrivener sells, in
-        // `vendors`.
+        // `vendors`. If it's of level I to III, monsters can leave it: add it to
+        // `SCROLLS_OF_LEVEL` in `treasure`, too.
         // The class, name, icon and spell are from what the scriveners near Holtburg sold in the
         // captures. So are the texts, unless there's a note.
         Definition {
