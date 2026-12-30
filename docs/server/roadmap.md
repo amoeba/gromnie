@@ -8,8 +8,8 @@ Plans for mechanics that take several steps. So far, that's only loot.
 ## Loot
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
-2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3 and 4 are in scope since
-2026-12-29, for tier 1 only, and so is one chest of phase 5. These are done. Don't start the others
+2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3, 4 and 7 are in scope since
+2026-12-29, for tier 1 only, and so is one chest of phase 5. All but 7 are done. Don't start the others
 until the maintainer says so. The recommendations in them are for
 when that time comes. Phases 1 and 6 aren't random loot, and are done too.
 
@@ -62,7 +62,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, two of magic ones, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain and magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -180,10 +180,11 @@ World's number, which fits 833 uses in the captures.
   mana, spellcraft and Arcane Lore against those.
 - **Data:** spells and mana of single items: done, in `own_values` (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
-  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items).
+  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot have begun, with
+  a Light Crossbow and a War Axe: see [Magic items](mechanics.md#magic-items).
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
-- **To decide:** which spells random items may have. *Recommended: only those of level I that
-  players can cast here already.* Most of tier 1's spells are others, so this gets better with each
+- **Decided on 2026-12-29:** random items may have spells of levels I to III, as in the captures, as far as the
+  server has them already. If an item would have another one, there's nothing instead. So this gets better with each
   spell that Spellcasting adds. Items that are always the same are in since 2026-12-27, with the
   spells that they had in retail.
 

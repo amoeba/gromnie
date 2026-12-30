@@ -8,7 +8,8 @@ use gromnie_server_core::monsters::{
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_core::treasure::{
-    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord, WeaponRecord,
+    ChanceRecord, ColorRecord, DetailsRecord, MagicRecord, TreasureItemRecord, TreasureRecord,
+    WeaponRecord,
 };
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
@@ -216,8 +217,9 @@ async fn the_operator_can_change_what_treasure_is_like() {
         .execute_batch(
             "INSERT INTO treasure_chances (list, result, chance) VALUES ('steel', 64, 1.0);
              INSERT INTO treasure_colors (list, material, palette, chance) VALUES ('red', 64, 14, 1.0);
-             INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter) VALUES
-                 (2, 415, 'steel', 'steel', 'red', '', 1.5, 0), (2, 416, 'steel', 'steel', '', 'steel', 1.5, 1);
+             INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter, magic) VALUES
+                 (2, 415, 'steel', 'steel', 'red', '', 1.5, 0, ''), (2, 416, 'steel', 'steel', '', 'steel', 1.5, 1, 'fire');
+             INSERT INTO treasure_spells (list, slot, spell, level, chance, name) VALUES ('fire', 2, 28, 1, 0.5, ''), ('fire', 1, 27, 3, 1.0, 'Flame');
              INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, mana_conversions, faster) VALUES
                  (2, 416, 'steel', '', 'steel', '', '', 'steel', 1);
              UPDATE treasure_weapons SET faster = 0, temporary = 0 WHERE tier = 1;
@@ -249,6 +251,7 @@ async fn the_operator_can_change_what_treasure_is_like() {
         worth: 1.5,
         lighter: 0,
         weapon: None,
+        magic: None,
     };
     let second = DetailsRecord {
         item: 416,
@@ -262,6 +265,22 @@ async fn the_operator_can_change_what_treasure_is_like() {
             faster: 1,
             ..WeaponRecord::default()
         }),
+        magic: Some(vec![
+            MagicRecord {
+                slot: 1,
+                spell: 27,
+                level: 3,
+                chance: 1.0,
+                name: "Flame".into(),
+            },
+            MagicRecord {
+                slot: 2,
+                spell: 28,
+                level: 1,
+                chance: 0.5,
+                name: String::new(),
+            },
+        ]),
         ..first.clone()
     };
     expected.extend([first, second]);
@@ -279,7 +298,7 @@ async fn the_operator_can_change_the_treasure_of_monsters() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds, plain_amounts, plain_kinds) VALUES (9, 1, 'three', 'mundane 8', 'none', 'plain 8');
+            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds, plain_amounts, plain_kinds, magic_amounts, magic_kinds) VALUES (9, 1, 'three', 'mundane 8', 'none', 'plain 8', 'one', 'magic 8');
              INSERT INTO treasure_chances (list, result, chance) VALUES ('three', 3, 1.0);
              UPDATE monster_definitions SET treasure = 9, temporary = 0 WHERE class = {};
              UPDATE monster_definitions SET treasure = 10, temporary = 0 WHERE class = {};
@@ -290,9 +309,10 @@ async fn the_operator_can_change_the_treasure_of_monsters() {
         .unwrap();
     drop(world);
     let few = expected.iter().find(|it| it.treasure == 465).unwrap();
-    let (few, plain) = (few.mundane.clone(), few.plain.clone());
+    let (few, plain, magic) = (few.mundane.clone(), few.plain.clone(), few.magic.clone());
     (expected[0].treasure, expected[0].mundane) = (9, few);
     expected[0].plain = plain;
+    expected[0].magic = magic;
     expected[0].mundane.amounts = vec![ChanceRecord {
         result: 3,
         chance: 1.0,
@@ -302,6 +322,7 @@ async fn the_operator_can_change_the_treasure_of_monsters() {
     for monster in expected.iter_mut().filter(|it| it.class == class) {
         (monster.treasure, monster.mundane) = (10, TreasureRecord::default());
         monster.plain = TreasureRecord::default();
+        monster.magic = TreasureRecord::default();
     }
     for monster in &mut expected {
         let items = &mut monster.mundane.items;
@@ -330,7 +351,8 @@ async fn treasure_that_the_server_no_longer_has_goes() {
         let rows = format!(
             "INSERT INTO treasure_chances (list, result, chance, temporary) VALUES ('mundane 7', 99, 0.5, {temporary});
              INSERT INTO treasure_items (tier, kind, item, least, most, chance, temporary) VALUES (1, 14, 691, 1, 1, 0.5, {temporary});
-             INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter, temporary) VALUES (1, 691, 'one', 'one', '', '', 1.0, 0, {temporary});
+             INSERT INTO treasure_details (tier, item, workmanships, materials, colors, armors, worth, lighter, magic, temporary) VALUES (1, 691, 'one', 'one', '', '', 1.0, 0, '', {temporary});
+             INSERT INTO treasure_spells (list, slot, spell, level, chance, name, temporary) VALUES ('melee magic', 1, 99, 1, 0.5, '', {temporary});
              INSERT INTO treasure_weapons (tier, item, damages, variances, attacks, defenses, factors, mana_conversions, faster, temporary) VALUES (1, 415, '', '', '', '', '', '', 1, {temporary});
              INSERT INTO treasure_colors (list, material, palette, chance, temporary) VALUES ('metal armor', 64, 99, 0.5, {temporary});"
         );
@@ -531,6 +553,8 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE treasure_items SET chance = -0.1",
         "UPDATE treasure_types SET plain_amounts = ''",
         "UPDATE treasure_types SET plain_kinds = ''",
+        "UPDATE treasure_types SET magic_amounts = ''",
+        "UPDATE treasure_types SET magic_kinds = ''",
         "UPDATE treasure_details SET tier = 9",
         "UPDATE treasure_details SET item = -1",
         "UPDATE treasure_details SET workmanships = ''",
@@ -540,6 +564,13 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE treasure_details SET worth = -1.0",
         "UPDATE treasure_details SET worth = 1000001.0",
         "UPDATE treasure_details SET lighter = 2",
+        "UPDATE treasure_details SET magic = NULL",
+        "UPDATE treasure_spells SET list = ''",
+        "UPDATE treasure_spells SET slot = -1",
+        "UPDATE treasure_spells SET spell = -1",
+        "UPDATE treasure_spells SET level = 9",
+        "UPDATE treasure_spells SET chance = 1.1",
+        "UPDATE treasure_spells SET name = NULL",
         "UPDATE treasure_weapons SET tier = 9",
         "UPDATE treasure_weapons SET item = -1",
         "UPDATE treasure_weapons SET damages = NULL",

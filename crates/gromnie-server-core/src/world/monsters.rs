@@ -198,7 +198,7 @@ impl Living {
 
 impl World {
     /// What's different about each item that treasure can be, for those that are in
-    /// `definitions`. Their icons depend on what items look like.
+    /// `definitions`. Their icons depend on what items look like, and their magic on the spells.
     pub(super) async fn treasure_details(
         &self,
         store: &dyn Store,
@@ -207,10 +207,11 @@ impl World {
         self.load_item_looks(store).await?;
         let nothing = ClothingTables::new();
         let looks = self.item_looks.tables().unwrap_or(&nothing);
+        let spells = self.spells(store).await?;
         let records = store.treasure_details().await?.into_iter();
         let details = records.filter_map(|record| {
             let definition = definitions.get(&record.item)?;
-            let details = record.details(definition, looks).map(Arc::new);
+            let details = record.details(definition, looks, spells).map(Arc::new);
             Some(((record.tier, record.item), details))
         });
         Ok(details.collect())
@@ -229,7 +230,8 @@ impl World {
         let records = store.monsters().await?;
         let items = records.iter().flat_map(|record| {
             let drops = record.drops.iter().map(|drop| drop.item);
-            let treasure = record.mundane.items.iter().chain(&record.plain.items);
+            let parts = [&record.mundane, &record.plain, &record.magic];
+            let treasure = parts.into_iter().flat_map(|part| &part.items);
             drops.chain(treasure.map(|it| it.item))
         });
         let mut dropped: Vec<u32> = items.collect();
@@ -242,7 +244,7 @@ impl World {
         // Many monsters share a type, so one wrong row leaves out all of them.
         let types = records.iter().filter(|it| it.treasure != 0);
         let unusable = types.filter(|it| {
-            let parts = [&it.mundane, &it.plain];
+            let parts = [&it.mundane, &it.plain, &it.magic];
             parts.iter().any(|part| part.treasure().is_none())
         });
         let unusable: BTreeSet<u32> = unusable.map(|it| it.treasure).collect();

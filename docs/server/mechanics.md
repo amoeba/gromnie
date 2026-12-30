@@ -120,8 +120,8 @@ What's still missing:
 ### Random treasure
 
 In scope since 2026-12-29, for tier 1 only. So far, that's the mundane part of it, pyreals, food,
-potions, healing kits, lockpicks, peas and mana stones, and the first of the [plain items](#plain-items),
-which come out different each time.
+potions, healing kits, lockpicks, peas and mana stones, the first of the [plain items](#plain-items),
+which come out different each time, and the first of the [magic items](#magic-items), which also have spells.
 
 Each monster has a treasure type, a number that many share. The server first rolls how many things
 there are, then of which kind each is, and then which one of that kind:
@@ -168,7 +168,7 @@ What's still missing:
   they can't use the one on the other. Using a pea by itself does nothing, and there's no text, as no capture shows
   what retail did. In retail, examining a stone also showed how much mana it takes from an item and how likely
   that destroys the stone. Archmage Cindrue buys peas and mana stones, and Shopkeeper Renald the Elder lockpicks.
-- Most plain items, all magic items, and higher tiers.
+- Most plain and magic items, and higher tiers.
 
 #### Plain items
 
@@ -203,7 +203,7 @@ so their numbers are rough: by chance alone, the real ones can easily be a fifth
 
 **Scrolls** aren't different each time. In retail, they were of level I (25%), II (50%) or III (25%), and had one of 256 spells, or of 270 at level III, each as likely.
 That's ACE's list, and the captures fit: 1,677 scrolls had 262 spells, and 27, 49 and 24% were of these levels. The
-server has 51 of the scrolls of level I, and four each of II and III, so 1 in 82 corpses with type 453 has one, and 1 in 130 with type 459. They're
+server has 51 of the scrolls of level I, and four each of II and III, and they also come as magic items, so 1 in 47 corpses with type 453 has one, 1 in 49 with type 459 and 1 in 116 with type 465. They're
 worth 1, 5 and 20 pyreals, as in the captures. Shopkeeper Renald the Elder, Archmage Cindrue
 and the scriveners buy them.
 
@@ -249,7 +249,45 @@ Each of the others has its own:
 Shopkeeper Renald the Elder in Holtburg buys armor, weapons and clothes, but no Staffs: Archmage Cindrue
 buys those. Players can also salvage what's of steel or pine, but not yet
 the other materials.
-Drudge Skulkers still leave a certain girth and a certain axe as well, until there are magic items.
+Drudge Skulkers still leave a certain girth and a certain axe as well, until there are more magic items.
+
+#### Magic items
+
+These come on top of the plain ones: one or two with types 453 and 459, half each, and one with type 465, as in the
+captures. The kinds are ACE's:
+
+| Type | Weapon | Armor | Scroll | Clothing | Jewelry | Gem | Tableware | Cloak | Spirit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 453 | 30% | 30% | 10% | 10% | 10% | 5% | 3.5% | 1% | 0.5% |
+| 459, 465 | 15% | 15% | 14% | 14% | 14% | 14% | 12.5% | 1% | 0.5% |
+
+The classes are as likely as among plain items, and everything that makes a plain one different does the same here.
+So far, two of them can have spells. A roll for another class leaves nothing:
+
+| Class | Type 453 | Type 459 | Type 465 |
+| --- | --- | --- | --- |
+| Light Crossbow | 1 in 93 | 1 in 190 | 1 in 280 |
+| War Axe | 1 in 570 | 1 in 1,100 | 1 in 1,700 |
+
+- **Spells:** always Blood Drinker, 30% also have Swift Killer and 25% Defender, and 25% of axes Heart Seeker. Each is
+  of level I (25%), II (50%) or III (25%). These are ACE's chances, which 1,586 captured weapons fit. Whoever holds the weapon has its
+  spells, see [Spells on items](#spells-on-items).
+- **Spells that the server lacks:** it has Blood Drinker at all three levels, and the others only at level I. In retail, 5% of
+  magic items also had a cantrip, which the server has none of. If an item would have one of these, there's nothing instead, so that the others
+  are as likely as in retail. That leaves 60 of 100 crossbows and 49 of 100 axes.
+- **Spellcraft:** 90 to 110% of the power of its strongest spell, so 1 or 2 at level I, 46 to 55 at level II and 91 to 110 at
+  level III.
+- **What it needs:** Missile Weapons or Heavy Weapons of 20 more than its spellcraft, and Arcane Lore of its spellcraft less half of that
+  number. So at level III, that's up to 130 and 45. In a third of all items (32%), only three quarters of the spellcraft count for Arcane Lore. That's from the captures,
+  and nobody knows why: see [`ace-differences.md`](ace-differences.md).
+- **Mana:** 6 to 15 times what its costliest spell takes, and more with a better workmanship, so 60 to 217 at level I and
+  180 to 651 at level III. It's full at first. It loses a point every 120, 60 or 40 seconds, for level I to III of that spell.
+- **Text:** "Light Crossbow of Blood Drinker". If it has more than one spell, it's the first one in retail's order, which depends on their numbers.
+- **Value:** as for a plain one, and 2 more for each point of mana and 10 for each level of its spells. That's ACE's formula on top of
+  our own fit.
+
+Spellcraft, mana, skill and Arcane Lore are ACE's formulas. All of 5,702 captured magic items of tier 1 fit them, but for the
+third with less Arcane Lore, and three whose Arcane Lore fits neither rule.
 
 ### The Cave of Alabree
 

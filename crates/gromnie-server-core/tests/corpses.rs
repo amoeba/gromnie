@@ -8,8 +8,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, GameAction, GameEvent, MaterialType, PropertyFloat, PropertyInt,
-    PropertyString, S2CMessage, Sound, WeenieError,
+    AttackHeight, CombatMode, GameAction, GameEvent, IconHighlight, MaterialType, PropertyFloat,
+    PropertyInt, PropertyString, S2CMessage, Sound, WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::messages::s2c::ItemCreateObject;
@@ -25,11 +25,13 @@ use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::monsters::{DropRecord, MonsterRecord, temporary};
 use gromnie_server_core::store::{MemoryStore, Store};
 use gromnie_server_core::treasure::{
-    ChanceRecord, ColorRecord, DetailsRecord, TreasureItemRecord, TreasureRecord, WeaponRecord,
+    ChanceRecord, ColorRecord, DetailsRecord, MagicRecord, TreasureItemRecord, TreasureRecord,
+    WeaponRecord,
 };
 
 const CHAINMAIL_GIRTH: u32 = 415;
 const LIGHT_CROSSBOW: u32 = 312;
+const WAR_AXE: u32 = 31769;
 const STAFF: u32 = 2547;
 const SPINE_GLAIVE: u32 = 31779;
 const CLOTH_GLOVES: u32 = 121;
@@ -44,6 +46,7 @@ fn prey() -> MonsterRecord {
         treasure: 0,
         mundane: TreasureRecord::default(),
         plain: TreasureRecord::default(),
+        magic: TreasureRecord::default(),
         cell: 0xA9B4_0019,
         z: SPAWN[2],
         x: SPAWN[0],
@@ -699,6 +702,7 @@ async fn a_corpse_has_random_treasure() {
             treasure: 1,
             mundane: hoard(2, item, amount),
             plain: hoard(0, APPLE, 1),
+            magic: hoard(0, APPLE, 1),
             ..with_drops(&[(APPLE, 1)])
         };
         let test = world(vec![monster.clone()]).await;
@@ -763,16 +767,20 @@ fn copper_girths() -> DetailsRecord {
         worth: 1000.0,
         lighter: 1,
         weapon: None,
+        magic: None,
     }
 }
 
 /// What a client is told about an item that a corpse has: when it's opened, and then when
 /// it's examined.
 async fn found(details: DetailsRecord, looks: Tables) -> (ItemCreateObject, ItemSetAppraiseInfo) {
+    // Those with spells are the magic part.
+    let is_magic = u32::from(details.magic.is_some());
     let monster = MonsterRecord {
         treasure: 1,
         mundane: hoard(0, APPLE, 1),
-        plain: hoard(1, details.item, 1),
+        plain: hoard(1 - is_magic, details.item, 1),
+        magic: hoard(is_magic, details.item, 1),
         ..with_drops(&[])
     };
     let store = MemoryStore::new()
@@ -889,6 +897,51 @@ async fn a_corpse_has_a_crossbow_that_is_better_than_others() {
     assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.05);
 }
 
+/// Magic axes always have Blood Drinker II and Defender I here. The rest follows from these: how strong they are, how much
+/// mana fits, and what they need. The numbers are around those of captured ones.
+#[tokio::test]
+async fn a_corpse_has_an_axe_with_spells() {
+    let spell = |slot, spell, level, name: &str| MagicRecord {
+        slot,
+        spell,
+        level,
+        chance: 1.0,
+        name: name.into(),
+    };
+    let axes = DetailsRecord {
+        magic: Some(vec![
+            spell(1, 1612, 2, "Blood Drinker"),
+            spell(2, 1599, 1, "Defender"),
+        ]),
+        ..pine_weapons(WAR_AXE)
+    };
+    let (axe, info) = found(axes, Tables::default()).await;
+    let shown = &axe.weenie_description;
+    assert_eq!(shown.name, "War Axe");
+    assert_eq!(shown.effects, Some(IconHighlight::MAGICAL));
+
+    let spells = info.spell_book.unwrap().list;
+    let spells: Vec<_> = spells.iter().map(|it| it.id.0).collect();
+    assert_eq!(spells, [1612, 1599]);
+    let ints = info.int_properties.unwrap().table;
+    let spellcraft = ints[&PropertyInt::ItemSpellcraft];
+    assert!((45..=55).contains(&spellcraft), "{spellcraft}");
+    let skill = ints[&PropertyInt::ItemSkillLevelLimit];
+    assert_eq!(skill, spellcraft + 20);
+    let lore = ints[&PropertyInt::ItemDifficulty];
+    assert!((0..=18).contains(&lore), "{lore}");
+    // 6 to 15 times 20, and a third more for workmanship 4
+    let mana = ints[&PropertyInt::ItemMaxMana];
+    assert!((161..=401).contains(&mana), "{mana}");
+    assert_eq!(ints[&PropertyInt::ItemCurMana], mana);
+    // As a plain one, and 2 for each point of mana and 10 for each level of the spells
+    let more = 2 * mana + 30;
+    let value = ints[&PropertyInt::Value];
+    assert!((402 + more..=529 + more).contains(&value), "{value}");
+    let text = &info.string_properties.unwrap().table[&PropertyString::LongDesc];
+    assert_eq!(text, "War Axe of Blood Drinker");
+}
+
 /// It has no spells, so nobody can cast any with it.
 #[tokio::test]
 async fn a_corpse_has_a_plain_staff() {
@@ -991,6 +1044,7 @@ async fn monsters_with_treasure_wait_until_the_store_knows_the_looks() {
         treasure: 1,
         mundane: hoard(0, APPLE, 1),
         plain: hoard(1, CHAINMAIL_GIRTH, 1),
+        magic: hoard(0, APPLE, 1),
         ..with_drops(&[])
     };
     let test = world(vec![monster.clone()]).await;
@@ -1016,6 +1070,7 @@ async fn the_log_names_a_treasure_item_that_makes_no_sense() {
         treasure: 1,
         mundane: hoard(0, APPLE, 1),
         plain: hoard(1, CHAINMAIL_GIRTH, 1),
+        magic: hoard(0, APPLE, 1),
         ..with_drops(&[(APPLE, 1)])
     };
     let mut bad = copper_girths();

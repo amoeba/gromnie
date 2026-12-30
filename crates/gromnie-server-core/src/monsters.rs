@@ -196,6 +196,8 @@ pub struct MonsterRecord {
     pub mundane: TreasureRecord,
     /// The same for the plain items, such as weapons, that have no spells.
     pub plain: TreasureRecord,
+    /// The same for the magic items, which have spells.
+    pub magic: TreasureRecord,
     /// How long it takes until it does one of `idles`, in seconds. It's up to a second more
     /// or less.
     pub idles_every: f32,
@@ -630,8 +632,8 @@ pub(crate) struct Monster {
     pub(crate) attacks: Vec<Attack>,
     pub(crate) spells: Vec<KnownSpellRecord>,
     drops: Vec<Drop>,
-    /// The mundane part and the plain items
-    treasure: Option<[Treasure; 2]>,
+    /// The mundane part, the plain items and the magic ones
+    treasure: Option<[Treasure; 3]>,
     /// Each with how likely it is
     idles: Vec<(f32, Idle)>,
     /// `MonsterRecord::idles_every`
@@ -733,7 +735,11 @@ impl MonsterRecord {
         let drops = drops?;
         let treasure = match self.treasure {
             0 => None,
-            _ => Some([self.mundane.treasure()?, self.plain.treasure()?]),
+            _ => Some([
+                self.mundane.treasure()?,
+                self.plain.treasure()?,
+                self.magic.magic()?,
+            ]),
         };
         let idles = self.idles.iter().map(IdleRecord::idle);
         let idles: Option<Vec<(f32, Idle)>> = idles.collect();
@@ -1017,6 +1023,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         treasure: 453,
         mundane: treasure::mundane(453),
         plain: treasure::plain(453),
+        magic: treasure::magic(453),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch4, 0.025),
@@ -1097,6 +1104,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         treasure: 459,
         mundane: treasure::mundane(459),
         plain: treasure::plain(459),
+        magic: treasure::magic(459),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::Twitch1, 0.1),
@@ -1184,6 +1192,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         treasure: 465,
         mundane: treasure::mundane(465),
         plain: treasure::plain(465),
+        magic: treasure::magic(465),
         idles_every: 5.0,
         idles: numbered(vec![gesture(Command::Twitch1, 0.075)]),
         icon: 0x1224,
@@ -1266,6 +1275,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         treasure: 0,
         mundane: TreasureRecord::default(),
         plain: TreasureRecord::default(),
+        magic: TreasureRecord::default(),
         idles_every: 5.0,
         idles: numbered(wandering(gesture)),
         holds: Vec::new(),
@@ -1346,6 +1356,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         treasure: 453,
         mundane: treasure::mundane(453),
         plain: treasure::plain(453),
+        magic: treasure::magic(453),
         idles: Vec::new(),
         holds: [YUMI, TRAINING_ARROW]
             .map(|item| HoldRecord { item })
@@ -1996,6 +2007,7 @@ pub fn list(prefix: Option<&str>) -> String {
             treasure::part_of(prefix, "d.treasure", "mundane"),
         ),
         ("plain", treasure::part_of(prefix, "d.treasure", "plain")),
+        ("magic", treasure::part_of(prefix, "d.treasure", "magic")),
     ];
     let lists = lists.map(|(name, rows)| format!("'{name}', {rows}"));
     let monster = json_object(&fields.chain(lists).collect::<Vec<_>>());
@@ -2420,6 +2432,7 @@ mod tests {
             assert_eq!(monster.treasure, number, "{}", monster.name);
             assert_eq!(monster.mundane, treasure::mundane(number));
             assert_eq!(monster.plain, treasure::plain(number));
+            assert_eq!(monster.magic, treasure::magic(number));
         }
         let names: BTreeSet<_> = monsters.iter().map(|it| &*it.name).collect();
         assert_eq!(names.len(), known.len());
@@ -2481,6 +2494,7 @@ mod tests {
         let unknown = MonsterRecord {
             mundane: TreasureRecord::default(),
             plain: TreasureRecord::default(),
+            magic: TreasureRecord::default(),
             ..drudge.clone()
         };
         assert_eq!(unknown.clone().monster(), None);
