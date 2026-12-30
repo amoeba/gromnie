@@ -128,6 +128,12 @@ pub(crate) enum Fight {
         state: Snapshot,
         target: u32,
     },
+    /// An NPC that isn't a vendor turns to a player who uses it or gives it something.
+    Faces {
+        npc: u32,
+        state: Snapshot,
+        target: u32,
+    },
     /// Someone says the words of a spell.
     Words {
         by: u32,
@@ -162,13 +168,13 @@ pub(crate) enum Fight {
         monster: u32,
         state: Snapshot,
     },
-    /// A calm monster makes a gesture.
+    /// A calm monster or an NPC makes a gesture.
     Gesture {
         monster: u32,
         state: Snapshot,
         command: Command,
     },
-    /// A calm monster turns to this many degrees clockwise from north.
+    /// A calm monster or a vendor turns to this many degrees clockwise from north.
     Turned {
         monster: u32,
         state: Snapshot,
@@ -374,6 +380,7 @@ impl Fight {
             | Self::Roused { monster, .. }
             | Self::Gesture { monster, .. }
             | Self::Turned { monster, .. }
+            | Self::Faces { npc: monster, .. }
             | Self::SetOut { monster, .. }
             | Self::OnItsWay { monster, .. }
             | Self::Calmed { monster, .. }

@@ -519,12 +519,20 @@ one before. `category` and `action` are the numbers of `EmoteCategory` and `Emot
 in asheron-rs. These categories work so far:
 
 - 6: it gets the `item`.
+- 2: a player uses it, and it's a vendor. Each row has a chance, `percent`, where 1 is always. With
+  action 12, that's how often it turns to the player and says its `greeting`, which it always does without
+  such a row. With action 5, it's a gesture, and the vendor makes one of them at most. The gestures can't
+  have more than 1 together; the greeting doesn't count for that. `delay` doesn't count.
 - 7: a player uses it. Without any rows for that, it says its `greeting`.
 - 12 and 13: what it does after it asked about the `quest`. 12 is for players who
   can't do that now, as they did it already, and 13 for all others.
 
 And these actions:
 
+- 12: turn to the player. The next step waits until it looks there. In the rows that come with the
+  server, this is step 0.
+- 5: make the gesture `amount`. Only four work: 135 for a wave, 125 for a bow, 134 for a shrug and 131 for a
+  nod. These are numbers of `Command` in asheron-rs.
 - 10: say `text` to the player.
 - 18: show `text` as a message of the server, or 68, as a pop-up.
 - 62: give `amount` experience.
@@ -549,8 +557,8 @@ After a question about a quest, `%tqt` in `text` stands for how long the player 
 until they can do it again, `%tqc` for how often they did it, and `%tqm` for its limit.
 
 If a step can't work, the server leaves out everything that leads to it and logs that
-(`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do any of
-this: the client never offers it items, and using it opens the shop. `quests` and
+(`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do
+anything but what category 2 has: the client never offers it items, and using it opens the shop. `quests` and
 `character_quests`, which a database from before can still have, aren't used anymore.
 
 `contract_definitions` has the contracts that players can get. `id` is the number of

@@ -785,7 +785,7 @@ pub async fn tell_from_afar(player: &mut Player, request: Vec<u8>) -> Vec<Told> 
     told(&received)
 }
 
-/// Flinrala Ryndmad, close enough to new characters.
+/// Flinrala Ryndmad, close enough to new characters, and looking at them.
 pub fn flinrala() -> NpcRecord {
     let [_, flinrala, ..] = npcs::temporary();
     let [x, y, z] = SPAWN;
@@ -794,6 +794,8 @@ pub fn flinrala() -> NpcRecord {
         x,
         y: y + 2.0,
         z,
+        qw: 0.0,
+        qz: 1.0,
         ..flinrala
     }
 }

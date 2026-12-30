@@ -22,7 +22,7 @@ use common::allegiance::events;
 use common::examining::*;
 use common::items::*;
 use common::looks::object;
-use common::vendors::{buy_from, refused, sell_to};
+use common::vendors::{buy_from, greets_everyone, refused, sell_to};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::npcs::{self, NpcRecord};
@@ -562,6 +562,8 @@ fn scrivener(id: u32) -> NpcRecord {
         x: orla.x,
         y: orla.y,
         z: orla.z,
+        qw: orla.qw,
+        qz: orla.qz,
         ..scrivener.unwrap()
     }
 }
@@ -648,7 +650,7 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
     ];
     let mut taught = Vec::new();
     for (id, expected) in wares {
-        let test = Test::with_npcs(vec![scrivener(id)]).await;
+        let test = Test::with_npcs(vec![greets_everyone(scrivener(id))]).await;
         let mut ari = play(&test).await;
         let received = ari.send(use_it(id)).await;
         let shop = &events(&received, GameEvent::VendorVendorInfo as u32)[0];

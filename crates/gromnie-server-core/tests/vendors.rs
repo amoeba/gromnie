@@ -12,6 +12,7 @@ use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1};
 use common::allegiance::{events, words};
 use common::items::stand_at;
+use common::vendors::greets_everyone;
 use common::*;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::store::MemoryStore;
@@ -145,9 +146,11 @@ async fn archmage_cindrue_sells_what_spells_need() {
         x: there.x,
         y: there.y,
         z: there.z,
+        qw: there.qw,
+        qz: there.qz,
         ..cindrue.unwrap()
     };
-    let (_server, mut ari) = enter(vec![cindrue.clone()]).await;
+    let (_server, mut ari) = enter(vec![greets_everyone(cindrue.clone())]).await;
     let received = use_object(&mut ari, cindrue.id).await;
     let shop = shop(&received);
     let profile = &shop.profile;
@@ -196,9 +199,11 @@ async fn renald_sells_all_sorts_of_things() {
         x: there.x,
         y: there.y,
         z: there.z,
+        qw: there.qw,
+        qz: there.qz,
         ..renald.unwrap()
     };
-    let (_server, mut ari) = enter(vec![renald.clone()]).await;
+    let (_server, mut ari) = enter(vec![greets_everyone(renald.clone())]).await;
     let received = use_object(&mut ari, renald.id).await;
     let shop = shop(&received);
     let profile = &shop.profile;

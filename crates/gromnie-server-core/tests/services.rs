@@ -73,6 +73,8 @@ fn cindrue() -> NpcRecord {
     if let Some(shop) = &mut cindrue.shop {
         shop.goods = vec![EVAPORATE, EXTINGUISH, CLEANSE, LEAD_SCARAB];
     }
+    // Only services matter here, so she greets everyone and makes no gestures.
+    cindrue.emotes = Vec::new();
     cindrue
 }
 
@@ -80,9 +82,12 @@ fn cindrue() -> NpcRecord {
 enum Seen {
     /// The vendor turns to this player.
     Turns(u32),
+    /// It turns to this many degrees.
+    TurnsBack(f32),
     /// It holds out its arms, this fast.
     Casts(f32),
     Stands,
+    Waves,
     /// These spells were dispelled.
     Dispelled(Vec<u16>),
     Reads(String),
@@ -102,6 +107,10 @@ fn seen(received: &[Received]) -> Vec<Seen> {
                 MovementData::Type0(motion) => {
                     assert_eq!(motion.autonomous, 0);
                     assert_eq!(motion.stance, StanceMode::NonCombat);
+                    if let [gesture] = &motion.state.commands[..] {
+                        assert_eq!(gesture.command_id, Command::Wave);
+                        return Some(Waves);
+                    }
                     assert!(motion.state.commands.is_empty());
                     match motion.state.forward_command {
                         Some(command) => {
@@ -117,6 +126,7 @@ fn seen(received: &[Received]) -> Vec<Seen> {
                     assert_eq!(turn.turn_to_params.animation_speed, 1.0);
                     Turns(turn.target_id.0)
                 }
+                MovementData::Type9(turn) => TurnsBack(turn.turn_to_params.desired_heading),
                 other => panic!("{other:?}"),
             });
         }
@@ -141,7 +151,11 @@ fn seen(received: &[Received]) -> Vec<Seen> {
 
 /// Ari, whom these spells work on, with coins, at Cindrue's.
 async fn enter(spells: &[u16], coins: u16) -> (Test, Player) {
-    let test = Test::with_npcs(vec![cindrue()]).await;
+    enter_with(cindrue(), spells, coins).await
+}
+
+async fn enter_with(cindrue: NpcRecord, spells: &[u16], coins: u16) -> (Test, Player) {
+    let test = Test::with_npcs(vec![cindrue]).await;
     test.fill(&[NewItem::new(PYREAL, coins)]).await;
     let spells: Vec<u32> = spells.iter().copied().map(u32::from).collect();
     let stats = afflicted(CharacterStats::new(), &spells);
@@ -820,7 +834,9 @@ async fn services_that_cannot_be_stored_do_not_hold_up_the_vendor() {
     let (test, mut ari) = enter(&[ARMOR], 6750).await;
     ari.send(buy(&[EXTINGUISH_ID, CLEANSE_ID])).await;
     test.store.failing_stats.store(true, Ordering::Relaxed);
-    let [own] = pass(&test, 6500, [&mut ari]).await;
+    let [mut own] = pass(&test, 6500, [&mut ari]).await;
+    // It can turn back by then, or later.
+    own.retain(|(_, it)| !matches!(it, TurnsBack(_)));
     assert_eq!(
         without_times(&own),
         [Turns(test.ari), Casts(2.0), Stands, Casts(2.0), Stands]
@@ -911,7 +927,8 @@ async fn a_player_whose_connection_is_stuck_does_not_hold_up_others() {
 async fn newcomers_see_the_vendor_as_it_stands_now() {
     let (test, mut ari) = enter(&[], 8100).await;
     ari.send(buy(&[CLEANSE_ID])).await;
-    pass(&test, 5000, [&mut ari]).await;
+    // She's done, but hasn't turned back yet.
+    pass(&test, 4000, [&mut ari]).await;
     let id = test.server.add("bo", "Bo").await;
     let mut bo = test.server.log_in("bo").await;
     let mut received = bo.enter(id).await;
@@ -956,10 +973,16 @@ async fn whoever_comes_back_sees_where_the_vendor_looks() {
         *opcode == DELETE_OBJECT && payload[..4] == CINDRUE.to_le_bytes()
     };
     assert!(left.iter().any(is_gone));
+    // Still just out of sight
+    run(&mut bo, &test.server, 230.0, 200.0).await;
+    bo.pushed();
     ari.send(buy(&[CLEANSE_ID])).await;
-    let [others] = pass(&test, 4000, [&mut bo]).await;
+    let [own, others] = pass(&test, 3000, [&mut ari, &mut bo]).await;
     assert_eq!(others, []);
-    let mut back = run(&mut bo, &test.server, 230.0, 150.0).await;
+    assert!(without_times(&own).contains(&Stands), "{own:?}");
+    // She turns back 2 seconds later at the earliest.
+    let mut back = run(&mut bo, &test.server, 200.0, 190.0).await;
+    test.server.world.expire(test.server.now());
     back.extend(bo.pushed());
     let cindrue = looks::object(&back, CINDRUE).unwrap();
     let facing = cindrue.physics_description.position.unwrap().frame;
@@ -1004,4 +1027,84 @@ async fn services_look_as_in_retail() {
     assert_eq!(seen.spells, [1859]);
     // Nobody learns that spell.
     assert!(seen.strings.is_empty(), "{:?}", seen.strings);
+}
+
+/// A vendor that's busy with a service still shows its goods and speaks, but only turns to whoever
+/// it serves. When it's done, it turns back after 2 to 4 seconds.
+#[tokio::test]
+async fn a_vendor_finishes_its_services_and_turns_back() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.pushed();
+    ari.send(buy(&[CLEANSE_ID])).await;
+    assert_eq!(seen(&bo.pushed()), [Turns(test.ari)]);
+    let received = bo
+        .send(action(GameAction::InventoryUseEvent, &[CINDRUE]))
+        .await;
+    assert_eq!(events(&received, SHOP).len(), 1);
+    let told = GameEvent::CommunicationHearDirectSpeech as u32;
+    assert_eq!(events(&received, told).len(), 1);
+    let [theirs, others] = pass(&test, 9000, [&mut ari, &mut bo]).await;
+    let kinds = without_times(&others);
+    let shows = Shows(test.ari, DISPEL_ALL, 0.4);
+    assert_eq!(kinds, [Casts(2.0), shows, Stands, TurnsBack(0.0)]);
+    let pause = time_of(&others, &TurnsBack(0.0)) - time_of(&others, &Stands);
+    // The world only looks after that now and then.
+    let most = 4040 + UPKEEP_INTERVAL.as_millis() as u64;
+    assert!((1970..=most).contains(&pause), "{pause}");
+    assert!(theirs.iter().any(|(_, it)| *it == TurnsBack(0.0)));
+    assert!(left(&test).await.is_empty());
+}
+
+/// Someone who buys a service while the vendor still turns to them gets it once it looks at them.
+#[tokio::test]
+async fn a_vendor_that_still_turns_casts_when_it_is_done() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    ari.send(action(GameAction::InventoryUseEvent, &[CINDRUE]))
+        .await;
+    assert_eq!(seen(&ari.pushed()), [Turns(test.ari)]);
+    pass(&test, 500, [&mut ari]).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    let bought = seen(&ari.pushed());
+    assert!(!bought.contains(&Casts(2.0)), "{bought:?}");
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    let casts = time_of(&own, &Casts(2.0));
+    // She turns halfway around, at 1.5 radians per second.
+    assert!(casts.abs_diff(2094 - 500) <= 30, "{casts}");
+    assert!(!without_times(&own).contains(&Turns(test.ari)));
+    assert!(left(&test).await.is_empty());
+}
+
+/// That would end what she does for whoever paid.
+#[tokio::test]
+async fn a_vendor_makes_no_gestures_during_a_service() {
+    let mut waves = temporary().into_iter().find(|it| it.id == CINDRUE).unwrap();
+    // She neither turns nor speaks, but always waves.
+    waves.emotes.truncate(2);
+    waves.emotes[0].percent = 0.0;
+    waves.emotes[1].percent = 1.0;
+    let cindrue = NpcRecord {
+        emotes: waves.emotes,
+        ..cindrue()
+    };
+    let (test, mut ari) = enter_with(cindrue, &[ARMOR], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.pushed();
+    let using = || action(GameAction::InventoryUseEvent, &[CINDRUE]);
+    ari.send(buy(&[CLEANSE_ID])).await;
+    assert_eq!(seen(&bo.pushed()), [Turns(test.ari)]);
+    // While she turns, casts and stands
+    for wait in [1000, 1300, 700] {
+        let received = bo.send(using()).await;
+        assert_eq!(events(&received, SHOP).len(), 1);
+        let [_, others] = pass(&test, wait, [&mut ari, &mut bo]).await;
+        assert!(!without_times(&others).contains(&Waves), "{others:?}");
+    }
+    pass(&test, 1000, [&mut ari, &mut bo]).await;
+    bo.send(using()).await;
+    assert_eq!(seen(&bo.pushed()), [Waves]);
 }

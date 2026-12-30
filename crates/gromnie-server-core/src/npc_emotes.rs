@@ -17,15 +17,20 @@
 //! until they can do the quest again, `%tqc` for how often they did it, and `%tqm` for its
 //! limit. These are Turbine's, and ACE has them too (`EmoteManager.Replace`).
 //!
-//! TODO: In retail, NPCs also turned to the player before they said something, and
-//! moved while they did. Other emotes asked other things, or spoke to everyone near.
+//! NPCs turn to the player first if they did in the captures, and go on once they look there.
+//!
+//! `Vendor` is different, as ACE World has it too: it's what a vendor does when a player uses it,
+//! which is one of its gestures, each with a chance, or nothing. It also has the chance that the
+//! vendor turns to the player and says its greeting.
+//!
+//! TODO: Other emotes asked other things, or spoke to everyone near.
 //! Others were set off by coming near, by killing a monster or by an answer to a
 //! question. When Flinrala is used, she should say three more lines and give a gem.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use asheron_rs::enums::{ContractId, EmoteCategory, EmoteType};
+use asheron_rs::enums::{Command, ContractId, EmoteCategory, EmoteType};
 use serde::Deserialize;
 
 use crate::contracts::{Contract, Contracts};
@@ -58,7 +63,15 @@ const MAX_STAMPS: usize = 2;
 /// The most that `EmoteRecord::percent` can be.
 const MAX_PERCENT: i32 = 1000;
 
-/// The longest time that an NPC can take, in seconds.
+/// The gestures that NPCs made in the captures when they were used.
+const GESTURES: [Command; 4] = [
+    Command::Wave,
+    Command::BowDeep,
+    Command::Shrug,
+    Command::Nod,
+];
+
+/// The longest time that an NPC can take, in seconds, without turning.
 pub(crate) const MAX_DURATION: f64 = MAX_DELAY as f64 * MAX_STEPS as f64;
 
 /// An emote as it's stored: a row of `npc_emotes`, without the NPC that has it.
@@ -82,15 +95,15 @@ pub struct EmoteRecord {
     /// The class of the item that it gives, or 0.
     pub gift: u32,
     /// How much experience it gives, how many of the item, how often the player did the
-    /// quest now, or the number of the contract or title, or 0. ACE has the first and the
-    /// last ones here too.
+    /// quest now, or the number of the contract, title or gesture, or 0. A gesture's is that
+    /// of `Command`. ACE has the first and the last ones but gestures here too.
     pub amount: u32,
     /// At least and at most this much: how often the player did the quest, if it asks that,
     /// or the experience that it gives for their level. For experience, 0 is no limit.
     pub min: u32,
     pub max: u32,
     /// How much experience it gives, compared to what's between the player's level and the
-    /// next one. 1 is all of that.
+    /// next one. 1 is all of that. For what a vendor does when it's used, it's the chance, up to 1.
     pub percent: f64,
     /// The wait of the quest in `text`. `None` if there's no such quest.
     pub min_delta: Option<u32>,
@@ -100,6 +113,10 @@ pub struct EmoteRecord {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    /// The NPC turns to the player, and does the rest when it looks there.
+    Turn,
+    /// It makes this gesture.
+    Gesture(Command),
     /// The NPC says it.
     Tell(String),
     /// The server says it.
@@ -276,6 +293,13 @@ impl EmoteRecord {
         })
     }
 
+    /// The gesture that it is, if NPCs can make it.
+    fn gesture(&self) -> Option<Command> {
+        let is_motion = self.action == EmoteType::MotionEmoteType as u32;
+        let mut gestures = GESTURES.into_iter().filter(|_| is_motion);
+        gestures.find(|it| it.clone() as u32 == self.amount)
+    }
+
     /// What it asks, if it does.
     fn question(&self) -> Option<Question> {
         match EmoteType::try_from(self.action).ok()? {
@@ -301,6 +325,8 @@ impl EmoteRecord {
             is_text.then(|| self.text.clone())
         };
         let action = match EmoteType::try_from(self.action).ok()? {
+            EmoteType::TurnToTargetEmoteType => Action::Turn,
+            EmoteType::MotionEmoteType => Action::Gesture(self.gesture()?),
             EmoteType::TellEmoteType => Action::Tell(text()?),
             EmoteType::DirectBroadcastEmoteType => Action::Text(text()?),
             EmoteType::PopUpEmoteType => Action::PopUp(text()?),
@@ -335,6 +361,62 @@ impl EmoteRecord {
             _ => return None,
         };
         Some(Step { delay, action })
+    }
+}
+
+/// What a vendor does when it's used, besides opening its shop.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Welcome {
+    /// The chance that it turns to the player and says its greeting.
+    greets: f64,
+    /// The gestures that it can make, whether it greets them or not, and the chance of each.
+    gestures: Vec<(f64, Command)>,
+}
+
+impl Default for Welcome {
+    fn default() -> Self {
+        Self {
+            greets: 1.0,
+            gestures: Vec::new(),
+        }
+    }
+}
+
+impl Welcome {
+    /// What's in these emotes, or `None` if one of them is something else, or if the chances make no
+    /// sense.
+    pub(crate) fn new(emotes: &[EmoteRecord]) -> Option<Self> {
+        let mut greets = None;
+        let mut gestures = Vec::new();
+        for emote in emotes {
+            let is_plain = emote.item == 0 && emote.quest.is_empty();
+            if !is_plain || !(0.0..=1.0).contains(&emote.percent) {
+                return None;
+            }
+            if emote.action != EmoteType::TurnToTargetEmoteType as u32 {
+                gestures.push((emote.percent, emote.gesture()?));
+            } else if greets.replace(emote.percent).is_some() {
+                return None;
+            }
+        }
+        let sum: f64 = gestures.iter().map(|(chance, _)| chance).sum();
+        let greets = greets.unwrap_or(1.0);
+        // The sum is rounded.
+        (sum <= 1.0 + 1e-9).then_some(Self { greets, gestures })
+    }
+
+    /// Whether it turns to the player and says its greeting. `roll` is from 0 to 1, without 1.
+    pub(crate) fn greets(&self, roll: f64) -> bool {
+        roll < self.greets
+    }
+
+    /// One of its gestures, or none. `roll` is from 0 to 1, without 1.
+    pub(crate) fn gesture(&self, mut roll: f64) -> Option<Command> {
+        let picked = self.gestures.iter().find(|(chance, _)| {
+            roll -= chance;
+            roll < 0.0
+        });
+        picked.map(|(_, gesture)| gesture.clone())
     }
 }
 
@@ -466,9 +548,16 @@ pub(crate) fn reactions(
 /// Which quest a set is about, or empty.
 type Set = (EmoteCategory, u32, &'static str);
 
-/// These emotes as a set. Each has the pause before it.
+/// These emotes as a set. Each has the pause before it. If the NPC turns first, that's step 0, and
+/// the others have the numbers from 1 on, as before NPCs turned. So rows that an operator changed
+/// stay right.
 fn set((category, item, quest): Set, emotes: Vec<(f32, EmoteRecord)>) -> Vec<EmoteRecord> {
-    let emotes = (1..).zip(emotes);
+    let turn = EmoteType::TurnToTargetEmoteType as u32;
+    let turns = emotes
+        .first()
+        .is_some_and(|(_, emote)| emote.action == turn);
+    let first = if turns { 0 } else { 1 };
+    let emotes = (first..).zip(emotes);
     let emotes = emotes.map(|(step, (delay, emote))| EmoteRecord {
         category: category.clone() as u32,
         item,
@@ -499,6 +588,41 @@ fn with_text(action: EmoteType, text: &str) -> EmoteRecord {
 
 fn tell(text: &str) -> EmoteRecord {
     with_text(EmoteType::TellEmoteType, text)
+}
+
+/// Turn to the player.
+fn turn() -> EmoteRecord {
+    with_text(EmoteType::TurnToTargetEmoteType, "")
+}
+
+fn gesture(command: Command) -> EmoteRecord {
+    EmoteRecord {
+        action: EmoteType::MotionEmoteType as u32,
+        amount: command as u32,
+        ..Default::default()
+    }
+}
+
+/// What nearly all vendors did when a player used them: they greeted them four times in five, and made
+/// one of four gestures half of the time. The chances are those of ACE World. In the captures, 83 of
+/// 417 neither turned nor spoke, about half made a gesture in either case, and the four were about as
+/// common. Novedion and the Scrivener of Void Magic always greet, and have no gestures in ACE World.
+/// In the captures, they did greet all 12 times, and one of them made a gesture once.
+pub(crate) fn vendor() -> Vec<EmoteRecord> {
+    welcome(&GESTURES)
+}
+
+/// What Jeeves does, from ACE World alone: he only bows.
+pub(crate) fn jeeves() -> Vec<EmoteRecord> {
+    welcome(&[Command::BowDeep])
+}
+
+fn welcome(gestures: &[Command]) -> Vec<EmoteRecord> {
+    let with_chance = |percent, emote| (0.0, EmoteRecord { percent, ..emote });
+    let mut emotes = vec![with_chance(0.8, turn())];
+    let gestures = gestures.iter().cloned().map(gesture);
+    emotes.extend(gestures.map(|it| with_chance(0.125, it)));
+    set((EmoteCategory::VendorEmoteCategory, 0, ""), emotes)
 }
 
 fn server_text(text: &str) -> EmoteRecord {
@@ -587,13 +711,23 @@ fn reward(amount: u32) -> EmoteRecord {
     }
 }
 
-/// Those of Flinrala, for Brogord's Axe and Letter to Ryndya. The texts, the order,
-/// the experience and the pauses are what players got in retail captures.
+/// Those of Flinrala, for Brogord's Axe and Letter to Ryndya, and for whoever uses her. The texts,
+/// the order, the experience, the pauses and the gesture are what players got in retail captures.
 ///
 /// TODO: These are temporary, and so are the next ones, until there's data for all
 /// NPCs.
 pub(crate) fn flinrala() -> Vec<EmoteRecord> {
+    let greeting = tell(
+        "Greetings! Welcome to Holtburg! I am the local representative of the Explorer Society. My job is to help new arrivals in Dereth get settled in and learn their way around.",
+    );
+    // She bows for that long.
+    let used = vec![
+        (0.0, turn()),
+        (0.0, gesture(Command::BowDeep)),
+        (1.39, greeting),
+    ];
     let axe = vec![
+        (0.0, turn()),
         (
             0.0,
             tell(
@@ -608,6 +742,7 @@ pub(crate) fn flinrala() -> Vec<EmoteRecord> {
         (0.0, reward(15_000)),
     ];
     let letter = vec![
+        (0.0, turn()),
         (
             0.0,
             tell(
@@ -630,6 +765,7 @@ pub(crate) fn flinrala() -> Vec<EmoteRecord> {
     ];
     let given = EmoteCategory::GiveEmoteCategory;
     all_of([
+        set(USED, used),
         set((given.clone(), 5027, ""), axe),
         set((given, 30492, ""), letter),
     ])
@@ -650,7 +786,8 @@ fn open(quest: &'static str) -> Set {
 
 /// Those of Alcott, who sends newcomers in Holtburg to Buckminster. Like the next two,
 /// they're what players got in retail captures, where 27 heard all of this. When he
-/// said what else is from the captures and from ACE's data.
+/// said what else is from the captures and from ACE's data. He only turned to those who came back:
+/// ACE World has him turn to newcomers too.
 pub(crate) fn alcott() -> Vec<EmoteRecord> {
     let welcome = vec![
         (
@@ -693,6 +830,7 @@ pub(crate) fn alcott() -> Vec<EmoteRecord> {
         ),
     ];
     let see_buckminster = vec![
+        (0.0, turn()),
         (
             0.0,
             tell(
@@ -719,8 +857,8 @@ pub(crate) fn alcott() -> Vec<EmoteRecord> {
         set(done(LIFESTONE_QUEST), vec![(0.0, ask(BARTENDER_QUEST))]),
         set(open(BARTENDER_QUEST), see_buckminster),
         set(done(BARTENDER_QUEST), vec![(0.0, ask(TOKEN_QUEST))]),
-        set(open(TOKEN_QUEST), vec![(0.0, see_thorolf)]),
-        set(done(TOKEN_QUEST), vec![(0.0, farewell)]),
+        set(open(TOKEN_QUEST), vec![(0.0, turn()), (0.0, see_thorolf)]),
+        set(done(TOKEN_QUEST), vec![(0.0, turn()), (0.0, farewell)]),
     ])
 }
 
@@ -774,7 +912,7 @@ pub(crate) fn buckminster() -> Vec<EmoteRecord> {
         ),
     )];
     all_of([
-        set(USED, vec![(0.0, ask(BARTENDER_QUEST))]),
+        set(USED, vec![(0.0, turn()), (0.0, ask(BARTENDER_QUEST))]),
         set(open(BARTENDER_QUEST), welcome),
         set(done(BARTENDER_QUEST), vec![(0.0, ask(TOKEN_QUEST))]),
         set(open(TOKEN_QUEST), again),
@@ -789,7 +927,8 @@ const SENT_WITH_TOKEN: &str = "BartenderFound1111@TokenTurnIn";
 /// Those of Pathwarden Thorolf. In the captures, 13 players sent by Buckminster used him,
 /// and 13 others, and 24 gave him their token. He gave a full bag of granite 6 times and one of
 /// steel 10 times. Which armor each is for, and what he says about the sollerets, is from ACE
-/// World. The captures agree for the helm and the gauntlets.
+/// World. The captures agree for the helm and the gauntlets. He turned to whoever gave him
+/// something, but not to whoever used him, though ACE World has that.
 ///
 /// TODO: He also took back the other armor and the robe, for the key to another chest.
 pub(crate) fn thorolf() -> Vec<EmoteRecord> {
@@ -861,7 +1000,7 @@ pub(crate) fn thorolf() -> Vec<EmoteRecord> {
         );
         set(
             (EmoteCategory::GiveEmoteCategory, armor, ""),
-            vec![(0.0, tell(&line)), (0.0, gift(bag, 1))],
+            vec![(0.0, turn()), (0.0, tell(&line)), (0.0, gift(bag, 1))],
         )
     };
     let for_steel = |armor, found| swap(armor, found, FULL_STEEL_BAG, "Steel", "armor");
@@ -882,7 +1021,7 @@ pub(crate) fn thorolf() -> Vec<EmoteRecord> {
         set(open(PATHWARDEN_QUEST), vec![(0.0, ask(BARTENDER_QUEST))]),
         set(done(BARTENDER_QUEST), sent),
         set(open(BARTENDER_QUEST), not_sent),
-        set(given, vec![(0.0, ask(MET_WITH_TOKEN))]),
+        set(given, vec![(0.0, turn()), (0.0, ask(MET_WITH_TOKEN))]),
         set(done(MET_WITH_TOKEN), met),
         set(open(MET_WITH_TOKEN), new),
         set(open(SENT_WITH_TOKEN), vec![(0.0, see_buckminster)]),
@@ -933,7 +1072,7 @@ pub(crate) fn royal_guard() -> Vec<EmoteRecord> {
         emotes.map(|emote| (0.0, emote)).collect()
     };
     all_of([
-        set(USED, at_once(&[ask(MUKKIRS_DONE)])),
+        set(USED, at_once(&[turn(), ask(MUKKIRS_DONE)])),
         set(done(MUKKIRS_DONE), at_once(&enough)),
         set(
             open(MUKKIRS_DONE),
@@ -980,7 +1119,10 @@ pub(crate) fn aun_akuarea() -> Vec<EmoteRecord> {
     };
     let ask_for = |quest, kills| vec![(0.0, ask_times(quest, kills, kills))];
     all_of([
-        set(USED, vec![(0.0, ask_times(SLUDGE_LORD_TOTAL, 10, 9999))]),
+        set(
+            USED,
+            vec![(0.0, turn()), (0.0, ask_times(SLUDGE_LORD_TOTAL, 10, 9999))],
+        ),
         set(
             done(SLUDGE_LORD_TOTAL),
             vec![
@@ -1053,6 +1195,7 @@ pub(crate) fn aun_akuarea() -> Vec<EmoteRecord> {
         set(
             (EmoteCategory::GiveEmoteCategory, MUDSLINGER_TOKEN, ""),
             vec![
+                (0.0, turn()),
                 (
                     0.0,
                     tell("Welcome back, Buhdi! Have you come to get your title? Excellent!"),
@@ -1156,17 +1299,32 @@ mod tests {
     }
 
     #[test]
+    fn npcs_turn_first_to_whoever_gives_them_something() {
+        for (emotes, items) in [(flinrala(), 2), (thorolf(), 4), (aun_akuarea(), 1)] {
+            let Reactions {
+                wants, unusable, ..
+            } = all(emotes);
+            assert_eq!((wants.len(), unusable), (items, vec![]));
+            for Wanted { item, reaction } in wants {
+                assert_eq!(reaction.steps[0].action, Action::Turn, "{item}");
+            }
+        }
+    }
+
+    #[test]
     fn flinrala_wants_two_items_and_takes_two_seconds_for_each() {
         let Reactions {
             wants,
             used,
             unusable,
         } = all(flinrala());
-        assert_eq!((used, unusable), (None, vec![]));
+        assert_eq!(unusable, []);
+        let bows_for = duration(&used.unwrap().steps);
+        assert!((bows_for - 1.39).abs() < 1e-6);
         let about = wants
             .iter()
             .map(|wanted| (wanted.item, wanted.reaction.steps.len()));
-        assert_eq!(about.collect::<Vec<_>>(), [(5027, 4), (30492, 4)]);
+        assert_eq!(about.collect::<Vec<_>>(), [(5027, 5), (30492, 5)]);
         for Wanted { reaction, .. } in wants {
             let steps = &reaction.steps;
             assert_eq!((duration(steps), experience(steps)), (2.0, 15_000));
@@ -1198,6 +1356,78 @@ mod tests {
     }
 
     #[test]
+    fn vendors_make_a_gesture_half_of_the_time() {
+        let welcome = Welcome::new(&vendor()).unwrap();
+        for (roll, expected) in [
+            (0.0, Some(Command::Wave)),
+            (0.124, Some(Command::Wave)),
+            (0.126, Some(Command::BowDeep)),
+            (0.3, Some(Command::Shrug)),
+            (0.499, Some(Command::Nod)),
+            (0.501, None),
+            (0.999, None),
+        ] {
+            assert_eq!(welcome.gesture(roll), expected, "{roll}");
+        }
+        assert_eq!(Welcome::new(&[]), Some(Welcome::default()));
+        assert_eq!(Welcome::default().gesture(0.0), None);
+    }
+
+    /// Added up, these are a tiny bit more than 1.
+    #[test]
+    fn chances_that_are_rounded_can_still_be_1_together() {
+        let with = |chances: [f64; 4]| {
+            let mut emotes = vendor();
+            for (emote, chance) in emotes[1..].iter_mut().zip(chances) {
+                emote.percent = chance;
+            }
+            Welcome::new(&emotes)
+        };
+        let chances = [0.05, 0.55, 0.3, 0.1];
+        assert!(chances.iter().sum::<f64>() > 1.0);
+        assert_eq!(with(chances).unwrap().gesture(0.999), Some(Command::Nod));
+        assert_eq!(with([0.05, 0.55, 0.3, 0.1001]), None);
+    }
+
+    #[test]
+    fn vendors_greet_four_times_in_five() {
+        let greets = |emotes: &[EmoteRecord], roll| Welcome::new(emotes).unwrap().greets(roll);
+        for emotes in [vendor(), jeeves()] {
+            for (roll, expected) in [(0.0, true), (0.799, true), (0.801, false), (0.999, false)] {
+                assert_eq!(greets(&emotes, roll), expected, "{roll}");
+            }
+        }
+        assert!(greets(&[], 0.999));
+        let mut never = vendor();
+        never[0].percent = 0.0;
+        assert!(!greets(&never, 0.0));
+    }
+
+    #[test]
+    fn vendors_only_have_a_greeting_and_gestures() {
+        let changes: [fn(&mut EmoteRecord); 8] = [
+            |emote| *emote = vendor()[0].clone(), // Two chances to greet
+            |emote| emote.percent = 0.7,          // More than 1 with the others
+            |emote| emote.percent = -0.1,
+            |emote| emote.percent = f64::NAN,
+            |emote| emote.amount = 0,
+            |emote| emote.action = EmoteType::TellEmoteType as u32,
+            |emote| emote.item = 258,
+            |emote| emote.quest = "Quest".into(),
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut emotes = vendor();
+            change(&mut emotes[1]);
+            assert_eq!(Welcome::new(&emotes), None, "change {i}");
+        }
+        for percent in [1.1, -0.1, f64::NAN] {
+            let mut emotes = vendor();
+            emotes[0].percent = percent;
+            assert_eq!(Welcome::new(&emotes), None, "{percent}");
+        }
+    }
+
+    #[test]
     fn steps_come_in_the_order_of_their_numbers() {
         assert_eq!(axe(|emotes| emotes.reverse()), axe(|_| {}));
         assert_eq!(used(|emotes| emotes.reverse()), used(|_| {}));
@@ -1205,8 +1435,13 @@ mod tests {
 
     #[test]
     fn one_emote_that_does_not_work_leaves_out_all_for_the_item() {
-        let changes: [fn(&mut Vec<EmoteRecord>); 10] = [
-            |emotes| emotes[1].action = EmoteType::TurnToTargetEmoteType as u32,
+        let changes: [fn(&mut Vec<EmoteRecord>); 11] = [
+            |emotes| emotes[1].action = EmoteType::TurnEmoteType as u32,
+            |emotes| {
+                let item = emotes[0].item;
+                emotes[0] = like(&emotes[0], gesture(Command::Twitch2));
+                emotes[0].item = item;
+            },
             |emotes| emotes[1].action = u32::MAX,
             |emotes| emotes[1].delay = -1.0,
             |emotes| emotes[1].delay = 60.5,
@@ -1252,12 +1487,15 @@ mod tests {
     /// Someone could get a reward again and again, or only a part of it.
     #[test]
     fn one_emote_that_does_not_work_leaves_out_all_that_lead_to_it() {
-        // The first emote is what he asks.
+        // The first emote is that he turns, and the second is what he asks.
         let changes: [fn(&mut Vec<EmoteRecord>); 18] = [
-            |emotes| emotes[0].max_solves = None, // No such quest
-            |emotes| emotes[0].delay = 1.0,
-            |emotes| emotes[0].item = 258,
-            |emotes| emotes[0].quest = "Quest".into(),
+            |emotes| emotes[1].max_solves = None, // No such quest
+            |emotes| emotes[1].delay = 1.0,
+            |emotes| emotes[..2].iter_mut().for_each(|emote| emote.item = 258),
+            |emotes| {
+                let used = emotes[..2].iter_mut();
+                used.for_each(|emote| emote.quest = "Quest".into());
+            },
             |emotes| first(emotes, EmoteType::StampQuestEmoteType).min_delta = None,
             |emotes| {
                 let second = first(emotes, EmoteType::StampQuestEmoteType).clone();
@@ -1273,15 +1511,15 @@ mod tests {
             |emotes| first(emotes, EmoteType::GiveEmoteType).amount = 25_001, // More than a stack
             |emotes| first(emotes, EmoteType::PopUpEmoteType).text = String::new(),
             // There's no title 0.
-            |emotes| emotes[1] = like(&emotes[1], give_title(0)),
-            |emotes| emotes[1] = like(&emotes[1], level_reward(-1.0, 0)),
-            |emotes| emotes[1] = like(&emotes[1], level_reward(f64::NAN, 0)),
+            |emotes| emotes[2] = like(&emotes[2], give_title(0)),
+            |emotes| emotes[2] = like(&emotes[2], level_reward(-1.0, 0)),
+            |emotes| emotes[2] = like(&emotes[2], level_reward(f64::NAN, 0)),
             // Stamping and erasing the same quest
             |emotes| replace_after_stamp(emotes, erase(BARTENDER_QUEST)),
             |emotes| replace_after_stamp(emotes, start_counting(BARTENDER_QUEST)),
             // It would never end.
             |emotes| {
-                let asks = emotes[0].clone();
+                let asks = emotes[1].clone();
                 let done = EmoteCategory::QuestSuccessEmoteCategory as u32;
                 let again = emotes.iter_mut().find(|emote| emote.category == done);
                 let again = again.unwrap();

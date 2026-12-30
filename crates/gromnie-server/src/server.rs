@@ -784,7 +784,10 @@ mod tests {
             ..test_ctx(Duration::from_secs(60)).await
         };
         let client = Client::enter(&ctx, "ari").await;
-        let wanted = near.emotes[0].item;
+        let given = near.emotes.iter().filter(|emote| emote.item != 0);
+        // First, she turns to the player.
+        let emotes: Vec<_> = given.skip(1).take(3).collect();
+        let wanted = emotes[0].item;
         let axe = store.item_definitions(&[wanted]).await.unwrap().remove(0);
         let given = store.give_item("ari", Stack::new(axe, 1).unwrap());
         let GiveItem::Given(axe) = given.unwrap() else {
@@ -792,7 +795,7 @@ mod tests {
         };
         let request = [near.id, axe, 1].map(u32::to_le_bytes).concat();
         client.action(0xCD, &request).await; // Inventory_GiveObjectRequest
-        for line in &near.emotes[..3] {
+        for line in emotes {
             let said = client.receive(0x2BD).await; // Communication_HearDirectSpeech
             let text = line.text.as_bytes();
             assert!(said.windows(text.len()).any(|part| part == text));
