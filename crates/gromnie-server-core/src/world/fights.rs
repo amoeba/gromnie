@@ -29,10 +29,10 @@ use crate::armor::{Armor, hit_sound};
 use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
 use crate::combat::{
-    CRITICAL_CHANCE, Damage, Hand, NETHER, PUNCHES, REFILL_WITH_TWO_WEAPONS, UNARMED, UNARMED_TIME,
-    armor_factor, blood, cry, free_defense_chance, hit_chance, hit_location, natural_resistance,
-    points, points_by_player, stamina_cost, strength_factor, swing, swing_damage, swing_speed,
-    whole_damage,
+    CRITICAL_CHANCE, Damage, Hand, MASTERY, NETHER, PUNCHES, REFILL_WITH_TWO_WEAPONS, UNARMED,
+    UNARMED_TIME, armor_factor, blood, cry, free_defense_chance, hit_chance, hit_location,
+    natural_resistance, points, points_by_player, rating_factor, stamina_cost, strength_factor,
+    swing, swing_damage, swing_speed, whole_damage,
 };
 use crate::deaths::describe_kill;
 use crate::enchantments::Enchantment;
@@ -457,6 +457,8 @@ pub(super) struct Attempt {
     pub(super) skill: u32,
     pub(super) is_missile: bool,
     pub(super) weapon: Damage,
+    /// Whether that isn't bare hands.
+    pub(super) is_armed: bool,
     pub(super) kind: DamageType,
     /// What the power bar does to the damage. Half of it changes nothing.
     pub(super) power: f32,
@@ -1025,13 +1027,15 @@ impl State {
         }
     }
 
-    /// What the spells on a player or a monster leave of the damage that they do.
-    pub(super) fn damage_share(&self, now: f64, id: u32) -> f32 {
+    /// The damage rating of a player or a monster. Only players have more with something in
+    /// their hands.
+    pub(super) fn damage_rating(&self, now: f64, id: u32, is_armed: bool) -> i32 {
         if let Some(player) = self.sessions.get(&id) {
-            return player.details.stats.enchantments.damage_share();
+            let own = if is_armed { MASTERY } else { 0 };
+            return own - player.details.stats.enchantments.weakness();
         }
         let living = self.monsters.get(id);
-        living.map_or(1.0, |it| it.affected_by(now).damage_share())
+        living.map_or(0, |it| -it.affected_by(now).weakness())
     }
 
     /// Where a player or a living monster is.
@@ -1360,6 +1364,7 @@ impl State {
             skill,
             is_missile: false,
             weapon: whole,
+            is_armed: weapon_id.is_some(),
             kind,
             power: hit_power,
             attribute: strength_factor(attribute),
@@ -1477,7 +1482,7 @@ impl State {
             attempt.attribute,
             armor,
             shield,
-        ) * self.damage_share(now, id);
+        ) * rating_factor(self.damage_rating(now, id, attempt.is_armed));
         let round = if is_monsters {
             points
         } else {
@@ -1950,6 +1955,62 @@ mod tests {
             lost.push(100_000 - world.lock().monsters.health(id).unwrap().0);
         }
         assert!(lost[0] > 1 && lost[1] == 1, "{lost:?}");
+    }
+
+    #[tokio::test]
+    async fn a_weakening_curse_comes_off_the_damage_rating_of_a_weapon() {
+        let (world, _player, monster) = ready(|_| {}).await;
+        let rating = |id, is_armed| world.lock().damage_rating(0.0, id, is_armed);
+        assert_eq!([true, false].map(|it| rating(1, it)), [5, 0]);
+        assert_eq!([true, false].map(|it| rating(monster, it)), [0, 0]);
+        let spell = crate::spells::temporary();
+        let spell = spell.into_iter().find(|it| it.id == 5379).unwrap();
+        world.lock().change_stats(0.0, 1, |stats| {
+            stats.enchantments.add(Enchantment::cast(&spell, 2, 0));
+        });
+        assert_eq!([true, false].map(|it| rating(1, it)), [4, -1]);
+    }
+
+    /// As in ACE, any weapon gives 5 points of damage rating, but bare hands don't.
+    #[tokio::test]
+    async fn only_players_with_a_weapon_have_a_damage_rating() {
+        let mut dagger = held_dagger();
+        let definition = Arc::make_mut(&mut dagger.stack.definition);
+        (definition.damage, definition.damage_variance) = (Some(10), Some(0.0));
+        // Critical hits always do the same: twice the most, which is 2.5 with bare hands.
+        // Strength makes it 11.395 times as much, rounded up.
+        for (held, expected) in [(None, 57), (Some(dagger), 240)] {
+            let (world, mut player, id) = ready(|monster| {
+                monster.health = 1_000_000;
+                monster.parts.iter_mut().for_each(|part| part.armor = 0);
+                (monster.slash_resistance, monster.pierce_resistance) = (1.0, 1.0);
+                monster.bludgeon_resistance = 1.0;
+            })
+            .await;
+            player.hold(held.as_slice());
+            player.change_stance(0.0, CombatMode::MELEE);
+            let mut critical = BTreeSet::new();
+            for round in 0..200 {
+                let now = 3.0 + 5.0 * f64::from(round);
+                world.expire(now);
+                player.attack(now, CombatMode::MELEE, id, AttackHeight::High, 0.5);
+                world.expire(now + 2.0);
+                world.expire(now + 4.0);
+                critical.extend(
+                    fights(&mut player, now + 4.0)
+                        .iter()
+                        .filter_map(|it| match it {
+                            Fight::Hit {
+                                damage,
+                                is_critical: true,
+                                ..
+                            } => Some(*damage),
+                            _ => None,
+                        }),
+                );
+            }
+            assert_eq!(Vec::from_iter(critical), [expected]);
+        }
     }
 
     #[tokio::test]
@@ -2775,10 +2836,13 @@ mod tests {
     /// Only the head has any armor here, and nobody hits it from behind.
     #[tokio::test]
     async fn it_matters_which_part_of_a_monster_is_hit() {
-        for (height, north, expected) in [
-            (AttackHeight::High, 1.0, 501),
-            (AttackHeight::High, -1.0, 1000),
-            (AttackHeight::Low, 1.0, 1000),
+        for (height, north, is_armed, expected) in [
+            (AttackHeight::High, 1.0, false, 501),
+            (AttackHeight::High, -1.0, false, 1000),
+            (AttackHeight::Low, 1.0, false, 1000),
+            // 5% more
+            (AttackHeight::High, 1.0, true, 526),
+            (AttackHeight::Low, 1.0, true, 1050),
         ] {
             let changed = ready(|monster| {
                 monster.health = 1_000_000;
@@ -2818,6 +2882,7 @@ mod tests {
                         most: 1000.0,
                         variance: 0.0,
                     },
+                    is_armed,
                     kind: DamageType::SLASHING,
                     power: 0.5,
                     attribute: 1.0,

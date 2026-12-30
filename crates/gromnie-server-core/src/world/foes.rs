@@ -24,7 +24,7 @@ use super::player_deaths::Blow;
 use crate::bows::Launcher;
 use crate::combat::{
     CRITICAL_CHANCE, UNARMED_TIME, blood, cry, hit_chance, hit_location, monster_damage, pick,
-    points, swing_speed,
+    points, rating_factor, swing_speed,
 };
 use crate::monsters::Attack;
 use crate::movement::{Forward, Position, Snapshot, Stance};
@@ -458,7 +458,7 @@ impl State {
             strength,
             armor,
             shield,
-        ) * self.damage_share(now, id);
+        ) * rating_factor(self.damage_rating(now, id, false));
         let blow = Blow {
             by: id,
             name: &attacker,

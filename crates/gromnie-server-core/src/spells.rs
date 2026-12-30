@@ -14,6 +14,7 @@ use asheron_rs::enums::{
 use serde::{Deserialize, Serialize};
 
 use crate::bolts;
+use crate::combat::{rated, rating_factor};
 use crate::components::{self, Scarab};
 use crate::emotes::Pose;
 use crate::enchantments::Change;
@@ -455,15 +456,45 @@ impl SpellRecord {
         (self.range + skill as f32 * self.range_per_skill).min(FARTHEST as f32)
     }
 
-    /// The points of health that a bolt takes (ACE's `CalculateDamage` in
-    /// `SpellProjectile.cs`). Skill beyond the spell's power adds to it. A critical hit
-    /// adds half of `critical`: for monsters that's `most`, and for players `least`. All of
-    /// that is multiplied by `factor`, which has the target's resistance and the caster's wand.
-    pub(crate) fn damage(&self, roll: f64, critical: u32, skill: u32, factor: f32) -> u32 {
-        let spare = f64::from(skill.saturating_sub(self.power));
-        let bonus = f64::from(self.least) * spare / 1000.0;
-        let whole = f64::from(self.points(roll)) + bonus + 0.5 * f64::from(critical);
-        (whole * f64::from(factor)).round() as u32
+    /// The points of health that a bolt takes. The caster's wand multiplies it by `boost`, and a
+    /// critical hit adds half of `critical`: that's `most`, or `least` between players
+    /// (ACE's `CalculateDamage` in `SpellProjectile.cs`). Then the caster's damage rating raises
+    /// it, and the target's `resistance` leaves some of it.
+    ///
+    /// The first two are rounded down, and the last to the nearest number. In the captures, all
+    /// 13,363 hits of level VII by two characters fit that, and all 75 values that it gives came
+    /// up in each of the four captures. ACE differs in three ways:
+    ///
+    /// - It only rounds once.
+    /// - It adds 1 / 1000 of `least` for each point of skill beyond the spell's power. But
+    ///   characters with a skill of 434 and 494 did just the same.
+    /// - Its wands multiply what a critical hit adds. But 712 of 713 critical hits in those
+    ///   captures only fit without that.
+    pub(crate) fn damage(
+        &self,
+        roll: f64,
+        critical: u32,
+        boost: f32,
+        rating: i32,
+        resistance: f32,
+    ) -> u32 {
+        // An `f32` like 1.02 can be a bit less than that.
+        let boosted = f64::from(self.points(roll)) * f64::from(boost) * (1.0 + 1e-6);
+        let rated = rated(boosted as u32 + critical / 2, rating);
+        (f64::from(rated) * f64::from(resistance)).round() as u32
+    }
+
+    /// The same for a monster's bolt. The captures don't show how those are rounded, so it's as in
+    /// ACE: once, to the nearest number.
+    pub(crate) fn damage_by_monster(
+        &self,
+        roll: f64,
+        critical: u32,
+        rating: i32,
+        resistance: f32,
+    ) -> u32 {
+        let whole = f64::from(self.points(roll)) + 0.5 * f64::from(critical);
+        (whole * f64::from(rating_factor(rating)) * f64::from(resistance)).round() as u32
     }
 
     /// The curse that a bolt of it brings. Skill beyond the spell's power adds to it, and `boost`
@@ -2125,21 +2156,56 @@ mod tests {
     }
 
     #[test]
-    fn skill_makes_bolts_stronger_and_lets_them_fly_farther() {
+    fn skill_lets_bolts_fly_farther() {
         let wave = spell(64);
         assert_eq!(
             [1, 11, 1000].map(|skill| wave.reach(skill)),
             [30.7, 37.7, 75.0]
         );
-        assert_eq!(
-            [0.0, 0.999].map(|roll| wave.damage(roll, 0, 1, 1.0)),
-            [16, 31]
-        );
-        // Half of the most is 15.5, and 500 points are half of the least.
-        assert_eq!(wave.damage(0.0, wave.most, 1, 1.0), 32);
-        assert_eq!(wave.damage(0.0, wave.least, 1, 1.0), 24);
-        assert_eq!(wave.damage(0.0, 0, 501, 1.0), 24);
-        assert_eq!(wave.damage(0.0, 0, 1, 0.66), 11);
+    }
+
+    /// Bolts of level I by characters without any other rating did 16 to 32 in the captures, but
+    /// hardly ever 20. Those of level VII had 75 different values on monsters that take 2.25 times
+    /// as much from them.
+    #[test]
+    fn bolts_do_as_many_different_things_as_in_the_captures() {
+        let every = |id: u16, resistance| {
+            let spell = spell(id);
+            let count = spell.most - spell.least + 1;
+            let rolls = (0..count).map(move |it| (f64::from(it) + 0.5) / f64::from(count));
+            let all = rolls.map(move |roll| spell.damage(roll, 0, 1.0, 5, resistance));
+            all.collect::<Vec<_>>()
+        };
+        let but_20: Vec<_> = (16..=32).filter(|it| *it != 20).collect();
+        assert_eq!(every(64, 1.0), but_20);
+        let harder = every(2128, 2.25);
+        assert_eq!(harder.len(), 75);
+        assert_eq!((harder[0], harder[74]), (270, 446));
+    }
+
+    #[test]
+    fn bolts_of_monsters_are_rounded_once() {
+        let wave = spell(64);
+        // 31.5, 15.84 and 10.56
+        assert_eq!(wave.damage_by_monster(0.0, wave.most, 0, 1.0), 32);
+        assert_eq!(wave.damage_by_monster(0.0, 0, -1, 1.0), 16);
+        assert_eq!(wave.damage_by_monster(0.0, 0, 0, 0.66), 11);
+    }
+
+    #[test]
+    fn a_bolt_depends_on_the_wand_the_rating_and_the_resistance() {
+        let wave = spell(64);
+        // Half of the most is 15.5, and half of the least 8.
+        assert_eq!(wave.damage(0.0, wave.most, 1.0, 0, 1.0), 31);
+        assert_eq!(wave.damage(0.0, wave.least, 1.0, 0, 1.0), 24);
+        assert_eq!(wave.damage(0.0, 0, 1.0, 0, 0.66), 11);
+        assert_eq!(wave.damage(0.0, 0, 1.0, -1, 1.0), 15);
+        // The wand doesn't make what a critical hit adds more: 20 + 15.
+        assert_eq!(wave.damage(0.0, wave.most, 1.25, 0, 1.0), 35);
+        // 16 x 1.25 is 20, and that x 1.05 is 21.
+        assert_eq!(wave.damage(0.0, 0, 1.25, 5, 1.0), 21);
+        // 24.96, 25.2 and 12.5
+        assert_eq!(wave.damage(0.0, 0, 1.56, 5, 0.5), 13);
     }
 
     #[test]

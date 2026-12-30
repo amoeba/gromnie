@@ -1940,7 +1940,11 @@ async fn a_searing_orb_makes_acid_spells_stronger() {
     bo.vitals[0].innate = 1_000_000;
     let (facing, _bo, id) = Mage::facing_bo_in(strong(), bo, true).await;
     // Players only take half of the 2% more, as the client says about it.
-    for (mut mage, target, more) in [(alone, monster.id, 1.02), (facing, id, 1.01)] {
+    // Everyone does 5% more. The monster's resistance to acid leaves 0.75 of it, and Bo's
+    // endurance half.
+    for (mut mage, target, usual, more) in
+        [(alone, monster.id, 788.0, 1.02), (facing, id, 525.0, 1.01)]
+    {
         let orb = mage.test.give(SEARING_ORB, 1).await;
         let mut taken = Vec::new();
         for wand in [mage.wand, orb] {
@@ -1955,7 +1959,7 @@ async fn a_searing_orb_makes_acid_spells_stronger() {
         let [acid, shock, stronger_acid, same_shock] = taken[..] else {
             panic!("{taken:?}");
         };
-        assert!(acid > 1000.0, "{acid}");
+        assert_eq!(acid, usual);
         assert!((stronger_acid - acid * more).abs() <= 1.0, "{taken:?}");
         assert_eq!(same_shock, shock);
     }
@@ -3243,7 +3247,8 @@ async fn a_shock_wave_flies_to_its_target() {
     let hit = text.strip_prefix("Critical hit! ").unwrap_or(text);
     let end = " points with Shock Wave I.";
     let damage = number(hit, "You graze Drudge Skulker for ", end);
-    assert!((32..=52).contains(&damage), "{damage}");
+    // 16 to 32, or 48 for the strongest critical hit, and its resistance is 0.66.
+    assert!((11..=32).contains(&damage), "{damage}");
     let happens = [
         Bursts(wave),
         Effect(wave, 5, 0.0),
@@ -3755,11 +3760,14 @@ async fn monsters_have_a_resistance_for_each_kind_of_damage() {
         mage.ari.wake().await;
         mage.ari.pushed();
     }
-    // The skill adds 33, and a critical hit 15.5. The least is 16, and the most 31.
+    // 16 to 31, with 15 more for a critical hit, and then 5% more: 16 to 48
     assert_eq!(lost[0], 0);
-    assert!((48..=80).contains(&lost[1]), "{lost:?}");
-    assert!((96..=160).contains(&lost[2]), "{lost:?}");
-    assert!((192..=320).contains(&lost[3]), "{lost:?}");
+    assert!((16..=48).contains(&lost[1]), "{lost:?}");
+    assert!((32..=96).contains(&lost[2]) && lost[2] % 2 == 0, "{lost:?}");
+    assert!(
+        (64..=192).contains(&lost[3]) && lost[3] % 4 == 0,
+        "{lost:?}"
+    );
 }
 
 #[tokio::test]
@@ -4238,13 +4246,13 @@ async fn aura_of_blood_drinker_makes_weapons_hurt_more() {
     assert!(hits.iter().all(|it| (1..=3).contains(it)), "{hits:?}");
     assert_eq!(critical, 5);
 
-    // 7.5 to 15 instead of 6.5 to 13, and 30 instead of 26. Here, the armor is
-    // multiplied by 0.9, and the resistance is 0.86.
+    // 7.5 to 15 instead of 6.5 to 13, and 30 instead of 26, and 5% more, which bare hands
+    // don't have. Here, the armor is multiplied by 0.9, and the resistance is 0.86.
     mage.ari.send(wear(axe, HAND)).await;
     mage.ari.wake().await;
     let (hits, critical) = mage.strike(monster.id).await;
-    assert!(hits.iter().all(|it| (9..=17).contains(it)), "{hits:?}");
-    assert_eq!(critical, 34);
+    assert!(hits.iter().all(|it| (9..=18).contains(it)), "{hits:?}");
+    assert!((35..=36).contains(&critical), "{critical}");
 }
 
 /// What they change is from the captured enchantments, but from ACE World for Spirit Drinker, and
@@ -8185,7 +8193,6 @@ async fn a_weakening_curse_makes_bolts_weaker() {
     let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
     let mut mage = Mage::with(stats, store, &COMPONENTS).await;
     mage.send(change_mode(CombatMode::MAGIC)).await;
-    // The most is 31 points, and what the skill of 2,000 adds.
     let damage = strike(&mut mage, FLAME_BOLT, monster.id).await;
     let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
     let mut mage = Mage::with(warlock(), store, &COMPONENTS).await;

@@ -74,6 +74,7 @@ impl Shot {
             skill: self.skill,
             is_missile: true,
             weapon: self.damage,
+            is_armed: true,
             kind: self.kind,
             power: NO_POWER,
             attribute: self.factor,
@@ -424,6 +425,35 @@ mod tests {
         let before = health(&world);
         world.expire(LATER);
         assert!(health(&world) < before);
+    }
+
+    #[test]
+    fn arrows_of_players_do_5_percent_more_damage() {
+        let (world, archer, _target) = aiming();
+        archer.draw_arrow(SHOT);
+        archer.release(SHOT, Some(7));
+        let mut state = world.lock();
+        let from = *state.sessions[&1].body.position();
+        let attempt = |state: &State| {
+            let shot = state.flights.arrows().next().unwrap();
+            Attempt {
+                weapon: Damage {
+                    most: 1000.0,
+                    variance: 0.0,
+                },
+                attribute: 1.0,
+                ..shot.attempt(from)
+            }
+        };
+        let vital = |state: &State| state.sessions[&2].details.traits.vitals[0];
+        for _ in 0..50 {
+            let before = vital(&state);
+            let attempt = attempt(&state);
+            state.try_to_hit(SHOT, attempt);
+            let damage = before - vital(&state);
+            // The second one is critical.
+            assert!([1050, 2100].contains(&damage), "{damage}");
+        }
     }
 
     #[test]
