@@ -686,3 +686,53 @@ async fn the_pathwardens_steel_makes_armor_stronger() {
     assert_eq!(examine(&mut ari, ids[1]).await.ints[&armor], 150);
     assert_eq!(test.has().await, [(ids[1], 1, 0)]);
 }
+
+/// Its own values are applied again each time that its mana changes, on top of what they made of
+/// it before.
+#[tokio::test]
+async fn a_tinkered_weapon_with_spells_stays_as_it_is_while_its_mana_changes() {
+    let axe = Values {
+        damage: Some(16),
+        damage_variance: Some(90),
+        workmanship: Some(5),
+        spellcraft: Some(100),
+        difficulty: Some(0),
+        max_mana: Some(500),
+        mana_time: Some(20),
+        own_spells: Some(vec![1477, 558]),
+        ..Values::default()
+    };
+    let items = [granite(), special(WAR_AXE, axe), granite()];
+    let (test, mut ari, ids) = workshop_with(&[SkillId::WeaponTinkering], 1000, &items).await;
+    let axe = ids[1];
+    let mut before = examine(&mut ari, axe).await;
+    let mana = PropertyInt::ItemCurMana as u32;
+    let mut left = before.ints.remove(&mana).unwrap();
+    assert_eq!(left, 500);
+    before.ints.insert(PropertyInt::NumTimesTinkered as u32, 1);
+    let by = PropertyString::TinkerName as u32;
+    before.strings.insert(by, "Ari".into());
+    tinker(&mut ari, ids[0], axe).await;
+
+    for (number, variance) in [(1, 0.72), (2, 0.576)] {
+        for _ in 0..3 {
+            ari.send(wear(axe, EquipMask::MELEE_WEAPON)).await;
+            test.server.wait(100);
+            ari.send(put(axe, test.ari, 0)).await;
+            let now = damage(&mut ari, axe).await;
+            assert_eq!(now.0, 16);
+            assert!((now.1 - variance).abs() < 1e-6, "{now:?}");
+            let mut seen = examine(&mut ari, axe).await;
+            let mana = seen.ints.remove(&mana).unwrap();
+            assert!(mana < left, "{mana}");
+            left = mana;
+            assert_eq!(seen, before);
+        }
+        if number == 1 {
+            // While holding it, so its spells use mana
+            ari.send(wear(axe, EquipMask::MELEE_WEAPON)).await;
+            tinker(&mut ari, ids[2], axe).await;
+            before.ints.insert(PropertyInt::NumTimesTinkered as u32, 2);
+        }
+    }
+}
