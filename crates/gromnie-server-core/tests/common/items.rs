@@ -271,7 +271,10 @@ pub enum Told {
     Crafted(String),
     /// Who tinkered this item, and its icon.
     TinkeredBy(u32, String),
+    ImbuedBy(u32, String),
     Icon(u32, u32),
+    /// What's behind that icon.
+    Underlay(u32, u32),
     /// How an item is now that it changed: its name and value.
     Changed(u32, String, u32),
     /// The red text over the world.
@@ -360,13 +363,21 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         }
         if is(S2CMessage::QualitiesUpdateString) {
             let update: QualitiesUpdateString = read(payload);
-            assert_eq!(update.key, PropertyString::TinkerName);
-            return Told::TinkeredBy(update.object_id.0, update.value);
+            let is = match update.key {
+                PropertyString::TinkerName => Told::TinkeredBy,
+                PropertyString::ImbuerName => Told::ImbuedBy,
+                other => panic!("{other:?}"),
+            };
+            return is(update.object_id.0, update.value);
         }
         if is(S2CMessage::QualitiesUpdateDataId) {
             let update: QualitiesUpdateDataId = read(payload);
-            assert_eq!(update.key, PropertyDataId::Icon);
-            return Told::Icon(update.object_id.0, update.value);
+            let is = match update.key {
+                PropertyDataId::Icon => Told::Icon,
+                PropertyDataId::IconUnderlay => Told::Underlay,
+                other => panic!("{other:?}"),
+            };
+            return is(update.object_id.0, update.value);
         }
         if is(S2CMessage::ItemUpdateObject) {
             let update: ItemUpdateObject = read(payload);

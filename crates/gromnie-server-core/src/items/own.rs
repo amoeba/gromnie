@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use asheron_rs::enums::{IconHighlight, ItemType, MaterialType, Usable};
+use asheron_rs::enums::{IconHighlight, ImbuedEffectType, ItemType, MaterialType, Usable};
 
 use super::Definition;
 use super::enchanted::Enchanted;
@@ -42,6 +42,9 @@ pub struct Values {
     pub since: Option<u32>,
     /// How often it was tinkered.
     pub tinkers: Option<u32>,
+    /// `ImbuedEffectType`: what the one imbue does that an item can have. Only Crippling Blow so
+    /// far.
+    pub imbue: Option<u32>,
     /// Its color: which one of those in its clothing file, which shade of that from 0 to 1,
     /// and the icon that goes with it.
     pub palette: Option<u32>,
@@ -68,6 +71,8 @@ pub struct Values {
     pub description: Option<Arc<str>>,
     /// The name of the player who did it last.
     pub tinkerer: Option<Arc<str>>,
+    /// The name of the player who imbued it, which doesn't make them its last tinkerer.
+    pub imbuer: Option<Arc<str>>,
     /// The spells that someone cast on it.
     pub spells: Option<Enchanted>,
 }
@@ -77,10 +82,17 @@ pub struct Values {
 const CARRIED: &str = "spells";
 const BY_CLOCK: &str = "clock_spells";
 const TINKERER: &str = "tinkerer";
+const IMBUER: &str = "imbuer";
 const SHADE: &str = "shade";
 const TINKERED_VARIANCE: &str = "tinkered_variance";
 const OWN_SPELLS: &str = "own_spells";
 const DESCRIPTION: &str = "description";
+
+const CRIPPLING_BLOW: u32 = ImbuedEffectType::CripplingBlow as u32;
+
+/// What's behind the icon of an item with Crippling Blow, from ACE's `IconUnderlay` in
+/// `RecipeManager.cs`.
+const CRIPPLING_BLOW_UNDERLAY: u32 = 0x3357;
 
 /// The bags of salvage that NPCs give are always full. They're only called this, without the
 /// number of units that all others have in their name.
@@ -101,7 +113,7 @@ fn numbers(spells: &[u16]) -> String {
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 25] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 26] {
         [
             ("value", &mut self.value),
             ("burden", &mut self.burden),
@@ -118,6 +130,7 @@ impl Values {
             ("mana", &mut self.mana),
             ("since", &mut self.since),
             ("tinkers", &mut self.tinkers),
+            ("imbue", &mut self.imbue),
             ("palette", &mut self.palette),
             ("icon", &mut self.icon),
             ("mana_conversion", &mut self.mana_conversion),
@@ -136,14 +149,14 @@ impl Values {
         let mut values = Self::default();
         for part in text.split(';') {
             let (name, number) = part.split_once('=')?;
-            if name == TINKERER {
-                if number.is_empty() || values.tinkerer.replace(number.into()).is_some() {
-                    return None;
-                }
-                continue;
-            }
-            if name == DESCRIPTION {
-                if number.is_empty() || values.description.replace(number.into()).is_some() {
+            let text = match name {
+                TINKERER => Some(&mut values.tinkerer),
+                IMBUER => Some(&mut values.imbuer),
+                DESCRIPTION => Some(&mut values.description),
+                _ => None,
+            };
+            if let Some(text) = text {
+                if number.is_empty() || text.replace(number.into()).is_some() {
                     return None;
                 }
                 continue;
@@ -183,7 +196,9 @@ impl Values {
             }
         }
         let is_spell = |spell| u16::try_from(spell).is_ok();
-        let fits = values.spell.is_none_or(is_spell) && values.mana_time != Some(0);
+        let fits = values.spell.is_none_or(is_spell)
+            && values.mana_time != Some(0)
+            && values.imbue.is_none_or(|it| it == CRIPPLING_BLOW);
         fits.then_some(values)
     }
 
@@ -205,6 +220,9 @@ impl Values {
         }
         if let Some(name) = &self.tinkerer {
             there.push(format!("{TINKERER}={name}"));
+        }
+        if let Some(name) = &self.imbuer {
+            there.push(format!("{IMBUER}={name}"));
         }
         if let Some(spells) = &self.spells {
             let name = match spells.is_carried() {
@@ -302,6 +320,10 @@ impl Own {
             palette_template: own.palette.or(definition.palette_template),
             shade: own.shade.or(definition.shade),
             icon: own.icon.unwrap_or(definition.icon),
+            icon_underlay: match self.has_crippling_blow() {
+                true => Some(CRIPPLING_BLOW_UNDERLAY),
+                false => definition.icon_underlay,
+            },
             mana_conversion: hundredths(own.mana_conversion).or(definition.mana_conversion),
             usable: spell.map(|_| ON_CREATURES).or(definition.usable),
             icon_effects: glow
@@ -334,6 +356,11 @@ impl Own {
         burden.unwrap_or(definition.burden)
     }
 
+    /// Whether it does more damage when it hits critically.
+    pub(crate) fn has_crippling_blow(&self) -> bool {
+        self.values.imbue == Some(CRIPPLING_BLOW)
+    }
+
     /// `None` for one that the client doesn't know, too.
     pub(crate) fn material(&self) -> Option<MaterialType> {
         self.values.material?.try_into().ok()
@@ -363,6 +390,25 @@ mod tests {
             "armor=150;attack=4;mana=0;tinkers=1;palette=14;shade=0.2611469;tinkerer=Ari Al'Dun"
         );
         assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
+    }
+
+    /// What's behind its icon isn't stored.
+    #[test]
+    fn an_imbue_shows_behind_the_icon() {
+        let values = Values {
+            tinkers: Some(1),
+            imbue: Some(2),
+            imbuer: Some("Ari".into()),
+            ..Values::default()
+        };
+        let own = Own::new(values).unwrap();
+        assert_eq!(&**own.text(), "tinkers=1;imbue=2;imbuer=Ari");
+        assert!(own.has_crippling_blow());
+        let glaive = &by_class(temporary())[&SPINE_GLAIVE];
+        let underlay = |own: &Own| own.apply(glaive, None).unwrap().icon_underlay;
+        assert_eq!(underlay(&own), Some(0x3357));
+        let plain = Own::parse(&"tinkers=1".into()).unwrap();
+        assert_eq!(underlay(&plain), None);
     }
 
     #[test]
@@ -434,6 +480,11 @@ mod tests {
         for text in [
             "",
             "tinkerer=",
+            "imbuer=",
+            "imbue=2;imbue=2",
+            // Critical Strike, which this version doesn't have
+            "imbue=1",
+            "imbue=3",
             "tinkerer=Ari;tinkerer=Bo",
             "tinkers=Ari",
             "tinkers=1;tinkers=2",

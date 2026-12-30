@@ -461,8 +461,20 @@ impl SpellRecord {
         (self.range + skill as f32 * self.range_per_skill).min(FARTHEST as f32)
     }
 
+    /// Twice what a critical hit adds if the caster's wand has this `blow` (`Stack::blow`): that many
+    /// times the spell's most, or its least between players. That Crippling Blow only multiplies
+    /// this part is from ACE (`SpellProjectile.cs`).
+    pub(crate) fn critical(&self, is_between_players: bool, blow: f32) -> u32 {
+        let whole = match is_between_players {
+            true => self.least,
+            false => self.most,
+        };
+        // An `f32` like 5 / 3 can be a bit less than that.
+        (f64::from(whole) * f64::from(blow) * (1.0 + 1e-6)) as u32
+    }
+
     /// The points of health that a bolt takes. The caster's wand multiplies it by `boost`, and a
-    /// critical hit adds half of `critical`: that's `most`, or `least` between players
+    /// critical hit adds half of `critical`: see the method with that name
     /// (ACE's `CalculateDamage` in `SpellProjectile.cs`). Then the caster's damage rating raises
     /// it, and the target's `resistance` leaves some of it.
     ///

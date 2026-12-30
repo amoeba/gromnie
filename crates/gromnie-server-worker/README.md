@@ -182,6 +182,7 @@ Tools, money and what holds other items:
 - Pyreal (273)
 - Reliable Lockpick (545)
 - Sack (166)
+- Salvage (29575) (a full bag of fire opal, which nobody else gives)
 - Salvage (33620) (a full bag of granite, from Pathwarden Thorolf)
 - Salvage (33621) (a full bag of steel, from Pathwarden Thorolf)
 - Salvaged Pine (20990) (a bag from the Ust)
@@ -452,12 +453,14 @@ Bags of salvage also have `items`, which is how many items went into them. Their
 `workmanship` is then that of all these items together, and the column `uses` has the
 units, up to 100: `value=1681;material=64;workmanship=6;items=1` with 5 `uses` is
 "Salvage (5)". The full bags from Pathwarden Thorolf are only called "Salvage", and have no `uses`. Granite (33620)
-is `material=67;workmanship=50;items=10`, and steel (33621) has 64 as its `material`. A bag without `own_values` can't be combined with others, or used on anything.
+is `material=67;workmanship=50;items=10`, and steel (33621) has 64 as its `material`. The one of fire opal (29575), which
+only you can give, is `material=22;workmanship=100;items=10`. A bag without `own_values` can't be combined with others, or used on anything.
 
 Tinkered items also have `tinkers`, which is how often that was done, and `tinkerer`, the
 name of whoever did it last: `armor=150;workmanship=3;tinkers=1;tinkerer=Ari`. If that was with granite,
 `tinkered_variance` is the damage variance since then, such as `0.744`, and counts instead of
-`damage_variance`.
+`damage_variance`. Fire opal leaves `imbue`, which is always 2 for Crippling Blow, and `imbuer`, the name of whoever did
+it, instead of `tinkerer`: `workmanship=5;tinkers=1;imbue=2;imbuer=Ari`.
 
 What kinds of items there are is in the `item_definitions` table of the
 `gromnie-world` database. The rows with `temporary` = 1 come with the server,

@@ -38,9 +38,12 @@ pub use own::Own;
 use own::Values;
 
 use crate::bows::Launcher;
+use crate::combat::{USUAL_BLOW, crippling_blow};
 use crate::enchantments::WeaponAura;
+use crate::experience::CharacterStats;
 pub use crate::movement::Position;
 use crate::salvage;
+use crate::skills;
 
 /// The IDs that items can have, which is ACE's range for everything that isn't
 /// a player or part of the landscape (`ObjectGuid.cs`, `DynamicMin` and
@@ -268,6 +271,21 @@ impl Stack {
         let percent = [self.definition.melee_defense, own];
         let percent = percent.into_iter().flatten().map(f64::from).sum::<f64>();
         (100.0 + percent) / 100.0
+    }
+
+    /// What a critical hit adds with it, as in `combat::USUAL_BLOW`, if whoever attacks is this
+    /// good at things. `skill` is that of the weapon, or of the spell's school for a wand.
+    pub(crate) fn blow(&self, stats: &CharacterStats, skill: u32) -> f32 {
+        let own = self.own.as_ref().filter(|own| own.has_crippling_blow());
+        let Some(skill) = own.and_then(|_| skills::info(skill)) else {
+            return USUAL_BLOW;
+        };
+        // Everyone can fight with a weapon, but only the trained can cast without a wand's help.
+        let level = match self.definition.kind == ItemType::CASTER.bits() {
+            true => stats.base_skill_level(skill).unwrap_or_default(),
+            false => stats.base_untrained_level(skill),
+        };
+        crippling_blow(level, self.definition.kind == ItemType::MELEE_WEAPON.bits())
     }
 
     /// What it multiplies the skill by that they attack with.
@@ -615,6 +633,47 @@ pub enum GiveItem {
 mod tests {
     use super::definitions::temporary;
     use super::*;
+    use crate::enchantments::Enchantment;
+
+    /// Spells on whoever attacks don't count.
+    #[test]
+    fn crippling_blow_goes_by_the_base_skill() {
+        const WAR_MAGIC: u32 = 34;
+        const LIGHT_WEAPONS: u32 = 45;
+        const MISSILE_WEAPONS: u32 = 47;
+        let known = definitions::by_class(temporary());
+        let imbued = |class: u32| {
+            let own = Own::parse(&"imbue=2".into());
+            Stack::with_own(&known[&class], 1, None, own).unwrap()
+        };
+        let [axe, crossbow, wand] = [31769, 312, 2547].map(imbued);
+        let mut stats = CharacterStats::new();
+        for attribute in &mut stats.attributes {
+            attribute.innate = 240;
+        }
+        let blows = |stats: &CharacterStats| {
+            [
+                axe.blow(stats, LIGHT_WEAPONS),
+                crossbow.blow(stats, MISSILE_WEAPONS),
+                wand.blow(stats, WAR_MAGIC),
+            ]
+        };
+        // 160, 120, and nothing without training
+        assert_eq!(blows(&stats), [2.0, 2.0, 1.0]);
+        let skill = skills::info(WAR_MAGIC).unwrap();
+        stats.train_skill(skill, skill.training_cost, 1).unwrap();
+        let before = blows(&stats);
+        assert!((before[2] - 2.0).abs() < 0.2, "{before:?}");
+        let spells = crate::spells::temporary().into_iter();
+        for spell in spells.filter(|it| it.name.starts_with("Focus Self")) {
+            let spell = Enchantment::cast(&spell, 2, 0);
+            stats.enchantments.add(spell);
+        }
+        assert!(stats.skill_level(skill) > stats.base_skill_level(skill));
+        assert_eq!(blows(&stats), before);
+        let plain = Stack::new((*known[&31769]).clone(), 1).unwrap();
+        assert_eq!(plain.blow(&stats, LIGHT_WEAPONS), 1.0);
+    }
 
     #[test]
     fn stacks_have_at_least_one_and_at_most_as_many_as_fit() {

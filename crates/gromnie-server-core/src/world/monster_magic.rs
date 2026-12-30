@@ -24,6 +24,7 @@ use super::foes::Stage;
 use super::healing::STAMINA;
 use super::monsters::Living;
 use crate::bolts::Bolt;
+use crate::combat::USUAL_BLOW;
 use crate::monsters::{KnownSpellRecord, Monster};
 use crate::movement::Forward;
 use crate::spells::SpellRecord;
@@ -150,6 +151,7 @@ impl State {
                     bolt,
                     skill,
                     boost: 1.0,
+                    blow: USUAL_BLOW,
                 };
                 self.launch(now, &here, Load::Bolt(throw));
             } else {
@@ -490,6 +492,7 @@ mod tests {
             kind: DamageType::BLUDGEONING,
             power: 0.5,
             attribute: 1.0,
+            blow: USUAL_BLOW,
             from: Position::HOLTBURG,
         };
         state.try_to_hit(now, attempt);

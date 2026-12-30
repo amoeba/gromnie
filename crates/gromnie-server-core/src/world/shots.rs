@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use asheron_rs::enums::{AttackHeight, DamageType, WeenieError};
+use asheron_rs::enums::{AttackHeight, DamageType, SkillId, WeenieError};
 
 use super::archery::Nocking;
 use super::casting::{FACING, TURNING_SPEED};
@@ -18,7 +18,7 @@ use super::monster_archery::Bow;
 use super::{Presence, State};
 use crate::bolts::{Ballistics, HUMAN, path};
 use crate::bows::{Aim, Launcher, effective_skill, range};
-use crate::combat::{Damage, coordination_factor};
+use crate::combat::{Damage, USUAL_BLOW, coordination_factor};
 use crate::items::Definition;
 use crate::monsters::Monster;
 use crate::movement::{Forward, Position};
@@ -39,6 +39,8 @@ pub(super) struct Shot {
     pub(super) kind: DamageType,
     /// What the archer's coordination or strength multiplies it by.
     factor: f32,
+    /// What a critical hit adds with the bow that shot it: `Stack::blow`.
+    blow: f32,
     pub(super) arrow: Arc<Definition>,
     pub(super) ballistics: Ballistics,
 }
@@ -60,6 +62,7 @@ impl Shot {
             damage,
             kind: bow.kind,
             factor: coordination_factor(monster.strength),
+            blow: USUAL_BLOW,
             arrow: bow.arrow.clone(),
             ballistics: bow.ballistics,
         }
@@ -78,6 +81,7 @@ impl Shot {
             kind: self.kind,
             power: NO_POWER,
             attribute: self.factor,
+            blow: self.blow,
             from,
         }
     }
@@ -264,6 +268,9 @@ impl Presence {
             session.give_up_shot();
             return;
         };
+        let missile_weapons = SkillId::MissleWeapons as u32;
+        let blow = session.bow();
+        let blow = blow.map(|bow| bow.stack.blow(&session.details.stats, missile_weapons));
         let traits = &session.details.traits;
         let accuracy = if session.is_exhausted() {
             0.0
@@ -286,6 +293,7 @@ impl Presence {
             kind,
             factor: launcher
                 .damage_factor(traits.attributes[STRENGTH], traits.attributes[COORDINATION]),
+            blow: blow.unwrap_or(USUAL_BLOW),
             arrow,
             ballistics,
         });
@@ -331,12 +339,13 @@ impl Presence {
 
 #[cfg(test)]
 mod tests {
-    use asheron_rs::enums::CombatMode;
+    use asheron_rs::enums::{CombatMode, EquipMask};
 
     use std::collections::BTreeSet;
 
     use super::*;
     use crate::enchantments::WeaponAura;
+    use crate::items::{Own, Stack};
     use crate::killers::KillerStatus;
     use crate::movement::Stance;
     use crate::world::archery::tests::{ARROWS, READY, RELOADING, archer, enter};
@@ -471,6 +480,32 @@ mod tests {
             taken.insert(before - vital(&state));
         }
         Vec::from_iter(taken)
+    }
+
+    /// Also if the archer puts the bow away while the arrow flies.
+    #[test]
+    fn a_shot_keeps_the_crippling_blow_of_its_bow() {
+        for (is_imbued, expected) in [(true, 3.5), (false, 1.0)] {
+            let (world, archer, _target) = aiming();
+            {
+                let mut state = world.lock();
+                let session = state.sessions.get_mut(&1).unwrap();
+                // Missile Weapons is half of that, and 210 / 60 is 3.5.
+                session.details.stats.attributes[COORDINATION].innate = 420;
+                let mut bow = session.held.iter_mut();
+                let bow = bow.find(|it| it.place == EquipMask::MISSILE_WEAPON.bits());
+                let own = Own::parse(&"imbue=2".into()).filter(|_| is_imbued);
+                let bow = &mut bow.unwrap().stack;
+                *bow = Stack::with_own(&bow.definition, 1, None, own).unwrap();
+            }
+            archer.draw_arrow(SHOT);
+            archer.release(SHOT, Some(7));
+            archer.hold(&[]);
+            let state = world.lock();
+            let from = *state.sessions[&1].body.position();
+            let shot = state.flights.arrows().next().unwrap();
+            assert_eq!(shot.attempt(from).blow, expected);
+        }
     }
 
     #[test]

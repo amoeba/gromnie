@@ -1480,6 +1480,8 @@ async fn players_with_full_packs_can_trade() {
         description: Some("Chainmail Girth of Bludgeoning Protection".into()),
         // Each of these takes more room in JSON
         tinkerer: Some("\"\\\u{1}".repeat(11).into()),
+        imbue: Some(2),
+        imbuer: Some("\"\\\u{1}".repeat(11).into()),
         // They're added below.
         spells: None,
     };

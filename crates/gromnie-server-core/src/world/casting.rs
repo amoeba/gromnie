@@ -128,6 +128,8 @@ pub(crate) struct Cast {
     /// `Stack::spell_damage` of the wand. The spell fizzles if the caster puts that away, so
     /// it's still the same one when the spell works.
     pub(crate) boost: f32,
+    /// `Stack::blow` of the wand, in the same way.
+    pub(crate) blow: f32,
     pub(crate) fizzles: bool,
     /// How much of the caster's mana it takes this time.
     pub(crate) mana: u32,
@@ -622,6 +624,7 @@ impl Presence {
                     bolt,
                     skill: cast.skill,
                     boost: cast.boost,
+                    blow: cast.blow,
                 };
                 state.launch(now, &here, Load::Bolt(throw))
             });

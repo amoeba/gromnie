@@ -22,6 +22,9 @@ pub(crate) const PINE_BAG: u32 = 20990;
 pub(crate) const FULL_GRANITE_BAG: u32 = 33620;
 pub(crate) const FULL_STEEL_BAG: u32 = 33621;
 
+/// The full bag that only the operator gives.
+pub(crate) const FULL_FIRE_OPAL_BAG: u32 = 29575;
+
 /// The most that a bag is worth, as in ACE and GDLE.
 const MAX_VALUE: u32 = 75_000;
 

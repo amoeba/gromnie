@@ -10,16 +10,17 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    ConfirmationType, EquipMask, GameAction, GameEvent, MaterialType, PropertyInt, PropertyString,
-    S2CMessage, SkillId, WeenieError,
+    ConfirmationType, EquipMask, GameAction, GameEvent, ItemType, MaterialType, PropertyInt,
+    PropertyString, S2CMessage, SkillId, WeenieError,
 };
 use asheron_rs::gameevents::CharacterConfirmationRequest;
-use asheron_rs::messages::s2c::ItemCreateObject;
+use asheron_rs::messages::s2c::{ItemCreateObject, ItemUpdateObject};
+use asheron_rs::types::PackedDWORD;
 use common::examining::*;
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::own::Values;
+use gromnie_server_core::items::own::{Own, Values};
 use gromnie_server_core::items::{Definition, NewItem};
 use gromnie_server_core::skills;
 use gromnie_server_core::store::Store;
@@ -30,9 +31,12 @@ const PINE_BAG: u32 = 20990;
 const GRANITE_BAG: u32 = 33620;
 /// The same with steel.
 const FULL_STEEL_BAG: u32 = 33621;
+/// One of fire opal, which only the operator gives.
+const FIRE_OPAL_BAG: u32 = 29575;
 const GIRTH: u32 = 415;
 const WAR_AXE: u32 = 31769;
 const LIGHT_CROSSBOW: u32 = 312;
+const STAFF: u32 = 2547;
 const UST: u32 = 20646;
 /// `UseCraftingChanceOfSuccessDialog` in ACE's `CharacterOption`
 const SHOW_CHANCE: u32 = 0x1A;
@@ -92,6 +96,16 @@ fn full_bag(class: u32, material: MaterialType) -> NewItem {
         ..Values::default()
     };
     special(class, values)
+}
+
+fn fire_opal() -> NewItem {
+    let values = Values {
+        material: Some(MaterialType::FireOpal as u32),
+        workmanship: Some(100),
+        items: Some(10),
+        ..Values::default()
+    };
+    special(FIRE_OPAL_BAG, values)
 }
 
 /// As a Drudge Skulker leaves it, whose damage variance is that of all War Axes
@@ -736,4 +750,244 @@ async fn a_tinkered_weapon_with_spells_stays_as_it_is_while_its_mana_changes() {
             before.ints.insert(PropertyInt::NumTimesTinkered as u32, 2);
         }
     }
+}
+
+/// How many bags someone has to try, as an imbue works a third of the time at best. That none of
+/// them works comes once in 10 million times.
+const TRIES: usize = 40;
+
+/// Ari, who's as good as it gets, tries to imbue such items until it worked for one. Returns the
+/// bag, the item, and what came after the clap.
+async fn imbue(item: &NewItem) -> (Test, Player, [u32; 2], Vec<Received>) {
+    let items: Vec<_> = (0..TRIES)
+        .flat_map(|_| [fire_opal(), item.clone()])
+        .collect();
+    let (test, mut ari, ids) = workshop_with(&[SkillId::MagicItemTinkering], 1000, &items).await;
+    for pair in ids.chunks(2) {
+        let received = tinker(&mut ari, pair[0], pair[1]).await;
+        let items = test.has().await;
+        assert!(items.iter().all(|it| it.0 != pair[0]), "the bag is gone");
+        if items.iter().any(|it| it.0 == pair[1]) {
+            return (test, ari, [pair[0], pair[1]], received);
+        }
+    }
+    panic!("none of {TRIES} worked");
+}
+
+/// The messages are those of 24 captured successes with other gems. None of the three captured tries
+/// with Fire Opal worked.
+#[tokio::test]
+async fn fire_opal_gives_weapons_crippling_blow() {
+    let (_test, mut ari, [bag, axe], received) = imbue(&axe(Some(2))).await;
+    let told = told(&without_practice(&received));
+    let text =
+        "Ari successfully applies the Fire Opal Salvage (workmanship 10.00) to the Silver War Axe.";
+    assert!(matches!(told[0], Told::Burden(_)), "{told:?}");
+    assert_eq!(
+        told[1..],
+        [
+            Told::Underlay(axe, 0x0600_3357),
+            Told::ImbuedBy(axe, "Ari".into()),
+            Told::Icon(axe, 0x0600_254F),
+            Told::Crafted(text.into()),
+            Told::Changed(axe, "War Axe".into(), 583),
+            Told::Gone(bag),
+            Told::Used(WeenieError::None),
+        ]
+    );
+    let is_changed = |it: &&Received| it.0 == S2CMessage::ItemUpdateObject as u32;
+    let (_, changed) = received.iter().find(is_changed).unwrap();
+    let changed: ItemUpdateObject = read(changed);
+    assert_eq!(changed.weenie_desc.icon_underlay, Some(PackedDWORD(0x3357)));
+    is_imbued(&mut ari, axe, 3).await;
+}
+
+/// `ImbuedEffect` is a set of bits, and clients write "Properties: Crippling Blow" for this one.
+async fn is_imbued(player: &mut Player, item: u32, tinkers: i32) {
+    let seen = examine(player, item).await;
+    assert_eq!(seen.ints[&(PropertyInt::ImbuedEffect as u32)], 2);
+    assert_eq!(seen.ints[&(PropertyInt::NumTimesTinkered as u32)], tinkers);
+    assert_eq!(seen.strings[&(PropertyString::ImbuerName as u32)], "Ari");
+    let tinkerer = PropertyString::TinkerName as u32;
+    assert!(!seen.strings.contains_key(&tinkerer), "{seen:?}");
+}
+
+#[tokio::test]
+async fn failing_to_imbue_destroys_both() {
+    let items = [fire_opal(), axe(Some(9))];
+    let (test, mut ari, ids) = workshop_with(&[SkillId::MagicItemTinkering], 10, &items).await;
+    let told = told(&tinker(&mut ari, ids[0], ids[1]).await);
+    let text = "Ari fails to apply the Fire Opal Salvage (workmanship 10.00) to the Silver War Axe. The target is destroyed.";
+    assert_eq!(
+        told,
+        [
+            Told::Burden(0),
+            Told::Crafted(text.into()),
+            Told::Gone(ids[0]),
+            Told::Gone(ids[1]),
+            Told::Used(WeenieError::None),
+        ]
+    );
+    assert_eq!(test.has().await, []);
+}
+
+/// All captured dialogs for imbues said that, unless an augmentation helped.
+#[tokio::test]
+async fn an_imbue_works_a_third_of_the_time_at_best() {
+    let items = [fire_opal(), axe(None)];
+    let (_test, mut ari, ids) = workshop_with(&[SkillId::MagicItemTinkering], 1000, &items).await;
+    let (_, text) = ask(&mut ari, ids[0], ids[1]).await;
+    assert_eq!(
+        text,
+        "You determine that you have a 33 percent chance to succeed."
+    );
+}
+
+/// Other tinkers can come after it, and count together with it.
+#[tokio::test]
+async fn an_item_is_only_imbued_once() {
+    let imbued = |tinkers, more: &str| NewItem {
+        own: Own::parse(&format!("workmanship=5;tinkers={tinkers};imbue=2{more};imbuer=Bo").into()),
+        ..NewItem::new(WAR_AXE, 1)
+    };
+    let items = [
+        fire_opal(),
+        granite(),
+        imbued(9, ""),
+        imbued(10, ""),
+        NewItem::new(WAR_AXE, 1),
+        axe(Some(10)),
+    ];
+    let trained = [SkillId::MagicItemTinkering, SkillId::WeaponTinkering];
+    let (test, mut ari, ids) = workshop_with(&trained, 5000, &items).await;
+    let too_many = "The target item has been tinkered too many times already!";
+    let before = test.has().await;
+    for (bag, target, text) in [
+        (ids[0], ids[2], "The target item has been imbued already!"),
+        (ids[0], ids[3], too_many),
+        (ids[1], ids[3], too_many),
+        (ids[0], ids[4], "The target item cannot be tinkered!"),
+        (ids[0], ids[5], too_many),
+    ] {
+        let refused = WeenieError::YouDoNotPassCraftingRequirements;
+        assert_eq!(
+            told(&tinker(&mut ari, bag, target).await),
+            [
+                Told::Text(text.into()),
+                Told::Mistake(refused.clone()),
+                Told::Used(refused),
+            ]
+        );
+    }
+    assert_eq!(test.has().await, before);
+    tinker(&mut ari, ids[1], ids[2]).await;
+    let seen = examine(&mut ari, ids[2]).await;
+    assert_eq!(seen.ints[&(PropertyInt::NumTimesTinkered as u32)], 10);
+    assert_eq!(seen.ints[&(PropertyInt::ImbuedEffect as u32)], 2);
+    assert_eq!(seen.strings[&(PropertyString::ImbuerName as u32)], "Bo");
+    assert_eq!(seen.strings[&(PropertyString::TinkerName as u32)], "Ari");
+}
+
+#[tokio::test]
+async fn bows_and_wands_can_be_imbued_but_not_armor() {
+    let good = |class| {
+        let values = Values {
+            workmanship: Some(5),
+            ..Values::default()
+        };
+        special(class, values)
+    };
+    for class in [LIGHT_CROSSBOW, STAFF] {
+        let (_test, mut ari, [_, item], _) = imbue(&good(class)).await;
+        is_imbued(&mut ari, item, 1).await;
+    }
+    let items = [fire_opal(), girth(None), fire_opal(), good(CAP)];
+    let (test, mut ari, ids) = workshop_with(&[SkillId::MagicItemTinkering], 1000, &items).await;
+    let before = test.has().await;
+    for (target, name) in [
+        (ids[1], "Chainmail Girth"),
+        (ids[2], "Salvage"),
+        (ids[3], "Cloth Cap"),
+    ] {
+        let refused = WeenieError::CraftGeneralErrorNoUiMsg;
+        assert_eq!(
+            told(&tinker(&mut ari, ids[0], target).await),
+            [
+                Told::Status(format!("You cannot use Salvage on {name}.")),
+                Told::Mistake(refused.clone()),
+                Told::Used(refused),
+            ]
+        );
+    }
+    assert_eq!(test.has().await, before);
+}
+
+#[tokio::test]
+async fn an_imbue_outlasts_a_restart_and_a_trade() {
+    let (mut test, ari, [_, axe], _) = imbue(&axe(None)).await;
+    drop(ari);
+    test.server = Server::with_store(test.store.clone());
+    let bo = test.server.add("bob", "Bo").await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    is_imbued(&mut ari, axe, 1).await;
+    ari.send(trading::open(bo)).await;
+    let open = bob.send(trading::open(test.ari)).await;
+    let stamp = told(&open).into_iter().chain(told(&ari.pushed()));
+    let stamp = stamp.into_iter().find_map(|it| match it {
+        Told::TradeStarts(_, _, stamp) => Some(stamp),
+        _ => None,
+    });
+    let stamp = stamp.unwrap();
+    ari.send(trading::offer(axe)).await;
+    test.server.wait(2);
+    ari.send(trading::accept(stamp, &[axe], &[])).await;
+    bob.pushed();
+    bob.send(trading::accept(stamp, &[], &[axe])).await;
+    assert!(test.has().await.iter().all(|it| it.0 != axe));
+    is_imbued(&mut bob, axe, 1).await;
+}
+
+/// The texts, the numbers and that it's bonded are from the captures.
+#[tokio::test]
+async fn the_bag_of_fire_opal_is_as_in_retail() {
+    let test = Test::new().await;
+    let bag = test.fill(&[fire_opal()]).await[0];
+    let mut ari = test.server.log_in("alice").await;
+    let received = ari.enter(test.ari).await;
+    let opcode = S2CMessage::ItemCreateObject as u32;
+    let created = received.iter().filter(|(other, _)| *other == opcode);
+    let mut created = created.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let created = created.find(|item| item.object_id.0 == bag).unwrap();
+    let ours = created.weenie_description;
+    assert_eq!(ours.name, "Salvage");
+    assert_eq!(ours.icon, PackedDWORD(0x361F));
+    assert_eq!((ours.icon_overlay, ours.icon_underlay), (None, None));
+    assert_eq!(ours.type_, ItemType::TINKERING_MATERIAL);
+    assert_eq!(ours.target_type.map(|it| it.bits()), Some(0x8101));
+    assert_eq!(ours.useability.map(|it| it.bits()), Some(0x80008));
+    assert_eq!((ours.structure, ours.max_structure), (Some(100), Some(100)));
+    assert_eq!(ours.workmanship, Some(10.0));
+    let expected = Seen::new(
+        &[
+            (PropertyInt::EncumbranceVal, 100),
+            (PropertyInt::Value, 10),
+            (PropertyInt::Bonded, 1),
+            (PropertyInt::ItemWorkmanship, 100),
+            (PropertyInt::MaterialType, 22),
+            (PropertyInt::NumItemsInMaterial, 10),
+        ],
+        &[
+            (
+                PropertyString::Use,
+                "Apply this material to a treasure-generated weapon or magic-casting implement to imbue the target with Crippling Blow. Crippling Blow increases the amount of damage that the item does when it critically hits its opponent. The amount of extra damage depends on the attack skill of the wielder.",
+            ),
+            (
+                PropertyString::ShortDesc,
+                "Chips of fire opal material salvaged from old items.",
+            ),
+        ],
+    );
+    assert_eq!(examine(&mut ari, bag).await, expected);
 }

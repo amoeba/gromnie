@@ -7,11 +7,15 @@
 //! What the materials do and what they need is from ACE and the ACE-World database,
 //! v0.9.296. What granite does fits all weapons that someone examined before and after.
 //!
-//! TODO: the other materials, and imbues.
+//! Fire opal is the one imbue so far: a tinker that an item can only have once, and that works a
+//! third as often as others. The captures have 15 imbues, whose difficulty also fits the 10, and
+//! dialogs that never said more than 33 percent without an augmentation.
+//!
+//! TODO: the other materials and imbues, and the augmentation that makes imbues 5% more likely.
 
 use std::sync::Arc;
 
-use asheron_rs::enums::{EquipMask, ItemType, MaterialType, SkillId};
+use asheron_rs::enums::{EquipMask, ImbuedEffectType, ItemType, MaterialType, SkillId};
 
 use crate::items::{Own, Stack};
 use crate::skills::{self, SkillInfo};
@@ -31,6 +35,8 @@ enum Effect {
     LowerValue,
     /// Granite. The most damage stays the same, and the least gets higher.
     LowerVariance,
+    /// Fire opal
+    CripplingBlow,
 }
 
 /// A full bag of salvage and an item that it can be used on.
@@ -50,11 +56,13 @@ pub(crate) struct Tinkering {
 pub(crate) enum Unfit {
     /// It's as with any two items that don't go together.
     NoRecipe,
-    /// The player reads this. The first was in the captures.
+    /// The player reads this. `TOO_MANY` was in the captures, and the others are from ACE World.
     Because(&'static str),
 }
 
 pub(crate) const TOO_MANY: &str = "The target item has been tinkered too many times already!";
+pub(crate) const NO_WORKMANSHIP: &str = "The target item cannot be tinkered!";
+pub(crate) const IMBUED: &str = "The target item has been imbued already!";
 pub(crate) const NOT_FULL: &str = "The material is not complete!";
 
 /// `None` if the first isn't a bag of salvage.
@@ -72,15 +80,25 @@ fn plan(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>> {
         MaterialType::Granite if takes_granite(item) => {
             (SkillId::WeaponTinkering, Effect::LowerVariance)
         }
+        MaterialType::FireOpal if takes_fire_opal(item) => {
+            (SkillId::MagicItemTinkering, Effect::CripplingBlow)
+        }
         _ => return None,
     };
-    let workmanship = item.workmanship().filter(|it| *it > 0)?;
+    let is_imbue = effect == Effect::CripplingBlow;
+    let Some(workmanship) = item.workmanship().filter(|it| *it > 0) else {
+        return is_imbue.then_some(Err(Unfit::Because(NO_WORKMANSHIP)));
+    };
     if item.salvaged_items().is_some() {
         return None;
     }
-    let tinkers = item.own.as_ref()?.values().tinkers.unwrap_or(0);
+    let values = item.own.as_ref()?.values();
+    let tinkers = values.tinkers.unwrap_or(0);
     if tinkers >= MAX_TINKERS {
         return Some(Err(Unfit::Because(TOO_MANY)));
+    }
+    if is_imbue && values.imbue.is_some() {
+        return Some(Err(Unfit::Because(IMBUED)));
     }
     if bag.uses().is_none_or(|(left, max)| left < max) {
         return Some(Err(Unfit::Because(NOT_FULL)));
@@ -113,10 +131,23 @@ fn takes_granite(item: &Stack) -> bool {
     definition.kind == ItemType::MELEE_WEAPON.bits() && definition.damage_variance.is_some()
 }
 
+/// Unlike granite, it's for weapons that shoot and for wands too. In the captures, clients let
+/// players use it on all three.
+fn takes_fire_opal(item: &Stack) -> bool {
+    let kinds = ItemType::MELEE_WEAPON | ItemType::MISSILE_WEAPON | ItemType::CASTER;
+    item.definition.kind & kinds.bits() != 0
+}
+
 impl Tinkering {
-    /// How likely it is to work for someone who's this good at the skill, from 0 to 1.
+    /// How likely it is to work for someone who's this good at the skill, from 0 to 1. An imbue
+    /// is as hard, but works a third as often: ACE and GDLE divide it like that.
     pub(crate) fn chance(&self, level: u32) -> f64 {
-        skills::chance(level, self.difficulty())
+        let chance = skills::chance(level, self.difficulty());
+        if self.imbues() { chance / 3.0 } else { chance }
+    }
+
+    pub(crate) fn imbues(&self) -> bool {
+        self.effect == Effect::CripplingBlow
     }
 
     pub(crate) fn difficulty(&self) -> u32 {
@@ -144,9 +175,15 @@ impl Tinkering {
                 let variance = f64::from(item.definition.damage_variance?) * 0.8;
                 values.tinkered_variance = Some(variance as f32);
             }
+            Effect::CripplingBlow => values.imbue = Some(ImbuedEffectType::CripplingBlow as u32),
         }
         values.tinkers = Some(self.tinkers + 1);
-        values.tinkerer = Some(tinkerer.into());
+        // Retail had two names for it, and left the other one as it was.
+        let by = match self.imbues() {
+            true => &mut values.imbuer,
+            false => &mut values.tinkerer,
+        };
+        *by = Some(tinkerer.into());
         let own = Some(Own::new(values)?);
         Stack::with_own(&Arc::clone(&item.definition), 1, item.uses, own)
     }
@@ -177,6 +214,8 @@ pub(crate) fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::definitions::{SPINE_GLAIVE, by_class, temporary};
+    use crate::salvage::FULL_FIRE_OPAL_BAG;
 
     fn tinkering(bag: f64, item: u32, tinkers: u32) -> Tinkering {
         Tinkering {
@@ -219,6 +258,51 @@ mod tests {
             let tinkering = tinkering(bag, item, tinkers);
             assert_eq!(tinkering.difficulty(), difficulty, "{tinkering:?}");
             assert_eq!(tinkering.chance(difficulty), 0.5);
+        }
+    }
+
+    /// Those of captured imbues with other gems, on items without any tinkers.
+    #[test]
+    fn an_imbue_is_as_hard_as_other_tinkers_but_works_a_third_as_often() {
+        for (bag, item, difficulty) in [(7.36, 4, 100), (6.53, 9, 216), (6.73, 6, 143)] {
+            let imbue = Tinkering {
+                effect: Effect::CripplingBlow,
+                ..tinkering(bag, item, 0)
+            };
+            assert_eq!(imbue.difficulty(), difficulty, "{imbue:?}");
+            assert_eq!(imbue.chance(difficulty), 0.5 / 3.0);
+            for level in [0, difficulty, 1000, u32::MAX] {
+                assert!(imbue.chance(level) <= 1.0 / 3.0);
+            }
+        }
+    }
+
+    /// The order is ACE World's.
+    #[test]
+    fn why_an_item_cannot_be_imbued() {
+        let known = by_class(temporary());
+        let stack = |class: u32, uses, own: &str| {
+            let own = Own::parse(&own.into());
+            Stack::with_own(&known[&class], 1, uses, own).unwrap()
+        };
+        let bag = |uses| {
+            let own = "material=22;workmanship=100;items=10";
+            stack(FULL_FIRE_OPAL_BAG, Some(uses), own)
+        };
+        let refusal = |uses, own| match find(&bag(uses), &stack(SPINE_GLAIVE, None, own)) {
+            Some(Err(Unfit::Because(text))) => Some(text),
+            Some(Ok(_)) => None,
+            other => panic!("{other:?}"),
+        };
+        for (uses, own, expected) in [
+            (99, "", Some(NO_WORKMANSHIP)),
+            (99, "tinkers=10;imbue=2", Some(NO_WORKMANSHIP)),
+            (99, "workmanship=5;tinkers=10;imbue=2", Some(TOO_MANY)),
+            (99, "workmanship=5;tinkers=9;imbue=2", Some(IMBUED)),
+            (99, "workmanship=5;tinkers=9", Some(NOT_FULL)),
+            (100, "workmanship=5;tinkers=9", None),
+        ] {
+            assert_eq!(refusal(uses, own), expected, "{uses} {own}");
         }
     }
 }

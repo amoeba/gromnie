@@ -7221,6 +7221,70 @@ async fn a_plain_staff_casts_nothing() {
     assert!(!told.iter().any(casts), "{told:?}");
 }
 
+/// Both the spells that someone knows and the one that the wand has. Without it, a critical hit
+/// does half as much again at most.
+#[tokio::test]
+async fn an_imbued_wand_makes_critical_bolts_stronger() {
+    for uses_staff in [false, true] {
+        let monster = MonsterRecord {
+            health: 1_000_000,
+            ..dummy()
+        };
+        let mut stats = wizard();
+        stats.vitals[2].current = 4000;
+        let store = lossless(MemoryStore::new()).with_monsters(vec![monster.clone()]);
+        let mut mage = Mage::with(stats, store, &[]).await;
+        let staff = Values {
+            max_mana: Some(10_000),
+            imbue: Some(2),
+            ..staff_of_frost()
+        };
+        let mut items = vec![special(STAFF, staff)];
+        items.extend(COMPONENTS.map(|(class, amount)| NewItem::new(class, amount as u16)));
+        let staff = mage.test.fill(&items).await[0];
+        mage.ari.send(put(mage.wand, mage.me, 0)).await;
+        mage.ari.send(wear(staff, EquipMask::WAND)).await;
+        mage.wand = staff;
+        mage.send(change_mode(CombatMode::MAGIC)).await;
+        mage.ari.pushed();
+
+        let (mut hits, mut critical) = (Vec::new(), Vec::new());
+        // Only 1 in 20 is critical.
+        for _ in 0..1000 {
+            let mut told = match uses_staff {
+                true => mage.use_staff(monster.id).await,
+                false => mage.cast(FLAME_BOLT, monster.id).await,
+            };
+            told.extend(mage.pass(6));
+            while mage.ari.conn.wakes_in().is_some_and(|it| it.as_secs() < 3) {
+                told.extend(answers(&mage.ari.wake().await));
+            }
+            for text in told.iter().filter_map(|it| match it {
+                Says(MAGIC, text) => Some(text),
+                _ => None,
+            }) {
+                let Some((before, rest)) = text.split_once(" for ") else {
+                    continue;
+                };
+                let damage: u32 = rest.split(' ').next().unwrap().parse().unwrap();
+                match before.starts_with("Critical hit!") {
+                    true => critical.push(damage),
+                    false => hits.push(damage),
+                }
+            }
+            if hits.len() > 20 && critical.len() > 1 {
+                break;
+            }
+        }
+        let most = hits.iter().max().unwrap();
+        assert!(critical.len() > 1, "{hits:?}");
+        assert!(
+            critical.iter().all(|it| *it > most * 2),
+            "{hits:?} {critical:?}"
+        );
+    }
+}
+
 /// As in ACE, War and Void Magic also get in each other's way if one of them is from a wand. The
 /// wand pays for its spell that fizzles, and the character for their own.
 #[tokio::test]

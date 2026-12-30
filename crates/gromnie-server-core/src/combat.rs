@@ -28,6 +28,27 @@ pub(crate) const UNARMED_TIME: u32 = 0;
 /// `GetWeaponCriticalChance`).
 pub(crate) const CRITICAL_CHANCE: f32 = 0.1;
 
+/// What a critical hit adds with most weapons, in times the most that the weapon does. For bolts,
+/// it's in times half of the spell's most, or of its least between players.
+pub(crate) const USUAL_BLOW: f32 = 1.0;
+
+/// The same for a weapon or wand with Crippling Blow, whose owner has this much of its skill
+/// without spells, or of the spell's school (`GetCripplingBlowMod` in ACE's
+/// `WorldObject_Weapon.cs`).
+///
+/// In the captures, players with a skill of 343 or more did 4.6 to 7.7 times as much as with their
+/// highest normal hit, and 7.2 times in the median. That fits the end of the scale. Nobody had a
+/// lower one, and GDLE has another scale, which begins at 150 for melee weapons and at 125 for the
+/// others.
+pub(crate) fn crippling_blow(skill: u32, is_melee: bool) -> f32 {
+    let counts = if is_melee {
+        skill.saturating_sub(40)
+    } else {
+        skill
+    };
+    (counts as f32 / 60.0).clamp(USUAL_BLOW, 6.0)
+}
+
 /// The damage rating that every player has with any weapon or wand in their hands.
 ///
 /// In the captures, players with no other rating did 5% more with bolts of War Magic, and those
@@ -105,23 +126,22 @@ pub(crate) fn natural_resistance(strength: u32, endurance: u32) -> f32 {
 /// The damage of a hit before the target's resistance and before it's rounded, from the
 /// damage of the weapon, the power bar (0 to 1), the attacker's strength or coordination as a
 /// factor, the target's armor there, and what its shield leaves
-/// (`Entity/DamageEvent.cs`, `DoCalculateDamage`). A critical hit does twice the
-/// most that the weapon can do. Callers apply the resistance, because how loud the target
+/// (`Entity/DamageEvent.cs`, `DoCalculateDamage`). A `critical` hit does the most that the weapon
+/// can do, and that much of it on top: see `USUAL_BLOW`. Callers apply the resistance, because how loud the target
 /// cries out doesn't depend on it.
 pub(crate) fn whole_damage(
     weapon: Damage,
     roll: f32,
-    critical: bool,
+    critical: Option<f32>,
     power: f32,
     attribute: f32,
     armor: f32,
     shield: f32,
 ) -> f32 {
     let least = weapon.most * (1.0 - weapon.variance);
-    let base = if critical {
-        weapon.most * 2.0
-    } else {
-        least + (weapon.most - least) * roll
+    let base = match critical {
+        Some(blow) => weapon.most * (1.0 + blow),
+        None => least + (weapon.most - least) * roll,
     };
     let power = power.clamp(0.0, 1.0) + 0.5;
     let whole = base * power * attribute;
@@ -151,7 +171,7 @@ pub(crate) fn monster_damage(
     whole_damage(
         weapon,
         roll,
-        critical,
+        critical.then_some(USUAL_BLOW),
         0.5,
         strength_factor(strength),
         armor,
@@ -715,8 +735,33 @@ mod tests {
         armor: f32,
         shield: f32,
     ) -> u32 {
+        let critical = critical.then_some(USUAL_BLOW);
         let whole = whole_damage(weapon, roll, critical, power, attribute, armor, shield);
         points_by_player(whole)
+    }
+
+    #[test]
+    fn crippling_blow_grows_with_the_skill() {
+        for (skill, melee, others) in [
+            (0, 1.0, 1.0),
+            (60, 1.0, 1.0),
+            (100, 1.0, 5.0 / 3.0),
+            (150, 11.0 / 6.0, 2.5),
+            (220, 3.0, 11.0 / 3.0),
+            (360, 16.0 / 3.0, 6.0),
+            (400, 6.0, 6.0),
+            (u32::MAX, 6.0, 6.0),
+        ] {
+            let blows = [true, false].map(|is_melee| crippling_blow(skill, is_melee));
+            assert_eq!(blows, [melee, others], "{skill}");
+        }
+        let weapon = Damage {
+            most: 10.0,
+            variance: 0.5,
+        };
+        let damage = |critical| whole_damage(weapon, 0.0, critical, 0.5, 1.0, 0.0, 1.0);
+        let hits = [None, Some(USUAL_BLOW), Some(1.5), Some(6.0)].map(damage);
+        assert_eq!(hits, [5.0, 20.0, 25.0, 70.0]);
     }
 
     #[test]
