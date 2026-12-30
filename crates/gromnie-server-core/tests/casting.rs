@@ -2198,27 +2198,48 @@ async fn nobody_gets_away_after_a_spell_that_weakens() {
     }
 }
 
-/// After the first spell, logging off takes a while. TODO: Harm Other I works meanwhile, and
-/// these should too.
+/// Whether they stand frozen first, after another spell, or play the animation at once. The spell
+/// is still there when they come back, and the time until they were gone counts for it.
 #[tokio::test]
-async fn nobody_is_weakened_while_they_log_off() {
-    let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
-    mage.cast(WEAKNESS, id).await;
-    mage.wait(0.56).await;
-    mage.ari.wake().await;
-    bo.start_log_off().await;
-    bo.pushed();
-    mage.ari.pushed();
-    mage.cast(IMPERIL, id).await;
-    let told = mage.wait(0.94).await;
-    assert!(
-        told.contains(&Error(WeenieError::TargetNotAcquired)),
-        "{told:?}"
-    );
-    let is_told = |it: &Answer| matches!(it, Enchanted(..) | Says(..) | Effect(..));
-    assert!(!told.iter().any(is_told), "{told:?}");
-    let seen = answers(&bo.pushed());
-    assert!(!seen.iter().any(is_told), "{seen:?}");
+async fn spells_weaken_those_who_log_off() {
+    for is_frozen in [true, false] {
+        let (mut mage, mut bo, id) = Mage::facing_bo(healthy(400), true).await;
+        if is_frozen {
+            mage.cast(WEAKNESS, id).await;
+            mage.wait(0.56).await;
+            mage.ari.wake().await;
+        }
+        let received = bo.start_log_off().await;
+        let delayed = "Beginning delayed player killer logoff...";
+        let is_delayed = texts(&received).iter().any(|it| it == delayed);
+        assert_eq!(is_delayed, is_frozen);
+        bo.pushed();
+        mage.ari.pushed();
+        mage.cast(IMPERIL, id).await;
+        let told = mage.wait(0.94).await;
+        let text = "You cast Imperil Other I on Bo";
+        assert!(told.contains(&Says(MAGIC, text.into())), "{told:?}");
+        let seen = answers(&bo.pushed());
+        assert!(seen.contains(&Enchanted(IMPERIL, 60.0, 0.0)), "{seen:?}");
+
+        let server = &mage.test.server;
+        for _ in 0..30 {
+            server.wait(1);
+            server.world.expire(server.now());
+        }
+        assert!(bo.pushed().iter().any(|(opcode, _)| *opcode == LOG_OFF));
+        server.wait(1000);
+        let received = bo.enter(id).await;
+        let spells = registry(&received);
+        let mut spells = spells.unwrap().creature_spells.unwrap().list;
+        spells.retain(|it| u32::from(it.id.id.0) == IMPERIL);
+        let [imperil] = &spells[..] else {
+            panic!("{spells:?}");
+        };
+        let expected = if is_frozen { -24.0 } else { -4.0 };
+        let gone = imperil.start_time - expected;
+        assert!(gone.abs() <= 1.0, "{is_frozen}: {}", imperil.start_time);
+    }
 }
 
 /// The order is that of 7,664 casts with the same gesture in retail captures. The texts are

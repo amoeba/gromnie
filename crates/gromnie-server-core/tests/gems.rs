@@ -359,9 +359,10 @@ async fn a_cooldown_goes_on_after_the_player_comes_back() {
     };
     check(cooldown, me);
     assert_eq!((cooldown.id.layer, cooldown.duration), (1, 30.0));
-    // It doesn't go on while the character isn't in the world, like all spells here.
+    // It doesn't go on while the character isn't in the world, like all spells here, but until
+    // the animation for logging off is over.
     assert!(
-        (-11.0..=-9.0).contains(&cooldown.start_time),
+        (-16.0..=-14.0).contains(&cooldown.start_time),
         "{cooldown:?}"
     );
     let spells = registry.creature_spells.unwrap().list;

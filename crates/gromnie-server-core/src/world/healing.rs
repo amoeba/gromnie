@@ -83,19 +83,14 @@ impl Helper {
 }
 
 impl Session {
-    /// Whether lasting spells and healing kits can reach them: not in a portal, leaving or dying.
+    /// Whether lasting harmful spells can reach them: not in a portal, which is as in ACE
+    /// (`CanDamage` in `Player_Combat.cs`, and `Player_Magic.cs`, 5929bee4), and not dying.
     ///
-    /// Harmful spells don't reach anyone in a portal in ACE either (`CanDamage` in
-    /// `Player_Combat.cs`, and `Player_Magic.cs`, 5929bee4). But it has no check for those who
-    /// log off:
-    ///
-    /// TODO: Lasting harmful spells should work on someone who stands frozen first, after a fight
-    /// with another player, as they do in ACE.
-    ///
-    /// That they don't during the animation after that is our own choice, as the character is
-    /// gone right after.
-    pub(super) fn is_there(&self) -> bool {
-        !self.body.state().hidden && self.leaves_at.is_none() && !self.is_falling()
+    /// They do reach those who log off. In the captures, a Corruption VII took hold 0.82 seconds
+    /// after someone asked to log off, and players resisted 55 spells during the animation. While
+    /// someone stands frozen before that, it's only from ACE, which has no check for either.
+    pub(super) fn can_be_harmed(&self) -> bool {
+        !self.body.state().hidden && !self.is_falling()
     }
 }
 
@@ -103,13 +98,19 @@ impl Presence {
     /// This character or another player whom the client was told about. `None` if they
     /// can't be healed, or if this one just died.
     pub(super) fn find_patient<'a>(&self, state: &'a State, id: u32) -> Option<&'a Session> {
-        let healer = state.sessions.get(&self.character);
-        let healer = healer.filter(|it| !it.is_falling())?;
+        let patient = self.find_victim(state, id)?;
+        (id == self.character || patient.leaves_at.is_none()).then_some(patient)
+    }
+
+    /// The same for someone who gets a lasting harmful spell, who can be logging off.
+    pub(super) fn find_victim<'a>(&self, state: &'a State, id: u32) -> Option<&'a Session> {
+        let caster = state.sessions.get(&self.character);
+        let caster = caster.filter(|it| !it.is_falling())?;
         if id == self.character {
-            return Some(healer);
+            return Some(caster);
         }
-        let patient = self.player_in_sight(state, healer.body.position(), id)?;
-        patient.is_there().then_some(patient)
+        let victim = self.player_in_sight(state, caster.body.position(), id)?;
+        victim.can_be_harmed().then_some(victim)
     }
 
     /// Whether the character can heal this one now, once they're near enough. The order

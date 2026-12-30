@@ -333,6 +333,8 @@ impl Presence {
 mod tests {
     use asheron_rs::enums::CombatMode;
 
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::enchantments::WeaponAura;
     use crate::killers::KillerStatus;
@@ -429,9 +431,24 @@ mod tests {
 
     #[test]
     fn arrows_of_players_do_5_percent_more_damage() {
-        let (world, archer, _target) = aiming();
+        // The second one is critical.
+        assert_eq!(damage_of_arrows(false), [1050, 2100]);
+    }
+
+    /// It's the same for any weapon, and for arrows of monsters.
+    #[test]
+    fn those_who_log_off_only_take_critical_hits() {
+        assert_eq!(damage_of_arrows(true), [2100]);
+    }
+
+    /// What arrows of 1,000 points take from another player.
+    fn damage_of_arrows(leaves: bool) -> Vec<u32> {
+        let (world, archer, target) = aiming();
         archer.draw_arrow(SHOT);
         archer.release(SHOT, Some(7));
+        if leaves {
+            target.log_off(SHOT).unwrap();
+        }
         let mut state = world.lock();
         let from = *state.sessions[&1].body.position();
         let attempt = |state: &State| {
@@ -446,14 +463,14 @@ mod tests {
             }
         };
         let vital = |state: &State| state.sessions[&2].details.traits.vitals[0];
-        for _ in 0..50 {
+        let mut taken = BTreeSet::new();
+        for _ in 0..300 {
             let before = vital(&state);
             let attempt = attempt(&state);
             state.try_to_hit(SHOT, attempt);
-            let damage = before - vital(&state);
-            // The second one is critical.
-            assert!([1050, 2100].contains(&damage), "{damage}");
+            taken.insert(before - vital(&state));
         }
+        Vec::from_iter(taken)
     }
 
     #[test]

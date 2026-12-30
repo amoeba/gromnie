@@ -1088,9 +1088,11 @@ impl State {
     }
 
     /// Count the time until `now` as played by this character. Returns whether it's time to store
-    /// it.
+    /// it. Hosts can be late, but nobody was played after they were due to be gone.
     fn count_time(&mut self, now: f64, character: u32) -> bool {
         let session = self.sessions.get(&character);
+        let leaves_at = session.and_then(|it| it.leaves_at);
+        let now = leaves_at.map_or(now, |at| at.min(now));
         if session.is_some_and(|it| it.details.uncounted(now) > 0.0) {
             // Curses can't tell afterwards that the clock jumped.
             self.regenerate(now);
@@ -1103,7 +1105,7 @@ impl State {
 
     /// Take those out of the world who asked for it long enough ago.
     fn finish_leaving(&mut self, now: f64) {
-        self.regenerate_the_frozen(now);
+        self.regenerate_the_leaving(now);
         self.thaw(now);
         // It's never further ahead, unless the clock was set back.
         let is_due = |at: f64| at <= now || at > now + waits::FREEZING_TIME + LEAVING_TIME;
@@ -1136,6 +1138,12 @@ impl State {
 
     fn leave(&mut self, now: f64, character: u32) {
         self.end_trade(character);
+        let session = self.sessions.get(&character);
+        if session.is_some_and(|it| it.leaves_at.is_some()) {
+            // As in ACE, the time that it took to log off counts as played. So spells go on, and
+            // curses don't get more ticks.
+            self.count_time(now, character);
+        }
         if let Some(mut session) = self.sessions.remove(&character) {
             // Someone who logged off can have been due to go long before this.
             let left_at = session.leaves_at.map_or(now, |at| at.min(now));

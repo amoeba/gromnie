@@ -312,9 +312,10 @@ async fn players_choose_whether_to_show_more() {
     let options = word(description, description.len() - 12);
     let show = 0x2 | 0x10 | 0x20 | 0x2000; // Birth, deaths, age, number of titles
     assert_eq!(options & show, show);
+    // The animation counts too.
     players[0].pushed();
     let seen = examine(&mut players[0], ids[1]).await;
-    assert_eq!(shown(&seen), (Some(300), Some(1), birth.clone(), deaths));
+    assert_eq!(shown(&seen), (Some(305), Some(1), birth.clone(), deaths));
 
     again.option(SHOW_AGE, false).await;
     let seen = examine(&mut players[0], ids[1]).await;

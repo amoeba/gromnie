@@ -93,7 +93,8 @@ impl State {
         };
         let shown = session.body.take_visibility();
         // What was played and not stored counts when the character comes back.
-        let seconds = std::mem::take(&mut session.clock).take();
+        session.clock.advance(now);
+        let seconds = session.clock.take();
         self.keep_played(character, Played::for_seconds(seconds));
         self.end_trade(character);
         self.announce(character, now);
@@ -104,10 +105,11 @@ impl State {
         })
     }
 
-    /// Do what was due until then for those who stood frozen for long enough: they still take ticks
-    /// of curses, and hosts can be late.
-    pub(super) fn regenerate_the_frozen(&mut self, now: f64) {
-        let mut ends = self.sessions.values().filter_map(|it| it.frozen_until);
+    /// Do what was due until then for those who stood frozen for long enough or are gone now: they
+    /// still take ticks of curses, and hosts can be late.
+    pub(super) fn regenerate_the_leaving(&mut self, now: f64) {
+        let sessions = self.sessions.values();
+        let mut ends = sessions.filter_map(|it| it.frozen_until.or(it.leaves_at));
         if ends.any(|at| at <= now) {
             self.regenerate(now);
         }
@@ -118,10 +120,8 @@ impl State {
         // It's never further ahead, unless the clock was set back.
         let is_due = |at: &mut f64| *at <= now || *at > now + FREEZING_TIME;
         let mut thawed = Vec::new();
-        let mut waited = Vec::new();
         for (id, session) in &mut self.sessions {
             if session.frozen_until.take_if(is_due).is_some() {
-                waited.push(*id);
                 // As in ACE, there's no animation then.
                 if let Life::Falling(until) = session.life {
                     session.leaves_at = Some(until);
@@ -137,10 +137,6 @@ impl State {
                 thawed.push(*id);
             }
         }
-        // As in ACE, that time counts as played. So spells go on, and curses don't get more ticks.
-        for id in waited {
-            self.keep_played(id, Played::for_seconds(FREEZING_TIME as u32));
-        }
         for id in thawed {
             self.announce(id, now);
         }
@@ -149,9 +145,9 @@ impl State {
 
 impl Presence {
     /// Start to log off. The character is gone after `LEAVING_TIME`, or later after a fight with
-    /// another player, even if this is dropped. Time doesn't count as played anymore, except while
-    /// it stands frozen after such a fight. Returns what to tell the client, unless the character
-    /// was leaving already or another connection plays it now.
+    /// another player, even if this is dropped. As in ACE, that time still counts as played.
+    /// Returns what to tell the client, unless the character was leaving already or another
+    /// connection plays it now.
     pub(crate) fn log_off(&self, now: f64) -> Option<LogOff> {
         self.world()?.log_off(now, self.character)
     }
@@ -359,6 +355,23 @@ mod tests {
         assert_eq!([age(15.0), age(20.0)], [Some(64.0), Some(69.0)]);
     }
 
+    /// However late the host is, and also if someone else asks before it's gone.
+    #[test]
+    fn the_time_until_someone_is_gone_counts_once() {
+        for (asked, expected) in [(None, 5), (Some(3.0), 5), (Some(500.0), 5)] {
+            let world = Arc::new(World::new());
+            let bo = enter(&world, 2);
+            bo.count_time(0.0);
+            bo.take_played();
+            bo.log_off(0.0).unwrap();
+            let early = asked.map_or(0, |now| world.take_played(2, now).seconds);
+            world.expire(500.0);
+            assert!(!world.has(2));
+            let left = world.take_played(2, 500.0).seconds;
+            assert_eq!(early + left, expected, "{asked:?}");
+        }
+    }
+
     /// What the connection before didn't get to store isn't lost.
     #[test]
     fn a_character_that_is_kept_out_keeps_its_time_and_lifestone() {
@@ -379,7 +392,7 @@ mod tests {
         assert!(world.has(2));
         world.expire(39.0);
         let left = world.take_played(2, 39.0);
-        assert_eq!(left.seconds, 14 + 20, "with the time that it stood frozen");
+        assert_eq!(left.seconds, 14 + 25, "with the time until it was gone");
         assert!(left.place.is_some() && left.vitals.is_some());
     }
 }
