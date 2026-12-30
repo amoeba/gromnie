@@ -1,10 +1,10 @@
 //! Using NPCs who have more to say than one line, and handing items to NPCs who want
 //! them.
 //!
-//! Retail had two ways to hand something in. This is the one where the NPC really gets
-//! the item, which was half of the 16,080 times that players gave an NPC something in
-//! the captures. In the other one, the client first hears that the item stays where it
-//! is.
+//! Retail had two ways to hand something in, each in about half of the 16,080 times that players
+//! gave an NPC something in the captures. In one, the NPC really gets the item. In the
+//! other one, it only looks at it, and the client hears that the item stays where it is. Then
+//! the NPC can count what the player has, ask them, and take several at once.
 //!
 //! What the NPC does then comes with pauses: see `Connection::wakes_in`.
 
@@ -13,15 +13,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    ChatFragmentType, Command, GameEvent, PropertyInt, PropertyInt64, Sound, WeenieError,
-    WeenieErrorWithString,
+    ChatFragmentType, Command, ConfirmationType, GameEvent, PropertyInt, PropertyInt64, Sound,
+    WeenieError, WeenieErrorWithString,
 };
-use asheron_rs::gameactions::InventoryGiveObjectRequest;
-use asheron_rs::gameevents::CommunicationPopUpString;
+use asheron_rs::gameactions::{CharacterConfirmationResponse, InventoryGiveObjectRequest};
+use asheron_rs::gameevents::{
+    CharacterConfirmationDone, CharacterConfirmationRequest, CommunicationPopUpString,
+};
 
 use super::Connection;
 use super::gifts::NoGift;
-use super::items::{burden_limit, container_type, reason, total_burden, total_coins};
+use super::items::{burden_limit, container_type, parse, reason, total_burden, total_coins};
 use super::waking::time_left;
 use crate::contracts::Contract;
 use crate::experience::CharacterStats;
@@ -29,13 +31,15 @@ use crate::hand_ins::HandIn;
 use crate::items::deals::{Exchange, NoDeal};
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack, grouped};
-use crate::npc_emotes::{Action, Reaction, Step, duration, experience};
+use crate::npc_emotes::{
+    Action, QUESTION_SECONDS, Question, Reaction, Step, Test, duration, experience,
+};
 use crate::npcs::Npc;
 use crate::protocol;
 use crate::skills::{next_credit_level, total_credits};
 use crate::stamps::{Stamp, StampChange};
 use crate::world::examine::roll;
-use crate::world::{LONGEST_TALK, Tell, Used};
+use crate::world::{LONGEST_TALK, Talking, Tell, Used};
 
 /// What an NPC still does. What the player gets is stored already.
 pub(crate) struct Talk {
@@ -77,6 +81,8 @@ enum News {
     Stamp(String, u32),
     /// The same, but they lost the stamp for it.
     Erased(String),
+    /// The player has to answer this.
+    Question(Arc<Test>),
     /// Only its pause is left.
     Nothing,
 }
@@ -89,12 +95,71 @@ struct Gifts {
     fit: Vec<bool>,
 }
 
+/// What makes an NPC do something.
+enum Cause {
+    Used,
+    /// It gets this.
+    Given(Box<Offer>),
+    /// It looks at the item with this ID and label, which the player keeps.
+    Shown(u32, String),
+    /// The player answered its question, or didn't in time. The NPC still waits for them.
+    Answered(Option<Talking>),
+}
+
+/// What an NPC wants to know from a player, who only has to say yes or no.
+pub(crate) struct Dialog {
+    /// What the client calls it, or `None` if it isn't asked, because of another one.
+    number: Option<u32>,
+    /// The NPC
+    npc: u32,
+    test: Arc<Test>,
+    /// From then on, it counts as answered with no.
+    ends_at: f64,
+}
+
+impl Dialog {
+    pub(super) fn time_left(&self, now: f64) -> Duration {
+        time_left(self.ends_at, now, QUESTION_SECONDS)
+    }
+}
+
+/// The answer to one of these. `None` if it's something else.
+pub(super) fn parse_answer(opcode: u32, data: &[u8]) -> Option<CharacterConfirmationResponse> {
+    if opcode != protocol::GAME_ACTION_CONFIRMATION_RESPONSE {
+        return None;
+    }
+    let answer: CharacterConfirmationResponse = parse(data)?;
+    (answer.type_ == ConfirmationType::YesNo).then_some(answer)
+}
+
+/// Everything that an NPC does until it's done, or until the player has to answer.
+struct Plan {
+    steps: Vec<Step>,
+    /// Those that the player gets or loses. They're only right as long as the answers are.
+    stamps: Vec<StampChange>,
+    question: Option<Arc<Test>>,
+}
+
+/// How long the NPC is busy with these steps, and then with the question, if there's one.
+fn busy_for(steps: &[Step], question: Option<&Arc<Test>>) -> f64 {
+    duration(steps) + question.map_or(0.0, |_| QUESTION_SECONDS)
+}
+
 /// An item that a player hands to an NPC.
 struct Offer {
     inventory: Inventory,
     id: u32,
     /// What the player is told that they gave.
     label: String,
+}
+
+impl Line {
+    fn question(test: Arc<Test>) -> Self {
+        Self {
+            delay: 0.0,
+            news: News::Question(test),
+        }
+    }
 }
 
 impl Talk {
@@ -186,8 +251,9 @@ fn lines(
                 News::Stamp(quest.name, times)
             }
             Action::Erase(quest) => News::Erased(quest.name),
-            // They have that title, or `react` made this `Experience` already.
-            Action::Title(_) | Action::LevelExperience { .. } => News::Nothing,
+            // They have that title, `react` made this `Experience` already, or the client
+            // has heard of it.
+            Action::Title(_) | Action::LevelExperience { .. } | Action::Take(..) => News::Nothing,
         };
         lines.push_back(Line { delay, news });
         delay = 0.0;
@@ -205,14 +271,16 @@ fn lines(
 fn what_fits(
     inventory: &Inventory,
     taken: Option<u32>,
+    costs: &[(u32, u32)],
     gifts: &[&Stack],
     max_burden: i32,
 ) -> Result<Gifts, NoDeal> {
-    let mut exchange = inventory.hand_in(taken, &[])?;
+    let mut exchange = inventory.hand_over(taken, costs, &[])?;
     let (mut given, mut fit) = (Vec::new(), Vec::new());
     for &gift in gifts {
         given.push(gift.clone());
-        let more = inventory.hand_in(taken, &given).ok().filter(|more| {
+        let more = inventory.hand_over(taken, costs, &given);
+        let more = more.ok().filter(|more| {
             let after = more.after(inventory, &vec![0; given.len()]);
             gift.burden() == 0 || total_burden(after.iter()) <= max_burden
         });
@@ -241,11 +309,22 @@ impl Connection {
         let npc = self.npc_in_reach(request.target_id.0)?;
         self.check_talk(&npc)?;
         let (character_id, _) = self.actor_identity();
-        let inventory = self.load_items(character_id).await;
+        let inventory = self.load_payment(character_id).await;
         let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
         // The client names an amount, but an NPC only takes one.
         let (stack, _) = inventory.part(id, request.amount).map_err(reason)?;
         let wanted = npc.wants.iter().find(|wanted| wanted.item == stack.class());
+        let examined = npc.examines.iter().find(|it| it.item == stack.class());
+        // If it has emotes for both, looking comes before taking, and the player keeps the item. As in
+        // ACE: `HasGiveOrRefuseEmoteForItem` in `WorldObjects/WorldObject.cs`.
+        if let Some(examined) = examined {
+            let one = Stack {
+                amount: 1,
+                ..stack.clone()
+            };
+            let cause = Cause::Shown(id, one.label());
+            return self.react(&npc, &examined.reaction, cause).await;
+        }
         let Some(wanted) = wanted else {
             let mut outputs = self.build_item_refusal(id, WeenieError::TradeAiDoesntWant);
             let error = WeenieErrorWithString::DoesntKnowWhatToDoWithThat;
@@ -261,7 +340,8 @@ impl Connection {
             id,
             label: one.label(),
         };
-        self.react(&npc, &wanted.reaction, Some(offer)).await
+        self.react(&npc, &wanted.reaction, Cause::Given(offer.into()))
+            .await
     }
 
     /// Use an NPC that has more to say than one line. Returns what the client is told,
@@ -272,7 +352,7 @@ impl Connection {
         reaction: &Reaction,
     ) -> Result<Vec<Vec<u8>>, WeenieError> {
         let result = match self.check_talk(npc) {
-            Ok(()) => self.react(npc, reaction, None).await,
+            Ok(()) => self.react(npc, reaction, Cause::Used).await,
             Err(busy) => Err(busy),
         };
         result.map_err(|refusal| match refusal {
@@ -302,13 +382,141 @@ impl Connection {
         self.start_talking(npc, lines, None, outputs).await
     }
 
+    /// The player says yes or no to an NPC. This counts once, and only until the question ends.
+    pub(super) async fn handle_npc_answer(
+        &mut self,
+        answer: &CharacterConfirmationResponse,
+    ) -> Vec<Vec<u8>> {
+        let mut outputs = self.hear_of_death();
+        outputs.extend(self.end_late_questions().await);
+        let mut dialogs = self.flow.dialogs.iter();
+        let asked = dialogs.position(|it| it.number == Some(answer.context));
+        if let Some(index) = asked {
+            let dialog = self.flow.dialogs.remove(index);
+            outputs.extend(self.go_on_after(dialog, answer.accepted).await);
+        } else if answer.accepted {
+            // The client says no by itself when it hears that a question ended.
+            self.log(&format!("UNEXPECTED_NPC_ANSWER {}", answer.context));
+        }
+        outputs
+    }
+
+    /// Go on as after a no with what the player didn't answer in time, and with what couldn't be
+    /// asked. Returns what the client is told.
+    pub(super) async fn end_late_questions(&mut self) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        loop {
+            if !self.has_character() {
+                self.flow.dialogs.clear();
+            }
+            let now = (self.now_fn)();
+            let mut dialogs = self.flow.dialogs.iter();
+            let Some(index) = dialogs.position(|it| it.time_left(now).is_zero()) else {
+                return outputs;
+            };
+            let dialog = self.flow.dialogs.remove(index);
+            if let Some(context_id) = dialog.number {
+                let text = "You waited too long to answer the question!";
+                outputs.extend(self.build_textbox_string(text));
+                let done = CharacterConfirmationDone {
+                    confirmation_type: ConfirmationType::YesNo,
+                    context_id,
+                };
+                outputs.extend(self.build_event(GameEvent::CharacterConfirmationDone, &done));
+            }
+            outputs.extend(self.go_on_after(dialog, false).await);
+        }
+    }
+
+    /// Have an NPC do what comes after its question. As in ACE (`Confirmation_YesNo` in
+    /// `Entity/Confirmation.cs`), the player only has to be near enough to see it. If they aren't,
+    /// or are dead, nothing happens, and the NPC is free.
+    async fn go_on_after(&mut self, dialog: Dialog, is_yes: bool) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let presence = self.presence.as_ref();
+        let talking = presence.and_then(|presence| presence.go_on_with(now, dialog.npc));
+        let npc = presence.and_then(|presence| presence.sees_npc(dialog.npc));
+        let reaction = dialog.test.after(is_yes);
+        let is_dead = self.is_falling() || self.is_dying();
+        let npc = npc.filter(|_| !is_dead && *reaction != Reaction::default());
+        let Some(npc) = npc else {
+            return Vec::new();
+        };
+        let done = match talking {
+            Some(talking) => {
+                let cause = Cause::Answered(Some(talking));
+                self.react(&npc, reaction, cause).await
+            }
+            // The server was late, and it talks to someone else.
+            None => Err(busy(&npc)),
+        };
+        match done {
+            Ok(told) => told,
+            Err(NoGift::Reason(reason)) => self.build_error(reason),
+            Err(NoGift::About(error, name)) => self.build_error_about(error, &name),
+        }
+    }
+
+    /// Ask the player. As in ACE (`InqYesNo` in `WorldObjects/Managers/EmoteManager.cs`), there's
+    /// only one such question at a time, and an NPC that can't ask because of another one goes on
+    /// as after a no. That never happened in the captures.
+    ///
+    /// The NPC waits for the answer, and does nothing else until then. The captures only show
+    /// that for the player that it asked, 344 times.
+    fn ask_for_npc(&mut self, npc: u32, test: Arc<Test>) -> Vec<Vec<u8>> {
+        let Question::Wants(text) = &test.question else {
+            return Vec::new();
+        };
+        let now = (self.now_fn)();
+        let text = text.clone();
+        let is_asked = self.flow.dialogs.iter().any(|it| it.number.is_some());
+        let number = (!is_asked).then(|| self.last_question.wrapping_add(1));
+        let ends_at = number.map_or(now, |_| now + QUESTION_SECONDS);
+        self.flow.dialogs.push(Dialog {
+            number,
+            npc,
+            test,
+            ends_at,
+        });
+        let Some(context_id) = number else {
+            return Vec::new();
+        };
+        self.last_question = context_id;
+        if let Some(presence) = &self.presence {
+            presence.wait_for_answer(npc, ends_at);
+        }
+        let request = CharacterConfirmationRequest {
+            confirmation_type: ConfirmationType::YesNo,
+            context_id,
+            text,
+        };
+        self.build_event(GameEvent::CharacterConfirmationRequest, &request)
+    }
+
     /// An NPC does one thing at a time.
     fn check_talk(&self, npc: &Npc) -> Result<(), NoGift> {
         let (now, presence) = ((self.now_fn)(), self.presence.as_ref());
-        match presence.is_some_and(|presence| presence.is_talking(now, npc.id)) {
+        // One that just ended counts too, as what comes after it isn't done yet.
+        let asks = self.flow.dialogs.iter().any(|it| it.npc == npc.id);
+        match asks || presence.is_some_and(|presence| presence.is_talking(now, npc.id)) {
             true => Err(busy(npc)),
             false => Ok(()),
         }
+    }
+
+    /// Keep the NPC from doing anything else until this is done.
+    fn hold(&self, npc: &Npc, cause: &mut Cause) -> Result<Talking, NoGift> {
+        let talking = match cause {
+            Cause::Answered(_) if !self.has_character() => return Err(WeenieError::NoObject.into()),
+            Cause::Answered(talking) => talking.take(),
+            _ => {
+                self.npc_in_reach(npc.id)?;
+                let now = (self.now_fn)();
+                let presence = self.presence.as_ref();
+                presence.and_then(|presence| presence.start_talk(now, npc.id))
+            }
+        };
+        talking.ok_or_else(|| busy(npc))
     }
 
     /// The stamp that this character has for a quest.
@@ -320,21 +528,46 @@ impl Connection {
         })
     }
 
-    /// Answer all that the NPC asks about quests. Returns everything that it does then,
-    /// and the stamps that it gives. Those are only right as long as the answers are.
+    /// How many of this class the character has, without what it's about to trade away and
+    /// the one that it hands over now.
+    async fn count(&mut self, character_id: u32, class: u32, cause: &Cause) -> Result<u32, NoGift> {
+        if let Cause::Given(offer) = cause {
+            let Offer { inventory, id, .. } = offer.as_ref();
+            let given = inventory.carried(*id).map(|item| item.stack.class());
+            return Ok(inventory.usable_amount(class) - u32::from(given == Ok(class)));
+        }
+        let inventory = self.load_payment(character_id).await;
+        let inventory = inventory.ok_or(WeenieError::ActionCancelled)?;
+        Ok(inventory.usable_amount(class))
+    }
+
+    /// Answer all that the NPC asks, up to the first question that only the player can answer.
     async fn follow(
-        &self,
+        &mut self,
         character_id: u32,
         mut reaction: &Reaction,
-    ) -> Result<(Vec<Step>, Vec<StampChange>), NoGift> {
+        cause: &Cause,
+    ) -> Result<Plan, NoGift> {
         let now = (self.now_fn)();
         let mut stamps: HashMap<&str, Option<Stamp>> = HashMap::new();
         let mut steps = reaction.steps.clone();
+        let mut question = None;
         while let Some(test) = &reaction.test {
-            let stamp = self.stamp(character_id, &test.quest.name).await?;
-            stamps.insert(&test.quest.name, stamp);
-            steps.extend(test.steps(stamp, now));
-            reaction = test.answer(stamp, now);
+            let mut stamp = None;
+            if let Some(quest) = test.question.quest() {
+                stamp = self.stamp(character_id, &quest.name).await?;
+                stamps.insert(&quest.name, stamp);
+            }
+            let has = match test.question {
+                Question::Owns(class, _) => self.count(character_id, class, cause).await?,
+                _ => 0,
+            };
+            let Some(answer) = test.answer(stamp, has, now) else {
+                question = Some(test.clone());
+                break;
+            };
+            steps.extend(test.steps(answer, stamp, now));
+            reaction = answer;
         }
         let mut changes = Vec::new();
         for step in &steps {
@@ -352,46 +585,67 @@ impl Connection {
                 _ => StampChange::new(name, before, now),
             });
         }
-        Ok((steps, changes))
+        Ok(Plan {
+            steps,
+            stamps: changes,
+            question,
+        })
     }
 
-    /// Have an NPC do all of this, after it took an item if there's an offer. What the
-    /// player gets is stored first. Returns what the client is told now.
+    /// As in retail, the client first hears that the player still has it.
+    fn build_shown(&mut self, npc: &Npc, id: u32, label: &str) -> Vec<Vec<u8>> {
+        let text = format!("You allow {} to examine your {label}.", npc.name);
+        let mut outputs = self.build_textbox_string(&text);
+        outputs.extend(self.build_item_refusal(id, WeenieError::TradeAiRefuseEmote));
+        outputs
+    }
+
+    /// Have an NPC do all of this. What the player gets and loses is stored first. Returns
+    /// what the client is told now.
     async fn react(
         &mut self,
         npc: &Arc<Npc>,
         reaction: &Reaction,
-        offer: Option<Offer>,
+        mut cause: Cause,
     ) -> Result<Vec<Vec<u8>>, NoGift> {
         let (character_id, _) = self.actor_identity();
         let failed = || NoGift::from(WeenieError::ActionCancelled);
-        let (steps, stamps) = self.follow(character_id, reaction).await?;
-        let mut stamps = stamps.into_iter();
+        let plan = self.follow(character_id, reaction, &cause).await?;
+        let Plan {
+            steps, question, ..
+        } = plan;
+        let mut stamps = plan.stamps.into_iter();
         // NPCs with more than two aren't loaded: see `npc_emotes`.
         let (stamp, second_stamp) = (stamps.next(), stamps.next());
-        let is_reward = |step: &Step| {
+        let is_stored = |step: &Step| {
             use Action::*;
             matches!(
                 step.action,
-                Experience(_) | LevelExperience { .. } | Title(_) | Give(_) | Contract(_)
+                Experience(_)
+                    | LevelExperience { .. }
+                    | Title(_)
+                    | Give(_)
+                    | Take(..)
+                    | Contract(_)
             )
         };
-        if offer.is_none() && stamp.is_none() && !steps.iter().any(is_reward) {
-            self.npc_in_reach(npc.id)?;
-            let now = (self.now_fn)();
-            let presence = self.presence.as_ref();
-            let talking = presence.and_then(|presence| presence.start_talk(now, npc.id));
-            talking
-                .ok_or_else(|| busy(npc))?
-                .until(now + duration(&steps));
-            let outputs = self.build_use_done(WeenieError::None);
-            let lines = lines(npc, steps, CharacterStats::default(), Vec::new(), &[]);
+        let is_given = matches!(cause, Cause::Given(_));
+        if !is_given && stamp.is_none() && !steps.iter().any(is_stored) {
+            let talking = self.hold(npc, &mut cause)?;
+            talking.until((self.now_fn)() + busy_for(&steps, question.as_ref()));
+            let outputs = match cause {
+                Cause::Used => self.build_use_done(WeenieError::None),
+                Cause::Shown(id, label) => self.build_shown(npc, id, &label),
+                Cause::Given(_) | Cause::Answered(_) => Vec::new(),
+            };
+            let mut lines = lines(npc, steps, CharacterStats::default(), Vec::new(), &[]);
+            lines.extend(question.map(Line::question));
             return Ok(self.start_talking(npc, lines, None, outputs).await);
         }
 
-        let (inventory, taken) = match offer {
-            Some(offer) => (Some(offer.inventory), Some((offer.id, offer.label))),
-            None => (self.load_items(character_id).await, None),
+        let (inventory, id) = match &cause {
+            Cause::Given(offer) => (Some(offer.inventory.clone()), Some(offer.id)),
+            _ => (self.load_payment(character_id).await, None),
         };
         let mut inventory = inventory.ok_or_else(failed)?;
         if let Some(stamp) = stamp {
@@ -426,9 +680,16 @@ impl Connection {
             _ => None,
         });
         let gifts = gifts.collect::<Vec<_>>();
-        let id = taken.as_ref().map(|(id, _)| *id);
+        let takes = steps.iter().filter_map(|step| match &step.action {
+            Action::Take(definition, amount) => Some((definition.clone(), *amount)),
+            _ => None,
+        });
+        let takes = takes.collect::<Vec<_>>();
+        let costs = takes.iter().map(|(it, amount)| (it.class, *amount));
+        let costs = costs.collect::<Vec<_>>();
         let max_burden = burden_limit(&current);
-        let Gifts { mut exchange, fit } = match what_fits(&inventory, id, &gifts, max_burden) {
+        let fitting = what_fits(&inventory, id, &costs, &gifts, max_burden);
+        let Gifts { mut exchange, fit } = match fitting {
             Ok(gifts) => gifts,
             Err(NoDeal::NotEmpty) => return Err(WeenieError::TradeNonEmptyContainer.into()),
             Err(_) => return Err(failed()),
@@ -458,11 +719,7 @@ impl Connection {
             lost_contract = hand_in.contract.take();
         }
         // A lot can happen while the store is busy.
-        self.npc_in_reach(npc.id)?;
-        let now = (self.now_fn)();
-        let presence = self.presence.as_ref();
-        let talking = presence.and_then(|presence| presence.start_talk(now, npc.id));
-        let talking = talking.ok_or_else(|| busy(npc))?;
+        let talking = self.hold(npc, &mut cause)?;
         let handed_in = self.store.hand_in(character_id, &hand_in).await;
         let moved = match handed_in {
             Ok(Some(moved)) => moved,
@@ -479,8 +736,13 @@ impl Connection {
             let (new, erased) = (hand_in.new_stamps(), hand_in.erased());
             presence.change_quests(new.into_iter().flatten(), erased.into_iter().flatten());
         }
-        let (mut outputs, old) =
+        let mut outputs = match &cause {
+            Cause::Shown(id, label) => self.build_shown(npc, *id, label),
+            _ => Vec::new(),
+        };
+        let (received, old) =
             self.settle_exchange("Hand-in", npc.id, &inventory, &mut exchange, moved);
+        outputs.extend(received);
         drop(locks); // What the NPC says takes time.
         self.pass_up(character_id, experience(&steps)).await;
 
@@ -494,24 +756,37 @@ impl Connection {
         if coins != old.coins() {
             outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         }
-        for item in &exchange.taken {
+        let (offered, others): (Vec<&Item>, Vec<&Item>) =
+            exchange.taken.iter().partition(|item| Some(item.id) == id);
+        for item in &offered {
             outputs.extend(match item.stack.amount {
                 0 => self.build_item_position(item.id, npc.id, 0, container_type(item)),
                 _ => self.build_stack_size(item),
             });
         }
-        match taken {
-            Some((_, label)) => {
-                let text = format!("You give {} {label}.", npc.name);
+        match cause {
+            Cause::Given(offer) => {
+                let text = format!("You give {} {}.", npc.name, offer.label);
                 outputs.extend(self.build_textbox_string(&text));
             }
-            None => outputs.extend(self.build_use_done(WeenieError::None)),
+            Cause::Used => outputs.extend(self.build_use_done(WeenieError::None)),
+            Cause::Shown(..) | Cause::Answered(_) => {}
         }
-        for item in exchange.taken.iter().filter(|item| item.stack.amount == 0) {
+        for item in offered.iter().filter(|item| item.stack.amount == 0) {
             outputs.extend(self.build_item_gone(item.id));
         }
+        for item in others {
+            outputs.extend(match item.stack.amount {
+                0 => self.build_item_gone(item.id),
+                _ => self.build_stack_size(item),
+            });
+        }
+        for (definition, amount) in takes {
+            let text = format!("You hand over {amount} of your {}.", definition.plural());
+            outputs.extend(self.build_textbox_string(&text));
+        }
         // The store can have taken longer than the first pause.
-        talking.until((self.now_fn)() + duration(&steps));
+        talking.until((self.now_fn)() + busy_for(&steps, question.as_ref()));
         let mut given = exchange.given.into_iter();
         let gifts = fit
             .into_iter()
@@ -522,6 +797,7 @@ impl Connection {
         if let Some(contract) = lost_contract {
             forget_contract(&mut lines, contract);
         }
+        lines.extend(question.map(Line::question));
         let talk = self.start_talking(npc, lines, Some(hand_in), outputs);
         Ok(talk.await)
     }
@@ -657,6 +933,7 @@ impl Connection {
             Some(News::Erased(quest)) => self.build_erased(&quest),
             // Everyone near is told about a turn.
             Some(News::Turn | News::Nothing) | None => Vec::new(),
+            Some(News::Question(test)) => self.ask_for_npc(npc.id, test),
         }
     }
 

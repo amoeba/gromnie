@@ -13,6 +13,11 @@
 //! if it asked elsewhere. It can also ask how often the player did it (`InqQuestSolves`),
 //! which is how many monsters they killed if the quest counts those.
 //!
+//! `Refuse` sets them off too, when a player hands the NPC an item that it only looks at.
+//! There, it can count how many of an item the player has (`InqOwnsItems`) and take that many
+//! (`TakeItems`), out of all their stacks. It can also have the player answer yes or no
+//! (`InqYesNo`). After both questions, it goes on with `TestSuccess` or `TestFailure`.
+//!
 //! In what the NPC says in such a set, `%tqt` stands for how long the player has to wait
 //! until they can do the quest again, `%tqc` for how often they did it, and `%tqm` for its
 //! limit. These are Turbine's, and ACE has them too (`EmoteManager.Replace`).
@@ -24,8 +29,8 @@
 //! vendor turns to the player and says its greeting.
 //!
 //! TODO: Other emotes asked other things, or spoke to everyone near.
-//! Others were set off by coming near, by killing a monster or by an answer to a
-//! question. When Flinrala is used, she should say three more lines and give a gem.
+//! Others were set off by coming near or by killing a monster. When Flinrala is used, she should
+//! say three more lines and give a gem.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -38,9 +43,9 @@ use crate::experience::experience_to_next_level;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
 use crate::items::{
-    CRYPTIC_NOTE, Definition, GLASS_SPHERULE, LETTER_TO_TENSHIN, MUDSLINGER_TOKEN, Own,
-    PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY, PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN,
-    Stack, TASTY_PUDDING, WOOD_HEART,
+    CRYPTIC_NOTE, Definition, GAMBLING_TOKEN, GLASS_SPHERULE, LETTER_TO_TENSHIN, MUDSLINGER_TOKEN,
+    Own, PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY, PATHWARDEN_SOLLERETS,
+    PATHWARDEN_TOKEN, Stack, TASTY_PUDDING, TRADE_NOTE, WOOD_HEART,
 };
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
 use crate::salvage::{FULL_GRANITE_BAG, FULL_STEEL_BAG, values_of_full_bag};
@@ -76,6 +81,12 @@ const GESTURES: [Command; 4] = [
 /// The longest time that an NPC can take, in seconds, without turning.
 pub(crate) const MAX_DURATION: f64 = MAX_DELAY as f64 * MAX_STEPS as f64;
 
+/// How long a player has to answer an NPC, in seconds. After that, it's a no. In the captures, 5
+/// of 2,625 questions ended without an answer, each after 10.0 seconds, and no answer came after
+/// 10.04. Two of the 5 NPCs had something to do after a no, and did it at once. ACE waits for 30
+/// seconds.
+pub(crate) const QUESTION_SECONDS: f64 = 10.0;
+
 /// An emote as it's stored: a row of `npc_emotes`, without the NPC that has it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct EmoteRecord {
@@ -94,7 +105,7 @@ pub struct EmoteRecord {
     /// What the player reads, or the name of the quest that it asks about or stamps. When
     /// it asks, that's also what the sets are for that it goes on with.
     pub text: String,
-    /// The class of the item that it gives, or 0.
+    /// The class of the item that it gives, takes or counts, or 0.
     pub gift: u32,
     /// How much experience it gives, how many of the item, how often the player did the
     /// quest now, or the number of the contract, title or gesture, or 0. A gesture's is that
@@ -137,6 +148,9 @@ pub(crate) enum Action {
     /// The number of a title, which the player has from now on.
     Title(u32),
     Give(Stack),
+    /// This many of them, however many stacks that takes. The player gives them up at once,
+    /// also if the NPC says something before.
+    Take(Arc<Definition>, u32),
     /// The player gets it, unless they have it already.
     Contract(Arc<Contract>),
     /// The player did this quest.
@@ -200,55 +214,82 @@ pub(crate) struct Step {
 pub(crate) struct Reaction {
     pub(crate) steps: Vec<Step>,
     /// What it asks then.
-    pub(crate) test: Option<Box<Test>>,
+    pub(crate) test: Option<Arc<Test>>,
 }
 
-/// What an NPC asks about a quest.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What an NPC asks.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Question {
-    /// Whether the player did it, and can't do it again now.
-    IsDone,
+    /// Whether the player did this quest, and can't do it again now.
+    IsDone(Quest),
     /// Whether they did it at least and at most this many times.
-    Times(u32, u32),
+    Times(Quest, u32, u32),
+    /// Whether they have this many of this class.
+    Owns(u32, u32),
+    /// Whether they want something, which only they can say.
+    Wants(String),
 }
 
-/// It depends on a quest how an NPC goes on.
+impl Question {
+    pub(crate) fn quest(&self) -> Option<&Quest> {
+        match self {
+            Self::IsDone(quest) | Self::Times(quest, ..) => Some(quest),
+            Self::Owns(..) | Self::Wants(_) => None,
+        }
+    }
+}
+
+/// It depends on this how an NPC goes on.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Test {
-    pub(crate) quest: Quest,
-    question: Question,
+    pub(crate) question: Question,
     /// If the answer is yes.
-    pub(crate) done: Reaction,
+    pub(crate) yes: Reaction,
     /// If it's no.
-    pub(crate) open: Reaction,
+    pub(crate) no: Reaction,
 }
 
 impl Test {
-    /// How the NPC goes on for someone with this stamp.
-    pub(crate) fn answer(&self, stamp: Option<Stamp>, now: f64) -> &Reaction {
-        let is_done = match self.question {
-            Question::IsDone => !self.quest.is_open(stamp, now),
-            Question::Times(min, max) => {
-                (min..=max).contains(&stamp.map_or(0, |stamp| stamp.times))
-            }
-        };
-        if is_done { &self.done } else { &self.open }
+    pub(crate) fn after(&self, is_yes: bool) -> &Reaction {
+        if is_yes { &self.yes } else { &self.no }
     }
 
-    /// The steps of that, with what the NPC says about the quest.
-    pub(crate) fn steps(&self, stamp: Option<Stamp>, now: f64) -> impl Iterator<Item = Step> {
-        let steps = self.answer(stamp, now).steps.iter().cloned();
+    /// How the NPC goes on for someone with this stamp for the quest that it asks about, and
+    /// who has this many of the item. `None` if the player has to answer.
+    pub(crate) fn answer(&self, stamp: Option<Stamp>, has: u32, now: f64) -> Option<&Reaction> {
+        let is_yes = match &self.question {
+            Question::IsDone(quest) => !quest.is_open(stamp, now),
+            Question::Times(_, min, max) => {
+                (min..=max).contains(&&stamp.map_or(0, |stamp| stamp.times))
+            }
+            Question::Owns(_, amount) => has >= *amount,
+            Question::Wants(_) => return None,
+        };
+        Some(self.after(is_yes))
+    }
+
+    /// The steps of this answer, with what the NPC says about the quest.
+    pub(crate) fn steps(
+        &self,
+        answer: &Reaction,
+        stamp: Option<Stamp>,
+        now: f64,
+    ) -> impl Iterator<Item = Step> {
+        let steps = answer.steps.iter().cloned();
         steps.map(move |step| Step {
-            action: step.action.about(&self.quest, stamp, now),
+            action: match self.question.quest() {
+                Some(quest) => step.action.about(quest, stamp, now),
+                None => step.action,
+            },
             ..step
         })
     }
 }
 
-/// An item that an NPC takes, and what it does then.
+/// An item that an NPC takes or looks at, and what it does then.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Wanted {
-    /// The class of the item. The NPC takes one.
+    /// The class of the item. If the NPC takes it, it takes one.
     pub(crate) item: u32,
     pub(crate) reaction: Reaction,
 }
@@ -257,6 +298,8 @@ pub(crate) struct Wanted {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Reactions {
     pub(crate) wants: Vec<Wanted>,
+    /// What it only looks at. The player keeps that.
+    pub(crate) examines: Vec<Wanted>,
     /// When it's used.
     pub(crate) used: Option<Reaction>,
     /// The sets that are left out.
@@ -302,13 +345,41 @@ impl EmoteRecord {
         gestures.find(|it| it.clone() as u32 == self.amount)
     }
 
-    /// What it asks, if it does.
-    fn question(&self) -> Option<Question> {
+    /// The sets with what it does after a yes and a no, if it asks something.
+    fn answers(&self) -> Option<[EmoteCategory; 2]> {
+        use EmoteCategory::*;
         match EmoteType::try_from(self.action).ok()? {
-            EmoteType::InqQuestEmoteType => Some(Question::IsDone),
-            EmoteType::InqQuestSolvesEmoteType => Some(Question::Times(self.min, self.max)),
+            EmoteType::InqQuestEmoteType | EmoteType::InqQuestSolvesEmoteType => {
+                Some([QuestSuccessEmoteCategory, QuestFailureEmoteCategory])
+            }
+            EmoteType::InqOwnsItemsEmoteType | EmoteType::InqYesNoEmoteType => {
+                Some([TestSuccessEmoteCategory, TestFailureEmoteCategory])
+            }
             _ => None,
         }
+    }
+
+    /// What it asks. `None` if the server can't do that.
+    fn question(&self, definitions: &HashMap<u32, Arc<Definition>>) -> Option<Question> {
+        match EmoteType::try_from(self.action).ok()? {
+            EmoteType::InqQuestEmoteType => Some(Question::IsDone(self.quest()?)),
+            EmoteType::InqQuestSolvesEmoteType => {
+                Some(Question::Times(self.quest()?, self.min, self.max))
+            }
+            EmoteType::InqOwnsItemsEmoteType => {
+                let is_known = definitions.contains_key(&self.gift) && self.amount > 0;
+                is_known.then_some(Question::Owns(self.gift, self.amount))
+            }
+            EmoteType::InqYesNoEmoteType => Some(Question::Wants(self.readable_text()?)),
+            _ => None,
+        }
+    }
+
+    /// Its text, if clients can show it.
+    fn readable_text(&self) -> Option<String> {
+        let fits = self.text.chars().count() <= MAX_MESSAGE_LENGTH;
+        let is_text = fits && !self.text.trim().is_empty() && is_readable(&self.text);
+        is_text.then(|| self.text.clone())
     }
 
     /// `None` if the server can't do it, or clients couldn't be told about it.
@@ -321,11 +392,7 @@ impl EmoteRecord {
         if !(0.0..=f64::from(MAX_DELAY)).contains(&delay) {
             return None;
         }
-        let text = || {
-            let fits = self.text.chars().count() <= MAX_MESSAGE_LENGTH;
-            let is_text = fits && !self.text.trim().is_empty() && is_readable(&self.text);
-            is_text.then(|| self.text.clone())
-        };
+        let text = || self.readable_text();
         let action = match EmoteType::try_from(self.action).ok()? {
             EmoteType::TurnToTargetEmoteType => Action::Turn,
             EmoteType::MotionEmoteType => Action::Gesture(self.gesture()?),
@@ -343,6 +410,9 @@ impl EmoteRecord {
                     }
                     None => gift,
                 })
+            }
+            EmoteType::TakeItemsEmoteType if self.amount > 0 => {
+                Action::Take(definitions.get(&self.gift)?.clone(), self.amount)
             }
             EmoteType::AddContractEmoteType => {
                 Action::Contract(contracts.get(&self.amount)?.clone())
@@ -430,6 +500,8 @@ struct Room {
     contracts: usize,
     /// The quests that it stamped or erased already.
     stamped: Vec<String>,
+    /// The classes of what it took or gave since the player last did something.
+    changed: BTreeSet<u32>,
 }
 
 struct Sets<'a> {
@@ -450,7 +522,7 @@ impl Sets<'_> {
         };
         self.found.insert(key);
         set.sort_by_key(|emote| emote.step);
-        let test = set.pop_if(|last| last.question().is_some());
+        let test = set.pop_if(|last| last.answers().is_some());
         let steps = set
             .iter()
             .map(|emote| emote.step(self.definitions, self.contracts));
@@ -468,6 +540,11 @@ impl Sets<'_> {
                 }
                 room.stamped.push(quest.name.clone());
             }
+            match &step.action {
+                Action::Give(stack) => room.changed.insert(stack.class()),
+                Action::Take(definition, _) => room.changed.insert(definition.class),
+                _ => false,
+            };
         }
         // TODO: Only one for now, which is all that the store can change at once.
         room.contracts = room.contracts.checked_sub(contracts)?;
@@ -475,22 +552,25 @@ impl Sets<'_> {
             return Some(Reaction { steps, test: None });
         };
         room.tests = room.tests.checked_sub(1)?;
-        let quest = test.quest().filter(|_| test.delay == 0.0)?;
-        let question = test.question()?;
+        let question = test.question(self.definitions);
+        let question = question.filter(|_| test.delay == 0.0)?;
+        match question {
+            // All before a question is stored in one go with what comes after it, so the server
+            // would count what the player had before.
+            Question::Owns(class, _) if room.changed.contains(&class) => return None,
+            // By the time that the player answers, it's stored.
+            Question::Wants(_) => room.changed.clear(),
+            _ => {}
+        }
+        let [yes, no] = test.answers()?;
         let mut follow = |category: EmoteCategory| {
             self.reaction((category as u32, 0, test.text.clone()), room.clone())
         };
-        let done = follow(EmoteCategory::QuestSuccessEmoteCategory)?;
-        let open = follow(EmoteCategory::QuestFailureEmoteCategory)?;
-        let test = Test {
-            quest,
-            question,
-            done,
-            open,
-        };
+        let (yes, no) = (follow(yes)?, follow(no)?);
+        let test = Test { question, yes, no };
         Some(Reaction {
             steps,
-            test: Some(Box::new(test)),
+            test: Some(Arc::new(test)),
         })
     }
 }
@@ -519,26 +599,34 @@ pub(crate) fn reactions(
         tests: MAX_TESTS,
         contracts: 1,
         stamped: Vec::new(),
+        changed: BTreeSet::new(),
     };
     let mut all = Reactions::default();
-    let [given, used] = [
+    let [given, examined, used] = [
         EmoteCategory::GiveEmoteCategory as u32,
+        EmoteCategory::RefuseEmoteCategory as u32,
         EmoteCategory::UseEmoteCategory as u32,
     ];
     for key in &keys {
         let (category, item, quest) = key;
         let is_start = quest.is_empty()
-            && ((*category == given && definitions.contains_key(item))
+            && (([given, examined].contains(category) && definitions.contains_key(item))
                 || (*category == used && *item == 0));
         if !is_start {
             continue;
         }
         match sets.reaction(key.clone(), room.clone()) {
             Some(reaction) if *category == used => all.used = Some(reaction),
-            Some(reaction) => all.wants.push(Wanted {
-                item: *item,
-                reaction,
-            }),
+            Some(reaction) => {
+                let items = match *category == given {
+                    true => &mut all.wants,
+                    false => &mut all.examines,
+                };
+                items.push(Wanted {
+                    item: *item,
+                    reaction,
+                });
+            }
             None => all.unusable.push(key.clone()),
         }
     }
@@ -670,6 +758,11 @@ fn erase(quest: &str) -> EmoteRecord {
     about_quest(EmoteType::EraseQuestEmoteType, quest)
 }
 
+/// Have the player answer this with yes or no.
+fn ask_player(text: &str) -> EmoteRecord {
+    with_text(EmoteType::InqYesNoEmoteType, text)
+}
+
 fn give_title(title: u32) -> EmoteRecord {
     EmoteRecord {
         action: EmoteType::AddCharacterTitleEmoteType as u32,
@@ -694,6 +787,23 @@ fn gift(class: u32, amount: u32) -> EmoteRecord {
         gift: class,
         amount,
         ..Default::default()
+    }
+}
+
+/// Take this many of these.
+fn take(class: u32, amount: u32) -> EmoteRecord {
+    EmoteRecord {
+        action: EmoteType::TakeItemsEmoteType as u32,
+        ..gift(class, amount)
+    }
+}
+
+/// Ask whether the player has this many of these. What it does then is in the sets for `text`.
+fn ask_for(text: &str, class: u32, amount: u32) -> EmoteRecord {
+    EmoteRecord {
+        text: text.into(),
+        action: EmoteType::InqOwnsItemsEmoteType as u32,
+        ..gift(class, amount)
     }
 }
 
@@ -1408,6 +1518,81 @@ pub(crate) fn reformed_bandit() -> Vec<EmoteRecord> {
     ])
 }
 
+/// What Monty asks before he sells ten tokens.
+const TEN_TOKENS: &str = "Would you like to buy 10 High Stakes tokens?";
+
+/// Those of Monty the Munificent, who takes Trade Notes (250,000) for gambling tokens: 20 for
+/// ten, and two for one. Players show him one of the notes.
+///
+/// Seven captures show him selling ten of these tokens, 40 times. He only turned to the player once
+/// he had the notes, and gave the tokens when he looked there. The captures also show that he sells
+/// one of the others for one smaller note without asking, 7 times. That he does so for two of these,
+/// also after a no, and what he says to those who have less than two is only from ACE World.
+///
+/// When he's used, he said two lines at once in all 5 captured cases. In ACE World, there's a second
+/// between them, and he wishes luck after another.
+///
+/// In ACE World, the sets after a question have names of their own, and `Goto` leads to the one
+/// with two notes. Here, the name of a set is the question.
+///
+/// TODO: The other two notes with their tokens, and Trade Jester cards.
+pub(crate) fn monty() -> Vec<EmoteRecord> {
+    let luck = || tell("Best of luck to you.");
+    let yes = |name| (EmoteCategory::TestSuccessEmoteCategory, 0, name);
+    let no = |name| (EmoteCategory::TestFailureEmoteCategory, 0, name);
+    let (has_twenty, still_has_twenty, has_two) = ("Has20MMDs", "StillHas20MMDs", "Has2MMDs");
+    let sell_one = || vec![(0.0, ask_for(has_two, TRADE_NOTE, 2))];
+    let trade = |notes, tokens| {
+        vec![
+            (0.0, take(TRADE_NOTE, notes)),
+            (0.0, turn()),
+            (0.0, gift(GAMBLING_TOKEN, tokens)),
+            (0.0, luck()),
+        ]
+    };
+    let shown = (EmoteCategory::RefuseEmoteCategory, TRADE_NOTE, "");
+    all_of([
+        set(shown, vec![(0.0, ask_for(has_twenty, TRADE_NOTE, 20))]),
+        set(yes(has_twenty), vec![(0.0, ask_player(TEN_TOKENS))]),
+        set(no(has_twenty), sell_one()),
+        set(
+            yes(TEN_TOKENS),
+            vec![(0.0, ask_for(still_has_twenty, TRADE_NOTE, 20))],
+        ),
+        set(no(TEN_TOKENS), sell_one()),
+        set(yes(still_has_twenty), trade(20, 10)),
+        set(yes(has_two), trade(2, 1)),
+        set(
+            no(has_two),
+            vec![
+                (0.0, turn()),
+                (
+                    0.0,
+                    tell("You do not have the required number of MMD notes"),
+                ),
+            ],
+        ),
+        set(
+            USED,
+            vec![
+                (0.0, turn()),
+                (
+                    1.0,
+                    tell(
+                        "Hello, and welcome to my new house! Isn't this nicer than that terrible outdoor location? Boddry there sells a little pamphlet that will tell you our rules and sell you gambling tokens. Look it over, and if you think you have the favor of Dame Fortune, gamble with my Gamesmasters.",
+                    ),
+                ),
+                (
+                    0.0,
+                    tell(
+                        "A Low Stakes token will cost you an M note. Medium stakes an MM note. High stakes 2 MMD notes. Simply hand me the trade note for the level of token you desire.",
+                    ),
+                ),
+            ],
+        ),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1455,10 +1640,11 @@ mod tests {
     fn flinrala_wants_two_items_and_takes_two_seconds_for_each() {
         let Reactions {
             wants,
+            examines,
             used,
             unusable,
         } = all(flinrala());
-        assert_eq!(unusable, []);
+        assert_eq!((examines, unusable), (vec![], vec![]));
         let bows_for = duration(&used.unwrap().steps);
         assert!((bows_for - 1.39).abs() < 1e-6);
         let about = wants
@@ -1709,12 +1895,15 @@ mod tests {
         };
         let [done, open] = ["done", "open"].map(reaction);
         let test = |min, max| Test {
-            quest: about_quest(EmoteType::InqQuestSolvesEmoteType, MUKKIR_COUNTER)
-                .quest()
-                .unwrap(),
-            question: Question::Times(min, max),
-            done: done.clone(),
-            open: open.clone(),
+            question: Question::Times(
+                about_quest(EmoteType::InqQuestSolvesEmoteType, MUKKIR_COUNTER)
+                    .quest()
+                    .unwrap(),
+                min,
+                max,
+            ),
+            yes: done.clone(),
+            no: open.clone(),
         };
         let stamp = |times| Stamp {
             times,
@@ -1731,8 +1920,8 @@ mod tests {
         ] {
             let expected = if is_done { &done } else { &open };
             let test = test(min, max);
-            let answer = test.answer(times.map(stamp), 1.0);
-            assert_eq!(answer, expected, "{min} {max} {times:?}");
+            let answer = test.answer(times.map(stamp), 0, 1.0);
+            assert_eq!(answer, Some(expected), "{min} {max} {times:?}");
         }
     }
 
@@ -1763,6 +1952,80 @@ mod tests {
             emotes.retain(|emote| emote.category != done && emote.quest != TOKEN_QUEST);
         });
         assert_eq!(all.unusable, []);
-        assert_eq!(all.used.unwrap().test.unwrap().done, Reaction::default());
+        assert_eq!(all.used.unwrap().test.unwrap().yes, Reaction::default());
+    }
+
+    /// Only the one after a yes and a second count ends without a word if it's a no, as in ACE.
+    #[test]
+    fn monty_counts_before_and_after_he_asks() {
+        let all = all(monty());
+        assert_eq!((all.wants, all.unusable), (vec![], vec![]));
+        let [shown] = &all.examines[..] else {
+            panic!("{:?}", all.examines);
+        };
+        assert_eq!(shown.item, TRADE_NOTE);
+        let first = shown.reaction.test.as_ref().unwrap();
+        assert_eq!(first.question, Question::Owns(TRADE_NOTE, 20));
+        let question = |has| first.answer(None, has, 0.0).unwrap().test.clone().unwrap();
+        assert_eq!(question(19).question, Question::Owns(TRADE_NOTE, 2));
+        let dialog = question(20);
+        assert_eq!(dialog.question, Question::Wants(TEN_TOKENS.into()));
+        assert_eq!(dialog.answer(None, 20, 0.0), None);
+        assert_eq!(dialog.no.test, Some(question(19)));
+        let again = dialog.yes.test.as_ref().unwrap();
+        assert_eq!(again.question, Question::Owns(TRADE_NOTE, 20));
+        assert_eq!(again.no, Reaction::default());
+    }
+
+    /// The server counts what the player had before, so it would count too many or too few.
+    #[test]
+    fn an_npc_can_not_count_what_it_just_took_or_gave() {
+        let shown = (EmoteCategory::RefuseEmoteCategory, TRADE_NOTE, "");
+        let after = |before: Vec<EmoteRecord>, ask| {
+            let steps = before.into_iter().chain([ask]).map(|emote| (0.0, emote));
+            all(set(shown.clone(), steps.collect()))
+        };
+        let key = (shown.0.clone() as u32, TRADE_NOTE, String::new());
+        for change in [take(TRADE_NOTE, 2), gift(TRADE_NOTE, 2)] {
+            let count = ask_for("Has3", TRADE_NOTE, 3);
+            let same = after(vec![change.clone()], count.clone());
+            assert_eq!((same.examines, same.unusable), (vec![], vec![key.clone()]));
+            // Other items don't matter.
+            let other = after(vec![change.clone()], ask_for("Has3", WOOD_HEART, 3));
+            assert_eq!((other.examines.len(), other.unusable), (1, vec![]));
+
+            // Another question in between changes nothing, unless the player answers it: all
+            // before that is stored by then.
+            let yes = |name| (EmoteCategory::TestSuccessEmoteCategory, 0, name);
+            let between = |name, ask| {
+                all(all_of([
+                    set(shown.clone(), vec![(0.0, change.clone()), (0.0, ask)]),
+                    set(yes(name), vec![(0.0, count.clone())]),
+                ]))
+            };
+            assert_eq!(
+                between("Hearts", ask_for("Hearts", WOOD_HEART, 1)).examines,
+                []
+            );
+            assert_eq!(between("More?", ask_player("More?")).examines.len(), 1);
+        }
+    }
+
+    #[test]
+    fn an_npc_can_only_count_and_take_what_there_is() {
+        let changes: [fn(&mut EmoteRecord); 2] = [|it| it.gift = 1, |it| it.amount = 0];
+        for action in [
+            EmoteType::InqOwnsItemsEmoteType,
+            EmoteType::TakeItemsEmoteType,
+        ] {
+            for change in changes {
+                let mut emotes = monty();
+                change(first(&mut emotes, action.clone()));
+                let all = all(emotes);
+                assert_eq!(all.examines, [], "{action:?}");
+                assert!(!all.unusable.is_empty());
+                assert!(all.used.is_some());
+            }
+        }
     }
 }

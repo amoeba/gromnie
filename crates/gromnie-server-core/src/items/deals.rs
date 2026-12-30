@@ -261,7 +261,18 @@ impl Inventory {
     /// of them stays a stack of its own. The store must only apply this as part of a
     /// `HandIn`.
     pub fn hand_in(&self, id: Option<u32>, gifts: &[Stack]) -> Result<Exchange, NoDeal> {
-        let mut taken = Vec::new();
+        self.hand_over(id, &[], gifts)
+    }
+
+    /// The same, but the NPC also takes these amounts of these classes, first from the main
+    /// pack. It's `TooExpensive` if the character has less, or is about to trade it away.
+    pub fn hand_over(
+        &self,
+        id: Option<u32>,
+        costs: &[(u32, u32)],
+        gifts: &[Stack],
+    ) -> Result<Exchange, NoDeal> {
+        let mut taken: Vec<Item> = Vec::new();
         if let Some(id) = id {
             let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
             let left = item.stack.amount.checked_sub(1);
@@ -271,6 +282,27 @@ impl Inventory {
                 return Err(NoDeal::NotEmpty);
             }
             taken.push(item);
+        }
+        for &(class, amount) in costs {
+            // Without what's taken already
+            let mut left = self.clone();
+            for item in &mut left.items {
+                if let Some(other) = taken.iter().find(|other| other.id == item.id) {
+                    item.stack.amount = other.stack.amount;
+                }
+            }
+            left.items.retain(|item| item.stack.amount > 0);
+            for item in left.take_class(class, amount, |_| true)? {
+                match taken.iter_mut().find(|other| other.id == item.id) {
+                    Some(other) => *other = item,
+                    None => taken.push(item),
+                }
+            }
+        }
+        // Also what nobody sees now
+        let is_gone = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
+        if self.records.iter().any(|it| is_gone(it.container)) {
+            return Err(NoDeal::NotEmpty);
         }
         self.exchange_stacks(taken, gifts.to_vec())
     }

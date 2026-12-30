@@ -164,6 +164,9 @@ pub(crate) const STORAGE_KEY: u32 = 14436;
 pub(crate) const GLASS_SPHERULE: u32 = 14424;
 pub(crate) const LETTER_TO_TENSHIN: u32 = 14439;
 pub(crate) const WOOD_HEART: u32 = 3673;
+/// What Monty the Munificent takes and sells: see `npc_emotes::monty`.
+pub(crate) const TRADE_NOTE: u32 = 20630;
+pub(crate) const GAMBLING_TOKEN: u32 = 44717;
 
 /// An item, or a stack of the same.
 #[derive(Clone, Debug, PartialEq)]

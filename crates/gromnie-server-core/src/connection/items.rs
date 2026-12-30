@@ -186,13 +186,11 @@ impl Load {
         self.0.contains_key(&id)
     }
 
-    /// The same without the items with these IDs, as far as they're there.
-    pub(super) fn without(&self, ids: impl Iterator<Item = u32>) -> Self {
-        let mut left = Self(self.0.clone());
-        ids.for_each(|id| {
-            left.remove(id);
-        });
-        left
+    /// What these items weigh and how many coins they are, as far as they're there.
+    pub(super) fn of(&self, ids: impl Iterator<Item = u32>) -> (i32, i32) {
+        let items: BTreeMap<_, _> = ids.filter_map(|id| Some((id, *self.0.get(&id)?))).collect();
+        let part = Self(items);
+        (part.burden(), part.coins())
     }
 
     /// Returns whether it was there.
@@ -1482,11 +1480,11 @@ impl Connection {
     /// gifts are stored before it speaks of them, and the client hears of those later. So they
     /// don't count until then.
     pub(super) fn build_item_total(&mut self, key: PropertyInt, value: i32) -> Vec<Vec<u8>> {
-        let load = &self.flow.load;
-        let told = load.without(self.flow.talks.iter().flat_map(Talk::untold_gifts));
+        let gifts = self.flow.talks.iter().flat_map(Talk::untold_gifts);
+        let (burden, coins) = self.flow.load.of(gifts);
         let untold = match key {
-            PropertyInt::EncumbranceVal => load.burden() - told.burden(),
-            PropertyInt::CoinValue => load.coins() - told.coins(),
+            PropertyInt::EncumbranceVal => burden,
+            PropertyInt::CoinValue => coins,
             _ => 0,
         };
         let value = value - untold;
@@ -1828,7 +1826,7 @@ mod tests {
         let definition = temporary().into_iter().find(|it| it.class == class);
         let item = Item {
             id: retail.object_id.0,
-            stack: Stack::new(definition.unwrap(), 1).unwrap(),
+            stack: Stack::new(definition.unwrap(), weenie.stack_size.unwrap_or(1).into()).unwrap(),
             container: 0,
             place: 0,
         };
@@ -1896,6 +1894,19 @@ mod tests {
             let (ours, retail) = compare(hex);
             // The spherule glowed.
             assert_eq!(ours, retail.replace(" | LIGHTING_ON", ""));
+        }
+    }
+
+    /// The same for what Monty takes and gives. The look of the token isn't checked, see `compare`.
+    #[test]
+    fn what_monty_trades_is_as_in_retail() {
+        let captured = [
+            "E29FD1B011000000011802001404000065000000140000202B0000345501000200000000000000000000000000000000140000001970200014005472616465204E6F746520283235302C30303029000096506127000004001000000015005472616465204E6F74657320283235302C3030302900A0ACB90301000000FA00FA00DF9FD1B0FA000000", // 20 Trade Notes
+            "71A78CC61100020100001C041C00011C021C002B21000000811802001404000065000000140000202B0000340E0A00021F852B3F020000000000000000000000000000000A000000187020001A00486967682D5374616B65732047616D626C696E6720546F6B656E0080ADAEF41F80000000100000000000A0860100010000000A0064000100005064000000", // 10 tokens
+        ];
+        for hex in captured {
+            let (ours, retail) = compare(hex);
+            assert_eq!(ours, retail);
         }
     }
 

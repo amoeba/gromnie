@@ -106,7 +106,7 @@ pub(crate) use examine::Examined;
 pub(crate) use fixtures::{Door, DoorUse};
 pub(crate) use friends::Friend;
 pub(crate) use item_spells::{ItemSpells, ManaNews};
-pub(crate) use npcs::{LONGEST_TALK, Used};
+pub(crate) use npcs::{LONGEST_TALK, Talking, Used};
 pub(crate) use oaths::Standing;
 pub(crate) use portals::Passage;
 use view::{Outlook, Shown};
@@ -441,7 +441,7 @@ struct State {
     uses: Throttle,
     /// NPCs who take something, and when they're done with it. `None` is while it's
     /// being stored: see `npcs::Talking`.
-    talking: HashMap<u32, Option<f64>>,
+    talking: HashMap<u32, npcs::Attended>,
     /// What changes about NPCs.
     poses: npcs::Poses,
     attentive: npcs::Attentive,

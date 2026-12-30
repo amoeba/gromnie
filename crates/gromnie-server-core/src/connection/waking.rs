@@ -1,4 +1,5 @@
-//! What takes a character some time: an NPC goes on talking after a pause, a craft is
+//! What takes a character some time: an NPC goes on talking after a pause, or when nobody answers
+//! its question, a craft is
 //! done after a clap, food after it's eaten, a heal
 //! after its motion, a lost packet of the client is asked for again, and someone who doesn't get to where
 //! they walk stops. A host waits for that, as there are no timers here.
@@ -17,6 +18,7 @@ impl Connection {
         let healing = self.healing.as_ref().map(|it| it.time_left(now));
         let reaching = self.reaching.as_ref().map(|it| it.time_left(now));
         let talks = self.flow.talks.iter().map(|talk| talk.time_left(now));
+        let dialogs = self.flow.dialogs.iter().map(|it| it.time_left(now));
         let turning = self.turning.as_ref().map(|it| it.time_left(now));
         let reading = self.reading.as_ref().map(|it| it.time_left(now));
         let casting = self.casting.as_ref().map(|it| it.time_left(now));
@@ -64,6 +66,7 @@ impl Connection {
         let wanted = self.backlog.as_ref().filter(|it| it.is_wanted());
         let wanted = wanted.map(|_| Duration::ZERO);
         let packets = lost.into_iter().chain(wanted);
+        let talks = talks.chain(dialogs);
         talks.chain(actions).chain(corpse).chain(packets).min()
     }
 
@@ -107,6 +110,7 @@ impl Connection {
         outputs.extend(self.handle_held().await);
         outputs.extend(self.collect_experience().await);
         outputs.extend(self.hear_of_death());
+        outputs.extend(self.end_late_questions().await);
         outputs.extend(self.end_enchantments().await);
         outputs.extend(self.tell_of_ended_on_items().await);
         outputs.extend(self.end_vitae());

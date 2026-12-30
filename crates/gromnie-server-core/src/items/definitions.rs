@@ -28,9 +28,9 @@ use super::starting::{
 };
 use super::store::{quote, table};
 use super::{
-    BOTH_HANDS, CRYPTIC_NOTE, GLASS_SPHERULE, LETTER_TO_TENSHIN, MUDSLINGER_TOKEN,
+    BOTH_HANDS, CRYPTIC_NOTE, GAMBLING_TOKEN, GLASS_SPHERULE, LETTER_TO_TENSHIN, MUDSLINGER_TOKEN,
     PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY, PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN,
-    STORAGE_KEY, TASTY_PUDDING, WOOD_HEART,
+    STORAGE_KEY, TASTY_PUDDING, TRADE_NOTE, WOOD_HEART,
 };
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
@@ -4303,6 +4303,27 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 ..trophy(WOOD_HEART, "Wood Heart", 0x1A5C, 0x0200_0181, Some(0.4), 5, 150)
             },
         ),
+        // These two are as in ACE World, and in the captures where those show it.
+        // TODO: Vendors sold the note. The token was for the gamblers beside Monty.
+        Definition {
+            plural: Some("Trade Notes (250,000)".into()),
+            kind: ItemType::PROMISSORY_NOTE.bits(),
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            max_stack: 250,
+            bonded: Some(BondedStatus::Bonded as u8),
+            ..trophy(TRADE_NOTE, "Trade Note (250,000)", 0x2761, 0x0200_0155, None, 250_000, 1)
+        },
+        Definition {
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            max_stack: 100,
+            bonded: Some(BondedStatus::Bonded as u8),
+            sellable: Some(0),
+            clothing_id: Some(0x1000_02C2),
+            description: Some(
+                "A gambling token accepted by all High-Stakes Gamemasters.".into(),
+            ),
+            ..trophy(GAMBLING_TOKEN, "High-Stakes Gambling Token", 0x1FF4, 0x0200_0A0E, Some(0.67), 10_000, 10)
+        },
         seeds(LITTLE_GREEN_SEEDS),
         seeds(MORE_GREEN_SEEDS),
         Definition {
