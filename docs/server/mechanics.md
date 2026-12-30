@@ -630,8 +630,8 @@ Nobody bought Evaporate, or anything of this from her. All 197 windows of hers h
   they always come.
 - **Nobody resists them,** and they work soon after a fight with another player too. None of the 8 was
   resisted. The second part is as in ACE.
-- **Afterwards,** she goes on looking to where she turned. That's still missing: in the captures, vendors turned
-  back after a few seconds. It's part of NPCs that turn, see [below](#in-but-not-built-yet).
+- **Afterwards,** she goes on looking to where she turned. In the captures, vendors turned back after a few
+  seconds. That's still missing, as part of NPCs that turn: see [below](#in-but-not-built-yet).
 
 ### Lifestones
 

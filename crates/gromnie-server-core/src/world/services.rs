@@ -262,20 +262,23 @@ impl Presence {
         state.go_on_with_vendor(npc.id, now);
     }
 
-    /// How many seconds it is until a spell that the player paid for works. 0 if one did already,
-    /// unless it has to wait.
+    /// How many seconds it is until the next step of a vendor whom the player paid for something
+    /// that's still to come, so that it isn't late, or until a spell that landed can be stored.
     pub(crate) fn next_service(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
-        let left = |at| if is_due(at, now) { 0.0 } else { at - now };
-        if let Some(first) = state.sessions.get(&self.character)?.services.first() {
-            return Some(left(first.waits_until));
-        }
+        let landed = state.sessions.get(&self.character)?.services.first();
         let servers = state.services.0.values();
-        let times = servers.filter_map(|server| match server.stage {
-            Stage::Casting(at) if server.orders.front()?.buyer == self.character => Some(left(at)),
-            _ => None,
+        let is_mine = |order: &Order| order.buyer == self.character;
+        let steps = servers.filter(|server| server.orders.iter().any(is_mine));
+        let times = steps.filter_map(|server| match server.stage {
+            Stage::Turning(at) | Stage::Casting(at) | Stage::Resting(at) => Some(at),
+            // It waits for a connection, which tells it.
+            Stage::Landed(..) => None,
         });
-        times.min_by(f64::total_cmp)
+        let times = times.chain(landed.map(|it| it.waits_until));
+        times
+            .map(|at| if is_due(at, now) { 0.0 } else { at - now })
+            .min_by(f64::total_cmp)
     }
 
     /// The spells of vendors that reached the player since the last time. If the first one has to

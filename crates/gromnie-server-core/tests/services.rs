@@ -29,6 +29,7 @@ use gromnie_server_core::items::NewItem;
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::spells;
 use gromnie_server_core::store::{MemoryStore, Store};
+use gromnie_server_core::world::UPKEEP_INTERVAL;
 use std::sync::atomic::Ordering;
 
 const PYREAL: u32 = 273;
@@ -179,7 +180,10 @@ async fn pass<const N: usize>(
     let mut all = [const { Vec::new() }; N];
     for step in 1..=milliseconds / 10 {
         test.server.wait_millis(10);
-        test.server.world.expire(test.server.now());
+        // So everything in between has to wake the players' connections.
+        if step % (UPKEEP_INTERVAL.as_millis() as u64 / 10) == 0 {
+            test.server.world.expire(test.server.now());
+        }
         for (player, all) in players.iter_mut().zip(&mut all) {
             let mut received = player.pushed();
             if player.conn.wakes_in().is_some_and(|left| left.is_zero()) {
