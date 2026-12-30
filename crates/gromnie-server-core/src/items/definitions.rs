@@ -420,7 +420,7 @@ impl Definition {
     /// Whether it's something that a vendor does: whoever buys it gets no item, but the vendor
     /// casts its `spell` on them.
     pub(crate) fn is_service(&self) -> bool {
-        self.kind & ItemType::SERVICE.bits() != 0
+        self.kind == ItemType::SERVICE.bits()
     }
 
     /// Whether it takes the place of a pack in the main one. That's so for packs, and for
@@ -4392,6 +4392,19 @@ mod tests {
         let thread = std::thread::Builder::new().stack_size(400 * 1024);
         let count = thread.spawn(|| temporary().len()).unwrap();
         assert!(count.join().unwrap() > 100);
+    }
+
+    /// As the worker's README says, no other bit can be set.
+    #[test]
+    fn a_service_is_nothing_else() {
+        let is_service = |kind: ItemType| {
+            let service = temporary().into_iter().find(|it| it.class == 8180);
+            let mut service = service.unwrap();
+            service.kind = kind.bits();
+            (service.is_service(), service.teaches())
+        };
+        assert_eq!(is_service(ItemType::SERVICE), (true, None));
+        assert!(!is_service(ItemType::SERVICE | ItemType::GEM).0);
     }
 
     #[test]

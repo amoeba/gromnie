@@ -139,6 +139,14 @@ impl State {
     }
 
     fn cast_service(&mut self, vendor: u32, at: f64) {
+        let Some(server) = self.services.0.get(&vendor) else {
+            return;
+        };
+        // They can have died or left while it turned.
+        let first = server.orders.front();
+        if !first.is_some_and(|order| self.is_served_by(&server.npc, order.buyer)) {
+            return self.next_service(vendor, at);
+        }
         let Some(server) = self.services.0.get_mut(&vendor) else {
             return;
         };
@@ -192,6 +200,27 @@ impl State {
     }
 }
 
+impl State {
+    /// Whoever died doesn't get the spells that weren't stored yet.
+    pub(super) fn lose_services(&mut self, player: u32) {
+        let session = self.sessions.get_mut(&player);
+        let lost = session.map_or_else(Vec::new, |it| std::mem::take(&mut it.services));
+        for service in lost {
+            self.finish_service(&service);
+        }
+    }
+
+    /// The vendor can go on after this one, if it didn't do that already.
+    fn finish_service(&mut self, service: &Service) {
+        let server = self.services.0.get(&service.vendor);
+        if let Some(Stage::Landed(at, _)) = server.map(|it| it.stage)
+            && at == service.at
+        {
+            self.end_service(service.vendor, at);
+        }
+    }
+}
+
 impl Presence {
     /// The player paid this vendor for these spells.
     pub(crate) fn order_services(&self, now: f64, npc: &Arc<Npc>, spells: Vec<SpellRecord>) {
@@ -238,10 +267,12 @@ impl Presence {
         session.map_or_else(Vec::new, |it| std::mem::take(&mut it.services))
     }
 
-    /// These couldn't be stored, so they're for later, before all that come after them.
+    /// These couldn't be stored, so they're for later, before all that come after them. Not if the
+    /// player died meanwhile.
     pub(crate) fn keep_services(&self, services: impl Iterator<Item = Service>) {
         if let Some(mut state) = self.world()
             && let Some(session) = state.sessions.get_mut(&self.character)
+            && !session.is_falling()
         {
             session.services.splice(0..0, services);
         }
@@ -250,20 +281,16 @@ impl Presence {
     /// The player knows what the spell did, so the vendor can go on. If it did that already, this
     /// does nothing.
     pub(crate) fn end_service(&self, service: &Service) {
-        let Some(mut state) = self.world() else {
-            return;
-        };
-        let server = state.services.0.get(&service.vendor);
-        if let Some(Stage::Landed(at, _)) = server.map(|it| it.stage)
-            && at == service.at
-        {
-            state.end_service(service.vendor, at);
+        if let Some(mut state) = self.world() {
+            state.finish_service(service);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use asheron_rs::enums::DamageType;
+
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
@@ -271,7 +298,7 @@ mod tests {
     use crate::movement::Position;
     use crate::npcs::{NpcRecord, temporary};
     use crate::store::Played;
-    use crate::world::player_deaths::Life;
+    use crate::world::player_deaths::{Blow, Life};
     use crate::world::{Session, World};
 
     fn enter(world: &Arc<World>, id: u32) -> Presence {
@@ -373,5 +400,67 @@ mod tests {
         };
         second.end_service(own);
         assert!(stage(&world, &vendor).as_ref().is_some_and(rests));
+    }
+
+    /// If the player leaves while the vendor turns to them, it casts nothing, and turns to the
+    /// next one right away.
+    #[test]
+    fn a_vendor_does_not_cast_on_someone_who_left() {
+        let world = Arc::new(World::new());
+        let vendor = vendor();
+        let (first, second) = (enter(&world, 1), enter(&world, 2));
+        for player in [&first, &second] {
+            player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+        }
+        let mut state = world.lock();
+        if let Some(server) = state.services.0.get_mut(&vendor.id) {
+            server.stage = Stage::Turning(1.0);
+        }
+        state.sessions.get_mut(&1).unwrap().life = Life::Falling(1.5);
+        state.go_on_with_services(1.0);
+        let server = &state.services.0[&vendor.id];
+        let buyers: Vec<u32> = server.orders.iter().map(|order| order.buyer).collect();
+        assert_eq!(buyers, [2]);
+        drop(state);
+        let now = wait_for(&world, &vendor, 1.0, |it| matches!(it, Stage::Landed(..)));
+        assert_eq!(second.take_services(now).len(), 1);
+        assert!(first.take_services(now).is_empty());
+
+        // If nobody else is there, it's done.
+        second.order_services(now, &vendor, vec![SpellRecord::default()]);
+        let mut state = world.lock();
+        if let Some(server) = state.services.0.get_mut(&vendor.id) {
+            server.stage = Stage::Turning(now + 1.0);
+        }
+        state.sessions.get_mut(&2).unwrap().life = Life::Falling(now + 1.5);
+        state.go_on_with_services(now + 1.0);
+        assert!(state.services.0.is_empty());
+    }
+
+    /// Also if it couldn't be stored right away.
+    #[test]
+    fn whoever_dies_misses_a_spell_that_is_not_stored_yet() {
+        let world = Arc::new(World::new());
+        let vendor = vendor();
+        let player = enter(&world, 1);
+        player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+        let now = wait_for(&world, &vendor, 0.0, |it| matches!(it, Stage::Landed(..)));
+        let blow = Blow {
+            by: 9,
+            name: "Tan Rat",
+            kind: DamageType::SLASHING,
+            is_critical: false,
+        };
+        let taken = player.take_services(now);
+        assert_eq!(taken.len(), 1);
+        player.keep_services(taken.clone().into_iter());
+        assert_eq!(world.lock().sessions[&1].services.len(), 1);
+        assert!(world.lock().hurt_player(now, 1, 100_000, &blow).is_fatal);
+        assert!(world.lock().sessions[&1].services.is_empty());
+        // The vendor goes on.
+        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
+        // It's too late to keep them now.
+        player.keep_services(taken.into_iter());
+        assert!(world.lock().sessions[&1].services.is_empty());
     }
 }
