@@ -106,9 +106,8 @@ find two items, Brogord's Axe and Letter to Ryndya, and bring them to Flinrala R
 
 What's still missing:
 
-- Flinrala turning to the player before she speaks, and her clothes. To someone who
-  uses her, she only says the first of the four lines that she had, and doesn't give
-  them a Facility Hub Portal Gem.
+- Flinrala's clothes. To someone who uses her, she only says the first of the four
+  lines that she had, and doesn't give them a Facility Hub Portal Gem.
 - Worcer, whose own quest led players to the cave.
 - Three of the cave's four chests. The other one is there, see
   [A chest that fills up again](#a-chest-that-fills-up-again).
@@ -367,7 +366,7 @@ What's still missing:
 - The Pathwardens of the other towns, with their chests.
 - Which other items new characters had in retail.
 - A new token for characters from before there were any.
-- The NPCs turning to the player, and their clothes.
+- The NPCs' clothes.
 
 ### Mukkirs for the Royal Guard
 

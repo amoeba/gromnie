@@ -692,6 +692,42 @@ mod tests {
         }
     }
 
+    /// Either way, it takes the shorter one.
+    #[test]
+    fn a_turn_goes_the_shorter_way() {
+        let north = Position::HOLTBURG.heading_to(0.0);
+        for (from, to, halfway) in [
+            (0.0, 90.0, 45.0),
+            (0.0, 270.0, 315.0),
+            (350.0, 80.0, 35.0),
+            (80.0, 350.0, 35.0),
+        ] {
+            let mut pose = Pose {
+                position: north,
+                motions: 0,
+                positions: 0,
+                turns_since: 0.0,
+                turns_until: 0.0,
+                turns_right: false,
+            };
+            let takes = pose.turn(100.0, north.heading_to(from), north.heading_to(to));
+            let quarter = std::f64::consts::FRAC_PI_2 / TURNING_SPEED;
+            assert!((takes - quarter).abs() < 0.001, "{from} {to}: {takes}");
+            for (now, degrees) in [
+                (100.0, f64::from(from)),
+                (100.0 + takes / 2.0, halfway),
+                (100.0 + takes, f64::from(to)),
+            ] {
+                let looks = pose.facing_at(now).degrees();
+                let apart = (looks - degrees).rem_euclid(360.0);
+                assert!(
+                    apart.min(360.0 - apart) < 0.01,
+                    "{from} {to} {now}: {looks}"
+                );
+            }
+        }
+    }
+
     /// An NPC with as much to say as possible is busy for all of that, and while it turns.
     #[test]
     fn an_npc_that_turns_talks_for_longer_than_its_script() {

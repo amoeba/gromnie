@@ -14,6 +14,7 @@ use common::running::SPAWN;
 use common::scripts::{near, use_npc};
 use common::vendors::{SHOP, USED, event, greets_everyone};
 use common::*;
+use gromnie_server_core::npc_emotes::EmoteRecord;
 use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::world::UPKEEP_INTERVAL;
 
@@ -530,4 +531,27 @@ async fn an_npc_that_is_still_busy_does_not_say_the_rest_at_once() {
     test.server.set_back(1200);
     let left = ari.conn.wakes_in().unwrap().as_secs_f64();
     assert!((left - 1201.09).abs() < 0.02, "{left}");
+}
+
+/// Then it always turns and speaks, and makes no gestures, as without any.
+#[tokio::test]
+async fn a_vendor_whose_gestures_make_no_sense_still_greets_everyone() {
+    let changes: [fn(&mut EmoteRecord); 2] = [
+        |emote| emote.percent = 2.0,
+        |emote| emote.amount = Command::Cheer as u32,
+    ];
+    for change in changes {
+        let mut renald = looking_away(RENALD);
+        change(renald.emotes.last_mut().unwrap());
+        let (test, mut ari) = enter(vec![renald.clone()]).await;
+        assert!(ari.log().contains("UNUSABLE_EMOTES"), "{}", ari.log());
+        for _ in 0..30 {
+            let heard = after(&test, &mut ari, use_npc(&renald), 2200).await;
+            assert_eq!(heard[..2], [(0, Done), (0, Shop)]);
+            assert_eq!(heard[2], (0, Turns(test.ari)));
+            assert!(matches!(heard[3..], [(_, Says(_))]), "{heard:?}");
+            // It turns back.
+            after(&test, &mut ari, loaded(), 7000).await;
+        }
+    }
 }

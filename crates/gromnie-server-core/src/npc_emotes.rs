@@ -547,9 +547,16 @@ pub(crate) fn reactions(
 /// Which quest a set is about, or empty.
 type Set = (EmoteCategory, u32, &'static str);
 
-/// These emotes as a set. Each has the pause before it.
+/// These emotes as a set. Each has the pause before it. If the NPC turns first, that's step 0, and
+/// the others have the numbers from 1 on, as before NPCs turned. So rows that an operator changed
+/// stay right.
 fn set((category, item, quest): Set, emotes: Vec<(f32, EmoteRecord)>) -> Vec<EmoteRecord> {
-    let emotes = (1..).zip(emotes);
+    let turn = EmoteType::TurnToTargetEmoteType as u32;
+    let turns = emotes
+        .first()
+        .is_some_and(|(_, emote)| emote.action == turn);
+    let first = if turns { 0 } else { 1 };
+    let emotes = (first..).zip(emotes);
     let emotes = emotes.map(|(step, (delay, emote))| EmoteRecord {
         category: category.clone() as u32,
         item,

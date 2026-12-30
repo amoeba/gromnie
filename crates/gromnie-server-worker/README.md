@@ -529,9 +529,10 @@ in asheron-rs. These categories work so far:
 
 And these actions:
 
-- 12: turn to the player. The next step waits until it looks there.
-- 5: make the gesture `amount`, the number of a `Command` in asheron-rs: 135 for a wave, 125 for a bow, 134
-  for a shrug or 131 for a nod.
+- 12: turn to the player. The next step waits until it looks there. In the rows that come with the
+  server, this is step 0.
+- 5: make the gesture `amount`. Only four work: 135 for a wave, 125 for a bow, 134 for a shrug and 131 for a
+  nod. These are numbers of `Command` in asheron-rs.
 - 10: say `text` to the player.
 - 18: show `text` as a message of the server, or 68, as a pop-up.
 - 62: give `amount` experience.

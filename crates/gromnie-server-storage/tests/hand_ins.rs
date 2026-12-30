@@ -514,7 +514,7 @@ async fn the_operator_decides_what_npcs_want() {
     let npcs = dir.open().npcs().await.unwrap();
     let emotes = |id| &npcs.iter().find(|npc| npc.id == id).unwrap().emotes;
     let mut expected = flinrala.emotes;
-    expected[0].text = "It's mine.".into();
+    expected[1].text = "It's mine.".into();
     assert_eq!(*emotes(flinrala.id), expected);
     let theirs = emotes(greeter.id).iter();
     let theirs = theirs.map(|emote| (emote.step, emote.action, emote.delay, emote.amount));
@@ -522,6 +522,29 @@ async fn the_operator_decides_what_npcs_want() {
         theirs.collect::<Vec<_>>(),
         [(1, 10, 0.0, 0), (2, 62, 0.5, 5)]
     );
+}
+
+/// Databases from before NPCs turned have no rows for that. What the operator kept there, with the
+/// steps that it had then, still comes at the same place, and nothing comes twice.
+#[tokio::test]
+async fn npcs_that_turn_now_still_do_what_the_operator_decided() {
+    let dir = TempDir::new("turns");
+    drop(dir.open());
+    let world = dir.database("world.db");
+    let run = |sql: &str| world.execute(sql, []).unwrap();
+    assert!(run("DELETE FROM npc_emotes WHERE action = 12") > 10);
+    let kept = "UPDATE npc_emotes SET temporary = 0,";
+    // Flinrala's reward, and what Buckminster asks first
+    let reward = "npc = 5033 AND item = 5027 AND step = 4 AND action = 62";
+    assert_eq!(run(&format!("{kept} amount = 7 WHERE {reward}")), 1);
+    let asks = "npc = 44891 AND category = 7 AND step = 1 AND action = 21";
+    assert_eq!(run(&format!("{kept} delay = 0.0 WHERE {asks}")), 1);
+    let mut expected = temporary();
+    expected.sort_by_key(|npc| npc.id);
+    let mut emotes = expected.iter_mut().flat_map(|npc| &mut npc.emotes);
+    let reward = emotes.find(|emote| (emote.item, emote.action) == (AXE, 62));
+    reward.unwrap().amount = 7;
+    assert_eq!(dir.open().npcs().await.unwrap(), expected);
 }
 
 /// Whether someone can do a quest is up to the operator, and so is what NPCs give.
