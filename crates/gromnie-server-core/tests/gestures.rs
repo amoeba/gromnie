@@ -297,7 +297,8 @@ async fn vendors_turn_to_customers_and_back() {
     let mut made = [0; 5];
     let mut pauses = Vec::new();
     for _ in 0..200 {
-        let heard = after(&test, &mut ari, use_npc(&renald), 7000).await;
+        // It has turned back by then.
+        let heard = after(&test, &mut ari, use_npc(&renald), 8500).await;
         let (Some((back, TurnsBack(heading))), heard) = (heard.last(), &heard) else {
             panic!("{heard:?}");
         };
@@ -432,7 +433,7 @@ async fn a_vendor_that_ignores_someone_goes_on_looking_at_the_last_customer() {
     for _ in 0..200 {
         let first = after(&test, &mut ari, use_npc(&renald), 3000).await;
         bo.pushed();
-        let second = after(&test, &mut bo, use_npc(&renald), 7000).await;
+        let second = after(&test, &mut bo, use_npc(&renald), 8500).await;
         ari.pushed();
         let has_turned = |seen: &[(u64, Seen)], player| seen.contains(&(0, Turns(player)));
         if has_turned(&second, id) {
@@ -448,4 +449,26 @@ async fn a_vendor_that_ignores_someone_goes_on_looking_at_the_last_customer() {
     }
     // The chance is 16%.
     assert!(ignored > 0);
+}
+
+/// It goes on to the second one from where it looks by then, and both hear it.
+#[tokio::test]
+async fn a_vendor_speaks_to_everyone_who_uses_it_while_it_turns() {
+    let renald = greets_everyone(looking_away(RENALD));
+    let (test, mut ari) = enter(vec![renald.clone()]).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    let first = after(&test, &mut ari, use_npc(&renald), 1000).await;
+    assert!(!first.iter().any(|(_, it)| matches!(it, Says(_))));
+    let second = after(&test, &mut bo, use_npc(&renald), 1500).await;
+    let time = |seen: &[(u64, Seen)]| {
+        let mut said = seen.iter().filter(|(_, it)| matches!(it, Says(_)));
+        said.next().unwrap().0
+    };
+    // They stand in the same place.
+    assert!(time(&second).abs_diff(1094) <= 30, "{second:?}");
+    let first = after(&test, &mut ari, loaded(), 0).await;
+    assert!(first.iter().any(|(_, it)| matches!(it, Says(_))));
+    assert!(first.contains(&(0, Turns(id))), "{first:?}");
 }

@@ -22,7 +22,7 @@ use common::allegiance::events;
 use common::examining::examine;
 use common::items::*;
 use common::running::run;
-use common::vendors::{SHOP, SOUND, USED, buy_from, event, greets_everyone, refused, vendor};
+use common::vendors::{SHOP, SOUND, USED, buy_from, event, refused, vendor};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::{MAX_PACK_ITEMS, NewItem};
@@ -73,7 +73,9 @@ fn cindrue() -> NpcRecord {
     if let Some(shop) = &mut cindrue.shop {
         shop.goods = vec![EVAPORATE, EXTINGUISH, CLEANSE, LEAD_SCARAB];
     }
-    greets_everyone(cindrue)
+    // Only services matter here, so she greets everyone and makes no gestures.
+    cindrue.emotes = Vec::new();
+    cindrue
 }
 
 #[derive(Clone, Debug, PartialEq)]

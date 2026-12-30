@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use super::casting::TURNING_SPEED;
 use super::fights::{Fight, is_due, since};
 use super::foes::SMALLEST_TURN;
 use super::{Presence, State};
@@ -145,20 +144,18 @@ impl State {
             self.turn_back_after(&npc, stood);
             return;
         };
-        let angle = self.state_of_npc(&npc).position.angle_to(&there);
-        let turns = angle >= SMALLEST_TURN;
-        server.stage = Stage::Turning(at + if turns { angle / TURNING_SPEED } else { 0.0 });
+        // It can look there already, or be on its way.
+        let looks = self.state_of_npc(&npc).position;
+        let takes = if looks.angle_to(&there) < SMALLEST_TURN {
+            self.turns_for(vendor, at)
+        } else {
+            let (state, takes) = self.npc_turns(at, &npc, looks.facing(&there));
+            let by = vendor;
+            self.show_fight(&npc.position, None, &Fight::Turn { by, state, target });
+            takes
+        };
+        server.stage = Stage::Turning(at + takes);
         self.services.0.insert(vendor, server);
-        if turns {
-            // Clients turn it from where it looked before.
-            let turn = Fight::Turn {
-                by: vendor,
-                state: self.npc_moves(&npc, None),
-                target,
-            };
-            self.show_fight(&npc.position, None, &turn);
-            self.npc_faces(&npc, &there);
-        }
     }
 
     fn cast_service(&mut self, vendor: u32, at: f64) {
@@ -294,12 +291,10 @@ impl Presence {
         // So that it isn't too late for what was due before.
         state.go_on_with_vendor(npc.id, now);
         state.attentive.forget(npc.id);
-        // It can still be on its way to look at a customer.
-        let looks = now + state.turns_for(npc.id, now);
         let server = state.services.0.entry(npc.id).or_insert_with(|| Server {
             npc: npc.clone(),
             orders: VecDeque::new(),
-            stage: Stage::Resting(looks, looks),
+            stage: Stage::Resting(now, now),
         });
         let orders = spells.into_iter().map(|spell| Order {
             buyer: self.character,
@@ -754,7 +749,8 @@ mod tests {
         assert_eq!(world.lock().sessions[&1].services.len(), 1);
         player.keep_services(now, now + 5.0, first);
         assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(..))));
-        assert_eq!(player.next_service(now), Some(5.0));
+        let next = player.next_service(now).unwrap();
+        assert!((next - 5.0).abs() < 1e-6, "{next}");
         assert!(player.take_services(now + 4.9).is_empty());
         let taken = player.take_services(now + 5.0);
         assert_eq!(taken.len(), 2);

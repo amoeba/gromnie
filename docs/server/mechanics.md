@@ -646,7 +646,8 @@ All of this is from the captures, where players used our vendors 420 times, and 
 near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around stay out.
 
 - **Turning:** an NPC turns to the player at 1.5 radians per second, so halfway around takes about 2 seconds.
-  What it says or does next waits until it looks there, and it's busy meanwhile.
+  What it says or does next waits until it looks there. It's busy meanwhile, except for vendors. If it still
+  turns, to someone else or back, it goes on from where it looks by then.
 - **Who turns when used:** vendors most of the time, see below, Flinrala, Buckminster, the Royal Guard and Aun Akuarea. Alcott only
   does for those who come back. Pathwarden Thorolf never does.
 - **Who turns when given something:** everyone who takes something: Flinrala, Pathwarden Thorolf and
@@ -658,6 +659,10 @@ near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around st
   always turn and speak, and make no gestures. The chances are from ACE World, and agree with the captures. Jeeves
   only bows, one time in eight, which is from ACE World alone, as no capture shows him. Orla the
   Greeter, whom we made up, always turns and speaks, and makes no gestures.
+- **Several customers:** anyone can use a vendor while it turns or speaks to someone else. It turns to whoever
+  used it last, and each of them hears the greeting, and sees the gesture, when it would have looked at them. A vendor
+  with a service to do, for whomever, still shows its goods and speaks, but neither turns to others nor makes gestures
+  until it's done with all of them. No capture shows either case, so that's our choice.
 - **Turning back:** 2 to 4 seconds after the last thing they did, vendors look again where they did at first. The
   others go on looking at the last player.
 

@@ -521,8 +521,8 @@ in asheron-rs. These categories work so far:
 - 6: it gets the `item`.
 - 2: a player uses it, and it's a vendor. Each row has a chance, `percent`, where 1 is always. With
   action 12, that's how often it turns to the player and says its `greeting`, which it always does without
-  such a row. With action 5, it's a gesture, and the vendor makes one of them at most. Together, these can't
-  have more than 1. `delay` doesn't count.
+  such a row. With action 5, it's a gesture, and the vendor makes one of them at most. The gestures can't
+  have more than 1 together; the greeting doesn't count for that. `delay` doesn't count.
 - 7: a player uses it. Without any rows for that, it says its `greeting`.
 - 12 and 13: what it does after it asked about the `quest`. 12 is for players who
   can't do that now, as they did it already, and 13 for all others.

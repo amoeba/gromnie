@@ -72,13 +72,14 @@ impl Npcs {
 /// How an NPC stands, if it ever moved.
 #[derive(Clone, Copy, Debug)]
 struct Pose {
-    /// Where it was put, but facing the way that it does now.
+    /// Where it was put, but facing the way that it does now, or will once it has turned.
     position: Position,
     /// How often it moved, and how often clients were told where it is.
     motions: u16,
     positions: u16,
-    /// When it looks there, if it still turns.
+    /// When it looks there, if it still turns, and whether it turns to the right.
     turns_until: f64,
+    turns_right: bool,
 }
 
 impl Pose {
@@ -88,7 +89,41 @@ impl Pose {
             motions: 0,
             positions: 0,
             turns_until: 0.0,
+            turns_right: false,
         }
+    }
+
+    /// How many seconds it still takes until it looks where it turns to.
+    fn turns_for(&self, now: f64) -> f64 {
+        let left = self.turns_until - now;
+        // If the clock went back a lot, it doesn't count anymore.
+        if (0.0..LONGEST_TURN + 1.0).contains(&left) {
+            left
+        } else {
+            0.0
+        }
+    }
+
+    /// Have it turn at this time, from one way to another. Returns how many seconds that takes.
+    fn turn(&mut self, at: f64, from: Position, to: Position) -> f64 {
+        let right = (to.degrees() - from.degrees()).rem_euclid(360.0);
+        self.turns_right = right <= 180.0;
+        let angle = right.min(360.0 - right).to_radians();
+        let takes = if angle < SMALLEST_TURN {
+            0.0
+        } else {
+            angle / TURNING_SPEED
+        };
+        self.position = to;
+        self.turns_until = at + takes;
+        takes
+    }
+
+    /// Where it is, and which way it looks at this time.
+    fn facing_at(&self, at: f64) -> Position {
+        let left = (self.turns_for(at) * TURNING_SPEED).to_degrees();
+        self.position
+            .turned(if self.turns_right { -left } else { left })
     }
 }
 
@@ -221,28 +256,35 @@ impl State {
     }
 
     /// Have an NPC start with another motion, facing someone at `there` if that's given. Clients also
-    /// hear where it is.
+    /// hear where it is. If it still turned, they show it at the end of that now.
     pub(super) fn npc_moves(&mut self, npc: &Npc, there: Option<&Position>) -> Snapshot {
         let pose = self.poses.0.entry(npc.id).or_insert_with(|| Pose::of(npc));
         if let Some(there) = there {
             pose.position = pose.position.facing(there);
         }
+        pose.turns_until = 0.0;
         pose.motions = pose.motions.wrapping_add(1);
         pose.positions = pose.positions.wrapping_add(1);
         self.poses.state_of(npc)
     }
 
-    /// An NPC turns to someone at `there`, which clients were told already.
-    pub(super) fn npc_faces(&mut self, npc: &Npc, there: &Position) {
+    /// Have an NPC turn at this time, to look like this. Returns how it stands when it begins, which
+    /// is where clients turn it from, and how many seconds it takes.
+    pub(super) fn npc_turns(&mut self, at: f64, npc: &Npc, to: Position) -> (Snapshot, f64) {
         let pose = self.poses.0.entry(npc.id).or_insert_with(|| Pose::of(npc));
-        pose.position = pose.position.facing(there);
+        let from = pose.facing_at(at);
+        pose.position = from;
+        let state = self.npc_moves(npc, None);
+        let pose = self.poses.0.get_mut(&npc.id);
+        (state, pose.map_or(0.0, |pose| pose.turn(at, from, to)))
     }
 
     /// How many seconds it still takes until this NPC looks where it turns to.
     pub(super) fn turns_for(&self, npc: u32, now: f64) -> f64 {
-        let left = self.poses.0.get(&npc).map(|pose| pose.turns_until - now);
-        left.filter(|left| (0.0..=LONGEST_TURN).contains(left))
-            .unwrap_or(0.0)
+        self.poses
+            .0
+            .get(&npc)
+            .map_or(0.0, |pose| pose.turns_for(now))
     }
 
     /// The player's character has the attention of this NPC. Returns how long it takes until it
@@ -256,8 +298,8 @@ impl State {
         if self.is_serving(npc.id) {
             return 0.0;
         }
-        // Clients turn it from where it looked before.
-        let state = self.npc_moves(npc, None);
+        let to = self.state_of_npc(npc).position.facing(&there);
+        let (state, takes) = self.npc_turns(at, npc, to);
         let is_vendor = npc.shop.is_some();
         self.show_fight(
             &npc.position,
@@ -275,14 +317,6 @@ impl State {
                 },
             },
         );
-        // It can still be on its way to look at someone else.
-        let left = self.turns_for(npc.id, at);
-        let pose = self.poses.0.entry(npc.id).or_insert_with(|| Pose::of(npc));
-        let angle = Some(pose.position.angle_to(&there)).filter(|angle| *angle >= SMALLEST_TURN);
-        let turn = angle.unwrap_or(0.0) / TURNING_SPEED;
-        let takes = (left + turn).min(LONGEST_TURN);
-        pose.position = pose.position.facing(&there);
-        pose.turns_until = at + takes;
         if let Some(Some(until)) = self.talking.get_mut(&npc.id) {
             *until += takes;
         }
@@ -306,12 +340,10 @@ impl State {
         let done = attentive.extract_if(.., |_, (_, at)| is_due(*at, now));
         let done: Vec<Arc<Npc>> = done.map(|(_, (npc, _))| npc).collect();
         for npc in done {
-            if let Some(pose) = self.poses.0.get_mut(&npc.id) {
-                pose.position = npc.position;
-            }
+            let (state, _) = self.npc_turns(now, &npc, npc.position);
             let turned = Fight::Turned {
                 monster: npc.id,
-                state: self.npc_moves(&npc, None),
+                state,
                 degrees: npc.position.degrees() as f32,
             };
             self.show_fight(&npc.position, None, &turned);
@@ -475,12 +507,109 @@ impl Presence {
 
 #[cfg(test)]
 mod tests {
+    use asheron_rs::enums::ItemType;
+
     use super::*;
     use crate::appearance::CharacterSetup;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::npcs::{NpcRecord, temporary};
+    use crate::spells::SpellRecord;
     use crate::store::Played;
+    use crate::vendors::Shop;
+
+    fn enter(world: &Arc<World>, id: u32) -> Presence {
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+        let setup = CharacterSetup::default();
+        let account = id.to_string();
+        let mut player = world.enter(0.0, fellow, setup, account, stats, Played::default());
+        player.finish_loading(0.0);
+        player.look(0.0);
+        player
+    }
+
+    /// Someone who sells things, looks to the north, and stands 2 meters to the north of where
+    /// players arrive.
+    fn vendor() -> Arc<Npc> {
+        let [x, y, z] = Position::HOLTBURG.origin;
+        let [vendor, ..] = temporary();
+        let vendor = NpcRecord {
+            cell: Position::HOLTBURG.cell,
+            x,
+            y: y + 2.0,
+            z,
+            qw: 1.0,
+            qz: 0.0,
+            ..vendor
+        };
+        let mut vendor = vendor.npc().unwrap();
+        vendor.shop = Some(Shop {
+            kinds: ItemType::FOOD,
+            min_value: 0,
+            max_value: 100,
+            buy_rate: 1.0,
+            sell_rate: 1.0,
+            goods: Vec::new(),
+        });
+        Arc::new(vendor)
+    }
+
+    /// Whether it still turns to a customer or back, it goes on from where it looks by then.
+    #[test]
+    fn an_npc_that_still_turns_goes_on_from_there() {
+        let halfway = LONGEST_TURN;
+        for turns_back in [false, true] {
+            for is_north in [false, true] {
+                for orders in [false, true] {
+                    let world = Arc::new(World::new());
+                    let vendor = vendor();
+                    let (south, other) = (enter(&world, 1), enter(&world, 2));
+                    if is_north {
+                        let [x, y, z] = Position::HOLTBURG.origin;
+                        let there = Position {
+                            origin: [x, y + 4.0, z],
+                            ..Position::HOLTBURG
+                        };
+                        let mut state = world.lock();
+                        state
+                            .sessions
+                            .get_mut(&2)
+                            .unwrap()
+                            .body
+                            .teleport(0.0, there);
+                    }
+                    let takes = south.turn_npc(0.0, &vendor);
+                    assert!((takes - halfway).abs() < 0.001, "{takes}");
+                    let mut now = 1.0;
+                    if turns_back {
+                        let back = world.lock().attentive.turns_back(vendor.id).unwrap();
+                        world.expire(back);
+                        now += back;
+                    }
+                    let left = if orders {
+                        let customer = other.customer().unwrap();
+                        let spells = vec![SpellRecord::default()];
+                        other.order_services(now, &vendor, customer, spells);
+                        world.lock().turns_for(vendor.id, now)
+                    } else {
+                        other.turn_npc(now, &vendor)
+                    };
+                    let expected = if is_north == turns_back {
+                        halfway - 1.0
+                    } else {
+                        1.0
+                    };
+                    let case = format!("{turns_back} {is_north} {orders}: {left}");
+                    assert!((left - expected).abs() < 0.001, "{case}");
+                    if orders {
+                        let casts = other.next_service(now).unwrap();
+                        assert!((casts - expected).abs() < 0.001, "{case}: {casts}");
+                    }
+                }
+            }
+        }
+    }
 
     /// An NPC with as much to say as possible is busy for all of that, and while it turns.
     #[test]
