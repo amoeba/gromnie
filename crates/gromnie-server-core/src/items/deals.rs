@@ -258,9 +258,7 @@ impl Inventory {
             }
             taken.push(item);
         }
-        let gifts = gifts.iter();
-        let gifts = gifts.map(|gift| (gift.definition.clone(), gift.amount.into()));
-        self.exchange(taken, &gifts.collect::<Vec<_>>())
+        self.exchange_stacks(taken, gifts.to_vec())
     }
 
     /// Use an item once that's used up bit by bit. After the last time, it's gone.

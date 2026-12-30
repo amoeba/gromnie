@@ -11,6 +11,7 @@ use gromnie_server_core::hand_ins::{self, HandIn};
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::inscriptions::Inscription;
 use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::own::{Own, Values};
 use gromnie_server_core::items::{NewItem, Stack};
 use gromnie_server_core::npc_emotes::EmoteRecord;
 use gromnie_server_core::npcs::temporary;
@@ -146,6 +147,37 @@ async fn stores_agree_about_handing_in_items() {
             assert!(store.hand_in(ari, &next).await.unwrap().is_some());
             assert_eq!(state(store, ari).await, (left, experience));
         }
+    }
+}
+
+/// Such as a full bag of salvage from a Pathwarden
+#[tokio::test]
+async fn a_gift_keeps_values_of_its_own() {
+    let granite = 33620;
+    let values = Values {
+        material: Some(67),
+        workmanship: Some(50),
+        items: Some(10),
+        ..Values::default()
+    };
+    for store in stores() {
+        let store = store.as_ref();
+        let ari = add(store, "Ari", 1).await;
+        let definitions = store.item_definitions(&[granite]).await.unwrap();
+        let definition = &by_class(definitions)[&granite];
+        let bag = Stack::with_own(definition, 1, None, Own::new(values.clone())).unwrap();
+        let mut hand_in = plan(store, ari, APPLE).await;
+        let records = store.list_items(ari).await.unwrap();
+        let apple = records.iter().find(|item| item.class == APPLE).unwrap().id;
+        let definitions = store.item_definitions(&[AXE, APPLE]).await.unwrap();
+        let (inventory, _) = Inventory::new(records, &by_class(definitions));
+        hand_in.deal = inventory.hand_in(Some(apple), &[bag]).unwrap().deal;
+        let moved = store.hand_in(ari, &hand_in).await.unwrap().unwrap();
+        let items = store.list_items(ari).await.unwrap();
+        let given = items.iter().find(|item| item.id == moved.new_ids[0]);
+        let given = given.map(|item| (item.class, item.uses, item.own.as_deref()));
+        let own = "material=67;workmanship=50;items=10";
+        assert_eq!(given, Some((granite, None, Some(own))));
     }
 }
 

@@ -33,9 +33,11 @@ use crate::experience::experience_to_next_level;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
 use crate::items::{
-    Definition, MUDSLINGER_TOKEN, PATHWARDEN_KEY, PATHWARDEN_TOKEN, Stack, TASTY_PUDDING,
+    Definition, MUDSLINGER_TOKEN, Own, PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY,
+    PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN, Stack, TASTY_PUDDING,
 };
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
+use crate::salvage::{FULL_GRANITE_BAG, FULL_STEEL_BAG, values_of_full_bag};
 use crate::stamps::{
     BARTENDER_QUEST, LIFESTONE_QUEST, MUKKIR_COUNTER, MUKKIR_QUEST, PATHWARDEN_QUEST, Quest,
     SLUDGE_LORD_COUNTER, SLUDGE_LORD_QUEST, SLUDGE_LORD_TOTAL, Stamp, TOKEN_QUEST,
@@ -304,8 +306,15 @@ impl EmoteRecord {
             EmoteType::PopUpEmoteType => Action::PopUp(text()?),
             EmoteType::AwardNoShareXPEmoteType => Action::Experience(self.amount),
             EmoteType::GiveEmoteType => {
-                let definition = (**definitions.get(&self.gift)?).clone();
-                Action::Give(Stack::new(definition, self.amount)?)
+                let definition = definitions.get(&self.gift)?;
+                let gift = Stack::new((**definition).clone(), self.amount)?;
+                Action::Give(match values_of_full_bag(self.gift) {
+                    Some(values) => {
+                        let own = Some(Own::new(values)?);
+                        Stack::with_own(definition, self.amount, None, own)?
+                    }
+                    None => gift,
+                })
             }
             EmoteType::AddContractEmoteType => {
                 Action::Contract(contracts.get(&self.amount)?.clone())
@@ -778,9 +787,11 @@ const MET_WITH_TOKEN: &str = "PathwardenFound1111@TokenTurnIn";
 const SENT_WITH_TOKEN: &str = "BartenderFound1111@TokenTurnIn";
 
 /// Those of Pathwarden Thorolf. In the captures, 13 players sent by Buckminster used him,
-/// and 13 others, and 24 gave him their token.
+/// and 13 others, and 24 gave him their token. He gave a full bag of granite 6 times and one of
+/// steel 10 times. Which armor each is for, and what he says about the sollerets, is from ACE
+/// World. The captures agree for the helm and the gauntlets.
 ///
-/// TODO: He also took back armor from his chest, for salvage or the key to another chest.
+/// TODO: He also took back the other armor and the robe, for the key to another chest.
 pub(crate) fn thorolf() -> Vec<EmoteRecord> {
     let chat = || {
         pop_up(
@@ -844,7 +855,26 @@ pub(crate) fn thorolf() -> Vec<EmoteRecord> {
     ]);
     let see_buckminster = tell("Don't forget to visit Buckminster in the tavern at 42.2N 33.7E.");
     let given = (EmoteCategory::GiveEmoteCategory, PATHWARDEN_TOKEN, "");
+    let swap = |armor, found: &str, bag, material: &str, what: &str| {
+        let line = format!(
+            "{found} already, have you?  Well done.  I'll take that back from you.  In exchange, I'll give you a bag of high quality {material}, which ought to be useful to you when you start tinkering your {what}.",
+        );
+        set(
+            (EmoteCategory::GiveEmoteCategory, armor, ""),
+            vec![(0.0, tell(&line)), (0.0, gift(bag, 1))],
+        )
+    };
+    let for_steel = |armor, found| swap(armor, found, FULL_STEEL_BAG, "Steel", "armor");
     all_of([
+        for_steel(PATHWARDEN_SOLLERETS, "Found better footwear"),
+        for_steel(PATHWARDEN_GAUNTLETS, "Found better gloves"),
+        swap(
+            PATHWARDEN_HELM,
+            "Found a better helmet",
+            FULL_GRANITE_BAG,
+            "Granite",
+            "weapons",
+        ),
         set(USED, vec![(0.0, ask(TOKEN_QUEST))]),
         set(done(TOKEN_QUEST), vec![(0.0, hope)]),
         set(open(TOKEN_QUEST), vec![(0.0, ask(PATHWARDEN_QUEST))]),
@@ -1148,7 +1178,15 @@ mod tests {
         for (emotes, wants) in [
             (alcott(), &[][..]),
             (buckminster(), &[]),
-            (thorolf(), &[PATHWARDEN_TOKEN]),
+            (
+                thorolf(),
+                &[
+                    PATHWARDEN_SOLLERETS,
+                    PATHWARDEN_GAUNTLETS,
+                    PATHWARDEN_HELM,
+                    PATHWARDEN_TOKEN,
+                ],
+            ),
             (royal_guard(), &[]),
             (aun_akuarea(), &[MUDSLINGER_TOKEN]),
         ] {

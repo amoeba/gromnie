@@ -8,18 +8,22 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    Command, GameAction, GameEvent, PropertyBool, PropertyInt, PropertyString, S2CMessage, Sound,
-    WeenieError,
+    Command, GameAction, GameEvent, PropertyBool, PropertyInt, PropertyString, S2CMessage, SkillId,
+    Sound, WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use common::allegiance::events;
 use common::contracts::*;
-use common::examining::event;
+use common::examining::{appraise, event};
 use common::items::*;
 use common::scripts::*;
 use common::*;
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::fixtures::{FixtureRecord, temporary};
+use gromnie_server_core::items::NewItem;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::skills;
 use gromnie_server_core::store::{MemoryStore, Store};
 
 const ALCOTT: &str = "Alcott";
@@ -34,6 +38,33 @@ const CONTENTS: [u32; 8] = [33597, 33601, 33605, 33606, 33607, 4616, 40439, 4151
 
 const WELCOME: &str = "Welcome to Dereth!  I can see by this token that you are newly arrived from our home on Ispar.  We, the Pathwardens, are dedicated to helping all new arrivals with their starting equipment. Take this key. It can be used to open this chest you see behind me. The chest contains a full suit of armor that should help you until you can outfit yourself with quest equipment or treasure. Be warned, however, the chest will only open for you once, and it will re-lock upon closing, so make sure you take everything you want from the chest at once.  You should have at least seven empty spaces in your inventory when you use the key.";
 const OUTGROWN: &str = "Once you have outgrown a piece of Pathwarden armor, you can bring it back to me to receive some other useful items.";
+
+const HELM: u32 = 33607;
+/// What Thorolf takes back, what it's called, what he says then, and what he gives. The line for
+/// the sollerets is from ACE World, and the others are captured.
+const TRADES: [(u32, &str, &str, u32, &str); 3] = [
+    (
+        HELM,
+        "Pathwarden Helm",
+        "Found a better helmet already, have you?  Well done.  I'll take that back from you.  In exchange, I'll give you a bag of high quality Granite, which ought to be useful to you when you start tinkering your weapons.",
+        33620,
+        "Granite Salvage",
+    ),
+    (
+        33606,
+        "Pathwarden Gauntlets",
+        "Found better gloves already, have you?  Well done.  I'll take that back from you.  In exchange, I'll give you a bag of high quality Steel, which ought to be useful to you when you start tinkering your armor.",
+        33621,
+        "Steel Salvage",
+    ),
+    (
+        33605,
+        "Pathwarden Sollerets",
+        "Found better footwear already, have you?  Well done.  I'll take that back from you.  In exchange, I'll give you a bag of high quality Steel, which ought to be useful to you when you start tinkering your armor.",
+        33621,
+        "Steel Salvage",
+    ),
+];
 
 fn says(npc: &NpcRecord, text: &str) -> Told {
     Told::Says(npc.id, text.into())
@@ -173,6 +204,86 @@ async fn thorolf_takes_the_token_of_those_who_were_sent_to_him() {
         assert_eq!(test.times("PathwardenFound1111").await, 1);
         assert_eq!(test.times("PathwardenComplete").await, 1);
     }
+}
+
+/// The messages and their order are those of two captured helms.
+#[tokio::test]
+async fn thorolf_takes_back_armor_for_full_bags_of_salvage() {
+    let thorolf = near(THOROLF);
+    let test = Test::with_npcs(vec![thorolf.clone()]).await;
+    for (class, name, line, bag_class, bag_name) in TRADES {
+        let item = test.fill(&[NewItem::new(class, 1)]).await[0];
+        let mut ari = test.play().await;
+        let bag = item + 1;
+        assert_eq!(
+            tell(&mut ari, give(thorolf.id, item, 1)).await,
+            [
+                Told::Burden(0),
+                Told::Contains(item, thorolf.id, 0),
+                text(&format!("You give Pathwarden Thorolf {name}.")),
+                Told::Gone(item),
+                says(&thorolf, line),
+                Told::Burden(100),
+                text(&format!("Pathwarden Thorolf gives you {bag_name}.")),
+                Told::Hears(test.ari, Sound::ReceiveItem),
+                Told::New(bag, test.ari, 1),
+            ]
+        );
+        assert_eq!(test.classes().await, [bag_class]);
+        let bag = appraise(&mut ari, bag).await.int_properties.unwrap().table;
+        assert_eq!(bag[&PropertyInt::ItemWorkmanship], 50);
+        assert_eq!(bag[&PropertyInt::NumItemsInMaterial], 10);
+        ari.log_off().await;
+    }
+}
+
+/// He does that every time, as in ACE World.
+#[tokio::test]
+async fn granite_from_thorolf_improves_a_weapon() {
+    let thorolf = near(THOROLF);
+    let test = Test::with_npcs(vec![thorolf.clone()]).await;
+    let mut stats = CharacterStats::new();
+    for attribute in &mut stats.attributes {
+        attribute.innate = 1000;
+    }
+    let skill = skills::info(SkillId::WeaponTinkering as u32).unwrap();
+    stats.train_skill(skill, skill.training_cost, 1).unwrap();
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let axe = Values {
+        workmanship: Some(5),
+        ..Values::default()
+    };
+    let helm = NewItem::new(HELM, 1);
+    let items = [special(31769, axe), helm.clone(), helm];
+    let ids = test.fill(&items).await;
+    let mut ari = test.play().await;
+    for (helm, variance) in [(ids[1], 0.744), (ids[2], 0.5952)] {
+        let told = tell(&mut ari, give(thorolf.id, helm, 1)).await;
+        let Some(Told::New(bag, ..)) = told.last() else {
+            panic!("{told:?}");
+        };
+        ari.send(use_key(*bag, ids[0])).await;
+        ari.wake().await;
+        let weapon = appraise(&mut ari, ids[0]).await.weapon_profile.unwrap();
+        assert!((weapon.variance - variance).abs() < 1e-6, "{weapon:?}");
+    }
+    assert_eq!(test.classes().await, [31769]);
+}
+
+/// Those that he gave the key to another chest for in retail. That's left out.
+#[tokio::test]
+async fn thorolf_does_not_take_the_other_armor_or_the_robe() {
+    let thorolf = near(THOROLF);
+    let test = Test::with_npcs(vec![thorolf.clone()]).await;
+    let classes = [33597, 33601, 40439];
+    let ids = test.fill(&classes.map(|it| NewItem::new(it, 1))).await;
+    let mut ari = test.play().await;
+    for id in ids {
+        let told = tell(&mut ari, give(thorolf.id, id, 1)).await;
+        let refused = Told::Refused(id, WeenieError::TradeAiDoesntWant);
+        assert!(told.contains(&refused), "{told:?}");
+    }
+    assert_eq!(test.classes().await, classes);
 }
 
 /// Players can't sell or give their place at the chest to others.

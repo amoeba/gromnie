@@ -28,7 +28,7 @@ pub mod store;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{DamageType, EquipMask, ItemType, ParentLocation, Placement};
+use asheron_rs::enums::{DamageType, EquipMask, ItemType, MaterialType, ParentLocation, Placement};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
 use enchanted::Enchanted;
@@ -151,6 +151,10 @@ pub(crate) const PATHWARDEN_KEY: u32 = 33608;
 /// What Aun Akuarea gives.
 pub(crate) const MUDSLINGER_TOKEN: u32 = 27273;
 pub(crate) const TASTY_PUDDING: u32 = 27260;
+/// What Pathwarden Thorolf takes back.
+pub(crate) const PATHWARDEN_SOLLERETS: u32 = 33605;
+pub(crate) const PATHWARDEN_GAUNTLETS: u32 = 33606;
+pub(crate) const PATHWARDEN_HELM: u32 = 33607;
 
 /// An item, or a stack of the same.
 #[derive(Clone, Debug, PartialEq)]
@@ -194,11 +198,31 @@ impl Stack {
         self.amount
     }
 
-    /// As in "You give Bo 1,500 Pyreals."
-    pub(crate) fn label(&self) -> String {
+    /// With the material, as the client writes it: "Reed Shark Hide Coat".
+    pub(crate) fn full_name(&self) -> String {
         let name = &self.definition.name;
-        if self.amount == 1 {
+        let Some(material) = self.own.as_ref().and_then(Own::material) else {
             return name.clone();
+        };
+        // The number is that of retail, but it wrote this one in another way.
+        if material == MaterialType::SmokeyQuartz {
+            return format!("Smoky Quartz {name}");
+        }
+        let mut full = String::new();
+        for letter in format!("{material:?}").chars() {
+            if letter.is_uppercase() && !full.is_empty() {
+                full.push(' ');
+            }
+            full.push(letter);
+        }
+        format!("{full} {name}")
+    }
+
+    /// As in "You give Bo 1,500 Pyreals." In the captures, everything with a material had that
+    /// in its name there. No stacks have one.
+    pub(crate) fn label(&self) -> String {
+        if self.amount == 1 {
+            return self.full_name();
         }
         let amount = grouped(self.amount.into());
         format!("{amount} {}", self.definition.plural())

@@ -27,6 +27,8 @@ const STEEL_BAG: u32 = 20993;
 const PINE_BAG: u32 = 20990;
 /// The full bag of granite that the Pathwardens gave.
 const GRANITE_BAG: u32 = 33620;
+/// The same with steel.
+const FULL_STEEL_BAG: u32 = 33621;
 const GIRTH: u32 = 415;
 const WAR_AXE: u32 = 31769;
 const LIGHT_CROSSBOW: u32 = 312;
@@ -74,13 +76,21 @@ fn clothes(class: u32) -> NewItem {
 
 /// As the Pathwardens gave it
 fn granite() -> NewItem {
+    full_bag(GRANITE_BAG, MaterialType::Granite)
+}
+
+fn full_steel() -> NewItem {
+    full_bag(FULL_STEEL_BAG, MaterialType::Steel)
+}
+
+fn full_bag(class: u32, material: MaterialType) -> NewItem {
     let values = Values {
-        material: Some(MaterialType::Granite as u32),
+        material: Some(material as u32),
         workmanship: Some(50),
         items: Some(10),
         ..Values::default()
     };
-    special(GRANITE_BAG, values)
+    special(class, values)
 }
 
 /// As a Drudge Skulker leaves it, whose damage variance is that of all War Axes
@@ -499,14 +509,41 @@ async fn pine_is_only_for_items_with_workmanship_and_a_value() {
     assert_eq!(test.has().await, before);
 }
 
-// What the client was told about such a bag that a Pathwarden gave someone. The IDs of the bag
-// and of its owner are replaced.
+// What the client was told about such bags that a Pathwarden gave someone. The IDs of the bags
+// and of their owners are replaced.
 const RETAIL_GRANITE: &str = "0100008011010101ef0bf00b000000900f891f009a020000011802001404000065000000140000202b000034810100020200000000000000000000000000000002000000187c2891070053616c76616765000000008054831e36000000401200000000000a00000008000800010100006400640001000100010000500000a0406400090043000000";
 
+const RETAIL_STEEL: &str = "0100008011010101ef0bf30b000000900f891f009a020000011802001404000065000000140000202b00003481010002020000000000000000000000000000000d000000187c2891070053616c76616765000000008055831936000000401200000000000a00000008000800060000006400640001000100010000500000a0406400090040000000";
+
 #[tokio::test]
-async fn a_bag_of_granite_is_as_in_retail() {
+async fn full_bags_are_as_in_retail() {
+    is_as_in_retail(
+        granite(),
+        RETAIL_GRANITE,
+        MaterialType::Granite,
+        "Apply this material to a treasure-generated weapon to improve the weapon's variance by 20%.",
+        "A bag of granite material salvaged from old items.",
+    )
+    .await;
+    is_as_in_retail(
+        full_steel(),
+        RETAIL_STEEL,
+        MaterialType::Steel,
+        "Apply this material to treasure-generated armor to increase the armor's armor level by 20. This material cannot be used on Covenant Armor.",
+        "A bag of steel material salvaged from old items.",
+    )
+    .await;
+}
+
+async fn is_as_in_retail(
+    bag: NewItem,
+    retail: &str,
+    material: MaterialType,
+    use_text: &str,
+    description: &str,
+) {
     let test = Test::new().await;
-    let bag = test.fill(&[granite()]).await[0];
+    let bag = test.fill(&[bag]).await[0];
     let mut ari = test.server.log_in("alice").await;
     let received = ari.enter(test.ari).await;
     let opcode = S2CMessage::ItemCreateObject as u32;
@@ -514,7 +551,7 @@ async fn a_bag_of_granite_is_as_in_retail() {
     let mut created = created.map(|(_, payload)| read::<ItemCreateObject>(payload));
     let created = created.find(|item| item.object_id.0 == bag).unwrap();
     let mut ours = created.weenie_description;
-    let retail = read::<ItemCreateObject>(&bytes(RETAIL_GRANITE)).weenie_description;
+    let retail = read::<ItemCreateObject>(&bytes(retail)).weenie_description;
     assert_eq!(retail.name, "Salvage");
     // Retail also said that there's one in the stack.
     ours.container_id = retail.container_id;
@@ -528,18 +565,12 @@ async fn a_bag_of_granite_is_as_in_retail() {
             (PropertyInt::EncumbranceVal, 100),
             (PropertyInt::Value, 10),
             (PropertyInt::ItemWorkmanship, 50),
-            (PropertyInt::MaterialType, MaterialType::Granite as i32),
+            (PropertyInt::MaterialType, material as i32),
             (PropertyInt::NumItemsInMaterial, 10),
         ],
         &[
-            (
-                PropertyString::Use,
-                "Apply this material to a treasure-generated weapon to improve the weapon's variance by 20%.",
-            ),
-            (
-                PropertyString::LongDesc,
-                "A bag of granite material salvaged from old items.",
-            ),
+            (PropertyString::Use, use_text),
+            (PropertyString::LongDesc, description),
         ],
     );
     assert_eq!(examine(&mut ari, bag).await, expected);
@@ -643,4 +674,15 @@ async fn granite_is_only_for_melee_weapons_with_workmanship() {
         );
     }
     assert_eq!(test.has().await, before);
+}
+
+#[tokio::test]
+async fn the_pathwardens_steel_makes_armor_stronger() {
+    let (test, mut ari, ids) = workshop(1000, &[full_steel(), girth(None)]).await;
+    let told = told(&tinker(&mut ari, ids[0], ids[1]).await);
+    let text = "Ari successfully applies the Steel Salvage (workmanship 5.00) to the Gold Chainmail Girth.";
+    assert!(told.contains(&Told::Crafted(text.into())), "{told:?}");
+    let armor = PropertyInt::ArmorLevel as u32;
+    assert_eq!(examine(&mut ari, ids[1]).await.ints[&armor], 150);
+    assert_eq!(test.has().await, [(ids[1], 1, 0)]);
 }

@@ -238,10 +238,8 @@ impl Connection {
             return Ok(outputs);
         };
         let one = Stack {
-            definition: stack.definition.clone(),
             amount: 1,
-            uses: None,
-            own: None,
+            ..stack.clone()
         };
         let offer = Offer {
             inventory,
