@@ -133,11 +133,6 @@ impl Magic {
                 mana: it.mana,
                 school: it.skill,
             });
-            // Nobody could cast it with anything else.
-            let is_cast = record.chance > 0.0 && cost.is_some_and(|it| it.is_cast());
-            if is_cast && !is_wand {
-                return None;
-            }
             let known = Known {
                 record: record.clone(),
                 cost,
@@ -147,6 +142,13 @@ impl Magic {
                 Some(slot) => slot.push(known),
                 None => slots.push(vec![known]),
             }
+        }
+        // An item has room for one spell to cast, and only a wand can cast it.
+        let can_cast =
+            |it: &Known| it.record.chance > 0.0 && it.cost.is_some_and(|it| it.is_cast());
+        let of_cast = slots.iter().filter(|slot| slot.iter().any(can_cast));
+        if of_cast.count() > usize::from(is_wand) {
+            return None;
         }
         let is_possible = |slot: &Vec<Known>| all_chances(slot) < 1.0 + TOLERANCE;
         let fits = !slots.is_empty() && slots.len() <= MAX_SLOTS && slots.iter().all(is_possible);
@@ -790,6 +792,12 @@ mod tests {
             None
         );
         assert!(Magic::new(&bolt, &class(STAFF), false, &spells).is_some());
+        // There's only room for one.
+        let two = [1, 2].map(|slot| MagicRecord {
+            slot,
+            ..bolt[0].clone()
+        });
+        assert_eq!(Magic::new(&two, &class(STAFF), false, &spells), None);
         // Operators take a spell out like this.
         let never = [
             good(),
