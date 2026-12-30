@@ -512,6 +512,8 @@ struct Session {
     /// The spells that the player paid vendors for and that work now, which its connection hasn't
     /// seen to yet.
     services: Vec<services::Service>,
+    /// Whether the connection took some of those to store them, and the player didn't die since.
+    is_served: bool,
     /// The curses that the player threw and that hit, which its connection hasn't seen to yet.
     landed_curses: Vec<flights::LandedCurse>,
     /// The school of the last spell that worked, and when it did.
@@ -913,6 +915,7 @@ impl World {
                 nocking: archery::Nocking::default(),
                 left_magic: false,
                 services: Vec::new(),
+                is_served: false,
                 landed_curses: Vec::new(),
                 last_school: None,
                 attack: None,

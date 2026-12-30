@@ -25,7 +25,7 @@ use common::running::run;
 use common::vendors::{SHOP, SOUND, USED, buy_from, event, refused, vendor};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::NewItem;
+use gromnie_server_core::items::{MAX_PACK_ITEMS, NewItem};
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 use gromnie_server_core::spells;
 use gromnie_server_core::store::{MemoryStore, Store};
@@ -38,6 +38,8 @@ const EVAPORATE: u32 = 8180;
 const EXTINGUISH: u32 = 8181;
 const CLEANSE: u32 = 8182;
 const LEAD_SCARAB: u32 = 691;
+/// To Ryndya, with a burden of only 5
+const LETTER: u32 = 30492;
 // What the window calls the goods of `cindrue`.
 const EVAPORATE_ID: u32 = 0x7F00_0000;
 const EXTINGUISH_ID: u32 = 0x7F00_0001;
@@ -357,6 +359,31 @@ async fn nobody_buys_the_same_service_twice_at_once() {
     }
     let [own] = pass(&test, 4000, [&mut ari]).await;
     assert_eq!(own, []);
+}
+
+/// The coins that are left still take up a place.
+#[tokio::test]
+async fn a_service_needs_no_room() {
+    let (test, mut ari) = enter(&[], 0).await;
+    ari.log_off().await;
+    let mut items = vec![NewItem::new(LETTER, 1); MAX_PACK_ITEMS.into()];
+    items[0] = NewItem::new(PYREAL, 5000);
+    test.fill(&items).await;
+    let mut ari = play(&test).await;
+    let full = test.has().await;
+    assert_eq!(full.len(), usize::from(MAX_PACK_ITEMS));
+    let reason = refused(&test, &mut ari, buy(&[SCARAB_ID])).await;
+    assert_eq!(
+        reason,
+        "You don't have enough room in your main pack to buy that."
+    );
+    ari.send(buy(&[CLEANSE_ID])).await;
+    let has = test.has().await;
+    assert_eq!(has.len(), full.len());
+    let amounts = |has: &[(u32, u32, u32)]| has.iter().map(|it| it.1).sum::<u32>();
+    assert_eq!(amounts(&full) - amounts(&has), 4050);
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    assert!(without_times(&own).contains(&Reads(FAILS.into())));
 }
 
 #[tokio::test]

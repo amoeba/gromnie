@@ -222,8 +222,11 @@ impl State {
 impl State {
     /// Whoever died doesn't get the spells that weren't stored yet.
     pub(super) fn lose_services(&mut self, now: f64, player: u32) {
-        let session = self.sessions.get_mut(&player);
-        let lost = session.map_or_else(Vec::new, |it| std::mem::take(&mut it.services));
+        let Some(session) = self.sessions.get_mut(&player) else {
+            return;
+        };
+        session.is_served = false;
+        let lost = std::mem::take(&mut session.services);
         for service in lost {
             self.finish_service(now, &service);
         }
@@ -288,19 +291,19 @@ impl Presence {
             return Vec::new();
         };
         state.go_on_with_services(now);
-        let session = state.sessions.get_mut(&self.character);
-        let services = session.map(|it| &mut it.services);
-        let is_time = |it: &&mut Vec<Service>| {
-            it.first()
-                .is_some_and(|first| is_due(first.waits_until, now))
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return Vec::new();
         };
-        services
-            .filter(is_time)
-            .map_or_else(Vec::new, std::mem::take)
+        let first = session.services.first();
+        if !first.is_some_and(|first| is_due(first.waits_until, now)) {
+            return Vec::new();
+        }
+        session.is_served = true;
+        std::mem::take(&mut session.services)
     }
 
     /// These couldn't be stored, so they wait until then, and so do all that come after them. Not
-    /// if the player died meanwhile. The vendors go on.
+    /// if the player died meanwhile, even if they're back. The vendors go on.
     pub(crate) fn keep_services(&self, now: f64, until: f64, mut services: Vec<Service>) {
         let Some(mut state) = self.world() else {
             return;
@@ -311,9 +314,9 @@ impl Presence {
         for service in &mut services {
             service.waits_until = until;
         }
-        // Those that landed while the store still worked on these
-        services.append(&mut session.services);
-        if !session.is_falling() {
+        if session.is_served {
+            // Those that landed while the store still worked on these
+            services.append(&mut session.services);
             session.services.clone_from(&services);
         }
         for service in &services {
@@ -502,7 +505,10 @@ mod tests {
         assert!(world.lock().sessions[&1].services.is_empty());
         // The vendor goes on.
         assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
-        // It's too late to keep them now.
+        // It's too late to keep them now, also once the player is back.
+        player.keep_services(now, now + 5.0, taken.clone());
+        assert!(world.lock().sessions[&1].services.is_empty());
+        world.lock().sessions.get_mut(&1).unwrap().life = Life::Mortal;
         player.keep_services(now, now + 5.0, taken);
         assert!(world.lock().sessions[&1].services.is_empty());
     }
