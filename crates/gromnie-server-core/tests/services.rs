@@ -21,6 +21,7 @@ use asheron_rs::types::{ItemProfile, MovementData};
 use common::allegiance::events;
 use common::examining::examine;
 use common::items::*;
+use common::running::run;
 use common::vendors::{SHOP, SOUND, USED, buy_from, event, refused, vendor};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -688,6 +689,29 @@ async fn newcomers_see_the_vendor_as_it_stands_now() {
     let place: MovementPositionEvent =
         read(only(&received, S2CMessage::MovementPositionEvent as u32));
     assert!(place.position.object_position_sequence > positions);
+}
+
+/// Whoever goes out of sight for a moment sees how the vendor stands when they're back.
+#[tokio::test]
+async fn whoever_comes_back_sees_where_the_vendor_looks() {
+    let (test, mut ari) = enter(&[], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    let mut left = run(&mut bo, &test.server, 0.0, 230.0).await;
+    left.extend(bo.pushed());
+    let is_gone = |(opcode, payload): &Received| {
+        *opcode == DELETE_OBJECT && payload[..4] == CINDRUE.to_le_bytes()
+    };
+    assert!(left.iter().any(is_gone));
+    ari.send(buy(&[CLEANSE_ID])).await;
+    let [others] = pass(&test, 4000, [&mut bo]).await;
+    assert_eq!(others, []);
+    let mut back = run(&mut bo, &test.server, 230.0, 150.0).await;
+    back.extend(bo.pushed());
+    let cindrue = looks::object(&back, CINDRUE).unwrap();
+    let facing = cindrue.physics_description.position.unwrap().frame;
+    assert!(facing.orientation.w.abs() < 0.001, "{facing:?}");
 }
 
 /// In the captures, 1,035 windows had them like this.
