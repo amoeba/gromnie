@@ -18,7 +18,7 @@ use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::{Position, Snapshot};
-use crate::npc_emotes::{Gestures, MAX_DURATION, reactions};
+use crate::npc_emotes::{MAX_DURATION, Welcome, reactions};
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::store::{Store, StoreError};
@@ -167,17 +167,17 @@ impl World {
                         None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
                     }
                 }
-                let mut lost_gestures = None;
+                let mut lost_welcome = None;
                 if npc.shop.is_some() {
                     let category = EmoteCategory::VendorEmoteCategory as u32;
-                    let gestures = emotes.extract_if(.., |emote| emote.category == category);
-                    match Gestures::new(&gestures.collect::<Vec<_>>()) {
-                        Some(gestures) => npc.gestures = gestures,
-                        None => lost_gestures = Some((category, 0, String::new())),
+                    let welcome = emotes.extract_if(.., |emote| emote.category == category);
+                    match Welcome::new(&welcome.collect::<Vec<_>>()) {
+                        Some(welcome) => npc.welcome = welcome,
+                        None => lost_welcome = Some((category, 0, String::new())),
                     }
                 }
                 let mut all = reactions(emotes, &definitions, contracts);
-                all.unusable.extend(lost_gestures);
+                all.unusable.extend(lost_welcome);
                 if npc.shop.is_none() {
                     npc.wants = all.wants;
                     npc.used = all.used;

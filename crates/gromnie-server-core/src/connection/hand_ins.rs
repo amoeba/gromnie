@@ -274,19 +274,19 @@ impl Connection {
         })
     }
 
-    /// A player uses a vendor: it turns to them, speaks, and may make a gesture. Returns `outputs`
-    /// and what the client is told right away. That doesn't keep it from doing the same for others.
+    /// A player uses a vendor: most of the time, it turns to them and speaks, and it may make a
+    /// gesture, also without that. Returns `outputs` and what the client is told right away. That
+    /// doesn't keep it from doing the same for others.
     ///
-    /// TODO: About one time in five, they neither turned nor spoke, and only made a gesture, if
-    /// any. They also had several greetings.
+    /// TODO: They also had several greetings.
     pub(super) async fn greet(&mut self, npc: &Arc<Npc>, outputs: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         let now = |news| Line { delay: 0.0, news };
-        let speaks = !npc.greeting.trim().is_empty();
+        let speaks = !npc.greeting.trim().is_empty() && npc.welcome.greets(roll());
         let mut lines = VecDeque::new();
         if speaks {
             lines.push_back(now(News::Turn));
         }
-        lines.extend(npc.gestures.pick(roll()).map(News::Gesture).map(now));
+        lines.extend(npc.welcome.gesture(roll()).map(News::Gesture).map(now));
         if speaks {
             lines.push_back(now(News::Tell(npc.greeting.clone())));
         }

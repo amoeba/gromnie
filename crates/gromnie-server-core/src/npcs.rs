@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::appearance::{CharacterSetup, body_for};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
-use crate::npc_emotes::{self, EmoteRecord, Gestures, Reaction, Wanted};
+use crate::npc_emotes::{self, EmoteRecord, Reaction, Wanted, Welcome};
 use crate::npc_looks::{self, LooksRecord};
 use crate::protocol;
 use crate::vendors::{self, Shop, ShopRecord};
@@ -68,7 +68,7 @@ pub struct NpcRecord {
     /// If it's a vendor.
     pub shop: Option<ShopRecord>,
     /// What it does when someone uses it or gives it something. Vendors can only have
-    /// gestures: using one shows what it sells, and the client sells what a player drops
+    /// gestures and the chance of their greeting: using one shows what it sells, and the client sells what a player drops
     /// on one.
     pub emotes: Vec<EmoteRecord>,
 }
@@ -92,8 +92,8 @@ pub(crate) struct Npc {
     pub(crate) wants: Vec<Wanted>,
     /// What it does when it's used, instead of saying its greeting.
     pub(crate) used: Option<Reaction>,
-    /// If it's a vendor, what it can do when it's used, besides that.
-    pub(crate) gestures: Gestures,
+    /// If it's a vendor, what else it does when it's used.
+    pub(crate) welcome: Welcome,
 }
 
 impl Npc {
@@ -136,7 +136,7 @@ impl NpcRecord {
             shop: None,
             wants: Vec::new(),
             used: None,
-            gestures: Gestures::default(),
+            welcome: Welcome::default(),
         })
     }
 }
@@ -319,7 +319,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: 0.36674,
         looks: npc_looks::item_and_war(),
         shop: Some(vendors::scrivener(&vendors::ITEM_AND_WAR)),
-        emotes: npc_emotes::vendor_gestures(),
+        emotes: npc_emotes::vendor(),
     };
     let life = NpcRecord {
         id: 0x7A9B_3009,
@@ -608,7 +608,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: -0.635204,
         looks: npc_looks::cindrue(),
         shop: Some(vendors::archmage()),
-        emotes: npc_emotes::vendor_gestures(),
+        emotes: npc_emotes::vendor(),
     };
     // The same goes for him, who was examined 432 times.
     let renald = NpcRecord {
@@ -629,7 +629,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: -0.020518,
         looks: npc_looks::renald(),
         shop: Some(vendors::shopkeeper()),
-        emotes: npc_emotes::vendor_gestures(),
+        emotes: npc_emotes::vendor(),
     };
     let jeeves = NpcRecord {
         id: 0x7018_A0B5,

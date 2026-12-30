@@ -11,7 +11,7 @@ use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
 use asheron_rs::types::MovementData;
 use common::items::*;
 use common::scripts::{near, use_npc};
-use common::vendors::{SHOP, USED, event};
+use common::vendors::{SHOP, USED, event, greets_everyone};
 use common::*;
 use gromnie_server_core::npcs::NpcRecord;
 
@@ -286,7 +286,7 @@ async fn alcott_turns_to_whoever_comes_back() {
 /// gestures at the same time, or none. 2 to 4 seconds later, it turns back.
 #[tokio::test]
 async fn vendors_turn_to_customers_and_back() {
-    let renald = looking_away(RENALD);
+    let renald = greets_everyone(looking_away(RENALD));
     let (test, mut ari) = enter(vec![renald.clone()]).await;
     let gestures = [
         Command::Wave,
@@ -335,6 +335,46 @@ async fn vendors_turn_to_customers_and_back() {
     );
 }
 
+/// Nearly all vendors: in the captures, 83 of 417 neither turned nor spoke when someone used them, and
+/// made as many gestures as the others. Novedion and the Scrivener of Void Magic did both, all 12
+/// times. In ACE World, the chances of the greetings are 80% and 100%.
+#[tokio::test]
+async fn vendors_neither_turn_nor_speak_one_time_in_five() {
+    for (name, silent, gestures) in [
+        (RENALD, 15..=70, 60..=140),
+        ("Archmage Cindrue", 15..=70, 60..=140),
+        ("Scrivener of War Magic", 15..=70, 60..=140),
+        ("Jeeves", 15..=70, 5..=60),
+        ("Novedion the Gem Seller", 0..=0, 0..=0),
+        ("Scrivener of Void Magic", 0..=0, 0..=0),
+    ] {
+        let vendor = looking_away(name);
+        let (test, mut ari) = enter(vec![vendor.clone()]).await;
+        let (mut quiet, mut quiet_gestures, mut made) = (0, 0, 0);
+        for _ in 0..200 {
+            let heard = after(&test, &mut ari, use_npc(&vendor), 7000).await;
+            assert_eq!(heard[..2], [(0, Done), (0, Shop)], "{name}");
+            let is = |kind: fn(&Seen) -> bool| heard.iter().any(|(_, it)| kind(it));
+            let has_turned = is(|it| matches!(it, Turns(_)));
+            assert_eq!(is(|it| matches!(it, Says(_))), has_turned, "{heard:?}");
+            assert_eq!(is(|it| matches!(it, TurnsBack(_))), has_turned, "{heard:?}");
+            let gesture = heard.iter().find(|(_, it)| matches!(it, Makes(_)));
+            made += usize::from(gesture.is_some());
+            if !has_turned {
+                quiet += 1;
+                if let Some((time, _)) = gesture {
+                    assert_eq!(*time, 0, "{name}");
+                    quiet_gestures += 1;
+                }
+            }
+        }
+        // Each of these fails once in a million times or less.
+        assert!(silent.contains(&quiet), "{name}: {quiet}");
+        assert!(gestures.contains(&made), "{name}: {made}");
+        assert!(quiet_gestures > 0 || made <= 60, "{name}: {made}");
+    }
+}
+
 /// No capture shows Jeeves. In ACE World, his only gesture is a bow, one time in eight.
 #[tokio::test]
 async fn jeeves_only_bows() {
@@ -355,7 +395,7 @@ async fn jeeves_only_bows() {
 /// It only turns back once the last customer had its attention.
 #[tokio::test]
 async fn a_vendor_looks_at_whoever_came_last() {
-    let renald = looking_away(RENALD);
+    let renald = greets_everyone(looking_away(RENALD));
     let (test, mut ari) = enter(vec![renald.clone()]).await;
     let id = test.server.add("bo", "Bo").await;
     let mut bo = test.server.enter("bo", id).await;
@@ -378,4 +418,34 @@ async fn a_vendor_looks_at_whoever_came_last() {
     assert!((1970..=4040).contains(&back[0].0), "{back:?}");
     let heading = heading_for_newcomer(&test, "Dee", renald.id).await;
     assert!(heading.min(360.0 - heading) < 0.1, "{heading}");
+}
+
+/// If it neither turns nor speaks, whoever has its attention keeps it for as long as before.
+#[tokio::test]
+async fn a_vendor_that_ignores_someone_goes_on_looking_at_the_last_customer() {
+    let renald = looking_away(RENALD);
+    let (test, mut ari) = enter(vec![renald.clone()]).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    let mut ignored = 0;
+    for _ in 0..200 {
+        let first = after(&test, &mut ari, use_npc(&renald), 3000).await;
+        bo.pushed();
+        let second = after(&test, &mut bo, use_npc(&renald), 7000).await;
+        ari.pushed();
+        let has_turned = |seen: &[(u64, Seen)], player| seen.contains(&(0, Turns(player)));
+        if has_turned(&second, id) {
+            continue;
+        }
+        assert!(!second.iter().any(|(_, it)| matches!(it, Says(_))));
+        let back = second.iter().find(|(_, it)| matches!(it, TurnsBack(_)));
+        assert_eq!(back.is_some(), has_turned(&first, test.ari));
+        if let Some((back, _)) = back {
+            assert!((1060..=3140).contains(back), "{back}");
+            ignored += 1;
+        }
+    }
+    // The chance is 16%.
+    assert!(ignored > 0);
 }

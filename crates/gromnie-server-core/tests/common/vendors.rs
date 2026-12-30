@@ -1,6 +1,6 @@
 //! Players at a vendor.
 
-use asheron_rs::enums::{GameAction, GameEvent, S2CMessage, Sound, WeenieError};
+use asheron_rs::enums::{EmoteType, GameAction, GameEvent, S2CMessage, Sound, WeenieError};
 use gromnie_server_core::npcs::{NpcRecord, temporary};
 
 use super::allegiance::words;
@@ -27,6 +27,13 @@ pub fn vendor() -> NpcRecord {
         shop.goods = vec![APPLE, BREAD, SACK];
     }
     orla
+}
+
+/// Others only greet players four times in five.
+pub fn greets_everyone(mut vendor: NpcRecord) -> NpcRecord {
+    let turns = EmoteType::TurnToTargetEmoteType as u32;
+    vendor.emotes.retain(|emote| emote.action != turns);
+    vendor
 }
 
 pub fn event(received: &Received) -> u32 {

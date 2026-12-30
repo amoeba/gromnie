@@ -20,7 +20,8 @@
 //! NPCs turn to the player first if they did in the captures, and go on once they look there.
 //!
 //! `Vendor` is different, as ACE World has it too: it's what a vendor does when a player uses it,
-//! which is one of its gestures, each with a chance, or nothing.
+//! which is one of its gestures, each with a chance, or nothing. It also has the chance that the
+//! vendor turns to the player and says its greeting.
 //!
 //! TODO: Other emotes asked other things, or spoke to everyone near.
 //! Others were set off by coming near, by killing a monster or by an answer to a
@@ -102,7 +103,7 @@ pub struct EmoteRecord {
     pub min: u32,
     pub max: u32,
     /// How much experience it gives, compared to what's between the player's level and the
-    /// next one. 1 is all of that. For a gesture of a vendor, it's the chance, up to 1.
+    /// next one. 1 is all of that. For what a vendor does when it's used, it's the chance, up to 1.
     pub percent: f64,
     /// The wait of the quest in `text`. `None` if there's no such quest.
     pub min_delta: Option<u32>,
@@ -363,30 +364,54 @@ impl EmoteRecord {
     }
 }
 
-/// The gestures that a vendor can make when it's used, and the chance of each.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Gestures(Vec<(f64, Command)>);
+/// What a vendor does when it's used, besides opening its shop.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Welcome {
+    /// The chance that it turns to the player and says its greeting.
+    greets: f64,
+    /// The gestures that it can make, whether it greets them or not, and the chance of each.
+    gestures: Vec<(f64, Command)>,
+}
 
-impl Gestures {
-    /// The gestures in these emotes, or `None` if one of them isn't any, or if the chances make no
+impl Default for Welcome {
+    fn default() -> Self {
+        Self {
+            greets: 1.0,
+            gestures: Vec::new(),
+        }
+    }
+}
+
+impl Welcome {
+    /// What's in these emotes, or `None` if one of them is something else, or if the chances make no
     /// sense.
     pub(crate) fn new(emotes: &[EmoteRecord]) -> Option<Self> {
-        let is_plain = |emote: &EmoteRecord| emote.item == 0 && emote.quest.is_empty();
-        let gestures = emotes.iter().map(|emote| {
-            let is_chance = is_plain(emote) && (0.0..=1.0).contains(&emote.percent);
-            emote
-                .gesture()
-                .filter(|_| is_chance)
-                .map(|it| (emote.percent, it))
-        });
-        let gestures = gestures.collect::<Option<Vec<_>>>()?;
+        let mut greets = None;
+        let mut gestures = Vec::new();
+        for emote in emotes {
+            let is_plain = emote.item == 0 && emote.quest.is_empty();
+            if !is_plain || !(0.0..=1.0).contains(&emote.percent) {
+                return None;
+            }
+            if emote.action != EmoteType::TurnToTargetEmoteType as u32 {
+                gestures.push((emote.percent, emote.gesture()?));
+            } else if greets.replace(emote.percent).is_some() {
+                return None;
+            }
+        }
         let sum: f64 = gestures.iter().map(|(chance, _)| chance).sum();
-        (sum <= 1.0).then_some(Self(gestures))
+        let greets = greets.unwrap_or(1.0);
+        (sum <= 1.0).then_some(Self { greets, gestures })
     }
 
-    /// One of them, or none. `roll` is from 0 to 1.
-    pub(crate) fn pick(&self, mut roll: f64) -> Option<Command> {
-        let picked = self.0.iter().find(|(chance, _)| {
+    /// Whether it turns to the player and says its greeting. `roll` is from 0 to 1, without 1.
+    pub(crate) fn greets(&self, roll: f64) -> bool {
+        roll < self.greets
+    }
+
+    /// One of its gestures, or none. `roll` is from 0 to 1, without 1.
+    pub(crate) fn gesture(&self, mut roll: f64) -> Option<Command> {
+        let picked = self.gestures.iter().find(|(chance, _)| {
             roll -= chance;
             roll < 0.0
         });
@@ -570,31 +595,26 @@ fn gesture(command: Command) -> EmoteRecord {
     }
 }
 
-/// What nearly all vendors did when a player used them: one of four gestures half of the time. The
-/// chances are those of ACE World. In the captures, 154 of 306 made one, and the four were about as
-/// common. Novedion and the Scrivener of Void Magic have none in ACE World. In the captures, they
-/// were used 12 times, and one of them made a gesture once.
-pub(crate) fn vendor_gestures() -> Vec<EmoteRecord> {
-    each_one_time_in_eight(&GESTURES)
+/// What nearly all vendors did when a player used them: they greeted them four times in five, and made
+/// one of four gestures half of the time. The chances are those of ACE World. In the captures, 83 of
+/// 417 neither turned nor spoke, about half made a gesture in either case, and the four were about as
+/// common. Novedion and the Scrivener of Void Magic always greet, and have no gestures in ACE World.
+/// In the captures, they did greet all 12 times, and one of them made a gesture once.
+pub(crate) fn vendor() -> Vec<EmoteRecord> {
+    welcome(&GESTURES)
 }
 
 /// What Jeeves does, from ACE World alone: he only bows.
 pub(crate) fn jeeves() -> Vec<EmoteRecord> {
-    each_one_time_in_eight(&[Command::BowDeep])
+    welcome(&[Command::BowDeep])
 }
 
-fn each_one_time_in_eight(gestures: &[Command]) -> Vec<EmoteRecord> {
-    let gestures = gestures.iter().cloned().map(|command| {
-        let emote = EmoteRecord {
-            percent: 0.125,
-            ..gesture(command)
-        };
-        (0.0, emote)
-    });
-    set(
-        (EmoteCategory::VendorEmoteCategory, 0, ""),
-        gestures.collect(),
-    )
+fn welcome(gestures: &[Command]) -> Vec<EmoteRecord> {
+    let with_chance = |percent, emote| (0.0, EmoteRecord { percent, ..emote });
+    let mut emotes = vec![with_chance(0.8, turn())];
+    let gestures = gestures.iter().cloned().map(gesture);
+    emotes.extend(gestures.map(|it| with_chance(0.125, it)));
+    set((EmoteCategory::VendorEmoteCategory, 0, ""), emotes)
 }
 
 fn server_text(text: &str) -> EmoteRecord {
@@ -1316,7 +1336,7 @@ mod tests {
 
     #[test]
     fn vendors_make_a_gesture_half_of_the_time() {
-        let gestures = Gestures::new(&vendor_gestures()).unwrap();
+        let welcome = Welcome::new(&vendor()).unwrap();
         for (roll, expected) in [
             (0.0, Some(Command::Wave)),
             (0.124, Some(Command::Wave)),
@@ -1326,11 +1346,31 @@ mod tests {
             (0.501, None),
             (0.999, None),
         ] {
-            assert_eq!(gestures.pick(roll), expected, "{roll}");
+            assert_eq!(welcome.gesture(roll), expected, "{roll}");
         }
-        assert_eq!(Gestures::default().pick(0.0), None);
-        let changes: [fn(&mut EmoteRecord); 7] = [
-            |emote| emote.percent = 0.7, // More than 1 with the others
+        assert_eq!(Welcome::new(&[]), Some(Welcome::default()));
+        assert_eq!(Welcome::default().gesture(0.0), None);
+    }
+
+    #[test]
+    fn vendors_greet_four_times_in_five() {
+        let greets = |emotes: &[EmoteRecord], roll| Welcome::new(emotes).unwrap().greets(roll);
+        for emotes in [vendor(), jeeves()] {
+            for (roll, expected) in [(0.0, true), (0.799, true), (0.801, false), (0.999, false)] {
+                assert_eq!(greets(&emotes, roll), expected, "{roll}");
+            }
+        }
+        assert!(greets(&[], 0.999));
+        let mut never = vendor();
+        never[0].percent = 0.0;
+        assert!(!greets(&never, 0.0));
+    }
+
+    #[test]
+    fn vendors_only_have_a_greeting_and_gestures() {
+        let changes: [fn(&mut EmoteRecord); 8] = [
+            |emote| *emote = vendor()[0].clone(), // Two chances to greet
+            |emote| emote.percent = 0.7,          // More than 1 with the others
             |emote| emote.percent = -0.1,
             |emote| emote.percent = f64::NAN,
             |emote| emote.amount = 0,
@@ -1339,9 +1379,14 @@ mod tests {
             |emote| emote.quest = "Quest".into(),
         ];
         for (i, change) in changes.into_iter().enumerate() {
-            let mut emotes = vendor_gestures();
+            let mut emotes = vendor();
             change(&mut emotes[1]);
-            assert_eq!(Gestures::new(&emotes), None, "change {i}");
+            assert_eq!(Welcome::new(&emotes), None, "change {i}");
+        }
+        for percent in [1.1, -0.1, f64::NAN] {
+            let mut emotes = vendor();
+            emotes[0].percent = percent;
+            assert_eq!(Welcome::new(&emotes), None, "{percent}");
         }
     }
 

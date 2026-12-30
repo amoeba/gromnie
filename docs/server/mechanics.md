@@ -642,26 +642,27 @@ Nobody bought Evaporate, or anything of this from her. All 197 windows of hers h
 
 ### NPCs that turn and make gestures
 
-All of this is from the captures, where the NPCs that we have were used 420 times. Everyone near
-sees it. The maintainer approved it on 2026-12-29. NPCs that walk around stay out.
+All of this is from the captures, where players used our vendors 420 times, and the other NPCs less often. Everyone
+near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around stay out.
 
 - **Turning:** an NPC turns to the player at 1.5 radians per second, so halfway around takes about 2 seconds.
   What it says or does next waits until it looks there, and it's busy meanwhile.
-- **Who turns when used:** all vendors, Flinrala, Buckminster, the Royal Guard and Aun Akuarea. Alcott only
+- **Who turns when used:** vendors most of the time, see below, Flinrala, Buckminster, the Royal Guard and Aun Akuarea. Alcott only
   does for those who come back. Pathwarden Thorolf never does.
 - **Who turns when given something:** everyone who takes something: Flinrala, Pathwarden Thorolf and
   Aun Akuarea. For him, that's from ACE World, as nobody gave him anything in the captures.
 - **Flinrala** bows to whoever uses her, and speaks 1.39 seconds later.
-- **Vendors** show their goods at once. When they look at the player, they speak, and half of the time they also
-  wave, bow, shrug or nod, each as often. Novedion and the Scrivener of Void Magic make no gestures. Jeeves only
-  bows, one time in eight, which is from ACE World, as no capture shows him. Orla the
-  Greeter, whom we made up, doesn't either.
+- **Vendors** show their goods at once. Four times in five, they turn to the player, and speak when they look at
+  them. One time in five, they do neither. In both cases, they also wave, bow, shrug or nod half of the time, each
+  as often. In the captures, 83 of 417 neither turned nor spoke. Novedion and the Scrivener of Void Magic
+  always turn and speak, and make no gestures. The chances are from ACE World, and agree with the captures. Jeeves
+  only bows, one time in eight, which is from ACE World alone, as no capture shows him. Orla the
+  Greeter, whom we made up, always turns and speaks, and makes no gestures.
 - **Turning back:** 2 to 4 seconds after the last thing they did, vendors look again where they did at first. The
   others go on looking at the last player.
 
-In the captures, vendors neither turned nor spoke about one time in five, and only made a gesture, if any. Ours
-always speak, and always say the same. What vendors say or do when players buy or sell something, come near and leave is
-undecided.
+In the captures, some vendors had several greetings. Ours always say the same. What vendors say or do when
+players buy or sell something, come near and leave is undecided.
 
 ### Lifestones
 

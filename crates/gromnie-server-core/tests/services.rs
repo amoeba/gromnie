@@ -22,7 +22,7 @@ use common::allegiance::events;
 use common::examining::examine;
 use common::items::*;
 use common::running::run;
-use common::vendors::{SHOP, SOUND, USED, buy_from, event, refused, vendor};
+use common::vendors::{SHOP, SOUND, USED, buy_from, event, greets_everyone, refused, vendor};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::{MAX_PACK_ITEMS, NewItem};
@@ -73,7 +73,7 @@ fn cindrue() -> NpcRecord {
     if let Some(shop) = &mut cindrue.shop {
         shop.goods = vec![EVAPORATE, EXTINGUISH, CLEANSE, LEAD_SCARAB];
     }
-    cindrue
+    greets_everyone(cindrue)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -823,7 +823,9 @@ async fn services_that_cannot_be_stored_do_not_hold_up_the_vendor() {
     let (test, mut ari) = enter(&[ARMOR], 6750).await;
     ari.send(buy(&[EXTINGUISH_ID, CLEANSE_ID])).await;
     test.store.failing_stats.store(true, Ordering::Relaxed);
-    let [own] = pass(&test, 6500, [&mut ari]).await;
+    let [mut own] = pass(&test, 6500, [&mut ari]).await;
+    // It can turn back by then, or later.
+    own.retain(|(_, it)| !matches!(it, TurnsBack(_)));
     assert_eq!(
         without_times(&own),
         [Turns(test.ari), Casts(2.0), Stands, Casts(2.0), Stands]
@@ -1032,7 +1034,9 @@ async fn a_vendor_finishes_its_services_and_turns_back() {
     let shows = Shows(test.ari, DISPEL_ALL, 0.4);
     assert_eq!(kinds, [Casts(2.0), shows, Stands, TurnsBack(0.0)]);
     let pause = time_of(&others, &TurnsBack(0.0)) - time_of(&others, &Stands);
-    assert!((1970..=4040).contains(&pause), "{pause}");
+    // The world only looks after that now and then.
+    let most = 4040 + UPKEEP_INTERVAL.as_millis() as u64;
+    assert!((1970..=most).contains(&pause), "{pause}");
     assert!(theirs.iter().any(|(_, it)| *it == TurnsBack(0.0)));
     assert!(left(&test).await.is_empty());
 }
