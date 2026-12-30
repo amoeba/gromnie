@@ -1154,6 +1154,7 @@ impl State {
 
     fn leave(&mut self, now: f64, character: u32) {
         self.end_trade(character);
+        self.lose_services(now, character);
         let session = self.sessions.get(&character);
         if session.is_some_and(|it| it.leaves_at.is_some()) {
             // As in ACE, the time that it took to log off counts as played. So spells go on, and

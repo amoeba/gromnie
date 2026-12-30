@@ -45,7 +45,7 @@ enum Stage {
     /// The spell works then.
     Casting(f64),
     /// The spell worked at the first time. The connection of the session with this `customer` stores
-    /// that, but the vendor goes on at the second one in any case.
+    /// that, but the vendor goes on at the second one in any case, and at once if they die or leave.
     Landed(f64, f64, u64),
     /// It's done with that order, and takes the next one then.
     Resting(f64),
@@ -96,9 +96,7 @@ impl State {
                 Stage::Casting(lands) if is_due(lands, now) => {
                     self.land_service(vendor, since(lands, now), now);
                 }
-                Stage::Landed(_, until, customer)
-                    if is_due(until, now) || !self.is_here(customer) =>
-                {
+                Stage::Landed(_, until, _) if is_due(until, now) => {
                     self.end_service(vendor, now);
                 }
                 Stage::Resting(until) if is_due(until, now) => {
@@ -107,12 +105,6 @@ impl State {
                 _ => return,
             }
         }
-    }
-
-    /// Whether this session goes on. If not, its connection may not store anything anymore.
-    fn is_here(&self, customer: u64) -> bool {
-        let mut sessions = self.sessions.values();
-        sessions.any(|session| session.customer == customer)
     }
 
     /// Whether a spell of this NPC reaches whoever paid for it.
@@ -232,16 +224,21 @@ impl State {
 }
 
 impl State {
-    /// Whoever dies or logs off doesn't get what they paid for before, not even once they're back.
+    /// Whoever dies, logs off or loses the connection doesn't get what they paid for before, not even
+    /// once they're back.
     pub(super) fn lose_services(&mut self, now: f64, player: u32) {
         let Some(session) = self.sessions.get_mut(&player) else {
             return;
         };
         self.last_token += 1;
-        session.customer = self.last_token;
-        let lost = std::mem::take(&mut session.services);
-        for service in lost {
-            self.finish_service(now, &service);
+        let lost = std::mem::replace(&mut session.customer, self.last_token);
+        session.services.clear();
+        // Their connection may have one already, but the vendors go on now.
+        let waits = |server: &Server| matches!(server.stage, Stage::Landed(.., by) if by == lost);
+        let servers = self.services.0.iter().filter(|(_, it)| waits(it));
+        let waiting: Vec<u32> = servers.map(|(vendor, _)| *vendor).collect();
+        for vendor in waiting {
+            self.end_service(vendor, now);
         }
     }
 
@@ -721,29 +718,33 @@ mod tests {
     #[test]
     fn a_vendor_does_not_wait_for_someone_who_is_gone() {
         let is_landed = |it: &Stage| matches!(it, Stage::Landed(..));
-        for (is_taken, comes_back) in [(false, false), (false, true), (true, false), (true, true)] {
-            let world = Arc::new(World::new());
-            let vendor = vendor();
-            let player = enter(&world, 1);
-            order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
-            let now = wait_for(&world, &vendor, 0.0, is_landed);
-            if is_taken {
-                assert_eq!(player.take_services(now).len(), 1);
-            }
-            world.expire(now + 0.1);
-            assert!(stage(&world, &vendor).as_ref().is_some_and(is_landed));
-            let other = match comes_back {
-                // On another connection, which takes the place of the first
-                true => Some(enter(&world, 1)),
-                false => {
-                    player.log_off(now + 0.1);
-                    None
+        type Leave = fn(&Arc<World>, Presence, f64) -> Option<Presence>;
+        let ways: [Leave; 3] = [
+            // On another connection, which takes the place of the first
+            |world, _, _| Some(enter(world, 1)),
+            |_, player, now| {
+                player.log_off(now);
+                Some(player)
+            },
+            // The connection broke.
+            |_, _, _| None,
+        ];
+        for (way, leave) in ways.into_iter().enumerate() {
+            for is_taken in [false, true] {
+                let world = Arc::new(World::new());
+                let vendor = vendor();
+                let player = enter(&world, 1);
+                order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
+                let now = wait_for(&world, &vendor, 0.0, is_landed);
+                if is_taken {
+                    assert_eq!(player.take_services(now).len(), 1);
                 }
-            };
-            world.expire(now + 0.2);
-            let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(_)));
-            assert!(rests, "{is_taken} {comes_back}");
-            drop(other);
+                world.expire(now + 0.1);
+                assert!(stage(&world, &vendor).as_ref().is_some_and(is_landed));
+                let _other = leave(&world, player, now + 0.1);
+                let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(_)));
+                assert!(rests, "{way} {is_taken}");
+            }
         }
     }
 }
