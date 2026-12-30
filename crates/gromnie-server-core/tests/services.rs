@@ -217,7 +217,7 @@ async fn a_vendor_casts_what_a_player_pays_for() {
         S2CMessage::QualitiesPrivateUpdateInt as u32,
         S2CMessage::ItemUpdateStackSize as u32,
     ];
-    assert_eq!(kinds[..4], [total, SHOP, USED, coins]);
+    assert_eq!(kinds, [total, SHOP, USED, coins]);
     assert_eq!(told(&received[..1]), [Told::Coins(950)]);
     let done = &events(&received, USED)[0];
     assert_eq!(done[..4], (WeenieError::None as u32).to_le_bytes());

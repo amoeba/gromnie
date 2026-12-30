@@ -621,8 +621,8 @@ those, 8 were dispels, which another archmage sold. Nobody bought one from her i
 - **How it goes:** the player pays and gets no item. The vendor turns to them, if she has to, and holds out
   her arms, and 0.57 seconds later the spell works. The player reads what ended, or that the dispel
   fails, which costs as much: 7 of the 8 did. Everyone near sees her and the effect.
-- **Several:** she casts one after the other, for one player or for several, with 0.87 seconds between them. As
-  in ACE, nobody can buy the same one twice at once. Whoever logs off, dies or is out of sight when it's their
+- **Several:** she casts one after the other, for one player or for several, and stands for 0.87 seconds after
+  each spell worked. As in ACE, nobody can buy the same one twice at once. Whoever logs off, dies or is out of sight when it's their
   turn doesn't get it, and the pyreals are gone.
 - **Nobody resists them,** and they work soon after a fight with another player too. None of the 8 was
   resisted. The second part is as in ACE.
