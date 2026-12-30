@@ -9,8 +9,8 @@ mod common;
 
 use afflicted::afflicted;
 use asheron_rs::enums::{
-    ChatFragmentType, Command, GameAction, GameEvent, ItemType, ObjectDescriptionFlag, PropertyInt,
-    S2CMessage, StanceMode, Usable, WeenieError,
+    AttackHeight, ChatFragmentType, CombatMode, Command, GameAction, GameEvent, ItemType,
+    ObjectDescriptionFlag, PropertyInt, S2CMessage, StanceMode, Usable, WeenieError,
 };
 use asheron_rs::gameevents::{MagicDispelMultipleEnchantments, VendorVendorInfo};
 use asheron_rs::messages::s2c::{
@@ -93,7 +93,9 @@ fn seen(received: &[Received]) -> Vec<Seen> {
         let is = |message: S2CMessage| *opcode == message as u32;
         if is(S2CMessage::MovementSetObjectMovement) {
             let movement: MovementSetObjectMovement = read(payload);
-            assert_eq!(movement.object_id.0, CINDRUE);
+            if movement.object_id.0 != CINDRUE {
+                return None;
+            }
             return Some(match movement.movement_data {
                 MovementData::Type0(motion) => {
                     assert_eq!(motion.autonomous, 0);
@@ -419,6 +421,69 @@ async fn whoever_carries_too_much_cannot_buy_services() {
     assert_eq!(reason, "You are too encumbered to buy that!");
     let [own] = pass(&test, 4000, [&mut ari]).await;
     assert_eq!(own, []);
+}
+
+/// None of the 8 in the captures was resisted.
+#[tokio::test]
+async fn nobody_resists_services() {
+    let (test, ari) = enter(&[ARMOR], 4050).await;
+    drop(ari);
+    let mut stats = afflicted(CharacterStats::new(), &[ARMOR.into()]);
+    // Magic Defense comes from focus and self.
+    for attribute in [4, 5] {
+        stats.attributes[attribute].innate = 100_000;
+    }
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let mut ari = play(&test).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    let own = without_times(&own);
+    assert!(own.contains(&Dispelled(vec![ARMOR])), "{own:?}");
+    assert!(left(&test).await.is_empty());
+}
+
+/// As in ACE. Players can't cast dispels then.
+#[tokio::test]
+async fn services_work_soon_after_a_fight_with_a_player() {
+    let (test, ari) = enter(&[ARMOR], 4050).await;
+    drop(ari);
+    let mut stats = afflicted(CharacterStats::new(), &[ARMOR.into()]);
+    // So much health that Bo's fists don't kill
+    stats.attributes[1].innate = 1000;
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let mut ari = play(&test).await;
+    let id = test.server.add("bo", "Bo").await;
+    // Bo always hits.
+    let mut theirs = CharacterStats::new();
+    theirs.attributes[3].innate = 100_000;
+    test.store.inner.save_stats(id, &theirs).await.unwrap();
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    for player in [&mut ari, &mut bo] {
+        let lite = GameAction::CharacterEnterPKLite as u32;
+        player.send(game_action(lite, &[])).await;
+        player.wake().await;
+    }
+    let mode = GameAction::CombatChangeCombatMode;
+    bo.send(action(mode, &[CombatMode::MELEE.bits()])).await;
+    let how = [test.ari, AttackHeight::High as u32, 0];
+    bo.send(action(GameAction::CombatTargetedMeleeAttack, &how))
+        .await;
+    // What they read about the fight doesn't matter here.
+    ari.pushed();
+    bo.pushed();
+    pass(&test, 1000, [&mut ari, &mut bo]).await;
+    let recall = action(GameAction::CharacterTeleToLifestone, &[]);
+    let refused = ari.send(recall).await;
+    let error = GameEvent::CommunicationWeenieError as u32;
+    let too_recent = WeenieError::YouHaveBeenInPKBattleTooRecently as u32;
+    assert_eq!(events(&refused, error)[0][..4], too_recent.to_le_bytes());
+
+    ari.send(buy(&[CLEANSE_ID])).await;
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    let own = without_times(&own);
+    assert!(own.contains(&Dispelled(vec![ARMOR])), "{own:?}");
+    assert!(left(&test).await.is_empty());
 }
 
 /// The operator can have services with spells that vendors can't cast, or that don't exist.

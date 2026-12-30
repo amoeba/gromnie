@@ -31,6 +31,11 @@ const PATIENCE: f64 = 5.0;
 #[derive(Clone, Debug)]
 struct Order {
     buyer: u32,
+    /// Of the buyer's session. If they log off and come back, that's another one.
+    token: u64,
+    /// Whether the buyer died since. The order stays until the vendor is done with it, as it may
+    /// have turned to them already.
+    is_lost: bool,
     spell: SpellRecord,
 }
 
@@ -108,10 +113,12 @@ impl State {
         sessions.any(|session| session.token == token && session.leaves_at.is_none())
     }
 
-    /// Whether a spell of this NPC reaches the player.
-    fn is_served_by(&self, npc: &Npc, buyer: u32) -> bool {
-        self.sessions.get(&buyer).is_some_and(|session| {
-            session.leaves_at.is_none()
+    /// Whether a spell of this NPC reaches whoever paid for it.
+    fn is_served_by(&self, npc: &Npc, order: &Order) -> bool {
+        self.sessions.get(&order.buyer).is_some_and(|session| {
+            !order.is_lost
+                && session.token == order.token
+                && session.leaves_at.is_none()
                 && !session.is_falling()
                 && session.body.position().can_see(&npc.position, true)
         })
@@ -123,7 +130,7 @@ impl State {
             return;
         };
         while let Some(order) = server.orders.front() {
-            if self.is_served_by(&server.npc, order.buyer) {
+            if self.is_served_by(&server.npc, order) {
                 break;
             }
             server.orders.pop_front();
@@ -156,7 +163,7 @@ impl State {
         };
         // They can have died or left while it turned.
         let first = server.orders.front();
-        if !first.is_some_and(|order| self.is_served_by(&server.npc, order.buyer)) {
+        if !first.is_some_and(|order| self.is_served_by(&server.npc, order)) {
             return self.next_service(vendor, at);
         }
         let Some(server) = self.services.0.get_mut(&vendor) else {
@@ -183,7 +190,7 @@ impl State {
         };
         let npc = server.npc.clone();
         let order = server.orders.pop_front();
-        let order = order.filter(|order| self.is_served_by(&npc, order.buyer));
+        let order = order.filter(|order| self.is_served_by(&npc, order));
         let session = order.and_then(|order| Some((self.sessions.get_mut(&order.buyer)?, order)));
         let Some((session, order)) = session else {
             return self.end_service(vendor, now);
@@ -220,11 +227,14 @@ impl State {
 }
 
 impl State {
-    /// Whoever died doesn't get the spells that weren't stored yet.
+    /// Whoever died doesn't get what they paid for before, not even once they're back.
     pub(super) fn lose_services(&mut self, now: f64, player: u32) {
         let Some(session) = self.sessions.get_mut(&player) else {
             return;
         };
+        for order in self.services.0.values_mut().flat_map(|it| &mut it.orders) {
+            order.is_lost |= order.buyer == player;
+        }
         session.is_served = false;
         let lost = std::mem::take(&mut session.services);
         for service in lost {
@@ -259,8 +269,12 @@ impl Presence {
             orders: VecDeque::new(),
             stage: Stage::Resting(now),
         });
-        let buyer = self.character;
-        let orders = spells.into_iter().map(|spell| Order { buyer, spell });
+        let orders = spells.into_iter().map(|spell| Order {
+            buyer: self.character,
+            token: self.token,
+            is_lost: false,
+            spell,
+        });
         server.orders.extend(orders);
         state.go_on_with_vendor(npc.id, now);
     }
@@ -511,6 +525,60 @@ mod tests {
         world.lock().sessions.get_mut(&1).unwrap().life = Life::Mortal;
         player.keep_services(now, now + 5.0, taken);
         assert!(world.lock().sessions[&1].services.is_empty());
+    }
+
+    /// Whether the vendor was still turning to them or cast already, and whether they died or
+    /// logged off. What they buy after that works.
+    #[test]
+    fn whoever_comes_back_does_not_get_a_spell_from_before() {
+        let turns = |it: &Stage| matches!(it, Stage::Turning(_));
+        let casts = |it: &Stage| matches!(it, Stage::Casting(_));
+        let landed = |it: &Stage| matches!(it, Stage::Landed(..));
+        let stages: [fn(&Stage) -> bool; 2] = [turns, casts];
+        for (is_there, dies) in [(0, false), (0, true), (1, false), (1, true)] {
+            let world = Arc::new(World::new());
+            // It has to turn halfway around.
+            let [x, y, z] = Position::HOLTBURG.origin;
+            let vendor = Arc::new(Npc {
+                position: Position {
+                    origin: [x, y + 2.0, z],
+                    heading: [1.0, 0.0],
+                    ..Position::HOLTBURG
+                },
+                ..(*vendor()).clone()
+            });
+            let (mut player, other) = (enter(&world, 1), enter(&world, 2));
+            player.order_services(0.0, &vendor, vec![SpellRecord::default(); 2]);
+            other.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+            let now = if stages[is_there](&stage(&world, &vendor).unwrap()) {
+                0.0
+            } else {
+                wait_for(&world, &vendor, 0.0, stages[is_there])
+            };
+            if dies {
+                let blow = Blow {
+                    by: 9,
+                    name: "Tan Rat",
+                    kind: DamageType::SLASHING,
+                    is_critical: false,
+                };
+                assert!(world.lock().hurt_player(now, 1, 100_000, &blow).is_fatal);
+                world.lock().sessions.get_mut(&1).unwrap().life = Life::Mortal;
+            } else {
+                player = enter(&world, 1);
+            }
+            let case = format!("{is_there} {dies}");
+            let now = wait_for(&world, &vendor, now, landed);
+            assert!(world.lock().sessions[&1].services.is_empty(), "{case}");
+            let [own] = &other.take_services(now)[..] else {
+                panic!("{case}");
+            };
+            other.end_service(now, own);
+
+            player.order_services(now, &vendor, vec![SpellRecord::default()]);
+            let now = wait_for(&world, &vendor, now, landed);
+            assert_eq!(player.take_services(now).len(), 1, "{case}");
+        }
     }
 
     /// The second one can land while the store still works on the first one, and then fails.
