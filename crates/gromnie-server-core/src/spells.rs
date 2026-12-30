@@ -1021,6 +1021,8 @@ fn castable(spell: SpellRecord) -> SpellRecord {
     let of_items = |attribute: AttributeId, category: SpellCategory, script, spell| SpellRecord {
         scarab: 2,
         script,
+        // How much mana random items have depends on this and `power`: see `treasure::magic`.
+        mana: 30,
         power: 50,
         category: category as u16,
         stat: (EnchantmentTypeFlags::ATTRIBUTE
@@ -1718,6 +1720,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
         4337 => dispelling(8, "Equin Ochor", DISPEL_CREATURE, spell),
         IMPENETRABILITY => SpellRecord {
             scarab: 2,
+            mana: 20, // As for `of_items`
             script: ENCHANT_UP_WHITE,
             power: 50,
             category: SpellCategory::ArmorValueRaising as u16,

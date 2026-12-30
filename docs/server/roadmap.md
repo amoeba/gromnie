@@ -63,7 +63,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, two of magic ones, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain and magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, five of magic ones, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain and magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -149,7 +149,8 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
   is our own fit, and marked as that. The number of items is the captured one. Each class is as likely as in
-  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay until there are more magic items (phase 7).
+  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay for now (decided on
+  2026-12-29), as the practical source for Salvaging and Tinkering.
 
 #### 5. Open chests that refill
 
@@ -182,8 +183,8 @@ World's number, which fits 833 uses in the captures.
   Arcane Lore are checked against those, for tier 1.
 - **Data:** spells and mana of single items: done, in `own_values` (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
-  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot have begun, with
-  a Light Crossbow and a War Axe: see [Magic items](mechanics.md#magic-items).
+  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot are done too, for
+  a Light Crossbow, a War Axe, a Chainmail Girth, a Doublet and a Staff: see [Magic items](mechanics.md#magic-items).
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
 - **Decided on 2026-12-29:** random items may have spells of levels I to III, as in the captures, as far as the
   server has them already. If an item would have another one, there's nothing instead. So this gets better with each
