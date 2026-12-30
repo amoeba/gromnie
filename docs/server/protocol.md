@@ -87,7 +87,8 @@ Recall commands also use `MovementSetObjectMovement`, `CommunicationTextboxStrin
 `QualitiesPrivateUpdateAttribute2ndLevel` and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
 items and Examining players. For services, they also use `MovementSetObjectMovement`,
-`MovementPositionEvent`, `MagicDispelMultipleEnchantments`, `CommunicationTextboxString` and `EffectsPlayScriptType`. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
+`MovementPositionEvent`, `MagicDispelMultipleEnchantments`, `CommunicationTextboxString`, `EffectsPlayScriptType`, and
+`QualitiesPrivateUpdateAttribute2ndLevel` if the player can't have as much health, stamina or mana as before. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
 `QualitiesPrivateUpdateInt64` from Attribute training, `CommunicationWeenieError`,
 and `CommunicationWeenieErrorWithString` if an NPC doesn't take something. Wearing

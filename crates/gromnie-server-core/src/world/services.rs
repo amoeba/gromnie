@@ -199,14 +199,17 @@ impl State {
         // If earlier ones still wait, the connection won't get to this one soon.
         let is_next = session.services.is_empty();
         let customer = session.customer;
-        session.services.push(Service {
+        let service = Service {
             vendor,
             customer,
             at,
             waits_until: at,
             by: npc.name.clone(),
             spell: order.spell,
-        });
+        };
+        // Another vendor's can have landed later, if both were due at once.
+        let place = session.services.partition_point(|it| it.at <= at);
+        session.services.insert(place, service);
         match self.services.0.get_mut(&vendor) {
             Some(server) if is_next => server.stage = Stage::Landed(at, now + PATIENCE, customer),
             _ => self.end_service(vendor, now),
@@ -588,6 +591,27 @@ mod tests {
             assert_eq!(world.lock().sessions[&2].services.len(), 2, "{is_lost}");
             assert!(world.lock().sessions[&1].services.is_empty());
         }
+    }
+
+    /// Hosts can be late, so both can be due at once.
+    #[test]
+    fn spells_of_two_vendors_work_in_the_order_in_which_they_land() {
+        let world = Arc::new(World::new());
+        let later = vendor();
+        let sooner = Arc::new(Npc {
+            id: later.id + 1,
+            ..(*later).clone()
+        });
+        let player = enter(&world, 1);
+        order(&player, 0.0, &sooner, vec![SpellRecord::default()]);
+        order(&player, 0.1, &later, vec![SpellRecord::default()]);
+        let casts = |it: &Stage| matches!(it, Stage::Casting(_));
+        let now = wait_for(&world, &later, 0.1, casts) + LANDS;
+        assert!(stage(&world, &sooner).as_ref().is_some_and(casts));
+        world.expire(now);
+        let taken = player.take_services(now);
+        let by: Vec<u32> = taken.iter().map(|it| it.vendor).collect();
+        assert_eq!(by, [sooner.id, later.id]);
     }
 
     /// They paid, and died before the store was done with that.
