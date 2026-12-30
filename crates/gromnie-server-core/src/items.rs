@@ -674,11 +674,15 @@ mod tests {
         let before = blows(&stats);
         assert!((before[2] - 2.0).abs() < 0.2, "{before:?}");
         let spells = crate::spells::temporary().into_iter();
-        for spell in spells.filter(|it| it.name.starts_with("Focus Self")) {
+        let raised = ["Focus Self", "Strength Self", "Coordination Self"];
+        for spell in spells.filter(|it| raised.iter().any(|name| it.name.starts_with(name))) {
             let spell = Enchantment::cast(&spell, 2, 0);
             stats.enchantments.add(spell);
         }
-        assert!(stats.skill_level(skill) > stats.base_skill_level(skill));
+        for skill in [WAR_MAGIC, LIGHT_WEAPONS, MISSILE_WEAPONS] {
+            let skill = skills::info(skill).unwrap();
+            assert!(stats.untrained_level(skill) > stats.base_untrained_level(skill));
+        }
         assert_eq!(blows(&stats), before);
         let plain = Stack::new((*known[&31769]).clone(), 1).unwrap();
         assert_eq!(plain.blow(&stats, LIGHT_WEAPONS), 1.0);

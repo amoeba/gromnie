@@ -29,7 +29,7 @@ use crate::skills::{COORDINATION, QUICKNESS, STRENGTH};
 const NO_POWER: f32 = 0.5;
 
 /// An arrow on its way.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Shot {
     pub(super) by: u32,
     pub(super) target: u32,
@@ -485,7 +485,7 @@ mod tests {
     /// Also if the archer puts the bow away while the arrow flies.
     #[test]
     fn a_shot_keeps_the_crippling_blow_of_its_bow() {
-        for (is_imbued, expected) in [(true, 3.5), (false, 1.0)] {
+        for (is_imbued, expected, critical) in [(true, 3.5, 4725), (false, 1.0, 2100)] {
             let (world, archer, _target) = aiming();
             {
                 let mut state = world.lock();
@@ -501,10 +501,32 @@ mod tests {
             archer.draw_arrow(SHOT);
             archer.release(SHOT, Some(7));
             archer.hold(&[]);
-            let state = world.lock();
+            let mut state = world.lock();
             let from = *state.sessions[&1].body.position();
-            let shot = state.flights.arrows().next().unwrap();
+            let shot = state.flights.arrows().next().unwrap().clone();
             assert_eq!(shot.attempt(from).blow, expected);
+
+            // What it does when it lands, with 1,000 points
+            let shot = Shot {
+                damage: Damage {
+                    most: 1000.0,
+                    variance: 0.0,
+                },
+                factor: 1.0,
+                ..shot
+            };
+            state.go_on_with_bolts(LATER);
+            let mut taken = BTreeSet::new();
+            // Only 1 in 10 is critical.
+            for round in 0..300 {
+                let now = LATER + 10.0 * f64::from(round + 1);
+                let vitals = |state: &State| state.sessions[&2].details.traits.vitals[0];
+                let before = vitals(&state);
+                state.launch(now, &from, Load::Arrow(shot.clone()));
+                assert!(state.go_on_with_bolts(now + 5.0));
+                taken.insert(before - vitals(&state));
+            }
+            assert_eq!(Vec::from_iter(taken), [1050, critical]);
         }
     }
 
