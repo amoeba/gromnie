@@ -1,7 +1,8 @@
 //! Integration tests for tinkering: using a full bag of salvage on an item.
 //!
-//! The messages, their order and their texts are those of four successes and a failure in a
-//! retail capture from Frostfell, and of three refusals in others, all from January 2017.
+//! The messages and their texts are those of four successes and a failure in a retail capture from
+//! Frostfell, and of three refusals in others, all from January 2017. Their order is that of 270
+//! successes and 21 failures in the captures.
 
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
@@ -182,9 +183,9 @@ async fn steel_makes_armor_stronger() {
             Told::TinkeredBy(girth, "Ari".into()),
             Told::Icon(girth, 0x0600_0000 | icon),
             Told::Crafted(text.into()),
+            Told::Changed(girth, "Chainmail Girth".into(), 2030),
             Told::Gone(bag),
             Told::Used(WeenieError::None),
-            Told::Changed(girth, "Chainmail Girth".into(), 2030),
         ]
     );
     assert_eq!(test.has().await, [(girth, 1, 0)]);
@@ -605,9 +606,9 @@ async fn granite_raises_the_lowest_damage() {
                 Told::TinkeredBy(axe, "Ari".into()),
                 Told::Icon(axe, 0x0600_254F),
                 Told::Crafted(text.into()),
+                Told::Changed(axe, "War Axe".into(), 583),
                 Told::Gone(bag),
                 Told::Used(WeenieError::None),
-                Told::Changed(axe, "War Axe".into(), 583),
             ]
         );
         let (most, now) = damage(&mut ari, axe).await;

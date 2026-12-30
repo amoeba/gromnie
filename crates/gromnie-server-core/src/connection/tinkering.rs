@@ -1,7 +1,10 @@
 //! Using a bag of salvage on an item. It starts as all crafting does, see `crafting`.
 //!
-//! The answers are as in four successes and a failure in a capture from Frostfell, of
-//! January 2017.
+//! The answers come in the order of the captures from January 2017, by the numbers of the messages:
+//! some arrived a little late. From the text on, it was the same in all 270 successes, 24 of them
+//! imbues, and in all 21 failures. Before that, the burden and the icon sometimes changed places. 4
+//! of the successes also had the stack size of the bag, and 2 its container. Nobody knows why, so
+//! those are left out here.
 
 use asheron_rs::enums::{
     ChatFragmentType, PropertyDataId, PropertyString, S2CMessage, WeenieError,
@@ -69,14 +72,14 @@ impl Connection {
             presence.tell_of_tinkering(&text);
         }
         outputs.extend(self.build_tinkered(&text));
+        if let Some(item) = &improved {
+            outputs.extend(self.build_changed_item(item));
+        }
         outputs.extend(self.build_item_gone(source.id));
         if improved.is_none() {
             outputs.extend(self.build_item_gone(target.id));
         }
         outputs.extend(self.build_use_done(WeenieError::None));
-        if let Some(item) = &improved {
-            outputs.extend(self.build_changed_item(item));
-        }
         Ok(outputs)
     }
 
