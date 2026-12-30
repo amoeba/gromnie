@@ -131,6 +131,11 @@ impl State {
         if let Some(reason) = portal.refuses(session.member.level) {
             return Some(Err(reason));
         }
+        let quest = portal.quest.as_ref();
+        let stamp = quest.and_then(|quest| session.quests.get(&quest.name).copied());
+        if !portal.is_open_to(stamp, now) {
+            return Some(Err(WeenieError::YouMustCompleteQuestToUsePortal));
+        }
         session.passed_portal_at = Some(now);
         // As in ACE, Portal Recall leads through the last one that it can lead through.
         if portal.can_be_recalled() {

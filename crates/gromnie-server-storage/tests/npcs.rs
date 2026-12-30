@@ -60,7 +60,7 @@ async fn the_operator_can_replace_and_move_npcs() {
              UPDATE npc_definitions SET greeting = 'This one is not.' WHERE class = {};
              UPDATE npc_placements SET x = 1, temporary = 0 WHERE id = {};
              INSERT INTO npc_placements (id, class, cell, x, y, z, qw, qz)
-                 SELECT id + 7, class, cell, x, y, z, qw, qz FROM npc_placements WHERE id = {};",
+                 SELECT id + 90, class, cell, x, y, z, qw, qz FROM npc_placements WHERE id = {};",
             first.class, second.class, second.id, first.id
         ))
         .unwrap();
@@ -71,7 +71,7 @@ async fn the_operator_can_replace_and_move_npcs() {
         ..first
     };
     let copy = NpcRecord {
-        id: mine.id + 7,
+        id: mine.id + 90,
         ..mine.clone()
     };
     let moved = NpcRecord { x: 1.0, ..second };

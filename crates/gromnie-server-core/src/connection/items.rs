@@ -28,6 +28,7 @@ use asheron_rs::types::{
 
 use super::Connection;
 use super::errands::Task;
+use super::hand_ins::Talk;
 use super::hooks::{check_hook, hook_type};
 use super::item_spells::{Effects, PutOn};
 use crate::experience::CharacterStats;
@@ -183,6 +184,15 @@ impl Load {
 
     pub(super) fn has(&self, id: u32) -> bool {
         self.0.contains_key(&id)
+    }
+
+    /// The same without the items with these IDs, as far as they're there.
+    pub(super) fn without(&self, ids: impl Iterator<Item = u32>) -> Self {
+        let mut left = Self(self.0.clone());
+        ids.for_each(|id| {
+            left.remove(id);
+        });
+        left
     }
 
     /// Returns whether it was there.
@@ -725,7 +735,22 @@ impl Connection {
         } else if let Some((from, contents)) = self.reach_into(request.item()).await? {
             from_container = true;
             max_burden = Some(self.max_burden(character_id).await?);
-            contents.carried(request.item()).map_err(reason)?;
+            let item = contents.carried(request.item()).map_err(reason)?;
+            let quest = item.stack.definition.quest.as_ref();
+            if let Some(name) = quest.filter(|_| from.is_loot) {
+                let id = item.id;
+                let quest = PlacedQuest {
+                    name: name.clone(),
+                    wait: item.stack.definition.quest_wait.ok_or_else(|| {
+                        self.log(&format!("UNKNOWN_QUEST {name} of item {id}"));
+                        WeenieError::ActionCancelled
+                    })?,
+                };
+                match self.next_stamp(character_id, &quest, now).await? {
+                    Ok(stamp) => inventory.stamp_with(stamp),
+                    Err(left) => return Ok(self.build_too_early(id, left)),
+                }
+            }
             storage = from.room.map(|_| from.container);
             inventory.reach_into(from.container, &contents, from.room);
         } else {
@@ -1117,6 +1142,9 @@ impl Connection {
         let received = received.unwrap_or_default();
         let after = carried(&inventory.after(planned, &moved.new_ids));
         if let Some(presence) = &mut self.presence {
+            let stamp = planned.stamp();
+            let stamp = stamp.and_then(|it| Some((it.quest.as_str(), it.after?)));
+            presence.change_quests(stamp, []);
             presence.let_go(&after);
             if let Some((id, items)) = inventory.elsewhere_after(planned, &moved.new_ids) {
                 presence.has_changed((self.now_fn)(), id, items);
@@ -1450,7 +1478,18 @@ impl Connection {
         *sequence
     }
 
+    /// What everything that the player carries weighs, or how many coins they have. An NPC's
+    /// gifts are stored before it speaks of them, and the client hears of those later. So they
+    /// don't count until then.
     pub(super) fn build_item_total(&mut self, key: PropertyInt, value: i32) -> Vec<Vec<u8>> {
+        let load = &self.flow.load;
+        let told = load.without(self.flow.talks.iter().flat_map(Talk::untold_gifts));
+        let untold = match key {
+            PropertyInt::EncumbranceVal => load.burden() - told.burden(),
+            PropertyInt::CoinValue => load.coins() - told.coins(),
+            _ => 0,
+        };
+        let value = value - untold;
         let sequence = self.flow.item_totals.entry(key.clone() as u32).or_default();
         *sequence = sequence.wrapping_add(1);
         let payload = protocol::encode_message(&QualitiesPrivateUpdateInt {
@@ -1839,6 +1878,24 @@ mod tests {
         for hex in captured {
             let (ours, retail) = compare(hex);
             assert_eq!(ours, retail);
+        }
+    }
+
+    /// The same for what the Holtburg part of Regicide is about, and what comes of it. Their looks aren't checked,
+    /// see `compare`.
+    #[test]
+    fn what_regicide_gives_is_as_in_retail() {
+        let captured = [
+            "8928BFAE11000000011802001404000065000000140000202B000034E20B000202000000000000000000000000000000D4E70000304020000E00412043727970746963204E6F74656D38D2230020000010010000080000000000803F6E45BDAE05000000", // A Cryptic Note
+            "18E100AC11000000011802001404000065000000140000202B0000345501000202000000000000000000000000000000000000003040200023005369722052796C616E616E2773204C657474657220746F205369722054656E7368696E0000006738C3230020000010010000080000000000803F4C75105005000000", // Sir Rylanan's Letter to Sir Tenshin
+            "895CEDDC1100010100280B6C1E006705011802001404000065000000140000202B00003460010002020000000000000000000000000000007FDD0000184C28000B0053746F72616765204B65790000006438D523004000001200000032000000080020008002000001000100B827ECDC32000000", // Storage Key
+            "F773FFAB1100010100DD0A6A1E00582801000200140C000065000000200900020000000000000000000000000000000001000000104020000E00476C617373205370686572756C655838D02380000000120000000100000031B0107096000000", // Glass Spherule
+            "8EE07CAE11010101EF0BEE0B000000900F950F009A020000811802001404000065000000140000202B00003481010002CDCCCC3E0000000000000000000000000000000024000000184020000A00576F6F64204865617274590E5C1A800000001200000005000000010000000100005096000000", // Wood Heart
+        ];
+        for hex in captured {
+            let (ours, retail) = compare(hex);
+            // The spherule glowed.
+            assert_eq!(ours, retail.replace(" | LIGHTING_ON", ""));
         }
     }
 

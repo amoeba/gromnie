@@ -391,6 +391,24 @@ async fn all_stores_have_the_same_definitions() {
     );
 }
 
+/// How long players have to wait for the next one is in the table of quests.
+#[tokio::test]
+async fn the_wait_for_an_item_is_that_of_its_quest() {
+    const AXE: u32 = 5027;
+    let dir = TempDir::new("quests");
+    drop(dir.open());
+    let wait = async || definition(&dir.open(), AXE).await.unwrap().quest_wait;
+    assert_eq!(wait().await, Some(20 * 60 * 60));
+    let change =
+        "UPDATE quest_definitions SET min_delta = 60, temporary = 0 WHERE name = 'AxeBrogordQuest'";
+    assert_eq!(dir.execute_in("world.db", change).unwrap(), 1);
+    assert_eq!(wait().await, Some(60));
+    let change = "UPDATE item_definitions SET quest = 'Unknown', temporary = 0 WHERE class = 5027";
+    assert_eq!(dir.execute_in("world.db", change).unwrap(), 1);
+    assert_eq!(wait().await, None);
+    assert_eq!(definition(&dir.open(), 258).await.unwrap().quest_wait, None);
+}
+
 /// Real data can replace the temporary definitions, and what players have stays
 /// as it is.
 #[tokio::test]
@@ -1724,6 +1742,32 @@ fn a_database_from_before_vitals_lifestones_or_ties_were_kept_is_refused() {
     }
 }
 
+/// The world database can't be filled then.
+#[test]
+fn a_database_from_before_portals_had_quests_or_chests_had_looks_is_refused() {
+    for (table, column) in [
+        ("portal_definitions", "quest"),
+        ("fixture_definitions", "clothing_id"),
+    ] {
+        let dir = TempDir::new(&format!("no-{column}"));
+        drop(dir.open());
+        let world = rusqlite::Connection::open(dir.0.join("world.db")).unwrap();
+        let find = format!("SELECT sql FROM sqlite_master WHERE name = '{table}'");
+        let sql: String = world.query_row(&find, [], |row| row.get(0)).unwrap();
+        let (start, rest) = sql.split_once(&format!(" {column} ")).unwrap();
+        let (_, rest) = rest.split_once("), ").unwrap();
+        // The rest of its check is gone with it.
+        world
+            .execute_batch(&format!("DROP TABLE {table}; {start} {rest}"))
+            .unwrap();
+        drop(world);
+        let Err(error) = SqliteStore::open_file(&dir.0) else {
+            panic!("opened it without {column}");
+        };
+        assert!(error.to_string().contains("another version"), "{error}");
+    }
+}
+
 /// Those of earlier versions had no such columns.
 #[test]
 fn a_world_database_without_scripts_is_refused() {
@@ -1743,6 +1787,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("spells", "spread"),
         ("spells", "ends_good"),
         ("portal_definitions", "restrictions"),
+        ("portal_definitions", "quest"),
         ("monster_definitions", "falls_for"),
         ("monster_definitions", "idles_every"),
         ("monster_definitions", "coordination"),

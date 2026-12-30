@@ -20,7 +20,7 @@ use asheron_rs::enums::{ContractId, ContractStage};
 use serde::Deserialize;
 
 use crate::npcs::{ANY, Column, table, table_name};
-use crate::stamps::{BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST, SLUDGE_LORD_TOTAL};
+use crate::stamps::{BARTENDER_QUEST, LIFESTONE_QUEST, PATHWARDEN_QUEST, SLUDGE_LORD_TOTAL, Stamp};
 
 /// How many contracts someone can have. In retail's captures, six tables have exactly
 /// this many, and none has more. ACE has the same limit.
@@ -79,8 +79,8 @@ impl Contract {
 pub struct Tracked {
     /// The numbers of their contracts.
     pub contracts: Vec<u32>,
-    /// All quests that they have a stamp for, and how often they did each.
-    pub quests: Vec<(String, u32)>,
+    /// All quests that they have a stamp for.
+    pub quests: Vec<(String, Stamp)>,
 }
 
 /// A row of `tracked`: one or the other.
@@ -88,8 +88,9 @@ pub struct Tracked {
 pub struct TrackedRow {
     pub contract: Option<u32>,
     pub quest: Option<String>,
-    /// How often they did that quest.
+    /// How often they did that quest, and when they last did: see `Stamp`.
     pub times: Option<u32>,
+    pub stamped_at: Option<f64>,
 }
 
 impl FromIterator<TrackedRow> for Tracked {
@@ -97,7 +98,9 @@ impl FromIterator<TrackedRow> for Tracked {
         let mut tracked = Self::default();
         for row in rows {
             tracked.contracts.extend(row.contract);
-            tracked.quests.extend(row.quest.zip(row.times));
+            let stamp = row.times.zip(row.stamped_at);
+            let stamp = stamp.map(|(times, stamped_at)| Stamp { times, stamped_at });
+            tracked.quests.extend(row.quest.zip(stamp));
         }
         tracked
     }
@@ -113,18 +116,16 @@ pub(crate) struct Tracker {
 
 impl Tracker {
     /// Contracts that there's no definition for are left out.
-    pub(crate) fn new(tracked: Tracked, all: &Contracts) -> Self {
+    pub(crate) fn new(tracked: &Tracked, all: &Contracts) -> Self {
         let contracts = tracked.contracts.iter();
         let contracts = contracts.filter_map(|id| Some((*id, all.get(id)?.clone())));
+        let quests = tracked.quests.iter();
         Self {
             contracts: contracts.collect(),
-            quests: tracked.quests.into_iter().collect(),
+            quests: quests
+                .map(|(it, stamp)| (it.clone(), stamp.times))
+                .collect(),
         }
-    }
-
-    /// The quests that the character has a stamp for.
-    pub(crate) fn quests(&self) -> impl Iterator<Item = &String> {
-        self.quests.keys()
     }
 
     pub(crate) fn contracts(&self) -> impl Iterator<Item = (&Arc<Contract>, u32)> {
@@ -298,7 +299,7 @@ pub fn tracked(prefix: Option<&str>) -> String {
     let contracts = contracts(prefix);
     let stamps = table_name(prefix, "character_stamps");
     format!(
-        "SELECT contract, NULL AS quest, NULL AS times FROM {contracts} WHERE character_id = ?1 UNION ALL SELECT NULL, quest, times FROM {stamps} WHERE character_id = ?1 ORDER BY contract, quest"
+        "SELECT contract, NULL AS quest, NULL AS times, NULL AS stamped_at FROM {contracts} WHERE character_id = ?1 UNION ALL SELECT NULL, quest, times, stamped_at FROM {stamps} WHERE character_id = ?1 ORDER BY contract, quest"
     )
 }
 
@@ -329,6 +330,10 @@ mod tests {
     use super::*;
 
     const BARKEEPER: u32 = ContractId::Contract185FindTheBarkeeper as u32;
+    const ONCE: Stamp = Stamp {
+        times: 1,
+        stamped_at: 0.0,
+    };
     const PATHWARDEN: u32 = ContractId::Contract189FindThePathwarden as u32;
     use ContractStage::{DoneOrPendingRepeat as Done, InProgress, New};
 
@@ -363,12 +368,14 @@ mod tests {
 
     #[test]
     fn a_contract_can_have_no_quest_that_starts_or_finishes_it() {
-        let quests = vec![(String::new(), 1), ("HoltburgAfrinDrudge1204".into(), 1)];
+        let quests = ["", "HoltburgAfrinDrudge1204"]
+            .map(|it| (it.into(), ONCE))
+            .into();
         let contracts = vec![
             ContractId::Contract191DrudgeHideout as u32,
             ContractId::Contract199FacilityHub as u32,
         ];
-        let tracker = Tracker::new(Tracked { contracts, quests }, &known());
+        let tracker = Tracker::new(&Tracked { contracts, quests }, &known());
         let stages = tracker.contracts().map(|(_, stage)| stage);
         assert_eq!(stages.collect::<Vec<_>>(), [InProgress as u32, New as u32]);
     }
@@ -392,9 +399,9 @@ mod tests {
     fn contracts_that_nobody_knows_are_left_out() {
         let tracked = Tracked {
             contracts: vec![BARKEEPER, 1, u32::MAX],
-            quests: vec![(LIFESTONE_QUEST.into(), 1)],
+            quests: vec![(LIFESTONE_QUEST.into(), ONCE)],
         };
-        let mut tracker = Tracker::new(tracked, &known());
+        let mut tracker = Tracker::new(&tracked, &known());
         assert_eq!(tracker.contracts().count(), 1);
         assert!(tracker.has(BARKEEPER) && !tracker.has(1));
         let removed = tracker.remove(BARKEEPER).into_iter().collect();

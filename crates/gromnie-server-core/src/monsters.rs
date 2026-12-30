@@ -18,6 +18,7 @@
 mod bodies;
 mod cave_of_alabree;
 mod floors;
+mod hollow_minions;
 mod mukkirs;
 mod sludge_lord;
 
@@ -1418,6 +1419,7 @@ pub fn all() -> Vec<MonsterRecord> {
     monsters.extend(cave_of_alabree::monsters());
     monsters.extend(mukkirs::monsters());
     monsters.push(sludge_lord::monster(golem));
+    monsters.extend(hollow_minions::monsters());
     monsters
 }
 
@@ -2158,6 +2160,8 @@ mod tests {
             (4111, (90, 35)),
             (4131, (20, 15)),
             (6535, (80, 80)), // With its bow
+            (14430, (140, 170)),
+            (14465, (130, 160)),
             (24937, (5, 40)),
             (25578, (5, 25)),
             (27255, (40, 5)),
@@ -2422,6 +2426,8 @@ mod tests {
             ("The Chicken", 0),
             ("Blood Shreth", 459),
             ("Hunter Shreth", 459),
+            // TODO: It has 72 and 86 there.
+            ("Hollow Minion", 0),
             ("Mud Golem Sludge Lord", 465),
             ("Small Shadow Child", 453),
             ("Small Fledgling Mukkir", 453),

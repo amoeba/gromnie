@@ -6,7 +6,8 @@
 //! the ground, except that they don't disappear: see `world::ground`.
 //!
 //! If the item's definition names a quest, whoever takes it here gets a stamp for
-//! that, and has to wait until they can take the next one: see `stamps`. That's
+//! that, and has to wait until they can take the next one: see `stamps`. The same goes for the
+//! corpses of monsters and for chests, see `Reached::is_loot`. That's
 //! only about items that the world has, not those that someone dropped, as in ACE.
 
 use std::collections::HashMap;

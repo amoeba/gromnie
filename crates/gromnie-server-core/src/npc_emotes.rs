@@ -38,15 +38,17 @@ use crate::experience::experience_to_next_level;
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
 use crate::items::{
-    Definition, MUDSLINGER_TOKEN, Own, PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY,
-    PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN, Stack, TASTY_PUDDING,
+    CRYPTIC_NOTE, Definition, GLASS_SPHERULE, LETTER_TO_TENSHIN, MUDSLINGER_TOKEN, Own,
+    PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY, PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN,
+    Stack, TASTY_PUDDING, WOOD_HEART,
 };
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
 use crate::salvage::{FULL_GRANITE_BAG, FULL_STEEL_BAG, values_of_full_bag};
 use crate::stamps::{
-    BARTENDER_QUEST, LIFESTONE_QUEST, MUKKIR_COUNTER, MUKKIR_QUEST, PATHWARDEN_QUEST, Quest,
-    SLUDGE_LORD_COUNTER, SLUDGE_LORD_QUEST, SLUDGE_LORD_TOTAL, Stamp, TOKEN_QUEST,
-    duration as wait_text, temporary_limit, temporary_wait, time_left,
+    BARTENDER_QUEST, HOLTBURG_QUEST, LIFESTONE_QUEST, MUKKIR_COUNTER, MUKKIR_QUEST, NOTE_QUEST,
+    PATHWARDEN_QUEST, Quest, SLUDGE_LORD_COUNTER, SLUDGE_LORD_QUEST, SLUDGE_LORD_TOTAL,
+    SPHERULE_QUEST, Stamp, TEMPLE_QUEST, TOKEN_QUEST, duration as wait_text, temporary_limit,
+    temporary_wait, time_left,
 };
 
 /// The longest pause before one, in seconds. This and the next two are only there so
@@ -1273,6 +1275,139 @@ pub(crate) fn select(prefix: Option<&str>, class: &str) -> String {
     )
 }
 
+/// What Sir Rylanan asks when he gets the note. The rest of the name is ACE's.
+const NOTE_GIVEN: &str = "HoltburgComplete@02";
+
+/// Those of Sir Rylanan, for the Holtburg part of the quest Regicide:
+///
+/// 1. A Hollow Minion in the house of the Reformed Bandit leaves A Cryptic Note.
+/// 2. For that, he opens the portal to the Asuger Temple: see `portals`.
+/// 3. Another Hollow Minion there leaves the key to the Storage Chest, which has the Glass
+///    Spherule in it.
+/// 4. He takes that, and closes the portal again.
+///
+/// Five captures show all of it, with the same words as ACE World. The pauses are those of the
+/// captures, and so is the experience, where ACE World has a tenth. He turned to whoever used him or
+/// gave him something, and each of the four things that he says when he's used was captured too. When
+/// he says which of them, what he says to those who come again too early, and when he stamps and
+/// erases is from ACE World.
+///
+/// TODO: The other towns' parts. He also asks about those, and stamps `RegicideSpherule` for the
+/// ones who take them on.
+pub(crate) fn rylanan() -> Vec<EmoteRecord> {
+    let given = |item| (EmoteCategory::GiveEmoteCategory, item, "");
+    let too_early = vec![
+        (
+            0.0,
+            tell(
+                "Thank you, but my hands are full with administrative affairs at the moment. I shall have to ask you to return at another time--perhaps two weeks from now.",
+            ),
+        ),
+        (1.0, gift(CRYPTIC_NOTE, 1)),
+    ];
+    let sent_to_the_temple = vec![
+        (
+            0.0,
+            tell(
+                "You say you found this note in that bandit's house? Surrounded by a pack of Hollow Minions? I knew that fellow was up to no good! Look here...it refers to Asuger Temple, up to the north. Last I heard, the temple was just a Banderling hideout...harmless really. I wonder what sort of trouble might be brewing up there? Find out what is going on, and I'm sure I could find something in the Guard's coffers to reward you with.",
+            ),
+        ),
+        (0.0, stamp(TEMPLE_QUEST)),
+    ];
+    let spherule = vec![
+        (0.0, turn()),
+        (
+            0.0,
+            tell("What a strange object! Perfectly round, and perfectly smooth!"),
+        ),
+        (
+            2.0,
+            server_text(
+                "Sir Rylanan holds the spherule up to the light and stares into the milky glass.",
+            ),
+        ),
+        (
+            2.0,
+            tell(
+                "What substance could possibly be swirling around in there? Looks like portal space energy, doesn't it?",
+            ),
+        ),
+        (
+            2.0,
+            server_text(
+                "Sir Rylanan starts to shake the spherule but suddenly thinks better of it.",
+            ),
+        ),
+        (
+            2.0,
+            tell(
+                "I am out of my depth here...the mages of the Arcanum might be able to fathom this object's purpose. I will send it to the Arcanum for analysis.",
+            ),
+        ),
+        (
+            2.0,
+            tell(
+                "I believe Sir Tenshin would be very interested to hear about your discoveries. He is heading up the garrision down in Shoushi. This letter will serve as your introduction to him--I have chronicled your discoveries, as well as the contents of the note you found earlier.",
+            ),
+        ),
+        (1.0, gift(LETTER_TO_TENSHIN, 1)),
+        (0.0, stamp(HOLTBURG_QUEST)),
+        (0.0, erase(TEMPLE_QUEST)),
+        (
+            1.0,
+            tell("I should now reward you for your aid in investigating this matter."),
+        ),
+        (1.0, reward(50_000)),
+        (1.0, gift(WOOD_HEART, 1)),
+        (1.0, gift(WOOD_HEART, 1)),
+        (1.0, gift(WOOD_HEART, 1)),
+    ];
+    let see_tenshin = "You have helped me a great deal my friend--have you taken the letter  I gave you to Sir Tenshin in Shoushi? He should be updated on what has transpired here.";
+    let has_spherule = "I see you've returned from Asuger Temple in one piece. Did you find anything out of the ordinary while you were there?";
+    let has_note = "You're back! How did your interview with that ex-bandit go? Did you find anything of note in his house?";
+    let request = "I've recently been assigned to Holtburg to build a garrision and be on the lookout for suspicious happenings. There is one fellow on the outskirts of town that I've been keeping my eye on. He's just moved here from Marae Lassel and sometimes comes into town for provisions. He says he's been \"reformed\", but I can spot a bandit when I see one! Townsfolk say they've spotted shady-looking guests coming and going from his house at odd hours. Could you go check on him? His house lies to the northwest of town, past the Holtburg West Training Academy.";
+    let only = |text| vec![(0.0, tell(text))];
+    all_of([
+        set(
+            given(CRYPTIC_NOTE),
+            vec![(0.0, turn()), (0.0, ask(NOTE_GIVEN))],
+        ),
+        set(done(NOTE_GIVEN), too_early),
+        set(open(NOTE_GIVEN), sent_to_the_temple),
+        set(given(GLASS_SPHERULE), spherule),
+        set(USED, vec![(0.0, turn()), (0.0, ask(HOLTBURG_QUEST))]),
+        set(done(HOLTBURG_QUEST), only(see_tenshin)),
+        set(open(HOLTBURG_QUEST), vec![(0.0, ask(SPHERULE_QUEST))]),
+        set(done(SPHERULE_QUEST), only(has_spherule)),
+        set(open(SPHERULE_QUEST), vec![(0.0, ask(NOTE_QUEST))]),
+        set(done(NOTE_QUEST), only(has_note)),
+        set(open(NOTE_QUEST), only(request)),
+    ])
+}
+
+/// Those of the Reformed Bandit. That he turns, his words and the pause are from the captures, and
+/// that they depend on the note is from ACE World.
+///
+/// TODO: After that, he casts a spell and is gone for a minute. If a player gives him the note,
+/// he gives it back and does the same.
+pub(crate) fn reformed_bandit() -> Vec<EmoteRecord> {
+    let caught = vec![
+        (
+            0.0,
+            server_text(
+                "The \"reformed\" bandit has an extremely guilty look on his face. He even looks as if he might run for the hills.",
+            ),
+        ),
+        (2.0, tell("Look! Behind you! Is that the white bunny?!")),
+    ];
+    let greeting = "Greetings, stranger. I've done many things to be ashamed of in the past, but I've come here to make a new start near the fair town of Holtburg. I enjoy the peace and quiet of these parts. Would you mind if I asked you to be on your way? I am entertaining some important guests, and I don't want them to be disturbed.";
+    all_of([
+        set(USED, vec![(0.0, turn()), (0.0, ask(NOTE_QUEST))]),
+        set(done(NOTE_QUEST), caught),
+        set(open(NOTE_QUEST), vec![(0.0, tell(greeting))]),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,7 +1435,12 @@ mod tests {
 
     #[test]
     fn npcs_turn_first_to_whoever_gives_them_something() {
-        for (emotes, items) in [(flinrala(), 2), (thorolf(), 4), (aun_akuarea(), 1)] {
+        for (emotes, items) in [
+            (flinrala(), 2),
+            (thorolf(), 4),
+            (aun_akuarea(), 1),
+            (rylanan(), 2),
+        ] {
             let Reactions {
                 wants, unusable, ..
             } = all(emotes);
@@ -1347,6 +1487,8 @@ mod tests {
             ),
             (royal_guard(), &[]),
             (aun_akuarea(), &[MUDSLINGER_TOKEN]),
+            (rylanan(), &[GLASS_SPHERULE, CRYPTIC_NOTE]),
+            (reformed_bandit(), &[]),
         ] {
             let all = all(emotes);
             let items: Vec<_> = all.wants.iter().map(|wanted| wanted.item).collect();

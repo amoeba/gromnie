@@ -60,6 +60,11 @@ pub struct FixtureRecord {
     pub setup: u32,
     /// Without the 0x06000000 that such IDs start with.
     pub icon: u32,
+    /// How big a chest is, compared to its setup. 1 for the others: those of a kind all have the
+    /// same size.
+    pub scale: f32,
+    /// The file that says how it looks different from its setup, as for items. 0 if it doesn't.
+    pub clothing_id: u32,
     /// How doors, crystals, lifestones, altars and chests move. 0 for the others, which don't.
     pub motions: u32,
     /// How a door or a chest sounds. 0 for the others: those of a kind all sound the same.
@@ -109,6 +114,8 @@ pub(crate) enum Kind {
 /// `client_portal.dat`. Those here have the same (0x0200007C and 0x02000A97), except for the
 /// sarcophagus.
 const CHEST_WIDTH: f64 = 0.45;
+/// The biggest that a fixture can be, compared to its setup.
+const MAX_SCALE: i32 = 10;
 const SARCOPHAGUS: u32 = 0x0200_00CE;
 const SARCOPHAGUS_WIDTH: f64 = 0.785;
 
@@ -147,6 +154,9 @@ pub(crate) struct Fixture {
     pub(crate) text: String,
     pub(crate) setup: u32,
     pub(crate) icon: u32,
+    /// `FixtureRecord::scale`
+    pub(crate) scale: f32,
+    pub(crate) clothing_id: Option<u32>,
     pub(crate) motions: u32,
     /// `FixtureRecord::sounds`
     pub(crate) sounds: u32,
@@ -190,10 +200,11 @@ impl Fixture {
 
     /// How far a chest reaches from its center, in meters.
     pub(crate) fn chest_width(&self) -> f64 {
-        match self.setup {
+        let width = match self.setup {
             SARCOPHAGUS => SARCOPHAGUS_WIDTH,
             _ => CHEST_WIDTH,
-        }
+        };
+        width * f64::from(self.scale)
     }
 
     /// The number of the house that this shows the owner of.
@@ -251,6 +262,8 @@ impl FixtureRecord {
             && (1..=MAX_NAME_LENGTH).contains(&self.name.len())
             && self.text.chars().count() <= MAX_MESSAGE_LENGTH
             && self.burden <= u16::MAX.into()
+            && self.scale > 0.0
+            && self.scale <= MAX_SCALE as f32
             && is_readable(&self.name)
             && is_readable(&self.text);
         fits.then_some(Fixture {
@@ -261,6 +274,8 @@ impl FixtureRecord {
             text: self.text,
             setup: self.setup,
             icon: self.icon,
+            scale: self.scale,
+            clothing_id: Some(self.clothing_id).filter(|id| *id != 0),
             motions: self.motions,
             sounds: self.sounds,
             state: PhysicsState::from_bits_retain(self.state),
@@ -424,6 +439,8 @@ pub fn temporary() -> Vec<FixtureRecord> {
             text: "Welcome to Evensong Settlement".into(),
             setup: 0x0200_0BD7,
             icon: 0x12D3,
+            scale: 1.0,
+            clothing_id: 0,
             motions: 0,
             sounds: 0,
             state: 0,
@@ -594,6 +611,25 @@ pub fn temporary() -> Vec<FixtureRecord> {
         chest: Some(chests::temporary_sarcophagus()),
         ..plain(4830, CHEST, "Sarcophagus", SARCOPHAGUS, 0x12C7)
     });
+    // The chest in the Asuger Temple, from the captures. Its burden is what's left of theirs
+    // without the spherule. The file with its look is from ACE World, and gives the captured one.
+    fixtures.push(FixtureRecord {
+        id: 0x7010_B031,
+        motions: 0x0900_0004,
+        sounds: CHEST_SOUNDS,
+        value: 200,
+        burden: 6000,
+        scale: 1.8,
+        clothing_id: 0x1000_0358,
+        cell: 0x010B_013E,
+        x: 139.338,
+        y: -41.373,
+        z: -12.0,
+        qw: 0.9239,
+        qz: -0.3827,
+        chest: Some(chests::temporary_storage()),
+        ..plain(14433, CHEST, "Storage Chest", 0x0200_007C, 0x23D3)
+    });
     let altar = |class, kind, name, setup| plain(class, kind, name, setup, 0x134F);
     fixtures.push(FixtureRecord {
         id: 0x7018_A10B,
@@ -640,13 +676,15 @@ pub fn temporary() -> Vec<FixtureRecord> {
 }
 
 /// The columns of `fixture_definitions`, apart from `temporary`.
-const DEFINITIONS: [(&str, Column); 12] = [
+const DEFINITIONS: [(&str, Column); 14] = [
     ("class", CLASS),
     ("kind", Column::Number(SIGN, YARD_HOOK)),
     ("name", Column::Name),
     ("text", Column::Text),
     ("setup", ANY),
     ("icon", ANY),
+    ("scale", Column::Real(0, MAX_SCALE)),
+    ("clothing_id", ANY),
     ("motions", ANY),
     ("sounds", ANY),
     ("state", ANY),
@@ -663,13 +701,15 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let mut definitions: Vec<String> = Vec::new();
     for it in &fixtures {
         let row = format!(
-            "{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
+            "{}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {}, {}",
             it.class,
             it.kind,
             text(&it.name),
             text(&it.text),
             it.setup,
             it.icon,
+            it.scale,
+            it.clothing_id,
             it.motions,
             it.sounds,
             it.state,
@@ -747,7 +787,7 @@ mod tests {
                 .fixture(&items, &AllDetails::new())
                 .is_some()
         );
-        let changes: [fn(&mut FixtureRecord); 10] = [
+        let changes: [fn(&mut FixtureRecord); 13] = [
             |it| it.id = 0x5000_0001, // A player's
             |it| it.id = 0x8000_0000, // An item's
             |it| it.class = MAX_CLASS + 1,
@@ -758,6 +798,9 @@ mod tests {
             |it| it.text = "日本".into(), // Clients can't show it
             |it| it.x = 1e6,
             |it| it.burden = 65_536,
+            |it| it.scale = 0.0,
+            |it| it.scale = 10.5,
+            |it| it.scale = f32::NAN,
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut bad = sign.clone();

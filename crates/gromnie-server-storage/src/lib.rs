@@ -1310,6 +1310,7 @@ impl Store for SqliteStore {
                     contract: row.get(0)?,
                     quest: row.get(1)?,
                     times: row.get(2)?,
+                    stamped_at: row.get(3)?,
                 })
             });
             rows.map_err(err)?.collect::<Result<_, _>>().map_err(err)

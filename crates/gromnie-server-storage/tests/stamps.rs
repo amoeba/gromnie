@@ -7,7 +7,7 @@ use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::placements::{PlacementRecord, temporary};
-use gromnie_server_core::items::{Move, Position, Spot};
+use gromnie_server_core::items::{Move, NewItem, Position, Spot};
 use gromnie_server_core::stamps::{Stamp, StampChange};
 use gromnie_server_core::store::{AddCharacter, MemoryStore, Store};
 use gromnie_server_storage::SqliteStore;
@@ -137,6 +137,33 @@ async fn an_item_and_its_stamp_come_together() {
     }
 }
 
+/// Whoever takes a quest item out of a corpse or a chest gets a stamp, too.
+#[tokio::test]
+async fn an_item_out_of_a_container_and_its_stamp_come_together() {
+    const CHEST: u32 = 0x6000_0000;
+    for store in stores() {
+        let store = store.as_ref();
+        let ari = add(store, "Ari").await;
+        let fill = Move::fill(Vec::new(), &[NewItem::new(AXE, 1)]);
+        let moved = store.move_items(CHEST, &fill).await.unwrap().unwrap();
+        let axe = moved.new_ids[0];
+        let definitions = by_class(store.item_definitions(&[AXE]).await.unwrap());
+        let items = async |id| {
+            let records = store.list_items(id).await.unwrap();
+            Inventory::new(records, &definitions).0
+        };
+        let mut inventory = items(ari).await;
+        inventory.reach_into(CHEST, &items(CHEST).await, None);
+        let once = StampChange::new(QUEST, None, NOON);
+        inventory.stamp_with(once.clone());
+        let taken = inventory.put(axe, 0, 0).unwrap().0;
+        assert!(store.move_items(ari, &taken).await.unwrap().is_some());
+        assert_eq!(state(store, ari).await, (1, 0, once.after));
+        assert_eq!(store.list_items(CHEST).await.unwrap(), []);
+        assert_eq!(store.move_items(ari, &taken).await.unwrap(), None);
+    }
+}
+
 /// Only for those who have the quest, and never more than it asks for.
 #[tokio::test]
 async fn kills_are_counted() {
@@ -175,7 +202,11 @@ async fn kills_are_counted() {
             assert_eq!(counted, Some(kills));
         }
         let quests = store.tracked(bo).await.unwrap().quests;
-        assert_eq!(quests, [(QUEST.to_string(), 3)]);
+        let last = Stamp {
+            times: 3,
+            stamped_at: NOON,
+        };
+        assert_eq!(quests, [(QUEST.to_string(), last)]);
     }
 }
 

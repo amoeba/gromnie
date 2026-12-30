@@ -162,6 +162,7 @@ mod tests {
             WeenieError::YouAreNotPowerfulEnoughToUsePortal as u32,
             0x4AB
         );
+        assert_eq!(WeenieError::YouMustCompleteQuestToUsePortal as u32, 0x474);
         // This one is from ACE's WeenieError.cs.
         assert_eq!(WeenieError::YouAreTooPowerfulToUsePortal as u32, 0x4AC);
     }

@@ -107,6 +107,15 @@ impl Talk {
         experience.sum()
     }
 
+    /// The IDs of what the NPC gives later, which the player got already, but can have lost
+    /// since.
+    pub(super) fn untold_gifts(&self) -> impl Iterator<Item = u32> {
+        self.lines.iter().filter_map(|line| match &line.news {
+            News::Gift(_, item) => item.as_ref().map(|item| item.id),
+            _ => None,
+        })
+    }
+
     /// The player abandoned this contract, so it isn't theirs anymore when the NPC gets
     /// to it.
     pub(super) fn forget_contract(&mut self, number: u32) {

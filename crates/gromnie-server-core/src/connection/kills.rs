@@ -12,6 +12,7 @@ use super::hand_ins::Talk;
 use super::waking::time_left;
 use crate::experience::CharacterStats;
 use crate::monsters::KillQuest;
+use crate::stamps::Stamp;
 use crate::world::deaths::Earned;
 
 /// How long to wait after the store failed, in seconds.
@@ -72,7 +73,11 @@ impl Connection {
                     talk.forget_quest(&quest.name);
                 }
                 if let Some(presence) = &self.presence {
-                    presence.add_quest(quest.name.clone());
+                    let stamp = Stamp {
+                        times: kills,
+                        stamped_at: (self.now_fn)(),
+                    };
+                    presence.change_quests([(&*quest.name, stamp)], []);
                 }
                 outputs.extend(self.build_stamped(quest.name.clone(), kills));
                 if let Some(text) = quest.describe(kills) {

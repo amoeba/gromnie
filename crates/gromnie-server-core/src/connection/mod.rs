@@ -1013,7 +1013,7 @@ impl Connection {
                             Some(friends),
                             Some(items),
                             Some(progress),
-                            Some(tracker),
+                            Some((tracker, stamps)),
                         ) = (gained, friends, items, progress, tracker)
                         else {
                             outputs.extend(
@@ -1128,7 +1128,7 @@ impl Connection {
                         for (id, spells) in working {
                             presence.begin_item_spells(id, spells);
                         }
-                        presence.set_quests(self.flow.tracker.quests().cloned().collect());
+                        presence.set_quests(stamps);
                         self.presence = Some(presence);
                         self.count_time();
                         outputs.extend(self.build_friends(&friends));

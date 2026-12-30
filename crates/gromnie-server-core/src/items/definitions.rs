@@ -28,17 +28,19 @@ use super::starting::{
 };
 use super::store::{quote, table};
 use super::{
-    BOTH_HANDS, MUDSLINGER_TOKEN, PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY,
-    PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN, TASTY_PUDDING,
+    BOTH_HANDS, CRYPTIC_NOTE, GLASS_SPHERULE, LETTER_TO_TENSHIN, MUDSLINGER_TOKEN,
+    PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY, PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN,
+    STORAGE_KEY, TASTY_PUDDING, WOOD_HEART,
 };
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
     TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
 };
-use crate::chests::PATHWARDEN_LOCK;
+use crate::chests::{PATHWARDEN_LOCK, STORAGE_LOCK};
 use crate::combat::{
     Damage, PUNCHES, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE, THRUSTS, THRUSTS_AND_SLASHES,
 };
+use crate::fixtures;
 use crate::salvage::{
     FULL_FIRE_OPAL_BAG, FULL_GRANITE_BAG, FULL_STEEL_BAG, PINE_BAG, STEEL_BAG, UST,
 };
@@ -124,6 +126,9 @@ pub struct Definition {
     pub sellable: Option<u8>,
     /// What someone did who takes one that the world has: see `placements`.
     pub quest: Option<String>,
+    /// How many seconds they have to wait then until they can take the next one. That isn't in
+    /// a column, but in `quest_definitions`. `None` if it has no quest, or an unknown one.
+    pub quest_wait: Option<u32>,
     /// The number of the contract that using it gives: see `contracts`.
     pub contract: Option<u32>,
     /// What it unlocks, if it's a key: whatever has the same `ChestRecord::lock`.
@@ -691,6 +696,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         bonded: None,
         sellable: None,
         quest: None,
+        quest_wait: None,
         contract: None,
         unlocks: None,
         vital: None,
@@ -1121,6 +1127,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
     };
     let bound = |quest: &str, description: &str, definition| Definition {
         quest: Some(quest.into()),
+        quest_wait: stamps::temporary_wait(quest),
         ..kept(description, definition)
     };
     let needs =
@@ -4046,6 +4053,57 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 ),
             )
         },
+        // These four are for the Holtburg part of the quest Regicide. They're as in ACE World, and in
+        // the captures where those show it.
+        Definition {
+            behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::BOOK).bits(),
+            value: 0,
+            burden: 5,
+            ..bound(
+                stamps::NOTE_QUEST,
+                "A note.",
+                book(CRYPTIC_NOTE, "A Cryptic Note", 0x23D2, 0x0200_0BE2, 1),
+            )
+        },
+        Definition {
+            behavior: (ObjectDescriptionFlag::ATTACKABLE | ObjectDescriptionFlag::BOOK).bits(),
+            value: 0,
+            burden: 5,
+            ..kept(
+                "A letter from Sir Rylanan to Sir Tenshin, in Shoushi.",
+                book(
+                    LETTER_TO_TENSHIN,
+                    "Sir Rylanan's Letter to Sir Tenshin",
+                    0x23C3,
+                    0x0200_0155,
+                    2,
+                ),
+            )
+        },
+        Definition {
+            clothing_id: Some(0x1000_0357),
+            short_description: Some("A Glass Spherule.".into()),
+            ..bound(
+                stamps::SPHERULE_QUEST,
+                "A Glass Spherule. A strange substance seems to be swirling inside it. You cannot divine its use.",
+                Definition {
+                    // Retail sent none of these. TODO: It glowed.
+                    sounds: None,
+                    effects: None,
+                    ..trophy(GLASS_SPHERULE, "Glass Spherule", 0x23D0, 0x0200_0920, None, 0, 150)
+                },
+            )
+        },
+        Definition {
+            usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_REMOTE).bits()),
+            target_kind: Some((ItemType::MISC | ItemType::CONTAINER).bits()),
+            max_uses: Some(1),
+            unlocks: Some(STORAGE_LOCK.into()),
+            clothing_id: Some(0x1000_035D),
+            use_text: Some("Use this item on a locked door or chest to unlock it.".into()),
+            kind: ItemType::KEY.bits(),
+            ..trophy(STORAGE_KEY, "Storage Key", 0x23D5, 0x0200_0160, None, 50, 50)
+        },
         // Strength Self II
         pathwarden_armor(
             33597,
@@ -4235,6 +4293,16 @@ pub(crate) fn temporary() -> Vec<Definition> {
             39,
             trophy(MUD_GOLEM_HEART, "Mud Golem Heart", 0x2160, 0x0200_0181, Some(0.4), 75, 100),
         ),
+        // Sir Rylanan gives them. This is from ACE World.
+        colored(
+            0x1000_0178,
+            4,
+            Definition {
+                clothing_id: Some(0x1000_0178),
+                palette_template: Some(4),
+                ..trophy(WOOD_HEART, "Wood Heart", 0x1A5C, 0x0200_0181, Some(0.4), 5, 150)
+            },
+        ),
         seeds(LITTLE_GREEN_SEEDS),
         seeds(MORE_GREEN_SEEDS),
         Definition {
@@ -4266,10 +4334,13 @@ pub(crate) fn temporary() -> Vec<Definition> {
     all
 }
 
-/// The clothing IDs of all items that have one, for what those look like.
+/// The clothing IDs of all items and fixtures that have one, for what those look like.
 pub fn clothing_ids() -> BTreeSet<u32> {
     let definitions = temporary().into_iter();
-    definitions.filter_map(|it| it.clothing_id).collect()
+    let of_items = definitions.filter_map(|it| it.clothing_id);
+    let fixtures = fixtures::temporary().into_iter();
+    let of_fixtures = fixtures.map(|it| it.clothing_id).filter(|id| *id != 0);
+    of_items.chain(of_fixtures).collect()
 }
 
 /// All columns, as the table has them.
@@ -4284,7 +4355,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' magic_kinds ') = 0) OR (name = 'treasure_details' AND instr(sql, ' magic ') = 0) OR (name = 'treasure_weapons' AND instr(sql, ' mana_conversions ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, ' spread ') = 0) OR (name = 'spells' AND instr(sql, ' ends_good ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' magic_kinds ') = 0) OR (name = 'treasure_details' AND instr(sql, ' magic ') = 0) OR (name = 'treasure_weapons' AND instr(sql, ' mana_conversions ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, ' spread ') = 0) OR (name = 'spells' AND instr(sql, ' ends_good ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'portal_definitions' AND instr(sql, ' quest ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' clothing_id ') = 0))"
     )
 }
 
@@ -4356,6 +4427,11 @@ pub(crate) fn json_object(fields: &[String]) -> String {
 fn select(prefix: Option<&str>) -> String {
     let definitions = table(prefix, "item_definitions");
     let fields = COLUMNS.map(|(name, _)| format!("'{name}', {name}"));
+    let mut fields = fields.to_vec();
+    let quests = table(prefix, "quest_definitions");
+    fields.push(format!(
+        "'quest_wait', (SELECT min_delta FROM {quests} q WHERE q.name = quest)"
+    ));
     let all = json_object(&fields);
     format!("SELECT {all} AS definition FROM {definitions}")
 }

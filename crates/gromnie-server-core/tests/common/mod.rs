@@ -198,6 +198,8 @@ pub struct FlakyStore {
     pub failing_moves: AtomicBool,
     /// Only for what's in books.
     pub failing_books: AtomicBool,
+    /// Whether the quests of all items are missing.
+    pub without_quests: AtomicBool,
     /// Only for handing items to NPCs.
     pub failing_hand_ins: AtomicBool,
     /// Only for counting kills.
@@ -594,6 +596,9 @@ impl Store for FlakyStore {
         Box::pin(async move {
             let mut found = found.await?;
             found.retain(|definition| !missing.contains(&definition.class));
+            if self.without_quests.load(Ordering::Relaxed) {
+                found.iter_mut().for_each(|it| it.quest_wait = None);
+            }
             Ok(found)
         })
     }

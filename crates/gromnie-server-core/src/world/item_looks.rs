@@ -1,4 +1,5 @@
-//! What items look like by themselves: in a hand, on the ground, on a hook, or in a pack.
+//! What items look like by themselves: in a hand, on the ground, on a hook, or in a pack. And
+//! some chests, which have such a file too.
 //!
 //! The store has that if the operator imported it. The world reads it once, so what's
 //! imported again later needs a restart.
@@ -8,6 +9,7 @@ use std::sync::OnceLock;
 use asheron_rs::types::ObjDesc;
 
 use super::World;
+use crate::fixtures::Fixture;
 use crate::items::definitions::{Definition, clothing_ids};
 use crate::looks::clothing::{Clothing, ClothingTables};
 use crate::store::{Store, StoreError};
@@ -49,5 +51,11 @@ impl World {
     /// wasn't imported.
     pub(crate) fn clothing_look(&self, item: &Definition) -> Option<&Clothing> {
         self.item_looks.0.get()?.get(&item.clothing_id?)
+    }
+
+    /// The same for what stands in the world.
+    pub(crate) fn fixture_look(&self, fixture: &Fixture) -> Option<ObjDesc> {
+        let look = self.item_looks.0.get()?.get(&fixture.clothing_id?)?;
+        look.describe_setup(fixture.setup)
     }
 }

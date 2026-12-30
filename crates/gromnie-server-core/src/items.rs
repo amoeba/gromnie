@@ -158,6 +158,12 @@ pub(crate) const TASTY_PUDDING: u32 = 27260;
 pub(crate) const PATHWARDEN_SOLLERETS: u32 = 33605;
 pub(crate) const PATHWARDEN_GAUNTLETS: u32 = 33606;
 pub(crate) const PATHWARDEN_HELM: u32 = 33607;
+/// What the Holtburg part of the quest Regicide is about: see `npc_emotes::rylanan`.
+pub(crate) const CRYPTIC_NOTE: u32 = 14445;
+pub(crate) const STORAGE_KEY: u32 = 14436;
+pub(crate) const GLASS_SPHERULE: u32 = 14424;
+pub(crate) const LETTER_TO_TENSHIN: u32 = 14439;
+pub(crate) const WOOD_HEART: u32 = 3673;
 
 /// An item, or a stack of the same.
 #[derive(Clone, Debug, PartialEq)]

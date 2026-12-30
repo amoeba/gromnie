@@ -105,7 +105,8 @@ impl DataFile {
     }
 }
 
-/// What players can look like, and items with these clothing IDs on them.
+/// What players can look like, also with clothes on. `items` has the clothing IDs of those and of
+/// what has such a file without being worn, such as some chests.
 pub fn looks(client_portal: &Path, items: &BTreeSet<u32>) -> Result<Tables, String> {
     let mut portal = DataFile::open(client_portal, PORTAL, "client_portal.dat")?;
     let bytes = portal.read(CHARACTER_GENERATOR)?;

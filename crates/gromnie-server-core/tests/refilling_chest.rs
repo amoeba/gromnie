@@ -351,3 +351,56 @@ async fn examining_it_shows_what_it_weighs_with_everything_in_it() {
     assert_eq!(of(PropertyInt::EncumbranceVal), Some(9050));
     assert_eq!(seen.ints.len(), 2);
 }
+
+/// As one that lies in the world: a quest item from a chest gives a stamp, and nobody can take
+/// the next one until they waited. ACE does that too.
+#[tokio::test]
+async fn nobody_takes_a_quest_item_again_too_early() {
+    const AXE: u32 = 5027;
+    const WAIT: u64 = 20 * 60 * 60;
+    let mut chest = chest();
+    chest.refill.as_mut().unwrap().plain = always(1, AXE, 1);
+    let test = world_with(chest).await;
+    let mut ari = test.play().await;
+    let first = open(&mut ari).await;
+    test.take(&mut ari, first[2]).await;
+    // The other things in it are for everyone.
+    test.take(&mut ari, first[0]).await;
+    close(&mut ari).await;
+    test.server.wait(600);
+    let next = open(&mut ari).await;
+    let reason = WeenieError::YouHaveSolvedThisQuestTooRecently;
+    let refused = [
+        Told::Mistake(reason.clone()),
+        Told::Text("You may complete this quest again in 19h 50m 0s.".into()),
+        Told::Refused(next[2], reason),
+    ];
+    let again = tell(&mut ari, put(next[2], test.ari, 0)).await;
+    assert_eq!(again, refused);
+    assert!(test.inside().await.contains(&(AXE, 1)));
+
+    test.server.wait(WAIT);
+    test.take(&mut ari, next[2]).await;
+    let stamp = test.store.inner.stamp(test.ari, "AxeBrogordQuest").await;
+    assert_eq!(stamp.unwrap().unwrap().times, 2);
+}
+
+/// Otherwise, they could take as many as they like.
+#[tokio::test]
+async fn nobody_takes_an_item_whose_quest_is_unknown() {
+    const AXE: u32 = 5027;
+    let mut chest = chest();
+    chest.refill.as_mut().unwrap().plain = always(1, AXE, 1);
+    let test = world_with(chest).await;
+    test.store.without_quests.store(true, Ordering::Relaxed);
+    let mut ari = test.play().await;
+    let items = open(&mut ari).await;
+    let refused = tell(&mut ari, put(items[2], test.ari, 0)).await;
+    let refusal = Told::Refused(items[2], WeenieError::ActionCancelled);
+    assert_eq!(refused, [refusal]);
+    assert!(test.inside().await.contains(&(AXE, 1)));
+    let stamp = test.store.inner.stamp(test.ari, "AxeBrogordQuest").await;
+    assert_eq!(stamp.unwrap(), None);
+    // The other things in it have no quest.
+    test.take(&mut ari, items[0]).await;
+}

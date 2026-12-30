@@ -1205,3 +1205,55 @@ async fn skulkers_leave_items_with_workmanship() {
     let ints = info.int_properties.unwrap().table;
     assert_eq!(ints[&PropertyInt::ItemWorkmanship], 5);
 }
+
+/// As one that lies in the world: a quest item from a monster's corpse gives a stamp, and
+/// nobody can take the next one until they waited. ACE does that too.
+#[tokio::test]
+async fn nobody_takes_a_quest_item_from_a_corpse_again_too_early() {
+    const AXE: u32 = 5027;
+    const QUEST: &str = "AxeBrogordQuest";
+    let twin = MonsterRecord {
+        id: prey().id + 1,
+        ..with_drops(&[(AXE, 1), (APPLE, 1)])
+    };
+    let test = world(vec![with_drops(&[(AXE, 1), (APPLE, 1)]), twin.clone()]).await;
+    let mut alice = test.play().await;
+    enter(&mut alice).await;
+    let mut taken = Vec::new();
+    for (id, is_first) in [(prey().id, true), (twin.id, false)] {
+        let corpse = slay(&test, &mut alice, id).await.object_id.0;
+        let stamp = test.store.inner.stamp(test.ari, QUEST).await.unwrap();
+        assert_eq!(stamp.is_none(), is_first);
+        let seen = news(&alice.send(use_object(corpse)).await);
+        let items = seen.iter().find_map(|it| match it {
+            Told::Holds(id, items) if *id == corpse => Some(items.clone()),
+            _ => None,
+        });
+        let items = items.unwrap();
+        let received = alice.send(put(items[0], test.ari, 0)).await;
+        if is_first {
+            let stamp = test.store.inner.stamp(test.ari, QUEST).await.unwrap();
+            assert_eq!(stamp.unwrap().times, 1);
+            taken.push(items[0]);
+        } else {
+            let refused = told(&received);
+            let reason = WeenieError::YouHaveSolvedThisQuestTooRecently;
+            let [
+                Told::Mistake(why),
+                Told::Text(text),
+                Told::Refused(item, last),
+            ] = &refused[..]
+            else {
+                panic!("{refused:?}");
+            };
+            assert_eq!((why, *item, last), (&reason, items[0], &reason));
+            assert!(text.starts_with("You may complete this quest again in 19h 59m "));
+            // Other items are for everyone.
+            alice.send(put(items[1], test.ari, 0)).await;
+        }
+        alice.send(use_object(corpse)).await;
+    }
+    let has = test.has().await;
+    assert!(has.iter().any(|(id, ..)| *id == taken[0]));
+    assert_eq!(has.len(), 2, "one axe and one apple");
+}

@@ -190,15 +190,18 @@ Tools, money and what holds other items:
 - Salvage (33621) (a full bag of steel, from Pathwarden Thorolf)
 - Salvaged Pine (20990) (a bag from the Ust)
 - Salvaged Steel (20993) (a bag from the Ust)
+- Storage Key (14436) (from a quest)
 - Ust (20646) for salvaging
 
 Books and letters:
 
+- A Cryptic Note (14445) (from a quest)
 - Book (364), which players can write in
 - Guide to Chat (29328)
 - Letter From Home (30985 to 30988, 43018 and 43019)
 - Letter to Ryndya (30492) (from a quest)
 - Parchment (365), which players can write in
+- Sir Rylanan's Letter to Sir Tenshin (14439) (from a quest)
 
 Weapons and what they shoot:
 
@@ -387,6 +390,11 @@ Services, which a vendor casts on whoever buys them. Nobody can have one, so nev
 - Evaporate All Magic Other (8180)
 - Extinguish All Magic Other (8181)
 
+Trophies of a quest:
+
+- Glass Spherule (14424)
+- Wood Heart (3673)
+
 What Olthoi start with:
 
 - Acidic Infusion (43634)
@@ -485,11 +493,12 @@ database, by the ID of the book.
 
 Some items lie in the same place for anyone who finds them. `item_placements`, also in
 `gromnie-world`, says which `class` lies where, and how many seconds after someone
-took it another one appears (`respawn`). If the item's definition has a `quest`,
+took it another one appears (`respawn`). If the item's definition has a `quest`, also for
+one in the corpse of a monster or in a chest,
 `quest_definitions` says how many seconds someone has to wait until they can take
 the next one (`min_delta`). `max_solves` is how often someone can ever do the quest,
-or 0 for no limit. Only NPCs respect that so far. An item whose quest isn't in there
-doesn't appear. The server reads these when the first player enters, so changes need a
+or 0 for no limit. Only NPCs and portals respect that so far. An item whose quest isn't in there
+doesn't appear on the ground, and nobody can take it from a corpse or chest. The server reads these when the first player enters, so changes need a
 restart. Who took what, and when, is in `character_stamps` in the shard database.
 
 ## NPCs
@@ -674,7 +683,10 @@ says where the portal leads (`to_cell` and so on), and from which level to which
 players may use it. 0 is for no limit. `restrictions` has the bits of `PortalBitmask` in
 asheron-rs: 1 for none, 16 for a portal that can't be summoned, and 32 for one that spells
 can't tie anyone to or take them through. Clients show all of them, but the server itself only
-heeds those two so far. A portal can't have the ID of an NPC or a
+heeds those two so far. With a `quest`, it only takes players who did that and can't do it
+again now, by its `min_delta` and `max_solves` in `quest_definitions`. If the quest isn't in there, the
+portal doesn't appear. Spells don't check the quest yet, so also give such a portal the restrictions 16 and 32,
+or players could get through with them. A portal can't have the ID of an NPC or a
 monster, and its `setup` has to be one of `SETUPS` in
 `crates/gromnie-server-core/src/portals.rs`.
 
@@ -686,8 +698,11 @@ an altar that makes Player Killers, 8 for one that takes that away, and 9 to 12 
 on a wall, on the floor, on the ceiling and in the yard. `text` is what a sign or an altar
 says when players examine it. `sounds` is the sound table of a door or a chest, and `state` the
 physics state of a door while it's closed. `resistance` is how hard the lock of a door is to
-pick, or 0 if it has none: chests have theirs in `chests`. All three are 0 for the others. Chests of kind 6 and hooks belong to the house whose cells
-they're in: its owner's account can use both, and guests who may use the storage only the
+pick, or 0 if it has none: chests have theirs in `chests`. `sounds`, `state` and `resistance` are 0
+for the others. `scale` is how big a chest is, compared to its setup, and 1.0 for the others.
+`clothing_id` is the file in the client's data that gives something other textures and parts, as in
+`item_definitions`, or 0. The server only knows it after `import-looks`. Chests of kind 6 and hooks
+belong to the house whose cells they're in: its owner's account can use both, and guests who may use the storage only the
 chests. `hooks` in `item_definitions` says which hooks an item can hang on,
 as the sum of the client's numbers: 1 for floors, 2 for walls, 4 for ceilings and 8 for
 yards. The client knows each house's object

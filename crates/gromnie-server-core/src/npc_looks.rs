@@ -957,6 +957,117 @@ pub(crate) fn novedion() -> LooksRecord {
     }
 }
 
+/// Sir Rylanan's clothes were the same in all captures. The skin, hair, eyes and face were random
+/// each time he appeared, and these are the ones that came most often. It's the same for the next one.
+pub(crate) fn rylanan() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B8),
+            (24, 8, 0x1FBB),
+            (32, 8, 0x02BD),
+            (40, 40, 0x12FE),
+            (80, 12, 0x12D7),
+            (96, 12, 0x0692),
+            (116, 12, 0x12D7),
+            (250, 6, 0x0987),
+        ],
+        &[
+            (0, 0x1878, 0x1E4C),
+            (0, 0x1879, 0x1E4C),
+            (1, 0x1880, 0x1E52),
+            (2, 0x187F, 0x1E51),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x1880, 0x1E52),
+            (6, 0x187F, 0x1E51),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D4, 0x1E4F),
+            (9, 0x03D5, 0x1E50),
+            (10, 0x187B, 0x1E4E),
+            (11, 0x187A, 0x1E4D),
+            (13, 0x187B, 0x1E4E),
+            (14, 0x187A, 0x1E4D),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1130),
+            (16, 0x025C, 0x119B),
+            (16, 0x02F5, 0x117C),
+            (16, 0x0CA3, 0x0EC9),
+        ],
+        &[
+            (0, 0x1A16),
+            (1, 0x1A28),
+            (2, 0x1A2E),
+            (3, 0x004C),
+            (4, 0x004B),
+            (5, 0x1A2C),
+            (6, 0x1A30),
+            (7, 0x0050),
+            (8, 0x0052),
+            (9, 0x120D),
+            (10, 0x19F7),
+            (11, 0x19ED),
+            (12, 0x0058),
+            (13, 0x19FF),
+            (14, 0x19EF),
+            (15, 0x005B),
+            (16, 0x096E),
+        ],
+    )
+}
+
+pub(crate) fn reformed_bandit() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B6),
+            (24, 8, 0x2018),
+            (32, 8, 0x04AE),
+            (40, 24, 0x05D4),
+            (64, 8, 0x05E4),
+            (72, 8, 0x068C),
+            (92, 4, 0x044C),
+            (160, 8, 0x05E7),
+        ],
+        &[
+            (0, 0x0BB0, 0x0BB0),
+            (0, 0x0CBE, 0x0CBE),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CB),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CB),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D4, 0x025E),
+            (9, 0x03D5, 0x025F),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x114A),
+            (16, 0x025C, 0x11CF),
+            (16, 0x02F5, 0x1175),
+        ],
+        &[
+            (0, 0x004E),
+            (1, 0x004F),
+            (2, 0x122A),
+            (3, 0x1211),
+            (4, 0x120E),
+            (5, 0x0053),
+            (6, 0x1228),
+            (7, 0x1210),
+            (8, 0x120F),
+            (9, 0x0054),
+            (10, 0x0055),
+            (11, 0x0056),
+            (12, 0x0058),
+            (13, 0x0057),
+            (14, 0x0059),
+            (15, 0x005B),
+            (16, 0x480E),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -965,7 +1076,22 @@ mod tests {
 
     use super::*;
 
-    /// What retail sent, in its order.
+    /// This description, in the order that ours have. The order doesn't matter: each changes
+    /// something else.
+    fn read(captured: &str) -> ObjDesc {
+        let bytes = captured.as_bytes().chunks(2);
+        let bytes = bytes.map(|hex| u8::from_str_radix(str::from_utf8(hex).unwrap(), 16));
+        let bytes = bytes.collect::<Result<Vec<_>, _>>().unwrap();
+        let mut expected = ObjDesc::read(&mut Cursor::new(&bytes)).unwrap();
+        expected.subpalettes.sort_by_key(|it| it.offset);
+        expected
+            .tm_changes
+            .sort_by_key(|it| (it.part_index, it.old_tex_id.0));
+        expected.ap_changes.sort_by_key(|it| it.part_index);
+        expected
+    }
+
+    /// What retail sent.
     #[test]
     fn vendors_look_as_in_retail() {
         let captured = [
@@ -1043,17 +1169,36 @@ mod tests {
             ),
         ];
         for (looks, captured) in captured {
-            let bytes = captured.as_bytes().chunks(2);
-            let bytes = bytes.map(|hex| u8::from_str_radix(str::from_utf8(hex).unwrap(), 16));
-            let bytes = bytes.collect::<Result<Vec<_>, _>>().unwrap();
-            let mut expected = ObjDesc::read(&mut Cursor::new(&bytes)).unwrap();
-            // The order doesn't matter: each changes something else.
-            expected.subpalettes.sort_by_key(|it| it.offset);
-            expected
-                .tm_changes
-                .sort_by_key(|it| (it.part_index, it.old_tex_id.0));
-            expected.ap_changes.sort_by_key(|it| it.part_index);
-            assert_eq!(looks.description(), expected);
+            assert_eq!(looks.description(), read(captured));
+        }
+    }
+
+    /// One of the times that they appeared in the captures. Then, their skin, hair, eyes and face
+    /// were others than ours, but not their clothes.
+    #[test]
+    fn the_guards_wear_the_clothes_of_retail() {
+        let captured = [
+            (
+                rylanan(),
+                "110815117E00B8020018BB1F1808BD022008FE122828D712500CD712740C9206600C8709FA06109800FD11104C02301110F5027C11105C029B110079184C1E0078184C1E018018521E027F18511E03C00CCE0304DC03CE03058018521E067F18511E07C00CCE0308DC03CE0309D503501E09D4034F1E0A7B184E1E0B7A184D1E0D7B184E1E0E7A184D1E10A30CC90E0C58000F5B0000161A01281A022E1A034C00044B00052C1A06301A075000085200090D120AF7190BED190DFF190EEF19106E090000",
+            ),
+            (
+                reformed_bandit(),
+                "110810117E00B602001818201808AE042008D40528184C045C04E40540088C064808E705A008109800FD11104C024A1110F5027511105C02CF1109D5035F0209D4035E0200B00BB00B00BE0CBE0C05D803A10001D803A10002DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B001000800E48095400004E00055300014F00022A12062812031112071012040E12080F1200",
+            ),
+        ];
+        for (looks, captured) in captured {
+            let expected = read(captured);
+            let ours = looks.description();
+            let counts = |it: &ObjDesc| (it.palette_count, it.texture_count, it.model_count);
+            assert_eq!(counts(&ours), counts(&expected));
+            let clothes = |mut it: ObjDesc| {
+                it.subpalettes.retain(|it| it.offset >= 40);
+                it.tm_changes.retain(|it| it.part_index != HEAD);
+                it.ap_changes.retain(|it| it.part_index != HEAD);
+                it
+            };
+            assert_eq!(clothes(ours), clothes(expected));
         }
     }
 
