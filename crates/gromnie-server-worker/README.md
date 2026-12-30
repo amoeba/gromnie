@@ -210,7 +210,7 @@ Weapons and what they shoot:
 - Training Atlatl (12746)
 - Training Shortbow (12741)
 - Training Spadone (41512)
-- War Axe (31769) (Drudge Skulkers leave it)
+- War Axe (31769) (Drudge Skulkers leave it, and other monsters can)
 
 The 21 training weapons for one hand:
 
@@ -239,7 +239,7 @@ The 21 training weapons for one hand:
 Armor and clothes:
 
 - Chainmail Breastplate (414) (monsters can leave it)
-- Chainmail Girth (415) (Drudge Skulkers leave it)
+- Chainmail Girth (415) (Drudge Skulkers leave it, and other monsters can)
 - Chainmail Leggings (80) (monsters can leave it)
 - Cloth Gloves (121) (monsters can leave them)
 - Greater Celdon Shadow Girth (14838) (needs a skill, an attribute or a level)

@@ -75,7 +75,7 @@ so T is right only where they agree with it.
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, burden, color, armor level, damage, damage variance, damage modifier, speed, melee defense, attack skill, material, workmanship, spells and what they need, Mana Conversion, how much mana fits and how much is left (`items/own.rs`) | Protections, gems, wield requirements |
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | Level, a skill with or without spells, or an attribute, for four items (`items/requirements.rs`) | Values of their own for each item |
-| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same | Mana stones |
+| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same. Also on two classes of weapons that monsters leave, different each time: see phase 7 | More classes and spells, mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`). Tinkering also takes granite (`tinkering.rs`), which no loot is made of | Other materials |
 
@@ -95,7 +95,7 @@ mostly because random loot is for later, or because they touch something else th
 | 4 | Random plain items, tier 1: done | Large, 3 PRs | 3 | Decided |
 | 5 | Open chests that refill: done for one, with tier 1 | Medium, 1 PR | 3, better with 4 | Decided |
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
-| 7 | Magic items | Large, 4 to 5 PRs | 4, more spells | Yes |
+| 7 | Magic items: begun, with two classes of weapons | Large, 4 to 5 PRs | 4, more spells | Decided |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
 
 #### 1. Drops with a chance
