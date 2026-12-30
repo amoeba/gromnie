@@ -650,7 +650,7 @@ shop opened 417 times, and the vendors' numbers below are from these. Everyone n
 - **Who turns when used:** vendors most of the time, see below, Flinrala, Buckminster, the Royal Guard and Aun Akuarea. Alcott only
   does for those who come back. Pathwarden Thorolf never does.
 - **Who turns when given something:** everyone who takes something: Flinrala, Pathwarden Thorolf and
-  Aun Akuarea. For him, that's from ACE World, as nobody gave him anything in the captures.
+  Aun Akuarea. That Aun Akuarea does is from ACE World, as nobody gave him anything in the captures.
 - **Flinrala** bows to whoever uses her, and speaks 1.39 seconds later.
 - **Vendors** show their goods at once. Four times in five, they turn to the player, and speak when they look at
   them. One time in five, they do neither. In both cases, they also wave, bow, shrug or nod half of the time, each
