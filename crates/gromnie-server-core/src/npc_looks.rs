@@ -147,6 +147,49 @@ fn looks(
 // TODO: These are temporary, like the NPCs that have them. They're the same all 1,400
 // times that each of them appeared in the retail captures from January 2017.
 
+/// Jeeves, who isn't in the captures. ACE World says that he wears a Faran War Master Robe in color
+/// 14, and this is what the client's clothing file has for that. His face is that of the setup.
+pub(crate) fn jeeves() -> LooksRecord {
+    looks(
+        &[
+            (40, 40, 0x0F2B),
+            (80, 12, 0x05F3),
+            (96, 12, 0x068B),
+            (116, 12, 0x05F3),
+        ],
+        &[
+            (0, 0x1878, 0x1878),
+            (0, 0x1879, 0x1879),
+            (1, 0x1880, 0x1880),
+            (2, 0x187F, 0x187F),
+            (5, 0x1880, 0x1880),
+            (6, 0x187F, 0x187F),
+            (9, 0x03D4, 0x187D),
+            (9, 0x03D5, 0x187C),
+            (10, 0x187B, 0x187B),
+            (11, 0x187A, 0x187A),
+            (13, 0x187B, 0x187B),
+            (14, 0x187A, 0x187A),
+        ],
+        &[
+            (0, 0x1A16),
+            (1, 0x1A0D),
+            (2, 0x1A06),
+            (3, 0x01EC),
+            (4, 0x01EC),
+            (5, 0x1A11),
+            (6, 0x1A09),
+            (7, 0x01EC),
+            (8, 0x01EC),
+            (9, 0x120D),
+            (10, 0x19F7),
+            (11, 0x19ED),
+            (13, 0x19FF),
+            (14, 0x19EF),
+        ],
+    )
+}
+
 /// The Apprentice Scrivener of Item and War Magic.
 pub(crate) fn item_and_war() -> LooksRecord {
     looks(

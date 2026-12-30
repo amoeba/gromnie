@@ -162,8 +162,11 @@ Food, potions and ingredients:
 - Apple Pie (4709)
 - Baking Pan (4754)
 - Bread (259)
+- Cooking Pot (4759) (what's left of a Dye Pot)
 - Dough (4760)
 - Flour (4761)
+- Hennacin Dye Pot (8044), which dyes armor
+- Lapyan Dye Pot (8650), the same in another color
 - Mana Potion (379)
 - Potion of Healing (377)
 - Stamina Potion (378)
@@ -402,7 +405,7 @@ Titles:
 
 A stack has at most 25,000 pyreals, 25 Holtburg Portal Gems, 25 Gems of Stillness, 10 Tasty Puddings, or 100 of any other
 food, potion, ingredient or token;
-sacks, books, baking pans, healing kits, lockpicks, mana stones, foci, scrolls, contracts, Blackmoor's Favor, Armor Diamonds, Sharp Topazes and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
+sacks, books, baking pans, cooking pots, healing kits, lockpicks, mana stones, foci, scrolls, contracts, Blackmoor's Favor, Armor Diamonds, Sharp Topazes and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
 server, it's
 `gromnie-server give-item "Their Character" apple 5`, which does check.

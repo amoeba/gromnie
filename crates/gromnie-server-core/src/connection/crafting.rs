@@ -17,6 +17,7 @@ use asheron_rs::gameevents::{CharacterConfirmationRequest, CommunicationWeenieEr
 use super::Connection;
 use super::items::{parse, total_burden};
 use super::waking::time_left;
+use crate::dyes;
 use crate::experience::CharacterStats;
 use crate::items::Item;
 use crate::items::deals::{Exchange, NoDeal};
@@ -299,9 +300,14 @@ impl Connection {
             Ok(attempt) => attempt,
             Err(reason) => return self.build_use_done(reason),
         };
-        let done = match tinkering::find(&attempt.source.stack, &attempt.target.stack) {
-            Some(found) => self.tinker(crafting, &attempt, found, is_confirmed).await,
-            None => self.follow_recipe(crafting, &attempt, is_confirmed).await,
+        let items = [&attempt.source, &attempt.target].map(|item| &item.stack);
+        let look = self.world.clothing_look(&items[1].definition);
+        let done = if let Some(found) = dyes::find(items[0], items[1], look) {
+            self.dye(crafting, &attempt, found, is_confirmed).await
+        } else if let Some(found) = tinkering::find(items[0], items[1]) {
+            self.tinker(crafting, &attempt, found, is_confirmed).await
+        } else {
+            self.follow_recipe(crafting, &attempt, is_confirmed).await
         };
         done.unwrap_or_else(|failure| self.build_craft_failure(&attempt, failure))
     }

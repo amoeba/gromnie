@@ -275,6 +275,9 @@ pub enum Told {
     Icon(u32, u32),
     /// What's behind that icon.
     Underlay(u32, u32),
+    /// The palette template of an item, and its armor level.
+    ColorIs(u32, i32),
+    ArmorIs(u32, i32),
     /// How an item is now that it changed: its name and value.
     Changed(u32, String, u32),
     /// The red text over the world.
@@ -355,11 +358,16 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         }
         if is(S2CMessage::QualitiesUpdateInt) {
             let update: QualitiesUpdateInt = read(payload);
-            if update.key == PropertyInt::Structure {
-                return Told::Uses(update.object_id.0, update.value);
-            }
-            assert_eq!(update.key, PropertyInt::CurrentWieldedLocation);
-            return Told::SlotsAre(update.object_id.0, update.value as u32);
+            let is = match update.key {
+                PropertyInt::Structure => Told::Uses,
+                PropertyInt::PaletteTemplate => Told::ColorIs,
+                PropertyInt::ArmorLevel => Told::ArmorIs,
+                PropertyInt::CurrentWieldedLocation => {
+                    return Told::SlotsAre(update.object_id.0, update.value as u32);
+                }
+                other => panic!("{other:?}"),
+            };
+            return is(update.object_id.0, update.value);
         }
         if is(S2CMessage::QualitiesUpdateString) {
             let update: QualitiesUpdateString = read(payload);

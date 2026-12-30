@@ -781,12 +781,16 @@ mod tests {
         let mut rooms: Vec<_> = fixtures.filter(|(_, cell)| cell >> 16 == 0x018A).collect();
         let [_, _, way_in, way_out, ..] = crate::portals::temporary();
         rooms.extend([(way_in.id, way_in.to_cell), (way_out.id, way_out.cell)]);
+        let npcs = crate::npcs::temporary().into_iter();
+        let npcs = npcs.map(|it| (it.id, it.cell));
+        rooms.extend(npcs.filter(|(_, cell)| cell >> 16 == 0x018A));
         let expected = [
             (0x7018_A0D7, 0x018A_0289), // The lifestone
             (0x7018_A10B, 0x018A_02BE), // The altars
             (0x7018_A10C, 0x018A_02BE),
             (0x7A9B_4F00, 0x018A_0273), // Where players arrive
             (0x7018_A0F0, 0x018A_029C), // The way out
+            (0x7018_A0B5, 0x018A_0249), // Jeeves
         ];
         assert_eq!(rooms, expected);
     }
