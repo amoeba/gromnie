@@ -288,7 +288,8 @@ So far, five of them can have spells. A roll for another class leaves nothing:
   magic items also had a cantrip, which the server has none of. If an item would have one of these, there's nothing instead, so that the others
   are as likely as in retail. That leaves 60 of 100 crossbows, 49 axes, 24 girths, 9 Doublets and 4 Staffs. Each new spell makes them more common.
 - **Spellcraft:** 90 to 110% of the power of its strongest spell, so 1 or 2 at level I, 46 to 55 at level II and 91 to 110 at
-  level III.
+  level III. A Staff has at least 23 to 28, as Hermetic Link I has a power of 25 instead of 1. Two captured wands
+  with only spells of level I had 24 and 27.
 - **What it needs:** a weapon needs Missile Weapons or Heavy Weapons of 20 more than its spellcraft. 55% of girths need as much Melee Defense, or 70% of that
   in Missile Defense, half each. Doublets and Staffs need no such skill. All of them need Arcane Lore of the spellcraft, less half of what they need of the other skill.
   So for a weapon at level III, that's up to 130 and 45. With two spells, a Doublet needs a bit more, 2 to 8 for each level of the lower one. In a third of all items (32%), only three quarters of the spellcraft count for Arcane Lore. That's from the captures,

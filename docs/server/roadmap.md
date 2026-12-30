@@ -185,7 +185,7 @@ World's number, which fits 833 uses in the captures.
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
   scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot are done too, for
   a Light Crossbow, a War Axe, a Chainmail Girth, a Doublet and a Staff: see [Magic items](mechanics.md#magic-items).
-- **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
+- **Leaves out:** cantrips, items that cast on others apart from the Staff, imbues (part of tinkering).
 - **Decided on 2026-12-29:** random items may have spells of levels I to III, as in the captures, as far as the
   server has them already. If an item would have another one, there's nothing instead. So this gets better with each
   spell that Spellcasting adds. Items that are always the same are in since 2026-12-27, with the
