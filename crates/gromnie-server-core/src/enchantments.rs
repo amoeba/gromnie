@@ -110,6 +110,16 @@ impl Change {
             || KINDS.iter().any(|kind| self.is_of_resistance(*kind))
     }
 
+    /// Whether it works on whoever wears or holds an item that has the spell. The others work on the
+    /// item, or not at all.
+    pub(crate) fn works_from_items(&self) -> bool {
+        self.is_of_attribute()
+            || self.is_of_skill()
+            || self.is_of_weapon()
+            || self.is_of_toughness()
+            || self.is_of_experience()
+    }
+
     /// Whether it changes something that monsters have too.
     pub(crate) fn works_on_monsters(&self) -> bool {
         self.is_of_toughness()

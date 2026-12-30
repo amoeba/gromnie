@@ -150,7 +150,7 @@ impl Connection {
                 continue;
             };
             let change = spell.change();
-            if change.is_of_attribute() || change.is_of_experience() {
+            if change.works_from_items() {
                 found.on_wearer.push(Enchantment::worn(&spell, item));
             } else if change.is_of_protection() {
                 found.on_item.push(Enchantment::worn(&spell, item));
