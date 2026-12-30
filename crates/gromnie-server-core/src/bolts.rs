@@ -503,8 +503,14 @@ fn path_from(
     let speed = speed(throw.speed, flat);
     let angle = throw.angle(speed, flat, up);
     let along = angle.cos() * speed;
-    // The target can be right here.
-    let [x, y, _] = start.offset_to(&start.ahead(1.0, 0.0));
+    let [x, y] = match x.hypot(y) {
+        // The target is right here.
+        0.0 => {
+            let [x, y, _] = start.offset_to(&start.ahead(1.0, 0.0));
+            [x, y]
+        }
+        flat => [x / flat, y / flat],
+    };
     let velocity = [x * along, y * along, angle.sin() * speed];
     Path {
         start,
@@ -652,7 +658,8 @@ mod tests {
         };
         let time = at(-5.0, 5.0, 0.0).unwrap();
         let speed = f64::from(left.velocity[0]).hypot(left.velocity[1].into());
-        assert!((time - (50_f64.sqrt() - 0.89) / speed).abs() < 0.001);
+        let [x, y, _] = Position::HOLTBURG.offset_to(&left.start);
+        assert!((time - (50_f64.sqrt() - x.hypot(y)) / speed).abs() < 0.0001);
         // Someone reaches 0.48 m to each side, and the bolt 0.1.
         assert!(at(-5.0 - 0.4, 5.0 - 0.4, 0.0).is_some());
         assert!(at(-5.0 - 0.42, 5.0 - 0.42, 0.0).is_none());
@@ -800,6 +807,29 @@ mod tests {
         }
     }
 
+    /// An arrow can start behind a target that's this near, and flies back to it then.
+    #[test]
+    fn arrows_at_something_near_end_there() {
+        for meters in [0.3, 0.7, 5.0] {
+            let [here, there] = north(meters);
+            let way = path(&here, HUMAN, &there, 1.5, ARROW);
+            let [_, north, _] = way.start.offset_to(&there);
+            let end = f64::from(way.velocity[1]) * way.lasts;
+            assert!((end - north).abs() < 0.001, "{meters}: {end} {north}");
+        }
+    }
+
+    /// Arcs do too, though they come from the full height.
+    #[test]
+    fn arcs_start_where_they_are_clear_of_the_caster() {
+        let [here, there] = north(30.0);
+        let way = bolt(43231).path(&here, HUMAN, &there, 1.8);
+        let [_, ahead, up] = here.offset_to(&way.start);
+        let from_sphere = ahead.hypot(up - (HUMAN.height - HUMAN.bump));
+        let clear = HUMAN.bump + 1.5 * 0.1 + 0.05;
+        assert!((from_sphere - clear).abs() < 0.001, "{from_sphere} {clear}");
+    }
+
     /// The upper sphere of someone tall and thin is far above their middle.
     #[test]
     fn bolts_never_start_behind_the_caster() {
@@ -827,8 +857,8 @@ mod tests {
     fn a_bolt_can_be_thrown_at_something_near() {
         for meters in [0.0, 0.3, 0.58, 1.16, 1.9, 2.0] {
             let [here, there] = north(meters);
-            for throw in [BOLT, ARROW] {
-                let path = path(&here, HUMAN, &there, 1.0, throw);
+            let arrow = path(&here, HUMAN, &there, 1.0, ARROW);
+            for path in [bolt(1499).path(&here, HUMAN, &there, 1.0), arrow] {
                 assert!((0.0..1.0).contains(&path.lasts), "{meters}: {path:?}");
                 assert!(path.velocity.iter().all(|speed| speed.abs() <= 50.0));
             }
