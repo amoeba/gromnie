@@ -160,7 +160,7 @@ pub(crate) fn describe(
     works: bool,
 ) -> String {
     let workmanship = bag.average_workmanship().unwrap_or_default();
-    let [bag, item] = [bag, item].map(full_name);
+    let [bag, item] = [bag, item].map(Stack::full_name);
     let does = match works {
         true => "successfully applies",
         false => "fails to apply",
@@ -172,22 +172,6 @@ pub(crate) fn describe(
         false => " The target is destroyed.",
     };
     format!("{player} {does} the {bag} (workmanship {workmanship:.2}) to the {item}{scribe}.{end}")
-}
-
-/// With the material, as the client writes it: "Reed Shark Hide Coat".
-fn full_name(stack: &Stack) -> String {
-    let name = &stack.definition.name;
-    let Some(material) = stack.own.as_ref().and_then(Own::material) else {
-        return name.clone();
-    };
-    let mut full = String::new();
-    for letter in format!("{material:?}").chars() {
-        if letter.is_uppercase() && !full.is_empty() {
-            full.push(' ');
-        }
-        full.push(letter);
-    }
-    format!("{full} {name}")
 }
 
 #[cfg(test)]

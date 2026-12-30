@@ -18,8 +18,9 @@ pub(crate) const UST: u32 = 20646;
 pub(crate) const STEEL_BAG: u32 = 20993;
 pub(crate) const PINE_BAG: u32 = 20990;
 
-/// A full bag that Pathwardens gave, with values of its own that are always the same.
+/// The full bags that Pathwardens give.
 pub(crate) const FULL_GRANITE_BAG: u32 = 33620;
+pub(crate) const FULL_STEEL_BAG: u32 = 33621;
 
 /// The most that a bag is worth, as in ACE and GDLE.
 const MAX_VALUE: u32 = 75_000;
@@ -41,6 +42,22 @@ fn bag_class(material: &MaterialType) -> Option<u32> {
         MaterialType::Pine => Some(PINE_BAG),
         _ => None,
     }
+}
+
+/// What the full bags of Pathwardens have of their own: the same for all 109 captured ones.
+/// `None` for any other class.
+pub(crate) fn values_of_full_bag(class: u32) -> Option<Values> {
+    let material = match class {
+        FULL_GRANITE_BAG => MaterialType::Granite,
+        FULL_STEEL_BAG => MaterialType::Steel,
+        _ => return None,
+    };
+    Some(Values {
+        material: Some(material as u32),
+        workmanship: Some(50),
+        items: Some(10),
+        ..Values::default()
+    })
 }
 
 /// How good someone is at it. All of these skills work without training: in the captures,

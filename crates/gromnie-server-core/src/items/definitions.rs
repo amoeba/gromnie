@@ -27,7 +27,10 @@ use super::starting::{
     TRAINING_STICK, TRAINING_TRIDENT, TRAINING_TUNGI, VIAMONT_TOAST,
 };
 use super::store::{quote, table};
-use super::{BOTH_HANDS, MUDSLINGER_TOKEN, PATHWARDEN_KEY, PATHWARDEN_TOKEN, TASTY_PUDDING};
+use super::{
+    BOTH_HANDS, MUDSLINGER_TOKEN, PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY,
+    PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN, TASTY_PUDDING,
+};
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
     TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
@@ -36,7 +39,7 @@ use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{
     Damage, PUNCHES, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE, THRUSTS, THRUSTS_AND_SLASHES,
 };
-use crate::salvage::{FULL_GRANITE_BAG, PINE_BAG, STEEL_BAG, UST};
+use crate::salvage::{FULL_GRANITE_BAG, FULL_STEEL_BAG, PINE_BAG, STEEL_BAG, UST};
 use crate::skills::{ONE_HANDED, TWO_HANDED};
 use crate::spells::LAST_EFFECT;
 use crate::stamps;
@@ -632,6 +635,9 @@ pub(crate) const MUD_GOLEM_HEART: u32 = 11351;
 pub(crate) const LITTLE_GREEN_SEEDS: u32 = 11688;
 pub(crate) const MORE_GREEN_SEEDS: u32 = 11689;
 
+/// What both kinds of bags of steel say.
+const FOR_ARMOR: &str = "Apply this material to treasure-generated armor to increase the armor's armor level by 20. This material cannot be used on Covenant Armor.";
+
 /// TODO: These are temporary, until there's data for all items. All of it is
 /// from what retail servers sent about these in January 2017, apart from the names
 /// of the quests.
@@ -835,6 +841,20 @@ pub(crate) fn temporary() -> Vec<Definition> {
         bonded: Some(BondedStatus::Bonded as u8),
         ..definition
     };
+    // What Pathwardens give. These weren't bonded in retail, but they are in ACE World.
+    let full_bag =
+        |class, (icon, color), target_kind: ItemType, use_text: &str, text: &str| Definition {
+            value: 10,
+            bonded: None,
+            target_kind: Some(target_kind.bits()),
+            use_text: Some(use_text.into()),
+            description: Some(text.into()),
+            ..salvage(colored(
+                0x1000_058A,
+                color,
+                food(class, "Salvage", None, icon, 0x0200_0181),
+            ))
+        };
     // Both numbers are what examining them showed. What it's made of is from the sounds of
     // hits on it, or from ACE World for the shield, which has none.
     let protecting = |level, factors: [f32; 7], made_of: ArmorType, definition| {
@@ -2274,7 +2294,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         salvage(Definition {
             target_kind: Some((ItemType::ARMOR | ItemType::CLOTHING).bits()),
             icon_overlay: Some(0x26D5),
-            use_text: Some("Apply this material to treasure-generated armor to increase the armor's armor level by 20. This material cannot be used on Covenant Armor.".into()),
+            use_text: Some(FOR_ARMOR.into()),
             short_description: Some(
                 "A bar of steel material salvaged from old items.".into(),
             ),
@@ -2299,19 +2319,20 @@ pub(crate) fn temporary() -> Vec<Definition> {
             ),
             ..colored(0x1000_03CE, 8, food(PINE_BAG, "Salvaged Pine", None, 0x26C1, 0x0200_0181))
         }),
-        // Retail's wasn't bonded, but it is in ACE World.
-        Definition {
-            value: 10,
-            bonded: None,
-            target_kind: Some((ItemType::MELEE_WEAPON | ItemType::MISSILE_WEAPON).bits()),
-            use_text: Some("Apply this material to a treasure-generated weapon to improve the weapon's variance by 20%.".into()),
-            description: Some("A bag of granite material salvaged from old items.".into()),
-            ..salvage(colored(
-                0x1000_058A,
-                14,
-                food(FULL_GRANITE_BAG, "Salvage", None, 0x361E, 0x0200_0181),
-            ))
-        },
+        full_bag(
+            FULL_GRANITE_BAG,
+            (0x361E, 14),
+            ItemType::MELEE_WEAPON | ItemType::MISSILE_WEAPON,
+            "Apply this material to a treasure-generated weapon to improve the weapon's variance by 20%.",
+            "A bag of granite material salvaged from old items.",
+        ),
+        full_bag(
+            FULL_STEEL_BAG,
+            (0x3619, 13),
+            ItemType::ARMOR | ItemType::CLOTHING,
+            FOR_ARMOR,
+            "A bag of steel material salvaged from old items.",
+        ),
         // ACE World says that the bow weighs 400, and that it doesn't change the damage of its
         // arrows. What an arrow does is from there too.
         Definition {
@@ -3935,7 +3956,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         ),
         // Quickness Self II
         pathwarden_armor(
-            33605,
+            PATHWARDEN_SOLLERETS,
             "Sollerets",
             "1482 1398",
             EquipMask::FEET,
@@ -3945,7 +3966,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         ),
         // Coordination Self II
         pathwarden_armor(
-            33606,
+            PATHWARDEN_GAUNTLETS,
             "Gauntlets",
             "1482 1374",
             EquipMask::HANDS,
@@ -3957,7 +3978,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         Definition {
             hooks: Some(HookType::WALL.bits()),
             ..pathwarden_armor(
-                33607,
+                PATHWARDEN_HELM,
                 "Helm",
                 "1482 1422 1446",
                 EquipMask::HEAD,

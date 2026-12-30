@@ -6,12 +6,15 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{CharacterOptions1, GameAction, Sound, WeenieError, WeenieErrorWithString};
+use asheron_rs::enums::{
+    CharacterOptions1, GameAction, MaterialType, Sound, WeenieError, WeenieErrorWithString,
+};
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::store::Store;
 
 /// The number of the option to accept gifts, from ACE's `CharacterOption`.
@@ -132,6 +135,34 @@ async fn a_player_gives_a_whole_stack() {
     assert_eq!(tell(&mut bob, give(test.ari, apples, 5)).await.len(), 3);
     assert_eq!(hears(&mut alice).len(), 4);
     assert_eq!(test.has().await, [(apples, 5, 0)]);
+}
+
+/// So did retail for everything with a material: 1,119 times for whoever gave it, and 1,262
+/// times for whoever got it, and never without.
+#[tokio::test]
+async fn both_read_what_a_gift_is_made_of() {
+    let (test, mut alice, bo, mut bob) = two().await;
+    for (material, name) in [
+        (MaterialType::Steel, "Steel Buckler"),
+        (MaterialType::SmokeyQuartz, "Smoky Quartz Buckler"),
+        (MaterialType::ReedSharkHide, "Reed Shark Hide Buckler"),
+    ] {
+        let values = Values {
+            material: Some(material as u32),
+            ..Values::default()
+        };
+        let id = test.fill(&[special(BUCKLER, values)]).await[0];
+        let told = tell(&mut alice, give(bo, id, 1)).await;
+        assert!(
+            told.contains(&text(&format!("You give Bo {name}."))),
+            "{told:?}"
+        );
+        let told = hears(&mut bob);
+        assert!(
+            told.contains(&text(&format!("Ari gives you {name}."))),
+            "{told:?}"
+        );
+    }
 }
 
 #[tokio::test]
