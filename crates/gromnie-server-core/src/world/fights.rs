@@ -1416,6 +1416,16 @@ impl State {
         others.into_iter().take(count).map(|(_, id)| id).collect()
     }
 
+    /// Whether a hit with a weapon or the body on a player or a monster is critical, whoever does
+    /// it. Those on someone who logs off always are, as Turbine announced in August 2002, but not
+    /// spells. In the captures, 231 of 236 were, from half a second after they asked for it, apart
+    /// from 52 that an augmentation stopped, which doesn't exist here yet. Usually, it's 1 in 10.
+    /// ACE does it at once, and already while they stand frozen (`DamageEvent.cs`).
+    pub(super) fn is_critical(&self, target: u32) -> bool {
+        let target = self.sessions.get(&target);
+        target.is_some_and(|it| it.leaves_at.is_some()) || roll() < f64::from(CRITICAL_CHANCE)
+    }
+
     /// See whether an attack hits, and what that does. Nothing, if the target or the
     /// attacker is dead or gone by now, or too far away.
     pub(super) fn try_to_hit(&mut self, now: f64, attempt: Attempt) {
@@ -1462,7 +1472,7 @@ impl State {
             self.tell_evaded(target, attacker);
             return;
         }
-        let is_critical = roll() < f64::from(CRITICAL_CHANCE);
+        let is_critical = self.is_critical(target);
         let spot = roll();
         let location = hit_location(&height, spot);
         let [_, is_in_front] = hit.place.side_of(&here);

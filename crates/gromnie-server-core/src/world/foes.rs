@@ -23,8 +23,8 @@ use super::monsters::Living;
 use super::player_deaths::Blow;
 use crate::bows::Launcher;
 use crate::combat::{
-    CRITICAL_CHANCE, UNARMED_TIME, blood, cry, hit_chance, hit_location, monster_damage, pick,
-    points, rating_factor, swing_speed,
+    UNARMED_TIME, blood, cry, hit_chance, hit_location, monster_damage, pick, points,
+    rating_factor, swing_speed,
 };
 use crate::monsters::Attack;
 use crate::movement::{Forward, Position, Snapshot, Stance};
@@ -450,7 +450,7 @@ impl State {
             self.tell_evaded(target, attacker);
             return;
         }
-        let is_critical = roll() < f64::from(CRITICAL_CHANCE);
+        let is_critical = self.is_critical(target);
         let whole = monster_damage(
             attack.damage,
             roll() as f32,
@@ -852,6 +852,38 @@ mod tests {
         }
         assert!(!world.has(1));
         (health, played)
+    }
+
+    /// Also while they stand frozen after a fight. Usually, it's 1 in 10.
+    #[tokio::test]
+    async fn monsters_only_make_critical_hits_on_those_who_log_off() {
+        for (leaves, fought_at) in [(false, None), (true, None), (true, Some(0.0))] {
+            let world = world(|_| {}).await;
+            let mut player = play(&world, 0.0, 1);
+            world.lock().sessions.get_mut(&1).unwrap().fought_at = fought_at;
+            if leaves {
+                let is_delayed = player.log_off(0.0).unwrap().is_delayed;
+                assert_eq!(is_delayed, fought_at.is_some());
+            }
+            let mut critical = Vec::new();
+            for _ in 0..100 {
+                let mut state = world.lock();
+                let session = state.sessions.get_mut(&1).unwrap();
+                session.details.traits.vitals[0] = 1050;
+                let (id, attack) = {
+                    let living = state.monsters.all_mut().next().unwrap();
+                    (living.monster.id, living.monster.attacks[0].clone())
+                };
+                state.hit_player(id, 1, &attack, 0.0);
+                drop(state);
+                critical.extend(fights(&mut player, 0.0).iter().filter_map(|it| match it {
+                    Fight::Hurt { is_critical, .. } => Some(*is_critical),
+                    _ => None,
+                }));
+            }
+            assert!(critical.len() > 50, "{critical:?}");
+            assert_eq!(critical.iter().all(|it| *it), leaves, "{critical:?}");
+        }
     }
 
     #[tokio::test]
