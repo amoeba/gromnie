@@ -9,7 +9,7 @@ Plans for mechanics that take several steps. So far, that's only loot.
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
 2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3, 4 and 7 are in scope since
-2026-12-29, for tier 1 only, and so is one chest of phase 5. All but 7 are done. Don't start the others
+2026-12-29, for tier 1 only, and so is one chest of phase 5. All of these are done. Don't start the others
 until the maintainer says so. The recommendations in them are for
 when that time comes. Phases 1 and 6 aren't random loot, and are done too.
 
@@ -63,7 +63,7 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, two of magic ones, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain and magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, five of magic ones, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain and magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
@@ -75,7 +75,7 @@ so T is right only where they agree with it.
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, burden, color, armor level, damage, damage variance, damage modifier, speed, melee defense, attack skill, material, workmanship, spells and what they need, Mana Conversion, how much mana fits and how much is left (`items/own.rs`) | Protections, gems, wield requirements |
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | Level, a skill with or without spells, or an attribute, for four items (`items/requirements.rs`) | Values of their own for each item |
-| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same. Also on two classes of weapons that monsters leave, different each time: see phase 7 | More classes and spells, mana stones |
+| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same. Also on five classes of items that monsters leave, different each time: see phase 7 | More classes and spells, mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`). Tinkering also takes granite (`tinkering.rs`), which no loot is made of | Other materials |
 
@@ -95,7 +95,7 @@ mostly because random loot is for later, or because they touch something else th
 | 4 | Random plain items, tier 1: done | Large, 3 PRs | 3 | Decided |
 | 5 | Open chests that refill: done for one, with tier 1 | Medium, 1 PR | 3, better with 4 | Decided |
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
-| 7 | Magic items: begun, with two classes of weapons | Large, 4 to 5 PRs | 4, more spells | Decided |
+| 7 | Magic items: done with five classes, without mana stones | Large, 4 to 5 PRs | 4, more spells | Decided |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
 
 #### 1. Drops with a chance
@@ -149,7 +149,8 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
   is our own fit, and marked as that. The number of items is the captured one. Each class is as likely as in
-  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay until there are more magic items (phase 7).
+  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay for now (decided on
+  2026-12-29), as the practical source for Salvaging and Tinkering.
 
 #### 5. Open chests that refill
 
@@ -182,9 +183,9 @@ World's number, which fits 833 uses in the captures.
   Arcane Lore are checked against those, for tier 1.
 - **Data:** spells and mana of single items: done, in `own_values` (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
-  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot have begun, with
-  a Light Crossbow and a War Axe: see [Magic items](mechanics.md#magic-items).
-- **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
+  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot are done too, for
+  a Light Crossbow, a War Axe, a Chainmail Girth, a Doublet and a Staff: see [Magic items](mechanics.md#magic-items).
+- **Leaves out:** cantrips, items that cast on others apart from the Staff, imbues (part of tinkering).
 - **Decided on 2026-12-29:** random items may have spells of levels I to III, as in the captures, as far as the
   server has them already. If an item would have another one, there's nothing instead. So this gets better with each
   spell that Spellcasting adds. Items that are always the same are in since 2026-12-27, with the

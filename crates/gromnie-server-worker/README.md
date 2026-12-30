@@ -596,9 +596,10 @@ of a wand in percent. If `faster` is 1, half of them are
 2.5 to 7.5% faster than usual. For weapons, and for anything else without `armors`, `worth` is the usual value of
 the class, and the workmanship and material change the value too. So these can only be of brass, bronze, copper, gold,
 iron, silver, steel, pine, oak, mahogany, linen or wool.
-`treasure_spells` has the spells of magic items, which can only be weapons so far. An item has at most one `spell` of all that have the same `slot` in a
+`treasure_spells` has the spells of magic items. An item has at most one `spell` of all that have the same `slot` in a
 `list`, each with its `chance`. Together, those can be less than 1, and then an item can have none of them. `level` counts for the value, and `name` is what the text
-about the item calls it: "Defender" is for "War Axe of Defender". If a roll lands on a spell that isn't in `spells`, such as 0, or on none at all, there's no
+about the item calls it: "Defender" is for "War Axe of Defender". An item never has two with the same name. A wand's spell of War Magic is for its holder to cast, so only one slot can have such spells, and
+no other item can have one. If a roll lands on a spell that isn't in `spells`, such as 0, or on none at all, there's no
 item.
 Rows that came with the server are there again after a restart if you delete them. To take one out of a list,
 set its `chance` to 0 and spread its share over the others. Set `temporary` to 0 in each row that you change, or

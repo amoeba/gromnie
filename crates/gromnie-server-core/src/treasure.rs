@@ -398,7 +398,12 @@ impl DetailsRecord {
             None => None,
         };
         let magic = match &self.magic {
-            Some(records) => Some(magic::Magic::new(records, definition, spells)?),
+            Some(records) => Some(magic::Magic::new(
+                records,
+                definition,
+                self.armors.is_some(),
+                spells,
+            )?),
             None => None,
         };
         // Only the value of armor doesn't depend on the material.

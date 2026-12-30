@@ -942,6 +942,42 @@ async fn a_corpse_has_an_axe_with_spells() {
     assert_eq!(text, "War Axe of Blood Drinker");
 }
 
+/// What someone's Staff of Flame could be like: it casts, and has a spell of its own.
+#[tokio::test]
+async fn a_corpse_has_a_staff_that_casts() {
+    let spell = |slot, spell, level, name: &str| MagicRecord {
+        slot,
+        spell,
+        level,
+        chance: 1.0,
+        name: name.into(),
+    };
+    let staffs = DetailsRecord {
+        item: STAFF,
+        materials: always(MaterialType::Silver as u32),
+        colors: None,
+        armors: None,
+        worth: 200.0,
+        lighter: 0,
+        magic: Some(vec![spell(1, 81, 2, "Flame"), spell(2, 1475, 1, "")]),
+        ..copper_girths()
+    };
+    let (staff, info) = found(staffs, Tables::default()).await;
+    let shown = &staff.weenie_description;
+    assert_eq!(shown.effects, Some(IconHighlight::MAGICAL));
+    assert_eq!(shown.spell_id.map(|it| it.0), Some(81));
+    let spells = info.spell_book.unwrap().list;
+    let spells: Vec<_> = spells.iter().map(|it| it.id.0).collect();
+    assert_eq!(spells, [81, 1475]);
+    let text = &info.string_properties.unwrap().table[&PropertyString::LongDesc];
+    assert_eq!(text, "Staff of Flame");
+    let ints = info.int_properties.unwrap().table;
+    assert!(!ints.contains_key(&PropertyInt::ItemSkillLevelLimit));
+    // 6 to 15 times 5 times 10, and a third more for workmanship 4
+    let mana = ints[&PropertyInt::ItemMaxMana];
+    assert!((401..=1001).contains(&mana), "{mana}");
+}
+
 /// It has no spells, so nobody can cast any with it.
 #[tokio::test]
 async fn a_corpse_has_a_plain_staff() {
