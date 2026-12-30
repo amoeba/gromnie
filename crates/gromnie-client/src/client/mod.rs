@@ -1,3 +1,6 @@
+// What the network sends must not end a client.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 // Re-export main types
 pub use self::client::Client;
 pub use self::connection::ServerInfo;
