@@ -86,7 +86,9 @@ Locks use the same messages as chests, `QualitiesUpdateInt` for the uses of a lo
 Recall commands also use `MovementSetObjectMovement`, `CommunicationTextboxString`,
 `QualitiesPrivateUpdateAttribute2ndLevel` and `CommunicationWeenieError`.
 Vendors use `InventoryUseEvent` and `ItemUseDone` as well, `EffectsSoundEvent`, and the messages of Carrying
-items and Examining players. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
+items and Examining players. For services, they also use `MovementSetObjectMovement`,
+`MovementPositionEvent`, `MagicDispelMultipleEnchantments`, `CommunicationTextboxString`, `EffectsPlayScriptType`, and
+`QualitiesPrivateUpdateAttribute2ndLevel` when a vital drops because a spell ended. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
 `QualitiesPrivateUpdateInt64` from Attribute training, `CommunicationWeenieError`,
 and `CommunicationWeenieErrorWithString` if an NPC doesn't take something. Wearing

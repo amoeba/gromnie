@@ -20,7 +20,7 @@ use super::Connection;
 use super::errands::Task;
 use crate::appearance::body_for;
 use crate::fixtures::Kind;
-use crate::movement::{INSTANCE_SEQUENCE, Position};
+use crate::movement::{INSTANCE_SEQUENCE, Position, Snapshot};
 use crate::npcs::Npc;
 use crate::protocol;
 use crate::world::errands::NPC_RADIUS;
@@ -77,7 +77,7 @@ pub(super) struct Creature<'a> {
     pub(super) radar_color: Option<RadarColor>,
 }
 
-fn describe(npc: &Npc) -> ItemCreateObject {
+fn describe(npc: &Npc, stands: &Snapshot) -> ItemCreateObject {
     let (icon, setup, motions, sounds, scale) = match &npc.looks.body {
         Some(body) => {
             let scale = Some(body.scale).filter(|scale| *scale != 1.0);
@@ -116,9 +116,9 @@ fn describe(npc: &Npc) -> ItemCreateObject {
         sounds,
         effects: None,
         scale,
-        position: &npc.position,
-        motions_before: 0,
-        positions_before: 0,
+        position: &stands.position,
+        motions_before: stands.sequences.movement,
+        positions_before: stands.sequences.position,
         state,
         behavior,
         useability: Usable::SOURCE_REMOTE,
@@ -252,8 +252,8 @@ impl Connection {
         }
     }
 
-    pub(super) fn build_npc(&mut self, npc: &Npc) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(npc));
+    pub(super) fn build_npc(&mut self, npc: &Npc, stands: &Snapshot) -> Vec<Vec<u8>> {
+        let payload = protocol::encode_message(&describe(npc, stands));
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 

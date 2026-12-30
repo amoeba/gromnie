@@ -27,6 +27,8 @@ impl Connection {
         let errand = self.errand.as_ref().map(|it| it.time_left(now));
         let bolt = self.presence.as_ref().and_then(|it| it.next_hit(now));
         let bolt = bolt.map(Duration::from_secs_f64);
+        let service = self.presence.as_ref().and_then(|it| it.next_service(now));
+        let service = service.map(Duration::from_secs_f64);
         let shot = self.presence.as_ref().and_then(|it| it.next_shot(now));
         let shot = shot.map(Duration::from_secs_f64);
         let view = self.presence.as_ref().and_then(|it| it.sees_more_in(now));
@@ -54,6 +56,7 @@ impl Connection {
             .chain(vitae)
             .chain(mana)
             .chain(bolt)
+            .chain(service)
             .chain(shot)
             .chain(view);
         let corpse = self.has_to_leave_corpse().then_some(Duration::ZERO);
@@ -111,6 +114,7 @@ impl Connection {
         outputs.extend(self.repeat_mana());
         outputs.extend(self.shoot().await);
         outputs.extend(self.go_on_with_bolts().await);
+        outputs.extend(self.receive_services().await);
         outputs.extend(self.leave_corpse().await);
         let now = (self.now_fn)();
         let view = self.presence.as_ref().and_then(|it| it.sees_more_in(now));

@@ -196,6 +196,7 @@ impl State {
     /// `tick` is what they read if a curse killed them.
     fn fell(&mut self, now: f64, id: u32, blow: &Blow, tick: Option<String>) {
         self.end_trade(id);
+        self.lose_services(now, id);
         // With `/die`, or by a curse
         let by_themselves = blow.by == id;
         let struck_by_player = self.sessions.contains_key(&blow.by);

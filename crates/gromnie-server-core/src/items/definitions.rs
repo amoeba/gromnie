@@ -153,7 +153,8 @@ pub struct Definition {
     /// What a lockpick adds to the skill of whoever uses it. `None` if it isn't one.
     pub lockpick_bonus: Option<u32>,
     /// The number of the spell that using it teaches, if it's a scroll, or casts, if it's a
-    /// gem or a wand: see `spells`, `teaches`, `casts` and `casts_on_others`.
+    /// gem or a wand: see `spells`, `teaches`, `casts` and `casts_on_others`. A vendor casts that
+    /// of a service on whoever buys it.
     pub spell: Option<u16>,
     /// `Command`: the gesture of whoever casts that with a wand.
     pub gesture: Option<u32>,
@@ -416,6 +417,12 @@ impl Definition {
             && self.max_stack == 1
     }
 
+    /// Whether it's something that a vendor does: whoever buys it gets no item, but the vendor
+    /// casts its `spell` on them.
+    pub(crate) fn is_service(&self) -> bool {
+        self.kind == ItemType::SERVICE.bits()
+    }
+
     /// Whether it takes the place of a pack in the main one. That's so for packs, and for
     /// what casters focus with. Then it doesn't fit in others.
     pub(crate) fn takes_pack_slot(&self) -> bool {
@@ -425,7 +432,8 @@ impl Definition {
     /// The number of the spell that using it teaches, if it's a scroll.
     pub(crate) fn teaches(&self) -> Option<u16> {
         let casts = [ItemType::GEM, ItemType::CASTER].map(|kind| kind.bits());
-        self.spell.filter(|_| !casts.contains(&self.kind))
+        let is_scroll = !casts.contains(&self.kind) && self.kind & ItemType::SERVICE.bits() == 0;
+        self.spell.filter(|_| is_scroll)
     }
 
     /// The number of the spell that using it casts, if it's a gem.
@@ -1258,6 +1266,18 @@ pub(crate) fn temporary() -> Vec<Definition> {
             color,
             trophy(class, name, icon, 0x0200_0179, None, 200, 10),
         )
+    };
+    // Nobody ever has one: whoever buys it gets the spell. The captures had them in 1,035 windows of
+    // vendors. Only the setup is from ACE World.
+    let service = |class, name: &str, value, spell| Definition {
+        kind: ItemType::SERVICE.bits(),
+        behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+        usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+        value,
+        burden: 0,
+        max_stack: 1,
+        spell: Some(spell),
+        ..food(class, name, None, 0x1D4F, 0x0200_00EB)
     };
     // For casting spells, see `components`.
     let component = |class, name: &str, icon, setup_id| Definition {
@@ -3987,6 +4007,9 @@ pub(crate) fn temporary() -> Vec<Definition> {
         },
         magic_gem(9426, "Armor Diamond", 0x13CD, 61, 2393, "A gem of armor."),
         magic_gem(9432, "Sharp Topaz", 0x13CE, 83, 2400, "A gem of slashing protection."),
+        service(8180, "Evaporate All Magic Other", 1000, 1847),
+        service(8181, "Extinguish All Magic Other", 2000, 1853),
+        service(8182, "Cleanse All Magic Other", 3000, 1859),
         // Nobody is known to have sold it, so only the operator can give it. All but the color is from
         // the captures, where 36 examinations showed the text and the mana. That's from ACE World.
         Definition {
@@ -4261,7 +4284,7 @@ pub fn count_old_tables(prefix: Option<&str>) -> String {
     let tables = table(prefix, "sqlite_master");
     let columns = columns().replace('\'', "''");
     format!(
-        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' magic_kinds ') = 0) OR (name = 'treasure_details' AND instr(sql, ' magic ') = 0) OR (name = 'treasure_weapons' AND instr(sql, ' mana_conversions ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, ' spread ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
+        "SELECT COUNT(*) AS count FROM {tables} WHERE type = 'table' AND ((name = 'item_definitions' AND instr(sql, '{columns}') = 0) OR (name = 'npc_emotes' AND instr(sql, ' gift ') = 0) OR (name = 'npc_emotes' AND instr(sql, ' percent ') = 0) OR (name = 'quest_definitions' AND instr(sql, ' max_solves ') = 0) OR (name = 'contract_definitions' AND instr(sql, ' progress ') = 0) OR (name = 'monster_quests' AND instr(sql, ' silent ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' falls_for ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' height ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' acid_armor ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' war_magic ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' idles_every ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' coordination ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' translucency ') = 0) OR (name = 'monster_definitions' AND instr(sql, ' treasure ') = 0) OR (name = 'treasure_types' AND instr(sql, ' magic_kinds ') = 0) OR (name = 'treasure_details' AND instr(sql, ' magic ') = 0) OR (name = 'treasure_weapons' AND instr(sql, ' mana_conversions ') = 0) OR (name = 'spells' AND instr(sql, ' loss ') = 0) OR (name = 'spells' AND instr(sql, ' scarab ') = 0) OR (name = 'spells' AND instr(sql, ' quick ') = 0) OR (name = 'spells' AND instr(sql, ' bolts ') = 0) OR (name = 'spells' AND instr(sql, ' spread ') = 0) OR (name = 'spells' AND instr(sql, ' ends_good ') = 0) OR (name = 'spells' AND instr(sql, 'effect BETWEEN 0 AND {LAST_EFFECT}') = 0) OR (name = 'portal_definitions' AND instr(sql, ' restrictions ') = 0) OR (name = 'recipes' AND instr(sql, ' failed_text ') = 0) OR (name = 'monster_drops' AND instr(sql, ' own_values ') = 0) OR (name = 'monster_drops' AND instr(sql, ' chance ') = 0) OR (name = 'fixture_definitions' AND instr(sql, 'kind BETWEEN 0 AND 12') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' sounds ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' state ') = 0) OR (name = 'fixture_definitions' AND instr(sql, ' resistance ') = 0))"
     )
 }
 
@@ -4369,6 +4392,20 @@ mod tests {
         let thread = std::thread::Builder::new().stack_size(400 * 1024);
         let count = thread.spawn(|| temporary().len()).unwrap();
         assert!(count.join().unwrap() > 100);
+    }
+
+    /// As the worker's README says, no other bit can be set.
+    #[test]
+    fn a_service_is_nothing_else() {
+        let is_service = |kind: ItemType| {
+            let service = temporary().into_iter().find(|it| it.class == 8180);
+            let mut service = service.unwrap();
+            service.kind = kind.bits();
+            (service.is_service(), service.teaches())
+        };
+        assert_eq!(is_service(ItemType::SERVICE), (true, None));
+        let both = is_service(ItemType::SERVICE | ItemType::GEM);
+        assert_eq!(both, (false, None));
     }
 
     #[test]
