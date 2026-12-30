@@ -526,6 +526,8 @@ impl Path {
         let speed = east.hypot(north);
         let along = (x * east + y * north) / speed;
         let across = (x * north - y * east) / speed;
+        // TODO: Bolts of lightning and Corruption are bigger. We haven't checked whom those hit in the
+        // captures.
         let reach = build.bump + RADIUS;
         // It can also start right at them.
         let is_ahead = along > 0.0 || x.hypot(y) <= reach;
@@ -840,16 +842,45 @@ mod tests {
         assert!((from_sphere - clear).abs() < 0.001, "{from_sphere} {clear}");
     }
 
-    /// The upper sphere of someone tall and thin is far above their middle.
+    /// Of all kinds, from casters of all sizes, at targets of all distances, above and below. The
+    /// upper sphere of someone tall and thin is far above their middle.
     #[test]
-    fn bolts_never_start_behind_the_caster() {
-        let thin = Build::new(6.0, 0.2);
-        for down in [0.0, 5.0, 20.0] {
-            let [here, mut there] = north(5.0);
-            there.origin[2] -= down;
-            let way = bolt(1499).path(&here, thin, &there, 1.835);
-            let [_, ahead, _] = here.offset_to(&way.start);
-            assert!(ahead >= 0.0, "{down}: {ahead}");
+    fn bolts_start_between_the_caster_and_the_target_and_end_there() {
+        let [thin, small, large] =
+            [[6.0, 0.2], [0.5, 0.2], [2.6, 1.838]].map(|it| Build::new(it[0], it[1]));
+        for bolt in &BOLTS {
+            for build in [HUMAN, thin, small, large] {
+                for meters in [0.0, 0.005, 0.3, 0.7, 1.4, 3.0, 30.0] {
+                    for higher in [-20.0, -1.0, 0.0, 1.0, 20.0] {
+                        let [here, mut there] = north(meters);
+                        there.origin[2] += higher;
+                        let way = bolt.path(&here, build, &there, 1.5);
+                        let about = format!("{} {build:?} {meters} {higher}: {way:?}", bolt.class);
+                        let [_, ahead, _] = here.offset_to(&way.start);
+                        assert!((0.0..=f64::from(meters)).contains(&ahead), "{about}");
+                        assert!(way.velocity[1] > 0.0 && way.lasts > 0.0, "{about}");
+                        // Those that fall can't get to everything that's higher, or that's so near that
+                        // they're slow.
+                        let [_, north, up] = way.start.offset_to(&there);
+                        let [_, along, rise] = way.velocity.map(f64::from);
+                        let fallen = bolt.flight.gravity / 2.0 * way.lasts.powi(2);
+                        let end = rise * way.lasts - fallen - up - 1.5 * bolt.flight.to;
+                        let is_near = meters < 3.0 || higher > 0.0;
+                        let is_reached = bolt.flight.gravity > 0.0 && is_near || end.abs() < 0.01;
+                        assert!(is_reached, "{end} {about}");
+                        // They fly 1 cm at least, as they need a direction.
+                        assert!((along * way.lasts - north).abs() < 0.011, "{about}");
+                        // Those next to it start as far ahead and as high.
+                        let others = bolt.volley(spread(5), &here, build, &there, 1.5);
+                        for other in &others {
+                            let [x, y, _] = here.offset_to(&other.start);
+                            assert!((x.hypot(y) - ahead).abs() < 0.001, "{about}");
+                            assert_eq!(other.start.origin[2], way.start.origin[2], "{about}");
+                            assert!(other.velocity.iter().all(|it| it.is_finite()), "{about}");
+                        }
+                    }
+                }
+            }
         }
     }
 
