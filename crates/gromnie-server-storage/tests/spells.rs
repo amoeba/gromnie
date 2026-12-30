@@ -42,7 +42,7 @@ async fn spells(store: &dyn Store) -> Vec<SpellRecord> {
 #[tokio::test]
 async fn every_store_has_the_temporary_spells() {
     let memory = spells(&MemoryStore::new()).await;
-    assert_eq!(memory.len(), 114);
+    assert_eq!(memory.len(), 117);
     assert_eq!(spells(&SqliteStore::in_memory().unwrap()).await, memory);
 }
 
@@ -96,6 +96,7 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE spells SET loss = 1.5",
         "UPDATE spells SET scarab = -1",
         "UPDATE spells SET quick = 2",
+        "UPDATE spells SET ends_good = 2",
         "UPDATE spells SET bolts = 6",
         "UPDATE spells SET spread = 181",
         "UPDATE spells SET lands = -1",

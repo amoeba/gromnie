@@ -626,7 +626,8 @@ those, 8 were dispels, which another archmage sold. Nobody bought one from her i
   turn doesn't get it, and the pyreals are gone.
 - **Nobody resists them,** and they work soon after a fight with another player too. None of the 8 was
   resisted. The second part is as in ACE.
-- **Afterwards,** she goes on looking to where she turned.
+- **Afterwards,** she goes on looking to where she turned. In the captures, vendors turned back after a few
+  seconds.
 
 ### Lifestones
 
