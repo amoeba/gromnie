@@ -241,11 +241,11 @@ impl Connection {
             // others gave the player something meanwhile, `store_deal` told that.
             outputs.extend(self.build_shop(vendor, shop));
             outputs.extend(self.build_use_done(WeenieError::None));
-            outputs.extend(self.build_spent(&purchase.taken));
+            outputs.extend(self.build_taken(&purchase.taken));
             self.order(&npc, services);
             return Ok(outputs);
         }
-        outputs.extend(self.build_spent(&purchase.taken));
+        outputs.extend(self.build_taken(&purchase.taken));
         outputs.extend(self.build_sound(Sound::PickUpItem));
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
@@ -256,18 +256,6 @@ impl Connection {
         outputs.extend(self.build_use_done(WeenieError::None));
         self.order(&npc, services);
         Ok(outputs)
-    }
-
-    /// Tell the client what's left of the coins that the player spent.
-    fn build_spent(&mut self, spent: &[Item]) -> Vec<Vec<u8>> {
-        let mut outputs = Vec::new();
-        for coins in spent {
-            outputs.extend(match coins.stack.amount {
-                0 => self.build_item_gone(coins.id),
-                _ => self.build_stack_size(coins),
-            });
-        }
-        outputs
     }
 
     /// The spells of these services. `None` if a vendor can't cast one of them.

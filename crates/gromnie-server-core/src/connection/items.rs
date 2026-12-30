@@ -1547,6 +1547,18 @@ impl Connection {
         self.build_ui_message(S2CMessage::QualitiesUpdateInt as u32, &payload)
     }
 
+    /// What's left of the items that the character paid with.
+    pub(super) fn build_taken(&mut self, taken: &[Item]) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        for item in taken {
+            outputs.extend(match item.stack.amount {
+                0 => self.build_item_gone(item.id),
+                _ => self.build_stack_size(item),
+            });
+        }
+        outputs
+    }
+
     pub(super) fn build_stack_size(&mut self, item: &Item) -> Vec<Vec<u8>> {
         let sequence = &mut self.flow.item_sequences.entry(item.id).or_default().amount;
         *sequence = sequence.wrapping_add(1);

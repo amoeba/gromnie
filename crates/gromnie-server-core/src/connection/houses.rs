@@ -31,7 +31,6 @@ use super::fixtures::{house_name, price, profile, rent, restrictions};
 use super::npcs::wire_position;
 use crate::fixtures::{Fixture, Kind};
 use crate::houses::Offer;
-use crate::items::Item;
 use crate::items::moves::Inventory;
 use crate::ownership::{Access, OwnedHouse, Purchase, RentPayment, WAIT};
 use crate::protocol;
@@ -377,18 +376,6 @@ impl Connection {
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         let mut outputs = self.build_item_total(PropertyInt::EncumbranceVal, burden);
         outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
-        outputs
-    }
-
-    /// What's left of the items that the character paid with.
-    fn build_taken(&mut self, taken: &[Item]) -> Vec<Vec<u8>> {
-        let mut outputs = Vec::new();
-        for item in taken {
-            outputs.extend(match item.stack.amount {
-                0 => self.build_item_gone(item.id),
-                _ => self.build_stack_size(item),
-            });
-        }
         outputs
     }
 

@@ -285,7 +285,7 @@ impl Presence {
         let state = self.world()?;
         let landed = state.sessions.get(&self.character)?.services.first();
         let servers = state.services.0.values();
-        let is_mine = |order: &Order| order.buyer == self.character;
+        let is_mine = |order: &Order| order.token == self.token && !order.is_lost;
         let steps = servers.filter(|server| server.orders.iter().any(is_mine));
         let times = steps.filter_map(|server| match server.stage {
             Stage::Turning(at) | Stage::Casting(at) | Stage::Resting(at) => Some(at),
@@ -568,6 +568,7 @@ mod tests {
                 player = enter(&world, 1);
             }
             let case = format!("{is_there} {dies}");
+            assert_eq!(player.next_service(now), None, "{case}");
             let now = wait_for(&world, &vendor, now, landed);
             assert!(world.lock().sessions[&1].services.is_empty(), "{case}");
             let [own] = &other.take_services(now)[..] else {
