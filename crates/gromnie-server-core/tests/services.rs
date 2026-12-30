@@ -478,4 +478,6 @@ async fn services_look_as_in_retail() {
     ];
     assert_eq!(seen.ints, ints.into());
     assert_eq!(seen.spells, [1859]);
+    // Nobody learns that spell.
+    assert!(seen.strings.is_empty(), "{:?}", seen.strings);
 }

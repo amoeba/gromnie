@@ -431,7 +431,8 @@ impl Definition {
 
     /// The number of the spell that using it teaches, if it's a scroll.
     pub(crate) fn teaches(&self) -> Option<u16> {
-        let casts = [ItemType::GEM, ItemType::CASTER].map(|kind| kind.bits());
+        let casts = [ItemType::GEM, ItemType::CASTER, ItemType::SERVICE];
+        let casts = casts.map(|kind| kind.bits());
         self.spell.filter(|_| !casts.contains(&self.kind))
     }
 
