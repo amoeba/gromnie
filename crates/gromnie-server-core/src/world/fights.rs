@@ -88,6 +88,13 @@ impl Watched {
     }
 }
 
+/// The monsters that a client was told about, what these hold, and the NPCs.
+type SeenCreatures<'a> = (
+    &'a BTreeMap<u32, Shown>,
+    &'a BTreeMap<u32, SeenHeld>,
+    &'a BTreeMap<u32, Shown>,
+);
+
 /// Something that a client is told about a fight.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Fight {
@@ -144,13 +151,13 @@ pub(crate) enum Fight {
     Swing(Strike),
     /// A monster swings at a player.
     MonsterSwing(Strike),
-    /// A monster begins to cast a spell, or to aim.
+    /// A monster or a vendor begins to cast a spell, or to aim.
     Casts {
         monster: u32,
         state: Snapshot,
     },
     /// A monster gets ready to fight, puts an arrow on its bow, or did something and stands
-    /// again.
+    /// again, as vendors do.
     Roused {
         monster: u32,
         state: Snapshot,
@@ -322,7 +329,7 @@ impl Fight {
         me: u32,
         now: f64,
         seen: &mut BTreeMap<u32, Seen>,
-        (monsters, in_monsters_hands): (&BTreeMap<u32, Shown>, &BTreeMap<u32, SeenHeld>),
+        (monsters, in_monsters_hands, npcs): SeenCreatures,
         fixtures: &BTreeMap<u32, fixtures::Seen>,
         lying: &BTreeMap<u32, ground::Seen>,
     ) -> bool {
@@ -370,8 +377,9 @@ impl Fight {
             | Self::SetOut { monster, .. }
             | Self::OnItsWay { monster, .. }
             | Self::Calmed { monster, .. }
-            | Self::Died { monster, .. } => knows(monsters.get(monster)),
+            | Self::Died { monster, .. } => knows(monsters.get(monster).or(npcs.get(monster))),
             Self::Turn { by, .. } if monsters.contains_key(by) => knows(monsters.get(by)),
+            Self::Turn { by, .. } if npcs.contains_key(by) => knows(npcs.get(by)),
             Self::Swing(Strike { by, state, .. })
             | Self::Approach { by, state, .. }
             | Self::Turn { by, state, .. }

@@ -461,8 +461,8 @@ impl Connection {
     }
 
     /// Show the client someone who turns to something. The numbers are what retail sent
-    /// for that before spells and shots. ACE names the lower half of the flags in
-    /// MovementParams.
+    /// for that before spells and shots, and for vendors, who are at peace. ACE names the lower
+    /// half of the flags in MovementParams.
     pub(super) fn build_turn(&mut self, by: u32, state: &Snapshot, target: u32) -> Vec<Vec<u8>> {
         let data = MovementDataType8 {
             object_movement_sequence: state.sequences.movement,
@@ -474,7 +474,7 @@ impl Connection {
             desired_heading: 0.0,
             turn_to_params: TurnToMovementParameters {
                 bitmember: match state.motion.stance {
-                    Stance::Missiles(_) | Stance::ThrownAndShield => 0x1F09_EE0F,
+                    Stance::Peace | Stance::Missiles(_) | Stance::ThrownAndShield => 0x1F09_EE0F,
                     _ => 0x0041_EE0F,
                 },
                 animation_speed: 1.0,

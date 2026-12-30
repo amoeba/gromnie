@@ -6,7 +6,9 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use asheron_rs::enums::{ContainerProperties, GameEvent, PropertyInt, Sound, WeenieError};
+use asheron_rs::enums::{
+    ChatFragmentType, ContainerProperties, GameEvent, PropertyInt, Sound, WeenieError,
+};
 use asheron_rs::gameactions::{VendorBuy, VendorSell};
 use asheron_rs::gameevents::{CommunicationTransientString, VendorVendorInfo};
 use asheron_rs::readers::ACDataType;
@@ -18,9 +20,10 @@ use crate::items::deals::{Exchange, NoDeal, PYREAL, Unsold};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
 use crate::items::store::Moved;
-use crate::items::{Item, Stack};
+use crate::items::{Definition, Item, Stack};
 use crate::npcs::Npc;
 use crate::protocol;
+use crate::spells::{SpellEffect, SpellRecord};
 use crate::vendors::{Good, Shop};
 use crate::world::{Presence, Used};
 
@@ -199,6 +202,9 @@ impl Connection {
             Some((good.definition.clone(), amount))
         });
         let wanted: Vec<_> = wanted.collect::<Option<_>>().ok_or(Refused::Impossible)?;
+        let services = wanted.iter().map(|(definition, _)| &**definition);
+        let services = self.services(services.filter(|it| it.is_service())).await;
+        let services = services.ok_or(Refused::Impossible)?;
 
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await;
@@ -208,6 +214,8 @@ impl Connection {
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
         let purchase = inventory.buy(shop.sell_rate, &wanted);
         let mut purchase = purchase.map_err(|reason| match reason {
+            // As in ACE
+            NoDeal::TooMany => Refused::because("Invalid amount"),
             NoDeal::TooExpensive => Refused::because("You don't have enough pyreals."),
             NoDeal::NoRoom => {
                 Refused::because("You don't have enough room in your main pack to buy that.")
@@ -225,12 +233,15 @@ impl Connection {
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
-        for coins in &purchase.taken {
-            outputs.extend(match coins.stack.amount {
-                0 => self.build_item_gone(coins.id),
-                _ => self.build_stack_size(coins),
-            });
+        if purchase.given.is_empty() {
+            // Only services. This is retail's order for those.
+            outputs.extend(self.build_shop(vendor, shop));
+            outputs.extend(self.build_use_done(WeenieError::None));
+            outputs.extend(self.build_spent(&purchase.taken));
+            self.order(&npc, services);
+            return Ok(outputs);
         }
+        outputs.extend(self.build_spent(&purchase.taken));
         outputs.extend(self.build_sound(Sound::PickUpItem));
         if burden != old.burden() {
             outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
@@ -239,7 +250,79 @@ impl Connection {
         // Retail did this too. It empties the client's list of what to buy.
         outputs.extend(self.build_shop(vendor, shop));
         outputs.extend(self.build_use_done(WeenieError::None));
+        self.order(&npc, services);
         Ok(outputs)
+    }
+
+    /// Tell the client what's left of the coins that the player spent.
+    fn build_spent(&mut self, spent: &[Item]) -> Vec<Vec<u8>> {
+        let mut outputs = Vec::new();
+        for coins in spent {
+            outputs.extend(match coins.stack.amount {
+                0 => self.build_item_gone(coins.id),
+                _ => self.build_stack_size(coins),
+            });
+        }
+        outputs
+    }
+
+    /// The spells of these services. `None` if a vendor can't cast one of them.
+    async fn services(
+        &self,
+        services: impl Iterator<Item = &Definition>,
+    ) -> Option<Vec<SpellRecord>> {
+        let mut spells = Vec::new();
+        let world = self.world.clone();
+        for service in services {
+            let known = self.known_spells(&world).await?;
+            let spell = known.iter().find(|it| Some(it.id) == service.spell);
+            // TODO: Retail's vendors also cast spells that last.
+            let spell = spell.filter(|it| it.does() == Some(SpellEffect::DispelOther));
+            if spell.is_none() {
+                self.log(&format!("UNUSABLE_SERVICE {}", service.class));
+            }
+            spells.push(spell?.clone());
+        }
+        Some(spells)
+    }
+
+    /// Have the vendor cast what the player paid for.
+    fn order(&self, vendor: &Arc<Npc>, spells: Vec<SpellRecord>) {
+        if let Some(presence) = &self.presence {
+            presence.order_services((self.now_fn)(), vendor, spells);
+        }
+    }
+
+    /// Have the spells work that the player paid vendors for, if it's time. Returns what the client
+    /// is told.
+    pub(super) async fn receive_services(&mut self) -> Vec<Vec<u8>> {
+        let now = (self.now_fn)();
+        let services = self.presence.as_ref().map(|it| it.take_services(now));
+        let services = services.unwrap_or_default();
+        if services.is_empty() {
+            return Vec::new();
+        }
+        let mut outputs = self.drain_mailbox();
+        let (me, _) = self.actor_identity();
+        for service in services {
+            let spell = &service.spell;
+            // It doesn't work if the player died or the store fails.
+            if let Some((ended, what)) = self.end_own(spell).await {
+                outputs.extend(ended);
+                let suffix = what.describe("dispels");
+                let text = format!("{} casts {} on you{suffix}", service.by, spell.name);
+                outputs.extend(self.build_typed_textbox_string(&text, ChatFragmentType::Magic));
+                let (script, speed) = (spell.script as i32, spell.intensity());
+                outputs.extend(self.build_script(me, script, speed));
+                if let Some(presence) = &self.presence {
+                    presence.show_effect(script, speed);
+                }
+            }
+            if let Some(presence) = &self.presence {
+                presence.end_service(&service);
+            }
+        }
+        outputs
     }
 
     async fn sell(&mut self, vendor: u32, items: &Items) -> Result<Vec<Vec<u8>>, Refused> {

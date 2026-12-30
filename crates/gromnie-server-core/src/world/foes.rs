@@ -37,7 +37,7 @@ const LONGEST_PAUSE: f64 = 1.0;
 
 /// A monster that looks this close to its target doesn't turn before it casts or shoots, in
 /// radians. In the captures, they turned by as little as a few degrees.
-const SMALLEST_TURN: f64 = 0.02;
+pub(super) const SMALLEST_TURN: f64 = 0.02;
 
 /// What a monster in a fight does.
 #[derive(Clone, Debug)]

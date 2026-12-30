@@ -330,6 +330,9 @@ pub(crate) fn archmage() -> ShopRecord {
             686,   // Copper Scarab
             688,   // Silver Scarab
             20631, // Prismatic Taper
+            8180,  // Evaporate All Magic Other
+            8181,  // Extinguish All Magic Other
+            8182,  // Cleanse All Magic Other
             8976,  // Holtburg Portal Gem
         ],
     }

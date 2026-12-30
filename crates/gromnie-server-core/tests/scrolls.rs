@@ -692,6 +692,8 @@ async fn scriveners_sell_the_scrolls_of_their_schools() {
         .filter(|id| ![59, 65, 1249].contains(id))
         // Those that only gems cast
         .filter(|id| ![2393, 2400, 3180, 3811].contains(id))
+        // Those that only vendors cast
+        .filter(|id| ![1847, 1853, 1859].contains(id))
         // Only the operator gives those from level V on, and nothing teaches Incantation of Imperil
         // Other.
         .filter(|id| *id != 4312 && !HARDER.iter().any(|it| it.1 == *id && it.2 >= 200))

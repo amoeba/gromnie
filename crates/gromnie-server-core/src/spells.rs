@@ -89,6 +89,8 @@ pub struct SpellRecord {
     /// `power` that they can have at most.
     pub dispels: u32,
     pub dispel_limit: u32,
+    /// 1 if it also ends those that do good. 0 for others.
+    pub ends_good: u32,
     /// `CurVitalId`: which vital of the caster gets something, and which one it's taken
     /// from. 0 for spells that don't need this.
     pub vital: u32,
@@ -170,7 +172,7 @@ pub(crate) enum SpellEffect {
     /// Makes an item worse for some time: the shield, weapon or wand in the hands of someone else, or
     /// a single item of the caster or on the ground.
     HarmItem = 22,
-    /// Ends spells on the caster that do them no good.
+    /// Ends spells on the caster: those that do them no good, or all.
     DispelSelf = 23,
     /// The same for a player.
     DispelOther = 24,
@@ -666,7 +668,7 @@ impl Spellbook {
 /// of levels IV, V and VI take.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 114] {
+pub fn temporary() -> [SpellRecord; 117] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -803,6 +805,9 @@ pub fn temporary() -> [SpellRecord; 114] {
             Trained,
         ),
         (3180, "Eradicate All Magic Self", Life, Trained),
+        (1847, "Evaporate All Magic Other", Life, Trained),
+        (1853, "Extinguish All Magic Other", Life, Trained),
+        (1859, "Cleanse All Magic Other", Life, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -1289,6 +1294,14 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             ..of_level(level, spell)
         }
     };
+    let service = |scarab, dispel_limit, spell| SpellRecord {
+        effect: DispelOther as u32,
+        script: DISPEL_ALL,
+        scarab,
+        dispel_limit,
+        ends_good: 1,
+        ..spell
+    };
     // The times are medians of 6 casts.
     let dispelling_other = |level, spell| SpellRecord {
         effect: DispelOther as u32,
@@ -1396,6 +1409,12 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             dispels: 0,
             ..dispelling(7, "", DISPEL_ALL, spell)
         },
+        // Only vendors cast these, so they have no gesture. The limits are those in ACE World, where
+        // they also end the spells of all schools, whatever these do. In the captures, the same spell
+        // of level VII ended good and bad ones, and all of them.
+        1847 => service(1, 35, spell),
+        1853 => service(2, 85, spell),
+        1859 => service(3, 135, spell),
         // Only gems cast it, so it has no scarab here. What it does is from the captures.
         3811 => SpellRecord {
             effect: EnchantSelf as u32,
@@ -1964,7 +1983,7 @@ fn castable(spell: SpellRecord) -> SpellRecord {
 }
 
 /// The columns, apart from `temporary`. The first is the key.
-const COLUMNS: [(&str, Column); 37] = [
+const COLUMNS: [(&str, Column); 38] = [
     ("id", Column::Number(1, u16::MAX as u32)),
     ("name", Column::Name),
     ("skill", Column::Number(0, u32::MAX)),
@@ -1996,6 +2015,7 @@ const COLUMNS: [(&str, Column); 37] = [
     ("most", Column::Number(0, MOST)),
     ("dispels", ANY),
     ("dispel_limit", ANY),
+    ("ends_good", Column::Number(0, 1)),
     ("vital", Column::Number(0, CurVitalId::CurrentMana as u32)),
     (
         "from_vital",
@@ -2019,7 +2039,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = temporary().map(|spell| {
         let [name, words] = [&spell.name, &spell.words].map(|text| text.replace('\'', "''"));
         format!(
-            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}",
+            "{}, '{name}', {}, {}, {}, {}, {}, {}, {:?}, {}, {}, {}, {}, {}, {:?}, {:?}, '{words}', {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {}, {:?}, {:?}, {}, {}, {}, {}, {}, {}, {}, {:?}",
             spell.id,
             spell.skill,
             spell.training,
@@ -2043,6 +2063,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
             spell.most,
             spell.dispels,
             spell.dispel_limit,
+            spell.ends_good,
             spell.vital,
             spell.from_vital,
             spell.share,

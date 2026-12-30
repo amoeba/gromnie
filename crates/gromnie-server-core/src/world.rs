@@ -92,6 +92,7 @@ mod portals;
 pub(crate) mod recalls;
 mod recipes;
 mod regeneration;
+pub(crate) mod services;
 pub(crate) mod shots;
 pub(crate) mod shown_items;
 mod staff;
@@ -323,7 +324,8 @@ pub(crate) enum Sighting {
     /// The player's own character isn't hidden anymore, or isn't frozen.
     Shown(Visibility),
     Appeared(Avatar, Snapshot),
-    NpcAppeared(Arc<Npc>),
+    /// The second is how it stands now.
+    NpcAppeared(Arc<Npc>, Snapshot),
     MonsterAppeared(Arc<Monster>, chases::Bearing),
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
@@ -439,6 +441,9 @@ struct State {
     /// NPCs who take something, and when they're done with it. `None` is while it's
     /// being stored: see `npcs::Talking`.
     talking: HashMap<u32, Option<f64>>,
+    /// What changes about NPCs.
+    poses: npcs::Poses,
+    services: services::Services,
     /// By account.
     haircuts: Throttle,
     /// By account.
@@ -504,6 +509,9 @@ struct Session {
     nocking: archery::Nocking,
     /// Whether the character left the stance for spells since it began to cast one.
     left_magic: bool,
+    /// The spells that the player paid vendors for and that work now, which its connection hasn't
+    /// seen to yet.
+    services: Vec<services::Service>,
     /// The curses that the player threw and that hit, which its connection hasn't seen to yet.
     landed_curses: Vec<flights::LandedCurse>,
     /// The school of the last spell that worked, and when it did.
@@ -610,6 +618,8 @@ impl Default for World {
                 examinations: Throttle::new(EXAMINATIONS.0, EXAMINATIONS.1),
                 uses: Throttle::new(npcs::USES.0, npcs::USES.1),
                 talking: HashMap::new(),
+                poses: npcs::Poses::default(),
+                services: services::Services::default(),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
                 trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
                 entries: Throttle::new(ENTRIES.0, ENTRIES.1),
@@ -674,6 +684,7 @@ impl World {
         state.go_on_with_corpses(now);
         state.go_on_with_gateways(now);
         state.go_on_with_monsters(now);
+        state.go_on_with_services(now);
         state.regenerate(now);
         state.tell_health(now);
         state.end_distant_trades();
@@ -901,6 +912,7 @@ impl World {
                 changing: None,
                 nocking: archery::Nocking::default(),
                 left_magic: false,
+                services: Vec::new(),
                 landed_curses: Vec::new(),
                 last_school: None,
                 attack: None,
@@ -1562,10 +1574,14 @@ impl Presence {
         let fights = std::mem::take(&mut session.fights);
         // These come first, as whoever swings can move on afterwards.
         let fights = fights.into_iter().filter(|it| {
-            let (monsters, fixtures) = (&self.seen_monsters, &self.seen_fixtures);
-            let monsters = (monsters, &self.seen_monsters_held);
+            let fixtures = &self.seen_fixtures;
+            let creatures = (
+                &self.seen_monsters,
+                &self.seen_monsters_held,
+                &self.seen_npcs,
+            );
             let (me, items) = (self.character, &self.seen_items);
-            it.is_seen_by(me, now, &mut self.seen, monsters, fixtures, items)
+            it.is_seen_by(me, now, &mut self.seen, creatures, fixtures, items)
         });
         let gestures = &mut self.seen_gestures;
         let counted = fights.map(|fight| fight.counted(gestures));
@@ -1708,7 +1724,11 @@ impl Presence {
         let new = items.new.into_iter();
         sightings.extend(new.map(|(item, spot)| Sighting::ItemAppeared(item, spot)));
         sightings.extend(held);
-        sightings.extend(self.world.npcs.look(&viewer, &mut self.seen_npcs));
+        sightings.extend(
+            self.world
+                .npcs
+                .look(&viewer, &state.poses, &mut self.seen_npcs),
+        );
         let held = &mut self.seen_monsters_held;
         let monsters = state.monsters.look(&viewer, &mut self.seen_monsters, held);
         sightings.extend(monsters);
@@ -1870,7 +1890,7 @@ mod tests {
     fn names(sightings: &[Sighting]) -> Vec<String> {
         let name = |sighting: &Sighting| match sighting {
             Sighting::Appeared(avatar, _) => format!("+{}", avatar.id),
-            Sighting::NpcAppeared(npc) => format!("+{}", npc.id),
+            Sighting::NpcAppeared(npc, _) => format!("+{}", npc.id),
             Sighting::MonsterAppeared(monster, _) => format!("monster {}", monster.id),
             Sighting::CorpseAppeared(corpse) => format!("corpse {}", corpse.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),

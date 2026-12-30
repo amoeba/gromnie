@@ -28,6 +28,8 @@ pub enum NoDeal {
     /// It makes no sense, such as buying nothing.
     BadRequest,
     TooExpensive,
+    /// More than one of the same service.
+    TooMany,
     /// Too much for the main pack.
     NoRoom,
     /// There's something in that pack.
@@ -161,7 +163,8 @@ fn per_stack(definition: &Definition) -> u16 {
 impl Inventory {
     /// Buy this many of each, at `rate` times their value.
     ///
-    /// Everything goes to the main pack, in new stacks.
+    /// Everything goes to the main pack, in new stacks. Services only cost something. As in ACE
+    /// (`BuyItems_ValidateTransaction` in `Vendor.cs`), nobody can buy the same one twice at once.
     ///
     /// TODO: undecided: ACE uses the other packs when the main one is full.
     pub fn buy(&self, rate: f32, wanted: &[(Arc<Definition>, u32)]) -> Result<Exchange, NoDeal> {
@@ -173,7 +176,18 @@ impl Inventory {
             let price = price(definition.value, *amount, rate).ok_or(NoDeal::TooExpensive)?;
             total = total.checked_add(price).ok_or(NoDeal::TooExpensive)?;
         }
-        self.exchange(self.pay(total)?, wanted)
+        let is_service = |(definition, _): &&(Arc<Definition>, u32)| definition.is_service();
+        let mut services = HashSet::new();
+        let mut bought = wanted.iter().filter(is_service);
+        if bought.any(|(service, amount)| *amount > 1 || !services.insert(service.class)) {
+            return Err(NoDeal::TooMany);
+        }
+        let goods: Vec<_> = wanted
+            .iter()
+            .filter(|it| !is_service(it))
+            .cloned()
+            .collect();
+        self.exchange(self.pay(total)?, &goods)
     }
 
     /// Sell this many of each of these items, by their IDs, for `coins`.

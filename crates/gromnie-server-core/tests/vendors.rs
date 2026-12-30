@@ -174,6 +174,9 @@ async fn archmage_cindrue_sells_what_spells_need() {
             (686, "Copper Scarab", 100),
             (688, "Silver Scarab", 250),
             (20631, "Prismatic Taper", 22),
+            (8180, "Evaporate All Magic Other", 1000),
+            (8181, "Extinguish All Magic Other", 2000),
+            (8182, "Cleanse All Magic Other", 3000),
             (8976, "Holtburg Portal Gem", 500),
         ]
     );

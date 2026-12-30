@@ -153,7 +153,8 @@ pub struct Definition {
     /// What a lockpick adds to the skill of whoever uses it. `None` if it isn't one.
     pub lockpick_bonus: Option<u32>,
     /// The number of the spell that using it teaches, if it's a scroll, or casts, if it's a
-    /// gem or a wand: see `spells`, `teaches`, `casts` and `casts_on_others`.
+    /// gem or a wand: see `spells`, `teaches`, `casts` and `casts_on_others`. A vendor casts that
+    /// of a service on whoever buys it.
     pub spell: Option<u16>,
     /// `Command`: the gesture of whoever casts that with a wand.
     pub gesture: Option<u32>,
@@ -414,6 +415,12 @@ impl Definition {
         self.kind & (ItemType::MELEE_WEAPON | ItemType::MISSILE_WEAPON).bits() != 0
             && self.slots != Some(EquipMask::AMMUNITION.bits())
             && self.max_stack == 1
+    }
+
+    /// Whether it's something that a vendor does: whoever buys it gets no item, but the vendor
+    /// casts its `spell` on them.
+    pub(crate) fn is_service(&self) -> bool {
+        self.kind & ItemType::SERVICE.bits() != 0
     }
 
     /// Whether it takes the place of a pack in the main one. That's so for packs, and for
@@ -1237,6 +1244,18 @@ pub(crate) fn temporary() -> Vec<Definition> {
             color,
             trophy(class, name, icon, 0x0200_0179, None, 200, 10),
         )
+    };
+    // Nobody ever has one: whoever buys it gets the spell. The captures had them in 1,035 windows of
+    // vendors. Only the setup is from ACE World.
+    let service = |class, name: &str, value, spell| Definition {
+        kind: ItemType::SERVICE.bits(),
+        behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+        usable: Some(Usable::SOURCE_UNUSABLE.bits()),
+        value,
+        burden: 0,
+        max_stack: 1,
+        spell: Some(spell),
+        ..food(class, name, None, 0x1D4F, 0x0200_00EB)
     };
     // For casting spells, see `components`.
     let component = |class, name: &str, icon, setup_id| Definition {
@@ -3942,6 +3961,9 @@ pub(crate) fn temporary() -> Vec<Definition> {
         },
         magic_gem(9426, "Armor Diamond", 0x13CD, 61, 2393, "A gem of armor."),
         magic_gem(9432, "Sharp Topaz", 0x13CE, 83, 2400, "A gem of slashing protection."),
+        service(8180, "Evaporate All Magic Other", 1000, 1847),
+        service(8181, "Extinguish All Magic Other", 2000, 1853),
+        service(8182, "Cleanse All Magic Other", 3000, 1859),
         // Nobody is known to have sold it, so only the operator can give it. All but the color is from
         // the captures, where 36 examinations showed the text and the mana. That's from ACE World.
         Definition {

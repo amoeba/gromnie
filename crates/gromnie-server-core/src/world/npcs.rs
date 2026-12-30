@@ -13,7 +13,7 @@ use super::{Presence, Sighting, State, World};
 use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::items::definitions::by_class;
-use crate::movement::Position;
+use crate::movement::{Position, Snapshot};
 use crate::npc_emotes::{MAX_DURATION, reactions};
 use crate::npcs::Npc;
 use crate::portals::Portal;
@@ -44,12 +44,52 @@ impl Npcs {
     }
 
     /// What changed in what `viewer` sees, who saw `seen` before.
-    pub(super) fn look(&self, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Vec<Sighting> {
+    pub(super) fn look(
+        &self,
+        viewer: &Viewer,
+        poses: &Poses,
+        seen: &mut BTreeMap<u32, Shown>,
+    ) -> Vec<Sighting> {
         let look = |npc: &Arc<Npc>| {
-            let appeared = || Sighting::NpcAppeared(npc.clone());
+            let appeared = || Sighting::NpcAppeared(npc.clone(), poses.state_of(npc));
             viewer.look_at(npc.id, &npc.position, seen, appeared)
         };
         self.all().filter_map(look).collect()
+    }
+}
+
+/// How an NPC stands, if it ever moved.
+#[derive(Clone, Copy, Debug)]
+struct Pose {
+    /// Where it was put, but facing the way that it does now.
+    position: Position,
+    /// How often it moved, and how often clients were told where it is.
+    motions: u16,
+    positions: u16,
+}
+
+impl Pose {
+    fn of(npc: &Npc) -> Self {
+        Self {
+            position: npc.position,
+            motions: 0,
+            positions: 0,
+        }
+    }
+}
+
+/// Those of all NPCs that moved, by their IDs. NPCs stay where they are, but they turn to players.
+#[derive(Debug, Default)]
+pub(super) struct Poses(BTreeMap<u32, Pose>);
+
+impl Poses {
+    fn state_of(&self, npc: &Npc) -> Snapshot {
+        let pose = self.0.get(&npc.id).copied();
+        let pose = pose.unwrap_or_else(|| Pose::of(npc));
+        let mut state = Snapshot::at(pose.position);
+        state.sequences.movement = pose.motions;
+        state.sequences.position = pose.positions;
+        state
     }
 }
 
@@ -135,6 +175,23 @@ impl World {
 }
 
 impl State {
+    /// How an NPC stands now.
+    pub(super) fn state_of_npc(&self, npc: &Npc) -> Snapshot {
+        self.poses.state_of(npc)
+    }
+
+    /// Have an NPC start with another motion, facing someone at `there` if that's given. Clients also
+    /// hear where it is.
+    pub(super) fn npc_moves(&mut self, npc: &Npc, there: Option<&Position>) -> Snapshot {
+        let pose = self.poses.0.entry(npc.id).or_insert_with(|| Pose::of(npc));
+        if let Some(there) = there {
+            pose.position = pose.position.facing(there);
+        }
+        pose.motions = pose.motions.wrapping_add(1);
+        pose.positions = pose.positions.wrapping_add(1);
+        self.poses.state_of(npc)
+    }
+
     fn is_talking(&self, now: f64, npc: u32) -> bool {
         match self.talking.get(&npc) {
             None => false,

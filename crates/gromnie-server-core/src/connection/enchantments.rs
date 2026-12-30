@@ -86,6 +86,12 @@ impl Connection {
     /// End spells on the player's own character by casting this one, and store that. Returns what
     /// the client is told, and how the text about it goes on. `None` if that fails.
     pub(super) async fn dispel(&mut self, spell: &SpellRecord) -> Option<(Vec<Vec<u8>>, String)> {
+        let (outputs, ended) = self.end_own(spell).await?;
+        Some((outputs, ended.describe("dispel")))
+    }
+
+    /// The same, whoever cast it. Returns what the client is told, and what ended.
+    pub(super) async fn end_own(&mut self, spell: &SpellRecord) -> Option<(Vec<Vec<u8>>, Ended)> {
         let _locks = self.lock_items(None).await?;
         let presence = self.presence.as_ref()?;
         // A death has to be stored first, as that ends all spells.
@@ -106,7 +112,7 @@ impl Connection {
             presence.set_stats((self.now_fn)(), &stats);
         }
         outputs.extend(self.build_dispelled(&ended.spells));
-        Some((outputs, ended.describe("dispel")))
+        Some((outputs, ended))
     }
 
     /// The same for another player's character. It's shown to everyone but the caster.
@@ -264,7 +270,7 @@ pub(super) fn end_by(
     let can_go = |it: &Enchantment| {
         let is_of_school = |found: &SpellRecord| [0, found.skill].contains(&spell.dispels);
         it.is_there(age)
-            && !it.change.is_beneficial()
+            && (spell.ends_good == 1 || !it.change.is_beneficial())
             && it.power <= spell.dispel_limit
             && find(it.spell).is_some_and(is_of_school)
     };

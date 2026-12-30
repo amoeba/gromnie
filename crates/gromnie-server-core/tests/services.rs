@@ -1,0 +1,481 @@
+//! Integration tests for vendors that cast a spell on whoever pays for it. The messages, their
+//! order, the texts and all numbers are from retail captures of January 2017, where 742 such
+//! services were sold, 8 of them dispels.
+
+#[path = "common/afflicted.rs"]
+mod afflicted;
+#[allow(dead_code, reason = "each test crate uses its own part")]
+mod common;
+
+use afflicted::afflicted;
+use asheron_rs::enums::{
+    ChatFragmentType, Command, GameAction, GameEvent, ItemType, ObjectDescriptionFlag, PropertyInt,
+    S2CMessage, StanceMode, Usable, WeenieError,
+};
+use asheron_rs::gameevents::{MagicDispelMultipleEnchantments, VendorVendorInfo};
+use asheron_rs::messages::s2c::{
+    CommunicationTextboxString, EffectsPlayScriptType, MovementPositionEvent,
+    MovementSetObjectMovement,
+};
+use asheron_rs::types::{ItemProfile, MovementData};
+use common::allegiance::events;
+use common::examining::examine;
+use common::items::*;
+use common::vendors::{SHOP, SOUND, USED, buy_from, event, refused, vendor};
+use common::*;
+use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::NewItem;
+use gromnie_server_core::npcs::{NpcRecord, temporary};
+use gromnie_server_core::store::Store;
+
+const PYREAL: u32 = 273;
+const CINDRUE: u32 = 0x7A9B_4033;
+const EVAPORATE: u32 = 8180;
+const EXTINGUISH: u32 = 8181;
+const CLEANSE: u32 = 8182;
+const LEAD_SCARAB: u32 = 691;
+// What the window calls the goods of `cindrue`.
+const EVAPORATE_ID: u32 = 0x7F00_0000;
+const EXTINGUISH_ID: u32 = 0x7F00_0001;
+const CLEANSE_ID: u32 = 0x7F00_0002;
+const SCARAB_ID: u32 = 0x7F00_0003;
+/// The effect of spells that end others of all schools
+const DISPEL_ALL: i32 = 0x94;
+// Spells of level I, with a power of 1. Armor Self I does good.
+const WEAKNESS: u16 = 3;
+const ARMOR: u16 = 24;
+const FESTER: u16 = 171;
+/// Of a gem, with a power of 100. It does good too.
+const FORCE_ARMOR: u16 = 2393;
+/// With a power of 400
+const IMPERIL_VIII: u16 = 4312;
+
+/// Archmage Cindrue, 2 meters to the north of where players arrive, who looks to the north.
+fn cindrue() -> NpcRecord {
+    let cindrue = temporary().into_iter().find(|it| it.id == CINDRUE);
+    let mut cindrue = NpcRecord {
+        cell: vendor().cell,
+        x: SPAWN[0],
+        y: SPAWN[1] + 2.0,
+        z: SPAWN[2],
+        qw: 1.0,
+        qz: 0.0,
+        ..cindrue.unwrap()
+    };
+    if let Some(shop) = &mut cindrue.shop {
+        shop.goods = vec![EVAPORATE, EXTINGUISH, CLEANSE, LEAD_SCARAB];
+    }
+    cindrue
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    /// The vendor turns to this player.
+    Turns(u32),
+    /// It holds out its arms, this fast.
+    Casts(f32),
+    Stands,
+    /// These spells were dispelled.
+    Dispelled(Vec<u16>),
+    Reads(String),
+    Shows(u32, i32, f32),
+}
+use Seen::*;
+
+fn seen(received: &[Received]) -> Vec<Seen> {
+    let one = |(opcode, payload): &Received| {
+        let is = |message: S2CMessage| *opcode == message as u32;
+        if is(S2CMessage::MovementSetObjectMovement) {
+            let movement: MovementSetObjectMovement = read(payload);
+            assert_eq!(movement.object_id.0, CINDRUE);
+            return Some(match movement.movement_data {
+                MovementData::Type0(motion) => {
+                    assert_eq!(motion.autonomous, 0);
+                    assert_eq!(motion.stance, StanceMode::NonCombat);
+                    assert!(motion.state.commands.is_empty());
+                    match motion.state.forward_command {
+                        Some(command) => {
+                            assert_eq!(command, Command::CastSpell);
+                            Casts(motion.state.forward_speed.unwrap())
+                        }
+                        None => Stands,
+                    }
+                }
+                MovementData::Type8(turn) => {
+                    assert_eq!(turn.stance, StanceMode::NonCombat);
+                    assert_eq!(turn.turn_to_params.bitmember, 0x1F09_EE0F);
+                    assert_eq!(turn.turn_to_params.animation_speed, 1.0);
+                    Turns(turn.target_id.0)
+                }
+                other => panic!("{other:?}"),
+            });
+        }
+        if is(S2CMessage::CommunicationTextboxString) {
+            let text: CommunicationTextboxString = read(payload);
+            assert_eq!(text.type_, ChatFragmentType::Magic);
+            return Some(Reads(text.text));
+        }
+        if is(S2CMessage::EffectsPlayScriptType) {
+            let effect: EffectsPlayScriptType = read(payload);
+            return Some(Shows(effect.object_id.0, effect.script_type, effect.speed));
+        }
+        let dispels = GameEvent::MagicDispelMultipleEnchantments as u32;
+        if *opcode == GAME_EVENT && event(&(*opcode, payload.clone())) == dispels {
+            let ended = read::<MagicDispelMultipleEnchantments>(&payload[12..]).enchantments;
+            return Some(Dispelled(ended.list.iter().map(|id| id.id.0).collect()));
+        }
+        None
+    };
+    received.iter().filter_map(one).collect()
+}
+
+/// Ari, whom these spells work on, with coins, at Cindrue's.
+async fn enter(spells: &[u16], coins: u16) -> (Test, Player) {
+    let test = Test::with_npcs(vec![cindrue()]).await;
+    test.fill(&[NewItem::new(PYREAL, coins)]).await;
+    let spells: Vec<u32> = spells.iter().copied().map(u32::from).collect();
+    let stats = afflicted(CharacterStats::new(), &spells);
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let ari = play(&test).await;
+    (test, ari)
+}
+
+async fn play(test: &Test) -> Player {
+    let mut ari = test.play().await;
+    ari.send(loaded()).await;
+    ari.pushed();
+    ari
+}
+
+fn loaded() -> Vec<u8> {
+    let loaded = GameAction::CharacterLoginCompleteNotification as u32;
+    game_action(loaded, &[])
+}
+
+fn buy(goods: &[u32]) -> Vec<u8> {
+    let goods: Vec<_> = goods.iter().map(|id| (*id, 1)).collect();
+    buy_from(CINDRUE, &goods)
+}
+
+/// The spells that still work on Ari
+async fn left(test: &Test) -> Vec<u16> {
+    let stats = test.store.inner.get_stats(test.ari).await.unwrap().unwrap();
+    let stored = serde_json::to_value(&stats.enchantments).unwrap();
+    let spells = stored["spells"].as_array().unwrap().iter();
+    spells
+        .map(|it| it["spell"].as_u64().unwrap() as u16)
+        .collect()
+}
+
+/// Let this many milliseconds pass, as a host does, and return what these players see and when.
+async fn pass<const N: usize>(
+    test: &Test,
+    milliseconds: u64,
+    mut players: [&mut Player; N],
+) -> [Vec<(u64, Seen)>; N] {
+    let mut all = [const { Vec::new() }; N];
+    for step in 1..=milliseconds / 10 {
+        test.server.wait_millis(10);
+        test.server.world.expire(test.server.now());
+        for (player, all) in players.iter_mut().zip(&mut all) {
+            let mut received = player.pushed();
+            if player.conn.wakes_in().is_some_and(|left| left.is_zero()) {
+                received.extend(player.woken().await);
+                received.extend(player.pushed());
+            }
+            all.extend(seen(&received).into_iter().map(|it| (step * 10, it)));
+        }
+    }
+    all
+}
+
+fn without_times(seen: &[(u64, Seen)]) -> Vec<Seen> {
+    seen.iter().map(|(_, it)| it.clone()).collect()
+}
+
+fn time_of(seen: &[(u64, Seen)], one: &Seen) -> u64 {
+    seen.iter().find(|(_, it)| it == one).unwrap().0
+}
+
+const FAILS: &str = "Archmage Cindrue casts Cleanse All Magic Other on you, but the dispel fails.";
+
+#[tokio::test]
+async fn a_vendor_casts_what_a_player_pays_for() {
+    let spells = [WEAKNESS, ARMOR, FORCE_ARMOR, IMPERIL_VIII];
+    let (test, mut ari) = enter(&spells, 5000).await;
+    let me = test.ari;
+    let bo = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", bo).await;
+    bo.send(loaded()).await;
+    ari.pushed();
+    bo.pushed();
+
+    let received = ari.send(buy(&[CLEANSE_ID])).await;
+    // The coins are the last. There's no sound, as nobody picks anything up.
+    let kinds: Vec<u32> = received.iter().map(event).collect();
+    let [total, coins] = [
+        S2CMessage::QualitiesPrivateUpdateInt as u32,
+        S2CMessage::ItemUpdateStackSize as u32,
+    ];
+    assert_eq!(kinds[..4], [total, SHOP, USED, coins]);
+    assert_eq!(told(&received[..1]), [Told::Coins(950)]);
+    let done = &events(&received, USED)[0];
+    assert_eq!(done[..4], (WeenieError::None as u32).to_le_bytes());
+    let has = test.has().await;
+    assert_eq!(has.len(), 1);
+    assert_eq!(has[0].1, 950);
+
+    // She has to turn halfway around, at 1.5 radians per second.
+    assert_eq!(seen(&received), []);
+    let (now, theirs) = (seen(&ari.pushed()), seen(&bo.pushed()));
+    assert_eq!((&now, &theirs), (&vec![Turns(me)], &vec![Turns(me)]));
+    let [own, others] = pass(&test, 4000, [&mut ari, &mut bo]).await;
+    let text = "Archmage Cindrue casts Cleanse All Magic Other on you and dispels: ";
+    let shows = Shows(me, DISPEL_ALL, 0.4);
+    let [Casts(speed), Dispelled(ended), rest @ ..] = &without_times(&own)[..] else {
+        panic!("{own:?}");
+    };
+    assert_eq!(*speed, 2.0);
+    let mut ended = ended.clone();
+    ended.sort_unstable();
+    assert_eq!(ended, [WEAKNESS, ARMOR, FORCE_ARMOR]);
+    assert_eq!(rest.len(), 3);
+    assert!(
+        matches!(&rest[0], Reads(it) if it.starts_with(text) && it.ends_with('.')),
+        "{rest:?}"
+    );
+    assert_eq!(rest[1..], [shows.clone(), Stands]);
+    assert_eq!(without_times(&others), [Casts(2.0), shows.clone(), Stands]);
+    let casts = time_of(&own, &Casts(2.0));
+    assert!((2090..=2110).contains(&casts), "{casts}");
+    let lands = time_of(&own, &shows) - casts;
+    assert!((560..=580).contains(&lands), "{lands}");
+    assert_eq!(left(&test).await, [IMPERIL_VIII]);
+}
+
+/// 7 of the 8 dispels in the captures failed like this.
+#[tokio::test]
+async fn a_service_costs_as_much_if_there_is_nothing_to_dispel() {
+    let (test, mut ari) = enter(&[], 4050).await;
+    let received = ari.send(buy(&[CLEANSE_ID])).await;
+    assert_eq!(told(&received[..1]), [Told::Coins(0)]);
+    assert_eq!(test.has().await, []);
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    let expected = [
+        Casts(2.0),
+        Reads(FAILS.into()),
+        Shows(test.ari, DISPEL_ALL, 0.4),
+        Stands,
+    ];
+    let own = without_times(&own);
+    assert_eq!(own[own.len() - 4..], expected);
+}
+
+/// The limits are ACE World's. Those of the first two are below the power of Force Armor.
+#[tokio::test]
+async fn weaker_services_end_weaker_spells() {
+    let services = [
+        (EVAPORATE_ID, "Evaporate", 1350, 0.0),
+        (EXTINGUISH_ID, "Extinguish", 2700, 0.2),
+    ];
+    for (service, name, price, strength) in services {
+        let (test, mut ari) = enter(&[ARMOR, FORCE_ARMOR], price).await;
+        ari.send(buy(&[service])).await;
+        assert_eq!(test.has().await, []);
+        let [own] = pass(&test, 4000, [&mut ari]).await;
+        let text = format!(
+            "Archmage Cindrue casts {name} All Magic Other on you and dispels: Armor Self I."
+        );
+        let own = without_times(&own);
+        assert!(own.contains(&Reads(text)), "{own:?}");
+        assert!(own.contains(&Shows(test.ari, DISPEL_ALL, strength)));
+        assert_eq!(left(&test).await, [FORCE_ARMOR]);
+    }
+}
+
+/// In the captures, the vendor cast one after the other, both if a player bought two at once and
+/// if they bought another one before the first was over.
+#[tokio::test]
+async fn services_come_one_after_the_other() {
+    let (test, mut ari) = enter(&[ARMOR, FORCE_ARMOR, FESTER], 8100).await;
+    ari.send(buy(&[EVAPORATE_ID, CLEANSE_ID])).await;
+    ari.send(buy(&[EXTINGUISH_ID])).await;
+    let [own] = pass(&test, 9000, [&mut ari]).await;
+    let texts = own.iter().filter_map(|(_, it)| match it {
+        Reads(text) => Some(text.as_str()),
+        _ => None,
+    });
+    let texts: Vec<&str> = texts.collect();
+    let failed = "Archmage Cindrue casts Extinguish All Magic Other on you, but the dispel fails.";
+    assert_eq!(texts.len(), 3, "{own:?}");
+    assert!(texts[0].starts_with("Archmage Cindrue casts Evaporate All Magic Other on you and"));
+    assert_eq!(
+        texts[1],
+        "Archmage Cindrue casts Cleanse All Magic Other on you and dispels: Force Armor."
+    );
+    assert_eq!(texts[2], failed);
+    let casts = own.iter().filter(|(_, it)| *it == Casts(2.0));
+    let casts: Vec<u64> = casts.map(|(time, _)| *time).collect();
+    // The spell lands after 0.57 seconds, and the next one begins 0.87 seconds after that.
+    for pair in casts.windows(2) {
+        let between = pair[1] - pair[0];
+        assert!((1430..=1470).contains(&between), "{casts:?}");
+    }
+    assert!(left(&test).await.is_empty());
+}
+
+#[tokio::test]
+async fn services_and_goods_can_be_bought_together() {
+    let (test, mut ari) = enter(&[ARMOR], 4064).await;
+    let received = ari.send(buy(&[SCARAB_ID, CLEANSE_ID])).await;
+    assert!(received.iter().any(|it| event(it) == SOUND));
+    let has = test.has().await;
+    assert_eq!(has.len(), 1, "{has:?}");
+    let has = test.store.inner.list_items(test.ari).await.unwrap();
+    assert_eq!(has[0].class, LEAD_SCARAB);
+    pass(&test, 4000, [&mut ari]).await;
+    assert!(left(&test).await.is_empty());
+}
+
+/// As in ACE, which allows one of each at a time.
+#[tokio::test]
+async fn nobody_buys_the_same_service_twice_at_once() {
+    let (test, mut ari) = enter(&[ARMOR], 10_000).await;
+    for wanted in [
+        &[(CLEANSE_ID, 2)][..],
+        &[(CLEANSE_ID, 1), (SCARAB_ID, 1), (CLEANSE_ID, 1)],
+    ] {
+        let reason = refused(&test, &mut ari, buy_from(CINDRUE, wanted)).await;
+        assert_eq!(reason, "Invalid amount");
+    }
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    assert_eq!(own, []);
+}
+
+#[tokio::test]
+async fn a_service_that_is_too_expensive_is_refused() {
+    let (test, mut ari) = enter(&[ARMOR], 4049).await;
+    let reason = refused(&test, &mut ari, buy(&[CLEANSE_ID])).await;
+    assert_eq!(reason, "You don't have enough pyreals.");
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    assert_eq!(own, []);
+}
+
+/// The vendor goes on with the next player.
+#[tokio::test]
+async fn whoever_leaves_misses_what_they_paid_for() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    test.give_to("Bo", PYREAL, 1350).await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.pushed();
+    ari.send(buy(&[CLEANSE_ID])).await;
+    bo.send(buy(&[EVAPORATE_ID])).await;
+    ari.log_off().await;
+    let mut all = seen(&bo.pushed());
+    let [more] = pass(&test, 5000, [&mut bo]).await;
+    all.extend(without_times(&more));
+    assert!(
+        !all.iter()
+            .any(|it| matches!(it, Shows(on, ..) if *on == test.ari))
+    );
+    assert!(all.contains(&Shows(id, DISPEL_ALL, 0.0)), "{all:?}");
+    assert_eq!(left(&test).await, [ARMOR]);
+}
+
+/// The vendor doesn't wait for a connection that's stuck. That player still gets the spell.
+#[tokio::test]
+async fn a_player_whose_connection_is_stuck_does_not_hold_up_others() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    test.server.add("bo", "Bo").await;
+    test.give_to("Bo", PYREAL, 1350).await;
+    let id = test.store.find("Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    bo.send(buy(&[EVAPORATE_ID])).await;
+    let shows = Shows(id, DISPEL_ALL, 0.0);
+    let [others] = pass(&test, 6000, [&mut bo]).await;
+    assert!(!without_times(&others).contains(&shows), "{others:?}");
+    let [others] = pass(&test, 5000, [&mut bo]).await;
+    assert!(without_times(&others).contains(&shows), "{others:?}");
+    assert_eq!(left(&test).await, [ARMOR]);
+    pass(&test, 100, [&mut ari]).await;
+    assert!(left(&test).await.is_empty());
+}
+
+/// Whoever comes later sees which way the vendor looks now, and what it does next.
+#[tokio::test]
+async fn newcomers_see_the_vendor_as_it_stands_now() {
+    let (test, mut ari) = enter(&[], 8100).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    pass(&test, 5000, [&mut ari]).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.log_in("bo").await;
+    let mut received = bo.enter(id).await;
+    received.extend(bo.send(loaded()).await);
+    received.extend(bo.pushed());
+    let cindrue = looks::object(&received, CINDRUE).unwrap();
+    let body = cindrue.physics_description;
+    let facing = body.position.unwrap().frame.orientation;
+    assert!(facing.w.abs() < 0.001, "{facing:?}");
+    assert!((facing.z.abs() - 1.0).abs() < 0.001, "{facing:?}");
+    let (motions, positions) = (body.object_movement_sequence, body.object_position_sequence);
+    assert!(motions > 0 && positions > 0);
+
+    // She doesn't have to turn again.
+    ari.pushed();
+    ari.send(buy(&[CLEANSE_ID])).await;
+    let received = bo.pushed();
+    assert_eq!(seen(&received), [Casts(2.0)]);
+    let movement: MovementSetObjectMovement = read(only(
+        &received,
+        S2CMessage::MovementSetObjectMovement as u32,
+    ));
+    let MovementData::Type0(motion) = movement.movement_data else {
+        panic!("{:?}", movement.movement_data);
+    };
+    assert!(motion.object_movement_sequence > motions);
+    let place: MovementPositionEvent =
+        read(only(&received, S2CMessage::MovementPositionEvent as u32));
+    assert!(place.position.object_position_sequence > positions);
+}
+
+/// In the captures, 1,035 windows had them like this.
+#[tokio::test]
+async fn services_look_as_in_retail() {
+    let (_test, mut ari) = enter(&[], 1).await;
+    let received = ari
+        .send(action(GameAction::InventoryUseEvent, &[CINDRUE]))
+        .await;
+    let shop: VendorVendorInfo = read(&events(&received, SHOP)[0]);
+    let expected = [
+        (EVAPORATE, "Evaporate All Magic Other", 1000, 1847),
+        (EXTINGUISH, "Extinguish All Magic Other", 2000, 1853),
+        (CLEANSE, "Cleanse All Magic Other", 3000, 1859),
+    ];
+    for (item, (class, name, value, spell)) in shop.items.list.iter().zip(expected) {
+        let ItemProfile::TypeNeg1(item) = item else {
+            panic!("{item:?}");
+        };
+        let about = &item.weenie_description;
+        assert_eq!(about.weenie_class_id.0, class);
+        assert_eq!(about.name, name);
+        assert_eq!(about.value, Some(value));
+        assert_eq!(about.spell_id.as_ref().unwrap().0, spell);
+        // Value, usability, container and spell, and nothing else
+        assert_eq!(about.header, 0x0040_4018);
+        assert_eq!(about.icon.0 & 0xFFFF, 0x1D4F);
+        assert_eq!(about.type_, ItemType::SERVICE);
+        assert_eq!(about.behavior, ObjectDescriptionFlag::ATTACKABLE);
+        assert_eq!(about.useability, Some(Usable::SOURCE_UNUSABLE));
+    }
+    let seen = examine(&mut ari, CLEANSE_ID).await;
+    let ints = [
+        (PropertyInt::Value as u32, 3000),
+        (PropertyInt::EncumbranceVal as u32, 0),
+    ];
+    assert_eq!(seen.ints, ints.into());
+    assert_eq!(seen.spells, [1859]);
+}
