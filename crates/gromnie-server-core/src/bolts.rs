@@ -808,7 +808,7 @@ mod tests {
     /// An arrow can start behind a target that's this near, and flies back to it then.
     #[test]
     fn arrows_at_something_near_end_there() {
-        // It starts at 0.58 m.
+        // It starts at 0.58 m. From right there, it flies 1 cm ahead, see below.
         for meters in [0.3, 0.575, 0.585, 0.7, 5.0] {
             let [here, there] = north(meters);
             let way = path(&here, HUMAN, &there, 1.5, ARROW);
@@ -816,6 +816,17 @@ mod tests {
             let end = f64::from(way.velocity[1]) * way.lasts;
             assert!((end - north).abs() < 0.001, "{meters}: {end} {north}");
         }
+    }
+
+    /// Without a direction, a bolt couldn't meet anyone. It starts in the middle of a caster who is
+    /// where the target is.
+    #[test]
+    fn a_bolt_that_starts_right_at_its_target_flies_ahead() {
+        let here = Position::HOLTBURG;
+        let way = bolt(1499).path(&here, HUMAN, &here, 1.5);
+        assert_eq!(way.start.offset_to(&here)[..2], [0.0; 2]);
+        assert!(way.velocity[1] > 0.0, "{way:?}");
+        assert!(way.meets(&here, HUMAN, 0.0).is_some(), "{way:?}");
     }
 
     /// Arcs do too, though they come from the full height.
