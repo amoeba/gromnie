@@ -9,7 +9,7 @@ Plans for mechanics that take several steps. So far, that's only loot.
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
 2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3, 4 and 7 are in scope since
-2026-12-29, for tier 1 only, and so is one chest of phase 5. All but 7 are done. Don't start the others
+2026-12-29, for tier 1 only, and so is one chest of phase 5. All of these are done. Don't start the others
 until the maintainer says so. The recommendations in them are for
 when that time comes. Phases 1 and 6 aren't random loot, and are done too.
 
@@ -95,7 +95,7 @@ mostly because random loot is for later, or because they touch something else th
 | 4 | Random plain items, tier 1: done | Large, 3 PRs | 3 | Decided |
 | 5 | Open chests that refill: done for one, with tier 1 | Medium, 1 PR | 3, better with 4 | Decided |
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
-| 7 | Magic items: begun, with two classes of weapons | Large, 4 to 5 PRs | 4, more spells | Decided |
+| 7 | Magic items: done with five classes, without mana stones | Large, 4 to 5 PRs | 4, more spells | Decided |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
 
 #### 1. Drops with a chance
