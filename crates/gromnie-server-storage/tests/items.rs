@@ -1741,6 +1741,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("spells", "quick"),
         ("spells", "bolts"),
         ("spells", "spread"),
+        ("spells", "ends_good"),
         ("portal_definitions", "restrictions"),
         ("monster_definitions", "falls_for"),
         ("monster_definitions", "idles_every"),

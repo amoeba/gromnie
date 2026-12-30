@@ -63,6 +63,8 @@ pub(super) struct Services(BTreeMap<u32, Server>);
 #[derive(Clone, Debug)]
 pub(crate) struct Service {
     vendor: u32,
+    /// When it landed, which tells it from the vendor's other spells.
+    at: f64,
     /// The name of the vendor
     pub(crate) by: String,
     pub(crate) spell: SpellRecord,
@@ -167,6 +169,7 @@ impl State {
         match session {
             Some((session, order)) => session.services.push(Service {
                 vendor,
+                at,
                 by: npc.name.clone(),
                 spell: order.spell,
             }),
@@ -235,14 +238,131 @@ impl Presence {
         session.map_or_else(Vec::new, |it| std::mem::take(&mut it.services))
     }
 
-    /// The player knows what the spell did, so the vendor can go on.
+    /// The player knows what the spell did, so the vendor can go on. If it did that already, this
+    /// does nothing.
     pub(crate) fn end_service(&self, service: &Service) {
         let Some(mut state) = self.world() else {
             return;
         };
         let server = state.services.0.get(&service.vendor);
-        if let Some(Stage::Landed(at, _)) = server.map(|it| it.stage) {
+        if let Some(Stage::Landed(at, _)) = server.map(|it| it.stage)
+            && at == service.at
+        {
             state.end_service(service.vendor, at);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::movement::Position;
+    use crate::npcs::{NpcRecord, temporary};
+    use crate::store::Played;
+    use crate::world::player_deaths::Life;
+    use crate::world::{Session, World};
+
+    fn enter(world: &Arc<World>, id: u32) -> Presence {
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+        let setup = CharacterSetup::default();
+        let account = id.to_string();
+        let mut player = world.enter(0.0, fellow, setup, account, stats, Played::default());
+        player.finish_loading(0.0);
+        player.look(0.0);
+        player
+    }
+
+    /// A vendor right where players arrive.
+    fn vendor() -> Arc<Npc> {
+        let [vendor, ..] = temporary();
+        let [x, y, z] = Position::HOLTBURG.origin;
+        let vendor = NpcRecord {
+            cell: Position::HOLTBURG.cell,
+            x,
+            y,
+            z,
+            ..vendor
+        };
+        Arc::new(vendor.npc().unwrap())
+    }
+
+    fn stage(world: &World, vendor: &Npc) -> Option<Stage> {
+        let state = world.lock();
+        state.services.0.get(&vendor.id).map(|it| it.stage)
+    }
+
+    /// Let time pass until the vendor is that far. Returns when that is.
+    fn wait_for(world: &World, vendor: &Npc, from: f64, is_there: fn(&Stage) -> bool) -> f64 {
+        let mut now = from;
+        while !stage(world, vendor).as_ref().is_some_and(is_there) {
+            now += 0.05;
+            assert!(now < from + 20.0, "{:?}", stage(world, vendor));
+            world.expire(now);
+        }
+        now
+    }
+
+    #[test]
+    fn a_spell_only_reaches_players_who_are_alive_and_in_sight() {
+        type Change = fn(&mut Session, f64);
+        let changes: [(Change, usize); 3] = [
+            (|_, _| {}, 1),
+            (|session, now| session.life = Life::Falling(now + 1.1), 0),
+            (
+                |session, now| {
+                    let elsewhere = Position {
+                        cell: 0x0107_0102,
+                        ..Position::HOLTBURG
+                    };
+                    session.body.teleport(now, elsewhere);
+                },
+                0,
+            ),
+        ];
+        for (i, (change, expected)) in changes.into_iter().enumerate() {
+            let world = Arc::new(World::new());
+            let vendor = vendor();
+            let player = enter(&world, 1);
+            player.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+            let casts = |stage: &Stage| matches!(stage, Stage::Casting(_));
+            let now = wait_for(&world, &vendor, 0.0, casts);
+            change(world.lock().sessions.get_mut(&1).unwrap(), now);
+            world.expire(now + LANDS);
+            let landed = world.lock().sessions[&1].services.len();
+            assert_eq!(landed, expected, "change {i}");
+            // The vendor goes on at once if there's nothing to store.
+            let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(_)));
+            assert_eq!(rests, expected == 0, "change {i}");
+        }
+    }
+
+    /// The vendor waits for the connection of the player whose spell landed last.
+    #[test]
+    fn a_connection_that_comes_late_does_not_end_the_service_of_someone_else() {
+        let world = Arc::new(World::new());
+        let vendor = vendor();
+        let (first, second) = (enter(&world, 1), enter(&world, 2));
+        first.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+        second.order_services(0.0, &vendor, vec![SpellRecord::default()]);
+        let landed = |stage: &Stage| matches!(stage, Stage::Landed(..));
+        let rests = |stage: &Stage| matches!(stage, Stage::Resting(_));
+        let now = wait_for(&world, &vendor, 0.0, landed);
+        // It gives up on the first one, and goes on.
+        let now = wait_for(&world, &vendor, now, |it| matches!(it, Stage::Casting(_)));
+        let now = wait_for(&world, &vendor, now, landed);
+        let [late] = &first.take_services(now)[..] else {
+            panic!("one service");
+        };
+        first.end_service(late);
+        assert!(stage(&world, &vendor).as_ref().is_some_and(landed));
+        let [own] = &second.take_services(now)[..] else {
+            panic!("one service");
+        };
+        second.end_service(own);
+        assert!(stage(&world, &vendor).as_ref().is_some_and(rests));
     }
 }
