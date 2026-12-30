@@ -206,10 +206,6 @@ impl Connection {
             Some((good.definition.clone(), amount))
         });
         let wanted: Vec<_> = wanted.collect::<Option<_>>().ok_or(Refused::Impossible)?;
-        let services = wanted.iter().map(|(definition, _)| definition);
-        let services: Vec<_> = services.filter(|it| it.is_service()).cloned().collect();
-        let services = self.services(&services).await;
-        let services = services.ok_or(Refused::Impossible)?;
 
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await;
@@ -233,13 +229,18 @@ impl Connection {
             // As in ACE, where that's also so for services, which weigh nothing (`ItemsToReceive.cs`).
             return Err(Refused::because("You are too encumbered to buy that!"));
         }
+        let services = wanted.iter().map(|(definition, _)| definition);
+        let services: Vec<_> = services.filter(|it| it.is_service()).cloned().collect();
+        let services = self.services(&services).await;
+        let services = services.ok_or(Refused::Impossible)?;
         let stored = self.store_deal(vendor, &inventory, &mut purchase).await;
         let (mut outputs, old) = stored?;
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         if purchase.given.is_empty() {
-            // Only services. This is retail's order for those.
+            // Only services. This is retail's order for those. They don't change the burden. If
+            // others gave the player something meanwhile, `store_deal` told that.
             outputs.extend(self.build_shop(vendor, shop));
             outputs.extend(self.build_use_done(WeenieError::None));
             outputs.extend(self.build_spent(&purchase.taken));
@@ -316,7 +317,6 @@ impl Connection {
         let mut services = services.into_iter();
         while let Some(service) = services.next() {
             let spell = &service.spell;
-            // It doesn't work if the player died.
             if let Some((ended, what)) = self.end_own(spell).await {
                 outputs.extend(ended);
                 let suffix = what.describe("dispels");
@@ -327,20 +327,19 @@ impl Connection {
                 if let Some(presence) = &self.presence {
                     presence.show_effect(script, speed);
                 }
-            } else if let Some(presence) = &self.presence
-                && !presence.has_unstored_death()
-            {
-                // The store failed. The player paid, so that's for later. The vendor goes on.
-                self.services_wait_until = now + RETRY_AFTER;
+            } else if let Some(presence) = &self.presence {
+                // The store failed, now or for an earlier death. The player paid, so that's for
+                // later, unless they just died. The vendor goes on.
+                self.services_wait_until = (self.now_fn)() + RETRY_AFTER;
                 let waiting: Vec<_> = iter::once(service).chain(services).collect();
                 for service in &waiting {
-                    presence.end_service(service);
+                    presence.end_service((self.now_fn)(), service);
                 }
                 presence.keep_services(waiting);
                 break;
             }
             if let Some(presence) = &self.presence {
-                presence.end_service(&service);
+                presence.end_service((self.now_fn)(), &service);
             }
         }
         outputs

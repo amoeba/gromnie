@@ -89,7 +89,7 @@ impl State {
                 Stage::Casting(lands) if is_due(lands, now) => {
                     self.land_service(vendor, since(lands, now), now);
                 }
-                Stage::Landed(at, until) if is_due(until, now) => self.end_service(vendor, at),
+                Stage::Landed(_, until) if is_due(until, now) => self.end_service(vendor, now),
                 Stage::Resting(until) if is_due(until, now) => {
                     self.next_service(vendor, since(until, now));
                 }
@@ -176,23 +176,28 @@ impl State {
         let order = server.orders.pop_front();
         let order = order.filter(|order| self.is_served_by(&npc, order.buyer));
         let session = order.and_then(|order| Some((self.sessions.get_mut(&order.buyer)?, order)));
-        match session {
-            Some((session, order)) => session.services.push(Service {
+        let mut is_done = true;
+        if let Some((session, order)) = session {
+            // If earlier ones still wait, the connection won't get to this one soon.
+            is_done = !session.services.is_empty();
+            session.services.push(Service {
                 vendor,
                 at,
                 by: npc.name.clone(),
                 spell: order.spell,
-            }),
-            None => self.end_service(vendor, at),
+            });
+        }
+        if is_done {
+            self.end_service(vendor, now);
         }
     }
 
-    /// The vendor stands again, once the spell worked at this time.
-    fn end_service(&mut self, vendor: u32, at: f64) {
+    /// The spell worked, so the vendor stands again from now on.
+    fn end_service(&mut self, vendor: u32, now: f64) {
         let Some(server) = self.services.0.get_mut(&vendor) else {
             return;
         };
-        server.stage = Stage::Resting(at + PAUSE);
+        server.stage = Stage::Resting(now + PAUSE);
         let npc = server.npc.clone();
         let stands = Fight::Roused {
             monster: vendor,
@@ -204,21 +209,21 @@ impl State {
 
 impl State {
     /// Whoever died doesn't get the spells that weren't stored yet.
-    pub(super) fn lose_services(&mut self, player: u32) {
+    pub(super) fn lose_services(&mut self, now: f64, player: u32) {
         let session = self.sessions.get_mut(&player);
         let lost = session.map_or_else(Vec::new, |it| std::mem::take(&mut it.services));
         for service in lost {
-            self.finish_service(&service);
+            self.finish_service(now, &service);
         }
     }
 
     /// The vendor can go on after this one, if it didn't do that already.
-    fn finish_service(&mut self, service: &Service) {
+    fn finish_service(&mut self, now: f64, service: &Service) {
         let server = self.services.0.get(&service.vendor);
         if let Some(Stage::Landed(at, _)) = server.map(|it| it.stage)
             && at == service.at
         {
-            self.end_service(service.vendor, at);
+            self.end_service(service.vendor, now);
         }
     }
 }
@@ -282,9 +287,9 @@ impl Presence {
 
     /// The player knows what the spell did, so the vendor can go on. If it did that already, this
     /// does nothing.
-    pub(crate) fn end_service(&self, service: &Service) {
+    pub(crate) fn end_service(&self, now: f64, service: &Service) {
         if let Some(mut state) = self.world() {
-            state.finish_service(service);
+            state.finish_service(now, service);
         }
     }
 }
@@ -395,12 +400,12 @@ mod tests {
         let [late] = &first.take_services(now)[..] else {
             panic!("one service");
         };
-        first.end_service(late);
+        first.end_service(now, late);
         assert!(stage(&world, &vendor).as_ref().is_some_and(landed));
         let [own] = &second.take_services(now)[..] else {
             panic!("one service");
         };
-        second.end_service(own);
+        second.end_service(now, own);
         assert!(stage(&world, &vendor).as_ref().is_some_and(rests));
     }
 

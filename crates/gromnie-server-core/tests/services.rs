@@ -405,6 +405,8 @@ async fn services_without_a_spell_that_vendors_can_cast_are_refused() {
         let mut ari = play(&test).await;
         let reason = refused(&test, &mut ari, buy(&[CLEANSE_ID])).await;
         assert_eq!(reason, "You can't buy that.");
+        let reason = refused(&test, &mut ari, buy_from(CINDRUE, &[(CLEANSE_ID, 2)])).await;
+        assert_eq!(reason, "Invalid amount");
         let [own] = pass(&test, 4000, [&mut ari]).await;
         assert_eq!(own, []);
         // The others still work.
@@ -458,6 +460,120 @@ async fn whoever_leaves_misses_what_they_paid_for() {
     );
     assert!(all.contains(&Shows(id, DISPEL_ALL, 0.0)), "{all:?}");
     assert_eq!(left(&test).await, [ARMOR]);
+}
+
+/// It counts from when the store failed, not from when it was asked.
+#[tokio::test]
+async fn a_slow_store_is_not_asked_again_at_once() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    pass(&test, 2600, [&mut ari]).await;
+    test.server.wait_millis(200);
+    test.store.failing_saves.store(true, Ordering::Relaxed);
+    test.store.hanging_stats.store(true, Ordering::Relaxed);
+    let release = async {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        test.server.wait(6);
+        test.store.hanging_stats.store(false, Ordering::Relaxed);
+        // So that it's looked at again
+        tokio::task::yield_now().await;
+    };
+    let now = test.server.now();
+    tokio::join!(ari.woken(), release);
+    assert_eq!(test.server.now(), now + 6.0);
+    assert_eq!(left(&test).await, [ARMOR]);
+    let wait = ari.conn.wakes_in().unwrap();
+    assert!((4.9..=5.0).contains(&wait.as_secs_f64()), "{wait:?}");
+}
+
+/// Also after it waited for a connection that's stuck.
+#[tokio::test]
+async fn the_vendor_always_stands_for_a_moment() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    test.give_to("Bo", PYREAL, 1350).await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    bo.send(buy(&[EVAPORATE_ID])).await;
+    let [others] = pass(&test, 10_000, [&mut bo]).await;
+    let stands = time_of(&others, &Stands);
+    let casts = others.iter().rfind(|(_, it)| *it == Casts(2.0)).unwrap().0;
+    assert!((860..=890).contains(&(casts - stands)), "{others:?}");
+}
+
+/// The client is told how much the gift weighs, too.
+#[tokio::test]
+async fn totals_are_right_after_a_gift_and_a_service() {
+    let (test, mut ari) = enter(&[], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    let apples = test.give_to("Bo", APPLE, 3).await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.pushed();
+    bo.send(give(test.ari, apples, 3)).await;
+    let mut received = ari.send(buy(&[CLEANSE_ID])).await;
+    received.retain(|it| ![SHOP, USED].contains(&event(it)));
+    let told = told(&received);
+    assert!(told.contains(&Told::New(apples, test.ari, 3)), "{told:?}");
+    let burdens: Vec<_> = told
+        .iter()
+        .filter(|it| matches!(it, Told::Burden(_)))
+        .collect();
+    assert_eq!(burdens, [&Told::Burden(150)]);
+}
+
+/// The connection already waits because of the first one, but the vendor doesn't.
+#[tokio::test]
+async fn services_that_cannot_be_stored_do_not_hold_up_the_vendor() {
+    let (test, mut ari) = enter(&[ARMOR], 6750).await;
+    ari.send(buy(&[EXTINGUISH_ID, CLEANSE_ID])).await;
+    test.store.failing_stats.store(true, Ordering::Relaxed);
+    let [own] = pass(&test, 6500, [&mut ari]).await;
+    assert_eq!(
+        without_times(&own),
+        [Turns(test.ari), Casts(2.0), Stands, Casts(2.0), Stands]
+    );
+    let times: Vec<u64> = own[1..].iter().map(|(time, _)| *time).collect();
+    // The pause is from when the spell works.
+    let expected = [2100, 2670, 3540, 4110];
+    for (time, expected) in times.iter().zip(expected) {
+        assert!(time.abs_diff(expected) <= 50, "{times:?}");
+    }
+    test.store.failing_stats.store(false, Ordering::Relaxed);
+    let [own] = pass(&test, 5500, [&mut ari]).await;
+    let shown = own.iter().filter(|(_, it)| matches!(it, Shows(..)));
+    assert_eq!(shown.count(), 2);
+    assert!(left(&test).await.is_empty());
+}
+
+/// Whoever died earlier, which isn't stored yet either, gets what they pay for after that.
+#[tokio::test]
+async fn an_older_death_does_not_take_a_service() {
+    let (test, mut ari) = enter(&[], 4050).await;
+    test.store.failing_stats.store(true, Ordering::Relaxed);
+    ari.send(action(GameAction::CharacterSuicide, &[])).await;
+    // Until they're back
+    for _ in 0..20 {
+        test.server.wait(1);
+        test.server.world.expire(test.server.now());
+        ari.pushed();
+        ari.woken().await;
+    }
+    ari.send(loaded()).await;
+    ari.pushed();
+    let has = test.has().await;
+    let received = ari.send(buy(&[EVAPORATE_ID])).await;
+    assert_ne!(test.has().await, has, "{received:?}");
+    let [own] = pass(&test, 9000, [&mut ari]).await;
+    assert!(without_times(&own).contains(&Stands), "{own:?}");
+    assert!(!own.iter().any(|(_, it)| matches!(it, Shows(..))));
+    test.store.failing_stats.store(false, Ordering::Relaxed);
+    let [own] = pass(&test, 11_000, [&mut ari]).await;
+    let shows = Shows(test.ari, DISPEL_ALL, 0.0);
+    assert!(without_times(&own).contains(&shows), "{own:?}");
 }
 
 /// The vendor looks where it turned to, also if whoever was there left meanwhile.
