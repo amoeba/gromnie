@@ -359,3 +359,38 @@ async fn a_shop_stays_closed_for_whoever_cannot_get_there() {
         assert_eq!(events(&received, kind).len(), times);
     }
 }
+
+/// From ACE World, as no capture shows him.
+#[tokio::test]
+async fn jeeves_sells_dyes_and_buys_nothing() {
+    let jeeves = temporary().into_iter().find(|it| it.id == 0x7018_A0B5);
+    // Here he stands where players arrive.
+    let there = vendor();
+    let jeeves = NpcRecord {
+        cell: there.cell,
+        x: there.x,
+        y: there.y,
+        z: there.z,
+        ..jeeves.unwrap()
+    };
+    let (_server, mut ari) = enter(vec![jeeves.clone()]).await;
+    let received = use_object(&mut ari, jeeves.id).await;
+    let shop = shop(&received);
+    let profile = &shop.profile;
+    assert_eq!(profile.categories, ItemType::empty());
+    assert_eq!((profile.min_value, profile.max_value), (0, 0));
+    assert_eq!((profile.buy_price, profile.sell_price), (0.0, 1.0));
+    let goods = goods(&shop);
+    let goods = goods.iter().map(|item| {
+        let weenie = &item.weenie_description;
+        let class = weenie.weenie_class_id.0;
+        (class, weenie.name.as_str(), weenie.value.unwrap())
+    });
+    assert_eq!(
+        goods.collect::<Vec<_>>(),
+        [
+            (8044, "Hennacin Dye Pot", 100),
+            (8650, "Lapyan Dye Pot", 100),
+        ]
+    );
+}

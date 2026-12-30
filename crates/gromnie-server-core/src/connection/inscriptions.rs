@@ -19,6 +19,7 @@ use super::item_spells::WatchedMana;
 use super::items::parse;
 use super::spells::layered;
 use crate::armor::{self, Armor};
+use crate::dyes::is_dyeable;
 use crate::enchantments::{Enchantments, WeaponAura};
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
@@ -110,6 +111,8 @@ pub(super) struct ItemSheet {
     pub(super) cooldown: Option<(u16, u32)>,
     /// 1 if using it doesn't use it up.
     pub(super) unlimited_use: Option<u8>,
+    /// 1 if a pot of dye works on it, which stays like that after dyeing it.
+    pub(super) dyeable: Option<u8>,
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
     /// How much mana it gives to other items.
@@ -436,6 +439,7 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let bools = [
         (PropertyBool::IsSellable, sheet.sellable),
         (PropertyBool::UnlimitedUse, sheet.unlimited_use),
+        (PropertyBool::Dyable, sheet.dyeable),
     ];
     let bools = bools.into_iter();
     let bools = bools.filter_map(|(key, value)| Some((key, value? != 0)));
@@ -623,6 +627,7 @@ impl Connection {
             is_scroll: stack.definition.teaches().is_some(),
             cooldown: stack.definition.cooldown(),
             unlimited_use: stack.definition.unlimited_use,
+            dyeable: is_dyeable(stack.class()).then_some(1),
             magic: Magic::of(stack),
             charge: stack.charge(),
             working,

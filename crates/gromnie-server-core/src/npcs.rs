@@ -8,6 +8,8 @@
 //! want (see `npc_emotes`), and show what they sell (see `vendors`). What an NPC does
 //! besides that can become more columns, or tables with its `class`.
 
+use std::f32::consts::FRAC_1_SQRT_2;
+
 use serde::Deserialize;
 
 use crate::appearance::{CharacterSetup, body_for};
@@ -168,7 +170,10 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// Aun Akuarea is far away, at 2.6S, 19.9E, where he was in the captures from five servers. His
 /// level, his health and what he's called are ACE's. He's neither of a heritage nor of a gender
 /// there.
-pub fn temporary() -> [NpcRecord; 25] {
+///
+/// Jeeves is in Hotel Swank, and everything about him is from ACE World, as no capture shows him. The
+/// client's data has another number for his room, see `fixtures`.
+pub fn temporary() -> [NpcRecord; 26] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -623,6 +628,26 @@ pub fn temporary() -> [NpcRecord; 25] {
         shop: Some(vendors::shopkeeper()),
         emotes: vec![],
     };
+    let jeeves = NpcRecord {
+        id: 0x7018_A0B5,
+        class: 6826,
+        name: "Jeeves".into(),
+        template: "Humble Servant".into(),
+        heritage: 1, // Aluvian
+        gender: 1,
+        level: 51,
+        health: 220,
+        greeting: "What can I help you with today, sir?".into(),
+        cell: 0x018A_0249,
+        x: 96.2573,
+        y: -80.5483,
+        z: 0.005,
+        qw: FRAC_1_SQRT_2,
+        qz: -FRAC_1_SQRT_2,
+        looks: npc_looks::jeeves(),
+        shop: Some(vendors::jeeves()),
+        emotes: vec![],
+    };
     [
         greeter,
         flinrala,
@@ -649,6 +674,7 @@ pub fn temporary() -> [NpcRecord; 25] {
         novedion,
         cindrue,
         renald,
+        jeeves,
     ]
 }
 
@@ -816,8 +842,11 @@ mod tests {
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
         let [greeter, others @ ..] = temporary().map(|record| record.npc().unwrap());
         let here = Position::HOLTBURG;
-        // Aun Akuarea lives far away from there.
-        for other in others.iter().filter(|it| it.class != 27266) {
+        // Aun Akuarea lives far away from there, and Jeeves in Hotel Swank.
+        for other in others
+            .iter()
+            .filter(|it| ![27266, 6826].contains(&it.class))
+        {
             assert!(here.can_see(&other.position, false), "{}", other.name);
         }
 

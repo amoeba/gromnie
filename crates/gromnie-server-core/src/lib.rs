@@ -88,6 +88,7 @@ mod connection;
 pub mod contracts;
 pub mod corpses;
 mod deaths;
+mod dyes;
 mod emotes;
 pub mod enchantments;
 mod examine;

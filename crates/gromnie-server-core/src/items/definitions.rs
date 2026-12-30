@@ -632,6 +632,10 @@ pub(crate) const WAR_AXE: u32 = 31769;
 pub(crate) const LIGHT_CROSSBOW: u32 = 312;
 pub(crate) const STAFF: u32 = 2547;
 pub(crate) const SPINE_GLAIVE: u32 = 31779;
+/// What gives armor another color, see `dyes`, and what's left of it.
+pub(crate) const LAPYAN_DYE_POT: u32 = 8650;
+pub(crate) const HENNACIN_DYE_POT: u32 = 8044;
+pub(crate) const COOKING_POT: u32 = 4759;
 /// What else Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
 pub(crate) const PEPPERMINT_STICK: u32 = 13222;
@@ -773,6 +777,23 @@ pub(crate) fn temporary() -> Vec<Definition> {
         usable: Some((Usable::SOURCE_CONTAINED | Usable::TARGET_CONTAINED).bits()),
         target_kind: Some((ItemType::FOOD | ItemType::CRAFT_COOKING_BASE).bits()),
         ..food(class, name, Some(plural), icon, setup_id)
+    };
+    // As in the captures, apart from how many are in a stack, and the description of the Hennacin
+    // one, which nobody examined there. Both are ACE World's.
+    let dye_pot = |class, name: &str, plural, icon, color, plant| Definition {
+        value: 100,
+        burden: 150,
+        target_kind: Some((ItemType::ARMOR | ItemType::CLOTHING | ItemType::MISC).bits()),
+        sellable: Some(0),
+        use_text: Some("This item is used in cooking.".into()),
+        description: Some(format!(
+            "A pot with dye made from the crushed leaves of a {plant} plant. The stench it gives off is overwhelmingly noxious. If applied improperly, the dye could harm the target's color and armor value permanently. "
+        )),
+        ..colored(
+            0x1000_0244,
+            color,
+            ingredient(class, name, plural, icon, 0x0200_0911),
+        )
     };
     // Only what it adds to the skill is from ACE World: examining one didn't show that.
     let lockpick = |class, name: &str, icon, value, uses, bonus| Definition {
@@ -1413,6 +1434,30 @@ pub(crate) fn temporary() -> Vec<Definition> {
             burden: 150,
             max_stack: 1,
             ..ingredient(4754, "Baking Pan", "", 0x1A29, 0x0200_0601)
+        },
+        dye_pot(LAPYAN_DYE_POT, "Lapyan Dye Pot", "Lapyan Dye Pots", 0x2352, 88, "fair blue lapyan"),
+        dye_pot(
+            HENNACIN_DYE_POT,
+            "Hennacin Dye Pot",
+            "Hennacin Dye Pots",
+            0x2351,
+            85,
+            "dark red hennacin",
+        ),
+        // Only its model is from ACE World.
+        Definition {
+            plural: None,
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            value: 50,
+            burden: 150,
+            max_stack: 1,
+            target_kind: Some(
+                (ItemType::FOOD | ItemType::MISC | ItemType::CRAFT_COOKING_BASE).bits(),
+            ),
+            sellable: Some(0),
+            use_text: Some("This item is used in cooking.".into()),
+            ..ingredient(COOKING_POT, "Cooking Pot", "", 0x1A2A, 0x0200_0594)
         },
         restoring(
             CurVitalId::CurrentStamina,

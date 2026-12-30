@@ -127,7 +127,7 @@ impl Connection {
         self.build_ui_message(S2CMessage::QualitiesUpdateString as u32, &update)
     }
 
-    fn build_icon(&mut self, item: &Item) -> Vec<Vec<u8>> {
+    pub(super) fn build_icon(&mut self, item: &Item) -> Vec<Vec<u8>> {
         let sequences = self.flow.item_sequences.entry(item.id).or_default();
         sequences.icon = sequences.icon.wrapping_add(1);
         let sequence = sequences.icon;
@@ -156,7 +156,7 @@ impl Connection {
     }
 
     /// The player's own item is different now.
-    fn build_changed_item(&mut self, item: &Item) -> Vec<Vec<u8>> {
+    pub(super) fn build_changed_item(&mut self, item: &Item) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let object = self.describe_own(character_id, item, 0);
         let object = protocol::encode_message(&ItemUpdateObject {
