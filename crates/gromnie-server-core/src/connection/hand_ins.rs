@@ -611,7 +611,7 @@ impl Connection {
         match line.map(|line| line.news) {
             Some(News::Gesture(command)) => {
                 if let Some(presence) = &self.presence {
-                    presence.show_npc_gesture(&npc, command);
+                    presence.show_npc_gesture((self.now_fn)(), &npc, command);
                 }
                 Vec::new()
             }

@@ -10,10 +10,12 @@ use asheron_rs::gameevents::CommunicationHearDirectSpeech;
 use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
 use asheron_rs::types::MovementData;
 use common::items::*;
+use common::running::SPAWN;
 use common::scripts::{near, use_npc};
 use common::vendors::{SHOP, USED, event, greets_everyone};
 use common::*;
 use gromnie_server_core::npcs::NpcRecord;
+use gromnie_server_core::world::UPKEEP_INTERVAL;
 
 const FLINRALA: &str = "Flinrala Ryndmad";
 const RENALD: &str = "Shopkeeper Renald the Elder";
@@ -144,9 +146,13 @@ async fn after(
         .into_iter()
         .map(|it| (0, it))
         .collect();
+    let upkeep = UPKEEP_INTERVAL.as_millis() as u64;
     for time in (0..=millis).step_by(10) {
         if time > 0 {
             test.server.wait_millis(10);
+        }
+        // As often as on a real server
+        if time > 0 && time % upkeep == 0 {
             test.server.world.expire(test.server.now());
         }
         let mut received = player.pushed();
@@ -331,7 +337,7 @@ async fn vendors_turn_to_customers_and_back() {
     assert!((60..=140).contains(&made[4]), "{made:?}");
     let (first, last) = (pauses.iter().min().unwrap(), pauses.iter().max().unwrap());
     assert!(
-        (1970..2300).contains(first) && (3700..=4040).contains(last),
+        (1970..2500).contains(first) && (3700..=4240).contains(last),
         "{first} {last}"
     );
 }
@@ -416,7 +422,7 @@ async fn a_vendor_looks_at_whoever_came_last() {
         .filter(|(_, it)| matches!(it, TurnsBack(_)))
         .collect();
     assert_eq!(back.len(), 1);
-    assert!((1970..=4040).contains(&back[0].0), "{back:?}");
+    assert!((1970..=4240).contains(&back[0].0), "{back:?}");
     let heading = heading_for_newcomer(&test, "Dee", renald.id).await;
     assert!(heading.min(360.0 - heading) < 0.1, "{heading}");
 }
@@ -443,7 +449,7 @@ async fn a_vendor_that_ignores_someone_goes_on_looking_at_the_last_customer() {
         let back = second.iter().find(|(_, it)| matches!(it, TurnsBack(_)));
         assert_eq!(back.is_some(), has_turned(&first, test.ari));
         if let Some((back, _)) = back {
-            assert!((1060..=3140).contains(back), "{back}");
+            assert!((1060..=3340).contains(back), "{back}");
             ignored += 1;
         }
     }
@@ -471,4 +477,42 @@ async fn a_vendor_speaks_to_everyone_who_uses_it_while_it_turns() {
     let first = after(&test, &mut ari, loaded(), 0).await;
     assert!(first.iter().any(|(_, it)| matches!(it, Says(_))));
     assert!(first.contains(&(0, Turns(id))), "{first:?}");
+}
+
+/// In the client, any other motion ends a turn. So it makes no gesture for the first one, who is
+/// told the rest in time. The clients turn it from where it really looks.
+#[tokio::test]
+async fn a_vendor_makes_no_gesture_while_it_turns_to_someone_else() {
+    let mut renald = greets_everyone(looking_away(RENALD));
+    renald.emotes.truncate(1);
+    renald.emotes[0].percent = 1.0; // It always waves.
+    let (test, mut ari) = enter(vec![renald.clone()]).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    // Bo stands to the north of it, and Ari to the south.
+    let [x, y, z] = SPAWN;
+    bo.send(stand_at(1, [x, y + 4.0, z])).await;
+    ari.pushed();
+    after(&test, &mut ari, use_npc(&renald), 1500).await;
+    bo.pushed();
+    let received = bo.send(use_npc(&renald)).await;
+    assert_eq!(seen(&received), [Done, Shop]);
+    // It turned by 2.25 radians so far, so it takes 1.5 seconds back to the north.
+    let heard = after(&test, &mut ari, loaded(), 1400).await;
+    assert_seen(
+        &heard,
+        &[(0, Turns(id)), (594, says("Welcome! What's your"))],
+    );
+    bo.pushed();
+    let heard = after(&test, &mut bo, loaded(), 200).await;
+    assert_seen(
+        &heard,
+        &[
+            (100, says("Welcome! What's your")),
+            (100, Makes(Command::Wave)),
+        ],
+    );
+    let heading = heading_for_newcomer(&test, "Cat", renald.id).await;
+    assert!(heading.min(360.0 - heading) < 0.1, "{heading}");
 }

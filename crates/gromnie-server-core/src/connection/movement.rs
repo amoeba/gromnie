@@ -471,8 +471,8 @@ impl Connection {
         self.build_turn_with(params, by, state, target)
     }
 
-    /// The same for an NPC that a player uses or gives something. In the captures, vendors turned
-    /// like casters, and all others like this.
+    /// The same for an NPC that isn't a vendor, when a player uses it or gives it something. In the
+    /// captures, all of these sent this, and vendors what `build_turn` has for those at peace.
     pub(super) fn build_npc_turn(
         &mut self,
         npc: u32,

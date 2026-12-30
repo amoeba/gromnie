@@ -28,8 +28,8 @@ the helmet, which also uses `ItemObjDescEvent`, charging at what the player atta
 are only stored: see `options.rs`. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
-Tells, and the messages of Examining players. When they turn or make a gesture, they use
-`MovementSetObjectMovement` and `MovementPositionEvent`. Monsters use `ItemCreateObject`,
+Tells, and the messages of Examining players. When they turn to a player, they use
+`MovementSetObjectMovement` and `MovementPositionEvent`, and only the first one when they make a gesture or turn back. Monsters use `ItemCreateObject`,
 `ItemDeleteObject` and the messages of Examining players too. Monsters that chase
 or pass the time use `MovementSetObjectMovement` and `MovementPositionEvent`. Monsters that cast use these
 two, `CommunicationTextboxString`, `EffectsPlayScriptType`, `EffectsSoundEvent` and the messages of bolts, see below.

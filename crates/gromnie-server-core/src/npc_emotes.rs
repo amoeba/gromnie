@@ -1291,6 +1291,19 @@ mod tests {
     }
 
     #[test]
+    fn npcs_turn_first_to_whoever_gives_them_something() {
+        for (emotes, items) in [(flinrala(), 2), (thorolf(), 4), (aun_akuarea(), 1)] {
+            let Reactions {
+                wants, unusable, ..
+            } = all(emotes);
+            assert_eq!((wants.len(), unusable), (items, vec![]));
+            for Wanted { item, reaction } in wants {
+                assert_eq!(reaction.steps[0].action, Action::Turn, "{item}");
+            }
+        }
+    }
+
+    #[test]
     fn flinrala_wants_two_items_and_takes_two_seconds_for_each() {
         let Reactions {
             wants,

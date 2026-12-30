@@ -77,7 +77,8 @@ struct Pose {
     /// How often it moved, and how often clients were told where it is.
     motions: u16,
     positions: u16,
-    /// When it looks there, if it still turns, and whether it turns to the right.
+    /// When it began to turn there, when it looks there, and whether it turns to the right.
+    turns_since: f64,
     turns_until: f64,
     turns_right: bool,
 }
@@ -88,6 +89,7 @@ impl Pose {
             position: npc.position,
             motions: 0,
             positions: 0,
+            turns_since: 0.0,
             turns_until: 0.0,
             turns_right: false,
         }
@@ -95,10 +97,9 @@ impl Pose {
 
     /// How many seconds it still takes until it looks where it turns to.
     fn turns_for(&self, now: f64) -> f64 {
-        let left = self.turns_until - now;
-        // If the clock went back a lot, it doesn't count anymore.
-        if (0.0..LONGEST_TURN + 1.0).contains(&left) {
-            left
+        // If the clock was set back to before that, the turn is over.
+        if (self.turns_since..self.turns_until).contains(&now) {
+            self.turns_until - now
         } else {
             0.0
         }
@@ -115,6 +116,7 @@ impl Pose {
             angle / TURNING_SPEED
         };
         self.position = to;
+        self.turns_since = at;
         self.turns_until = at + takes;
         takes
     }
@@ -255,8 +257,8 @@ impl State {
         self.poses.state_of(npc)
     }
 
-    /// Have an NPC start with another motion, facing someone at `there` if that's given. Clients also
-    /// hear where it is. If it still turned, they show it at the end of that now.
+    /// Have an NPC start with another motion, facing someone at `there` if that's given. In the
+    /// client, that ends a turn that still goes on.
     pub(super) fn npc_moves(&mut self, npc: &Npc, there: Option<&Position>) -> Snapshot {
         let pose = self.poses.0.entry(npc.id).or_insert_with(|| Pose::of(npc));
         if let Some(there) = there {
@@ -354,7 +356,8 @@ impl State {
         match self.talking.get(&npc) {
             None => false,
             Some(None) => true,
-            // If the clock went back a lot, it doesn't count anymore.
+            // If the clock went back a lot, it doesn't count anymore. Each turn only begins after the
+            // one before, so there's never more than one left.
             Some(Some(until)) => {
                 let left = until - now;
                 left > 0.0 && left <= MAX_DURATION + LONGEST_TURN
@@ -441,10 +444,16 @@ impl Presence {
         state.map_or(0.0, |mut state| state.turn_npc(at, npc, self.character))
     }
 
-    /// Everyone near sees an NPC make this gesture. Vendors don't while they cast something.
-    pub(crate) fn show_npc_gesture(&self, npc: &Npc, command: Command) {
-        let state = self.world();
-        let Some(mut state) = state.filter(|state| !state.is_serving(npc.id)) else {
+    /// Everyone near sees an NPC make this gesture. Vendors don't while they do a service or still
+    /// turn, for whomever: in the client, that would end the turn or the cast.
+    pub(crate) fn show_npc_gesture(&self, now: f64, npc: &Npc, command: Command) {
+        // The time at which a talk goes on is rounded.
+        const ROUNDING: f64 = 0.001;
+        let state = self.world().filter(|state| {
+            let still_turns = state.turns_for(npc.id, now) > ROUNDING;
+            !still_turns && !state.is_serving(npc.id)
+        });
+        let Some(mut state) = state else {
             return;
         };
         let gesture = Fight::Gesture {
@@ -611,6 +620,42 @@ mod tests {
         }
     }
 
+    /// A turn that's over stays over if the clock is set back to before it began. If it's set back to
+    /// a time during the turn, there's never more left than there was then.
+    #[test]
+    fn a_clock_that_is_set_back_does_not_make_up_a_turn() {
+        let there = Position::HOLTBURG.heading_to(0.0);
+        let mut pose = Pose {
+            position: there,
+            motions: 0,
+            positions: 0,
+            turns_since: 0.0,
+            turns_until: 0.0,
+            turns_right: false,
+        };
+        // It takes no time.
+        pose.turn(100.0, there, there);
+        assert_eq!(
+            [99.5, 100.0, 100.5].map(|now| pose.turns_for(now)),
+            [0.0; 3]
+        );
+        assert_eq!(pose.facing_at(99.5).degrees(), 0.0);
+        // It takes about a second.
+        let to = there.heading_to(86.0);
+        let takes = pose.turn(100.0, there, to);
+        assert!((takes - 1.0).abs() < 0.01, "{takes}");
+        for (now, degrees) in [
+            (99.5, 86.0),
+            (100.0, 0.0),
+            (100.0 + takes / 2.0, 43.0),
+            (102.0, 86.0),
+        ] {
+            let looks = pose.facing_at(now).degrees();
+            let apart = (looks - degrees).rem_euclid(360.0);
+            assert!(apart.min(360.0 - apart) < 0.01, "{now}: {looks}");
+        }
+    }
+
     /// An NPC with as much to say as possible is busy for all of that, and while it turns.
     #[test]
     fn an_npc_that_turns_talks_for_longer_than_its_script() {
@@ -640,6 +685,20 @@ mod tests {
             assert!(player.is_talking(now, npc.id), "{now}");
         }
         assert!(!player.is_talking(MAX_DURATION + turn, npc.id));
+        // Another turn only begins after that one, so there's never more than one left.
+        let there = Position {
+            origin: [x, y + 4.0, z],
+            ..Position::HOLTBURG
+        };
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&1).unwrap();
+        session.body.teleport(turn, there);
+        drop(state);
+        let second = player.turn_npc(turn, &npc);
+        assert!(second > 2.0, "{second}");
+        for now in [turn + 0.001, MAX_DURATION + turn + second - 0.1] {
+            assert!(player.is_talking(now, npc.id), "{now}");
+        }
         // Not if the clock was set back a lot
         assert!(!player.is_talking(-10.0, npc.id));
     }

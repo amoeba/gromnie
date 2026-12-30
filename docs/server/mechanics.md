@@ -642,8 +642,8 @@ Nobody bought Evaporate, or anything of this from her. All 197 windows of hers h
 
 ### NPCs that turn and make gestures
 
-All of this is from the captures, where players used our vendors 420 times, and the other NPCs less often. Everyone
-near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around stay out.
+All of this is from the captures, where players used our vendors 420 times, and the other NPCs less often. The
+shop opened 417 times, and the numbers below are from these. Everyone near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around stay out.
 
 - **Turning:** an NPC turns to the player at 1.5 radians per second, so halfway around takes about 2 seconds.
   What it says or does next waits until it looks there. It's busy meanwhile, except for vendors. If it still
@@ -660,7 +660,8 @@ near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around st
   only bows, one time in eight, which is from ACE World alone, as no capture shows him. Orla the
   Greeter, whom we made up, always turns and speaks, and makes no gestures.
 - **Several customers:** anyone can use a vendor while it turns or speaks to someone else. It turns to whoever
-  used it last, and each of them hears the greeting, and sees the gesture, when it would have looked at them. A vendor
+  used it last, and each of them hears the greeting when it would have looked at them. While it turns, to a
+  player or back, it makes no gesture for anyone, as that would end the turn in the client. A vendor
   with a service to do, for whomever, still shows its goods and speaks, but neither turns to others nor makes gestures
   until it's done with all of them. No capture shows either case, so that's our choice.
 - **Turning back:** 2 to 4 seconds after the last thing they did, vendors look again where they did at first. The
@@ -1354,7 +1355,7 @@ parts need the maintainer first.
 | Item requirements | Requirements for using items, such as those of some gems, see [Item requirements](#item-requirements) for what works already | |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns. All others that count kills are out, apart from [the one for Sludge Lords](#sludge-lords-for-aun-akuarea), and so are all other contracts |
 | Housing | What the [hooks](#houses) in the cottages of Evensong Settlement still lack. Everything else about these works already | Villas, mansions, apartments, access for allegiances |
-| Summoning | The Summoning skill and its masteries. The Mud Golem essence, with its charges and cooldown. One combat pet at a time, monsters that fight back against it, and credit for what a pet kills. A plan goes to the maintainer before any code. Our own limit, not retail's: hills, walls and trees are ignored, and pets fight monsters only inside those monsters' own circles. **Out for now:** pets that follow their owner, elemental pets, refilling essences, and essences as random loot, so those rolls keep leaving nothing | |
+| Summoning | The Summoning skill and its masteries. The Mud Golem essence, with its charges and cooldown. One combat pet at a time, monsters that fight back against it, and credit for what a pet kills. It comes after the six other mechanics of 2026-12-29, and a plan goes to the maintainer before any code. Our own limit, not retail's: hills, walls and trees are ignored, and pets fight monsters only inside those monsters' own circles. **Out for now:** pets that follow their owner, elemental pets, refilling essences, and essences as random loot, so those rolls keep leaving nothing | |
 
 ## Out
 

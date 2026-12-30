@@ -87,6 +87,7 @@ enum Seen {
     /// It holds out its arms, this fast.
     Casts(f32),
     Stands,
+    Waves,
     /// These spells were dispelled.
     Dispelled(Vec<u16>),
     Reads(String),
@@ -106,6 +107,10 @@ fn seen(received: &[Received]) -> Vec<Seen> {
                 MovementData::Type0(motion) => {
                     assert_eq!(motion.autonomous, 0);
                     assert_eq!(motion.stance, StanceMode::NonCombat);
+                    if let [gesture] = &motion.state.commands[..] {
+                        assert_eq!(gesture.command_id, Command::Wave);
+                        return Some(Waves);
+                    }
                     assert!(motion.state.commands.is_empty());
                     match motion.state.forward_command {
                         Some(command) => {
@@ -146,7 +151,11 @@ fn seen(received: &[Received]) -> Vec<Seen> {
 
 /// Ari, whom these spells work on, with coins, at Cindrue's.
 async fn enter(spells: &[u16], coins: u16) -> (Test, Player) {
-    let test = Test::with_npcs(vec![cindrue()]).await;
+    enter_with(cindrue(), spells, coins).await
+}
+
+async fn enter_with(cindrue: NpcRecord, spells: &[u16], coins: u16) -> (Test, Player) {
+    let test = Test::with_npcs(vec![cindrue]).await;
     test.fill(&[NewItem::new(PYREAL, coins)]).await;
     let spells: Vec<u32> = spells.iter().copied().map(u32::from).collect();
     let stats = afflicted(CharacterStats::new(), &spells);
@@ -1060,4 +1069,36 @@ async fn a_vendor_that_still_turns_casts_when_it_is_done() {
     assert!(casts.abs_diff(2094 - 500) <= 30, "{casts}");
     assert!(!without_times(&own).contains(&Turns(test.ari)));
     assert!(left(&test).await.is_empty());
+}
+
+/// That would end what she does for whoever paid.
+#[tokio::test]
+async fn a_vendor_makes_no_gestures_during_a_service() {
+    let mut waves = temporary().into_iter().find(|it| it.id == CINDRUE).unwrap();
+    // She neither turns nor speaks, but always waves.
+    waves.emotes.truncate(2);
+    waves.emotes[0].percent = 0.0;
+    waves.emotes[1].percent = 1.0;
+    let cindrue = NpcRecord {
+        emotes: waves.emotes,
+        ..cindrue()
+    };
+    let (test, mut ari) = enter_with(cindrue, &[ARMOR], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.pushed();
+    let using = || action(GameAction::InventoryUseEvent, &[CINDRUE]);
+    ari.send(buy(&[CLEANSE_ID])).await;
+    assert_eq!(seen(&bo.pushed()), [Turns(test.ari)]);
+    // While she turns, casts and stands
+    for wait in [1000, 1300, 700] {
+        let received = bo.send(using()).await;
+        assert_eq!(events(&received, SHOP).len(), 1);
+        let [_, others] = pass(&test, wait, [&mut ari, &mut bo]).await;
+        assert!(!without_times(&others).contains(&Waves), "{others:?}");
+    }
+    pass(&test, 1000, [&mut ari, &mut bo]).await;
+    bo.send(using()).await;
+    assert_eq!(seen(&bo.pushed()), [Waves]);
 }
