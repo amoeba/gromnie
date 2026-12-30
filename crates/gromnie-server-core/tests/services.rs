@@ -9,13 +9,13 @@ mod common;
 
 use afflicted::afflicted;
 use asheron_rs::enums::{
-    AttackHeight, ChatFragmentType, CombatMode, Command, GameAction, GameEvent, ItemType,
-    ObjectDescriptionFlag, PropertyInt, S2CMessage, StanceMode, Usable, WeenieError,
+    AttackHeight, ChatFragmentType, CombatMode, Command, CurVitalId, GameAction, GameEvent,
+    ItemType, ObjectDescriptionFlag, PropertyInt, S2CMessage, StanceMode, Usable, WeenieError,
 };
 use asheron_rs::gameevents::{MagicDispelMultipleEnchantments, VendorVendorInfo};
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, MovementPositionEvent,
-    MovementSetObjectMovement,
+    MovementSetObjectMovement, QualitiesPrivateUpdateAttribute2ndLevel,
 };
 use asheron_rs::types::{ItemProfile, MovementData};
 use common::allegiance::events;
@@ -51,6 +51,8 @@ const DISPEL_ALL: i32 = 0x94;
 const WEAKNESS: u16 = 3;
 const ARMOR: u16 = 24;
 const FESTER: u16 = 171;
+/// With a power of 50
+const ENDURANCE_II: u16 = 1350;
 /// Of a gem, with a power of 100. It does good too.
 const FORCE_ARMOR: u16 = 2393;
 /// With a power of 400
@@ -326,6 +328,39 @@ async fn all_that_a_service_does_is_told_at_once() {
         matches!(kinds[..], [Dispelled(_), Reads(_), Shows(..), Stands]),
         "{kinds:?}"
     );
+}
+
+/// Without a spell for their endurance, they can't have as much stamina and health as before.
+#[tokio::test]
+async fn what_a_service_takes_from_vitals_is_told_with_it() {
+    let test = Test::with_npcs(vec![cindrue()]).await;
+    test.fill(&[NewItem::new(PYREAL, 4050)]).await;
+    let mut stats = afflicted(CharacterStats::new(), &[ENDURANCE_II.into()]);
+    for index in [0, 1] {
+        assert!(stats.max_vital(index) > CharacterStats::new().max_vital(index));
+        stats.vitals[index].current = stats.max_vital(index);
+    }
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let mut ari = play(&test).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    pass(&test, 2600, [&mut ari]).await;
+    test.server.wait_millis(200);
+    let told = ari.woken().await;
+    let vital = S2CMessage::QualitiesPrivateUpdateAttribute2ndLevel as u32;
+    let first = |is: &dyn Fn(&Received) -> bool| told.iter().position(is);
+    let vitals = told.iter().filter(|(opcode, _)| *opcode == vital);
+    let vitals: Vec<_> = vitals
+        .map(|(_, payload)| read::<QualitiesPrivateUpdateAttribute2ndLevel>(payload))
+        .map(|it| (it.key, it.value))
+        .collect();
+    let most = |index| CharacterStats::new().max_vital(index);
+    let expected = [
+        (CurVitalId::CurrentHealth, most(0)),
+        (CurVitalId::CurrentStamina, most(1)),
+    ];
+    assert_eq!(vitals, expected);
+    let text = S2CMessage::CommunicationTextboxString as u32;
+    assert!(first(&|(opcode, _)| *opcode == vital) < first(&|(opcode, _)| *opcode == text));
 }
 
 /// The limits are ACE World's. Those of the first two are below the power of Force Armor.
