@@ -419,7 +419,8 @@ impl Stack {
         self.own.as_ref()?.values().items
     }
 
-    pub(crate) fn own_text(&self) -> Option<Arc<str>> {
+    /// What makes it different from others of its class, as it's stored: see `own`.
+    pub fn own_text(&self) -> Option<Arc<str>> {
         self.own.as_ref().map(|own| own.text().clone())
     }
 

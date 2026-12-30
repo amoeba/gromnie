@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use asheron_rs::enums::EquipMask;
 use gromnie_server_core::appearance::CharacterSetup;
@@ -326,6 +327,22 @@ async fn a_character_starts_with_items_only_if_it_is_new() {
         assert_eq!(store.list_items(ari).await.unwrap(), expected);
         let given = store.give("Ari", stack(APPLE, 1).await).unwrap();
         assert_eq!(given, GiveItem::Given(FIRST_ITEM_ID + 2));
+    }
+}
+
+#[tokio::test]
+async fn an_item_that_was_given_keeps_its_own_values() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        let staff = Arc::new(definition(&*store, 2547).await.unwrap());
+        let text: Arc<str> =
+            "spell=28;max_mana=521;own_spells=1477 558;description=Staff of Frost".into();
+        let own = Own::parse(&text);
+        assert!(own.is_some());
+        let staff = Stack::with_own(&staff, 1, None, own).unwrap();
+        store.give("Ari", staff).unwrap();
+        let items = store.list_items(ari).await.unwrap();
+        assert_eq!(items[0].own, Some(text));
     }
 }
 
@@ -1450,6 +1467,17 @@ async fn players_with_full_packs_can_trade() {
         icon: max,
         shade: Some(f32::MIN_POSITIVE),
         tinkered_variance: Some(f32::MIN_POSITIVE),
+        mana_conversion: max,
+        spell: Some(u16::MAX.into()),
+        spellcraft: max,
+        difficulty: max,
+        magic_skill: max,
+        magic_skill_level: max,
+        max_mana: max,
+        mana_time: max,
+        // As many as armor can have as loot: Impenetrability and seven banes
+        own_spells: Some(vec![u16::MAX; 8]),
+        description: Some("Chainmail Girth of Bludgeoning Protection".into()),
         // Each of these takes more room in JSON
         tinkerer: Some("\"\\\u{1}".repeat(11).into()),
         // They're added below.
@@ -1499,7 +1527,7 @@ async fn players_with_full_packs_can_trade() {
     assert_eq!([&has, &theirs].map(|it| it.items().len()), [277; 2]);
     let planned = has.trade(&[aris], bo, &theirs, &[bos]).unwrap().0;
     for param in item_store::move_parameters(ari, &planned) {
-        assert!(param.len() < 600_000, "{}", param.len());
+        assert!(param.len() < 1_000_000, "{}", param.len());
     }
     assert!(store.move_items(ari, &planned).await.unwrap().is_some());
     assert_eq!(store.move_items(ari, &planned).await.unwrap(), None);
@@ -1717,6 +1745,7 @@ fn a_world_database_without_scripts_is_refused() {
         ("monster_definitions", "translucency"),
         ("monster_definitions", "treasure"),
         ("treasure_types", "plain_kinds"),
+        ("treasure_weapons", "mana_conversions"),
         ("recipes", "failed_text"),
         ("monster_drops", "own_values"),
         ("monster_drops", "chance"),

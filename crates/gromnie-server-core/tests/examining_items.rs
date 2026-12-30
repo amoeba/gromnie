@@ -7,7 +7,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    DamageType, GameAction, GameEvent, PropertyFloat, PropertyInt, PropertyString, SkillId,
+    DamageType, GameAction, GameEvent, MaterialType, PropertyFloat, PropertyInt, PropertyString,
+    SkillId,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::ItemQueryItemManaResponse;
@@ -35,6 +36,7 @@ const HANDWRAPS: u32 = 45557;
 /// The class ID of Hieromancer's Orb.
 const ORB: u32 = 9064;
 const SEARING_ORB: u32 = 27881;
+const STAFF: u32 = 2547;
 
 /// The first of the IDs that the vendors' goods get, in the order of the
 /// vendors.
@@ -385,7 +387,7 @@ async fn examining_a_wand_shows_what_it_adds_to_skills() {
 async fn examining_a_staff_shows_the_spell_that_it_casts() {
     let test = Test::new().await;
     let mut ari = test.play().await;
-    let staff = test.give(2547, 1).await;
+    let staff = test.fill(&[special(STAFF, staff_of_frost())]).await[0];
     let numbers = [
         (VALUE, 1398),
         (BURDEN, 50),
@@ -403,6 +405,37 @@ async fn examining_a_staff_shows_the_spell_that_it_casts() {
     ]
     .into();
     expected.spells = vec![28, 1477, 558, 3254];
+    assert_eq!(examine(&mut ari, staff).await, expected);
+}
+
+/// Of the 48 that were examined in the captures, 10 had no spells.
+#[tokio::test]
+async fn examining_a_plain_staff_shows_no_magic() {
+    let test = Test::new().await;
+    let mut ari = test.play().await;
+    let staff = Values {
+        value: Some(323),
+        material: Some(MaterialType::Silver as u32),
+        workmanship: Some(4),
+        melee_defense: Some(3),
+        mana_conversion: Some(1),
+        ..Values::default()
+    };
+    let staff = test.fill(&[special(STAFF, staff)]).await[0];
+    let numbers = [
+        (VALUE, 323),
+        (BURDEN, 50),
+        (PropertyInt::ItemWorkmanship, 4),
+        (PropertyInt::MaterialType, MaterialType::Silver as i32),
+        (PropertyInt::AppraisalLongDescDecoration, 1),
+    ];
+    let mut expected = Seen::new(&numbers, &[(PropertyString::LongDesc, "Staff")]);
+    expected.flags |= 0x4;
+    expected.floats = [
+        (PropertyFloat::WeaponDefense as u32, 1.03),
+        (PropertyFloat::ManaConversionMod as u32, f64::from(0.01_f32)),
+    ]
+    .into();
     assert_eq!(examine(&mut ari, staff).await, expected);
 }
 

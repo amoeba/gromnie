@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use gromnie_server_core::items::definitions;
-use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Stack};
+use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Own, Stack};
 use gromnie_server_core::links::check_did;
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
@@ -153,6 +153,10 @@ enum Command {
         /// How many, as one stack
         #[arg(default_value_t = 1)]
         amount: u32,
+        /// What makes it different from others of its class, such as "value=697;armor=87". The
+        /// README of the worker lists all that there is
+        #[arg(long)]
+        values: Option<String>,
     },
     /// Let someone log in to an account with their login tickets, and exit. The server can be
     /// running.
@@ -308,7 +312,12 @@ fn write_sql(path: &Path, statements: impl IntoIterator<Item = String>) -> Resul
     ))
 }
 
-fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String> {
+fn give_item(
+    character: &str,
+    item: &str,
+    amount: u32,
+    values: Option<String>,
+) -> Result<String, String> {
     let failed = |err| format!("couldn't give the item: {err}");
     let store = SqliteStore::open_file(data_dir()).map_err(failed)?;
     let Some(definition) = store.find_definition(item).map_err(failed)? else {
@@ -320,8 +329,18 @@ fn give_item(character: &str, item: &str, amount: u32) -> Result<String, String>
         ));
     };
     let (name, max) = (definition.name.clone(), definition.max_stack);
-    let stack = Stack::new(definition, amount)
+    let stack = Stack::new(definition.clone(), amount)
         .ok_or_else(|| format!("a stack of {name} has 1 to {max}"))?;
+    let stack = match values {
+        Some(values) => {
+            let own = Own::parse(&values.into());
+            let own = own.ok_or("these values make no sense")?;
+            // That it can't be in a stack is the only reason left.
+            Stack::with_own(&Arc::new(definition), amount, None, Some(own))
+                .ok_or_else(|| format!("{name} comes in stacks, so it can't have values"))?
+        }
+        None => stack,
+    };
     let is_pack = stack.takes_pack_slot();
     let given = store.give_item(character, stack);
     match given.map_err(failed)? {
@@ -430,7 +449,8 @@ async fn run(command: Command) -> Result<String, String> {
             character,
             item,
             amount,
-        } => give_item(&character, &item, amount),
+            values,
+        } => give_item(&character, &item, amount, values),
         Command::LinkAccount { account, did } => link_account(&account, &did),
         Command::UnlinkAccount { account } => unlink_account(&account),
         Command::MakeTicketKey { file } => make_ticket_key(&file),

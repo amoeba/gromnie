@@ -80,6 +80,26 @@ pub fn special(class: u32, values: Values) -> NewItem {
     }
 }
 
+/// What makes a plain Staff the Staff of Frost, as someone had it in the captures. It casts Frost
+/// Bolt I, and has three spells for whoever holds it: Aura of Hermetic Link Self III, Creature
+/// Enchantment Mastery Self II and Aura of Spirit Drinker Self II. Its material and workmanship are
+/// left out, as they were different for each.
+pub fn staff_of_frost() -> Values {
+    Values {
+        value: Some(1398),
+        melee_defense: Some(4),
+        mana_conversion: Some(1),
+        spell: Some(28),
+        own_spells: Some(vec![1477, 558, 3254]),
+        spellcraft: Some(103),
+        difficulty: Some(103),
+        max_mana: Some(521),
+        mana_time: Some(40),
+        description: Some("Staff of Frost".into()),
+        ..Values::default()
+    }
+}
+
 pub struct Test {
     pub server: Server,
     pub store: Arc<FlakyStore>,

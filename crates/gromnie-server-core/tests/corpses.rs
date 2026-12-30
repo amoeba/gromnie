@@ -30,6 +30,7 @@ use gromnie_server_core::treasure::{
 
 const CHAINMAIL_GIRTH: u32 = 415;
 const LIGHT_CROSSBOW: u32 = 312;
+const STAFF: u32 = 2547;
 const SPINE_GLAIVE: u32 = 31779;
 const CLOTH_GLOVES: u32 = 121;
 const DOUBLET: u32 = 2596;
@@ -839,6 +840,7 @@ fn pine_weapons(item: u32) -> DetailsRecord {
             attacks: Some(always(3)),
             defenses: Some(always(1)),
             factors: None,
+            mana_conversions: None,
             faster: 1,
         }),
         ..copper_girths()
@@ -874,6 +876,7 @@ async fn a_corpse_has_a_crossbow_that_is_better_than_others() {
         attacks: None,
         defenses: Some(always(5)),
         factors: Some(always(220)),
+        mana_conversions: None,
         faster: 1,
     });
     let (crossbow, info) = found(crossbows, Tables::default()).await;
@@ -884,6 +887,40 @@ async fn a_corpse_has_a_crossbow_that_is_better_than_others() {
     assert!((55..=60).contains(&weapon.speed), "{}", weapon.speed);
     let floats = info.float_properties.unwrap().table;
     assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.05);
+}
+
+/// It has no spells, so nobody can cast any with it.
+#[tokio::test]
+async fn a_corpse_has_a_plain_staff() {
+    let staffs = DetailsRecord {
+        item: STAFF,
+        materials: always(MaterialType::Silver as u32),
+        colors: None,
+        armors: None,
+        worth: 200.0,
+        lighter: 0,
+        weapon: Some(WeaponRecord {
+            defenses: Some(always(3)),
+            mana_conversions: Some(always(2)),
+            ..WeaponRecord::default()
+        }),
+        ..copper_girths()
+    };
+    let (staff, info) = found(staffs, Tables::default()).await;
+    let shown = &staff.weenie_description;
+    assert_eq!((&*shown.name, shown.burden), ("Staff", Some(50)));
+    assert_eq!(
+        (shown.spell_id.is_none(), shown.effects.is_none()),
+        (true, true)
+    );
+    // 133.3, and 0.7 to 1.25 times what 112.7 is with workmanship 4
+    let value = shown.value.unwrap();
+    assert!((247..=337).contains(&value), "{value}");
+    let floats = info.float_properties.unwrap().table;
+    assert_eq!(floats[&PropertyFloat::WeaponDefense], 1.03);
+    let conversion = floats[&PropertyFloat::ManaConversionMod];
+    assert_eq!(conversion as f32, 0.02);
+    assert!(info.spell_book.is_none());
 }
 
 /// Something of linen that always rolls the same, apart from its burden and value.

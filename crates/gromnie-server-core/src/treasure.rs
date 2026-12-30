@@ -27,7 +27,7 @@
 //! TODO: Magic items, which each of these types has too, and higher tiers. In 58 of the
 //! 4,514 corpses, there was also a Coalesced Mana, and in none of the 580. ACE has it in 2 of 100.
 
-use asheron_rs::enums::MaterialType;
+use asheron_rs::enums::{ItemType, MaterialType};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -36,7 +36,7 @@ use crate::items::NewItem;
 use crate::items::deals::PYREAL;
 use crate::items::definitions::{
     CHAINMAIL_BREASTPLATE, CHAINMAIL_GIRTH, CHAINMAIL_LEGGINGS, CLOTH_GLOVES, DOUBLET, Definition,
-    LIGHT_CROSSBOW, SHOES, SPINE_GLAIVE, STEEL_TOED_BOOTS, STUDDED_LEATHER_GIRTH, WAR_AXE,
+    LIGHT_CROSSBOW, SHOES, SPINE_GLAIVE, STAFF, STEEL_TOED_BOOTS, STUDDED_LEATHER_GIRTH, WAR_AXE,
 };
 use crate::items::own::{Own, Values};
 use crate::looks::clothing::ClothingTables;
@@ -131,6 +131,8 @@ pub struct WeaponRecord {
     pub defenses: Option<Vec<ChanceRecord>>,
     /// What a bow or the like multiplies the damage by, in hundredths.
     pub factors: Option<Vec<ChanceRecord>>,
+    /// By how many percent a wand raises Mana Conversion.
+    pub mana_conversions: Option<Vec<ChanceRecord>>,
     /// Whether it can be faster than usual: 0 or 1.
     pub faster: u32,
 }
@@ -167,6 +169,7 @@ struct WeaponDetails {
     attacks: Vec<ChanceRecord>,
     defenses: Vec<ChanceRecord>,
     factors: Vec<ChanceRecord>,
+    mana_conversions: Vec<ChanceRecord>,
     /// How fast it is usually, if it can be faster.
     time: Option<u32>,
 }
@@ -402,7 +405,7 @@ impl DetailsRecord {
 }
 
 impl WeaponRecord {
-    /// `None` if it makes no sense, or if the class is no weapon.
+    /// `None` if it makes no sense, or if the class is no weapon or wand.
     fn details(&self, definition: &Definition) -> Option<WeaponDetails> {
         // The results of a list are at most this.
         let list = |list: &Option<Vec<ChanceRecord>>, most| {
@@ -413,14 +416,20 @@ impl WeaponRecord {
                 are_all(list.iter().map(|it| it.chance)) && list.iter().all(|it| it.result <= most);
             fits.then(|| list.clone())
         };
-        let usual = definition.weapon_time?;
-        (self.faster <= 1).then_some(WeaponDetails {
+        let usual = definition.weapon_time;
+        let is_wand = definition.kind == ItemType::CASTER.bits();
+        let fits = match is_wand {
+            true => self.faster == 0,
+            false => usual.is_some() && self.faster <= 1 && self.mana_conversions.is_none(),
+        };
+        fits.then_some(WeaponDetails {
             damages: list(&self.damages, MAX_DAMAGE)?,
             variances: list(&self.variances, 100)?,
             attacks: list(&self.attacks, MAX_BONUS)?,
             defenses: list(&self.defenses, MAX_BONUS)?,
             factors: list(&self.factors, MAX_FACTOR)?,
-            time: (self.faster == 1).then_some(usual),
+            mana_conversions: list(&self.mana_conversions, MAX_BONUS)?,
+            time: usual.filter(|_| self.faster == 1),
         })
     }
 }
@@ -439,6 +448,7 @@ impl WeaponDetails {
             attack: one(&self.attacks),
             melee_defense: one(&self.defenses),
             damage_factor: one(&self.factors),
+            mana_conversion: one(&self.mana_conversions),
             weapon_time: self
                 .time
                 .filter(|_| roll() >= KEEP_TIME)
@@ -524,8 +534,8 @@ fn value(worth: f32, first: f64, second: f64) -> u32 {
 ///
 /// No source has how retail did this either. It's ACE's formula (`MutateValue_Generic` in
 /// `LootGenerationFactory.cs`) with our own numbers for the material, 3 instead of 25, and for the constant,
-/// `more`. That holds 43 of the 46 captured weapons of the classes here: 31 of 32 Light Crossbows, 5
-/// of 6 War Axes and 7 of 8 Spine Glaives. It also holds all 12 Doublets, and 112 of 137 clothes without
+/// `more`. That holds 54 of the 58 captured weapons of the classes here: 31 of 32 Light Crossbows, 11
+/// of 12 Staffs, 5 of 6 War Axes and 7 of 8 Spine Glaives. It also holds all 12 Doublets, and 112 of 137 clothes without
 /// an armor level in general.
 fn made_value(usual: f32, more: f64, made: (u32, Option<f64>), roll: f64) -> u32 {
     let (workmanship, material) = made;
@@ -588,6 +598,7 @@ const BONUS: &str = "bonus";
 const AXE_DEFENSE: &str = "axe defense";
 const SPEAR_DEFENSE: &str = "spear defense";
 const CROSSBOW_FACTOR: &str = "crossbow factor";
+const WAND_CONVERSION: &str = "wand mana conversion";
 
 /// The kinds, with the numbers of GDLE's table and of ACE's `TreasureItemType`.
 const PYREALS: u32 = 1;
@@ -636,7 +647,9 @@ const TYPES: [(u32, u32, [&str; 2], [&str; 2]); 3] = [
 /// The numbers of weapons are ACE's (`Entity/Mutations/MeleeWeapons` and `MissileWeapons`), and their materials
 /// ACE World's: 29% metal and 71% wood. There were only 25 Spine Glaives and 23 War Axes in the captures,
 /// which is enough to see that all of theirs are in these lists, but not to see how likely each is.
-const CHANCES: [(&str, u32, f32); 124] = [
+/// The bonuses of Staffs are ACE's too (`Casters/caster.txt` and `weapon_defense.txt` there). Of 48 captured ones, 12,
+/// 22 and 14 had 0, 1 and 2% for Mana Conversion.
+const CHANCES: [(&str, u32, f32); 127] = [
     (NONE_OR_ONE, 0, 0.5),
     (NONE_OR_ONE, 1, 0.5),
     (ONE_OR_TWO, 1, 0.5),
@@ -761,6 +774,9 @@ const CHANCES: [(&str, u32, f32); 124] = [
     (CROSSBOW_FACTOR, 220, 0.25),
     (CROSSBOW_FACTOR, 230, 0.15),
     (CROSSBOW_FACTOR, 240, 0.1),
+    (WAND_CONVERSION, 0, 0.3),
+    (WAND_CONVERSION, 1, 0.4),
+    (WAND_CONVERSION, 2, 0.3),
 ];
 
 /// Palettes, each with its chance.
@@ -885,7 +901,7 @@ const COLORS_OF_CLOTHES: [(&[MaterialType], Palettes); 1] = [(
     ],
 )];
 
-/// The color of weapons: in the captures, all 162 of the classes here had the one of their material. Gold
+/// The color of weapons: in the captures, all 210 of the classes here had the one of their material. Gold
 /// is ACE World's, as none of them was of that.
 const COLORS_OF_WEAPONS: [(&[MaterialType], Palettes); 3] = [
     (&[MaterialType::Brass, MaterialType::Gold], &[(21, 1.0)]),
@@ -944,7 +960,10 @@ fn colors() -> Vec<(&'static str, ColorRecord)> {
 ///
 /// For weapons and the Doublet, it's the usual value of the class in ACE World, see `made_value`. That doesn't
 /// fit the Spine Glaive, so 360 is our own fit there, to only eight of them.
-const DETAILS: [(u32, [&str; 4], f32, u32); 11] = [
+///
+/// The Staffs were only of metal, and all had the usual burden. With ACE World's value, the formula holds 11 of the
+/// 12 without spells.
+const DETAILS: [(u32, [&str; 4], f32, u32); 12] = [
     (STUDDED_LEATHER_GIRTH, OF_LEATHER, 3723.0, 1),
     (CHAINMAIL_LEGGINGS, OF_CHAINMAIL, 4964.0, 1),
     (
@@ -962,6 +981,7 @@ const DETAILS: [(u32, [&str; 4], f32, u32); 11] = [
     (LIGHT_CROSSBOW, OF_WEAPONS, 275.0, 1),
     (CHAINMAIL_BREASTPLATE, OF_CHAINMAIL, 6205.0, 1),
     (CHAINMAIL_GIRTH, OF_CHAINMAIL, 3723.0, 1),
+    (STAFF, [WORKMANSHIPS, METALS, WEAPON_COLORS, ""], 200.0, 0),
     // All 51 in the captures had the usual burden.
     (DOUBLET, [WORKMANSHIPS, CLOTH, CLOTHES, ""], 10.0, 0),
     (
@@ -978,17 +998,19 @@ const OF_LEATHER: [&str; 4] = [WORKMANSHIPS, LEATHERS, LEATHER_ARMOR, BODY_ARMOR
 const OF_WEAPONS: [&str; 4] = [WORKMANSHIPS, WOOD_AND_METAL, WEAPON_COLORS, ""];
 
 /// The weapons among them: the lists for the damage, its variance, the bonuses for attacks and for
-/// Melee Defense, and the factor of a bow, and whether it can be faster.
-const WEAPON_DETAILS: [(u32, [&str; 5], u32); 3] = [
-    (LIGHT_CROSSBOW, ["", "", "", BONUS, CROSSBOW_FACTOR], 1),
+/// Melee Defense, the factor of a bow, and the bonus of a wand for Mana Conversion, and whether it can be
+/// faster.
+const WEAPON_DETAILS: [(u32, [&str; 6], u32); 4] = [
+    (LIGHT_CROSSBOW, ["", "", "", BONUS, CROSSBOW_FACTOR, ""], 1),
+    (STAFF, ["", "", "", BONUS, "", WAND_CONVERSION], 0),
     (
         WAR_AXE,
-        [AXE_DAMAGE, AXE_VARIANCE, BONUS, AXE_DEFENSE, ""],
+        [AXE_DAMAGE, AXE_VARIANCE, BONUS, AXE_DEFENSE, "", ""],
         1,
     ),
     (
         SPINE_GLAIVE,
-        [SPEAR_DAMAGE, SPEAR_VARIANCE, BONUS, SPEAR_DEFENSE, ""],
+        [SPEAR_DAMAGE, SPEAR_VARIANCE, BONUS, SPEAR_DEFENSE, "", ""],
         1,
     ),
 ];
@@ -1000,13 +1022,21 @@ pub(crate) fn details() -> Vec<DetailsRecord> {
         let some = |name: &str| (!name.is_empty()).then(|| list(name));
         let weapon = WEAPON_DETAILS.into_iter().find(|it| it.0 == item);
         let weapon = weapon.map(|(_, lists, faster)| {
-            let [damages, variances, attacks, defenses, factors] = lists.map(some);
+            let [
+                damages,
+                variances,
+                attacks,
+                defenses,
+                factors,
+                mana_conversions,
+            ] = lists.map(some);
             WeaponRecord {
                 damages,
                 variances,
                 attacks,
                 defenses,
                 factors,
+                mana_conversions,
                 faster,
             }
         });
@@ -1039,19 +1069,19 @@ const NOTHING: u32 = 0;
 ///
 /// Of 2,875 captured pieces of armor, 84 were Studded Leather Girths, 81 Chainmail Leggings, 78 Chainmail
 /// Girths, 77 Steel Toed Boots and 70 Chainmail Breastplates. Of 2,849 weapons, 114 were Light
-/// Crossbows, 25 Spine Glaives and 23 War Axes, and of 1,124 clothes, 103 Cloth Gloves, 54 Shoes and
+/// Crossbows, 55 Staffs, 25 Spine Glaives and 23 War Axes, and of 1,124 clothes, 103 Cloth Gloves, 54 Shoes and
 /// 51 Doublets. Plain and magic ones count here, as they're of the same classes. The Glaives and axes are
 /// few, so their real chances can easily be a fifth more or less.
 ///
 /// TODO: The draughts, the tincture and seven kinds of food have no definition yet, and neither
-/// have the other plain items: those are `NOTHING`. So are Staffs, 55 of the weapons: the one that the
-/// server has is a Staff of Frost, whose spells belong to the class rather than to the single item.
-const ITEMS: [(u32, u32, f32); 42] = [
+/// have the other plain items: those are `NOTHING`.
+const ITEMS: [(u32, u32, f32); 43] = [
     (GEMS, NOTHING, 1.0),
     (JEWELRY, NOTHING, 1.0),
     (TABLEWARE, NOTHING, 1.0),
-    (WEAPONS, NOTHING, 0.94314),
+    (WEAPONS, NOTHING, 0.92384),
     (WEAPONS, LIGHT_CROSSBOW, 0.04001),
+    (WEAPONS, STAFF, 0.0193),
     (WEAPONS, WAR_AXE, 0.00807),
     (WEAPONS, SPINE_GLAIVE, 0.00878),
     (ARMOR, NOTHING, 0.86435),
@@ -1185,7 +1215,7 @@ const DETAIL_COLUMNS: [(&str, Column); 8] = [
 ];
 
 /// The columns of `treasure_weapons`, apart from `temporary`. A list that isn't needed is empty.
-const WEAPON_COLUMNS: [(&str, Column); 8] = [
+const WEAPON_COLUMNS: [(&str, Column); 9] = [
     ("tier", Column::Number(1, 8)),
     ("item", ANY),
     ("damages", Column::Text),
@@ -1193,6 +1223,7 @@ const WEAPON_COLUMNS: [(&str, Column); 8] = [
     ("attacks", Column::Text),
     ("defenses", Column::Text),
     ("factors", Column::Text),
+    ("mana_conversions", Column::Text),
     ("faster", Column::Number(0, 1)),
 ];
 
@@ -1292,16 +1323,24 @@ pub fn list_details(prefix: Option<&str>) -> String {
         )
     };
     let [workmanships, materials, armors] = ["d.workmanships", "d.materials", "d.armors"].map(list);
-    let [damages, variances, attacks, defenses, factors] = [
+    let [
+        damages,
+        variances,
+        attacks,
+        defenses,
+        factors,
+        mana_conversions,
+    ] = [
         "w.damages",
         "w.variances",
         "w.attacks",
         "w.defenses",
         "w.factors",
+        "w.mana_conversions",
     ]
     .map(list);
     let weapon = format!(
-        "json(CASE WHEN w.item IS NULL THEN 'null' ELSE json_object('damages', {damages}, 'variances', {variances}, 'attacks', {attacks}, 'defenses', {defenses}, 'factors', {factors}, 'faster', w.faster) END)"
+        "json(CASE WHEN w.item IS NULL THEN 'null' ELSE json_object('damages', {damages}, 'variances', {variances}, 'attacks', {attacks}, 'defenses', {defenses}, 'factors', {factors}, 'mana_conversions', {mana_conversions}, 'faster', w.faster) END)"
     );
     format!(
         "SELECT json_object('tier', d.tier, 'item', d.item, 'workmanships', {workmanships}, 'materials', {materials}, 'colors', json(CASE d.colors WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('material', r.material, 'palette', r.palette, 'chance', r.chance)) FROM (SELECT c.* FROM {colors} c WHERE c.list = d.colors ORDER BY c.material, c.palette) r) END), 'armors', {armors}, 'worth', d.worth, 'lighter', d.lighter, 'weapon', {weapon}) AS details FROM {details} d LEFT JOIN {weapons} w ON w.tier = d.tier AND w.item = d.item ORDER BY d.tier, d.item"
@@ -1536,6 +1575,34 @@ mod tests {
         assert_eq!(rolled(&crossbow, &none, &[0.0; 7]), first);
     }
 
+    /// The rolls are for the workmanship, the material, both bonuses and the value. The numbers of the
+    /// plain ones in the captures are all within these.
+    #[test]
+    fn a_staff_is_different_each_time() {
+        let staff = known_details(STAFF);
+        let first = Values {
+            // 133.3, and 0.7 x (66.7 + 3 x 0.5 + 40) x 10/9, rounded up
+            value: Some(218),
+            melee_defense: Some(0),
+            mana_conversion: Some(0),
+            material: Some(MaterialType::Brass as u32),
+            workmanship: Some(1),
+            ..Values::default()
+        };
+        let none = ClothingTables::new();
+        assert_eq!(rolled(&staff, &none, &[0.0; 5]), first);
+        let last = Values {
+            // 133.3, and 1.25 x (66.7 + 3 + 40) x 14/9, rounded up
+            value: Some(347),
+            melee_defense: Some(5),
+            mana_conversion: Some(2),
+            material: Some(MaterialType::Steel as u32),
+            workmanship: Some(5),
+            ..Values::default()
+        };
+        assert_eq!(rolled(&staff, &none, &[LAST; 5]), last);
+    }
+
     /// The rolls are for the workmanship, the material, the armor level twice, whether it's lighter and by
     /// how much, and the value.
     #[test]
@@ -1682,6 +1749,7 @@ mod tests {
             (ARMOR, CHAINMAIL_GIRTH, 78.0 / 2875.0),
             (ARMOR, STEEL_TOED_BOOTS, 77.0 / 2875.0),
             (WEAPONS, LIGHT_CROSSBOW, 114.0 / 2849.0),
+            (WEAPONS, STAFF, 55.0 / 2849.0),
             (WEAPONS, SPINE_GLAIVE, 25.0 / 2849.0),
             (WEAPONS, WAR_AXE, 23.0 / 2849.0),
             (CLOTHING, CLOTH_GLOVES, 103.0 / 1124.0),
@@ -1739,13 +1807,14 @@ mod tests {
             assert_eq!(details, None, "change {i}");
         }
         let axe = known_details(WAR_AXE);
-        let changes: [fn(&mut WeaponRecord); 7] = [
+        let changes: [fn(&mut WeaponRecord); 8] = [
             |it| it.damages.as_mut().unwrap().clear(),
             |it| it.damages.as_mut().unwrap()[0].result = MAX_DAMAGE + 1,
             |it| it.variances.as_mut().unwrap()[0].result = 101,
             |it| it.attacks.as_mut().unwrap()[0].result = MAX_BONUS + 1,
             |it| it.defenses.as_mut().unwrap()[0].chance = 0.9,
             |it| it.factors = Some(vec![]),
+            |it| it.mana_conversions = Some(list(WAND_CONVERSION)), // Only for wands
             |it| it.faster = 2,
         ];
         for (i, change) in changes.into_iter().enumerate() {
@@ -1761,6 +1830,17 @@ mod tests {
             silk.materials[0].result = MaterialType::Silk as u32;
             let details = silk.details(&known[&class], &ClothingTables::new());
             assert_eq!(details.is_some(), is_known, "{class}");
+        }
+        let staff = known_details(STAFF);
+        let changes: [fn(&mut WeaponRecord); 2] = [
+            |it| it.mana_conversions.as_mut().unwrap()[0].result = MAX_BONUS + 1,
+            |it| it.faster = 1, // It has no speed
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut bad = staff.clone();
+            change(bad.weapon.as_mut().unwrap());
+            let details = bad.details(&known[&STAFF], &ClothingTables::new());
+            assert_eq!(details, None, "change {i}");
         }
         // Armor is no weapon.
         let details = axe.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());

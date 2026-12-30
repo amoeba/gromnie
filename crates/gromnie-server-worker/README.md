@@ -255,7 +255,7 @@ Wands and orbs:
 
 - Hieromancer's Orb (9064)
 - Searing Orb (27881)
-- Staff (2547), a wand with a spell of its own
+- Staff (2547) (monsters can leave it), a wand that can have spells of its own
 
 What spells need:
 
@@ -410,6 +410,16 @@ whole numbers. Weapons can also have `weapon_time`, and `damage_variance` and `d
 `damage_factor=220` is 2.2. `material` is retail's number for it, such as 57 for brass. `mana` is how much
 mana it has left, if its definition has a `max_mana`: without it, the item has
 as much as a new one.
+Single items can also have magic of their own, with or without any in their definition: `own_spells` is
+the numbers of the spells that work while someone wears or holds it, with spaces between them, `spellcraft` and
+`difficulty` are how strong they are and how much Arcane Lore they need, `magic_skill` and
+`magic_skill_level` the other skill that they need, `max_mana` is how much mana the item can have,
+and `mana_time` how many seconds they take to use up a point of it, rounded up to a multiple of 5 as in retail if it's more than that. Wands can have a `spell` that whoever holds them casts with
+them, and `mana_conversion` in percent. The spell only works if the class has a `gesture` in `item_definitions`, and of the
+wands that come with the server, only the Staff has one. `description` is the text that players read about the item, which can't have a semicolon. The
+Staff of Frost is the Staff (2547) with
+`value=1398;melee_defense=4;mana_conversion=1;spell=28;spellcraft=103;difficulty=103;max_mana=521;mana_time=40;own_spells=1477 558 3254;description=Staff of Frost`.
+For the native server, `give-item` takes that after `--values`.
 `since` is how many seconds the character had been played when it had that much. Only items that
 someone wears have that, while their spells use mana, so to change the mana of such an item, have
 the character take it off first.
@@ -580,8 +590,9 @@ makes no sense, there's nothing instead of the item, and the server logs its tie
 (`UNUSABLE_TREASURE_ITEM`).
 `treasure_weapons` has what else is different about a weapon, for the same `tier` and `item`. The other columns
 but `faster` each name a list in `treasure_chances`, or are empty for what's always as usual: `damages` for the most damage,
-`variances` for its variance in hundredths, `attacks` and `defenses` for the two bonuses in percent, and
-`factors` for the damage modifier of a bow or crossbow, also in hundredths. If `faster` is 1, half of them are
+`variances` for its variance in hundredths, `attacks` and `defenses` for the two bonuses in percent,
+`factors` for the damage modifier of a bow or crossbow, also in hundredths, and `mana_conversions` for the bonus
+of a wand in percent. If `faster` is 1, half of them are
 2.5 to 7.5% faster than usual. For weapons, and for anything else without `armors`, `worth` is the usual value of
 the class, and the workmanship and material change the value too. So these can only be of brass, bronze, copper, gold,
 iron, silver, steel, pine, oak, mahogany, linen or wool.

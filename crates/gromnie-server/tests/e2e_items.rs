@@ -98,11 +98,22 @@ async fn a_player_gets_what_the_operator_gave_them() {
     let (worked, said) = give(&server, &["ari", "apple", "12"]);
     assert!(worked, "{said}");
 
+    let (worked, said) = give(&server, &["Ari", "staff", "--values", "spell=frost"]);
+    assert!(!worked && said.contains("make no sense"), "{said}");
+    let (worked, said) = give(&server, &["Ari", "apple", "--values", "value=3"]);
+    assert!(!worked && said.contains("stacks"), "{said}");
+    // The Staff of Frost, as in the README of the worker
+    let values = "value=1398;melee_defense=4;mana_conversion=1;spell=28;spellcraft=103;difficulty=103;max_mana=521;mana_time=40;own_spells=1477 558 3254;description=Staff of Frost";
+    let (worked, said) = give(&server, &["Ari", "staff", "--values", values]);
+    assert!(worked, "{said}");
+    let readme = include_str!("../../gromnie-server-worker/README.md");
+    assert!(readme.contains(values));
+
     let client = log_in(&server).await;
-    let items = enter(&client, "Ari", FIRST_ITEMS.len() + 7).await;
+    let items = enter(&client, "Ari", FIRST_ITEMS.len() + 8).await;
     let mut expected = FIRST_ITEMS.to_vec();
     expected.extend([("Sack", 1); 6]);
-    expected.push(("Apple", 12));
+    expected.extend([("Apple", 12), ("Staff", 1)]);
     let expected = expected.into_iter();
     let expected: Vec<_> = expected
         .map(|(name, amount)| (name.to_string(), amount))

@@ -4,7 +4,9 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{MaterialType, PropertyInt, PropertyString, S2CMessage};
+use asheron_rs::enums::{
+    IconHighlight, ItemType, MaterialType, PropertyInt, PropertyString, S2CMessage, Usable,
+};
 use asheron_rs::messages::s2c::ItemCreateObject;
 use common::examining::*;
 use common::items::*;
@@ -75,4 +77,33 @@ async fn players_see_a_weapons_own_damage() {
     assert_eq!(info.weapon_profile.unwrap().damage, 31);
     let ints = info.int_properties.unwrap().table;
     assert_eq!(ints.get(&PropertyInt::AppraisalLongDescDecoration), None);
+}
+
+/// Only the single item says whether a Staff has spells. All of this is as in the captures.
+#[tokio::test]
+async fn a_staff_only_glows_if_it_has_spells() {
+    let test = Test::new().await;
+    let plain = Values {
+        value: Some(323),
+        ..Values::default()
+    };
+    let usable = Usable::from_bits_retain(0x60_0005);
+    for (values, usable, spell, effects) in [
+        (plain, Usable::SOURCE_UNUSABLE, None, None),
+        (
+            staff_of_frost(),
+            usable,
+            Some(28),
+            Some(IconHighlight::MAGICAL),
+        ),
+    ] {
+        let staff = test.fill(&[special(2547, values)]).await[0];
+        let (_, item) = play(&test, staff).await;
+        let item = item.weenie_description;
+        assert_eq!(item.name, "Staff");
+        assert_eq!(item.useability, Some(usable));
+        assert_eq!(item.target_type, Some(ItemType::CREATURE));
+        assert_eq!(item.spell_id.map(|it| it.0), spell);
+        assert_eq!(item.effects, effects);
+    }
 }

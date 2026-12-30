@@ -108,8 +108,8 @@ pub fn list_items_of(prefix: Option<&str>) -> String {
     )
 }
 
-/// Parameters: the character's name, in any case, the class, the amount, and
-/// whether it takes the place of a pack. Returns the item's `id`, or nothing if there's no such
+/// Parameters: the character's name, in any case, the class, the amount, whether it takes the
+/// place of a pack, and the text of its own values or NULL. Returns the item's `id`, or nothing if there's no such
 /// character or their main pack is full. Older databases can have the same name
 /// more than once; the first of them counts.
 ///
@@ -117,7 +117,7 @@ pub fn list_items_of(prefix: Option<&str>) -> String {
 /// databases are apart.
 pub fn give_item(shard: &str, world: &str) -> String {
     format!(
-        "INSERT INTO {shard}.items (class, amount, owner) SELECT ?2, ?3, c.id FROM {shard}.characters c WHERE c.name = ?1 COLLATE NOCASE AND (SELECT COUNT(*) FROM {shard}.items WHERE owner = c.id AND container = 0 AND (class IN (SELECT class FROM {world}.item_definitions WHERE items_capacity IS NOT NULL OR behavior & {REQUIRES_PACK_SLOT})) = ?4) < CASE WHEN ?4 THEN {MAX_SIDE_PACKS} ELSE {MAX_PACK_ITEMS} END AND NOT EXISTS (SELECT 1 FROM {shard}.characters o WHERE o.name = c.name COLLATE NOCASE AND o.id < c.id) RETURNING id"
+        "INSERT INTO {shard}.items (class, amount, own_values, owner) SELECT ?2, ?3, ?5, c.id FROM {shard}.characters c WHERE c.name = ?1 COLLATE NOCASE AND (SELECT COUNT(*) FROM {shard}.items WHERE owner = c.id AND container = 0 AND (class IN (SELECT class FROM {world}.item_definitions WHERE items_capacity IS NOT NULL OR behavior & {REQUIRES_PACK_SLOT})) = ?4) < CASE WHEN ?4 THEN {MAX_SIDE_PACKS} ELSE {MAX_PACK_ITEMS} END AND NOT EXISTS (SELECT 1 FROM {shard}.characters o WHERE o.name = c.name COLLATE NOCASE AND o.id < c.id) RETURNING id"
     )
 }
 
@@ -452,7 +452,10 @@ impl Items {
         if same.count() >= max.into() {
             return Ok(GiveItem::PackFull);
         }
-        let item = NewItem::new(stack.class(), stack.amount);
+        let item = NewItem {
+            own: stack.own.clone(),
+            ..NewItem::new(stack.class(), stack.amount)
+        };
         let ids = self.add(owner, &[item])?;
         Ok(GiveItem::Given(ids[0]))
     }
