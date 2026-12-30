@@ -6,7 +6,6 @@
 use std::io::Cursor;
 use std::iter;
 use std::sync::Arc;
-use std::time::Duration;
 
 use asheron_rs::enums::{
     ChatFragmentType, ContainerProperties, GameEvent, PropertyInt, Sound, WeenieError,
@@ -19,7 +18,6 @@ use asheron_rs::types::{ItemProfile, ItemProfileTypeNeg1, ObjectId, PackableList
 use super::Connection;
 use super::items::{Load, Place, container_type, describe, total_burden};
 use super::kills::RETRY_AFTER;
-use super::waking::time_left;
 use crate::items::deals::{Exchange, NoDeal, PYREAL, Unsold};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
@@ -303,10 +301,6 @@ impl Connection {
     /// is told.
     pub(super) async fn receive_services(&mut self) -> Vec<Vec<u8>> {
         let now = (self.now_fn)();
-        // The store failed a moment ago.
-        if time_left(self.services_wait_until, now, RETRY_AFTER) > Duration::ZERO {
-            return Vec::new();
-        }
         let services = self.presence.as_ref().map(|it| it.take_services(now));
         let services = services.unwrap_or_default();
         if services.is_empty() {
@@ -330,12 +324,9 @@ impl Connection {
             } else if let Some(presence) = &self.presence {
                 // The store failed, now or for an earlier death. The player paid, so that's for
                 // later, unless they just died. The vendor goes on.
-                self.services_wait_until = (self.now_fn)() + RETRY_AFTER;
-                let waiting: Vec<_> = iter::once(service).chain(services).collect();
-                for service in &waiting {
-                    presence.end_service((self.now_fn)(), service);
-                }
-                presence.keep_services(waiting);
+                let now = (self.now_fn)();
+                let waiting = iter::once(service).chain(services).collect();
+                presence.keep_services(now, now + RETRY_AFTER, waiting);
                 break;
             }
             if let Some(presence) = &self.presence {

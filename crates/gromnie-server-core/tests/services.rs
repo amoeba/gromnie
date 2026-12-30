@@ -525,6 +525,42 @@ async fn totals_are_right_after_a_gift_and_a_service() {
     assert_eq!(burdens, [&Told::Burden(150)]);
 }
 
+/// Whoever dies loses the service that waits, and doesn't wait for the next one because of it.
+#[tokio::test]
+async fn a_lost_service_does_not_delay_the_next_one() {
+    let (test, mut ari) = enter(&[ARMOR], 1350).await;
+    // They die after 15 seconds, just after the spell works.
+    ari.send(action(GameAction::CharacterSuicide, &[])).await;
+    let start = test.server.now();
+    pass(&test, 12_000, [&mut ari]).await;
+    ari.send(buy(&[EVAPORATE_ID])).await;
+    test.store.failing_stats.store(true, Ordering::Relaxed);
+    let [own] = pass(&test, 2900, [&mut ari]).await;
+    assert!(without_times(&own).contains(&Stands), "{own:?}");
+    assert_eq!(left(&test).await, [ARMOR]);
+    test.store.failing_stats.store(false, Ordering::Relaxed);
+    let mut has_died = false;
+    while test.server.now() < start + 16.5 {
+        test.server.wait_millis(100);
+        test.server.world.expire(test.server.now());
+        let mut received = ari.pushed();
+        received.extend(ari.woken().await);
+        let died = S2CMessage::CombatHandlePlayerDeathEvent as u32;
+        has_died |= received.iter().any(|(opcode, _)| *opcode == died);
+    }
+    assert!(has_died);
+    ari.send(loaded()).await;
+    test.give(PYREAL, 1350).await;
+    ari.pushed();
+    let received = ari.send(buy(&[EVAPORATE_ID])).await;
+    assert_eq!(events(&received, USED).len(), 1);
+    // The store would be asked again after 19.7 seconds.
+    let [own] = pass(&test, 2800, [&mut ari]).await;
+    let shows = Shows(test.ari, DISPEL_ALL, 0.0);
+    let shown = own.iter().filter(|(_, it)| *it == shows);
+    assert_eq!(shown.count(), 1, "{own:?}");
+}
+
 /// The connection already waits because of the first one, but the vendor doesn't.
 #[tokio::test]
 async fn services_that_cannot_be_stored_do_not_hold_up_the_vendor() {

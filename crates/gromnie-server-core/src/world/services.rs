@@ -65,6 +65,8 @@ pub(crate) struct Service {
     vendor: u32,
     /// When it landed, which tells it from the vendor's other spells.
     at: f64,
+    /// Not before then, if it couldn't be stored.
+    waits_until: f64,
     /// The name of the vendor
     pub(crate) by: String,
     pub(crate) spell: SpellRecord,
@@ -183,6 +185,7 @@ impl State {
             session.services.push(Service {
                 vendor,
                 at,
+                waits_until: at,
                 by: npc.name.clone(),
                 spell: order.spell,
             });
@@ -231,7 +234,10 @@ impl State {
 impl Presence {
     /// The player paid this vendor for these spells.
     pub(crate) fn order_services(&self, now: f64, npc: &Arc<Npc>, spells: Vec<SpellRecord>) {
-        let Some(mut state) = self.world().filter(|_| !spells.is_empty()) else {
+        if spells.is_empty() {
+            return;
+        }
+        let Some(mut state) = self.world() else {
             return;
         };
         // So that it isn't too late for what was due before.
@@ -247,41 +253,59 @@ impl Presence {
         state.go_on_with_vendor(npc.id, now);
     }
 
-    /// How many seconds it is until a spell that the player paid for works. 0 if one did already.
+    /// How many seconds it is until a spell that the player paid for works. 0 if one did already,
+    /// unless it has to wait.
     pub(crate) fn next_service(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
-        if !state.sessions.get(&self.character)?.services.is_empty() {
-            return Some(0.0);
+        let left = |at| if is_due(at, now) { 0.0 } else { at - now };
+        if let Some(first) = state.sessions.get(&self.character)?.services.first() {
+            return Some(left(first.waits_until));
         }
         let servers = state.services.0.values();
         let times = servers.filter_map(|server| match server.stage {
-            Stage::Casting(at) if server.orders.front()?.buyer == self.character => {
-                Some(if is_due(at, now) { 0.0 } else { at - now })
-            }
+            Stage::Casting(at) if server.orders.front()?.buyer == self.character => Some(left(at)),
             _ => None,
         });
         times.min_by(f64::total_cmp)
     }
 
-    /// The spells of vendors that reached the player since the last time. After storing what
-    /// they do, call `end_service` for each.
+    /// The spells of vendors that reached the player since the last time. If the first one has to
+    /// wait, so do the others. After storing what they do, call `end_service` for each.
     pub(crate) fn take_services(&self, now: f64) -> Vec<Service> {
         let Some(mut state) = self.world() else {
             return Vec::new();
         };
         state.go_on_with_services(now);
         let session = state.sessions.get_mut(&self.character);
-        session.map_or_else(Vec::new, |it| std::mem::take(&mut it.services))
+        let services = session.map(|it| &mut it.services);
+        let is_time = |it: &&mut Vec<Service>| {
+            it.first()
+                .is_some_and(|first| is_due(first.waits_until, now))
+        };
+        services
+            .filter(is_time)
+            .map_or_else(Vec::new, std::mem::take)
     }
 
-    /// These couldn't be stored, so they're for later, before all that come after them. Not if the
-    /// player died meanwhile.
-    pub(crate) fn keep_services(&self, services: Vec<Service>) {
-        if let Some(mut state) = self.world()
-            && let Some(session) = state.sessions.get_mut(&self.character)
-            && !session.is_falling()
-        {
-            session.services.splice(0..0, services);
+    /// These couldn't be stored, so they wait until then, and so do all that come after them. Not
+    /// if the player died meanwhile. The vendors go on in any case.
+    pub(crate) fn keep_services(&self, now: f64, until: f64, mut services: Vec<Service>) {
+        let Some(mut state) = self.world() else {
+            return;
+        };
+        let Some(session) = state.sessions.get_mut(&self.character) else {
+            return;
+        };
+        for service in &mut services {
+            service.waits_until = until;
+        }
+        // Those that landed while the store still worked on these
+        services.append(&mut session.services);
+        if !session.is_falling() {
+            session.services.clone_from(&services);
+        }
+        for service in &services {
+            state.finish_service(now, service);
         }
     }
 
@@ -460,14 +484,33 @@ mod tests {
         };
         let taken = player.take_services(now);
         assert_eq!(taken.len(), 1);
-        player.keep_services(taken.clone());
+        player.keep_services(now, now + 5.0, taken.clone());
         assert_eq!(world.lock().sessions[&1].services.len(), 1);
         assert!(world.lock().hurt_player(now, 1, 100_000, &blow).is_fatal);
         assert!(world.lock().sessions[&1].services.is_empty());
         // The vendor goes on.
         assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
         // It's too late to keep them now.
-        player.keep_services(taken);
+        player.keep_services(now, now + 5.0, taken);
         assert!(world.lock().sessions[&1].services.is_empty());
+    }
+
+    /// The second one can land while the store still works on the first one, and then fails.
+    #[test]
+    fn a_vendor_does_not_wait_for_a_spell_behind_one_that_waits() {
+        let world = Arc::new(World::new());
+        let vendor = vendor();
+        let player = enter(&world, 1);
+        player.order_services(0.0, &vendor, vec![SpellRecord::default(); 2]);
+        let landed = |stage: &Stage| matches!(stage, Stage::Landed(..));
+        let now = wait_for(&world, &vendor, 0.0, landed);
+        let first = player.take_services(now);
+        let now = wait_for(&world, &vendor, now, |it| matches!(it, Stage::Casting(_)));
+        let now = wait_for(&world, &vendor, now, landed);
+        player.keep_services(now, now + 5.0, first);
+        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
+        assert_eq!(player.next_service(now), Some(5.0));
+        assert!(player.take_services(now + 4.9).is_empty());
+        assert_eq!(player.take_services(now + 5.0).len(), 2);
     }
 }
