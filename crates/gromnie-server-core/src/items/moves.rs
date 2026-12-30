@@ -170,6 +170,29 @@ impl Move {
         }
     }
 
+    /// Have a container that isn't a character's hold these new items too, in front of what
+    /// it had `before`, as in the captures of retail's chests. All of that is in its main
+    /// pack. The container makes this move.
+    pub fn fill_up(before: Vec<ItemRecord>, items: &[NewItem]) -> Self {
+        let mut planned = Self::fill(Vec::new(), items);
+        let mut left: Vec<_> = before.iter().collect();
+        left.sort_by_key(|it| (it.place, it.id));
+        let behind = (planned.changed.len() as u32..).zip(left);
+        let behind = behind.map(|(place, old)| ChangedItem {
+            id: Some(old.id),
+            class: old.class,
+            amount: old.amount,
+            container: old.container,
+            place,
+            theirs: false,
+            uses: old.uses,
+            own: old.own.clone(),
+        });
+        planned.changed.extend(behind);
+        planned.before = before;
+        planned
+    }
+
     /// The stamp that comes with it.
     pub fn stamp(&self) -> Option<&StampChange> {
         self.stamp.as_ref()
@@ -1356,6 +1379,31 @@ mod tests {
         let clear = Move::fill(items.list(CHEST), &[]);
         assert!(items.change(CHEST, &clear).unwrap().is_some());
         assert_eq!(listed(&items, CHEST), []);
+    }
+
+    #[test]
+    fn a_container_can_get_more_in_front_of_what_it_has() {
+        let mut items = filled(&[(APPLE, 5), (DAGGER, 1)]);
+        let before = items.list(CHEST);
+        let new = [NewItem::new(BREAD, 2), NewItem::new(APPLE, 1)];
+        let more = Move::fill_up(before.clone(), &new);
+        assert!(items.change(CHEST, &more).unwrap().is_some());
+        // Only once
+        assert_eq!(items.change(CHEST, &more).unwrap(), None);
+        let mut inside = items.list(CHEST);
+        inside.sort_by_key(|it| it.place);
+        let classes = inside.iter().map(|it| (it.class, it.amount));
+        assert!(classes.eq([(BREAD, 2), (APPLE, 1), (APPLE, 5), (DAGGER, 1)]));
+        let kept = inside[2..].iter().map(|it| it.id);
+        assert!(kept.eq(before.iter().map(|it| it.id)));
+
+        // Everything keeps its order the next time, too.
+        let more = Move::fill_up(items.list(CHEST), &new);
+        assert!(items.change(CHEST, &more).unwrap().is_some());
+        let mut then = items.list(CHEST);
+        then.sort_by_key(|it| it.place);
+        let kept = then[2..].iter().map(|it| it.id);
+        assert!(kept.eq(inside.iter().map(|it| it.id)));
     }
 
     #[test]

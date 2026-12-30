@@ -1119,7 +1119,7 @@ impl Connection {
         if let Some(presence) = &mut self.presence {
             presence.let_go(&after);
             if let Some((id, items)) = inventory.elsewhere_after(planned, &moved.new_ids) {
-                presence.has_changed(id, items);
+                presence.has_changed((self.now_fn)(), id, items);
             }
         }
         if let (Some(turn), Some(spot)) = (turn, planned.spot) {

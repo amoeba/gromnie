@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use gromnie_server_core::fixtures::{FixtureRecord, temporary};
+use gromnie_server_core::monsters;
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
+use gromnie_server_core::treasure::TreasureRecord;
 use gromnie_server_storage::SqliteStore;
 use rusqlite::Connection;
 
@@ -75,6 +77,36 @@ async fn the_operator_can_change_what_houses_cost() {
     assert_eq!(found, expected);
 }
 
+#[tokio::test]
+async fn the_operator_can_change_how_a_chest_fills_up() {
+    let dir = TempDir::new("refills");
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch("UPDATE chest_refills SET treasure = 465, every = 60, temporary = 0;")
+        .unwrap();
+    drop(world);
+    let monsters = monsters::temporary();
+    let golem = monsters.iter().find(|it| it.treasure == 465).unwrap();
+    let mut expected = temporary();
+    let mut refills = expected.iter_mut().filter_map(|it| it.refill.as_mut());
+    let refill = refills.next().unwrap();
+    assert_eq!(refills.next(), None);
+    assert_ne!(refill.mundane, golem.mundane);
+    (refill.treasure, refill.every) = (465, 60);
+    refill.mundane = golem.mundane.clone();
+    refill.plain = golem.plain.clone();
+    assert_eq!(fixtures(&dir.open()).await, expected);
+
+    // The server leaves out a chest whose treasure it doesn't know.
+    let world = dir.world();
+    let unknown = "UPDATE chest_refills SET treasure = 9";
+    assert_eq!(world.execute(unknown, []).unwrap(), 1);
+    let found = fixtures(&dir.open()).await;
+    let refill = found.iter().find_map(|it| it.refill.as_ref()).unwrap();
+    assert_eq!(refill.mundane, TreasureRecord::default());
+}
+
 #[test]
 fn the_database_refuses_what_a_server_could_not_read() {
     let dir = TempDir::new("checks");
@@ -90,6 +122,8 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE houses SET number = 'one'",
         "UPDATE chests SET lock = ''",
         "UPDATE chest_contents SET amount = 0",
+        "UPDATE chest_refills SET treasure = 0",
+        "UPDATE chest_refills SET every = 0",
     ] {
         assert!(world.execute(change, []).is_err(), "{change}");
     }
@@ -109,6 +143,7 @@ fn the_schema_only_writes_what_is_missing_or_outdated() {
         "UPDATE fixture_definitions SET name = 'Old' WHERE class = 12601",
         "UPDATE house_costs SET amount = 1 WHERE rent = 1",
         "UPDATE chest_contents SET amount = 5 WHERE item = 4616",
+        "UPDATE chest_refills SET every = 60",
     ] {
         assert_eq!(world.execute(outdate, []).unwrap(), 1);
         assert_eq!(changed(), 1);

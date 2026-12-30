@@ -510,12 +510,13 @@ impl Connection {
         Some([resistance, chance])
     }
 
-    /// How much what's in it weighs, if it's the chest of a house. What's left in one that
-    /// nobody owns is lost.
+    /// How much what's in it weighs, if that's only in the store. What's left in the chest of
+    /// a house that nobody owns is lost.
     async fn weigh_contents(&self, fixture: &Fixture, tenancy: &Tenancy) -> u32 {
-        let is_chest = matches!(fixture.kind, Kind::Chest(Chest::Storage { .. }));
-        if !is_chest || tenancy.home.is_none() {
-            return 0;
+        match fixture.kind {
+            Kind::Chest(Chest::Refilling(_)) => {}
+            Kind::Chest(Chest::Storage { .. }) if tenancy.home.is_some() => {}
+            _ => return 0,
         }
         self.weigh_stored(fixture.id).await
     }

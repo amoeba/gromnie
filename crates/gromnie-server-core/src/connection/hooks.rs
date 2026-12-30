@@ -291,7 +291,9 @@ mod tests {
     fn hook(id: u32) -> Fixture {
         let mut fixtures = temporary().into_iter();
         let fixture = fixtures.find(|it| it.id == id).unwrap();
-        fixture.fixture(&Default::default()).unwrap()
+        fixture
+            .fixture(&Default::default(), &Default::default())
+            .unwrap()
     }
 
     /// Each server counts how often it changed an object, so those numbers are made the

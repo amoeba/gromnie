@@ -11,7 +11,6 @@ use asheron_rs::types::ObjectId;
 
 use super::Connection;
 use super::items::parse;
-use crate::items::Move;
 use crate::items::moves::Inventory;
 use crate::protocol;
 use crate::world::containers::{Opening, Reached};
@@ -92,14 +91,13 @@ impl Connection {
 
     /// What's in a container, or `None` if the store failed.
     async fn load_container(&self, id: u32) -> Option<Inventory> {
-        if let Some(items) = self.world.unstored(id) {
+        if let Some(filling) = self.world.unstored((self.now_fn)(), id) {
             let result = async {
                 // Something can be left of an earlier container with the same ID.
                 let before = self.store.list_items(id).await?;
-                if before.is_empty() && items.is_empty() {
+                let Some(planned) = filling.plan(before) else {
                     return Ok(true);
-                }
-                let planned = Move::fill(before, &items);
+                };
                 let moved = self.store.move_items(id, &planned).await?;
                 Ok::<_, crate::store::StoreError>(moved.is_some())
             };
@@ -151,8 +149,9 @@ impl Connection {
             outputs.extend(self.build_contents(pack, &inside));
             items.extend(inside);
         }
+        let now = (self.now_fn)();
         if let Some(presence) = &mut self.presence {
-            presence.look_into(id, items.clone());
+            presence.look_into(now, id, items.clone());
         }
         // A chest opens before the client is told more about that.
         outputs.extend(self.drain_mailbox());

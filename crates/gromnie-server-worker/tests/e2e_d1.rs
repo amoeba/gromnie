@@ -1783,6 +1783,93 @@ async fn worker_d1_shows_fixtures() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// A chest gets more in one transaction, in front of what's left in it.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_fills_a_chest_up_again() {
+    require_worker();
+
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-refills",
+        std::process::id()
+    ));
+    let start = |label| {
+        let (udp, http) = (free_udp_port(), free_http_port());
+        let mut worker = WorkerGuard::new("refills", udp, http, &persist, label);
+        assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+        (worker, udp)
+    };
+    let (worker, port) = start("new");
+    let player = enter(port, "ari", "Ari").await;
+    let file = shard_file(&persist).expect("a shard database");
+    wait_for_placed_items(&file).await;
+    drop((player, worker));
+
+    // The operator moves the chest to where they are. It always gets two peas, every second.
+    let fixtures = fixtures::temporary();
+    let chest = fixtures.iter().find(|it| it.refill.is_some()).unwrap().id;
+    let world = file_with(&persist, "fixture_placements").expect("a world database");
+    let world = rusqlite::Connection::open(&world).unwrap();
+    let sql = "UPDATE fixture_placements SET cell = 0xA9B40019, x = 86.0, y = 7.1, z = 94.005, temporary = 0 WHERE id = ?1";
+    assert_eq!(world.execute(sql, [chest]), Ok(1));
+    world
+        .execute_batch(
+            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds, plain_amounts, plain_kinds) VALUES (9, 1, 'two', 'peas', 'none', 'plain 8');
+             INSERT INTO treasure_chances (list, result, chance) VALUES ('two', 2, 1.0), ('peas', 14, 1.0);
+             UPDATE chest_refills SET treasure = 9, every = 1, temporary = 0;",
+        )
+        .unwrap();
+    drop(world);
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let sql = "SELECT DISTINCT owner FROM items WHERE owner <> 1";
+    let owner: u32 = shard.query_row(sql, [], |row| row.get(0)).unwrap();
+    let inside = || {
+        let sql = "SELECT id, class FROM items WHERE owner = ?1 ORDER BY place, id";
+        let mut stmt = shard.prepare(sql).unwrap();
+        let rows = stmt.query_map([chest], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap()
+            .collect::<Result<Vec<(u32, u32)>, _>>()
+            .unwrap()
+    };
+
+    let (worker, port) = start("again");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    let use_it = words(&[0, GameAction::InventoryUseEvent as u32, chest]);
+    let holds = |count| words(&[GameEvent::ItemOnViewContents as u32, chest, count]);
+    client.send(0xF7B1, &use_it);
+    client.wait_for(&holds(2));
+    let first = inside();
+    let [(taken, 8329), (left, 8329)] = first[..] else {
+        panic!("{first:?}");
+    };
+    let put = GameAction::InventoryPutItemInContainer as u32;
+    client.send(0xF7B1, &words(&[0, put, taken, owner, 0]));
+    let told = [GameEvent::ItemServerSaysContainId as u32, taken, owner];
+    client.wait_for(&words(&told));
+    assert_eq!(inside(), [(left, 8329)]);
+    let closes = GameEvent::ItemStopViewingObjectContents as u32;
+    client.send(0xF7B1, &use_it);
+    client.wait_for(&words(&[closes, chest]));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    client.send(0xF7B1, &use_it);
+    client.wait_for(&holds(3));
+    let then = inside();
+    assert_eq!(then.len(), 3);
+    assert_eq!(then[2], (left, 8329));
+    drop((client, worker));
+
+    // It keeps all of that after a restart.
+    let (worker, port) = start("restarted");
+    let client = SkillClient::connect_as(port, "ari");
+    client.enter_as("ari", owner);
+    client.send(0xF7B1, &use_it);
+    client.wait_for(&holds(3));
+    assert_eq!(inside(), then);
+    drop((client, worker, shard));
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// Paying and getting the house is one transaction, and giving it up another.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]

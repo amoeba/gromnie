@@ -572,7 +572,7 @@ mod tests {
             container: 0,
             place: 0,
         };
-        player.look_into(corpse, vec![apple]);
+        player.look_into(0.0, corpse, vec![apple]);
         let reached = Reached {
             container: corpse,
             room: None,

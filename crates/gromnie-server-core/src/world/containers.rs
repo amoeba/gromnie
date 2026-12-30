@@ -19,7 +19,7 @@ use super::ground::OutOfReach;
 use super::{Presence, State};
 use crate::chests::Capacity;
 use crate::hooks::{self, Hook};
-use crate::items::Item;
+use crate::items::{Item, ItemRecord, Move, NewItem};
 use crate::movement::{Position, TOUCHING};
 
 /// A container in the world, whatever it is.
@@ -64,6 +64,37 @@ impl Container {
     /// see `errands`. They may have taken a step back since.
     fn is_near(&self, here: &Position, width: f64) -> bool {
         here.can_reach(&self.position) || here.is_within(self.reach(width), &self.position)
+    }
+}
+
+/// What has to be put into a container before someone looks into it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Filling {
+    /// Exactly this, instead of what the store has in it.
+    Instead(Vec<NewItem>),
+    /// This, if the store has nothing in it.
+    IfEmpty(Vec<NewItem>),
+    /// This too, as far as there's room.
+    More(Vec<NewItem>, Capacity),
+}
+
+impl Filling {
+    /// The move that does it, or `None` if there's nothing to do. The store has what's
+    /// `before` in it.
+    pub(crate) fn plan(self, before: Vec<ItemRecord>) -> Option<Move> {
+        let items = match self {
+            Self::Instead(items) => {
+                let is_same = before.is_empty() && items.is_empty();
+                return (!is_same).then(|| Move::fill(before, &items));
+            }
+            Self::IfEmpty(items) if before.is_empty() => items,
+            Self::IfEmpty(_) => return None,
+            Self::More(mut items, capacity) => {
+                items.truncate(usize::from(capacity.items).saturating_sub(before.len()));
+                items
+            }
+        };
+        (!items.is_empty()).then(|| Move::fill_up(before, &items))
     }
 }
 
@@ -355,13 +386,16 @@ impl Presence {
     }
 
     /// The client is told that this is in the container which the player opened.
-    pub(crate) fn look_into(&mut self, container: u32, items: Vec<Item>) {
+    pub(crate) fn look_into(&mut self, now: f64, container: u32, items: Vec<Item>) {
         let viewer = (self.character, self.token);
         let is_empty = items.is_empty();
         let mut state = self.world.lock();
         if state.opened.is_by(container, viewer) {
             state.opened.shows(container, viewer, is_empty);
             state.chest_opened(container);
+            if is_empty {
+                state.chests.has_less(now, container);
+            }
             state.corpses.has(container, &items);
             state.hang(container, items.first());
         }
@@ -412,11 +446,12 @@ impl Presence {
 
     /// The player took something out of a container, or put something in. It has `items`
     /// now.
-    pub(crate) fn has_changed(&mut self, container: u32, items: Vec<Item>) {
+    pub(crate) fn has_changed(&mut self, now: f64, container: u32, items: Vec<Item>) {
         // Even if they closed it since then
         let mut state = self.world.lock();
         state.hang(container, items.first());
         state.corpses.has(container, &items);
+        state.chests.has_less(now, container);
         drop(state);
         let contents = self.contents.as_mut();
         let Some(contents) = contents.filter(|it| it.container == container) else {

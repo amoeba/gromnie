@@ -1950,6 +1950,15 @@ async fn containers_are_filled_and_looted() {
         let amounts: Vec<_> = left.iter().map(|item| (item.id, item.amount)).collect();
         assert_eq!(amounts, [(first, 3), (second, 5)]);
 
+        // More in front of that, as in chests that fill up again
+        let more = Move::fill_up(left, &[NewItem::new(DAGGER, 1), NewItem::new(APPLE, 7)]);
+        let moved = store.move_items(CHEST, &more).await.unwrap().unwrap();
+        assert_eq!(store.move_items(CHEST, &more).await.unwrap(), None);
+        let inside = inventory(&*store, CHEST).await;
+        let ids: Vec<_> = inside.contents(0).map(|item| item.id).collect();
+        assert_eq!(ids, [moved.new_ids[0], moved.new_ids[1], first, second]);
+
+        let left = store.list_items(CHEST).await.unwrap();
         let clear = Move::fill(left, &[]);
         assert!(store.move_items(CHEST, &clear).await.unwrap().is_some());
         assert_eq!(store.list_items(CHEST).await.unwrap(), []);
