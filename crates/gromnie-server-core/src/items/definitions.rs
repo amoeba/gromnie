@@ -770,8 +770,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
         target_kind: Some((ItemType::FOOD | ItemType::CRAFT_COOKING_BASE).bits()),
         ..food(class, name, Some(plural), icon, setup_id)
     };
-    // As in the captures, apart from how many are in a stack, that no vendor buys them, and the
-    // description of the Hennacin one, which are ACE World's.
+    // As in the captures, apart from how many are in a stack, and the description of the Hennacin
+    // one, which nobody examined there. Both are ACE World's.
     let dye_pot = |class, name: &str, plural, icon, color, plant| Definition {
         value: 100,
         burden: 150,
@@ -1424,7 +1424,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
             85,
             "dark red hennacin",
         ),
-        // Its model, and that no vendor buys it, are from ACE World.
+        // Only its model is from ACE World.
         Definition {
             plural: None,
             behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)

@@ -496,7 +496,12 @@ async fn pots_are_as_in_retail() {
         assert_eq!(item.type_.bits(), 0x40_0000);
         assert_eq!(item.useability.map(|it| it.bits()), Some(0x80008));
         assert_eq!(item.target_type.map(|it| it.bits()), Some(targets));
+        // In the captures, 62 of 62 dye pots and 47 of 47 Cooking Pots had only these numbers, and
+        // that no vendor buys them.
+        let bools = appraise(&mut ari, id).await.bool_properties.unwrap().table;
+        assert_eq!(bools, [(PropertyBool::IsSellable, false)].into());
         let seen = examine(&mut ari, id).await;
+        assert_eq!(seen.ints.len(), 2, "{seen:?}");
         assert_eq!(seen.ints[&(BURDEN as u32)], 150 * amount);
         assert_eq!(seen.ints[&(VALUE as u32)], one * amount);
         let string = |key| seen.strings.get(&(key as u32)).cloned();
