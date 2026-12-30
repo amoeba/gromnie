@@ -608,7 +608,9 @@ the same.
 #### Services of Archmage Cindrue
 
 She casts these on whoever buys them. How that goes is from 742 services in retail captures of January 2017. Of
-those, 8 were dispels, which another archmage sold. Nobody bought one from her in the captures.
+those, 8 were dispels, which another archmage sold: three times Cleanse and twice Extinguish, the same
+classes as hers, and once each Devour, Purge and Nullify, which are stronger and which she doesn't have.
+Nobody bought Evaporate, or anything of this from her. All 197 windows of hers had these three, at these prices.
 
 | Service | Price | Ends spells with a power of up to | Such as |
 | --- | --- | --- | --- |
@@ -617,7 +619,7 @@ those, 8 were dispels, which another archmage sold. Nobody bought one from her i
 | Cleanse All Magic Other (8182) | 4,050 | 135 | level III, and those of Armor Diamonds and Blackmoor's Favor |
 
 - **What ends:** all such spells of any school, helpful ones too. Vitae and the spells of worn items stay.
-  The limits are from ACE World. The captured dispels were of level VII, and ended helpful spells as well.
+  The limits are from ACE World. Only one of the 8 ended something, a Nullify, and that was a helpful spell.
 - **How it goes:** the player pays and gets no item. The vendor turns to them, if she has to, and holds out
   her arms, and 0.57 seconds later the spell works. The player reads what ended, or that the dispel
   fails, which costs as much: 7 of the 8 did. Everyone near sees her and the effect.
