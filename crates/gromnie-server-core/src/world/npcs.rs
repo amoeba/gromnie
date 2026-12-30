@@ -34,8 +34,11 @@ pub(super) const USES: (u32, f64) = (5, 1.0);
 const LINGERS: (f64, f64) = (2.0, 2.0);
 /// The longest that an NPC can take to turn, which is halfway around.
 const LONGEST_TURN: f64 = std::f64::consts::PI / TURNING_SPEED;
-/// The longest that an NPC can talk from now on. Each turn only begins after the one before, so
-/// there's never more than one left.
+/// If an NPC has more than this left to say, in seconds, the clock was set back, and it's free. Any
+/// limit frees it early after some such changes, but without one, it could be busy for as long as
+/// the clock went back. This is about 1202, which no talk reaches otherwise: a script has at most 20
+/// steps with pauses of up to 60 seconds, so 1200, and once it turns, 1142 with that. Each turn only
+/// begins after the one before, so there's never more than one left.
 pub(crate) const LONGEST_TALK: f64 = MAX_DURATION + LONGEST_TURN;
 
 /// All NPCs, by ID. They're loaded once, and don't change after that.

@@ -401,7 +401,8 @@ impl Welcome {
         }
         let sum: f64 = gestures.iter().map(|(chance, _)| chance).sum();
         let greets = greets.unwrap_or(1.0);
-        (sum <= 1.0).then_some(Self { greets, gestures })
+        // The sum is rounded.
+        (sum <= 1.0 + 1e-9).then_some(Self { greets, gestures })
     }
 
     /// Whether it turns to the player and says its greeting. `roll` is from 0 to 1, without 1.
@@ -1370,6 +1371,22 @@ mod tests {
         }
         assert_eq!(Welcome::new(&[]), Some(Welcome::default()));
         assert_eq!(Welcome::default().gesture(0.0), None);
+    }
+
+    /// Added up, these are a tiny bit more than 1.
+    #[test]
+    fn chances_that_are_rounded_can_still_be_1_together() {
+        let with = |chances: [f64; 4]| {
+            let mut emotes = vendor();
+            for (emote, chance) in emotes[1..].iter_mut().zip(chances) {
+                emote.percent = chance;
+            }
+            Welcome::new(&emotes)
+        };
+        let chances = [0.05, 0.55, 0.3, 0.1];
+        assert!(chances.iter().sum::<f64>() > 1.0);
+        assert_eq!(with(chances).unwrap().gesture(0.999), Some(Command::Nod));
+        assert_eq!(with([0.05, 0.55, 0.3, 0.1001]), None);
     }
 
     #[test]

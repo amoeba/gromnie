@@ -521,16 +521,37 @@ async fn a_vendor_makes_no_gesture_while_it_turns_to_someone_else() {
     assert!(heading.min(360.0 - heading) < 0.1, "{heading}");
 }
 
-/// The clock can be set back by nearly as long as an NPC can talk.
+/// The limit for how long an NPC can have left to talk only tells whether the clock was set back. It's
+/// the same for whoever she talks to and for all others: this is just below it.
 #[tokio::test]
 async fn an_npc_that_is_still_busy_does_not_say_the_rest_at_once() {
     let flinrala = looking_away(FLINRALA);
     let (test, mut ari) = enter(vec![flinrala.clone()]).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
     after(&test, &mut ari, use_npc(&flinrala), 1000).await;
-    // She bows in 1.09 seconds, and can talk for 1200 seconds besides the turn.
-    test.server.set_back(1200);
+    // She bows in 1.09 seconds, and speaks 1.39 seconds later.
+    test.server.set_back(1199);
     let left = ari.conn.wakes_in().unwrap().as_secs_f64();
-    assert!((left - 1201.09).abs() < 0.02, "{left}");
+    assert!((left - 1200.09).abs() < 0.02, "{left}");
+    bo.pushed();
+    assert_eq!(seen(&bo.send(use_npc(&flinrala)).await), [Done]);
+    assert_eq!(seen(&bo.pushed()), []);
+}
+
+/// It can still make a gesture.
+#[tokio::test]
+async fn a_vendor_without_a_greeting_does_not_turn() {
+    let mut renald = looking_away(RENALD);
+    renald.greeting = String::new();
+    renald.emotes.truncate(2);
+    for emote in &mut renald.emotes {
+        emote.percent = 1.0;
+    }
+    let (test, mut ari) = enter(vec![renald.clone()]).await;
+    let heard = after(&test, &mut ari, use_npc(&renald), 7000).await;
+    assert_seen(&heard, &[(0, Done), (0, Shop), (0, Makes(Command::Wave))]);
 }
 
 /// Then it always turns and speaks, and makes no gestures, as without any.
