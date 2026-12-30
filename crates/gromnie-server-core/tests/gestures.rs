@@ -427,7 +427,8 @@ async fn a_vendor_looks_at_whoever_came_last() {
     assert!(heading.min(360.0 - heading) < 0.1, "{heading}");
 }
 
-/// If it neither turns nor speaks, whoever has its attention keeps it for as long as before.
+/// If it neither turns nor speaks, whoever has its attention keeps it for as long as before. If it
+/// makes a gesture, that time starts anew.
 #[tokio::test]
 async fn a_vendor_that_ignores_someone_goes_on_looking_at_the_last_customer() {
     let renald = looking_away(RENALD);
@@ -435,7 +436,7 @@ async fn a_vendor_that_ignores_someone_goes_on_looking_at_the_last_customer() {
     let id = test.server.add("bo", "Bo").await;
     let mut bo = test.server.enter("bo", id).await;
     bo.send(loaded()).await;
-    let mut ignored = 0;
+    let mut ignored = [0; 2];
     for _ in 0..200 {
         let first = after(&test, &mut ari, use_npc(&renald), 3000).await;
         bo.pushed();
@@ -449,12 +450,14 @@ async fn a_vendor_that_ignores_someone_goes_on_looking_at_the_last_customer() {
         let back = second.iter().find(|(_, it)| matches!(it, TurnsBack(_)));
         assert_eq!(back.is_some(), has_turned(&first, test.ari));
         if let Some((back, _)) = back {
-            assert!((1060..=3340).contains(back), "{back}");
-            ignored += 1;
+            let waves = second.iter().any(|(_, it)| matches!(it, Makes(_)));
+            let expected = if waves { 1970..=4240 } else { 1060..=3340 };
+            assert!(expected.contains(back), "{back} {waves}");
+            ignored[usize::from(waves)] += 1;
         }
     }
-    // The chance is 16%.
-    assert!(ignored > 0);
+    // The chance of each is 8%.
+    assert!(ignored.iter().all(|count| *count > 0), "{ignored:?}");
 }
 
 /// It goes on to the second one from where it looks by then, and both hear it.
@@ -515,4 +518,16 @@ async fn a_vendor_makes_no_gesture_while_it_turns_to_someone_else() {
     );
     let heading = heading_for_newcomer(&test, "Cat", renald.id).await;
     assert!(heading.min(360.0 - heading) < 0.1, "{heading}");
+}
+
+/// The clock can be set back by nearly as long as an NPC can talk.
+#[tokio::test]
+async fn an_npc_that_is_still_busy_does_not_say_the_rest_at_once() {
+    let flinrala = looking_away(FLINRALA);
+    let (test, mut ari) = enter(vec![flinrala.clone()]).await;
+    after(&test, &mut ari, use_npc(&flinrala), 1000).await;
+    // She bows in 1.09 seconds, and can talk for 1200 seconds besides the turn.
+    test.server.set_back(1200);
+    let left = ari.conn.wakes_in().unwrap().as_secs_f64();
+    assert!((left - 1201.09).abs() < 0.02, "{left}");
 }

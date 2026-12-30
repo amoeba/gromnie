@@ -34,6 +34,9 @@ pub(super) const USES: (u32, f64) = (5, 1.0);
 const LINGERS: (f64, f64) = (2.0, 2.0);
 /// The longest that an NPC can take to turn, which is halfway around.
 const LONGEST_TURN: f64 = std::f64::consts::PI / TURNING_SPEED;
+/// The longest that an NPC can talk from now on. Each turn only begins after the one before, so
+/// there's never more than one left.
+pub(crate) const LONGEST_TALK: f64 = MAX_DURATION + LONGEST_TURN;
 
 /// All NPCs, by ID. They're loaded once, and don't change after that.
 ///
@@ -144,9 +147,18 @@ impl Poses {
     }
 }
 
-/// The vendors who look at a customer, and when each turns back.
+/// A vendor who looks at a customer.
+#[derive(Debug)]
+struct Attention {
+    vendor: Arc<Npc>,
+    /// When it last did something for one.
+    since: f64,
+    turns_back: f64,
+}
+
+/// The vendors who look at a customer, by their IDs.
 #[derive(Debug, Default)]
-pub(super) struct Attentive(BTreeMap<u32, (Arc<Npc>, f64)>);
+pub(super) struct Attentive(BTreeMap<u32, Attention>);
 
 impl Attentive {
     /// Something else will tell when it does.
@@ -156,7 +168,7 @@ impl Attentive {
 
     #[cfg(test)]
     pub(super) fn turns_back(&self, vendor: u32) -> Option<f64> {
-        self.0.get(&vendor).map(|(_, at)| *at)
+        self.0.get(&vendor).map(|it| it.turns_back)
     }
 }
 
@@ -332,15 +344,32 @@ impl State {
     /// customer.
     pub(super) fn turn_back_after(&mut self, npc: &Arc<Npc>, at: f64) {
         let (least, spread) = LINGERS;
-        let at = at + least + spread * roll();
-        self.attentive.0.insert(npc.id, (npc.clone(), at));
+        let attention = Attention {
+            vendor: npc.clone(),
+            since: at,
+            turns_back: at + least + spread * roll(),
+        };
+        self.attentive.0.insert(npc.id, attention);
+    }
+
+    /// A vendor just did something for a player besides turning to them. If it looks at a customer, or
+    /// does a service for one, it turns back a while after this. In the captures, there were seven
+    /// times when the last gesture before it turned back had no turn of its own. It turned back 2.06
+    /// to 3.18 seconds after that gesture six times, and once after 17.
+    fn vendor_acts(&mut self, now: f64, vendor: u32) {
+        self.speaks_during_service(vendor, now);
+        let attention = self.attentive.0.get(&vendor);
+        if let Some(attention) = attention.filter(|it| it.since < now) {
+            let npc = attention.vendor.clone();
+            self.turn_back_after(&npc, now);
+        }
     }
 
     /// Vendors who are done with their customers look again where they did at first.
     pub(super) fn turn_vendors_back(&mut self, now: f64) {
         let attentive = &mut self.attentive.0;
-        let done = attentive.extract_if(.., |_, (_, at)| is_due(*at, now));
-        let done: Vec<Arc<Npc>> = done.map(|(_, (npc, _))| npc).collect();
+        let done = attentive.extract_if(.., |_, it| is_due(it.turns_back, now));
+        let done: Vec<Arc<Npc>> = done.map(|(_, it)| it.vendor).collect();
         for npc in done {
             let (state, _) = self.npc_turns(now, &npc, npc.position);
             let turned = Fight::Turned {
@@ -356,11 +385,10 @@ impl State {
         match self.talking.get(&npc) {
             None => false,
             Some(None) => true,
-            // If the clock went back a lot, it doesn't count anymore. Each turn only begins after the
-            // one before, so there's never more than one left.
+            // If the clock went back a lot, it doesn't count anymore.
             Some(Some(until)) => {
                 let left = until - now;
-                left > 0.0 && left <= MAX_DURATION + LONGEST_TURN
+                left > 0.0 && left <= LONGEST_TALK
             }
         }
     }
@@ -444,6 +472,13 @@ impl Presence {
         state.map_or(0.0, |mut state| state.turn_npc(at, npc, self.character))
     }
 
+    /// A vendor speaks to a player.
+    pub(crate) fn vendor_speaks(&self, now: f64, vendor: u32) {
+        if let Some(mut state) = self.world() {
+            state.vendor_acts(now, vendor);
+        }
+    }
+
     /// Everyone near sees an NPC make this gesture. Vendors don't while they do a service or still
     /// turn, for whomever: in the client, that would end the turn or the cast.
     pub(crate) fn show_npc_gesture(&self, now: f64, npc: &Npc, command: Command) {
@@ -462,6 +497,7 @@ impl Presence {
             command,
         };
         state.show_fight(&npc.position, None, &gesture);
+        state.vendor_acts(now, npc.id);
     }
 
     /// Whether this NPC still talks to someone.

@@ -973,10 +973,16 @@ async fn whoever_comes_back_sees_where_the_vendor_looks() {
         *opcode == DELETE_OBJECT && payload[..4] == CINDRUE.to_le_bytes()
     };
     assert!(left.iter().any(is_gone));
+    // Still just out of sight
+    run(&mut bo, &test.server, 230.0, 200.0).await;
+    bo.pushed();
     ari.send(buy(&[CLEANSE_ID])).await;
-    let [others] = pass(&test, 4000, [&mut bo]).await;
+    let [own, others] = pass(&test, 3000, [&mut ari, &mut bo]).await;
     assert_eq!(others, []);
-    let mut back = run(&mut bo, &test.server, 230.0, 150.0).await;
+    assert!(without_times(&own).contains(&Stands), "{own:?}");
+    // She turns back 2 seconds later at the earliest.
+    let mut back = run(&mut bo, &test.server, 200.0, 190.0).await;
+    test.server.world.expire(test.server.now());
     back.extend(bo.pushed());
     let cindrue = looks::object(&back, CINDRUE).unwrap();
     let facing = cindrue.physics_description.position.unwrap().frame;

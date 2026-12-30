@@ -105,7 +105,7 @@ pub(crate) use examine::Examined;
 pub(crate) use fixtures::{Door, DoorUse};
 pub(crate) use friends::Friend;
 pub(crate) use item_spells::{ItemSpells, ManaNews};
-pub(crate) use npcs::Used;
+pub(crate) use npcs::{LONGEST_TALK, Used};
 pub(crate) use oaths::Standing;
 pub(crate) use portals::Passage;
 use view::{Outlook, Shown};

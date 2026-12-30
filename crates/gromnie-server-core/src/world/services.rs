@@ -56,6 +56,8 @@ struct Server {
     npc: Arc<Npc>,
     orders: VecDeque<Order>,
     stage: Stage,
+    /// When it last spoke to someone since it began, if it did.
+    spoke: Option<f64>,
 }
 
 /// The vendors who have something to do, by their IDs.
@@ -81,6 +83,13 @@ impl State {
     /// Whether this vendor has something to do for someone who paid.
     pub(super) fn is_serving(&self, vendor: u32) -> bool {
         self.services.0.contains_key(&vendor)
+    }
+
+    /// If this vendor does a service, it just spoke to someone, whoever that is.
+    pub(super) fn speaks_during_service(&mut self, vendor: u32, now: f64) {
+        if let Some(server) = self.services.0.get_mut(&vendor) {
+            server.spoke = Some(now);
+        }
     }
 
     /// Do what's due for all vendors.
@@ -141,7 +150,8 @@ impl State {
         let there = first.and_then(|buyer| self.sessions.get(&buyer));
         let npc = server.npc.clone();
         let Some((target, there)) = first.zip(there.map(|it| *it.body.position())) else {
-            self.turn_back_after(&npc, stood);
+            let last = server.spoke.map_or(stood, |spoke| spoke.max(stood));
+            self.turn_back_after(&npc, last);
             return;
         };
         // It can look there already, or be on its way.
@@ -295,6 +305,7 @@ impl Presence {
             npc: npc.clone(),
             orders: VecDeque::new(),
             stage: Stage::Resting(now, now),
+            spoke: None,
         });
         let orders = spells.into_iter().map(|spell| Order {
             buyer: self.character,
@@ -519,6 +530,37 @@ mod tests {
                 (2.0..=4.0).contains(&(back - stood)),
                 "{late}: {back} {stood}"
             );
+        }
+    }
+
+    /// Also 2 to 4 seconds after it spoke to someone else during the service, if that's later.
+    #[test]
+    fn a_vendor_turns_back_after_it_spoke() {
+        for _ in 0..50 {
+            let world = Arc::new(World::new());
+            let vendor = vendor();
+            let (player, other) = (enter(&world, 1), enter(&world, 2));
+            order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
+            other.vendor_speaks(0.0, vendor.id);
+            let stood = wait_for(&world, &vendor, 0.0, |it| matches!(it, Stage::Landed(..)));
+            let [service] = &player.take_services(stood)[..] else {
+                panic!("one service");
+            };
+            player.end_service(stood, service);
+            let spoke = stood + 0.8;
+            other.vendor_speaks(spoke, vendor.id);
+            world.expire(stood + PAUSE);
+            let back = world.lock().attentive.turns_back(vendor.id).unwrap();
+            assert!((2.0..=4.0).contains(&(back - spoke)), "{back} {spoke}");
+            // It stands by then.
+            let now = spoke + 1.9;
+            other.vendor_speaks(now, vendor.id);
+            let back = world.lock().attentive.turns_back(vendor.id).unwrap();
+            assert!((2.0..=4.0).contains(&(back - now)), "{back} {now}");
+            // Nobody has its attention anymore.
+            world.expire(back);
+            other.vendor_speaks(back + 0.1, vendor.id);
+            assert_eq!(world.lock().attentive.turns_back(vendor.id), None);
         }
     }
 

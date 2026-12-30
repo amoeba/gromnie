@@ -637,13 +637,13 @@ Nobody bought Evaporate, or anything of this from her. All 197 windows of hers h
   misses it too. If that happens during a try that succeeds, the spell counts.
 - **Nobody resists them,** and they work soon after a fight with another player too. None of the 8 was
   resisted. The second part is as in ACE.
-- **Afterwards,** she [turns back](#npcs-that-turn-and-make-gestures) after 2 to 4 seconds. Until she's done,
-  she only turns to those whom she serves. No capture shows what vendors did about others meanwhile.
+- **Afterwards,** she [turns back](#npcs-that-turn-and-make-gestures) after 2 to 4 seconds, or later if she
+  still does something for someone. Until she's done, she only turns to those whom she serves. No capture shows what vendors did about others meanwhile.
 
 ### NPCs that turn and make gestures
 
 All of this is from the captures, where players used our vendors 420 times, and the other NPCs less often. The
-shop opened 417 times, and the numbers below are from these. Everyone near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around stay out.
+shop opened 417 times, and the vendors' numbers below are from these. Everyone near sees it. The maintainer approved it on 2026-12-29. NPCs that walk around stay out.
 
 - **Turning:** an NPC turns to the player at 1.5 radians per second, so halfway around takes about 2 seconds.
   What it says or does next waits until it looks there. It's busy meanwhile, except for vendors. If it still
@@ -664,8 +664,10 @@ shop opened 417 times, and the numbers below are from these. Everyone near sees 
   player or back, it makes no gesture for anyone, as that would end the turn in the client. A vendor
   with a service to do, for whomever, still shows its goods and speaks, but neither turns to others nor makes gestures
   until it's done with all of them. No capture shows either case, so that's our choice.
-- **Turning back:** 2 to 4 seconds after the last thing they did, vendors look again where they did at first. The
-  others go on looking at the last player.
+- **Turning back:** 2 to 4 seconds after the last thing they did for anyone, vendors look again where they did at
+  first: a turn, a greeting, a gesture or a service. Seven times in the captures, the last gesture before that had no turn
+  of its own. The vendor turned back 2.06 to 3.18 seconds after that gesture six times, and once after 17. NPCs
+  that aren't vendors go on looking at the last player.
 
 In the captures, some vendors had several greetings. Ours always say the same. What vendors say or do when
 players buy or sell something, come near and leave is undecided.

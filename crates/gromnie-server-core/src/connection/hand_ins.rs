@@ -29,13 +29,13 @@ use crate::hand_ins::HandIn;
 use crate::items::deals::{Exchange, NoDeal};
 use crate::items::moves::Inventory;
 use crate::items::{Item, Stack, grouped};
-use crate::npc_emotes::{Action, MAX_DURATION, Reaction, Step, duration, experience};
+use crate::npc_emotes::{Action, Reaction, Step, duration, experience};
 use crate::npcs::Npc;
 use crate::protocol;
 use crate::skills::{next_credit_level, total_credits};
 use crate::stamps::{Stamp, StampChange};
 use crate::world::examine::roll;
-use crate::world::{Tell, Used};
+use crate::world::{LONGEST_TALK, Tell, Used};
 
 /// What an NPC still does. What the player gets is stored already.
 pub(crate) struct Talk {
@@ -124,7 +124,7 @@ impl Talk {
 
     /// How long until the next line.
     pub(super) fn time_left(&self, now: f64) -> Duration {
-        time_left(self.next_at, now, MAX_DURATION)
+        time_left(self.next_at, now, LONGEST_TALK)
     }
 }
 
@@ -615,11 +615,16 @@ impl Connection {
                 }
                 Vec::new()
             }
-            Some(News::Tell(text)) => self.build_told(&Tell {
-                sender_id: npc.id,
-                sender: npc.name.clone(),
-                text,
-            }),
+            Some(News::Tell(text)) => {
+                if let Some(presence) = self.presence.as_ref().filter(|_| npc.shop.is_some()) {
+                    presence.vendor_speaks((self.now_fn)(), npc.id);
+                }
+                self.build_told(&Tell {
+                    sender_id: npc.id,
+                    sender: npc.name.clone(),
+                    text,
+                })
+            }
             Some(News::Text(text)) => self.build_textbox_string(&text),
             Some(News::PopUp(message)) => {
                 let (character_id, _) = self.actor_identity();
