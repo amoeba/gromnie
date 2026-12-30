@@ -274,6 +274,20 @@ impl Bolt {
         target: &Position,
         height: f32,
     ) -> Path {
+        let start = self.start(here, build, target, height, true);
+        path_from(start, here, target, height, self.flight)
+    }
+
+    /// How far ahead of the caster it starts, and how high. It can be aimed at the target, or fly
+    /// beside one that is.
+    fn start(
+        &self,
+        here: &Position,
+        build: Build,
+        target: &Position,
+        height: f32,
+        is_aimed: bool,
+    ) -> [f64; 2] {
         let [x, y, up] = here.offset_to(target);
         let flat = x.hypot(y);
         // It flies as if it came from inside the caster, and starts on that line: from their middle, or
@@ -288,9 +302,12 @@ impl Bolt {
         let along = (clear.powi(2) - (above * cos).powi(2)).max(0.0).sqrt() - above * sin;
         // It mustn't start behind the target or the caster. Nobody was that near or that thin in
         // the captures.
-        let along = along.clamp(0.0, (flat.hypot(up) - 0.01).max(0.0));
-        let start = [(along * cos).min(flat), inside + along * sin];
-        path_from(start, here, target, height, self.flight)
+        let along = along.max(0.0);
+        if !is_aimed {
+            return [along * cos, inside + along * sin];
+        }
+        let along = along.min((flat.hypot(up) - 0.01).max(0.0));
+        [(along * cos).min(flat), inside + along * sin]
     }
 
     /// The ways of several that are thrown at once. The first is that of a single one. The others fly
@@ -307,8 +324,9 @@ impl Bolt {
     ) -> Vec<Path> {
         let first = self.path(here, build, target, height);
         let step = f64::from(spread.degrees) / f64::from((spread.count / 2 * 2).max(1));
-        let [x, y, up] = here.offset_to(&first.start);
-        let ahead = x.hypot(y);
+        // If the target is too near for the first one to start as usual, the others still do. That's our
+        // choice: no capture shows several bolts at a target that near.
+        let [ahead, up] = self.start(here, build, target, height, false);
         let [east, north, rise] = first.velocity.map(f64::from);
         let along = east.hypot(north);
         let facing = here.facing(target);
@@ -434,8 +452,8 @@ const STREAK: Ballistics = Ballistics {
     speed: 45.0,
     ..BOLT
 };
-/// The line of flight of arcs comes from the caster's full height, and they fall. The heights are from ACE's `CalculatePreOffset` and
-/// `ProjHeightArc`, and fit about 2,000 arcs in the captures.
+/// The line of flight of arcs comes from the caster's full height, and they fall. The heights are
+/// from ACE's `CalculatePreOffset` and `ProjHeightArc`, and fit about 2,000 arcs in the captures.
 const ARC: Ballistics = Ballistics {
     speed: 40.0,
     gravity: GRAVITY,
@@ -606,12 +624,13 @@ mod tests {
             let turned = ahead[0].atan2(ahead[1]).to_degrees();
             assert!((turned - degrees(path)).abs() < 0.1, "{turned}");
         }
-        // They never start behind the target.
+        // The first one never starts behind the target.
         for (meters, start) in [(1.56, 0.896), (0.7, 0.69)] {
             let near = three(meters);
             let speed = |path: &Path| path.velocity[0].hypot(path.velocity[1]);
             for (path, expected) in near.iter().zip([0.0, -45.0, 45.0]) {
                 let [x, y, _] = here.offset_to(&path.start);
+                let start = if expected == 0.0 { start } else { 0.896 };
                 assert!((x.hypot(y) - start).abs() < 0.005, "{x} {y}");
                 assert!((degrees(path) - expected).abs() < 0.2, "{path:?}");
                 assert!((speed(path) - speed(&near[0])).abs() < 0.001, "{path:?}");
@@ -882,6 +901,57 @@ mod tests {
         assert!((lasts - 0.32).abs() < 0.01, "{lasts}");
     }
 
+    /// Only the one in the middle has less room if the target is nearer than where it would start.
+    #[test]
+    fn outer_bolts_are_clear_of_the_caster_at_any_target() {
+        for (class, degrees) in [(1499, 0), (1499, 90), (1635, 90), (43344, 90)] {
+            let bolt = bolt(class);
+            let clear = HUMAN.bump + 1.5 * bolt.radius + 0.05;
+            for meters in [0.0, 0.005, 0.3, 0.6, 1.0, 5.0] {
+                for higher in [-1.0, 0.0, 1.0] {
+                    let [here, mut there] = north(meters);
+                    there.origin[2] += higher;
+                    let spread = Spread { count: 5, degrees };
+                    let ways = bolt.volley(spread, &here, HUMAN, &there, 1.5);
+                    for (way, side) in ways.iter().zip([0.0, 1.2, 1.2, 2.4, 2.4]).skip(1) {
+                        let [x, y, up] = here.offset_to(&way.start);
+                        let side = if degrees == 0 { side } else { 0.0 };
+                        let ahead = (x.hypot(y).powi(2) - side * side).max(0.0).sqrt();
+                        let from_sphere = ahead.hypot(up - (HUMAN.height - HUMAN.bump));
+                        assert!(
+                            (from_sphere - clear).abs() < 0.002,
+                            "{class} {degrees} {meters} {higher}: {from_sphere} {way:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// What falls flies as fast at targets above and below as at others that are as far ahead.
+    #[test]
+    fn only_the_way_ahead_counts_for_the_speed_of_arcs_and_arrows() {
+        for meters in [4.0, 10.0] {
+            for higher in [-3.0, 0.0, 3.0] {
+                let [here, mut there] = north(meters);
+                there.origin[2] += higher;
+                for (way, throw) in [
+                    (bolt(43231).path(&here, HUMAN, &there, 1.5), ARC),
+                    (path(&here, HUMAN, &there, 1.5, ARROW), ARROW),
+                ] {
+                    let [x, y, _] = way.start.offset_to(&there);
+                    let [east, north, rise] = way.velocity.map(f64::from);
+                    let fast = east.hypot(north).hypot(rise);
+                    let expected = speed(throw.speed, x.hypot(y));
+                    assert!(
+                        (fast - expected).abs() < 0.01,
+                        "{higher}: {fast} {expected}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Arcs do too, though they come from the full height.
     #[test]
     fn arcs_start_where_they_are_clear_of_the_caster() {
@@ -924,12 +994,12 @@ mod tests {
                         assert!(is_reached, "{end} {about}");
                         // They fly 1 cm at least, as they need a direction.
                         assert!((along * way.lasts - north).abs() < 0.011, "{about}");
-                        // Those next to it start as far ahead and as high.
+                        // Those next to it start as far ahead, or farther if it had no room.
                         let others = bolt.volley(spread(5), &here, build, &there, 1.5);
-                        for other in &others {
+                        assert_eq!(others[0], way);
+                        for other in &others[1..] {
                             let [x, y, _] = here.offset_to(&other.start);
-                            assert!((x.hypot(y) - ahead).abs() < 0.001, "{about}");
-                            assert_eq!(other.start.origin[2], way.start.origin[2], "{about}");
+                            assert!(x.hypot(y) > ahead - 0.001, "{about}");
                             assert!(other.velocity.iter().all(|it| it.is_finite()), "{about}");
                         }
                     }
