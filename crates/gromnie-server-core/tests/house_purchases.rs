@@ -263,6 +263,21 @@ async fn players_see_which_houses_nobody_owns() {
     }
 }
 
+/// Not in that of their crystals' IDs.
+#[tokio::test]
+async fn houses_for_sale_are_in_the_order_of_their_numbers() {
+    let mut fixtures = without_hooks();
+    for house in fixtures.iter_mut().filter_map(|it| it.house.as_mut()) {
+        house.number = 127 + 134 - house.number;
+    }
+    let settlement = Settlement::with(|store| store.with_fixtures(fixtures));
+    let mut bo = settlement.visitor("Bo", ROAD).await;
+    let received = bo.act(LIST_AVAILABLE, &[HouseType::Cottage as u32]).await;
+    let list = &events(&received, AVAILABLE)[0];
+    let cells = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| word(list, 8 + 4 * i) & 0xFFFF);
+    assert_eq!(cells, [0x1B, 0x2B, 0x2D, 0x2F, 0x1F, 0x0F, 0x0D, 0x0B]);
+}
+
 /// There's no timer for the rent, so the list has to look.
 #[tokio::test]
 async fn a_house_is_available_once_its_rent_was_not_paid() {

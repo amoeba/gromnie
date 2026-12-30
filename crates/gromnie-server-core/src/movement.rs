@@ -143,6 +143,12 @@ pub struct Position {
     pub(crate) heading: [f32; 2],
 }
 
+/// The outdoor cell at this place in the landblock of `cell`.
+fn outdoor_cell(cell: u32, [x, y, _]: [f32; 3]) -> u32 {
+    let index = |v: f32| ((v / CELL_SIZE) as u32).min(7);
+    cell & 0xFFFF_0000 | (index(x) * 8 + index(y) + 1)
+}
+
 impl Position {
     /// A place for tests, where nearly every character starts.
     #[cfg(test)]
@@ -165,8 +171,7 @@ impl Position {
                 if !(block.contains(&x) && block.contains(&y)) {
                     return None;
                 }
-                let index = |v: f32| ((v / CELL_SIZE) as u32).min(7);
-                cell & 0xFFFF_0000 | (index(x) * 8 + index(y) + 1)
+                outdoor_cell(cell, origin)
             }
             0x100..=0xFFFD if x.abs().max(y.abs()) <= MAX_INDOOR_OFFSET => cell,
             _ => return None,
@@ -226,9 +231,7 @@ impl Position {
 
     /// The cell of the same place outdoors, as if there were no building.
     pub(crate) fn outdoor_cell(&self) -> u32 {
-        let [x, y, _] = self.origin;
-        let [east, north] = [x, y].map(|meters| (meters / 24.0).clamp(0.0, 7.0) as u32);
-        (self.cell & 0xFFFF_0000) | (east * 8 + north + 1)
+        outdoor_cell(self.cell, self.origin)
     }
 
     /// The landblock as one number, and the cell in it. Indoors, that's a room.
