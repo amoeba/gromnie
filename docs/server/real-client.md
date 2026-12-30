@@ -58,6 +58,20 @@ cargo xtask client stop --clean            # also deletes the Wine prefixes
 
 Without `--as`, the player is `harness`.
 
+## A server on another computer
+
+`start` can join your own gromnie-server elsewhere, instead of starting one:
+
+```bash
+cargo xtask client start --as ann --server 192.168.1.5:9100
+cargo xtask client start --as bob          # joins the same server
+```
+
+It has to listen on that address (`run --host`), and the port after it has to be
+reachable too, both over UDP. The harness never stops that server, and its log and
+databases aren't here. The accounts have a password that everyone can read in the
+harness's code, so only use this with a test server in your own network.
+
 ## Files
 
 Everything is saved in `target/client-harness`:
