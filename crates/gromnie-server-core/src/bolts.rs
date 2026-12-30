@@ -313,7 +313,8 @@ impl Bolt {
     /// The ways of several that are thrown at once. The first is that of a single one. The others fly
     /// just like it, but to the sides: to the left, to the right, and then farther out. Side by side,
     /// the right one comes first, as in 14 of 14 captured volleys that show the order. They last as
-    /// long as a bolt that hits nobody.
+    /// long as a bolt that hits nobody. All of them are turned like the first one, wherever they fly, as
+    /// in 1,210 of 1,215 captured casts of flame bolts that spread.
     pub(crate) fn volley(
         &self,
         spread: Spread,
@@ -341,11 +342,13 @@ impl Bolt {
                     ..first
                 };
             }
-            let facing = facing.turned(side * step);
-            let [x, y, _] = facing.offset_to(&facing.ahead(1.0, 0.0));
+            let way = facing.turned(side * step);
+            let [x, y, _] = way.offset_to(&way.ahead(1.0, 0.0));
             let velocity = [x * along, y * along, rise];
+            let mut start = way.ahead(ahead, up);
+            start.heading = first.start.heading;
             Path {
-                start: facing.ahead(ahead, up),
+                start,
                 velocity: velocity.map(|part| part as f32),
                 lasts,
             }
@@ -619,10 +622,6 @@ mod tests {
             let [x, y, _] = here.offset_to(&path.start);
             // 0.896 in the captures
             assert!((x.hypot(y) - 0.896).abs() < 0.005, "{x} {y}");
-            // They face where they fly.
-            let ahead = path.start.offset_to(&path.start.ahead(1.0, 0.0));
-            let turned = ahead[0].atan2(ahead[1]).to_degrees();
-            assert!((turned - degrees(path)).abs() < 0.1, "{turned}");
         }
         // The first one never starts behind the target.
         for (meters, start) in [(1.56, 0.896), (0.7, 0.69)] {
@@ -640,6 +639,23 @@ mod tests {
                 near[1..].iter().map(|it| it.lasts).collect::<Vec<_>>(),
                 [5.0; 2]
             );
+        }
+    }
+
+    /// Wherever the target is, also if it's too near for the one in the middle to start as usual.
+    #[test]
+    fn several_bolts_are_all_turned_to_the_target() {
+        let here = Position::HOLTBURG;
+        for degrees in [0, 90] {
+            for [east, north] in [[0.0, 10.0], [6.0, -8.0], [-0.3, 0.4]] {
+                let mut there = here;
+                there.origin[0] += east;
+                there.origin[1] += north;
+                let spread = Spread { count: 5, degrees };
+                let ways = bolt(1499).volley(spread, &here, HUMAN, &there, 1.835);
+                let turned: Vec<_> = ways.iter().map(|it| it.start.heading).collect();
+                assert_eq!(turned, [here.facing(&there).heading; 5]);
+            }
         }
     }
 

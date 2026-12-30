@@ -1193,7 +1193,8 @@ level III on, for each of the seven kinds of damage. Levels III and VI are the e
 captures show best, with 92 and 142 requests to cast them, and III is what players can get.
 
 - **Volleys** fly side by side, 1.2 m apart, and all as fast. **Blasts** spread: one flies at the target, and one
-  at 45 degrees to each side of it. All of them start at once, about 0.665 m in front of the caster.
+  at 45 degrees to each side of it. All of them start at once, about 0.665 m in front of the caster, and with the
+  rotation of the middle one, as in the captures.
 - **Each bolt** is on its own: it can be resisted, do another amount of damage or be a critical hit, and the
   player reads a text for each. At level III, a bolt does 15 to 31 points of damage, and at VI 34 to 69, and 5%
   more, see [Damage rating](#damage-rating).
@@ -1273,8 +1274,9 @@ Destructive Curse I. What's different:
   curse only replaces one of the same kind, so Corrosion and Destructive Curse go on side by side.
 
 Corruption I throws three bolts like that of Corrosion at once: one at the target, and one at 45 degrees to each
-side of it. Each curses whoever it hits with 8 points about every 5 seconds for 30 seconds, made
-stronger as for Corrosion. The angles are those of 16 captured casts, where often several targets were hit.
+side of it. All of them have the rotation of the middle one, as in the captures. Each curses whoever it hits
+with 8 points about every 5 seconds for 30 seconds, made stronger as for Corrosion. The angles are those of
+16 captured casts, where often several targets were hit.
 
 - **The outer bolts** hit the first monster in their way, or player whom the caster can harm, at the
   moment when they start. They fly through everyone else. The same target can also be hit twice, which only starts the time
