@@ -134,7 +134,8 @@ impl Magic {
                 school: it.skill,
             });
             // Nobody could cast it with anything else.
-            if cost.is_some_and(|it| it.is_cast()) && !is_wand {
+            let is_cast = record.chance > 0.0 && cost.is_some_and(|it| it.is_cast());
+            if is_cast && !is_wand {
                 return None;
             }
             let known = Known {
@@ -169,10 +170,11 @@ impl Magic {
             let Some(it) = one_of(slot, roll()) else {
                 continue;
             };
+            let cost = it.cost?;
             let name = &it.record.name;
             let is_there = !name.is_empty() && spells.iter().any(|(other, _)| other.name == *name);
             if !is_there {
-                spells.push((&it.record, it.cost?));
+                spells.push((&it.record, cost));
             }
         }
         let power = spells.iter().map(|(_, it)| it.power).max()?;
@@ -678,6 +680,9 @@ mod tests {
         assert_eq!([two.difficulty, both(LAST).difficulty], [Some(4), Some(9)]);
         let same = rolled(DOUBLET, 3, &[NONE, 0.05, 0.005, 0.9, 0.75, 0.5]).unwrap();
         assert_eq!(same.own_spells, Some(vec![24]));
+        // Armor Self II, which the server lacks: also nothing if the item has level I already
+        let lacks = rolled(DOUBLET, 3, &[NONE, 0.05, 0.085, 0.9, 0.75, 0.5]);
+        assert_eq!(lacks, None);
     }
 
     /// It has a spell that its holder casts. That one counts five times for the mana that fits, but not for how fast
@@ -785,6 +790,15 @@ mod tests {
             None
         );
         assert!(Magic::new(&bolt, &class(STAFF), false, &spells).is_some());
+        // Operators take a spell out like this.
+        let never = [
+            good(),
+            vec![MagicRecord {
+                chance: 0.0,
+                ..bolt[0].clone()
+            }],
+        ];
+        assert!(Magic::new(&never.concat(), &class(LIGHT_CROSSBOW), false, &spells).is_some());
         let changes: [fn(&mut Vec<MagicRecord>); 5] = [
             |it| it[0].chance = f32::NAN,
             |it| it[1].chance = 0.5, // 1.25 together
