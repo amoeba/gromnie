@@ -18,7 +18,7 @@ use asheron_rs::messages::s2c::{
 };
 use asheron_rs::types::{Enchantment, ObjectId};
 use common::allegiance::events;
-use common::examining::mana_of;
+use common::examining::*;
 use common::items::*;
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -36,6 +36,8 @@ const WILLPOWER_EFFECT: i32 = 0x0E;
 const FOCUS_EFFECT: i32 = 0x10;
 const UNDERSTANDING_EFFECT: i32 = 0x23;
 const IMPENETRABILITY_EFFECT: i32 = 0x8E;
+/// `SkillUpBlue`
+const MANA_CONVERSION_EFFECT: i32 = 0x1A;
 /// Its place in `CharacterStats::attributes`
 const FOCUS_INDEX: usize = 4;
 /// The same in `CharacterStats::vitals`
@@ -153,6 +155,117 @@ async fn spells_of_an_item_work_on_whoever_wears_it() {
         ];
         assert_eq!(heard(&received), expected);
     }
+}
+
+/// War Axe, Doublet and Staff
+const AXE: u32 = 31769;
+const DOUBLET: u32 = 2596;
+const STAFF: u32 = 2547;
+const HERMETIC_LINK: u16 = 1475;
+const SPIRIT_DRINKER: u16 = 3253;
+const BLOOD_DRINKER: u16 = 35;
+const MANA_CONVERSION: u16 = 653;
+const ARMOR: u16 = 24;
+const FIRE_PROTECTION: u16 = 20;
+const BLADE_BANE: u16 = 37;
+
+/// Those of attributes are in other tests.
+fn without_effects(received: &[Received]) -> Vec<Heard> {
+    let mut heard = heard(received);
+    heard.retain(|it| !matches!(it, Heard::Shows(..)));
+    heard
+}
+
+/// With these spells, which everyone can use.
+fn magical(class: u32, spells: &[u16]) -> NewItem {
+    let values = Values {
+        own_spells: Some(spells.to_vec()),
+        spellcraft: Some(1),
+        max_mana: Some(100),
+        mana_time: Some(60),
+        ..Values::default()
+    };
+    special(class, values)
+}
+
+/// Also those that change the weapon in the hand, and protect from damage. In the captures, the text about
+/// an axe was the same.
+#[tokio::test]
+async fn auras_protections_and_masteries_of_items_work_too() {
+    let test = Test::new().await;
+    let hand = EquipMask::MELEE_WEAPON;
+    let shirt = EquipMask::CHEST_UNDERWEAR | EquipMask::ABDOMEN_UNDERWEAR;
+    for (class, name, slots, spells) in [
+        (
+            AXE,
+            "War Axe",
+            hand,
+            vec![(BLOOD_DRINKER, "Aura of Blood Drinker Self I")],
+        ),
+        (
+            DOUBLET,
+            "Doublet",
+            shirt,
+            vec![
+                (ARMOR, "Armor Self I"),
+                (FIRE_PROTECTION, "Fire Protection Self I"),
+            ],
+        ),
+        (
+            STAFF,
+            "Staff",
+            EquipMask::WAND,
+            vec![
+                (HERMETIC_LINK, "Aura of Hermetic Link Self I"),
+                (SPIRIT_DRINKER, "Aura of Spirit Drinker Self I"),
+                (MANA_CONVERSION, "Mana Conversion Mastery Self I"),
+            ],
+        ),
+    ] {
+        let numbers: Vec<_> = spells.iter().map(|it| it.0).collect();
+        let item = test.fill(&[magical(class, &numbers)]).await[0];
+        let mut ari = test.play().await;
+        let received = ari.send(wear(item, slots)).await;
+        let begins = spells.iter().flat_map(|(spell, spell_name)| {
+            let text = format!("{name} cast {spell_name} on you");
+            [Heard::Begins(*spell, 1), Heard::Says(text)]
+        });
+        let expected: Vec<_> = begins.chain([Heard::Wears]).collect();
+        assert_eq!(without_effects(&received), expected);
+        if class == STAFF {
+            let effect = Heard::Shows(test.ari, MANA_CONVERSION_EFFECT, 0.0);
+            assert_eq!(heard(&received).last(), Some(&effect));
+            let begun = events(&received, GameEvent::MagicUpdateEnchantment as u32);
+            let conversion = read::<MagicUpdateEnchantment>(&begun[2]).enchantment;
+            // As in the captures, apart from its end, as that one was cast
+            assert_eq!(conversion.spell_category as u16, 51);
+            assert_eq!(conversion.power_level, 1);
+            let kind = EnchantmentTypeFlags::from_bits_retain(0x0200_9010);
+            let change = &conversion.stat_mod;
+            assert_eq!((change.type_, change.key, change.value), (kind, 16, 10.0));
+        }
+        let received = ari.send(take_off(&test, item)).await;
+        let ends = numbers.iter().map(|spell| Heard::Ends(*spell, 1));
+        let expected: Vec<_> = ends.chain([Heard::Moves]).collect();
+        assert_eq!(without_effects(&received), expected);
+        ari.log_off().await;
+    }
+}
+
+#[tokio::test]
+async fn an_axe_does_more_damage_while_its_aura_works() {
+    let test = Test::new().await;
+    // One of these works on the axe's holder. The other is for armor, and does nothing here.
+    let spells = [BLOOD_DRINKER, BLADE_BANE];
+    let axe = test.fill(&[magical(AXE, &spells)]).await[0];
+    let mut ari = test.play().await;
+    let usual = appraise(&mut ari, axe).await.weapon_profile.unwrap().damage;
+    ari.send(wear(axe, EquipMask::MELEE_WEAPON)).await;
+    let better = appraise(&mut ari, axe).await.weapon_profile.unwrap().damage;
+    assert_eq!(better, usual + 2);
+    ari.send(take_off(&test, axe)).await;
+    let again = appraise(&mut ari, axe).await.weapon_profile.unwrap().damage;
+    assert_eq!(again, usual);
 }
 
 /// They see the effects on whoever wears it, but not the one on the item, which their clients

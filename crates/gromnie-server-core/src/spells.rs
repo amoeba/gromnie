@@ -178,7 +178,7 @@ pub(crate) enum SpellEffect {
 pub(crate) const LAST_EFFECT: u32 = SpellEffect::DispelOther as u32;
 
 /// `AttribUpRed`, `AttribDownRed`, `AttribUpOrange`, `AttribUpYellow`, `AttribUpGreen`,
-/// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`,
+/// `AttribUpBlue`, `AttribUpPurple`, `SkillUpYellow`, `SkillDownYellow`, `SkillUpBlue`,
 /// `HealthUpRed`, `HealthDownRed`, `HealthUpYellow`, `HealthDownYellow`, `RegenUpRed`, `RegenDownRed`,
 /// `ShieldUpRed`, `ShieldDownRed`, `ShieldUpYellow`, `ShieldUpGrey`, `ShieldDownGrey`, `EnchantUpRed`,
 /// `EnchantUpOrange`, `EnchantUpYellow`, `EnchantUpGreen`, `EnchantUpPurple`,
@@ -194,6 +194,7 @@ const ATTRIBUTE_UP_BLUE: u32 = 0x0E;
 const ATTRIBUTE_UP_PURPLE: u32 = 0x10;
 const SKILL_UP_YELLOW: u32 = 0x16;
 const SKILL_DOWN_YELLOW: u32 = 0x17;
+const SKILL_UP_BLUE: u32 = 0x1A;
 const HEALTH_UP: u32 = 0x1F;
 const HEALTH_DOWN: u32 = 0x20;
 const STAMINA_UP: u32 = 0x23;
@@ -1443,6 +1444,22 @@ fn castable(spell: SpellRecord) -> SpellRecord {
                 | EnchantmentTypeFlags::BENEFICIAL)
                 .bits(),
             stat_key: SkillId::MeleeDefense as u32,
+            points: 10.0,
+            ..spell
+        },
+        // Only items cast it so far. A player who did in the captures got these numbers, and GDLE's
+        // `spells.json` has the same, along with the effect.
+        653 => SpellRecord {
+            mana: 15,
+            power: 1,
+            script: SKILL_UP_BLUE,
+            category: SpellCategory::ManaConversionRaising as u16,
+            stat: (EnchantmentTypeFlags::SKILL
+                | EnchantmentTypeFlags::SINGLE_STAT
+                | EnchantmentTypeFlags::ADDITIVE
+                | EnchantmentTypeFlags::BENEFICIAL)
+                .bits(),
+            stat_key: SkillId::ManaConversion as u32,
             points: 10.0,
             ..spell
         },

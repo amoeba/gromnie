@@ -433,9 +433,8 @@ In `item_definitions`, `spells` has the numbers of an item's spells, with spaces
 them: `1482 1328`. `spellcraft` and `difficulty` are how strong they are and how much Arcane
 Lore they need, `max_mana` is how much mana the item can have, or how much a mana charge gives (a `kind` with 0x80000), `mana` how much a new one has, if that's less, and `mana_rate` how much of it
 they use each second. When a player puts the item on, those spells work that make its armor
-better or change an attribute of the player: such a spell has to be in `spells`, with 28
-(`ArmorLevel`) as its `stat_key`, or the number of the attribute. Players only see the others so
-far. If the spells need another skill, too, `magic_skill` is its number (`SkillId`), and
+better, or that change an attribute or skill of the player, how well they protect themselves, their weapons or their
+experience. Such a spell has to be in `spells`. Players only see the others so far. If the spells need another skill, too, `magic_skill` is its number (`SkillId`), and
 `magic_skill_level` how much of it.
 
 `requirements` is what someone needs to wear or hold the item: up to four groups of three
