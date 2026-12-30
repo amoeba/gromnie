@@ -604,9 +604,9 @@ reason; dispels that end helpful spells or all of them, which no player cast in 
 fellowship; those for items, which nobody cast; and the other gems and the sweets that dispel, as they work
 the same.
 
-Also left out: three services that end spells, which Archmage Cindrue in Holtburg sold in the captures:
-Evaporate All Magic Other (class 8180) for 1,350 pyreals, Extinguish All Magic Other (8181) for 2,700 and
-Cleanse All Magic Other (8182) for 4,050. They're in since 2026-12-29, see [below](#in-but-not-built-yet).
+Three services that end spells, which Archmage Cindrue in Holtburg sold in the captures, are in since
+2026-12-29, but not built yet, see [below](#in-but-not-built-yet): Evaporate All Magic Other (class 8180)
+for 1,350 pyreals, Extinguish All Magic Other (8181) for 2,700 and Cleanse All Magic Other (8182) for 4,050.
 What happened when someone bought one hasn't been looked up.
 
 ### Lifestones
