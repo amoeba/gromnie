@@ -148,7 +148,7 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
   is our own fit, and marked as that. The number of items is the captured one. Each class is as likely as in
-  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay until there are magic items (phase 7).
+  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay until there are more magic items (phase 7).
 
 #### 5. Open chests that refill
 
@@ -176,8 +176,8 @@ World's number, which fits 833 uses in the captures.
 
 - **Players notice:** most of retail's better loot: items with spells that work while worn, use up
   mana, and need Arcane Lore. Mana stones get their use, and scrolls come as loot.
-- **Evidence:** which spells at which tier (T), about 500 examined ones of tier 1 (C), the formulas (A). Missing: a check of
-  mana, spellcraft and Arcane Lore against those.
+- **Evidence:** which spells at which tier (T), 5,702 examined ones of tier 1 (C), the formulas (A). Mana, spellcraft and
+  Arcane Lore are checked against those, for tier 1.
 - **Data:** spells and mana of single items: done, in `own_values` (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
   scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot have begun, with

@@ -150,7 +150,7 @@ The Tan Rat's is ACE World's and isn't confirmed, as only one of its corpses was
 
 It's in the world database: `treasure` in `monster_definitions`, `treasure_types`,
 `treasure_chances` and `treasure_items`, and `treasure_details`, `treasure_weapons` and `treasure_colors` for
-what plain items are like. The server reads them once, so changes need a restart. A
+what plain and magic items are like, with the spells of the magic ones in `treasure_spells`. The server reads them once, so changes need a restart. A
 monster whose type doesn't exist, or whose chances don't add up to 1, is left out, which the log says.
 
 What's still missing:
