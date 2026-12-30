@@ -285,8 +285,9 @@ impl Bolt {
         let above = inside - (build.height - build.bump);
         let clear = build.bump + RADIUSES * self.radius + CLEARANCE;
         let along = (clear.powi(2) - (above * cos).powi(2)).max(0.0).sqrt() - above * sin;
-        // Nobody was as near as this in the captures. It mustn't start behind the target.
-        let ahead = (along * cos).min(flat - 0.01);
+        // It mustn't start behind the target or the caster. Nobody was that near or that thin in
+        // the captures.
+        let ahead = (along * cos).clamp(0.0, flat - 0.01);
         let start = [ahead, inside + ahead * sin / cos];
         path_from(start, here, target, height, self.flight)
     }
@@ -796,6 +797,19 @@ mod tests {
                 let [_, north, rise] = way.velocity.map(f64::from);
                 assert!(is_near(rise / north, slope), "{slope}: {way:?}");
             }
+        }
+    }
+
+    /// The upper sphere of someone tall and thin is far above their middle.
+    #[test]
+    fn bolts_never_start_behind_the_caster() {
+        let thin = Build::new(6.0, 0.2);
+        for down in [0.0, 5.0, 20.0] {
+            let [here, mut there] = north(5.0);
+            there.origin[2] -= down;
+            let way = bolt(1499).path(&here, thin, &there, 1.835);
+            let [_, ahead, _] = here.offset_to(&way.start);
+            assert!(ahead >= 0.0, "{down}: {ahead}");
         }
     }
 
