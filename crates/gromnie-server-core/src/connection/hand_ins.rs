@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    ChatFragmentType, GameEvent, PropertyInt, PropertyInt64, Sound, WeenieError,
+    ChatFragmentType, Command, GameEvent, PropertyInt, PropertyInt64, Sound, WeenieError,
     WeenieErrorWithString,
 };
 use asheron_rs::gameactions::InventoryGiveObjectRequest;
@@ -34,6 +34,7 @@ use crate::npcs::Npc;
 use crate::protocol;
 use crate::skills::{next_credit_level, total_credits};
 use crate::stamps::{Stamp, StampChange};
+use crate::world::examine::roll;
 use crate::world::{Tell, Used};
 
 /// What an NPC still does. What the player gets is stored already.
@@ -58,6 +59,9 @@ struct Line {
 
 #[derive(Clone)]
 enum News {
+    /// The NPC turns to the player. Everything after that waits until it looks there.
+    Turn,
+    Gesture(Command),
     Tell(String),
     Text(String),
     PopUp(String),
@@ -151,6 +155,8 @@ fn lines(
     for step in steps {
         delay += step.delay;
         let news = match step.action {
+            Action::Turn => News::Turn,
+            Action::Gesture(command) => News::Gesture(command),
             Action::Tell(text) => News::Tell(text),
             Action::Text(text) => News::Text(text),
             Action::PopUp(text) => News::PopUp(text),
@@ -266,6 +272,25 @@ impl Connection {
             // them, in the one capture that has that.
             NoGift::About(..) => WeenieError::None,
         })
+    }
+
+    /// A player uses a vendor: it turns to them, speaks, and may make a gesture. Returns `outputs`
+    /// and what the client is told right away. That doesn't keep it from doing the same for others.
+    ///
+    /// TODO: About one time in five, they neither turned nor spoke, and only made a gesture, if
+    /// any. They also had several greetings.
+    pub(super) async fn greet(&mut self, npc: &Arc<Npc>, outputs: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let now = |news| Line { delay: 0.0, news };
+        let speaks = !npc.greeting.trim().is_empty();
+        let mut lines = VecDeque::new();
+        if speaks {
+            lines.push_back(now(News::Turn));
+        }
+        lines.extend(npc.gestures.pick(roll()).map(News::Gesture).map(now));
+        if speaks {
+            lines.push_back(now(News::Tell(npc.greeting.clone())));
+        }
+        self.start_talking(npc, lines, None, outputs).await
     }
 
     /// An NPC does one thing at a time.
@@ -476,7 +501,6 @@ impl Connection {
         for item in exchange.taken.iter().filter(|item| item.stack.amount == 0) {
             outputs.extend(self.build_item_gone(item.id));
         }
-        // TODO: In retail, the NPC turned to the player now.
         // The store can have taken longer than the first pause.
         talking.until((self.now_fn)() + duration(&steps));
         let mut given = exchange.given.into_iter();
@@ -574,14 +598,23 @@ impl Connection {
         let npc = talk.npc.clone();
         let line = talk.lines.pop_front();
         let current = current.unwrap_or_else(|| talk.last.clone());
-        let granted = talk.granted;
+        let (granted, at) = (talk.granted, talk.next_at);
+        let is_turn = matches!(&line, Some(line) if matches!(line.news, News::Turn));
+        let turn = self.presence.as_ref().filter(|_| is_turn);
+        let turning_time = turn.map_or(0.0, |presence| presence.turn_npc(at, &npc));
         match talk.lines.front() {
-            Some(next) => talk.next_at += next.delay,
+            Some(next) => talk.next_at += turning_time + next.delay,
             None => {
                 self.flow.talks.remove(index);
             }
         }
         match line.map(|line| line.news) {
+            Some(News::Gesture(command)) => {
+                if let Some(presence) = &self.presence {
+                    presence.show_npc_gesture(&npc, command);
+                }
+                Vec::new()
+            }
             Some(News::Tell(text)) => self.build_told(&Tell {
                 sender_id: npc.id,
                 sender: npc.name.clone(),
@@ -608,7 +641,8 @@ impl Connection {
             Some(News::Title(title)) => self.build_new_title(title),
             Some(News::Stamp(quest, times)) => self.build_stamped(quest, times),
             Some(News::Erased(quest)) => self.build_erased(&quest),
-            Some(News::Nothing) | None => Vec::new(),
+            // Everyone near is told about a turn.
+            Some(News::Turn | News::Nothing) | None => Vec::new(),
         }
     }
 

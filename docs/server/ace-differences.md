@@ -178,6 +178,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Order in which sold items leave the player | The last one first: 424 of 427 sales of several items | The first one first | The same | #522 |
 | Services of vendors, when the vendor is busy with another one | It accepts them all, and casts one after the other, and stands for 0.87 seconds after each spell worked. That's also how it does several that were bought together | Refuses them, as it's too busy, and casts all that were bought together at the same time | `WorldObjects/Vendor.cs`, `BuyItems_ValidateTransaction`, and `WorldObjects/Player_Commerce.cs`, `FinalizeBuyTransaction` | #695 |
 | Sound for buying only services | None: 741 of 741 purchases | The one for picking something up | `WorldObjects/Player_Commerce.cs`, `FinalizeBuyTransaction` | #695 |
+| When a vendor's window opens | As it starts to turn to the player: 331 of 331 uses with a turn, 95% within 0.24 seconds | After the turn | `WorldObjects/Vendor.cs`, `ActOnUse` | #707 |
+| Vendors that say nothing to whoever uses them | They don't turn either: 83 of 86 uses without a turn had no greeting, and 328 of 331 with one did. Ours always do both | Turns in any case | The same, `ActOnUse` and `ApproachVendor` | #707 |
+| When vendors turn back | 2 to 4 seconds after the last thing they did for a player, 296 times | After 300 seconds, unless the vendor's data has another time | The same, `PrepareResetToHome` | #707 |
 | Potions and rations under a Festering Curse | Rounded down, and the curse is taken off the bonus of whoever drinks before that: 82 of 100 points with 35 and 14, 8 times, and 12 of 12 fit. Stamina potions gave everything, 2 of 2 | Multiplies by both and rounds to the nearest number, which would give 84. Stamina and mana are less too | `WorldObjects/Food.cs`, `BoostVital` and `WorldObjects/Creature_Rating.cs`, `GetHealingRatingMod` | #669 |
 
 ## ACE World
@@ -190,6 +193,8 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Objects of the nether streaks and arcs | Streaks throw class 43232 (40 of 40) and arcs class 43231 (46 of 46). All of them are called "Nether Bolt" and have the spell 5332 or 5333, whatever was cast | The other way round, called "Nether Streak" and "Nether Arc", with the spells 5349, 5357 and 5369 | #635 |
 | Icon of that crossbow | 0x060015B6 | 0x060015AD | #455 |
 | Health of the two scriveners of Item Magic outside the building south of Holtburg | 150: 63 of 63 examinations | 40 | #584 |
+| Pathwarden Thorolf, when he's used | Doesn't turn to the player: 26 of 26 uses. He does when he gets something | Turns first | #707 |
+| Alcott, when a newcomer uses him | Doesn't turn to the player: 25 of 25 uses. He did for all 7 who came back | Turns first, for everyone | #707 |
 | How often a Small Shadow Child leaves a Dark Speck | 7 of 45 corpses, on 2 servers | 1 of 100 | #555 |
 | What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |
 | Attacks of the plain Dagger | Only the double slash and double thrust | Also single ones | #421 |

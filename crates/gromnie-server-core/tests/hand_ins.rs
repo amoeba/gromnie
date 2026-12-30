@@ -55,6 +55,12 @@ impl Test {
         while player.conn.wakes_in() == Some(Duration::ZERO) {
             received.extend(player.wake().await);
         }
+        // See `gestures.rs` for how the NPC turns.
+        let turns = [
+            S2CMessage::MovementPositionEvent as u32,
+            S2CMessage::MovementSetObjectMovement as u32,
+        ];
+        received.retain(|(opcode, _)| !turns.contains(opcode));
         told(&received)
     }
 }
@@ -653,7 +659,7 @@ async fn emotes_that_make_no_sense_are_left_out() {
     let mut npc = wanting(APPLE, 200);
     let bread = wanting(BREAD, 200).emotes;
     let turn = EmoteRecord {
-        action: EmoteType::TurnToTargetEmoteType as u32,
+        action: EmoteType::TurnEmoteType as u32,
         ..bread[1].clone()
     };
     npc.emotes.extend([bread[0].clone(), turn]);

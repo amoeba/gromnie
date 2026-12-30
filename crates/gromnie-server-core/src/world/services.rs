@@ -47,8 +47,9 @@ enum Stage {
     /// The spell worked at the first time. The connection of the session with this `customer` stores
     /// that, but the vendor goes on at the second one in any case, and at once if they die or leave.
     Landed(f64, f64, u64),
-    /// It's done with that order, and takes the next one then.
-    Resting(f64),
+    /// It's done with that order, and stands since the first time. It takes the next one at the
+    /// second one.
+    Resting(f64, f64),
 }
 
 #[derive(Debug)]
@@ -78,6 +79,11 @@ pub(crate) struct Service {
 }
 
 impl State {
+    /// Whether this vendor has something to do for someone who paid.
+    pub(super) fn is_serving(&self, vendor: u32) -> bool {
+        self.services.0.contains_key(&vendor)
+    }
+
     /// Do what's due for all vendors.
     pub(super) fn go_on_with_services(&mut self, now: f64) {
         let busy: Vec<u32> = self.services.0.keys().copied().collect();
@@ -103,8 +109,8 @@ impl State {
                     }
                     self.end_service(vendor, now);
                 }
-                Stage::Resting(until) if is_due(until, now) => {
-                    self.next_service(vendor, since(until, now));
+                Stage::Resting(stood, until) if is_due(until, now) => {
+                    self.next_service(vendor, stood, since(until, now));
                 }
                 _ => return,
             }
@@ -121,8 +127,8 @@ impl State {
         })
     }
 
-    /// Begin with the first order of someone who's still there.
-    fn next_service(&mut self, vendor: u32, at: f64) {
+    /// Begin with the first order of someone who's still there. The vendor stands since `stood`.
+    fn next_service(&mut self, vendor: u32, stood: f64, at: f64) {
         let Some(mut server) = self.services.0.remove(&vendor) else {
             return;
         };
@@ -134,10 +140,11 @@ impl State {
         }
         let first = server.orders.front().map(|order| order.buyer);
         let there = first.and_then(|buyer| self.sessions.get(&buyer));
+        let npc = server.npc.clone();
         let Some((target, there)) = first.zip(there.map(|it| *it.body.position())) else {
+            self.turn_back_after(&npc, stood);
             return;
         };
-        let npc = server.npc.clone();
         let angle = self.state_of_npc(&npc).position.angle_to(&there);
         let turns = angle >= SMALLEST_TURN;
         server.stage = Stage::Turning(at + if turns { angle / TURNING_SPEED } else { 0.0 });
@@ -161,7 +168,7 @@ impl State {
         // They can have died or left while it turned.
         let first = server.orders.front();
         if !first.is_some_and(|order| self.is_served_by(&server.npc, order)) {
-            return self.next_service(vendor, at);
+            return self.next_service(vendor, at, at);
         }
         let Some(server) = self.services.0.get_mut(&vendor) else {
             return;
@@ -218,7 +225,7 @@ impl State {
         let Some(server) = self.services.0.get_mut(&vendor) else {
             return;
         };
-        server.stage = Stage::Resting(now + PAUSE);
+        server.stage = Stage::Resting(now, now + PAUSE);
         let npc = server.npc.clone();
         let stands = Fight::Roused {
             monster: vendor,
@@ -286,10 +293,13 @@ impl Presence {
         }
         // So that it isn't too late for what was due before.
         state.go_on_with_vendor(npc.id, now);
+        state.attentive.forget(npc.id);
+        // It can still be on its way to look at a customer.
+        let looks = now + state.turns_for(npc.id, now);
         let server = state.services.0.entry(npc.id).or_insert_with(|| Server {
             npc: npc.clone(),
             orders: VecDeque::new(),
-            stage: Stage::Resting(now),
+            stage: Stage::Resting(looks, looks),
         });
         let orders = spells.into_iter().map(|spell| Order {
             buyer: self.character,
@@ -310,7 +320,7 @@ impl Presence {
         let is_mine = |order: &Order| order.customer == session.customer;
         let steps = servers.filter(|server| server.orders.iter().any(is_mine));
         let times = steps.filter_map(|server| match server.stage {
-            Stage::Turning(at) | Stage::Casting(at) | Stage::Resting(at) => Some(at),
+            Stage::Turning(at) | Stage::Casting(at) | Stage::Resting(_, at) => Some(at),
             // It waits for a connection, which tells it.
             Stage::Landed(..) => None,
         });
@@ -463,7 +473,7 @@ mod tests {
             let landed = world.lock().sessions[&1].services.len();
             assert_eq!(landed, expected, "change {i}");
             // The vendor goes on at once if there's nothing to store.
-            let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(_)));
+            let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(..)));
             assert_eq!(rests, expected == 0, "change {i}");
         }
     }
@@ -477,7 +487,7 @@ mod tests {
         order(&first, 0.0, &vendor, vec![SpellRecord::default()]);
         order(&second, 0.0, &vendor, vec![SpellRecord::default()]);
         let landed = |stage: &Stage| matches!(stage, Stage::Landed(..));
-        let rests = |stage: &Stage| matches!(stage, Stage::Resting(_));
+        let rests = |stage: &Stage| matches!(stage, Stage::Resting(..));
         let now = wait_for(&world, &vendor, 0.0, landed);
         // It gives up on the first one, and goes on.
         let now = wait_for(&world, &vendor, now, |it| matches!(it, Stage::Casting(_)));
@@ -492,6 +502,29 @@ mod tests {
         };
         second.end_service(now, own);
         assert!(stage(&world, &vendor).as_ref().is_some_and(rests));
+    }
+
+    /// It turns back 2 to 4 seconds after it stood, also if the player's connection took long.
+    #[test]
+    fn a_vendor_turns_back_after_it_stood() {
+        for late in [0.0, 0.8, 1.5, 4.0] {
+            let world = Arc::new(World::new());
+            let vendor = vendor();
+            let player = enter(&world, 1);
+            order(&player, 0.0, &vendor, vec![SpellRecord::default()]);
+            let now = wait_for(&world, &vendor, 0.0, |it| matches!(it, Stage::Landed(..)));
+            let [service] = &player.take_services(now)[..] else {
+                panic!("one service");
+            };
+            let stood = now + late;
+            player.end_service(stood, service);
+            world.expire(stood + PAUSE);
+            let back = world.lock().attentive.turns_back(vendor.id).unwrap();
+            assert!(
+                (2.0..=4.0).contains(&(back - stood)),
+                "{late}: {back} {stood}"
+            );
+        }
     }
 
     /// If the player leaves while the vendor turns to them, it casts nothing, and turns to the
@@ -550,7 +583,7 @@ mod tests {
         assert!(world.lock().hurt_player(now, 1, 100_000, &blow).is_fatal);
         assert!(world.lock().sessions[&1].services.is_empty());
         // The vendor goes on.
-        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
+        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(..))));
         // It's too late to keep them now, also once the player is back.
         player.keep_services(now, now + 5.0, taken.clone());
         assert!(world.lock().sessions[&1].services.is_empty());
@@ -577,7 +610,7 @@ mod tests {
             }
             let now = wait_for(&world, &first, 0.0, |it| matches!(it, Stage::Landed(..)));
             assert_eq!(world.lock().sessions[&1].services.len(), 2);
-            let rests = |vendor| matches!(stage(&world, vendor), Some(Stage::Resting(_)));
+            let rests = |vendor| matches!(stage(&world, vendor), Some(Stage::Resting(..)));
             assert_eq!(vendors.map(|it| rests(it)), [false, false]);
             if is_lost {
                 player.log_off(now);
@@ -717,10 +750,10 @@ mod tests {
         // The vendor lost its patience once, and that's enough.
         let now = wait_for(&world, &vendor, now, |it| matches!(it, Stage::Casting(_)));
         let now = wait_for(&world, &vendor, now, |it| !matches!(it, Stage::Casting(_)));
-        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
+        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(..))));
         assert_eq!(world.lock().sessions[&1].services.len(), 1);
         player.keep_services(now, now + 5.0, first);
-        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(_))));
+        assert!(matches!(stage(&world, &vendor), Some(Stage::Resting(..))));
         assert_eq!(player.next_service(now), Some(5.0));
         assert!(player.take_services(now + 4.9).is_empty());
         let taken = player.take_services(now + 5.0);
@@ -762,7 +795,7 @@ mod tests {
                 world.expire(now + 0.1);
                 assert!(stage(&world, &vendor).as_ref().is_some_and(is_landed));
                 let _other = leave(&world, player, now + 0.1);
-                let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(_)));
+                let rests = matches!(stage(&world, &vendor), Some(Stage::Resting(..)));
                 assert!(rests, "{way} {is_taken}");
             }
         }

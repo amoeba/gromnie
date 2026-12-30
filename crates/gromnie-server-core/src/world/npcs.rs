@@ -4,17 +4,21 @@ use std::collections::{BTreeMap, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use asheron_rs::enums::EmoteCategory;
+use asheron_rs::enums::{Command, EmoteCategory};
 use tokio::sync::OnceCell;
 
+use super::casting::TURNING_SPEED;
 use super::errands::NPC_RADIUS;
+use super::examine::roll;
+use super::fights::{Fight, is_due};
+use super::foes::SMALLEST_TURN;
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State, World};
 use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::{Position, Snapshot};
-use crate::npc_emotes::{MAX_DURATION, reactions};
+use crate::npc_emotes::{Gestures, MAX_DURATION, reactions};
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::store::{Store, StoreError};
@@ -23,6 +27,13 @@ use crate::vendors::GoodsIds;
 /// How often an account can use something: this many times at once, and then
 /// once per interval, in seconds.
 pub(super) const USES: (u32, f64) = (5, 1.0);
+
+/// How long after the last thing that it did for a customer a vendor turns back, in seconds: at
+/// least this long, and up to that much longer. In the captures, it was from 1.96 to 4.06 in 296
+/// cases, evenly spread.
+const LINGERS: (f64, f64) = (2.0, 2.0);
+/// The longest that an NPC can take to turn, which is halfway around.
+const LONGEST_TURN: f64 = std::f64::consts::PI / TURNING_SPEED;
 
 /// All NPCs, by ID. They're loaded once, and don't change after that.
 ///
@@ -66,6 +77,8 @@ struct Pose {
     /// How often it moved, and how often clients were told where it is.
     motions: u16,
     positions: u16,
+    /// When it looks there, if it still turns.
+    turns_until: f64,
 }
 
 impl Pose {
@@ -74,6 +87,7 @@ impl Pose {
             position: npc.position,
             motions: 0,
             positions: 0,
+            turns_until: 0.0,
         }
     }
 }
@@ -90,6 +104,22 @@ impl Poses {
         state.sequences.movement = pose.motions;
         state.sequences.position = pose.positions;
         state
+    }
+}
+
+/// The vendors who look at a customer, and when each turns back.
+#[derive(Debug, Default)]
+pub(super) struct Attentive(BTreeMap<u32, (Arc<Npc>, f64)>);
+
+impl Attentive {
+    /// Something else will tell when it does.
+    pub(super) fn forget(&mut self, vendor: u32) {
+        self.0.remove(&vendor);
+    }
+
+    #[cfg(test)]
+    pub(super) fn turns_back(&self, vendor: u32) -> Option<f64> {
+        self.0.get(&vendor).map(|(_, at)| *at)
     }
 }
 
@@ -121,7 +151,7 @@ impl World {
             for mut record in records {
                 let id = record.id;
                 let shop = record.shop.take();
-                let emotes = std::mem::take(&mut record.emotes);
+                let mut emotes = std::mem::take(&mut record.emotes);
                 let Some(mut npc) = record.npc() else {
                     problems.push(format!("UNUSABLE_NPC 0x{id:08X}"));
                     continue;
@@ -137,7 +167,17 @@ impl World {
                         None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
                     }
                 }
+                let mut lost_gestures = None;
+                if npc.shop.is_some() {
+                    let category = EmoteCategory::VendorEmoteCategory as u32;
+                    let gestures = emotes.extract_if(.., |emote| emote.category == category);
+                    match Gestures::new(&gestures.collect::<Vec<_>>()) {
+                        Some(gestures) => npc.gestures = gestures,
+                        None => lost_gestures = Some((category, 0, String::new())),
+                    }
+                }
                 let mut all = reactions(emotes, &definitions, contracts);
+                all.unusable.extend(lost_gestures);
                 if npc.shop.is_none() {
                     npc.wants = all.wants;
                     npc.used = all.used;
@@ -198,6 +238,86 @@ impl State {
         pose.position = pose.position.facing(there);
     }
 
+    /// How many seconds it still takes until this NPC looks where it turns to.
+    pub(super) fn turns_for(&self, npc: u32, now: f64) -> f64 {
+        let left = self.poses.0.get(&npc).map(|pose| pose.turns_until - now);
+        left.filter(|left| (0.0..=LONGEST_TURN).contains(left))
+            .unwrap_or(0.0)
+    }
+
+    /// The player's character has the attention of this NPC. Returns how long it takes until it
+    /// looks there.
+    fn turn_npc(&mut self, at: f64, npc: &Arc<Npc>, target: u32) -> f64 {
+        let session = self.sessions.get(&target);
+        let Some(there) = session.map(|session| *session.body.position()) else {
+            return 0.0;
+        };
+        // It turns to whoever paid for a service.
+        if self.is_serving(npc.id) {
+            return 0.0;
+        }
+        // Clients turn it from where it looked before.
+        let state = self.npc_moves(npc, None);
+        let is_vendor = npc.shop.is_some();
+        self.show_fight(
+            &npc.position,
+            None,
+            &match is_vendor {
+                true => Fight::Turn {
+                    by: npc.id,
+                    state,
+                    target,
+                },
+                false => Fight::Faces {
+                    npc: npc.id,
+                    state,
+                    target,
+                },
+            },
+        );
+        // It can still be on its way to look at someone else.
+        let left = self.turns_for(npc.id, at);
+        let pose = self.poses.0.entry(npc.id).or_insert_with(|| Pose::of(npc));
+        let angle = Some(pose.position.angle_to(&there)).filter(|angle| *angle >= SMALLEST_TURN);
+        let turn = angle.unwrap_or(0.0) / TURNING_SPEED;
+        let takes = (left + turn).min(LONGEST_TURN);
+        pose.position = pose.position.facing(&there);
+        pose.turns_until = at + takes;
+        if let Some(Some(until)) = self.talking.get_mut(&npc.id) {
+            *until += takes;
+        }
+        if is_vendor {
+            self.turn_back_after(npc, at + takes);
+        }
+        takes
+    }
+
+    /// Have a vendor turn back a while after this time, which is when it did something for a
+    /// customer.
+    pub(super) fn turn_back_after(&mut self, npc: &Arc<Npc>, at: f64) {
+        let (least, spread) = LINGERS;
+        let at = at + least + spread * roll();
+        self.attentive.0.insert(npc.id, (npc.clone(), at));
+    }
+
+    /// Vendors who are done with their customers look again where they did at first.
+    pub(super) fn turn_vendors_back(&mut self, now: f64) {
+        let attentive = &mut self.attentive.0;
+        let done = attentive.extract_if(.., |_, (_, at)| is_due(*at, now));
+        let done: Vec<Arc<Npc>> = done.map(|(_, (npc, _))| npc).collect();
+        for npc in done {
+            if let Some(pose) = self.poses.0.get_mut(&npc.id) {
+                pose.position = npc.position;
+            }
+            let turned = Fight::Turned {
+                monster: npc.id,
+                state: self.npc_moves(&npc, None),
+                degrees: npc.position.degrees() as f32,
+            };
+            self.show_fight(&npc.position, None, &turned);
+        }
+    }
+
     fn is_talking(&self, now: f64, npc: u32) -> bool {
         match self.talking.get(&npc) {
             None => false,
@@ -205,7 +325,7 @@ impl State {
             // If the clock went back a lot, it doesn't count anymore.
             Some(Some(until)) => {
                 let left = until - now;
-                left > 0.0 && left <= MAX_DURATION
+                left > 0.0 && left <= MAX_DURATION + LONGEST_TURN
             }
         }
     }
@@ -283,6 +403,26 @@ impl Presence {
         Some(state.uses.allow(now, &account))
     }
 
+    /// Have an NPC turn to the player, which began at this time. Returns how many seconds it takes.
+    pub(crate) fn turn_npc(&self, at: f64, npc: &Arc<Npc>) -> f64 {
+        let state = self.world();
+        state.map_or(0.0, |mut state| state.turn_npc(at, npc, self.character))
+    }
+
+    /// Everyone near sees an NPC make this gesture. Vendors don't while they cast something.
+    pub(crate) fn show_npc_gesture(&self, npc: &Npc, command: Command) {
+        let state = self.world();
+        let Some(mut state) = state.filter(|state| !state.is_serving(npc.id)) else {
+            return;
+        };
+        let gesture = Fight::Gesture {
+            monster: npc.id,
+            state: state.npc_moves(npc, None),
+            command,
+        };
+        state.show_fight(&npc.position, None, &gesture);
+    }
+
     /// Whether this NPC still talks to someone.
     pub(crate) fn is_talking(&self, now: f64, npc: u32) -> bool {
         self.world().is_some_and(|state| state.is_talking(now, npc))
@@ -330,5 +470,48 @@ impl Presence {
             Some(npc) if !here.can_use(&npc.position, NPC_RADIUS) => Used::TooFar,
             Some(npc) => Used::Npc(npc),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::npcs::{NpcRecord, temporary};
+    use crate::store::Played;
+
+    /// An NPC with as much to say as possible is busy for all of that, and while it turns.
+    #[test]
+    fn an_npc_that_turns_talks_for_longer_than_its_script() {
+        let world = Arc::new(World::new());
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(1, "Ari", &stats);
+        let setup = CharacterSetup::default();
+        let account = "ari".to_string();
+        let player = world.enter(0.0, fellow, setup, account, stats, Played::default());
+        let [x, y, z] = Position::HOLTBURG.origin;
+        let [npc, ..] = temporary();
+        // It looks to the north, and the player stands to the south.
+        let npc = NpcRecord {
+            cell: Position::HOLTBURG.cell,
+            x,
+            y: y + 2.0,
+            z,
+            qw: 1.0,
+            qz: 0.0,
+            ..npc
+        };
+        let npc = Arc::new(npc.npc().unwrap());
+        player.start_talk(0.0, npc.id).unwrap().until(MAX_DURATION);
+        let turn = player.turn_npc(0.0, &npc);
+        assert!(turn > 2.0, "{turn}");
+        for now in [0.0, 1.0, turn + 0.1, MAX_DURATION + turn - 0.1] {
+            assert!(player.is_talking(now, npc.id), "{now}");
+        }
+        assert!(!player.is_talking(MAX_DURATION + turn, npc.id));
+        // Not if the clock was set back a lot
+        assert!(!player.is_talking(-10.0, npc.id));
     }
 }

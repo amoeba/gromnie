@@ -205,6 +205,7 @@ impl Connection {
                 manner,
             } => self.build_approach(by, &state, target, &at, manner),
             Fight::Turn { by, state, target } => self.build_turn(by, &state, target),
+            Fight::Faces { npc, state, target } => self.build_npc_turn(npc, &state, target),
             Fight::Words { by, name, text } => self.build_spell_words(by, &name, &text),
             Fight::EffectOnItem {
                 item,

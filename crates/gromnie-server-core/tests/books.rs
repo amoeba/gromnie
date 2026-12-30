@@ -22,6 +22,7 @@ use common::items::{
 };
 use common::*;
 use gromnie_server_core::items::books::PageChange;
+use gromnie_server_core::npcs::NpcRecord;
 use gromnie_server_core::protocol::encode_message;
 use gromnie_server_core::store::{MemoryStore, Store};
 
@@ -37,7 +38,12 @@ const NOBODY: ObjectId = ObjectId(u32::MAX);
 
 /// With an NPC near Ari who sells nothing. Returns its ID too.
 async fn with_npc() -> (Test, u32) {
-    let npc = flinrala();
+    // Someone who only says one thing
+    let npc = NpcRecord {
+        greeting: "Hello.".into(),
+        emotes: Vec::new(),
+        ..flinrala()
+    };
     let id = npc.id;
     let mut store = FlakyStore::default();
     store.inner = MemoryStore::new().with_npcs(vec![npc]);

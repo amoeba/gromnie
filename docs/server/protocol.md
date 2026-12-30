@@ -28,7 +28,8 @@ the helmet, which also uses `ItemObjDescEvent`, charging at what the player atta
 are only stored: see `options.rs`. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
-Tells, and the messages of Examining players. Monsters use `ItemCreateObject`,
+Tells, and the messages of Examining players. When they turn or make a gesture, they use
+`MovementSetObjectMovement` and `MovementPositionEvent`. Monsters use `ItemCreateObject`,
 `ItemDeleteObject` and the messages of Examining players too. Monsters that chase
 or pass the time use `MovementSetObjectMovement` and `MovementPositionEvent`. Monsters that cast use these
 two, `CommunicationTextboxString`, `EffectsPlayScriptType`, `EffectsSoundEvent` and the messages of bolts, see below.
@@ -201,8 +202,8 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Examining players | Action | `ItemAppraise` |
 | Examining players | S2C | `CommunicationTextboxString` |
 | Examining players | Event | `ItemSetAppraiseInfo` |
-| NPCs that stand still and speak | Action | `InventoryUseEvent` |
-| NPCs that stand still and speak | Event | `ItemUseDone` |
+| NPCs that stand in one place and speak | Action | `InventoryUseEvent` |
+| NPCs that stand in one place and speak | Event | `ItemUseDone` |
 | Simple quests | Event | `CommunicationPopUpString` |
 | Contracts | Action | `SocialAbandonContract` |
 | Contracts | Event | `SocialSendClientContractTrackerTable`, `SocialSendClientContractTracker` |

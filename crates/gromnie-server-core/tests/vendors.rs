@@ -145,6 +145,8 @@ async fn archmage_cindrue_sells_what_spells_need() {
         x: there.x,
         y: there.y,
         z: there.z,
+        qw: there.qw,
+        qz: there.qz,
         ..cindrue.unwrap()
     };
     let (_server, mut ari) = enter(vec![cindrue.clone()]).await;
@@ -196,6 +198,8 @@ async fn renald_sells_all_sorts_of_things() {
         x: there.x,
         y: there.y,
         z: there.z,
+        qw: there.qw,
+        qz: there.qz,
         ..renald.unwrap()
     };
     let (_server, mut ari) = enter(vec![renald.clone()]).await;

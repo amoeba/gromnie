@@ -464,6 +464,31 @@ impl Connection {
     /// for that before spells and shots, and for vendors, who are at peace. ACE names the lower
     /// half of the flags in MovementParams.
     pub(super) fn build_turn(&mut self, by: u32, state: &Snapshot, target: u32) -> Vec<Vec<u8>> {
+        let params = match state.motion.stance {
+            Stance::Peace | Stance::Missiles(_) | Stance::ThrownAndShield => 0x1F09_EE0F,
+            _ => 0x0041_EE0F,
+        };
+        self.build_turn_with(params, by, state, target)
+    }
+
+    /// The same for an NPC that a player uses or gives something. In the captures, vendors turned
+    /// like casters, and all others like this.
+    pub(super) fn build_npc_turn(
+        &mut self,
+        npc: u32,
+        state: &Snapshot,
+        target: u32,
+    ) -> Vec<Vec<u8>> {
+        self.build_turn_with(0x0041_EE0F, npc, state, target)
+    }
+
+    fn build_turn_with(
+        &mut self,
+        params: u32,
+        by: u32,
+        state: &Snapshot,
+        target: u32,
+    ) -> Vec<Vec<u8>> {
         let data = MovementDataType8 {
             object_movement_sequence: state.sequences.movement,
             object_server_control_sequence: state.sequences.server_control,
@@ -473,10 +498,7 @@ impl Connection {
             target_id: ObjectId(target),
             desired_heading: 0.0,
             turn_to_params: TurnToMovementParameters {
-                bitmember: match state.motion.stance {
-                    Stance::Peace | Stance::Missiles(_) | Stance::ThrownAndShield => 0x1F09_EE0F,
-                    _ => 0x0041_EE0F,
-                },
+                bitmember: params,
                 animation_speed: 1.0,
                 desired_heading: 0.0,
             },

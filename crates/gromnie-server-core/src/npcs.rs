@@ -4,8 +4,8 @@
 //! NPC is like, and `npc_placements` where there is one. The server reads them
 //! once, so changes need a restart. `npc_looks` has more about how they look.
 //!
-//! TODO: They only stand still, say a few lines, give rewards and take items that they
-//! want (see `npc_emotes`), and show what they sell (see `vendors`). What an NPC does
+//! TODO: They only stand in one place, turn to players, make gestures, say a few lines, give rewards
+//! and take items that they want (see `npc_emotes`), and show what they sell (see `vendors`). What an NPC does
 //! besides that can become more columns, or tables with its `class`.
 
 use std::f32::consts::FRAC_1_SQRT_2;
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::appearance::{CharacterSetup, body_for};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::movement::Position;
-use crate::npc_emotes::{self, EmoteRecord, Reaction, Wanted};
+use crate::npc_emotes::{self, EmoteRecord, Gestures, Reaction, Wanted};
 use crate::npc_looks::{self, LooksRecord};
 use crate::protocol;
 use crate::vendors::{self, Shop, ShopRecord};
@@ -67,8 +67,8 @@ pub struct NpcRecord {
     pub looks: LooksRecord,
     /// If it's a vendor.
     pub shop: Option<ShopRecord>,
-    /// What it does when someone uses it or gives it something. Vendors can't have
-    /// any: using one shows what it sells, and the client sells what a player drops
+    /// What it does when someone uses it or gives it something. Vendors can only have
+    /// gestures: using one shows what it sells, and the client sells what a player drops
     /// on one.
     pub emotes: Vec<EmoteRecord>,
 }
@@ -92,6 +92,8 @@ pub(crate) struct Npc {
     pub(crate) wants: Vec<Wanted>,
     /// What it does when it's used, instead of saying its greeting.
     pub(crate) used: Option<Reaction>,
+    /// If it's a vendor, what it can do when it's used, besides that.
+    pub(crate) gestures: Gestures,
 }
 
 impl Npc {
@@ -134,6 +136,7 @@ impl NpcRecord {
             shop: None,
             wants: Vec::new(),
             used: None,
+            gestures: Gestures::default(),
         })
     }
 }
@@ -204,8 +207,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         gender: 2,
         level: 5,
         health: 110,
-        greeting: "Greetings! Welcome to Holtburg! I am the local representative of the Explorer Society. My job is to help new arrivals in Dereth get settled in and learn their way around."
-            .into(),
+        greeting: String::new(),
         cell: 0xA9B4_0169,
         x: 103.072,
         y: 45.6977,
@@ -317,7 +319,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: 0.36674,
         looks: npc_looks::item_and_war(),
         shop: Some(vendors::scrivener(&vendors::ITEM_AND_WAR)),
-        emotes: vec![],
+        emotes: npc_emotes::vendor_gestures(),
     };
     let life = NpcRecord {
         id: 0x7A9B_3009,
@@ -563,6 +565,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: -0.0722,
         looks: npc_looks::scrivener_of_void(),
         shop: Some(vendors::scrivener(&vendors::VOID)),
+        emotes: vec![],
         ..item_and_war.clone()
     };
     let novedion = NpcRecord {
@@ -605,7 +608,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: -0.635204,
         looks: npc_looks::cindrue(),
         shop: Some(vendors::archmage()),
-        emotes: vec![],
+        emotes: npc_emotes::vendor_gestures(),
     };
     // The same goes for him, who was examined 432 times.
     let renald = NpcRecord {
@@ -626,7 +629,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: -0.020518,
         looks: npc_looks::renald(),
         shop: Some(vendors::shopkeeper()),
-        emotes: vec![],
+        emotes: npc_emotes::vendor_gestures(),
     };
     let jeeves = NpcRecord {
         id: 0x7018_A0B5,
@@ -646,7 +649,7 @@ pub fn temporary() -> [NpcRecord; 26] {
         qz: -FRAC_1_SQRT_2,
         looks: npc_looks::jeeves(),
         shop: Some(vendors::jeeves()),
-        emotes: vec![],
+        emotes: npc_emotes::jeeves(),
     };
     [
         greeter,

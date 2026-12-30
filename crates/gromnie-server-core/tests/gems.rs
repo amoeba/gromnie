@@ -618,6 +618,8 @@ async fn novedion_sells_two_gems() {
         x: orla.x,
         y: orla.y,
         z: orla.z,
+        qw: orla.qw,
+        qz: orla.qz,
         ..novedion.unwrap()
     };
     let test = Test::with_npcs(vec![novedion]).await;

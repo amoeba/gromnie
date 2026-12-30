@@ -443,6 +443,7 @@ struct State {
     talking: HashMap<u32, Option<f64>>,
     /// What changes about NPCs.
     poses: npcs::Poses,
+    attentive: npcs::Attentive,
     services: services::Services,
     /// By account.
     haircuts: Throttle,
@@ -625,6 +626,7 @@ impl Default for World {
                 uses: Throttle::new(npcs::USES.0, npcs::USES.1),
                 talking: HashMap::new(),
                 poses: npcs::Poses::default(),
+                attentive: npcs::Attentive::default(),
                 services: services::Services::default(),
                 haircuts: Throttle::new(HAIRCUTS.0, HAIRCUTS.1),
                 trade_requests: Throttle::new(TRADE_REQUESTS.0, TRADE_REQUESTS.1),
@@ -691,6 +693,7 @@ impl World {
         state.go_on_with_gateways(now);
         state.go_on_with_monsters(now);
         state.go_on_with_services(now);
+        state.turn_vendors_back(now);
         state.regenerate(now);
         state.tell_health(now);
         state.end_distant_trades();

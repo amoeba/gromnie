@@ -562,6 +562,8 @@ fn scrivener(id: u32) -> NpcRecord {
         x: orla.x,
         y: orla.y,
         z: orla.z,
+        qw: orla.qw,
+        qz: orla.qz,
         ..scrivener.unwrap()
     }
 }

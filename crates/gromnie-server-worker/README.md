@@ -519,12 +519,17 @@ one before. `category` and `action` are the numbers of `EmoteCategory` and `Emot
 in asheron-rs. These categories work so far:
 
 - 6: it gets the `item`.
+- 2: a player uses it, and it's a vendor. It makes one of these gestures at most, each with the
+  chance `percent`, where 1 is always. Together, they can't have more than 1.
 - 7: a player uses it. Without any rows for that, it says its `greeting`.
 - 12 and 13: what it does after it asked about the `quest`. 12 is for players who
   can't do that now, as they did it already, and 13 for all others.
 
 And these actions:
 
+- 12: turn to the player. The next step waits until it looks there.
+- 5: make the gesture `amount`, the number of a `Command` in asheron-rs: 135 for a wave, 125 for a bow, 134
+  for a shrug or 131 for a nod.
 - 10: say `text` to the player.
 - 18: show `text` as a message of the server, or 68, as a pop-up.
 - 62: give `amount` experience.
@@ -549,8 +554,8 @@ After a question about a quest, `%tqt` in `text` stands for how long the player 
 until they can do it again, `%tqc` for how often they did it, and `%tqm` for its limit.
 
 If a step can't work, the server leaves out everything that leads to it and logs that
-(`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do any of
-this: the client never offers it items, and using it opens the shop. `quests` and
+(`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can only make
+gestures: the client never offers it items, and using it opens the shop. `quests` and
 `character_quests`, which a database from before can still have, aren't used anymore.
 
 `contract_definitions` has the contracts that players can get. `id` is the number of

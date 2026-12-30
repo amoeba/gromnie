@@ -80,6 +80,8 @@ fn cindrue() -> NpcRecord {
 enum Seen {
     /// The vendor turns to this player.
     Turns(u32),
+    /// It turns to this many degrees.
+    TurnsBack(f32),
     /// It holds out its arms, this fast.
     Casts(f32),
     Stands,
@@ -117,6 +119,7 @@ fn seen(received: &[Received]) -> Vec<Seen> {
                     assert_eq!(turn.turn_to_params.animation_speed, 1.0);
                     Turns(turn.target_id.0)
                 }
+                MovementData::Type9(turn) => TurnsBack(turn.turn_to_params.desired_heading),
                 other => panic!("{other:?}"),
             });
         }
@@ -911,7 +914,8 @@ async fn a_player_whose_connection_is_stuck_does_not_hold_up_others() {
 async fn newcomers_see_the_vendor_as_it_stands_now() {
     let (test, mut ari) = enter(&[], 8100).await;
     ari.send(buy(&[CLEANSE_ID])).await;
-    pass(&test, 5000, [&mut ari]).await;
+    // She's done, but hasn't turned back yet.
+    pass(&test, 4000, [&mut ari]).await;
     let id = test.server.add("bo", "Bo").await;
     let mut bo = test.server.log_in("bo").await;
     let mut received = bo.enter(id).await;
@@ -1004,4 +1008,50 @@ async fn services_look_as_in_retail() {
     assert_eq!(seen.spells, [1859]);
     // Nobody learns that spell.
     assert!(seen.strings.is_empty(), "{:?}", seen.strings);
+}
+
+/// A vendor that's busy with a service still shows its goods and speaks, but only turns to whoever
+/// it serves. When it's done, it turns back after 2 to 4 seconds.
+#[tokio::test]
+async fn a_vendor_finishes_its_services_and_turns_back() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    let id = test.server.add("bo", "Bo").await;
+    let mut bo = test.server.enter("bo", id).await;
+    bo.send(loaded()).await;
+    ari.pushed();
+    ari.send(buy(&[CLEANSE_ID])).await;
+    assert_eq!(seen(&bo.pushed()), [Turns(test.ari)]);
+    let received = bo
+        .send(action(GameAction::InventoryUseEvent, &[CINDRUE]))
+        .await;
+    assert_eq!(events(&received, SHOP).len(), 1);
+    let told = GameEvent::CommunicationHearDirectSpeech as u32;
+    assert_eq!(events(&received, told).len(), 1);
+    let [theirs, others] = pass(&test, 9000, [&mut ari, &mut bo]).await;
+    let kinds = without_times(&others);
+    let shows = Shows(test.ari, DISPEL_ALL, 0.4);
+    assert_eq!(kinds, [Casts(2.0), shows, Stands, TurnsBack(0.0)]);
+    let pause = time_of(&others, &TurnsBack(0.0)) - time_of(&others, &Stands);
+    assert!((1970..=4040).contains(&pause), "{pause}");
+    assert!(theirs.iter().any(|(_, it)| *it == TurnsBack(0.0)));
+    assert!(left(&test).await.is_empty());
+}
+
+/// Someone who buys a service while the vendor still turns to them gets it once it looks at them.
+#[tokio::test]
+async fn a_vendor_that_still_turns_casts_when_it_is_done() {
+    let (test, mut ari) = enter(&[ARMOR], 4050).await;
+    ari.send(action(GameAction::InventoryUseEvent, &[CINDRUE]))
+        .await;
+    assert_eq!(seen(&ari.pushed()), [Turns(test.ari)]);
+    pass(&test, 500, [&mut ari]).await;
+    ari.send(buy(&[CLEANSE_ID])).await;
+    let bought = seen(&ari.pushed());
+    assert!(!bought.contains(&Casts(2.0)), "{bought:?}");
+    let [own] = pass(&test, 4000, [&mut ari]).await;
+    let casts = time_of(&own, &Casts(2.0));
+    // She turns halfway around, at 1.5 radians per second.
+    assert!(casts.abs_diff(2094 - 500) <= 30, "{casts}");
+    assert!(!without_times(&own).contains(&Turns(test.ari)));
+    assert!(left(&test).await.is_empty());
 }

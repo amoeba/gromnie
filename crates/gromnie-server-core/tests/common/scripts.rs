@@ -17,7 +17,7 @@ pub fn use_npc(npc: &NpcRecord) -> Vec<u8> {
     action(GameAction::InventoryUseEvent, &[npc.id])
 }
 
-/// One of the temporary NPCs, close enough to new characters.
+/// One of the temporary NPCs, close enough to new characters, and looking at them.
 pub fn near(name: &str) -> NpcRecord {
     let npc = temporary().into_iter().find(|npc| npc.name == name);
     let [x, y, z] = SPAWN;
@@ -26,6 +26,8 @@ pub fn near(name: &str) -> NpcRecord {
         x,
         y: y + 2.0,
         z,
+        qw: 0.0,
+        qz: 1.0,
         ..npc.unwrap()
     }
 }

@@ -334,11 +334,9 @@ impl Connection {
         match used {
             None | Some(Used::Nothing | Used::TooFar | Used::Portal(_) | Used::Fixture(_)) => {}
             Some(Used::Npc(npc)) => {
-                // TODO: Retail turned the NPC to the player, and had many NPCs wave or
-                // nod.
-                // Retail vendors nearly always spoke right after this.
                 if let Some(shop) = &npc.shop {
                     outputs.extend(self.build_shop(npc.id, shop));
+                    return self.greet(&npc, outputs).await;
                 }
                 if !npc.greeting.trim().is_empty() {
                     outputs.extend(self.build_told(&Tell {
