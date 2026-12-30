@@ -8,8 +8,8 @@ Plans for mechanics that take several steps. So far, that's only loot.
 ## Loot
 
 **Random loot is planned for a later phase of the project** (the maintainer's decision of
-2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3 and 4 are in scope since
-2026-12-29, for tier 1 only, and so is one chest of phase 5. These are done. Don't start the others
+2026-12-27). Phases 3 to 5, 7 and 8 below are random loot. Of those, 3, 4 and 7 are in scope since
+2026-12-29, for tier 1 only, and so is one chest of phase 5. All but 7 are done. Don't start the others
 until the maintainer says so. The recommendations in them are for
 when that time comes. Phases 1 and 6 aren't random loot, and are done too.
 
@@ -50,8 +50,9 @@ type, on all nine servers, there were this many of each kind per 100 corpses:
 - **What doesn't fit:** retail's corpses had fewer items. With this type, it was always one plain item
   instead of one or two. With the Mud Golem's, it was one magic item instead of two or three. With
   these numbers, all kinds fit. An earlier count had taken tableware for weapons.
-- **What isn't confirmed:** ACE's formulas for an item's value, mana and Arcane Lore. In a quick
-  check of 80 plain weapons, only 22 had a value that ACE's could give.
+- **What isn't confirmed:** ACE's formula for an item's value. In a quick
+  check of 80 plain weapons, only 22 had a value that ACE's could give. Mana and Arcane Lore are checked for
+  tier 1, where a third of the items need less Arcane Lore: see [`ace-differences.md`](ace-differences.md).
 
 **What changed over the years (W).** The system is from before 2004 and was redone that year.
 Later, level 7 spells, tier 7 and tier 8 came. The captures are from after all of that,
@@ -62,19 +63,19 @@ so T is right only where they agree with it.
 | Part of loot | Retail | We have | Gap |
 | --- | --- | --- | --- |
 | Fixed drops | Each with a chance (A) | The same: each row of `monster_drops` has a chance (`monsters.rs`, `leaves`) | A Muddy Towel, a Whole Chicken |
-| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain items, magic items, higher tiers, ten kinds of food and potions |
+| Random treasure | See above | The mundane part for tier 1, twelve classes of plain items, two of magic ones, scrolls, and two captured items that every Drudge Skulker leaves (#410) | More plain and magic items, higher tiers, ten kinds of food and potions |
 | Coins | Tier 1: 5 to 50 (C, A) | The same, as part of random treasure (`treasure.rs`) | Higher tiers |
 | Corpses of monsters | The killer opens it first. Everyone can after it was closed, or 2 minutes. Gone after 5 (C, A) | The same (`world/corpses.rs`) | Corpses with rare items |
 | Sharing in a fellowship | Two fellows may open each other's kills if both have the option on. They read about it when someone joins (C) | The same (#517) | Corpses with rare items |
 | Corpses of players | The owner opens it first, or whoever has a permission (`/permit`, C) | The owner, and who killed a Player Killer (`corpses.rs`, `items/losses.rs`). `/permit` and `/consent` (#411) | |
 | Chests with a key | New contents with each key (C) | The Pathwarden chest, always with the same eight items (`chests.rs`) | Random contents |
-| Open chests | 2 to 4 random items (78 looks, C). After someone took something, they get more, about every 10 minutes (C, A) | One in the Cave of Alabree, with random treasure of tier 1 (`chests.rs`, `world/chests.rs`) | Magic items, tier 2, more chests |
+| Open chests | 2 to 4 random items (78 looks, C). After someone took something, they get more, about every 10 minutes (C, A) | One in the Cave of Alabree, with random treasure of tier 1 (`chests.rs`, `world/chests.rs`) | More plain and magic items, tier 2, more chests |
 | Picking locks | Skill, lockpicks with uses, chance shown when examining. 508 picked, 316 failed (C) | A door and a sarcophagus in the Holtburg Dungeon, and three lockpicks (`lockpicks.rs`) | Other locks and lockpicks |
 | Items on the ground | No random loot, since a patch took it away (W) | Those of Brogord's Axe (`items/placements.rs`) | None |
 | Quest rewards | Fixed items (C) | The same (`npc_emotes.rs`) | None for loot |
 | Items with values of their own | Everything that's random about it | Value, burden, color, armor level, damage, damage variance, damage modifier, speed, melee defense, attack skill, material, workmanship, spells and what they need, Mana Conversion, how much mana fits and how much is left (`items/own.rs`) | Protections, gems, wield requirements |
 | Wield requirements | Mostly a weapon skill of 250 or more, or level 150 from tier 7 on (C) | Level, a skill with or without spells, or an attribute, for four items (`items/requirements.rs`) | Values of their own for each item |
-| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same | Mana stones |
+| Spells on items | On most of the examined ones (C), using up their mana | On the Pathwarden armor, robe and trinket: examining shows them, they use up mana, a mana charge fills it up, and all of their spells work. In scope since 2026-12-27 for items that are always the same. Also on two classes of weapons that monsters leave, different each time: see phase 7 | More classes and spells, mana stones |
 | Selling it | Each vendor takes some kinds of items (C, A) | Vendors buy it by its own value, if they take that kind (`items/deals.rs`) | What each vendor takes |
 | Salvage | From anything with workmanship (C) | From items of steel and pine (`salvage.rs`). Tinkering also takes granite (`tinkering.rs`), which no loot is made of | Other materials |
 
@@ -94,7 +95,7 @@ mostly because random loot is for later, or because they touch something else th
 | 4 | Random plain items, tier 1: done | Large, 3 PRs | 3 | Decided |
 | 5 | Open chests that refill: done for one, with tier 1 | Medium, 1 PR | 3, better with 4 | Decided |
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
-| 7 | Magic items | Large, 4 to 5 PRs | 4, more spells | Yes |
+| 7 | Magic items: begun, with two classes of weapons | Large, 4 to 5 PRs | 4, more spells | Decided |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
 
 #### 1. Drops with a chance
@@ -148,7 +149,7 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
   is our own fit, and marked as that. The number of items is the captured one. Each class is as likely as in
-  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay until there are magic items (phase 7).
+  retail, and the ones that are missing leave nothing. The two fixed items of #410 stay until there are more magic items (phase 7).
 
 #### 5. Open chests that refill
 
@@ -159,7 +160,8 @@ Done for one chest, with tier 1: see
   kinds were in them (C). That they keep what's left and get more in front of it is captured too. The 10 minutes
   are A, and fit C.
 - **Decided on 2026-12-29:** one chest in the Cave of Alabree, with the treasure of tier 1 that's there, as tier 2
-  belongs to phase 8. It's often empty until there are magic items (phase 7).
+  belongs to phase 8. It's still empty about half of the time, as
+  most classes of items and most of their spells are missing.
 - **Then:** its treasure type in ACE World is 457, which has the same lists as 459, but tier 2. So with phase 8,
   only its row in `chest_refills` has to change.
 - **Left out:** the cave's other three chests. One of them doesn't fit its treasure type: it had 15 weapons in 13
@@ -176,14 +178,15 @@ World's number, which fits 833 uses in the captures.
 
 - **Players notice:** most of retail's better loot: items with spells that work while worn, use up
   mana, and need Arcane Lore. Mana stones get their use, and scrolls come as loot.
-- **Evidence:** which spells at which tier (T), about 500 examined ones of tier 1 (C), the formulas (A). Missing: a check of
-  mana, spellcraft and Arcane Lore against those.
+- **Evidence:** which spells at which tier (T), 5,702 examined ones of tier 1 (C), the formulas (A). Mana, spellcraft and
+  Arcane Lore are checked against those, for tier 1.
 - **Data:** spells and mana of single items: done, in `own_values` (`items/own.rs`).
 - **PRs:** spells and requirements on items; mana that runs out; mana stones; magic items as loot;
-  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items).
+  scrolls as loot, which is done: see [Plain items](mechanics.md#plain-items). Magic items as loot have begun, with
+  a Light Crossbow and a War Axe: see [Magic items](mechanics.md#magic-items).
 - **Leaves out:** cantrips, items that cast on others, imbues (part of tinkering).
-- **To decide:** which spells random items may have. *Recommended: only those of level I that
-  players can cast here already.* Most of tier 1's spells are others, so this gets better with each
+- **Decided on 2026-12-29:** random items may have spells of levels I to III, as in the captures, as far as the
+  server has them already. If an item would have another one, there's nothing instead. So this gets better with each
   spell that Spellcasting adds. Items that are always the same are in since 2026-12-27, with the
   spells that they had in retail.
 

@@ -96,6 +96,7 @@ async fn the_operator_can_change_how_a_chest_fills_up() {
     (refill.treasure, refill.every) = (465, 60);
     refill.mundane = golem.mundane.clone();
     refill.plain = golem.plain.clone();
+    refill.magic = golem.magic.clone();
     assert_eq!(fixtures(&dir.open()).await, expected);
 
     // The server leaves out a chest whose treasure it doesn't know.

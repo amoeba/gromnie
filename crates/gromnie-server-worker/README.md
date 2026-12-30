@@ -210,7 +210,7 @@ Weapons and what they shoot:
 - Training Atlatl (12746)
 - Training Shortbow (12741)
 - Training Spadone (41512)
-- War Axe (31769) (Drudge Skulkers leave it)
+- War Axe (31769) (Drudge Skulkers leave it, and other monsters can)
 
 The 21 training weapons for one hand:
 
@@ -239,7 +239,7 @@ The 21 training weapons for one hand:
 Armor and clothes:
 
 - Chainmail Breastplate (414) (monsters can leave it)
-- Chainmail Girth (415) (Drudge Skulkers leave it)
+- Chainmail Girth (415) (Drudge Skulkers leave it, and other monsters can)
 - Chainmail Leggings (80) (monsters can leave it)
 - Cloth Gloves (121) (monsters can leave them)
 - Greater Celdon Shadow Girth (14838) (needs a skill, an attribute or a level)
@@ -567,11 +567,11 @@ corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its c
 and `home_radius` is how far away a player can get before it gives them up, as it never
 leaves its place.
 `treasure` is the number of its random treasure, which is `type` in `treasure_types`, or 0. That has the `tier`, and
-names four lists in `treasure_chances`: `mundane_amounts` for how many mundane things there are,
-`mundane_kinds` for what each of them is, and `plain_amounts` and `plain_kinds` for items such as armor. In `treasure_chances`, `list` is the name of a list, and `chance` how likely
+names six lists in `treasure_chances`: `mundane_amounts` for how many mundane things there are,
+`mundane_kinds` for what each of them is, `plain_amounts` and `plain_kinds` for items such as armor, and `magic_amounts` and `magic_kinds` for those with spells. In `treasure_chances`, `list` is the name of a list, and `chance` how likely
 `result` is, from 0 to 1. In a list of the first sort, `result` is how many things there are, and in one of the second,
 it's a kind: 1 is pyreals, 2 gems, 3 jewelry, 4 tableware, 5 weapons, 6 armor, 7 clothing, 8 scrolls,
-10 mana stones, 11 food and potions, 12 healing kits, 13 lockpicks, 14 peas and 26 pet devices.
+10 mana stones, 11 food and potions, 12 healing kits, 13 lockpicks, 14 peas, 25 cloaks, 26 pet devices and 27 encapsulated spirits.
 `treasure_items` has what each `kind` can be in each `tier`: from `least` to `most` of the class `item`, with
 this `chance` among those of the kind. In each list, and
 among the items of a kind, the chances have to add up to 1. There can be at most 32 things, and
@@ -584,7 +584,8 @@ a single one then. `workmanships`, `materials` and `armors` name lists in `treas
 workmanship from 1 to 10, the number of the material, and the armor level, which is up to 5 more or less
 then. `colors` names a list in `treasure_colors`: for each `material`, the `palette`s in the clothing file of the item, whose
 chances add up to 1. `armors` and `colors` can be empty, and then the item has its usual ones. The value is around
-`worth`, from 0.56 to 1.5 times that. If `lighter` is 1, half of them are 5 to 15% lighter than usual. If a row
+`worth`, from 0.56 to 1.5 times that. If `lighter` is 1, half of them are 5 to 15% lighter than usual. `magic` names a list in `treasure_spells`, or is empty if
+the class never comes as a magic item. If a row
 makes no sense, there's nothing instead of the item, and the server logs its tier and class
 (`UNUSABLE_TREASURE_ITEM`).
 `treasure_weapons` has what else is different about a weapon, for the same `tier` and `item`. The other columns
@@ -595,6 +596,10 @@ of a wand in percent. If `faster` is 1, half of them are
 2.5 to 7.5% faster than usual. For weapons, and for anything else without `armors`, `worth` is the usual value of
 the class, and the workmanship and material change the value too. So these can only be of brass, bronze, copper, gold,
 iron, silver, steel, pine, oak, mahogany, linen or wool.
+`treasure_spells` has the spells of magic items, which can only be weapons so far. An item has at most one `spell` of all that have the same `slot` in a
+`list`, each with its `chance`. Together, those can be less than 1, and then an item can have none of them. `level` counts for the value, and `name` is what the text
+about the item calls it: "Defender" is for "War Axe of Defender". If a roll lands on a spell that isn't in `spells`, such as 0, or on none at all, there's no
+item.
 Rows that came with the server are there again after a restart if you delete them. To take one out of a list,
 set its `chance` to 0 and spread its share over the others. Set `temporary` to 0 in each row that you change, or
 the server changes it back.

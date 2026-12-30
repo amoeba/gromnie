@@ -256,6 +256,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         treasure: 459,
         mundane: treasure::mundane(459),
         plain: treasure::plain(459),
+        magic: treasure::magic(459),
         idles_every: 5.0,
         idles: numbered(vec![
             gesture(Command::ChestBeat, 0.025),

@@ -6,13 +6,14 @@
 //! item of that kind and tier. In each list, the chances add up to 1, so each roll has exactly
 //! one result.
 //!
-//! There are two parts, each with its own lists of how many things there are and of which kind:
-//! the mundane one, such as pyreals and lockpicks, and plain items, such as armor. Those come out
-//! different each time: see `DetailsRecord`.
+//! There are three parts, each with its own lists of how many things there are and of which kind:
+//! the mundane one, such as pyreals and lockpicks, plain items, such as armor, and magic items. Both kinds
+//! of items come out different each time: see `DetailsRecord`. Magic ones are of the same classes as
+//! plain ones, but have spells: see `magic`.
 //!
 //! The types are in `treasure_types`, the lists in `treasure_chances`, the items in
-//! `treasure_items`, and what's different about those in `treasure_details`, `treasure_weapons` and
-//! `treasure_colors`.
+//! `treasure_items`, and what's different about those in `treasure_details`, `treasure_weapons`,
+//! `treasure_colors` and `treasure_spells`.
 //! A monster comes with all that it needs of the first three: see `MonsterRecord::mundane`.
 //!
 //! The numbers are those of the retail captures from January 2017, 4,514 corpses of monsters
@@ -24,7 +25,7 @@
 //! An item can be one that the server doesn't have. Then whoever finds the treasure gets nothing
 //! instead, and everything else stays as likely as it was in retail.
 //!
-//! TODO: Magic items, which each of these types has too, and higher tiers. In 58 of the
+//! TODO: Higher tiers, and more classes of magic items. In 58 of the
 //! 4,514 corpses, there was also a Coalesced Mana, and in none of the 580. ACE has it in 2 of 100.
 
 use asheron_rs::enums::{ItemType, MaterialType};
@@ -41,6 +42,11 @@ use crate::items::definitions::{
 use crate::items::own::{Own, Values};
 use crate::looks::clothing::ClothingTables;
 use crate::npcs::{ANY, Column, table, table_name};
+use crate::spells::SpellRecord;
+
+pub use magic::MagicRecord;
+
+mod magic;
 
 /// The most things that one corpse can have of this.
 const MAX_THINGS: u32 = 32;
@@ -115,6 +121,8 @@ pub struct DetailsRecord {
     pub lighter: u32,
     /// Only weapons have this.
     pub weapon: Option<WeaponRecord>,
+    /// The spells that it can have as a magic item. `None` if there are no such ones of this class.
+    pub magic: Option<Vec<MagicRecord>>,
 }
 
 /// What's different each time about a weapon, as it's stored: a row of `treasure_weapons`, with
@@ -159,6 +167,7 @@ pub(crate) struct Details {
     /// What it weighs usually, if it can weigh less.
     burden: Option<u32>,
     weapon: Option<WeaponDetails>,
+    magic: Option<magic::Magic>,
 }
 
 /// The same as `WeaponRecord`. A list without anything is what always is as usual.
@@ -187,6 +196,8 @@ pub(crate) type AllDetails = BTreeMap<(u32, u32), Option<Arc<Details>>>;
 /// The same as `TreasureRecord`, once it's clear that it makes sense.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Treasure {
+    /// Whether these are the magic items.
+    is_magic: bool,
     amounts: Vec<ChanceRecord>,
     kinds: Vec<ChanceRecord>,
     items: Vec<Find>,
@@ -273,6 +284,15 @@ impl TreasureItemRecord {
 }
 
 impl TreasureRecord {
+    /// The same for the magic items.
+    pub(crate) fn magic(&self) -> Option<Treasure> {
+        let treasure = self.treasure()?;
+        Some(Treasure {
+            is_magic: true,
+            ..treasure
+        })
+    }
+
     /// `None` if it makes no sense.
     pub(crate) fn treasure(&self) -> Option<Treasure> {
         let amounts = &self.amounts;
@@ -288,6 +308,7 @@ impl TreasureRecord {
         let items = self.items.iter().map(TreasureItemRecord::find);
         let items = items.collect::<Option<Vec<_>>>()?;
         fits.then(|| Treasure {
+            is_magic: false,
             amounts: amounts.clone(),
             kinds: kinds.clone(),
             items,
@@ -320,7 +341,7 @@ impl Treasure {
             let of_kind = self.items.iter().filter(|it| it.kind == kind);
             let find = pick(of_kind, |it| it.chance, roll())?;
             if let Some(details) = &find.details {
-                let values = details.roll(&mut roll);
+                let values = details.roll(self.is_magic, &mut roll)?;
                 let burden = values.burden.or(find.burden)?;
                 let own = Some(Own::new(values)?);
                 let item = NewItem::new(find.class, 1);
@@ -337,11 +358,12 @@ impl Treasure {
 impl DetailsRecord {
     /// `None` if it makes no sense, or if this isn't what the class is like. Without `looks`, which
     /// the operator imports, nobody knows which icon goes with a color, so items keep their
-    /// usual one.
+    /// usual one. `spells` are those that the server has.
     pub(crate) fn details(
         &self,
         definition: &Definition,
         looks: &ClothingTables,
+        spells: &[SpellRecord],
     ) -> Option<Details> {
         let is_list = |list: &[ChanceRecord]| are_all(list.iter().map(|it| it.chance));
         let is_material = |it: &ChanceRecord| {
@@ -375,6 +397,10 @@ impl DetailsRecord {
             Some(weapon) => Some(weapon.details(definition)?),
             None => None,
         };
+        let magic = match &self.magic {
+            Some(records) => Some(magic::Magic::new(records, definition, spells)?),
+            None => None,
+        };
         // Only the value of armor doesn't depend on the material.
         let is_armor = weapon.is_none() && self.armors.is_some();
         let mut materials = self.materials.iter().filter(|it| it.chance > 0.0);
@@ -400,6 +426,7 @@ impl DetailsRecord {
             worth: self.worth,
             burden: (self.lighter == 1).then_some(definition.burden),
             weapon,
+            magic,
         })
     }
 }
@@ -459,8 +486,9 @@ impl WeaponDetails {
 }
 
 impl Details {
-    /// What one such item is like. `roll` gives numbers from 0 to 1, without 1.
-    fn roll(&self, mut roll: impl FnMut() -> f64) -> Values {
+    /// What one such item is like. `None` if it should be a magic one, but there's no such one.
+    /// `roll` gives numbers from 0 to 1, without 1.
+    fn roll(&self, is_magic: bool, mut roll: impl FnMut() -> f64) -> Option<Values> {
         let workmanship = pick(self.workmanships.iter(), |it| it.chance, roll());
         let material = pick(self.materials.iter(), |it| it.chance, roll()).map(|it| it.result);
         let tint = (!self.colors.is_empty()).then(|| {
@@ -486,7 +514,7 @@ impl Details {
             (None, Some(_)) => value(self.worth, roll(), roll()),
             (None, None) => made_value(self.worth, OF_ANY_CLOTHES, made, roll()),
         };
-        Values {
+        let mut values = Values {
             workmanship,
             material,
             palette: tint.map(|(tint, _)| tint.color.palette),
@@ -496,7 +524,11 @@ impl Details {
             burden,
             value: Some(value),
             ..weapon.unwrap_or_default()
+        };
+        if is_magic {
+            self.magic.as_ref()?.add(&mut values, roll)?;
         }
+        Some(values)
     }
 }
 
@@ -577,6 +609,8 @@ const ALL_KINDS: &str = "mundane 7";
 const FEW_KINDS: &str = "mundane 8";
 const PLAIN_EVEN: &str = "plain 8";
 const PLAIN_UNEVEN: &str = "plain 9";
+const MAGIC_EVEN: &str = "magic 8";
+const MAGIC_UNEVEN: &str = "magic 9";
 /// Lists of what plain items are like.
 const WORKMANSHIPS: &str = "workmanship";
 const BODY_ARMOR: &str = "body armor";
@@ -615,20 +649,49 @@ const HEALING_KITS: u32 = 12;
 const LOCKPICKS: u32 = 13;
 const PEAS: u32 = 14;
 /// Only in ACE: GDLE's table is older than these.
+const CLOAKS: u32 = 25;
 const PET_DEVICES: u32 = 26;
+const SPIRITS: u32 = 27;
 
 /// Each type's number and tier, its lists of how many mundane things there are, and of which
-/// kinds, and the same for the plain items.
+/// kinds, and the same for the plain and the magic items.
 ///
 /// How many mundane there are is captured: none in 2,228 of 4,514 corpses, and one in 2,286. With type
 /// 465, it was one in 294 and two in 282, while 4 had none.
 ///
 /// There was exactly one plain item with types 453 and 459, and none with type 465. GDLE's table
 /// has one or two.
-const TYPES: [(u32, u32, [&str; 2], [&str; 2]); 3] = [
-    (453, 1, [NONE_OR_ONE, ALL_KINDS], [ONE, PLAIN_UNEVEN]),
-    (459, 1, [NONE_OR_ONE, ALL_KINDS], [ONE, PLAIN_EVEN]),
-    (465, 1, [ONE_OR_TWO, FEW_KINDS], [NONE, PLAIN_EVEN]),
+///
+/// There were one or two magic items with types 453 and 459, about as often. With type 465, there was one in
+/// 573 of 580. GDLE's table has two or three there.
+const TYPES: [(u32, u32, [[&str; 2]; 3]); 3] = [
+    (
+        453,
+        1,
+        [
+            [NONE_OR_ONE, ALL_KINDS],
+            [ONE, PLAIN_UNEVEN],
+            [ONE_OR_TWO, MAGIC_UNEVEN],
+        ],
+    ),
+    (
+        459,
+        1,
+        [
+            [NONE_OR_ONE, ALL_KINDS],
+            [ONE, PLAIN_EVEN],
+            [ONE_OR_TWO, MAGIC_EVEN],
+        ],
+    ),
+    (
+        465,
+        1,
+        [
+            [ONE_OR_TWO, FEW_KINDS],
+            [NONE, PLAIN_EVEN],
+            [ONE, MAGIC_EVEN],
+        ],
+    ),
 ];
 
 /// The lists. In the captures, 100 corpses with type 453 had 7.8 stacks of pyreals, 8.6 times
@@ -637,7 +700,7 @@ const TYPES: [(u32, u32, [&str; 2], [&str; 2]); 3] = [
 /// a half times these chances is 51 and 49.5. On four of the servers, 178 of those corpses had two
 /// things. In 59, both were of the same kind, so each is a roll of its own.
 ///
-/// The kinds of plain items, the workmanships and the armor levels are ACE's (`TreasureProfile_Item.cs`,
+/// The kinds of plain and magic items, the workmanships and the armor levels are ACE's (`TreasureProfile_Item.cs`, `TreasureProfile_MagicItem.cs`,
 /// `WorkmanshipChance.cs` and `armor_level_non_extremity.txt`), and the metals ACE World's. The
 /// captures fit all of those. Of 9,371 items, 4.8%, 15.3%, 30.7%, 29.8% and 19.3% had workmanship 1 to 5.
 ///
@@ -649,7 +712,7 @@ const TYPES: [(u32, u32, [&str; 2], [&str; 2]); 3] = [
 /// which is enough to see that all of theirs are in these lists, but not to see how likely each is.
 /// The bonuses of Staffs are ACE's too (`Casters/caster.txt` and `weapon_defense.txt` there). Of 48 captured ones, 12,
 /// 22 and 14 had 0, 1 and 2% for Mana Conversion.
-const CHANCES: [(&str, u32, f32); 127] = [
+const CHANCES: [(&str, u32, f32); 145] = [
     (NONE_OR_ONE, 0, 0.5),
     (NONE_OR_ONE, 1, 0.5),
     (ONE_OR_TWO, 1, 0.5),
@@ -681,6 +744,24 @@ const CHANCES: [(&str, u32, f32); 127] = [
     (PLAIN_UNEVEN, CLOTHING, 0.05),
     (PLAIN_UNEVEN, SCROLLS, 0.2),
     (PLAIN_UNEVEN, PET_DEVICES, 0.2),
+    (MAGIC_EVEN, GEMS, 0.14),
+    (MAGIC_EVEN, JEWELRY, 0.14),
+    (MAGIC_EVEN, TABLEWARE, 0.125),
+    (MAGIC_EVEN, WEAPONS, 0.15),
+    (MAGIC_EVEN, ARMOR, 0.15),
+    (MAGIC_EVEN, CLOTHING, 0.14),
+    (MAGIC_EVEN, SCROLLS, 0.14),
+    (MAGIC_EVEN, CLOAKS, 0.01),
+    (MAGIC_EVEN, SPIRITS, 0.005),
+    (MAGIC_UNEVEN, GEMS, 0.05),
+    (MAGIC_UNEVEN, JEWELRY, 0.1),
+    (MAGIC_UNEVEN, TABLEWARE, 0.035),
+    (MAGIC_UNEVEN, WEAPONS, 0.3),
+    (MAGIC_UNEVEN, ARMOR, 0.3),
+    (MAGIC_UNEVEN, CLOTHING, 0.1),
+    (MAGIC_UNEVEN, SCROLLS, 0.1),
+    (MAGIC_UNEVEN, CLOAKS, 0.01),
+    (MAGIC_UNEVEN, SPIRITS, 0.005),
     (WORKMANSHIPS, 1, 0.05),
     (WORKMANSHIPS, 2, 0.15),
     (WORKMANSHIPS, 3, 0.3),
@@ -1041,6 +1122,8 @@ pub(crate) fn details() -> Vec<DetailsRecord> {
             }
         });
         let of_list = colors().into_iter().filter(|it| it.0 == colors_of);
+        let spells_of = magic::list_of(item);
+        let spells = magic::spells().into_iter().filter(|it| it.0 == spells_of);
         DetailsRecord {
             tier: 1,
             item,
@@ -1051,6 +1134,7 @@ pub(crate) fn details() -> Vec<DetailsRecord> {
             worth,
             lighter,
             weapon,
+            magic: (!spells_of.is_empty()).then(|| spells.map(|it| it.1).collect()),
         }
     });
     records.into()
@@ -1075,7 +1159,7 @@ const NOTHING: u32 = 0;
 ///
 /// TODO: The draughts, the tincture and seven kinds of food have no definition yet, and neither
 /// have the other plain items: those are `NOTHING`.
-const ITEMS: [(u32, u32, f32); 42] = [
+const ITEMS: [(u32, u32, f32); 44] = [
     (GEMS, NOTHING, 1.0),
     (JEWELRY, NOTHING, 1.0),
     (TABLEWARE, NOTHING, 1.0),
@@ -1117,7 +1201,9 @@ const ITEMS: [(u32, u32, f32); 42] = [
     (LOCKPICKS, 513, 0.75),          // Plain Lockpick
     (LOCKPICKS, 545, 0.25),          // Reliable Lockpick
     (PEAS, 8329, 1.0),               // Lead Pea
+    (CLOAKS, NOTHING, 1.0),
     (PET_DEVICES, NOTHING, 1.0),
+    (SPIRITS, NOTHING, 1.0),
 ];
 
 /// How many spells of level I to III the scrolls of a corpse can have, each as likely among those of its
@@ -1188,13 +1274,21 @@ fn items() -> Vec<TreasureItemRecord> {
 /// The mundane part of this treasure type, from those that come with the server.
 pub(crate) fn mundane(number: u32) -> TreasureRecord {
     let known = TYPES.into_iter().find(|it| it.0 == number);
-    known.map_or_else(Default::default, |(_, tier, lists, _)| part(tier, lists))
+    known.map_or_else(Default::default, |(_, tier, [lists, ..])| part(tier, lists))
 }
 
 /// The same for the plain items.
 pub(crate) fn plain(number: u32) -> TreasureRecord {
     let known = TYPES.into_iter().find(|it| it.0 == number);
-    known.map_or_else(Default::default, |(_, tier, _, lists)| part(tier, lists))
+    known.map_or_else(Default::default, |(_, tier, [_, lists, _])| {
+        part(tier, lists)
+    })
+}
+
+/// The same for the magic items.
+pub(crate) fn magic(number: u32) -> TreasureRecord {
+    let known = TYPES.into_iter().find(|it| it.0 == number);
+    known.map_or_else(Default::default, |(_, tier, [.., lists])| part(tier, lists))
 }
 
 /// A list, from those that come with the server.
@@ -1217,13 +1311,15 @@ fn part(tier: u32, [amounts, kinds]: [&str; 2]) -> TreasureRecord {
 }
 
 /// The columns of `treasure_types`, apart from `temporary`.
-const TYPE_COLUMNS: [(&str, Column); 6] = [
+const TYPE_COLUMNS: [(&str, Column); 8] = [
     ("type", Column::Number(1, u32::MAX)),
     ("tier", Column::Number(1, 8)),
     ("mundane_amounts", Column::Name),
     ("mundane_kinds", Column::Name),
     ("plain_amounts", Column::Name),
     ("plain_kinds", Column::Name),
+    ("magic_amounts", Column::Name),
+    ("magic_kinds", Column::Name),
 ];
 
 /// The columns of `treasure_chances`, apart from `temporary`.
@@ -1244,7 +1340,7 @@ const ITEM_COLUMNS: [(&str, Column); 6] = [
 ];
 
 /// The columns of `treasure_details`, apart from `temporary`. A list that isn't needed is empty.
-const DETAIL_COLUMNS: [(&str, Column); 8] = [
+const DETAIL_COLUMNS: [(&str, Column); 9] = [
     ("tier", Column::Number(1, 8)),
     ("item", ANY),
     ("workmanships", Column::Name),
@@ -1253,6 +1349,7 @@ const DETAIL_COLUMNS: [(&str, Column); 8] = [
     ("armors", Column::Text),
     ("worth", Column::Real(0, 1_000_000)),
     ("lighter", Column::Number(0, 1)),
+    ("magic", Column::Text),
 ];
 
 /// The columns of `treasure_weapons`, apart from `temporary`. A list that isn't needed is empty.
@@ -1286,6 +1383,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         "treasure_details",
         "treasure_colors",
         "treasure_weapons",
+        "treasure_spells",
     ];
     let [
         of_types,
@@ -1294,9 +1392,10 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         of_details,
         of_colors,
         of_weapons,
+        of_spells,
     ] = names.map(|it| table_name(prefix, it));
-    let types = TYPES.map(|(number, tier, mundane, plain)| {
-        let lists = [mundane, plain].concat();
+    let types = TYPES.map(|(number, tier, parts)| {
+        let lists = parts.concat();
         format!("{number}, {tier}, '{}'", lists.join("', '"))
     });
     let types = table(&of_types, &TYPE_COLUMNS, 1, &types);
@@ -1316,7 +1415,8 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let rows = rows.collect::<Vec<_>>();
     let items_table = table(&of_items, &ITEM_COLUMNS, 3, &rows);
     let details = DETAILS.map(|(item, lists, worth, lighter)| {
-        format!("1, {item}, '{}', {worth:?}, {lighter}", lists.join("', '"))
+        let (lists, magic) = (lists.join("', '"), magic::list_of(item));
+        format!("1, {item}, '{lists}', {worth:?}, {lighter}, '{magic}'")
     });
     let details = table(&of_details, &DETAIL_COLUMNS, 2, &details);
     let weapons = WEAPON_DETAILS
@@ -1332,6 +1432,18 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     });
     let rows = rows.collect::<Vec<_>>();
     let colors_table = table(&of_colors, &COLOR_COLUMNS, 3, &rows);
+    let rows = magic::spells().into_iter().map(|(list, it)| {
+        let MagicRecord {
+            slot,
+            spell,
+            level,
+            chance,
+            name,
+        } = it;
+        format!("'{list}', {slot}, {spell}, {level}, {chance:?}, '{name}'")
+    });
+    let rows = rows.collect::<Vec<_>>();
+    let spells_table = table(&of_spells, &magic::COLUMNS, 3, &rows);
     // What an older version had would make the chances of a list more than 1 together.
     let known_chances = CHANCES.map(|(list, result, _)| format!("('{list}', {result})"));
     let known_chances = known_chances.join(", ");
@@ -1345,18 +1457,23 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     let known_colors =
         known_colors.map(|(list, it)| format!("('{list}', {}, {})", it.material, it.palette));
     let known_colors = known_colors.collect::<Vec<_>>().join(", ");
+    let known_spells = magic::spells().into_iter();
+    let known_spells =
+        known_spells.map(|(list, it)| format!("('{list}', {}, {})", it.slot, it.spell));
+    let known_spells = known_spells.collect::<Vec<_>>().join(", ");
     format!(
-        "{types} {chances} {items_table} {details} {weapons} {colors_table} DELETE FROM {of_chances} WHERE temporary = 1 AND (list, result) NOT IN (VALUES {known_chances}); DELETE FROM {of_items} WHERE temporary = 1 AND (tier, kind, item) NOT IN (VALUES {known_items}); DELETE FROM {of_details} WHERE temporary = 1 AND (tier, item) NOT IN (VALUES {known_details}); DELETE FROM {of_weapons} WHERE temporary = 1 AND (tier, item) NOT IN (VALUES {known_weapons}); DELETE FROM {of_colors} WHERE temporary = 1 AND (list, material, palette) NOT IN (VALUES {known_colors});"
+        "{types} {chances} {items_table} {details} {weapons} {colors_table} {spells_table} DELETE FROM {of_chances} WHERE temporary = 1 AND (list, result) NOT IN (VALUES {known_chances}); DELETE FROM {of_items} WHERE temporary = 1 AND (tier, kind, item) NOT IN (VALUES {known_items}); DELETE FROM {of_details} WHERE temporary = 1 AND (tier, item) NOT IN (VALUES {known_details}); DELETE FROM {of_weapons} WHERE temporary = 1 AND (tier, item) NOT IN (VALUES {known_weapons}); DELETE FROM {of_colors} WHERE temporary = 1 AND (list, material, palette) NOT IN (VALUES {known_colors}); DELETE FROM {of_spells} WHERE temporary = 1 AND (list, slot, spell) NOT IN (VALUES {known_spells});"
     )
 }
 
 /// Selects `details`: each `DetailsRecord` as JSON, in the order of the tiers and classes.
 pub fn list_details(prefix: Option<&str>) -> String {
-    let [details, chances, colors, weapons] = [
+    let [details, chances, colors, weapons, spells] = [
         "treasure_details",
         "treasure_chances",
         "treasure_colors",
         "treasure_weapons",
+        "treasure_spells",
     ]
     .map(|name| table_name(prefix, name));
     let list = |column: &str| {
@@ -1384,8 +1501,11 @@ pub fn list_details(prefix: Option<&str>) -> String {
     let weapon = format!(
         "json(CASE WHEN w.item IS NULL THEN 'null' ELSE json_object('damages', {damages}, 'variances', {variances}, 'attacks', {attacks}, 'defenses', {defenses}, 'factors', {factors}, 'mana_conversions', {mana_conversions}, 'faster', w.faster) END)"
     );
+    let magic = format!(
+        "json(CASE d.magic WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('slot', r.slot, 'spell', r.spell, 'level', r.level, 'chance', r.chance, 'name', r.name)) FROM (SELECT s.* FROM {spells} s WHERE s.list = d.magic ORDER BY s.slot, s.spell) r) END)"
+    );
     format!(
-        "SELECT json_object('tier', d.tier, 'item', d.item, 'workmanships', {workmanships}, 'materials', {materials}, 'colors', json(CASE d.colors WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('material', r.material, 'palette', r.palette, 'chance', r.chance)) FROM (SELECT c.* FROM {colors} c WHERE c.list = d.colors ORDER BY c.material, c.palette) r) END), 'armors', {armors}, 'worth', d.worth, 'lighter', d.lighter, 'weapon', {weapon}) AS details FROM {details} d LEFT JOIN {weapons} w ON w.tier = d.tier AND w.item = d.item ORDER BY d.tier, d.item"
+        "SELECT json_object('tier', d.tier, 'item', d.item, 'workmanships', {workmanships}, 'materials', {materials}, 'colors', json(CASE d.colors WHEN '' THEN 'null' ELSE (SELECT json_group_array(json_object('material', r.material, 'palette', r.palette, 'chance', r.chance)) FROM (SELECT c.* FROM {colors} c WHERE c.list = d.colors ORDER BY c.material, c.palette) r) END), 'armors', {armors}, 'worth', d.worth, 'lighter', d.lighter, 'weapon', {weapon}, 'magic', {magic}) AS details FROM {details} d LEFT JOIN {weapons} w ON w.tier = d.tier AND w.item = d.item ORDER BY d.tier, d.item"
     )
 }
 
@@ -1516,9 +1636,9 @@ mod tests {
     /// What such an item is like if these are the rolls.
     fn rolled(details: &DetailsRecord, looks: &ClothingTables, rolls: &[f64]) -> Values {
         let known = known();
-        let details = details.details(&known[&details.item], looks).unwrap();
+        let details = details.details(&known[&details.item], looks, &[]).unwrap();
         let mut rolls = rolls.iter().copied();
-        let values = details.roll(|| rolls.next().unwrap());
+        let values = details.roll(false, || rolls.next().unwrap()).unwrap();
         assert_eq!(rolls.next(), None);
         values
     }
@@ -1755,7 +1875,7 @@ mod tests {
             ..girth()
         };
         let details = |it: &DetailsRecord| {
-            let details = it.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());
+            let details = it.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new(), &[]);
             AllDetails::from([((1, CHAINMAIL_GIRTH), details.map(Arc::new))])
         };
         let found = |details: &AllDetails| {
@@ -1818,6 +1938,36 @@ mod tests {
         }
     }
 
+    /// The kinds are those of the plain items, and so are the classes of each. What has no spells here, such as a
+    /// Spine Glaive, isn't there. Scrolls are, as they are.
+    #[test]
+    fn a_magic_item_has_spells() {
+        let known = known();
+        let spells = crate::spells::temporary();
+        let details = details().into_iter().map(|it| {
+            let details = it.details(&known[&it.item], &ClothingTables::new(), &spells);
+            ((it.tier, it.item), details.map(Arc::new))
+        });
+        let details: AllDetails = details.collect();
+        let mut treasure = magic(465).magic().unwrap();
+        treasure.weigh(&known, &details);
+        let found = |kind: f64, item: f64, then: f64| {
+            let mut rolls = [0.0, kind, item].into_iter().chain(repeat(then));
+            let left = treasure.roll(|| rolls.next().unwrap());
+            let one = left.first().map(|(it, _)| (it.class, it.own.clone()));
+            one.map(|(class, own)| (class, own.map(|it| it.values().own_spells.clone())))
+        };
+        const WEAPON: f64 = 0.41;
+        let crossbow = Some((LIGHT_CROSSBOW, Some(Some(vec![1612]))));
+        assert_eq!(found(WEAPON, 0.95, 0.5), crossbow);
+        assert_eq!(found(WEAPON, 0.999, 0.5), None);
+        assert_eq!(found(0.56, 0.99, 0.5), None); // Boots
+        let scroll = found(0.85, 0.5, 0.5);
+        assert_eq!(scroll, None); // One that the server lacks
+        let (class, own) = found(0.85, LAST, 0.5).unwrap();
+        assert!(known[&class].teaches().is_some() && own.is_none());
+    }
+
     /// A scroll is as its definition says, so it has the value that all of its level had in the captures.
     #[test]
     fn scrolls_are_as_likely_as_in_retail() {
@@ -1858,7 +2008,7 @@ mod tests {
     fn details_make_sense() {
         let known = known();
         for it in details() {
-            let details = it.details(&known[&it.item], &ClothingTables::new());
+            let details = it.details(&known[&it.item], &ClothingTables::new(), &[]);
             assert!(details.is_some(), "{}", it.item);
         }
         let girth = girth();
@@ -1879,7 +2029,7 @@ mod tests {
         for (i, change) in changes.into_iter().enumerate() {
             let mut bad = girth.clone();
             change(&mut bad);
-            let details = bad.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());
+            let details = bad.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new(), &[]);
             assert_eq!(details, None, "change {i}");
         }
         let axe = known_details(WAR_AXE);
@@ -1896,7 +2046,7 @@ mod tests {
         for (i, change) in changes.into_iter().enumerate() {
             let mut bad = axe.clone();
             change(bad.weapon.as_mut().unwrap());
-            let details = bad.details(&known[&WAR_AXE], &ClothingTables::new());
+            let details = bad.details(&known[&WAR_AXE], &ClothingTables::new(), &[]);
             assert_eq!(details, None, "change {i}");
         }
         // Nobody knows what weapons and clothes of this are worth, but for armor it doesn't matter.
@@ -1904,7 +2054,7 @@ mod tests {
             let mut silk = known_details(class);
             silk.colors = None;
             silk.materials[0].result = MaterialType::Silk as u32;
-            let details = silk.details(&known[&class], &ClothingTables::new());
+            let details = silk.details(&known[&class], &ClothingTables::new(), &[]);
             assert_eq!(details.is_some(), is_known, "{class}");
         }
         let staff = known_details(STAFF);
@@ -1915,20 +2065,20 @@ mod tests {
         for (i, change) in changes.into_iter().enumerate() {
             let mut bad = staff.clone();
             change(bad.weapon.as_mut().unwrap());
-            let details = bad.details(&known[&STAFF], &ClothingTables::new());
+            let details = bad.details(&known[&STAFF], &ClothingTables::new(), &[]);
             assert_eq!(details, None, "change {i}");
         }
         // Armor is no weapon.
-        let details = axe.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());
+        let details = axe.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new(), &[]);
         assert_eq!(details, None);
         // That's how to take a material out, as deleted rows come back.
         let mut no_brass = girth.clone();
         (no_brass.materials[0].chance, no_brass.materials[1].chance) = (0.0, 0.41);
         no_brass.colors.as_mut().unwrap().drain(..8);
-        let details = no_brass.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new());
+        let details = no_brass.details(&known[&CHAINMAIL_GIRTH], &ClothingTables::new(), &[]);
         assert!(details.is_some());
         // Lead Peas are in stacks, whose items are all the same.
-        let peas = girth.details(&known[&8329], &ClothingTables::new());
+        let peas = girth.details(&known[&8329], &ClothingTables::new(), &[]);
         assert_eq!(peas, None);
     }
 

@@ -1814,7 +1814,7 @@ async fn worker_d1_fills_a_chest_up_again() {
     assert_eq!(world.execute(sql, [chest]), Ok(1));
     world
         .execute_batch(
-            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds, plain_amounts, plain_kinds) VALUES (9, 1, 'two', 'peas', 'none', 'plain 8');
+            "INSERT INTO treasure_types (type, tier, mundane_amounts, mundane_kinds, plain_amounts, plain_kinds, magic_amounts, magic_kinds) VALUES (9, 1, 'two', 'peas', 'none', 'plain 8', 'none', 'magic 8');
              INSERT INTO treasure_chances (list, result, chance) VALUES ('two', 2, 1.0), ('peas', 14, 1.0);
              UPDATE chest_refills SET treasure = 9, every = 1, temporary = 0;",
         )

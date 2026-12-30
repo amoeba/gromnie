@@ -104,6 +104,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         treasure: 453,
         mundane: treasure::mundane(453),
         plain: treasure::plain(453),
+        magic: treasure::magic(453),
         idles_every: 5.0,
         idles: Vec::new(),
         holds: Vec::new(),
