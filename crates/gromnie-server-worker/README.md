@@ -551,13 +551,14 @@ And these actions:
 - 62: give `amount` experience.
 - 3: give `amount` of the item `gift`.
 - 74: take `amount` of the item `gift`, out of all that the player has. They're gone at once,
-  even if it says something before. If the player has less, the NPC does nothing at all, so
-  ask with 76 first.
+  even if it says something before. If the player has less, the NPC takes, gives and says
+  nothing, and the client is told that the action was cancelled (`ActionCancelled`), so ask with 76 first.
 - 76: ask whether the player has `amount` of the item `gift`, and go on with 22 or 23. `text` can
   be any name for the question. Like the other questions, this has to be the last step. It can't count an
   item that the NPC took or gave just before, unless the player answered a question since: the server
   leaves out such a set and those that lead to it, and says so in its log (`UNUSABLE_EMOTES`).
-- 75: have the player answer `text` with yes or no, and go on with 22 or 23.
+- 75: have the player answer `text` with yes or no, and go on with 22 or 23. After 10 seconds without
+  an answer, it's a no.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
   has to be the last step. After the name of the quest, there can be an `@` and more
   text: then it goes on with the rows that have all of that as their `quest`.

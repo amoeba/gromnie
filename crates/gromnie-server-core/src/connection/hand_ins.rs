@@ -315,8 +315,8 @@ impl Connection {
         let (stack, _) = inventory.part(id, request.amount).map_err(reason)?;
         let wanted = npc.wants.iter().find(|wanted| wanted.item == stack.class());
         let examined = npc.examines.iter().find(|it| it.item == stack.class());
-        // It only looks at an item that it also wants, as in ACE: `HasGiveOrRefuseEmoteForItem` in
-        // `WorldObjects/WorldObject.cs`.
+        // If it has emotes for both, looking comes before taking, and the player keeps the item. As in
+        // ACE: `HasGiveOrRefuseEmoteForItem` in `WorldObjects/WorldObject.cs`.
         if let Some(examined) = examined {
             let one = Stack {
                 amount: 1,
