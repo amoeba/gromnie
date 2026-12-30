@@ -1260,7 +1260,7 @@ portal magic, spells of all higher levels, more Item Enchantment, Void Magic, di
 that cast a spell when they're used, lockpicking for chests and doors (see [Locks](#locks)), and
 skill and level requirements for items. On 2026-12-29 came services of vendors, NPCs that turn, wave
 and nod, quests that want more than one item at once, portals that only open after a quest, promissory
-notes, vendors that resell, run out of things or take other currencies, one imbue, and dyes for armor.
+notes, vendors that resell, run out of things or take other currencies, one imbue, dyes for armor, and Summoning.
 The imbue works already, see [Crippling Blow](#crippling-blow).
 Each is meant to work as in retail, but with one or two real examples instead of everything that retail had.
 The services work already, see [Dispels](#services-of-archmage-cindrue).
@@ -1280,6 +1280,7 @@ parts need the maintainer first.
 | Item requirements | Requirements for using items, such as those of some gems, see [Item requirements](#item-requirements) for what works already | |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns. All others that count kills are out, apart from [the one for Sludge Lords](#sludge-lords-for-aun-akuarea), and so are all other contracts |
 | Housing | What the [hooks](#houses) in the cottages of Evensong Settlement still lack. Everything else about these works already | Villas, mansions, apartments, access for allegiances |
+| Summoning | The Summoning skill and its masteries. The Mud Golem essence, with its charges and cooldown. One combat pet at a time, monsters that fight back against it, and credit for what a pet kills. A plan goes to the maintainer before any code. Our own limit, not retail's: hills, walls and trees are ignored, and pets fight monsters only inside those monsters' own circles. **Out for now:** pets that follow their owner, elemental pets, refilling essences, and essences as random loot, so those rolls keep leaving nothing | |
 
 ## Out
 
