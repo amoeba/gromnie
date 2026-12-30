@@ -233,12 +233,15 @@ impl World {
                 all.unusable.extend(lost_welcome);
                 if npc.shop.is_none() {
                     npc.wants = all.wants;
+                    npc.examines = all.examines;
                     npc.used = all.used;
                 } else {
                     let give = EmoteCategory::GiveEmoteCategory as u32;
                     let used = EmoteCategory::UseEmoteCategory as u32;
+                    let refuse = EmoteCategory::RefuseEmoteCategory as u32;
                     let wants = all.wants.iter().map(|wanted| (give, wanted.item));
-                    let sets = wants.chain(all.used.map(|_| (used, 0)));
+                    let examines = all.examines.iter().map(|it| (refuse, it.item));
+                    let sets = wants.chain(examines).chain(all.used.map(|_| (used, 0)));
                     let sets = sets.map(|(category, item)| (category, item, String::new()));
                     all.unusable.extend(sets);
                 }

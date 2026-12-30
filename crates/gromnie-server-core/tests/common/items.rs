@@ -4,15 +4,16 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, Command, ContainerProperties, CurVitalId, EmoteCategory, EmoteType,
-    EndTradeReason, EquipMask, GameAction, GameEvent, MaterialType, ParentLocation, PropertyBool,
-    PropertyDataId, PropertyInstanceId, PropertyInt, PropertyInt64, PropertyString, S2CMessage,
-    SkillId, Sound, SpellCategory, TradeSide, WeenieError, WeenieErrorWithString,
+    ChatFragmentType, Command, ConfirmationType, ContainerProperties, CurVitalId, EmoteCategory,
+    EmoteType, EndTradeReason, EquipMask, GameAction, GameEvent, MaterialType, ParentLocation,
+    PropertyBool, PropertyDataId, PropertyInstanceId, PropertyInt, PropertyInt64, PropertyString,
+    S2CMessage, SkillId, Sound, SpellCategory, TradeSide, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
-    CharacterServerSaysAttemptFailed, CommunicationHearDirectSpeech, CommunicationPopUpString,
-    CommunicationTransientString, CommunicationWeenieError, CommunicationWeenieErrorWithString,
+    CharacterConfirmationDone, CharacterConfirmationRequest, CharacterServerSaysAttemptFailed,
+    CommunicationHearDirectSpeech, CommunicationPopUpString, CommunicationTransientString,
+    CommunicationWeenieError, CommunicationWeenieErrorWithString,
     InventorySalvageOperationsResultData, ItemOnViewContents, ItemServerSaysContainId,
     ItemServerSaysMoveItem, ItemStopViewingObjectContents, ItemUseDone, ItemWearItem,
     MagicUpdateEnchantment, SocialAddOrSetCharacterTitle, SocialSendClientContractTracker,
@@ -286,6 +287,10 @@ pub enum Told {
     Title(u32, bool),
     /// Text in a window of its own.
     PopUp(String),
+    /// The player has to answer this with yes or no. The question has this number.
+    Asks(u32, String),
+    /// They don't have to anymore.
+    AsksNoMore(u32),
     /// The client starts to show a contract, or stops to if it does already. The other
     /// two are the `ContractStage`, and whether it's the one to show first.
     ContractChanges(u32, u32, bool),
@@ -588,6 +593,14 @@ fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
         Told::Status(read::<CommunicationTransientString>(payload).message)
     } else if is(GameEvent::CommunicationPopUpString) {
         Told::PopUp(read::<CommunicationPopUpString>(payload).message)
+    } else if is(GameEvent::CharacterConfirmationRequest) {
+        let request: CharacterConfirmationRequest = read(payload);
+        assert_eq!(request.confirmation_type, ConfirmationType::YesNo);
+        Told::Asks(request.context_id, request.text)
+    } else if is(GameEvent::CharacterConfirmationDone) {
+        let done: CharacterConfirmationDone = read(payload);
+        assert_eq!(done.confirmation_type, ConfirmationType::YesNo);
+        Told::AsksNoMore(done.context_id)
     } else if is(GameEvent::ItemUseDone) {
         Told::Used(read::<ItemUseDone>(payload).failure_type)
     } else if is(GameEvent::TradeRegisterTrade) {

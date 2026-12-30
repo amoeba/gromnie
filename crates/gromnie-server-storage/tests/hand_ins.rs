@@ -630,3 +630,35 @@ async fn an_item_that_is_handed_in_loses_its_inscription() {
         }
     }
 }
+
+/// An NPC can take more than one stack has, and give something for it.
+#[tokio::test]
+async fn stores_agree_about_taking_several_stacks() {
+    for store in stores() {
+        let store = store.as_ref();
+        store.create_account("ari", "pw", 0.0).await.unwrap();
+        let (setup, stats) = (CharacterSetup::default(), CharacterStats::new());
+        let items = [(AXE, 1), (APPLE, 5), (APPLE, 3)];
+        let items = items.map(|(class, amount)| NewItem::new(class, amount));
+        let added = store.create_character("ari", "Ari", setup, 0.0, Some(&stats), &items);
+        let AddCharacter::Added(ari) = added.await.unwrap() else {
+            panic!("couldn't add Ari");
+        };
+        let definitions = store.item_definitions(&[AXE, APPLE, PYREAL]).await;
+        let definitions = by_class(definitions.unwrap());
+        let records = store.list_items(ari).await.unwrap();
+        let (inventory, _) = Inventory::new(records, &definitions);
+        let coins = Stack::new(definitions[&PYREAL].as_ref().clone(), 10).unwrap();
+        assert!(inventory.hand_over(None, &[(APPLE, 9)], &[]).is_err());
+        let exchange = inventory.hand_over(None, &[(APPLE, 7)], &[coins]).unwrap();
+        let hand_in = HandIn {
+            deal: exchange.deal,
+            ..plan(store, ari, APPLE).await
+        };
+        assert!(store.hand_in(ari, &hand_in).await.unwrap().is_some());
+        let left = (vec![(APPLE, 1), (PYREAL, 10), (AXE, 1)], 200);
+        assert_eq!(state(store, ari).await, left);
+        assert_eq!(store.hand_in(ari, &hand_in).await.unwrap(), None);
+        assert_eq!(state(store, ari).await, left);
+    }
+}

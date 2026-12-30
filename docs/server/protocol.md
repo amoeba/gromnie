@@ -94,7 +94,8 @@ items and Examining players. For services, they also use `MovementSetObjectMovem
 `QualitiesPrivateUpdateAttribute2ndLevel` when a vital drops because a spell ended. Simple quests also use `InventoryUseEvent`, `ItemUseDone`,
 `CommunicationTextboxString`, those of Carrying items, `CommunicationHearDirectSpeech` from Tells,
 `QualitiesPrivateUpdateInt64` from Attribute training, `CommunicationWeenieError`,
-and `CommunicationWeenieErrorWithString` if an NPC doesn't take something. Wearing
+and `CommunicationWeenieErrorWithString` if an NPC doesn't take something.
+NPCs that ask with yes or no use `CharacterConfirmationRequest`, `CharacterConfirmationResponse` and `CharacterConfirmationDone`. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,

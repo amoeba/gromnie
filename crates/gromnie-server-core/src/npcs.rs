@@ -90,6 +90,8 @@ pub(crate) struct Npc {
     pub(crate) looks: LooksRecord,
     pub(crate) shop: Option<Shop>,
     pub(crate) wants: Vec<Wanted>,
+    /// What it only looks at when a player gives it.
+    pub(crate) examines: Vec<Wanted>,
     /// What it does when it's used, instead of saying its greeting.
     pub(crate) used: Option<Reaction>,
     /// If it's a vendor, what else it does when it's used.
@@ -135,6 +137,7 @@ impl NpcRecord {
             looks: self.looks,
             shop: None,
             wants: Vec::new(),
+            examines: Vec::new(),
             used: None,
             welcome: Welcome::default(),
         })
@@ -176,7 +179,7 @@ pub(crate) fn is_readable(text: &str) -> bool {
 ///
 /// Jeeves is in Hotel Swank, and everything about him is from ACE World, as no capture shows him. The
 /// client's data has another number for his room, see `fixtures`.
-pub fn temporary() -> [NpcRecord; 28] {
+pub fn temporary() -> [NpcRecord; 29] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -333,6 +336,25 @@ pub fn temporary() -> [NpcRecord; 28] {
         looks: npc_looks::reformed_bandit(),
         emotes: npc_emotes::reformed_bandit(),
         ..rylanan.clone()
+    };
+    // His ID, what players see when they examine him, where he stands and what he looks
+    // like are from the captures, and his health is ACE World's.
+    let monty = NpcRecord {
+        id: 0x7A9B_2012,
+        class: 9492,
+        name: "Monty the Munificent".into(),
+        template: "Gambler Boss".into(),
+        level: 20,
+        health: 55,
+        cell: 0xA9B2_0113,
+        x: 86.2,
+        y: 93.4444,
+        z: 94.005,
+        qw: -0.721,
+        qz: -0.693,
+        looks: npc_looks::monty(),
+        emotes: npc_emotes::monty(),
+        ..bandit.clone()
     };
     let item_and_war = NpcRecord {
         id: 0x7A9B_3008,
@@ -714,6 +736,7 @@ pub fn temporary() -> [NpcRecord; 28] {
         jeeves,
         rylanan,
         bandit,
+        monty,
     ]
 }
 
@@ -881,10 +904,11 @@ mod tests {
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
         let [greeter, others @ ..] = temporary().map(|record| record.npc().unwrap());
         let here = Position::HOLTBURG;
-        // Aun Akuarea and the Reformed Bandit live far away from there, and Jeeves in Hotel Swank.
+        // Aun Akuarea, the Reformed Bandit and Monty live far away from there, and Jeeves in Hotel
+        // Swank.
         for other in others
             .iter()
-            .filter(|it| ![27266, 14410, 6826].contains(&it.class))
+            .filter(|it| ![27266, 14410, 6826, 9492].contains(&it.class))
         {
             assert!(here.can_see(&other.position, false), "{}", other.name);
         }

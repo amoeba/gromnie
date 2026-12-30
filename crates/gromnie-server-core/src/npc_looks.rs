@@ -1068,6 +1068,64 @@ pub(crate) fn reformed_bandit() -> LooksRecord {
     )
 }
 
+/// Everything as for Sir Rylanan, see `rylanan`.
+pub(crate) fn monty() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02BA),
+            (24, 8, 0x2018),
+            (32, 8, 0x04B1),
+            (40, 24, 0x05CD),
+            (64, 8, 0x05EB),
+            (72, 8, 0x0477),
+            (92, 4, 0x0697),
+            (160, 8, 0x05E8),
+            (250, 6, 0x05D8),
+        ],
+        &[
+            (0, 0x0BB0, 0x025D),
+            (0, 0x0CBE, 0x0CEA),
+            (1, 0x03D8, 0x00A1),
+            (2, 0x03DA, 0x03CB),
+            (3, 0x0CC0, 0x03CE),
+            (4, 0x03DC, 0x03CE),
+            (5, 0x03D8, 0x00A1),
+            (6, 0x03DA, 0x03CB),
+            (7, 0x0CC0, 0x03CE),
+            (8, 0x03DC, 0x03CE),
+            (9, 0x03D4, 0x025E),
+            (9, 0x03D5, 0x025F),
+            (10, 0x02CC, 0x02BE),
+            (11, 0x02C4, 0x140D),
+            (13, 0x02CC, 0x02BE),
+            (14, 0x02C4, 0x140D),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x1154),
+            (16, 0x025C, 0x11E3),
+            (16, 0x02F5, 0x1182),
+        ],
+        &[
+            (0, 0x120B),
+            (1, 0x004F),
+            (2, 0x122A),
+            (3, 0x1211),
+            (4, 0x120E),
+            (5, 0x0053),
+            (6, 0x1228),
+            (7, 0x1210),
+            (8, 0x120F),
+            (9, 0x0054),
+            (10, 0x122E),
+            (11, 0x11F4),
+            (12, 0x0058),
+            (13, 0x122D),
+            (14, 0x11F5),
+            (15, 0x005B),
+            (16, 0x2174),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -1176,7 +1234,7 @@ mod tests {
     /// One of the times that they appeared in the captures. Then, their skin, hair, eyes and face
     /// were others than ours, but not their clothes.
     #[test]
-    fn the_guards_wear_the_clothes_of_retail() {
+    fn guards_and_monty_wear_the_clothes_of_retail() {
         let captured = [
             (
                 rylanan(),
@@ -1185,6 +1243,10 @@ mod tests {
             (
                 reformed_bandit(),
                 "110810117E00B602001818201808AE042008D40528184C045C04E40540088C064808E705A008109800FD11104C024A1110F5027511105C02CF1109D5035F0209D4035E0200B00BB00B00BE0CBE0C05D803A10001D803A10002DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030A55000B56000C58000D57000E59000F5B001000800E48095400004E00055300014F00022A12062812031112071012040E12080F1200",
+            ),
+            (
+                monty(),
+                "110914117E00B9020018BE1F1808B1042008EB05400877044808CD05281897065C04E805A008D805FA06109800FD11104C02321110F5027F11105C02D11105D803A10001D803A10009D5035F0209D4035E0200B00B5D0200BE0CEA0C0ACC02BE020DCC02BE020BC4020D140EC4020D1402DA03CB0306DA03CB0303C00CCE0307C00CCE0304DC03CE0308DC03CE030C58000F5B00055300014F00095400000B120A2E120D2D120BF4110EF511022A12062812031112071012040E12080F12107421",
             ),
         ];
         for (looks, captured) in captured {

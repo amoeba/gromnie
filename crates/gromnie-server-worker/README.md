@@ -178,6 +178,7 @@ Tools, money and what holds other items:
 
 - Adept Healing Kit (629)
 - Excellent Lockpick (514)
+- High-Stakes Gambling Token (44717) (from Monty the Munificent, without any use)
 - Handy Healing Kit (628)
 - Lesser Mana Stone (2434)
 - Minor Mana Stone (27331)
@@ -191,6 +192,7 @@ Tools, money and what holds other items:
 - Salvaged Pine (20990) (a bag from the Ust)
 - Salvaged Steel (20993) (a bag from the Ust)
 - Storage Key (14436) (from a quest)
+- Trade Note (250,000) (20630), for Monty the Munificent
 - Ust (20646) for salvaging
 
 Books and letters:
@@ -417,7 +419,7 @@ Titles:
 
 - Mudslinger Title Token (27273) (Aun Akuarea gives it)
 
-A stack has at most 25,000 pyreals, 25 Holtburg Portal Gems, 25 Gems of Stillness, 10 Tasty Puddings, or 100 of any other
+A stack has at most 25,000 pyreals, 250 Trade Notes, 25 Holtburg Portal Gems, 25 Gems of Stillness, 10 Tasty Puddings, or 100 of any other
 food, potion, ingredient or token;
 sacks, books, baking pans, cooking pots, healing kits, lockpicks, mana stones, foci, scrolls, contracts, Blackmoor's Favor, Armor Diamonds, Sharp Topazes and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native
@@ -528,6 +530,7 @@ one before. `category` and `action` are the numbers of `EmoteCategory` and `Emot
 in asheron-rs. These categories work so far:
 
 - 6: it gets the `item`.
+- 1: it only looks at the `item`, and the player keeps it.
 - 2: a player uses it, and it's a vendor. Each row has a chance, `percent`, where 1 is always. With
   action 12, that's how often it turns to the player and says its `greeting`, which it always does without
   such a row. With action 5, it's a gesture, and the vendor makes one of them at most. The gestures can't
@@ -535,17 +538,24 @@ in asheron-rs. These categories work so far:
 - 7: a player uses it. Without any rows for that, it says its `greeting`.
 - 12 and 13: what it does after it asked about the `quest`. 12 is for players who
   can't do that now, as they did it already, and 13 for all others.
+- 22 and 23: what it does after a yes or a no to 75 or 76, whose `text` is the `quest` here.
 
 And these actions:
 
 - 12: turn to the player. The next step waits until it looks there. In the rows that come with the
-  server, this is step 0.
+  server, this is step 0 if it comes first.
 - 5: make the gesture `amount`. Only four work: 135 for a wave, 125 for a bow, 134 for a shrug and 131 for a
   nod. These are numbers of `Command` in asheron-rs.
 - 10: say `text` to the player.
 - 18: show `text` as a message of the server, or 68, as a pop-up.
 - 62: give `amount` experience.
 - 3: give `amount` of the item `gift`.
+- 74: take `amount` of the item `gift`, out of all that the player has. They're gone at once,
+  even if it says something before. If the player has less, the NPC does nothing at all, so
+  ask with 76 first.
+- 76: ask whether the player has `amount` of the item `gift`, and go on with 22 or 23. `text` can
+  be any name for the question. Like the other questions, this has to be the last step.
+- 75: have the player answer `text` with yes or no, and go on with 22 or 23.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
   has to be the last step. After the name of the quest, there can be an `@` and more
   text: then it goes on with the rows that have all of that as their `quest`.

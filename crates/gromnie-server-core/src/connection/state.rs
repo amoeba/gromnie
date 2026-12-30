@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::acknowledgments::Acknowledgments;
-use super::hand_ins::Talk;
+use super::hand_ins::{Dialog, Talk};
 use super::items::Load;
 use super::skills::SkillUpdates;
 use crate::appearance::CharacterSetup;
@@ -229,6 +229,8 @@ pub(crate) struct FlowState {
     pub(crate) motion_table_sequence: u8,
     /// What NPCs still have to say to the player.
     pub(crate) talks: Vec<Talk>,
+    /// What an NPC wants to know from the player.
+    pub(crate) dialog: Option<Dialog>,
     /// The player's contracts, as far as the client knows.
     pub(crate) tracker: Tracker,
     /// How often the player can choose a title.
@@ -319,6 +321,7 @@ impl FlowState {
             at_barber: false,
             motion_table_sequence: 0,
             talks: Vec::new(),
+            dialog: None,
             tracker: Tracker::default(),
             title_changes: Throttle::new(TITLE_CHANGES.0, TITLE_CHANGES.1),
             created_at: 0.0,
@@ -370,6 +373,7 @@ impl FlowState {
         self.wardrobe = Wardrobe::default();
         self.item_totals.clear();
         self.talks.clear();
+        self.dialog = None;
         self.tracker = Tracker::default();
     }
 }
