@@ -416,7 +416,8 @@ pub(crate) struct Ballistics {
     pub(crate) speed: f64,
     /// How much faster it falls each second, in m/s.
     pub(crate) gravity: f64,
-    /// Where it starts and what it's aimed at, as a part of the height of a body.
+    /// Where its line of flight comes from and what it's aimed at, as a part of the height of a body.
+    /// Bolts start farther along that line: see `Bolt::path`.
     pub(crate) from: f64,
     pub(crate) to: f64,
 }
@@ -433,7 +434,7 @@ const STREAK: Ballistics = Ballistics {
     speed: 45.0,
     ..BOLT
 };
-/// Arcs start above the caster, and fall. The heights are from ACE's `CalculatePreOffset` and
+/// The line of flight of arcs comes from the caster's full height, and they fall. The heights are from ACE's `CalculatePreOffset` and
 /// `ProjHeightArc`, and fit about 2,000 arcs in the captures.
 const ARC: Ballistics = Ballistics {
     speed: 40.0,
