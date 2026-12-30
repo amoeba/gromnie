@@ -201,9 +201,9 @@ retail among all classes of its kind. When the roll lands on another one, there'
 Together, that's an item in about 5 of 100 corpses, with type 459 too, and scrolls come on top. The Spine Glaive and the War Axe were rare,
 so their numbers are rough: by chance alone, the real ones can easily be a fifth higher or lower.
 
-**Scrolls** aren't different each time. In retail, they had one of 272 spells, each as likely, of level I (25%), II (50%) or III (25%).
-That's ACE's list, and the captures fit: 1,677 scrolls had 262 of these spells, and 27, 49 and 24% were of these levels. The
-server has 51 of the scrolls of level I, and four each of II and III, so 1 in 86 corpses with type 453 has one, and 1 in 138 with type 459. They're
+**Scrolls** aren't different each time. In retail, they were of level I (25%), II (50%) or III (25%), and had one of 256 spells, or of 270 at level III, each as likely.
+That's ACE's list, and the captures fit: 1,677 scrolls had 262 spells, and 27, 49 and 24% were of these levels. The
+server has 51 of the scrolls of level I, and four each of II and III, so 1 in 82 corpses with type 453 has one, and 1 in 130 with type 459. They're
 worth 1, 5 and 20 pyreals, as in the captures. Shopkeeper Renald the Elder, Archmage Cindrue
 and the scriveners buy them.
 

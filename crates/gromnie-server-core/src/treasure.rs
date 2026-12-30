@@ -1120,11 +1120,13 @@ const ITEMS: [(u32, u32, f32); 42] = [
     (PET_DEVICES, NOTHING, 1.0),
 ];
 
-/// How many spells the scrolls of a corpse can have, each as likely, and how likely each level is.
+/// How many spells of level I to III the scrolls of a corpse can have, each as likely among those of its
+/// level, and how likely each level is.
 ///
-/// Both are ACE's (`ScrollSpells.cs` and `ScrollLevelChance.cs`). In the captures, 1,677 scrolls in corpses with
-/// tier 1 had 262 of these spells, the commonest one 14 times, and 27, 49 and 24% were of level I to III.
-const SPELLS_ON_SCROLLS: f64 = 272.0;
+/// Both are ACE's (`ScrollSpells.cs` and `ScrollLevelChance.cs`). Its list has 270 spells, but the seven blasts and
+/// seven volleys only begin at level III. In the captures, 1,677 scrolls in corpses with
+/// tier 1 had 262 spells, the commonest one 14 times, and 27, 49 and 24% were of level I to III.
+const SPELLS_ON_SCROLLS: [f64; 3] = [256.0, 256.0, 270.0];
 const LEVELS_OF_SCROLLS: [f64; 3] = [0.25, 0.5, 0.25];
 
 /// The scrolls of these levels that the server has. Those for portals and lifestones aren't in ACE's list,
@@ -1142,9 +1144,10 @@ const SCROLLS_OF_LEVEL: [&[u32]; 3] = [
 
 /// Each scroll, and how likely it is among all of them. The others, together, are nothing.
 fn scrolls() -> Vec<(u32, f32)> {
-    let levels = SCROLLS_OF_LEVEL.into_iter().zip(LEVELS_OF_SCROLLS);
-    let chances = levels.flat_map(|(classes, chance)| {
-        let chance = (chance / SPELLS_ON_SCROLLS) as f32;
+    let chances = LEVELS_OF_SCROLLS.into_iter().zip(SPELLS_ON_SCROLLS);
+    let levels = SCROLLS_OF_LEVEL.into_iter().zip(chances);
+    let chances = levels.flat_map(|(classes, (chance, spells))| {
+        let chance = (chance / spells) as f32;
         classes.iter().map(move |class| (*class, chance))
     });
     let mut scrolls: Vec<_> = chances.collect();
@@ -1831,12 +1834,12 @@ mod tests {
             assert_eq!(of_level.len(), [51, 4, 4][level]);
             for it in of_level {
                 assert!(known[&it.item].teaches().is_some(), "{}", it.item);
-                assert_eq!(it.chance, [0.25 / 272.0, 0.5 / 272.0, 0.25 / 272.0][level]);
+                assert_eq!(it.chance, [0.25 / 256.0, 0.5 / 256.0, 0.25 / 270.0][level]);
             }
         }
         assert_eq!((scrolls.len(), scrolls[0].item), (60, NOTHING));
-        // One in 86 corpses of a skulker: 20% of them have a scroll, and 5.8% of these are here.
-        assert!((0.2 * (1.0 - scrolls[0].chance) - 0.0116).abs() < 0.0001);
+        // One in 82 corpses of a skulker: 20% of them have a scroll, and 6.1% of these are here.
+        assert!((0.2 * (1.0 - scrolls[0].chance) - 0.01226).abs() < 0.0001);
         assert!(treasure.treasure().is_some());
     }
 
