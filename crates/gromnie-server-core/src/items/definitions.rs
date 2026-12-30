@@ -39,7 +39,9 @@ use crate::chests::PATHWARDEN_LOCK;
 use crate::combat::{
     Damage, PUNCHES, SLASHES, SLASHES_AND_PIERCES, STRIKES_TWICE, THRUSTS, THRUSTS_AND_SLASHES,
 };
-use crate::salvage::{FULL_GRANITE_BAG, FULL_STEEL_BAG, PINE_BAG, STEEL_BAG, UST};
+use crate::salvage::{
+    FULL_FIRE_OPAL_BAG, FULL_GRANITE_BAG, FULL_STEEL_BAG, PINE_BAG, STEEL_BAG, UST,
+};
 use crate::skills::{ONE_HANDED, TWO_HANDED};
 use crate::spells::LAST_EFFECT;
 use crate::stamps;
@@ -2334,6 +2336,22 @@ pub(crate) fn temporary() -> Vec<Definition> {
             FOR_ARMOR,
             "A bag of steel material salvaged from old items.",
         ),
+        // Nobody here has one, so only the operator can give it. All but the color is from the
+        // captures. That's from ACE World.
+        Definition {
+            bonded: Some(BondedStatus::Bonded as u8),
+            description: None,
+            short_description: Some(
+                "Chips of fire opal material salvaged from old items.".into(),
+            ),
+            ..full_bag(
+                FULL_FIRE_OPAL_BAG,
+                (0x361F, 2),
+                ItemType::MELEE_WEAPON | ItemType::MISSILE_WEAPON | ItemType::CASTER,
+                "Apply this material to a treasure-generated weapon or magic-casting implement to imbue the target with Crippling Blow. Crippling Blow increases the amount of damage that the item does when it critically hits its opponent. The amount of extra damage depends on the attack skill of the wielder.",
+                "",
+            )
+        },
         // ACE World says that the bow weighs 400, and that it doesn't change the damage of its
         // arrows. What an arrow does is from there too.
         Definition {

@@ -16,6 +16,7 @@ use super::Connection;
 use super::item_spells::check;
 use super::items::parse;
 use super::waking::time_left;
+use crate::combat::USUAL_BLOW;
 use crate::components;
 use crate::emotes::Pose;
 use crate::enchantments::{Enchantment, Standing, WeaponAura};
@@ -167,9 +168,11 @@ impl Connection {
         let boost = wand
             .zip(bolt)
             .map(|(wand, bolt)| wand.spell_damage(bolt.kind, &aura));
+        let blow = wand.map(|wand| wand.blow(&stats, spell.skill));
         let cast = Cast {
             source: None,
             boost: boost.unwrap_or(1.0),
+            blow: blow.unwrap_or(USUAL_BLOW),
             fizzles,
             mana: cost.mana,
             mana_if_fizzled: cost.mana_if_fizzled,
@@ -274,6 +277,8 @@ impl Connection {
                 left: wand.stack.mana().map_or(0, |(left, _)| left),
             }),
             boost: boost.unwrap_or(1.0),
+            // As in ACE, it goes by the caster's own skill, unlike how hard it is to resist.
+            blow: wand.stack.blow(&stats, spell.skill),
             fizzles: false,
             mana: 0,
             mana_if_fizzled: cost.mana_if_fizzled,

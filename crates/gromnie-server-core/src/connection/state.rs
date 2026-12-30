@@ -77,6 +77,10 @@ pub(crate) struct ItemSequences {
     pub(crate) uses: u8,
     /// Of who tinkered it.
     pub(crate) tinkerer: u8,
+    /// Of who imbued it.
+    pub(crate) imbuer: u8,
+    /// Of what's behind its icon.
+    pub(crate) underlay: u8,
     /// Of its icon.
     pub(crate) icon: u8,
     /// Of where it is in the world.

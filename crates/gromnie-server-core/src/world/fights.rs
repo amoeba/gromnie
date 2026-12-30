@@ -30,9 +30,9 @@ use crate::bolts::{Bolt, HUMAN};
 use crate::bows::Launcher;
 use crate::combat::{
     CRITICAL_CHANCE, Damage, Hand, MASTERY, NETHER, PUNCHES, REFILL_WITH_TWO_WEAPONS, UNARMED,
-    UNARMED_TIME, armor_factor, blood, cry, free_defense_chance, hit_chance, hit_location,
-    natural_resistance, points, points_by_player, rating_factor, stamina_cost, strength_factor,
-    swing, swing_damage, swing_speed, whole_damage,
+    UNARMED_TIME, USUAL_BLOW, armor_factor, blood, cry, free_defense_chance, hit_chance,
+    hit_location, natural_resistance, points, points_by_player, rating_factor, stamina_cost,
+    strength_factor, swing, swing_damage, swing_speed, whole_damage,
 };
 use crate::deaths::describe_kill;
 use crate::enchantments::Enchantment;
@@ -40,8 +40,8 @@ use crate::items::{Item, Weapon, hand};
 use crate::killers::{KillerStatus, Mismatch};
 use crate::movement::{Forward, Position, Sequences, Snapshot, Stance};
 use crate::skills::{
-    COORDINATION, ENDURANCE, FINESSE_WEAPONS, MAGIC_DEFENSE, MELEE_DEFENSE, MISSILE_DEFENSE,
-    QUICKNESS, STRENGTH, TWO_HANDED,
+    COORDINATION, DUAL_WIELD, ENDURANCE, FINESSE_WEAPONS, MAGIC_DEFENSE, MELEE_DEFENSE,
+    MISSILE_DEFENSE, QUICKNESS, STRENGTH, TWO_HANDED,
 };
 use crate::vitae::Toll;
 
@@ -464,6 +464,8 @@ pub(super) struct Attempt {
     pub(super) power: f32,
     /// What an attribute multiplies it by.
     pub(super) attribute: f32,
+    /// What a critical hit adds: `Stack::blow`.
+    pub(super) blow: f32,
     /// Where the attack came from.
     pub(super) from: Position,
 }
@@ -651,6 +653,22 @@ impl Session {
         let aura = traits.aura.attack;
         let factor = self.best_in_hands(|item| item.stack.attack() as f32 + aura);
         multiplied(skill, factor)
+    }
+
+    /// What a critical hit with the weapon in this hand adds. As in ACE, the left one goes by Dual
+    /// Wield if that's the lower skill, as `melee_attack` does.
+    fn blow(&self, hand: Hand) -> f32 {
+        let weapons = self.held.iter().filter_map(|item| {
+            let weapon = item.stack.definition.weapon()?;
+            (item.is_second_weapon() == (hand == Hand::Left)).then_some((item, weapon.skill))
+        });
+        let Some((item, skill)) = weapons.into_iter().next() else {
+            return USUAL_BLOW;
+        };
+        let traits = &self.details.traits;
+        let is_worse = hand == Hand::Left && traits.dual_wield < traits.melee_attack(Some(skill));
+        let skill = if is_worse { DUAL_WIELD } else { skill };
+        item.stack.blow(&self.details.stats, skill)
     }
 
     /// How good the character is at evading melee attacks now. In the captures, those
@@ -1368,6 +1386,7 @@ impl State {
             kind,
             power: hit_power,
             attribute: strength_factor(attribute),
+            blow: session.blow(hand),
             from: here,
         };
         let others = self.others_in_front(id, target, more);
@@ -1487,7 +1506,7 @@ impl State {
         let whole = whole_damage(
             attempt.weapon,
             roll() as f32,
-            is_critical,
+            is_critical.then_some(attempt.blow),
             attempt.power,
             attempt.attribute,
             armor,
@@ -2021,6 +2040,97 @@ mod tests {
             }
             assert_eq!(Vec::from_iter(critical), [expected]);
         }
+    }
+
+    /// The same item with Crippling Blow
+    fn imbued(mut item: Item) -> Item {
+        let own = Own::parse(&"imbue=2".into());
+        item.stack = Stack::with_own(&item.stack.definition, 1, None, own).unwrap();
+        item
+    }
+
+    /// This dagger takes Light Weapons, which is a third of strength and coordination here. Each hand
+    /// goes by its own weapon.
+    #[tokio::test]
+    async fn crippling_blow_makes_critical_hits_stronger() {
+        let (world, player, _) = ready(|_| {}).await;
+        world.lock().change_stats(0.0, 1, |stats| {
+            stats.attributes[STRENGTH].innate = 330;
+            stats.attributes[COORDINATION].innate = 330;
+        });
+        let in_left = |mut item: Item| {
+            (item.id, item.place) = (item.id + 1, EquipMask::SHIELD.bits());
+            item
+        };
+        let blows = |held: &[Item]| {
+            player.hold(held);
+            let state = world.lock();
+            [Hand::Right, Hand::Left].map(|hand| state.sessions[&1].blow(hand))
+        };
+        let dagger = held_dagger;
+        assert_eq!(blows(&[]), [1.0, 1.0]);
+        assert_eq!(blows(&[dagger()]), [1.0, 1.0]);
+        // (220 - 40) / 60
+        assert_eq!(blows(&[imbued(dagger())]), [3.0, 1.0]);
+        let left_only = [dagger(), in_left(imbued(dagger()))];
+        assert_eq!(blows(&left_only), [1.0, 3.0]);
+        // Dual Wield is two thirds of coordination, and the lower one counts: (160 - 40) / 60.
+        world.lock().change_stats(0.0, 1, |stats| {
+            stats.attributes[STRENGTH].innate = 420;
+            stats.attributes[COORDINATION].innate = 240;
+        });
+        let both = [imbued(dagger()), in_left(imbued(dagger()))];
+        assert_eq!(blows(&both), [3.0, 2.0]);
+    }
+
+    /// The most, and that times what the skill gives on top: 4 times as much here instead of
+    /// twice.
+    #[tokio::test]
+    async fn only_critical_hits_do_more_with_crippling_blow() {
+        let mut most = Vec::new();
+        for is_imbued in [false, true] {
+            let mut dagger = held_dagger();
+            let definition = Arc::make_mut(&mut dagger.stack.definition);
+            (definition.damage, definition.damage_variance) = (Some(100), Some(0.0));
+            if is_imbued {
+                dagger = imbued(dagger);
+            }
+            let (world, mut player, id) = ready(|monster| {
+                monster.health = 1_000_000;
+                monster.parts.iter_mut().for_each(|part| part.armor = 0);
+                (monster.slash_resistance, monster.pierce_resistance) = (1.0, 1.0);
+            })
+            .await;
+            world.lock().change_stats(0.0, 1, |stats| {
+                stats.attributes[STRENGTH].innate = 330;
+                stats.attributes[COORDINATION].innate = 330;
+            });
+            player.hold(&[dagger]);
+            player.change_stance(0.0, CombatMode::MELEE);
+            let mut hits = BTreeSet::new();
+            for round in 0..200 {
+                let now = 3.0 + 5.0 * f64::from(round);
+                world.expire(now);
+                player.attack(now, CombatMode::MELEE, id, AttackHeight::High, 0.5);
+                world.expire(now + 2.0);
+                world.expire(now + 4.0);
+                for fight in fights(&mut player, now + 4.0) {
+                    if let Fight::Hit {
+                        damage,
+                        is_critical,
+                        ..
+                    } = fight
+                    {
+                        hits.insert((is_critical, damage));
+                    }
+                }
+            }
+            most.push(Vec::from_iter(hits));
+        }
+        // 100 x 4.025 for strength x 1.05
+        let normal = (false, 423);
+        let expected = [vec![normal, (true, 846)], vec![normal, (true, 1691)]];
+        assert_eq!(most, expected);
     }
 
     #[tokio::test]
@@ -2896,6 +3006,7 @@ mod tests {
                     kind: DamageType::SLASHING,
                     power: 0.5,
                     attribute: 1.0,
+                    blow: USUAL_BLOW,
                     from,
                 };
                 state.try_to_hit(0.0, attempt);

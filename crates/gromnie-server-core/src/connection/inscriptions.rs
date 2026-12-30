@@ -127,6 +127,9 @@ pub(super) struct ItemSheet {
     /// How often it was tinkered, and by whom the last time.
     pub(super) tinkers: Option<u32>,
     pub(super) tinkerer: Option<Arc<str>>,
+    /// `ImbuedEffectType`, and who did that.
+    pub(super) imbue: Option<u32>,
+    pub(super) imbuer: Option<Arc<str>>,
 }
 
 /// The spells of an item, and its mana for them.
@@ -364,6 +367,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(tinkers) = sheet.tinkers {
         ints.push((PropertyInt::NumTimesTinkered, int(tinkers)));
     }
+    if let Some(imbue) = sheet.imbue {
+        ints.push((PropertyInt::ImbuedEffect, int(imbue)));
+    }
     if let Some(material) = sheet.material {
         ints.push((PropertyInt::MaterialType, material as i32));
     }
@@ -381,6 +387,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     }
     if let Some(name) = sheet.tinkerer {
         strings.push((PropertyString::TinkerName, name.to_string()));
+    }
+    if let Some(name) = sheet.imbuer {
+        strings.push((PropertyString::ImbuerName, name.to_string()));
     }
     if sheet.is_scroll {
         strings.push((PropertyString::Use, READ.into()));
@@ -591,6 +600,7 @@ impl Connection {
         let working = working.unwrap_or_default();
         let aura = self.presence.as_ref().map(|it| it.weapon_aura(id));
         let aura = aura.unwrap_or_default().and(&working);
+        let values = stack.own.as_ref().map(Own::values);
         let has_name = workmanship.is_some() && salvaged_items.is_none();
         let name = has_name.then_some(&stack.definition.name);
         let description = stack.definition.description.as_ref().or(name).cloned();
@@ -630,11 +640,10 @@ impl Connection {
             workmanship,
             salvaged_items,
             material: stack.own.as_ref().and_then(Own::material),
-            tinkers: stack.own.as_ref().and_then(|own| own.values().tinkers),
-            tinkerer: stack
-                .own
-                .as_ref()
-                .and_then(|own| own.values().tinkerer.clone()),
+            tinkers: values.and_then(|it| it.tinkers),
+            tinkerer: values.and_then(|it| it.tinkerer.clone()),
+            imbue: values.and_then(|it| it.imbue),
+            imbuer: values.and_then(|it| it.imbuer.clone()),
         }
     }
 

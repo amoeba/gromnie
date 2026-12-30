@@ -83,6 +83,8 @@ pub(super) struct Throw {
     pub(super) skill: u32,
     /// What their wand multiplies the damage by: see `against_players`.
     pub(super) boost: f32,
+    /// What a critical hit adds with their wand: `Stack::blow`.
+    pub(super) blow: f32,
 }
 
 /// What a wand multiplies the damage to players by: it only adds half as much. Retail's last
@@ -361,10 +363,9 @@ impl State {
         }
         let is_critical = roll() < CRITICAL_CHANCE;
         let is_by_player = self.sessions.contains_key(&by);
-        let extra = match (is_critical, is_player && is_by_player) {
-            (false, _) => 0,
-            (true, false) => throw.spell.most,
-            (true, true) => throw.spell.least,
+        let extra = match is_critical {
+            true => throw.spell.critical(is_player && is_by_player, throw.blow),
+            false => 0,
         };
         let share = match is_player && is_by_player {
             true => between_players(kind),
@@ -479,6 +480,7 @@ mod tests {
 
     use super::*;
     use crate::appearance::CharacterSetup;
+    use crate::combat::USUAL_BLOW;
     use crate::experience::CharacterStats;
     use crate::fellowship::Fellow;
     use crate::killers::KillerStatus;
@@ -491,11 +493,16 @@ mod tests {
     /// this place when it arrives.
     fn lost_at(place: Position, endurance: u32) -> u32 {
         let spell = temporary().into_iter().find(|it| it.id == 27).unwrap();
-        lost_to_bolt(&spell, 1.0, place, endurance)
+        lost_to_bolt(&spell, [1.0, USUAL_BLOW], place, endurance)
     }
 
     /// The same for this spell and wand.
-    fn lost_to_bolt(spell: &SpellRecord, boost: f32, place: Position, endurance: u32) -> u32 {
+    fn lost_to_bolt(
+        spell: &SpellRecord,
+        [boost, blow]: [f32; 2],
+        place: Position,
+        endurance: u32,
+    ) -> u32 {
         let world = Arc::new(World::new());
         let players = [(1, "Ari"), (2, "Bo")].map(|(id, name)| {
             let mut stats = CharacterStats::new();
@@ -519,6 +526,7 @@ mod tests {
             bolt: spell.bolt().unwrap(),
             skill: 1_000_000,
             boost,
+            blow,
         };
         let here = *state.sessions[&1].body.position();
         assert_eq!(state.launch(0.0, &here, Load::Bolt(throw)).len(), 1);
@@ -548,6 +556,11 @@ mod tests {
 
     /// What bolts of 1,000 points with this spell and wand take from Bo, critical or not.
     fn taken(spell: u16, boost: f32, endurance: u32) -> Vec<u32> {
+        taken_with(spell, [boost, USUAL_BLOW], endurance)
+    }
+
+    /// The same if the wand also has this `blow`.
+    fn taken_with(spell: u16, wand: [f32; 2], endurance: u32) -> Vec<u32> {
         let mut near = Position::HOLTBURG;
         near.origin[1] += 10.0;
         let spell = temporary().into_iter().find(|it| it.id == spell).unwrap();
@@ -557,7 +570,7 @@ mod tests {
             ..spell
         };
         // Only 1 in 20 is critical, so that none of them are is next to impossible.
-        let lost = (0..500).map(|_| lost_to_bolt(&spell, boost, near, endurance));
+        let lost = (0..500).map(|_| lost_to_bolt(&spell, wand, near, endurance));
         Vec::from_iter(lost.collect::<BTreeSet<_>>())
     }
 
@@ -595,6 +608,7 @@ mod tests {
             },
             skill: 1_000_000,
             boost: 1.0,
+            blow: USUAL_BLOW,
         };
         let mut state = world.lock();
         let health = |state: &State| state.sessions[&1].details.traits.vitals[0];
@@ -636,6 +650,12 @@ mod tests {
     fn bolts_of_players_have_5_points_of_damage_rating() {
         assert_eq!(taken(27, 1.0, 10), [1050, 1575]);
         assert_eq!(taken(27, 1.2, 10), [1155, 1680]);
+    }
+
+    /// It only multiplies what a critical hit adds: 500 x 3, with 5% more.
+    #[test]
+    fn crippling_blow_makes_critical_bolts_stronger() {
+        assert_eq!(taken_with(27, [1.0, 3.0], 10), [1050, 2625]);
     }
 
     /// Hosts can be late, and the new curse replaces the old one. That tick can also kill the
@@ -695,6 +715,7 @@ mod tests {
             spell: spell.clone(),
             skill: 100_001,
             boost: 1.5,
+            blow: USUAL_BLOW,
         };
         let here = *state.sessions[&1].body.position();
         assert_eq!(state.launch(0.0, &here, Load::Bolt(throw)).len(), 1);

@@ -4,7 +4,7 @@
 //! some arrived a little late. From the text on, it was the same in all 270 successes, 24 of them
 //! imbues, and in all 21 failures. Before that, the burden and the icon sometimes changed places. 4
 //! of the successes also had the stack size of the bag, and 2 its container. Nobody knows why, so
-//! those are left out here.
+//! those are left out here. None of the three captured tries with Fire Opal worked.
 
 use asheron_rs::enums::{
     ChatFragmentType, PropertyDataId, PropertyString, S2CMessage, WeenieError,
@@ -64,7 +64,10 @@ impl Connection {
             ..target.clone()
         });
         if let Some(item) = &improved {
-            outputs.extend(self.build_tinkerer(item, &name));
+            outputs.extend(match tinkering.imbues() {
+                true => self.build_imbuer(item, &name),
+                false => self.build_tinkerer(item, &name),
+            });
         }
         let stacks = [&source.stack, &target.stack];
         let text = describe(&name, stacks, scribe.as_deref(), works);
@@ -89,26 +92,67 @@ impl Connection {
 
     /// Retail also sent the icon, even if it was the same as before.
     fn build_tinkerer(&mut self, item: &Item, name: &str) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_name_on(item, PropertyString::TinkerName, name);
+        outputs.extend(self.build_icon(item));
+        outputs
+    }
+
+    /// What's behind the icon tells players what the imbue does.
+    fn build_imbuer(&mut self, item: &Item, name: &str) -> Vec<Vec<u8>> {
         let sequences = self.flow.item_sequences.entry(item.id).or_default();
-        sequences.tinkerer = sequences.tinkerer.wrapping_add(1);
-        sequences.icon = sequences.icon.wrapping_add(1);
-        let object_id = ObjectId(item.id);
-        let tinkerer = protocol::encode_message(&QualitiesUpdateString {
-            sequence: sequences.tinkerer,
-            key: PropertyString::TinkerName,
-            object_id,
+        sequences.underlay = sequences.underlay.wrapping_add(1);
+        let sequence = sequences.underlay;
+        let underlay = item.stack.definition.icon_underlay.unwrap_or_default();
+        let key = PropertyDataId::IconUnderlay;
+        let mut outputs = self.build_image(sequence, item, key, underlay);
+        outputs.extend(self.build_name_on(item, PropertyString::ImbuerName, name));
+        outputs.extend(self.build_icon(item));
+        outputs
+    }
+
+    /// Who tinkered or imbued it.
+    fn build_name_on(&mut self, item: &Item, key: PropertyString, name: &str) -> Vec<Vec<u8>> {
+        let sequences = self.flow.item_sequences.entry(item.id).or_default();
+        let sequence = match key {
+            PropertyString::ImbuerName => &mut sequences.imbuer,
+            _ => &mut sequences.tinkerer,
+        };
+        *sequence = sequence.wrapping_add(1);
+        let update = protocol::encode_message(&QualitiesUpdateString {
+            sequence: *sequence,
+            key,
+            object_id: ObjectId(item.id),
             value: name.into(),
         });
-        let icon = protocol::encode_message(&QualitiesUpdateDataId {
-            sequence: sequences.icon,
-            object_id,
-            key: PropertyDataId::Icon,
-            value: ICONS | item.stack.definition.icon,
+        self.build_ui_message(S2CMessage::QualitiesUpdateString as u32, &update)
+    }
+
+    fn build_icon(&mut self, item: &Item) -> Vec<Vec<u8>> {
+        let sequences = self.flow.item_sequences.entry(item.id).or_default();
+        sequences.icon = sequences.icon.wrapping_add(1);
+        let sequence = sequences.icon;
+        self.build_image(
+            sequence,
+            item,
+            PropertyDataId::Icon,
+            item.stack.definition.icon,
+        )
+    }
+
+    fn build_image(
+        &mut self,
+        sequence: u8,
+        item: &Item,
+        key: PropertyDataId,
+        image: u32,
+    ) -> Vec<Vec<u8>> {
+        let update = protocol::encode_message(&QualitiesUpdateDataId {
+            sequence,
+            object_id: ObjectId(item.id),
+            key,
+            value: ICONS | image,
         });
-        let mut outputs =
-            self.build_ui_message(S2CMessage::QualitiesUpdateString as u32, &tinkerer);
-        outputs.extend(self.build_ui_message(S2CMessage::QualitiesUpdateDataId as u32, &icon));
-        outputs
+        self.build_ui_message(S2CMessage::QualitiesUpdateDataId as u32, &update)
     }
 
     /// The player's own item is different now.
