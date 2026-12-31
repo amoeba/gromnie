@@ -1,9 +1,10 @@
 # Testing with the real client
 
 `cargo xtask client` runs the real Asheron's Call client against a local
-gromnie-server. It takes screenshots, clicks and types, so a script or an agent
-can check what a player would see. The client stays in the background: your
-mouse and keyboard focus aren't touched.
+gromnie-server, or [one on another computer](#a-server-on-another-computer). It
+takes screenshots, clicks and types, so a script or an agent can check what a
+player would see. The client stays in the background: your mouse and keyboard focus
+aren't touched.
 
 It works on macOS and Linux.
 
@@ -69,7 +70,8 @@ cargo xtask client start --as bob          # joins the same server
 
 It has to listen on that address (`run --host`), and the port after it has to be
 reachable too, both over UDP. The harness never stops that server, and its log and
-databases aren't here. The accounts have a password that everyone can read in the
+databases aren't here. Once none of your clients run, the next `start` needs `--server`
+again, or it starts a server here. The accounts have a password that everyone can read in the
 harness's code, so only use this with a test server in your own network.
 
 ## Files
@@ -182,7 +184,8 @@ export GROMNIE_GPU=RENOIR   # the graphics in a Ryzen 5000 processor
   the first free ports from 9100 on, unless you choose with `--port`. `stop` only ends
   what its own checkout started.
 - Names of characters can't have digits. The game leaves them out.
-- It only connects to the server it starts, never to a live one.
+- It only connects to the server it starts or to the one that you name with `--server`,
+  never to those saved in alembic. It doesn't check whether yours is a public one.
 - Typing is limited to plain ASCII.
 - Key combinations, such as Shift with another key, aren't supported.
 - Don't minimise the client, or screenshots fail.

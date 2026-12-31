@@ -9,10 +9,10 @@ use super::parse::MacWindow;
 /// Points inside the red Credits and Exit buttons, clear of their labels.
 const CHARACTER_SCREEN_BUTTONS: [(u32, u32); 2] = [(502, 570), (652, 570)];
 
-/// Points on the toolbar at the bottom right, which is there in the world: its first empty
-/// shortcut and its frame.
+/// Points on the toolbar at the bottom right, which is there in the world: the edge of the pack
+/// and the frame. They look the same with any items in the shortcuts.
 const TOOLBAR: [((u32, u32), [u8; 3]); 2] =
-    [((740, 745), [0, 24, 68]), ((720, 670), [103, 85, 59])];
+    [((999, 723), [60, 14, 0]), ((998, 766), [143, 120, 88])];
 /// Where "In Portal Space..." starts at the top, next to the window that covers its middle.
 const PORTAL_TEXT: [u32; 4] = [410, 20, 20, 20];
 
@@ -120,6 +120,11 @@ mod tests {
         assert!(!is_world(&picture));
         for ((x, y), [red, green, blue]) in TOOLBAR {
             picture.put_pixel(x, y, Rgba([red, green, blue, 255]));
+        }
+        assert!(is_world(&picture));
+        // Items in the shortcuts, which the server saves.
+        for (x, y) in (724..1016).flat_map(|x| (733..763).map(move |y| (x, y))) {
+            picture.put_pixel(x, y, GREY);
         }
         assert!(is_world(&picture));
         // The tunnel has the toolbar too, but also a yellow text.

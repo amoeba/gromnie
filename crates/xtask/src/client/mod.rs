@@ -319,6 +319,7 @@ fn start(args: StartArgs, player: &str) -> Result<()> {
                 }
                 client.stop()?;
             }
+            println!("Joining the server at {}.", session.address());
             session
         }
         None => match args.server {
@@ -519,10 +520,17 @@ impl Session {
         format!("{SERVER} run --host {HOST} --port {}", self.port)
     }
 
-    /// We can't tell for one that runs elsewhere, but its clients would close without it.
+    /// We can't tell for one that runs elsewhere, so that one counts while we have a client.
     fn server_running(&self) -> Result<bool> {
-        self.server_pid
-            .map_or(Ok(true), |pid| is_running(pid, &self.server()))
+        if let Some(pid) = self.server_pid {
+            return is_running(pid, &self.server());
+        }
+        for client in self.clients.values() {
+            if client.pid()?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn stop(&self) -> Result<()> {
@@ -1117,6 +1125,34 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Otherwise, a later `start` would join that server again without being asked to.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_server_elsewhere_is_forgotten_without_clients() {
+        let host = Ipv4Addr::new(192, 0, 2, 1);
+        let closed = Client {
+            player: "ann".to_owned(),
+            host,
+            port: 1,
+            wine: WINE.to_owned(),
+            driver: PathBuf::new(),
+            window: 0,
+            wine_pid: 0,
+            display: None,
+            gpu: None,
+        };
+        let mut session = Session {
+            server_pid: None,
+            host,
+            port: 1,
+            wine: WINE.to_owned(),
+            clients: BTreeMap::new(),
+        };
+        assert!(!session.server_running().unwrap());
+        session.clients.insert("ann".to_owned(), closed);
+        assert!(!session.server_running().unwrap());
     }
 
     /// If it was only another link to it, the harness would run in your own
