@@ -16,19 +16,17 @@ use super::State;
 use super::chases::{GETTING_READY, Walk, Whereabouts};
 use super::clinging::Cling;
 use super::examine::roll;
-use super::fights::{Fight, MAX_WAITING, Strike, is_due, since};
+use super::fights::{Attempt, Fight, MAX_WAITING, Strike, is_due, since};
 use super::monster_archery::PAUSE;
 use super::monster_magic::{KnownSpell, Plan};
 use super::monsters::Living;
 use super::player_deaths::Blow;
 use crate::bows::Launcher;
 use crate::combat::{
-    UNARMED_TIME, blood, cry, hit_chance, hit_location, monster_damage, pick, points,
-    rating_factor, swing_speed,
+    MONSTER_POWER, UNARMED_TIME, USUAL_BLOW, blood, cry, pick, strength_factor, swing_speed,
 };
 use crate::monsters::Attack;
 use crate::movement::{Forward, Position, Snapshot, Stance};
-use crate::skills::MELEE_DEFENSE;
 
 /// The longest pause between two swings, in seconds. It's random. ACE has the same
 /// unless a monster has another one, and it fits the captures of Drudge Skulkers: half
@@ -196,7 +194,7 @@ impl State {
                 }) if lands.is_some_and(|at| is_due(at, now)) => {
                     *lands = None;
                     let (target, attack) = (*target, attack.clone());
-                    self.hit_player(id, target, &attack, now);
+                    self.land_swing(id, target, &attack, now);
                 }
                 Some(Stage::Casting {
                     target,
@@ -417,62 +415,26 @@ impl State {
         self.show_fight(&here, None, &Fight::MonsterSwing(strike));
     }
 
-    /// See whether the monster hits the player, and what that does to them.
-    fn hit_player(&mut self, id: u32, target: u32, attack: &Attack, now: f64) {
-        if self.may_attack(id, target).is_err() {
-            return;
-        }
-        let Some(living) = self.monsters.get_mut(id) else {
+    /// See whether the monster hits the target, and what that does to it.
+    fn land_swing(&mut self, id: u32, target: u32, attack: &Attack, now: f64) {
+        let Some(living) = self.monsters.get(id) else {
             return;
         };
-        let monster = living.monster.clone();
-        let (skill, strength) = (living.attack(now), living.strength(now));
-        let Some(session) = self.sessions.get(&target) else {
-            return;
-        };
-        let there = *session.body.position();
-        if !monster.position.can_charge(&there) {
-            return;
-        }
-        if self.is_shielded(target) {
-            return;
-        }
-        let Some(session) = self.sessions.get(&target) else {
-            return;
-        };
-        let attacker = monster.name.clone();
-        let defense = session.melee_defense(now);
-        let location = hit_location(&attack.target_height, roll());
-        let [armor, shield, resistance] =
-            session.protection(now, &location, attack.kind, &monster.position);
-        self.tire_target(now, target, MELEE_DEFENSE);
-        if roll() >= hit_chance(skill, defense) {
-            self.tell_evaded(target, attacker);
-            return;
-        }
-        let is_critical = self.is_critical(target);
-        let whole = monster_damage(
-            attack.damage,
-            roll() as f32,
-            is_critical,
-            strength,
-            armor,
-            shield,
-        ) * rating_factor(self.damage_rating(now, id, false));
-        let blow = Blow {
+        let attempt = Attempt {
             by: id,
-            name: &attacker,
-            kind: attack.kind,
-            is_critical,
-        };
-        let hit = Hit {
-            damage: points(whole * resistance.max(0.0)),
-            unresisted: points(whole),
+            target,
             height: attack.target_height.clone(),
-            location,
-            from: monster.position,
+            skill: living.attack(now),
+            is_missile: false,
+            weapon: attack.damage,
+            is_armed: false,
+            kind: attack.kind,
+            power: MONSTER_POWER,
+            attribute: strength_factor(living.strength(now)),
+            blow: USUAL_BLOW,
+            from: living.monster.position,
         };
-        self.strike_player(now, target, &blow, hit);
+        self.try_to_hit(now, attempt);
     }
 
     /// Tell a player that they evaded an attack. Someone with a lot of news waiting
@@ -874,7 +836,7 @@ mod tests {
                     let living = state.monsters.all_mut().next().unwrap();
                     (living.monster.id, living.monster.attacks[0].clone())
                 };
-                state.hit_player(id, 1, &attack, 0.0);
+                state.land_swing(id, 1, &attack, 0.0);
                 drop(state);
                 critical.extend(fights(&mut player, 0.0).iter().filter_map(|it| match it {
                     Fight::Hurt { is_critical, .. } => Some(*is_critical),

@@ -462,7 +462,7 @@ pub(super) struct Order {
     pub(super) power: f32,
 }
 
-/// An attack by a player that hits or not now, or an arrow of a monster.
+/// An attack by a player or a monster that hits or not now.
 #[derive(Clone)]
 pub(super) struct Attempt {
     pub(super) by: u32,
