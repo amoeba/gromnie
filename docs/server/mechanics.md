@@ -1129,6 +1129,13 @@ wares, and also buys for twice the value, which we take for a mistake. **Our own
 room, that worn armor can be dyed as other crafting works with it too, and that the armor level doesn't
 get below 0.
 
+**Jeeves's room** isn't `0x018A0225`, as in ACE World: the last client's `client_cell_1.dat`
+numbers the rooms of Hotel Swank differently, and players see nothing of someone in the wrong one. His
+coordinates are ACE World's. For these, we looked at the shapes of the rooms there in the client's data,
+and only `0x018A0249` contains them. The same check finds the known rooms of the lifestone, the altars, the
+way out, and where players arrive. ACE looks up rooms in the same way. In the real
+client, he stands on the floor there (#709).
+
 **Left out:** clothes, the Pathwarden armor, all other dyes, and making dye out of plants.
 
 ### Spells on items
