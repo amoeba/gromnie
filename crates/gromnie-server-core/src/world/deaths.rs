@@ -37,7 +37,7 @@ pub(super) struct Harm(BTreeMap<u32, Part>);
 #[derive(Debug, Default)]
 struct Part {
     damage: f64,
-    /// Whose pet did it, if one did. It can be gone before this counts.
+    /// Whose pet did it, if one did. The pet can be gone before the monster dies.
     pet: Option<PetOf>,
 }
 
@@ -795,7 +795,8 @@ mod tests {
         assert_eq!([1, 2, 3].map(may_loot), [false, true, false]);
     }
 
-    /// Something of a pet can still hit after it's gone, and then nobody knows its owner anymore.
+    /// Pets only swing, and no swing lands once they're gone. If they ever cast or shoot, a bolt could
+    /// land later, when only what they did before tells whose they were.
     #[test]
     fn a_pet_stays_the_one_of_its_owner() {
         let mut harm = Harm::default();

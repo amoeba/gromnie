@@ -655,6 +655,8 @@ mod tests {
             let [x, y, _] = home.offset_to(&pet.monster.position);
             assert!(x.hypot(y) < 0.1);
             assert!(!pet.is_roused && pet.stage.is_none(), "{height}");
+            // Nothing of the way is left for the next fight.
+            assert!(pet.bond.as_ref().unwrap().trail.ground().is_none());
         }
     }
 }
