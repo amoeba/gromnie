@@ -2956,7 +2956,7 @@ async fn worker_d1_counts_kills() {
     world
         .execute_batch(&format!(
             "UPDATE npc_placements SET {place}, y = 9.1 WHERE id = {0};
-             UPDATE monster_placements SET {place}, y = 8.1 WHERE id = {1};
+             UPDATE monster_placements SET {place}, y = 8.1, respawn = 1 WHERE id = {1};
              UPDATE monster_definitions SET health = 1, melee_defense = 0, temporary = 0 WHERE class = {2};
              UPDATE monster_attacks SET damage = 0, temporary = 0 WHERE class = {2};",
             guard.id, mukkir.id, mukkir.class
@@ -2988,6 +2988,10 @@ async fn worker_d1_counts_kills() {
     act(GameAction::CombatTargetedMeleeAttack, &attack);
     client.wait_for(b"You have killed 1 Small Fledgling Mukkirs!");
     assert_eq!(stamps(), Some(format!("{counter} 1")));
+    // It comes back as soon as the operator said, and not after 10 minutes. It falls for a second.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    act(GameAction::CombatTargetedMeleeAttack, &attack);
+    client.wait_for(b"You have killed 2 Small Fledgling Mukkirs!");
     drop((client, worker));
 
     let sql = "UPDATE character_stamps SET times = 15";

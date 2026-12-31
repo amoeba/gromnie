@@ -174,6 +174,26 @@ async fn the_operator_can_replace_and_move_monsters() {
     );
 }
 
+/// As the worker's README says.
+#[tokio::test]
+async fn the_operator_can_have_a_monster_come_back_sooner() {
+    let dir = TempDir::new("sooner");
+    let times = async || {
+        let all = monsters(&dir.open()).await.into_iter();
+        let lords = all.filter(|it| it.class == 27255);
+        lords.map(|it| it.respawn).collect::<Vec<_>>()
+    };
+    let change = |set: &str| {
+        let sql = format!("UPDATE monster_placements SET {set} WHERE class = 27255");
+        assert_eq!(dir.world().execute(&sql, []), Ok(1));
+    };
+    assert_eq!(times().await, [1800]);
+    change("respawn = 5, temporary = 0");
+    assert_eq!(times().await, [5]);
+    change("temporary = 1");
+    assert_eq!(times().await, [1800]);
+}
+
 #[tokio::test]
 async fn the_operator_can_change_how_monsters_attack() {
     let dir = TempDir::new("attacks");

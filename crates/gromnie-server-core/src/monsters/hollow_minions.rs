@@ -15,7 +15,10 @@
 //! TODO: Their random treasure. In ACE World, it's of the types 72 and 86, which `treasure`
 //! doesn't have.
 //!
-//! That they come back after a minute is for testing, as with the other monsters.
+//! The one in the house comes back after 30 seconds, and the one in the temple after 3 minutes, as
+//! ACE World has it. In five captures, the first one in the house to die was back after 30.0 to
+//! 30.2 seconds: see `monsters::temporary`. No capture shows this one in the temple come back, but
+//! others there took from 180.0 seconds to 4 minutes.
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType};
 
@@ -124,7 +127,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         z: 92.0025,
         qw: -0.458_318,
         qz: -0.888_788,
-        respawn: 60,
+        respawn: 30,
         home_radius: 0.0,
         floor: 0,
         tiles: Vec::new(),
@@ -151,6 +154,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         z: -11.9975,
         qw: 0.7322,
         qz: 0.6811,
+        respawn: 180,
         ..in_house.clone()
     };
     vec![in_house, in_temple]

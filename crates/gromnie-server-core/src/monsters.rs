@@ -249,7 +249,7 @@ pub struct MonsterRecord {
     /// Which way it faces, as the W and Z of a quaternion. The others are 0.
     pub qw: f32,
     pub qz: f32,
-    /// How long it stays away after it died, in seconds.
+    /// How long it stays away after it fell, in seconds.
     pub respawn: u32,
     /// How far it goes from this place, in meters. The server doesn't know where walls,
     /// trees and hills are, so this has to be open and flat ground. With 0, it stays where
@@ -885,9 +885,28 @@ impl MonsterRecord {
 /// clients in the captures: up to 2.7 m for skulkers and 4.7 m for Tan Rats, by chance.
 ///
 /// The experience is from ACE World, and Drudge Skulkers gave as much in the captures.
-/// How long they fall is from the motion tables, and fits the captures. That they come
-/// back after a minute is the maintainer's choice, for testing. In ACE World, that takes
-/// from 10 seconds to 40 minutes, and most often half an hour.
+/// How long they fall is from the motion tables, and fits the captures.
+///
+/// How long they stay away counts from when the corpse appears. ACE World's generators have a
+/// delay for that, and only look every 30 seconds to 10 minutes whether it's over. In the
+/// captures, they began to count when the first of their monsters fell, not all the time as in
+/// ACE: in a house west of Holtburg, all 24 Hollow Minions that came back did so within 0.2
+/// seconds of such a look. So a monster that has a place of its own comes back after its delay,
+/// rounded up to whole looks. All of these times are that.
+///
+/// - The Chicken: 3 minutes, seen twice.
+/// - Chicken: 4, from ACE World's 210 seconds and a look every minute. A Black Rabbit from another
+///   generator of the same kind took exactly that long.
+/// - Drudge Skulker: 5, from the generator that ACE World has at this place. The captures show
+///   such drudges there. It has no Tan Rat, which gets the same time.
+/// - Small Shadow Child: 20, from the generator that ACE World has there.
+/// - Mud Golem: 5. The one in the capture stood 7 m from a Mud Golem Sludge Lord, and in ACE
+///   World, those have up to 8 golems around them. They replace them after 10 seconds, but only
+///   look every 5 minutes. In the capture, one that had died next to it wasn't back after 160
+///   seconds, which fits. No capture shows one that came back.
+///
+/// TODO: Outdoors, retail put a monster of another kind there after a minute, most of the time.
+/// See `docs/server/left-out.md`.
 ///
 /// How often a corpse has a trophy is from ACE World, unless there's a note. Pyreals and other
 /// mundane things are part of the random treasure, see `treasure`. The treasure types are ACE
@@ -1097,7 +1116,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         // To the southeast, where the town is
         qw: 0.385027,
         qz: -0.922905,
-        respawn: 60,
+        respawn: 300,
         home_radius: 24.0,
         floor: 0,
         tiles: Vec::new(),
@@ -1344,7 +1363,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         z: 93.992,
         qw: 0.115,
         qz: -0.993,
-        respawn: 60,
+        respawn: 240,
         home_radius: 5.0,
         floor: 0,
         tiles: Vec::new(),
@@ -1424,6 +1443,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         z: 94.0025,
         qw: 0.99215,
         qz: -0.12507,
+        respawn: 1200,
         home_radius: 30.0,
         ..drudge.clone()
     };
@@ -1452,6 +1472,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         z: 93.992,
         qw: FRAC_1_SQRT_2,
         qz: -FRAC_1_SQRT_2,
+        respawn: 180,
         home_radius: 16.0,
         ..chicken.clone()
     };
@@ -2210,6 +2231,30 @@ mod tests {
             let armor = armor("Chicken", DamageType::SLASHING, High, is_in_front, 0.0);
             assert_eq!(armor, expected);
         }
+    }
+
+    /// See `temporary` and the modules of the others for where these are from.
+    #[test]
+    fn monsters_come_back_as_in_retail() {
+        let times = all().into_iter().map(|it| (it.name, it.respawn));
+        let mut times: Vec<_> = times.collect();
+        times.dedup();
+        let expected = [
+            ("Drudge Skulker", 300),
+            ("Tan Rat", 300),
+            ("Mud Golem", 300),
+            ("Chicken", 240),
+            ("Small Shadow Child", 1200),
+            ("The Chicken", 180),
+            ("Blood Shreth", 120),
+            ("Hunter Shreth", 120),
+            ("Blood Shreth", 120),
+            ("Small Fledgling Mukkir", 600),
+            ("Mud Golem Sludge Lord", 1800),
+            ("Hollow Minion", 30),
+            ("Hollow Minion", 180),
+        ];
+        assert_eq!(times, expected.map(|(name, time)| (name.into(), time)));
     }
 
     #[test]
