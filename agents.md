@@ -154,6 +154,13 @@ Rules:
 - When you build only part of something, such as two kinds of an item that had six, add it to
   [`docs/server/left-out.md`](docs/server/left-out.md) in the same pull request: what's missing, the
   real reason, and what adding it would take. When you fill such a gap, remove or shorten its entry.
+- Build limits exactly as in retail, such as waiting times, quest flags and chances. Never shorten or
+  switch one off to make testing easier, and don't add a test mode for it. Give the operator a way
+  around it instead, on the server's command line like `give-item`, such as resetting a character's
+  quest flag. Players and moderators can't use it. Automated tests set the clock, the chance or the
+  stored state themselves, and also test the real limit. One exception is older than this
+  rule: some monsters come back after a minute, see
+  [`docs/server/mechanics.md`](docs/server/mechanics.md). Leave that until the maintainer changes it.
 
 This applies only to the `gromnie-server*` crates, not to the clients.
 
