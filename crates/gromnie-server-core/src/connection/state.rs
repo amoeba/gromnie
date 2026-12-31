@@ -87,6 +87,8 @@ pub(crate) struct ItemSequences {
     pub(crate) color: u8,
     /// Of its armor level.
     pub(crate) armor: u8,
+    /// Of everything else that tailoring changes, always all of it at once.
+    pub(crate) tailored: u8,
     /// Of where it is in the world.
     pub(crate) position: u16,
 }

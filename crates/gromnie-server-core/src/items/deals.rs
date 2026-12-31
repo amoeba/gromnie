@@ -582,9 +582,13 @@ impl Inventory {
                 taken.push(item);
             }
         }
-        let result = outcome.result.iter();
-        let result = result.map(|it| (it.definition.clone(), it.amount.into()));
-        self.exchange(taken, &result.collect::<Vec<_>>())
+        let stacks = match &outcome.result {
+            // It isn't in stacks then.
+            Some(made) if made.own.is_some() => vec![made.clone()],
+            Some(made) => new_stacks(&[(made.definition.clone(), made.amount.into())])?,
+            None => Vec::new(),
+        };
+        self.exchange_stacks(taken, stacks)
     }
 
     /// Use up a bag of salvage on an item, by their IDs, which becomes this, or is destroyed.

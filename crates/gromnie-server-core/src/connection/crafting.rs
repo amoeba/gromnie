@@ -21,10 +21,12 @@ use crate::dyes;
 use crate::experience::CharacterStats;
 use crate::items::Item;
 use crate::items::deals::{Exchange, NoDeal};
+use crate::items::definitions::Definition;
 use crate::items::moves::Inventory;
 use crate::protocol;
 use crate::recipes::{Outcome, Recipe, describe};
 use crate::skills::SkillInfo;
+use crate::tailoring;
 use crate::tinkering;
 use crate::world::Presence;
 use crate::world::examine::roll;
@@ -118,6 +120,8 @@ pub(super) enum Failure {
     Failed,
     /// The items or the character aren't good enough, and the player reads why.
     Unfit(&'static str),
+    /// The same, but the client only shows its own text for that.
+    Unsuited,
     /// Something isn't known now, such as how good the character is.
     Unknown(WeenieError),
 }
@@ -304,6 +308,8 @@ impl Connection {
         let look = self.world.clothing_look(&items[1].definition);
         let done = if let Some(found) = dyes::find(items[0], items[1], look) {
             self.dye(crafting, &attempt, found, is_confirmed).await
+        } else if let Some(found) = tailoring::find(&attempt.source, &attempt.target) {
+            self.tailor(&attempt, found).await
         } else if let Some(found) = tinkering::find(items[0], items[1]) {
             self.tinker(crafting, &attempt, found, is_confirmed).await
         } else {
@@ -351,6 +357,9 @@ impl Connection {
                 outputs.extend(self.build_textbox_string(text));
                 WeenieError::YouDoNotPassCraftingRequirements
             }
+            Failure::Unsuited => {
+                return self.build_use_done(WeenieError::YouDoNotPassCraftingRequirements);
+            }
             Failure::Unknown(reason) => return self.build_use_done(reason),
             Failure::TooHeavy => {
                 outputs.extend(self.build_error(WeenieError::YouAreTooEncumbered));
@@ -392,6 +401,17 @@ impl Connection {
             source,
             target,
         })
+    }
+
+    /// `None` if there's none, or if the store failed.
+    pub(super) async fn find_definition(&self, class: u32) -> Option<Arc<Definition>> {
+        match self.store.item_definitions(&[class]).await {
+            Ok(definitions) => definitions.into_iter().next().map(Arc::new),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR item_definitions: {err}"));
+                None
+            }
+        }
     }
 
     async fn find_recipe(&self, attempt: &Attempt) -> Result<Option<Arc<Recipe>>, WeenieError> {
@@ -447,7 +467,7 @@ impl Connection {
     }
 
     /// Returns what the client is told, in retail's order.
-    async fn craft(
+    pub(super) async fn craft(
         &mut self,
         attempt: &Attempt,
         outcome: &Outcome,

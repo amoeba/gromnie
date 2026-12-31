@@ -527,8 +527,7 @@ The notes of 15,000, 20,000, 25,000 and 75,000 don't exist here: Cindrue didn't 
 ### Vendors that take something else
 
 A vendor can take one kind of item instead of pyreals. The example is Ianto, the Master Tailor, who stands in a
-building in Holtburg. He sells the Armor Tailoring Kit for one Trade Note (250,000), and buys nothing. The kit can't
-be used yet: [tailoring](#in-but-not-built-yet) comes next.
+building in Holtburg. He sells the [Armor Tailoring Kit](#tailoring) for one Trade Note (250,000), and buys nothing.
 
 - **The price** is the item's value times the vendor's rate, as with others, but in notes: the value of a note
   doesn't count. A kit is worth 1 and his rate is 1.
@@ -1238,6 +1237,36 @@ client, he stands on the floor there (#709).
 
 **Left out:** clothes, the Pathwarden armor, all other dyes, and making dye out of plants.
 
+### Tailoring
+
+The maintainer decided on 2026-12-30 that a piece of armor can get the look of another one, with the Armor
+Tailoring Kit from [Ianto](#vendors-that-take-something-else). The example is girths: Chainmail Girths and Studded Leather
+Girths, which monsters leave.
+
+- **Taking the look off:** the player uses a kit on a girth, and the character claps. That uses up one kit and destroys the
+  girth, with everything about it but its look. The player gets a thing with the girth's name, icon and colors, also
+  those of a [dye](#dyes-for-armor). It can't be worn.
+- **Putting it on:** the player uses that thing on another girth, which has the look, the name and the icon from then on. The
+  thing is used up. If somebody wears the girth later, everyone near sees the new look.
+- **What stays:** its value, burden, armor, spells, workmanship and material, how often it was tinkered and by whom, its
+  imbue, and what somebody wrote on it. What its description said goes away, as that was about the old look.
+- **It always works,** needs no skill, and can be done again with the same girth as often as anyone likes.
+- **Dyes** work on it afterwards, with the colors and icons of the new look.
+- **Everywhere else,** the look stays too: on the ground, in a chest or a corpse, when it's given away or traded, and at a vendor,
+  who shows each of them as a thing of its own.
+- **What doesn't fit:** other armor, a girth that someone wears, and anything else. The client says that the
+  crafting requirements aren't met, and nothing is used up. If the thing is too heavy for the player, it's as with other crafting.
+
+**From retail captures** of January 2017, with 18 uses of a kit and 15 of what it made: the messages with their order and texts,
+and what changes and what stays. Yoroi Girths show that girths work this way: a kit was used on two of these, and
+what it made on another girth each time. No capture has one of our two girths. The thing in between was
+the same for both but for its look, with a value of 653 and a burden of 919, as in ACE World. **From ACE:** that worn armor can't be tailored,
+which nobody tried in the captures, and that both pieces have to cover the same, which fits all of them. **Our own choice:** the
+answer to what doesn't fit comes after the clap, as with other crafting. ACE gives the same one before it.
+
+**Left out:** all other armor and clothes, the kit for weapons, the layering tools and the reduction tools. Retail also refused
+armor that was made with Sandstone, with "The target is retained!". Nothing here can be made that way.
+
 ### Spells on items
 
 The Pathwarden armor, robe and trinket have the spells that they had in retail. Examining such an
@@ -1560,7 +1589,7 @@ skill and level requirements for items. On 2026-12-29 came services of vendors, 
 and nod, quests that want more than one item at once (done), portals that only open after a quest (done), promissory
 notes (done, see [Trade notes](#trade-notes)), vendors that resell (done, see [What players sold to vendors](#what-players-sold-to-vendors)) or take other currencies (done, see [Vendors that take something else](#vendors-that-take-something-else)), one imbue, dyes for armor, and Summoning.
 The imbue works already, see [Crippling Blow](#crippling-blow), and so do the dyes, see [Dyes for armor](#dyes-for-armor).
-On 2026-12-30 came tailoring for armor. The things that players sold are the only ones that
+On 2026-12-30 came [tailoring](#tailoring) for armor, which works already. The things that players sold are the only ones that
 vendors run out of: there will be no vendor with limited stock of its own.
 Each is meant to work as in retail, but with one or two real examples instead of everything that retail had.
 The services work already, see [Dispels](#services-of-archmage-cindrue), and so do
@@ -1570,7 +1599,6 @@ parts need the maintainer first.
 
 | Mechanic | What's in | Undecided |
 | --- | --- | --- |
-| Tailoring | Giving a piece of armor the look of another one, with the Armor Tailoring Kit, which [Ianto](#vendors-that-take-something-else) sells already. The example is girths, of chainmail and studded leather. **Out:** the kit for weapons, the layering tools and the reduction tools | |
 | Combat | Players fight monsters with melee weapons, bows, crossbows and thrown weapons. Bows, crossbows, atlatls, thrown weapons, weapons for two hands and one weapon in each hand work already, see above. Resistances, and the stances, sounds and blood of these fights. Bare hands, armor and shields, a first weapon, monsters that fight back, stamina that melee attacks cost, and passive regeneration of health, stamina and mana over time work already, see above. Shots always reach their target after the time that they'd take, as there's no physics. Monsters that cast and monsters that shoot work already too, see above, with one example of each: the maintainer approved both on 2026-12-27 | |
 | Spellcasting | More than the spells that work already, see above: spells of level I of War Magic, Life Magic and Creature Enchantment, portal magic, and the gestures and effects of these. Spells of the higher levels, II to VIII, other than Flame Bolt, Focus Self, Imperil Other, Aura of Blood Drinker Self II to IV, and Flame Volley and Flame Blast III and VI, and vendors for the scrolls of levels V and VI. More Item Enchantment than the auras for weapons and wands, the spells on locks and armor, and those that harm weapons and shields: other spells of these kinds and their higher levels. Portal magic works already, see [above](#portal-magic). Void Magic beyond level I: all eight of its spells of that level work already, see [Void Magic](#void-magic). Dispels work already, see [Dispels](#dispels). Items that cast a spell when they're used, other than gems that cast on whoever uses them or open a portal, and the Staff of Frost, which work already | |
 | PvP | Player Killers and Player Killers Lite can fight each other already, see above. Nobody gets experience for killing players | Servers where everyone is a player killer |

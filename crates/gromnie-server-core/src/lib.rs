@@ -135,6 +135,7 @@ pub mod spells;
 pub mod squelch;
 pub mod stamps;
 pub mod store;
+mod tailoring;
 mod throttle;
 pub mod tickets;
 pub mod ties;

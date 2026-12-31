@@ -92,7 +92,7 @@ pub(crate) fn worn_clothes(items: &[Item]) -> Vec<Worn> {
 
 /// The palette of clothes that nobody wears. Every Cloth Cap had this one in the retail
 /// captures, and every Pathwarden Helm.
-const CLOTHES_PALETTE: u32 = 0x0400_007E;
+pub(crate) const CLOTHES_PALETTE: u32 = 0x0400_007E;
 
 /// The one of most other items there, such as bows, sacks and potions. Those with another one have
 /// it in `Definition::base_palette`: it's often that of the item's texture, but not always.

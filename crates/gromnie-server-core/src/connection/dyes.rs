@@ -2,8 +2,6 @@
 //!
 //! The answers are as in 97 tries in the captures from January 2017.
 
-use std::sync::Arc;
-
 use asheron_rs::enums::{PropertyInt, S2CMessage, WeenieError};
 use asheron_rs::messages::s2c::QualitiesUpdateInt;
 use asheron_rs::types::ObjectId;
@@ -13,7 +11,7 @@ use super::crafting::{Attempt, Crafting, Decision, Failure};
 use crate::dyes::{Dyeing, FAILED, Undyeable, WORKED};
 use crate::items::Item;
 use crate::items::deals::NoDeal;
-use crate::items::definitions::{COOKING_POT, Definition};
+use crate::items::definitions::COOKING_POT;
 use crate::protocol;
 
 impl Connection {
@@ -36,7 +34,10 @@ impl Connection {
                 Failure::Failed
             }
         })?;
-        let empty = self.empty_pot().await.ok_or(Failure::Failed)?;
+        let empty = self
+            .find_definition(COOKING_POT)
+            .await
+            .ok_or(Failure::Failed)?;
         let Attempt {
             inventory,
             source,
@@ -87,18 +88,7 @@ impl Connection {
         Ok(outputs)
     }
 
-    /// What's left of the dye.
-    async fn empty_pot(&self) -> Option<Arc<Definition>> {
-        match self.store.item_definitions(&[COOKING_POT]).await {
-            Ok(definitions) => definitions.into_iter().next().map(Arc::new),
-            Err(err) => {
-                self.log(&format!("STORE_ERROR item_definitions: {err}"));
-                None
-            }
-        }
-    }
-
-    fn build_color(&mut self, item: &Item) -> Vec<Vec<u8>> {
+    pub(super) fn build_color(&mut self, item: &Item) -> Vec<Vec<u8>> {
         let sequence = &mut self.flow.item_sequences.entry(item.id).or_default().color;
         *sequence = sequence.wrapping_add(1);
         let sequence = *sequence;

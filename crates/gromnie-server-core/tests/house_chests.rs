@@ -9,10 +9,13 @@ use asheron_rs::enums::{
     WeenieError,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
+use asheron_rs::types::PackedDWORD;
 use common::allegiance::{events, texts, word, words};
 use common::houses::*;
-use common::items::read;
+use common::items::{read, special};
 use common::*;
+use gromnie_server_core::items::Move;
+use gromnie_server_core::items::own::Values;
 use gromnie_server_core::store::Store;
 
 const CHANGE: u32 = GameAction::HouseChangeStoragePermission as u32;
@@ -190,6 +193,35 @@ async fn items_in_the_open_chest_are_described_again() {
     let shown: Vec<_> = received.iter().filter(is_it).cloned().collect();
     assert_eq!(shown.len(), 1);
     assert_eq!(ari.player.send(ask).await, shown);
+}
+
+/// Such as the look that a kit took off armor.
+#[tokio::test]
+async fn items_in_the_chest_keep_their_own_name_and_icon() {
+    let settlement = Settlement::new();
+    let mut ari = settlement.owner("Ari").await;
+    let values = Values {
+        name: Some("Studded Leather Girth".into()),
+        icon: Some(0x2003),
+        ..Values::default()
+    };
+    let before = settlement.store.list_items(ari.id).await.unwrap();
+    let fill = Move::fill(before, &[special(42409, values)]);
+    let filled = settlement.store.move_items(ari.id, &fill).await;
+    let look = filled.unwrap().unwrap().new_ids[0];
+    go_to_chest(&mut ari, &settlement).await;
+    open(&mut ari, &settlement).await;
+    put(&mut ari, &settlement, look, CHEST).await;
+
+    let settlement = settlement.restarted();
+    settlement.place(ari.id, FRONT).await;
+    let (mut ari, _) = settlement.enter("Ari", ari.id).await;
+    go_to_chest(&mut ari, &settlement).await;
+    settlement.server.wait(1);
+    let received = ari.act(USE, &[CHEST]).await;
+    let about = shown(&received, look).weenie_description;
+    assert_eq!(about.name, "Studded Leather Girth");
+    assert_eq!(about.icon, PackedDWORD(0x2003));
 }
 
 #[tokio::test]

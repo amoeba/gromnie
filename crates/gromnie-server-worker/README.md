@@ -177,7 +177,7 @@ Food, potions and ingredients:
 Tools, money and what holds other items:
 
 - Adept Healing Kit (629)
-- Armor Tailoring Kit (41956) (from Ianto, without any use yet)
+- Armor Tailoring Kit (41956) (from Ianto)
 - Excellent Lockpick (514)
 - High-Stakes Gambling Token (44717) (from Monty the Munificent, without any use)
 - Handy Healing Kit (628)
@@ -204,6 +204,7 @@ Tools, money and what holds other items:
 - Trade Note (200,000) (20629)
 - Trade Note (250,000) (20630), also for Monty the Munificent and Ianto
 - Ust (20646) for salvaging
+- Yoroi Girth (42409), what an Armor Tailoring Kit makes of a girth, whose name and look it has
 
 Books and letters:
 
@@ -490,6 +491,10 @@ name of whoever did it last: `armor=150;workmanship=3;tinkers=1;tinkerer=Ari`. I
 `tinkered_variance` is the damage variance since then, such as `0.744`, and counts instead of
 `damage_variance`. Fire opal leaves `imbue`, which is always 2 for Crippling Blow, and `imbuer`, the name of whoever did
 it, instead of `tinkerer`: `workmanship=5;tinkers=1;imbue=2;imbuer=Ari`.
+
+Tailored armor also has the `name`, `setup` and `clothing` file of the armor whose look it has, besides the three values
+of its color: `palette=4;icon=4849;setup=33554647;clothing=268435528;shade=0.5;name=Studded Leather Girth`. The Yoroi Girth
+(42409) that a kit makes has only these. One without them can't be used on anything.
 
 What kinds of items there are is in the `item_definitions` table of the
 `gromnie-world` database. The rows with `temporary` = 1 come with the server,
