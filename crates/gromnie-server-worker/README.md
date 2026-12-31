@@ -530,6 +530,8 @@ An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 `vendor_goods`, by the class of the item. `buy_rate` is how much of an item's value
 the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
 can't be less than 1. So nobody can make money by selling what they just bought.
+Trade notes, whose `kind` is 262144, ignore both, and `max_value`: every vendor sells them for 1.15 times
+their value, and those that buy that `kind` pay all of it.
 If the item's `kind` in `item_definitions` is 1048576, with no other bit set, it's a service: the vendor casts its `spell` on
 whoever buys it, who gets no item. So far, that only works if the spell's `effect` in `spells` is 24.
 
