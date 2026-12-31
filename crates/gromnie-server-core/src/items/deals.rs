@@ -131,11 +131,30 @@ impl Exchange {
     }
 }
 
-/// What this many of an item cost together, or `None` if that's nothing that
-/// anyone could pay.
+/// What this many of an item cost, each of which is worth `value`, or `None` if that's nothing
+/// that anyone could pay.
 ///
-/// Retail rounded it up like this for 116 of 121 purchases in the captures from
-/// WintersEbb. ACE does it for each stack (`Vendor.GetSellCost`).
+/// As in the client's window, that's rounded up for all of what stacks together, and for each of
+/// what doesn't: its list has a line for each of those (`AdoptAsContents` and
+/// `UpdateTransactionValue` in 2013's `gmVendorUI` and `VendorBuyUI`). ACE rounds for each thing
+/// that doesn't stack too, but also for each full stack (`GetSellCost` in `Vendor.cs`).
+///
+/// In the captures, 3,654 of 3,674 purchases fit this. They don't show whether retail rounded for
+/// each thing: 13 purchases had several of a kind that don't stack, and the price was the same
+/// either way.
+fn cost(definition: &Definition, value: u32, amount: u32, rate: f32) -> Option<u32> {
+    let rate = if definition.is_note() {
+        NOTE_SELL_RATE
+    } else {
+        rate
+    };
+    if definition.max_stack > 1 {
+        return price(value, amount, rate);
+    }
+    price(value, amount.min(1), rate)?.checked_mul(amount)
+}
+
+/// What this many cost together, rounded up once.
 fn price(value: u32, amount: u32, rate: f32) -> Option<u32> {
     // Below 1, others could sell it for more.
     if amount == 0 || !rate.is_finite() || rate < 1.0 {
@@ -150,8 +169,9 @@ fn price(value: u32, amount: u32, rate: f32) -> Option<u32> {
 /// What a vendor pays for this many of an item, or `None` if there's no such
 /// deal. It's never more than their value.
 ///
-/// Retail rounded it down like this for all 13 sales in the captures from
-/// WintersEbb that can be checked. ACE also pays at least 1.
+/// Retail rounded it down like this for each item that was sold: that fits 200 of 203 captured sales
+/// of several, and rounding once for all of them only 66. The client's window (`VendorBuyPrice`) and
+/// ACE (`GetBuyCost`) do the same, and ACE also pays at least 1.
 fn payout(value: u32, amount: u32, rate: f32) -> Option<u32> {
     // Above 1, others could buy it for less.
     if value == 0 || amount == 0 || !(0.0..=1.0).contains(&rate) {
@@ -315,13 +335,7 @@ impl Inventory {
         }
         let mut total: u32 = 0;
         let mut charge = |definition: &Definition, value, amount| {
-            let rate = if definition.is_note() {
-                NOTE_SELL_RATE
-            } else {
-                rate
-            };
-            let price = price(value, amount, rate)?;
-            total = total.checked_add(price)?;
+            total = total.checked_add(cost(definition, value, amount, rate)?)?;
             Some(())
         };
         for (definition, amount) in wanted {
@@ -1060,9 +1074,30 @@ mod tests {
         assert_eq!(use_up(10, &[APPLE]), None);
     }
 
+    /// The first is what the client's window says for three Usts.
+    #[test]
+    fn what_does_not_stack_is_rounded_up_one_by_one() {
+        const UST: u32 = 20646;
+        const NOTE: u32 = 2621; // 100
+        for (class, value, amount, rate, paid) in [
+            (UST, 10, 3, 1.35, Some(42)),
+            (UST, 10, 1, 1.35, Some(14)),
+            (UST, 9, 2, 1.35, Some(26)), // Partly used, 12.15 each
+            (SACK, 0, 4, 1.0, Some(4)),
+            (UST, 10, 0, 1.35, None),
+            (UST, 10, u32::MAX, 1.35, None),
+            (APPLE, 7, 3, 1.35, Some(29)),      // 28.35
+            (APPLE, 7, 250, 1.35, Some(2_363)), // 2,362.5, also if it's several stacks
+            (NOTE, 101, 3, 1.35, Some(349)),    // 348.45
+        ] {
+            let paid_for = cost(&definition(class), value, amount, rate);
+            assert_eq!(paid_for, paid, "{amount} of {class}");
+        }
+    }
+
     /// The prices are those that retail players paid.
     #[test]
-    fn prices_are_rounded_up_for_all_of_a_kind_together() {
+    fn prices_are_rounded_up_once() {
         for (value, amount, rate, paid) in [
             (7, 3, 1.0, Some(21)),
             (7, 3, 1.4, Some(30)), // 29.4

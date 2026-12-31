@@ -490,3 +490,37 @@ async fn players_examine_what_was_sold() {
     let kept = test.store.inner.inscription(ids[0]).await.unwrap();
     assert!(kept.is_some());
 }
+
+/// The client's list has a line for each thing that doesn't stack, and rounds each up. It has one line for
+/// all of what stacks.
+#[tokio::test]
+async fn several_things_cost_what_the_window_says() {
+    const UST: u32 = 20646;
+    let mut dealer = dealer();
+    let shop = dealer.shop.as_mut().unwrap();
+    // A Ust is worth 10, as is a kit, and an apple is worth 7.
+    (shop.sell_rate, shop.goods) = (1.35, vec![UST, APPLE]);
+    let test = Test::with_npcs(vec![dealer]).await;
+    let bob = test.server.add("bob", "Bo").await;
+    test.give_to("Bo", PYREAL, COINS).await;
+    let kits = test
+        .fill(&[(); 2].map(|()| NewItem::new(HANDY_KIT, 1)))
+        .await;
+    let (mut ari, mut bo) = enter(&test).await;
+    ari.send(sell(&all(&kits))).await;
+    let [usts, apples] = [0x7F00_0000, 0x7F00_0001];
+    let mut left = COINS;
+    for (wanted, price) in [
+        (vec![(usts, 1)], 14),
+        // Not 40.5
+        (vec![(usts, 3)], 42),
+        // 28.35
+        (vec![(apples, 3)], 29),
+        (vec![(kits[1], 2), (usts, 2), (apples, 3)], 28 + 28 + 29),
+    ] {
+        let received = bo.send(buy(&wanted)).await;
+        assert_eq!(texts(&received), Vec::<String>::new());
+        left -= price;
+        assert_eq!(coins(&test, bob).await, left, "{wanted:?}");
+    }
+}
