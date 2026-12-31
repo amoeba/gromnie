@@ -40,13 +40,14 @@ pub(crate) struct Unsuited;
 
 /// What one piece of armor has from another.
 ///
-/// Whether it takes dye is also among that in retail. Here, all that can be tailored does. The same
-/// is so for the palette that its colors replace, which is the usual one.
+/// Whether it takes dye is also among that in retail. Here, all that can be tailored does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
     name: Arc<str>,
     setup: u32,
     clothing: u32,
+    /// `None` for the usual one, as in `Definition`.
+    base_palette: Option<u32>,
     palette: u32,
     shade: f32,
     icon: u32,
@@ -103,6 +104,7 @@ impl Look {
             name: definition.name.as_str().into(),
             setup: definition.setup_id,
             clothing: definition.clothing_id?,
+            base_palette: definition.base_palette,
             palette: definition.palette_template.unwrap_or(0),
             shade: definition.shade.unwrap_or(0.0),
             icon: definition.icon,
@@ -111,8 +113,16 @@ impl Look {
 
     /// The one that a kit took off armor. One that wasn't made that way has none.
     fn taken(appearance: &Stack) -> Option<Self> {
-        appearance.own.as_ref()?.values().clothing?;
-        Self::of(&appearance.definition)
+        let values = appearance.own.as_ref()?.values();
+        Some(Self {
+            name: values.name.clone()?,
+            setup: values.setup?,
+            clothing: values.clothing?,
+            base_palette: values.base_palette,
+            palette: values.palette?,
+            shade: values.shade?,
+            icon: values.icon?,
+        })
     }
 
     /// What was written about the other look goes away.
@@ -121,6 +131,7 @@ impl Look {
             name: Some(self.name.clone()),
             setup: Some(self.setup),
             clothing: Some(self.clothing),
+            base_palette: self.base_palette,
             palette: Some(self.palette),
             shade: Some(self.shade),
             icon: Some(self.icon),
@@ -188,10 +199,60 @@ mod tests {
                 assert_eq!(find(source, target), Some(Err(Unsuited)), "{target:?}");
             }
         }
-        // Nobody took this one off anything.
+        // Nobody took these off anything.
+        let own = look.stack.own.clone().unwrap().text().to_string();
+        let parts: Vec<_> = own.split(';').collect();
+        assert_eq!(parts.len(), 6, "{own}");
+        for missing in 0..parts.len() {
+            let mut some = parts.clone();
+            some.remove(missing);
+            let incomplete = item(GIRTH_APPEARANCE, &some.join(";"));
+            assert_eq!(
+                find(&incomplete, &chainmail),
+                Some(Err(Unsuited)),
+                "{some:?}"
+            );
+        }
         let empty = item(GIRTH_APPEARANCE, "");
         assert_eq!(find(&empty, &chainmail), Some(Err(Unsuited)));
         assert_eq!(find(&chainmail, &kit), None);
+    }
+
+    /// Only an operator could make such classes.
+    #[test]
+    fn nothing_about_the_old_look_shows_through() {
+        let class = |class, name: &str, base_palette| {
+            Arc::new(Definition {
+                plural: Some(format!("Many {name}")),
+                description: Some(format!("The {name} of someone.")),
+                base_palette,
+                ..Arc::unwrap_or_clone(known(class))
+            })
+        };
+        let girth = |definition: &Arc<Definition>| Item {
+            stack: Stack::with_own(definition, 1, None, None).unwrap(),
+            ..item(CHAINMAIL_GIRTH, "")
+        };
+        let kit = item(ARMOR_TAILORING_KIT, "");
+        let between = class(GIRTH_APPEARANCE, "Look", Some(0x0400_0001));
+        for (from, onto) in [(None, Some(0x0400_0002)), (Some(0x0400_0003), None)] {
+            let source = girth(&class(STUDDED_LEATHER_GIRTH, "Leather", from));
+            let target = class(CHAINMAIL_GIRTH, "Chainmail", onto);
+            let taken = find(&kit, &source).unwrap().unwrap();
+            let look = Item {
+                stack: taken.apply(&source.stack, &between).unwrap(),
+                ..item(GIRTH_APPEARANCE, "")
+            };
+            let armor = girth(&target);
+            let put_on = find(&look, &armor).unwrap().unwrap();
+            let tailored = put_on.apply(&armor.stack, &target).unwrap();
+            for stack in [&look.stack, &tailored] {
+                let definition = &stack.definition;
+                assert_eq!(definition.base_palette, from);
+                assert_eq!(definition.description, None);
+                assert_eq!(definition.plural(), "Studded Leather Girths");
+            }
+        }
     }
 
     /// Only an operator could make such armor. Its look is that of color 0.

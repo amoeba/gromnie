@@ -18,6 +18,7 @@ use common::allegiance::events;
 use common::examining::*;
 use common::items::*;
 use common::looks::{CHOICE, UNDEAD_SETUP, changed, create, object, shown, tables};
+use common::trading;
 use common::vendors::{self, buy, sell};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -531,6 +532,46 @@ async fn a_look_stays_wherever_it_goes() {
     let entered = bo_plays.enter(bo).await;
     assert_eq!(seen(&entered, armor), blue());
     assert_eq!(seen(&entered, gray_one), gray);
+}
+
+/// Bo sees what Ari offers, and gets it.
+#[tokio::test]
+async fn a_look_stays_in_a_trade() {
+    let items = [blue_look(), blue_look(), NewItem::new(CHAINMAIL, 1)];
+    let (test, mut ari, ids) = tailor(&items).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut bo_plays = test.server.enter("bob", bo).await;
+    let [used, look, armor] = ids[..] else {
+        panic!()
+    };
+    sew(&mut ari, used, armor).await;
+    ari.pushed();
+    bo_plays.pushed();
+    let started = told(&ari.send(trading::open(bo)).await);
+    let [Told::TradeStarts(_, _, stamp)] = started[..] else {
+        panic!("{started:?}");
+    };
+    for item in [look, armor] {
+        ari.send(trading::offer(item)).await;
+        let window = bo_plays.pushed();
+        assert!(told(&window).contains(&Told::Shows(item)));
+        assert_eq!(seen(&window, item), blue());
+    }
+    test.server.wait(2);
+    let both = [look, armor];
+    ari.send(trading::accept(stamp, &both, &[])).await;
+    let received = bo_plays.send(trading::accept(stamp, &[], &both)).await;
+    assert!(told(&received).contains(&Told::TradeIsDone));
+    assert_eq!(test.has().await, []);
+
+    // Bo knows them already. They're described again after the next login.
+    bo_plays.log_off().await;
+    test.server.wait(60);
+    let mut bo_plays = test.server.log_in("bob").await;
+    let entered = bo_plays.enter(bo).await;
+    for item in both {
+        assert_eq!(seen(&entered, item), blue());
+    }
 }
 
 fn dealer() -> NpcRecord {

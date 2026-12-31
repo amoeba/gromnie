@@ -54,6 +54,8 @@ pub struct Values {
     pub setup: Option<u32>,
     pub clothing: Option<u32>,
     pub name: Option<Arc<str>>,
+    /// The palette that its colors replace, if `clothing` is there and it isn't the usual one.
+    pub base_palette: Option<u32>,
     /// The next two are for wands: by how many percent it raises Mana Conversion, and the number of
     /// the spell that whoever holds it can cast with it.
     pub mana_conversion: Option<u32>,
@@ -118,7 +120,7 @@ fn numbers(spells: &[u16]) -> String {
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 28] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 29] {
         [
             ("value", &mut self.value),
             ("burden", &mut self.burden),
@@ -140,6 +142,7 @@ impl Values {
             ("icon", &mut self.icon),
             ("setup", &mut self.setup),
             ("clothing", &mut self.clothing),
+            ("base_palette", &mut self.base_palette),
             ("mana_conversion", &mut self.mana_conversion),
             ("spell", &mut self.spell),
             ("spellcraft", &mut self.spellcraft),
@@ -311,6 +314,8 @@ impl Own {
         let is_magical = spell.is_some() || own.own_spells.is_some();
         let glow = is_magical.then_some(IconHighlight::MAGICAL.bits());
         let spells = own.own_spells.as_deref().map(numbers);
+        // The class's plural and description are about something else then.
+        let is_renamed = own.name.is_some();
         let units = uses.or(definition.max_uses).unwrap_or_default();
         (definition.max_stack == 1).then(|| Definition {
             name: match own.items {
@@ -336,6 +341,10 @@ impl Own {
             icon: own.icon.unwrap_or(definition.icon),
             setup_id: own.setup.unwrap_or(definition.setup_id),
             clothing_id: own.clothing.or(definition.clothing_id),
+            base_palette: match own.clothing {
+                Some(_) => own.base_palette,
+                None => definition.base_palette,
+            },
             icon_underlay: match self.has_crippling_blow() {
                 true => Some(CRIPPLING_BLOW_UNDERLAY),
                 false => definition.icon_underlay,
@@ -360,7 +369,8 @@ impl Own {
                 .description
                 .as_ref()
                 .map(|it| it.to_string())
-                .or_else(|| definition.description.clone()),
+                .or_else(|| definition.description.clone().filter(|_| !is_renamed)),
+            plural: definition.plural.clone().filter(|_| !is_renamed),
             ..definition.clone()
         })
     }

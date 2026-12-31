@@ -1578,6 +1578,7 @@ async fn players_with_full_packs_can_trade() {
         icon: max,
         setup: max,
         clothing: max,
+        base_palette: max,
         name: Some("Studded Leather Girth".into()),
         shade: Some(f32::MIN_POSITIVE),
         tinkered_variance: Some(f32::MIN_POSITIVE),
