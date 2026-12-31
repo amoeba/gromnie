@@ -30,22 +30,62 @@ pub(super) enum Fate {
     Dead(f64),
 }
 
-/// How much of the health of a monster, or of a player, each player took.
+/// How much of the health of a monster, or of a player, each player or pet took.
 #[derive(Debug, Default)]
-pub(super) struct Harm(BTreeMap<u32, f64>);
+pub(super) struct Harm(BTreeMap<u32, Part>);
+
+#[derive(Debug, Default)]
+struct Part {
+    damage: f64,
+    /// Whose pet did it, if one did. It can be gone before this counts.
+    pet: Option<PetOf>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PetOf {
+    pub(super) owner: u32,
+    /// What the pet is called
+    pub(super) name: String,
+}
+
+/// Who did a monster the most damage.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Killer {
+    /// The player themself, or the owner of the pet that did it.
+    pub(super) player: u32,
+    /// What the pet is called, if it was one.
+    pub(super) pet: Option<String>,
+}
+
+impl Part {
+    /// The player who gets something for it, if `by` did it.
+    fn player(&self, by: u32) -> u32 {
+        self.pet.as_ref().map_or(by, |pet| pet.owner)
+    }
+}
 
 impl Harm {
     /// A hit that took nothing doesn't count.
     pub(super) fn add(&mut self, by: u32, damage: u32) {
+        self.add_for(by, None, damage);
+    }
+
+    /// The same, if `by` can be a pet.
+    fn add_for(&mut self, by: u32, pet: Option<PetOf>, damage: u32) {
         if damage > 0 {
-            *self.0.entry(by).or_default() += f64::from(damage);
+            let part = self.0.entry(by).or_default();
+            part.damage += f64::from(damage);
+            part.pet = pet;
         }
     }
 
-    /// Everyone who still counts.
-    fn players(&self) -> impl Iterator<Item = u32> {
-        let damage = self.0.iter().filter(|(_, damage)| **damage > 0.0);
-        damage.map(|(player, _)| *player)
+    /// Everyone who still counts, once each, and how much damage they and their pets did.
+    fn players(&self) -> BTreeMap<u32, f64> {
+        let mut players = BTreeMap::new();
+        for (by, part) in self.0.iter().filter(|(_, part)| part.damage > 0.0) {
+            *players.entry(part.player(*by)).or_default() += part.damage;
+        }
+        players
     }
 
     pub(super) fn is_by(&self, player: u32) -> bool {
@@ -60,28 +100,35 @@ impl Harm {
             return;
         }
         let left = 1.0 - f64::from(healed) / f64::from(missing);
-        for damage in self.0.values_mut() {
-            *damage *= left;
+        for part in self.0.values_mut() {
+            part.damage *= left;
         }
     }
 
-    /// Who did it the most damage.
-    pub(super) fn most(&self) -> Option<u32> {
+    /// Who did it the most damage. A pet and its owner don't count together, as in ACE
+    /// (`TopDamager` in `DamageHistory.cs`).
+    pub(super) fn most(&self) -> Option<Killer> {
         let mut all = self.0.iter();
         let first = all.next()?;
-        let most = all.fold(
-            first,
-            |most, next| if next.1 > most.1 { next } else { most },
-        );
-        Some(*most.0)
+        let (by, part) = all.fold(first, |most, next| {
+            if next.1.damage > most.1.damage {
+                next
+            } else {
+                most
+            }
+        });
+        Some(Killer {
+            player: part.player(*by),
+            pet: part.pet.as_ref().map(|pet| pet.name.clone()),
+        })
     }
 
     /// What everyone gets of this much experience.
     fn split(&self, experience: u32) -> Vec<(u32, u64)> {
-        let total: f64 = self.0.values().sum();
+        let players = self.players();
+        let total: f64 = players.values().sum();
         let share = |damage: f64| (f64::from(experience) * damage / total).round() as u64;
-        let shares = self.0.iter().map(|(player, damage)| (*player, *damage));
-        let shares = shares.filter(|(_, damage)| *damage > 0.0);
+        let shares = players.into_iter();
         shares
             .map(|(player, damage)| (player, share(damage)))
             .collect()
@@ -260,17 +307,18 @@ fn is_near(here: &Position, there: &Position) -> bool {
 }
 
 impl State {
-    /// The player `by` takes this much health from a monster, whatever does that. It
-    /// dies if it has none left. Armor and resistance come before this, and whoever
+    /// `by` takes this much health from a monster or a pet, whatever does that. It
+    /// dies if it has none left. What a pet does counts for its owner. Armor and resistance come before this, and whoever
     /// calls it tells players about the hit, or about the kill with `describe_kill`.
     pub(super) fn hurt_monster(&mut self, now: f64, by: u32, id: u32, damage: u32) -> Hurt {
+        let pet = self.monsters.pet_named(by);
         let living = self.monsters.get_mut(id).filter(|it| it.is_alive());
         let Some(living) = living else {
             return Hurt::default();
         };
         let taken = damage.min(living.health);
         living.health -= taken;
-        living.harm.add(by, taken);
+        living.harm.add_for(by, pet, taken);
         let is_fatal = living.health == 0;
         if is_fatal {
             self.kill(now, id);
@@ -293,7 +341,7 @@ impl State {
         living.stage = None;
         let shares = living.harm.split(living.monster.experience);
         let quests = living.monster.quests.clone();
-        let slayers: Vec<u32> = living.harm.players().collect();
+        let slayers: Vec<u32> = living.harm.players().into_keys().collect();
         let (here, state) = (living.monster.position, living.falls());
         self.show_fight(&here, None, &Fight::Died { monster: id, state });
         for (player, experience) in shares {
@@ -375,8 +423,13 @@ impl State {
     pub(super) fn go_on_with_the_dead(&mut self, now: f64) {
         let mut changed = Vec::new();
         let mut fallen = Vec::new();
+        let mut pets = Vec::new();
         for living in self.monsters.all_mut() {
-            if let Fate::Dying(until) = living.fate
+            if living.bond.is_some() {
+                if matches!(living.fate, Fate::Dying(until) if is_due(until, now)) {
+                    pets.push(living.monster.id);
+                }
+            } else if let Fate::Dying(until) = living.fate
                 && is_due(until, now)
             {
                 living.fate = Fate::Dead(now + f64::from(living.monster.respawn));
@@ -390,6 +443,10 @@ impl State {
                     changed.push(living.monster.position);
                 }
             }
+        }
+        // In the captures, 724 pets were killed, and left no corpses.
+        for pet in pets {
+            self.take_pet(pet);
         }
         for (monster, killer) in fallen {
             self.leave_corpse(now, monster, killer);

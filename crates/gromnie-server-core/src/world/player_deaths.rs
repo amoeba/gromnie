@@ -217,6 +217,7 @@ impl State {
         // As in ACE. In the captures, 12 of those who killed someone couldn't loot them.
         let looter = harm
             .most()
+            .map(|killer| killer.player)
             .filter(|_| by_player && status == KillerStatus::Killer);
         let respite_until = looter.map(|_| {
             let age = session.details.age(now).unwrap_or(0);
@@ -555,7 +556,7 @@ mod tests {
         drudge.idles.clear();
         let mut monster = drudge.monster().unwrap();
         monster.position = player.position().unwrap();
-        world.lock().leave_corpse(0.0, Arc::new(monster), Some(1));
+        world.lock().leave_corpse(0.0, Arc::new(monster), None);
         player.look(0.0);
         let corpse = 0x6000_0000;
         assert!(player.open(0.0, corpse).is_some());

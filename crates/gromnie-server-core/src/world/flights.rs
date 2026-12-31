@@ -1,7 +1,7 @@
 //! Bolts and arrows on their way. What they do is decided when they arrive.
 //!
 //! The connection of whoever threw them wakes up for that, or of the target if it was a
-//! monster. `World::expire` does the rest.
+//! monster. For a pet, that's its owner's. `World::expire` does the rest.
 
 use std::sync::Arc;
 
@@ -426,7 +426,7 @@ impl State {
 
 impl Presence {
     /// How many seconds it is until the next bolt or arrow arrives that the player sent, or
-    /// that a monster sent to them. 0 if one of the player's curses hit already.
+    /// that a monster sent to them or their pet. 0 if one of the player's curses hit already.
     pub(crate) fn next_hit(&self, now: f64) -> Option<f64> {
         let state = self.world()?;
         let session = state.sessions.get(&self.character);
@@ -434,9 +434,12 @@ impl Presence {
             return Some(0.0);
         }
         let own = state.flights.all.iter();
+        // Pets have no connections either.
+        let player_of = |id: u32| state.monsters.owner_of(id).unwrap_or(id);
         let own = own.filter(|flight| {
             let (by, target) = (flight.load.by(), flight.load.target());
-            by == self.character || target == self.character && !state.sessions.contains_key(&by)
+            player_of(by) == self.character
+                || player_of(target) == self.character && !state.sessions.contains_key(&by)
         });
         let times = own.filter_map(|flight| match flight.stage {
             Stage::Flies(at) if is_due(at, now) => Some(0.0),

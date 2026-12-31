@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tokio::sync::MutexGuard;
 
 use super::containers::{Container, Filling, Opening};
+use super::deaths::Killer;
 use super::examine::roll;
 use super::player_deaths::Death;
 use super::view::{Shown, Viewer};
@@ -57,7 +58,7 @@ pub(crate) struct Corpse {
     pub(crate) of: Body,
     /// Where they died.
     pub(crate) position: Position,
-    /// The name of whoever killed them, if they were still there.
+    /// The name of whoever killed them, if they were still there. A pet doesn't have to be.
     pub(crate) killer: Option<String>,
     /// How much everything weighs that's in it.
     pub(crate) contents: u32,
@@ -93,7 +94,8 @@ impl Corpse {
 
 struct Lying {
     corpse: Arc<Corpse>,
-    /// Who may open it first: whoever killed the monster, or the player whose it is.
+    /// Who may open it first: whoever killed the monster, themself or with a pet, or the player
+    /// whose it is.
     first: Option<u32>,
     /// If a player killed a Player Killer: who may do that too.
     looter: Option<u32>,
@@ -255,15 +257,17 @@ impl Corpses {
 impl State {
     /// A monster fell, and leaves its corpse where it was. `killer` did it the most
     /// damage.
-    pub(super) fn leave_corpse(&mut self, now: f64, monster: Arc<Monster>, killer: Option<u32>) {
+    pub(super) fn leave_corpse(&mut self, now: f64, monster: Arc<Monster>, killer: Option<Killer>) {
         let Some(id) = self.corpses.next_id() else {
             return;
         };
         let (new, contents) = monster.leaves(roll);
-        let session = killer.and_then(|killer| self.sessions.get(&killer));
+        let first = killer.as_ref().map(|killer| killer.player);
+        let session = first.and_then(|first| self.sessions.get(&first));
+        let name = session.map(|session| session.avatar.name.clone());
         let corpse = Corpse {
             id,
-            killer: session.map(|session| session.avatar.name.clone()),
+            killer: killer.and_then(|killer| killer.pet).or(name),
             position: monster.position,
             of: Body::Monster(monster),
             contents,
@@ -271,7 +275,7 @@ impl State {
         let lasts = if new.is_empty() { EMPTY_LASTS } else { LASTS };
         let lying = Lying {
             corpse: Arc::new(corpse),
-            first: killer,
+            first,
             looter: None,
             shared_with: BTreeSet::new(),
             kept_for: Some(KEPT_FOR),

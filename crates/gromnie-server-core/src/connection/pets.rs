@@ -19,18 +19,17 @@ use crate::items::definitions::Definition;
 use crate::items::is_item_id;
 use crate::monsters::Monster;
 use crate::movement::Sequences;
-use crate::protocol;
 use crate::skills;
+use crate::world::chases::Bearing;
 use crate::world::examine::roll;
 
 /// The flag in the second header for whose pet it is, as in ACE (`WeenieHeaderFlag2.PetOwner`) and
 /// the captures. asheron-rs only has it as a number, in what it generates from ACProtocol.
 const PET_OWNER: u32 = 0x8;
 
-/// It's like a monster, but others walk through it, and nobody can attack it or sees it on the
-/// radar.
-fn describe(pet: &Monster, owner: u32) -> ItemCreateObject {
-    let mut object = monsters::describe(pet, &Sequences::default());
+/// It's like a monster, but others walk through it, and nobody sees it on the radar.
+fn describe(pet: &Monster, sequences: &Sequences, owner: u32) -> ItemCreateObject {
+    let mut object = monsters::describe(pet, sequences);
     object.physics_description.state |= PhysicsState::ETHEREAL;
     let weenie = &mut object.weenie_description;
     weenie.behavior = ObjectDescriptionFlag::STUCK
@@ -65,9 +64,13 @@ fn check_skill(definition: &Definition, stats: &CharacterStats) -> Result<(), Un
 }
 
 impl Connection {
-    pub(super) fn build_pet(&mut self, pet: &Monster, owner: u32) -> Vec<Vec<u8>> {
-        let payload = protocol::encode_message(&describe(pet, owner));
-        self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
+    pub(super) fn build_pet(
+        &mut self,
+        pet: &Monster,
+        bearing: Bearing,
+        owner: u32,
+    ) -> Vec<Vec<u8>> {
+        self.build_creature(bearing, |sequences| describe(pet, sequences, owner))
     }
 
     /// Whether the character has this essence.

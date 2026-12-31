@@ -365,7 +365,7 @@ async fn examining_the_golem_shows_its_level_and_health() {
     }
 }
 
-/// For now, nothing can hurt it. The captures don't show anyone who tried. Nobody can use it either.
+/// The captures don't show any player who tried. Nobody can use it either.
 #[tokio::test]
 async fn nobody_can_attack_or_use_the_golem() {
     let mut scene = Scene::at(0.0).await;
@@ -390,49 +390,6 @@ async fn nobody_can_attack_or_use_the_golem() {
         assert!(begun.is_empty());
     }
     let info = appraise(&mut scene.bo, golem).await;
-    assert_eq!(info.creature_profile.unwrap().health, 135);
-}
-
-/// For now, monsters don't fight it, and it doesn't fight them.
-#[tokio::test]
-async fn a_golem_stands_untouched_beside_a_fight() {
-    let [mut drudge, ..] = monsters::temporary();
-    drudge.idles.clear();
-    let id = drudge.id;
-    let drudge = MonsterRecord {
-        cell: SPAWN_CELL,
-        x: SPAWN[0],
-        y: SPAWN[1] + 2.0,
-        z: SPAWN[2],
-        ..drudge
-    };
-    let mut records = monsters::pets();
-    records.push(drudge);
-    let store = MemoryStore::new().with_monsters(records);
-    let (test, essences) = summoner_only(store, 1).await;
-    let mut ari = test.play().await;
-    loaded(&mut ari).await;
-    let golem = summon(&mut ari, essences[0]).await;
-    let hurt = GameEvent::CombatHandleDefenderNotificationEvent as u32;
-    let evaded = GameEvent::CombatHandleEvasionDefenderNotificationEvent as u32;
-    let [mut attacks, mut moves] = [0; 2];
-    for _ in 0..100 {
-        test.server.wait_millis(200);
-        test.server.world.expire(test.server.now());
-        for (opcode, payload) in ari.pushed() {
-            let first = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().unwrap());
-            if opcode == GAME_EVENT {
-                attacks += u32::from([hurt, evaded].contains(&first(8)));
-            } else if payload.len() >= 4 {
-                moves += u32::from(first(0) == id);
-            }
-            // Nobody hears about it, not even as the target of something.
-            let has_golem = payload.windows(4).any(|it| it == golem.to_le_bytes());
-            assert!(!has_golem, "{opcode:04X}");
-        }
-    }
-    assert!(attacks > 2 && moves > 2, "{attacks} {moves}");
-    let info = appraise(&mut ari, golem).await;
     assert_eq!(info.creature_profile.unwrap().health, 135);
 }
 

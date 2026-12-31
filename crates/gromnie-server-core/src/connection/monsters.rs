@@ -99,16 +99,27 @@ impl Connection {
     }
 
     pub(super) fn build_monster(&mut self, monster: &Monster, bearing: Bearing) -> Vec<Vec<u8>> {
+        self.build_creature(bearing, |sequences| describe(monster, sequences))
+    }
+
+    /// Show the client a monster or a pet, and where it goes.
+    pub(super) fn build_creature(
+        &mut self,
+        bearing: Bearing,
+        describe: impl FnOnce(&Sequences) -> ItemCreateObject,
+    ) -> Vec<Vec<u8>> {
         let Bearing { state, course } = bearing;
         let mut sequences = state.sequences;
         if course.is_some() {
             // The client only accepts it if it's newer than the monster.
             sequences.movement = sequences.movement.wrapping_sub(1);
         }
-        let payload = protocol::encode_message(&describe(monster, &sequences));
+        let object = describe(&sequences);
+        let id = object.object_id.0;
+        let payload = protocol::encode_message(&object);
         let mut outputs = self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload);
         if let Some(course) = course {
-            outputs.extend(self.build_course(monster.id, &state, course));
+            outputs.extend(self.build_course(id, &state, course));
         }
         outputs
     }

@@ -23,7 +23,7 @@ use super::fights::{Fight, is_due};
 use super::foes::Stage;
 use super::monsters::Living;
 use crate::combat::pick;
-use crate::monsters::{Legs, Monster};
+use crate::monsters::{Floor, Legs, Monster};
 use crate::movement::{Body, Position, Snapshot};
 
 /// How often clients hear where a monster is while it's on its way, in seconds. It's what
@@ -39,7 +39,7 @@ pub(crate) const WALKING_RANGE: f32 = 15.0;
 /// client_portal.dat.
 pub(super) const PLAYER_RADIUS: f64 = 0.6788;
 /// Positions are rounded, so a monster can be this far away from where it stops, in meters.
-const ROUNDING: f64 = 0.01;
+pub(super) const ROUNDING: f64 = 0.01;
 /// How much space a monster leaves to the point that it strolls toward, in meters. It's
 /// what retail told clients about chickens.
 pub(crate) const STROLL_SPACE: f32 = 2.0;
@@ -195,18 +195,28 @@ impl Living {
         attacks && (!self.monster.is_peaceful || self.provoked_by.contains(&target))
     }
 
+    /// The floor that it doesn't leave, if it's in a dungeon.
+    fn floor(&self) -> Option<&Floor> {
+        match &self.bond {
+            Some(bond) => bond.trail.ground()?.floor.as_ref(),
+            None => self.monster.floor.as_ref(),
+        }
+    }
+
     /// Whether it may go to this place.
     pub(super) fn may_go_to(&self, there: &Position) -> bool {
-        if let Some(floor) = &self.monster.floor {
-            return floor.has(there);
+        match &self.bond {
+            Some(bond) => bond
+                .trail
+                .ground()
+                .is_some_and(|it| it.has_ground_at(there)),
+            None => self.monster.has_ground_around(&self.placed.position, there),
         }
-        let radius = self.monster.legs.home_radius;
-        radius > 0.0 && self.placed.position.is_in_range(there, radius)
     }
 
     /// The same, without getting into a wall.
     pub(super) fn has_room_at(&self, there: &Position) -> bool {
-        match &self.monster.floor {
+        match self.floor() {
             Some(floor) => floor.has_room_at(there, self.monster.legs.radius as f32),
             None => self.may_go_to(there),
         }
@@ -233,7 +243,11 @@ impl Living {
 
     /// Whether it's worth a look at what it could do, with these foes.
     pub(super) fn is_busy(&self, foes: &[Whereabouts]) -> bool {
-        self.is_alive() && (self.stage.is_some() || foes.iter().any(|it| self.notices(it)))
+        // Pets have foes of their own.
+        self.is_alive()
+            && (self.stage.is_some()
+                || self.bond.is_some()
+                || foes.iter().any(|it| self.notices(it)))
     }
 
     /// Be back at home right away, and calm.
@@ -267,19 +281,34 @@ impl Living {
 
     /// In a dungeon, that can be in another room.
     pub(super) fn goes_to(&mut self, position: Position) {
-        let monster = Arc::make_mut(&mut self.monster);
-        monster.position = match &monster.floor {
-            Some(floor) => floor.put(position),
-            None => position,
-        };
+        let position = self.floor().map_or(position, |floor| floor.put(position));
+        Arc::make_mut(&mut self.monster).position = position;
+    }
+}
+
+impl Monster {
+    /// Whether the open ground around `home`, where it lives, reaches this place.
+    fn has_ground_around(&self, home: &Position, there: &Position) -> bool {
+        if let Some(floor) = &self.floor {
+            return floor.has(there);
+        }
+        let radius = self.legs.home_radius;
+        radius > 0.0 && home.is_in_range(there, radius)
+    }
+
+    /// The same for one that's at home.
+    pub(super) fn has_ground_at(&self, there: &Position) -> bool {
+        self.has_ground_around(&self.position, there)
     }
 }
 
 impl State {
-    /// Everyone whom monsters look for to fight. TODO: Also pets.
+    /// Everyone whom monsters look for to fight: players and pets.
     pub(super) fn foes(&self) -> impl Iterator<Item = Whereabouts> {
         let players = self.sessions.iter();
-        players.map(|(id, it)| Whereabouts::of_player(*id, &it.body))
+        let players = players.map(|(id, it)| Whereabouts::of_player(*id, &it.body));
+        let pets = self.monsters.pets().filter(|(_, it, _)| it.is_alive());
+        players.chain(pets.map(|(_, it, _)| Whereabouts::of_creature(&it.monster)))
     }
 
     /// Where a player or a living creature is.
@@ -294,7 +323,10 @@ impl State {
         self.may_attack(id, target).ok()?;
         let there = self.whereabouts(target)?.footing;
         let living = self.monsters.get(id)?;
-        let is_possible = living.may_fight(target) && living.may_go_to(&there);
+        let is_possible = match living.bond {
+            Some(_) => self.may_fight_for_owner(id, target),
+            None => living.may_fight(target) && living.may_go_to(&there),
+        };
         is_possible.then_some(there)
     }
 
@@ -311,6 +343,10 @@ impl State {
     /// Nobody is in reach. Run after the one whom the monster fought, or after someone else
     /// whom it notices. If there's nobody, it goes home.
     pub(super) fn chase_someone(&mut self, id: u32, last: Option<u32>, now: f64) {
+        if self.monsters.is_pet(id) {
+            self.fight_for_owner(id, last, now, now);
+            return;
+        }
         if self.is_archer(id) {
             // It never comes any closer.
             self.go_home(id, now);
@@ -340,11 +376,11 @@ impl State {
         self.set_out(id, course, &at, legs.run_speed, now);
     }
 
-    fn go_home(&mut self, id: u32, now: f64) {
-        let Some(living) = self.monsters.get(id) else {
+    pub(super) fn go_home(&mut self, id: u32, now: f64) {
+        let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
-        let home = living.placed.position;
+        let home = living.way_home();
         let left = living.monster.position.distance(&home);
         if left < ROUNDING {
             self.calm_down(id);
@@ -366,7 +402,12 @@ impl State {
     /// In the captures, monsters ran at players who had shot at them from up to 80 m away. In
     /// ACE, one whose target is too far away goes home and forgets them. Here, that's anyone
     /// outside the circle or off the floor that it doesn't leave.
+    ///
+    /// Pets don't care who attacks them.
     pub(super) fn provoke(&mut self, id: u32, by: u32, now: f64) {
+        if self.monsters.is_pet(id) {
+            return;
+        }
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -450,7 +491,7 @@ impl State {
         self.set_out(id, Course::Crossing { to, back }, &to, speed, now);
     }
 
-    fn set_out(&mut self, id: u32, course: Course, to: &Position, speed: f64, now: f64) {
+    pub(super) fn set_out(&mut self, id: u32, course: Course, to: &Position, speed: f64, now: f64) {
         let target = match course {
             Course::After { target, .. } => self.whereabouts(target),
             _ => None,
@@ -567,7 +608,7 @@ impl State {
                 self.attack(id, target, now);
                 return;
             }
-            Course::Home(_) if !self.noticed_by(id).is_empty() => {
+            Course::Home(_) if self.sees_someone(id, now) => {
                 // It's ready to fight already.
                 self.fight_someone(id, None, now, now);
                 return;
@@ -591,8 +632,19 @@ impl State {
         if is_news || has_arrived {
             self.tell_where(id);
         }
-        if has_arrived {
+        if has_arrived && self.monsters.is_pet(id) {
+            // There can be more than one straight line on its way.
+            self.go_home(id, now);
+        } else if has_arrived {
             self.calm_down(id);
+        }
+    }
+
+    /// Whether there's someone to fight for a monster or a pet that isn't in a fight.
+    pub(super) fn sees_someone(&mut self, id: u32, now: f64) -> bool {
+        match self.monsters.is_pet(id) {
+            true => self.sees_monster(id, now),
+            false => !self.noticed_by(id).is_empty(),
         }
     }
 

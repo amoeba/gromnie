@@ -1016,11 +1016,12 @@ impl State {
     /// when it starts and again when it hits. It isn't about how far away the target is,
     /// or whether the attacker knows about it.
     ///
-    /// Nobody can attack a pet, and they attack nobody. TODO: Pets and monsters can in retail.
+    /// Pets and monsters can attack each other, but no pet can attack a player or another pet, nor the
+    /// other way around. That's as in ACE, and the maintainer decided it. In the captures, pets hit
+    /// players now and then, and nobody knows why.
     pub(super) fn may_attack(&self, by: u32, target: u32) -> Result<(), Refusal> {
-        if self.monsters.is_pet(by) || self.monsters.is_pet(target) {
-            return Err(Refusal::Impossible);
-        }
+        let is_free = self.monsters.is_free(by) && self.monsters.is_free(target);
+        let is_for_owner = self.monsters.is_pet(by) != self.monsters.is_pet(target);
         let attacker = self.sessions.get(&by);
         let player = self.sessions.get(&target);
         let is_ready = match attacker {
@@ -1030,9 +1031,11 @@ impl State {
         let is_there = match player {
             // Nobody can hurt someone whose client still loads.
             Some(player) => !player.body.state().hidden && !player.is_falling(),
-            None => attacker.is_some() && self.monsters.is_alive(target),
+            None => self.monsters.is_alive(target),
         };
-        if !is_ready || !is_there {
+        // Between two creatures, exactly one has to be a pet. Otherwise, neither can be.
+        let is_between_creatures = attacker.is_none() && player.is_none();
+        if !is_ready || !is_there || !is_free || is_for_owner != is_between_creatures {
             return Err(Refusal::Impossible);
         }
         match attacker.zip(player) {

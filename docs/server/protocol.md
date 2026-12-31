@@ -64,6 +64,8 @@ Summoning a pet with an essence uses `InventoryUseEvent`, `QualitiesUpdateInt` f
 `CommunicationTransientString` and `CommunicationTextboxString` when that doesn't work.
 Players examine pets with `ItemAppraise` and `ItemSetAppraiseInfo`, and select them with `CombatQueryHealth` and
 `CombatQueryHealthResponse`, as with monsters.
+Pets that fight use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent` and `EffectsPlayScriptType`, as monsters do,
+but no texts and none of the combat events.
 Bows, crossbows, atlatls and thrown weapons also use the messages of Wearing and holding items, those of Fighting monsters in melee
 apart from `CombatTargetedMeleeAttack`, `MovementSetObjectMovement`, `InventoryPickupEvent`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and `EffectsPlayScriptType`, and those of

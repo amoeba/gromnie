@@ -87,6 +87,7 @@ mod npcs;
 mod oaths;
 mod passing_up;
 pub(crate) mod permits;
+mod pet_fights;
 mod pets;
 pub(crate) mod player_corpses;
 pub(crate) mod player_deaths;
@@ -333,7 +334,7 @@ pub(crate) enum Sighting {
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
     /// The second is its owner.
-    PetAppeared(Arc<Monster>, u32),
+    PetAppeared(Arc<Monster>, chases::Bearing, u32),
     FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy, hooks::Hung),
     /// Something else hangs on this hook now, or nothing.
     HookChanged(Arc<Fixture>, homes::Tenancy, hooks::Hung),
@@ -1609,6 +1610,8 @@ impl Presence {
         let gestures = &mut self.seen_gestures;
         let counted = fights.map(|fight| fight.counted(gestures));
         sightings.extend(counted.map(Sighting::Fight));
+        // Nobody sees a pet again that's gone, as the next one has another ID.
+        gestures.retain(|id, _| !pets::is_pet_id(*id) || state.monsters.has(*id));
         // The client gets to know these again, so whoever holds them has to come
         // after that.
         let new_items: Vec<u32> = deliveries.iter().filter_map(Delivery::new_item).collect();
@@ -1920,7 +1923,7 @@ mod tests {
             Sighting::MonsterAppeared(monster, _) => format!("monster {}", monster.id),
             Sighting::CorpseAppeared(corpse) => format!("corpse {}", corpse.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
-            Sighting::PetAppeared(pet, _) => format!("pet {}", pet.id),
+            Sighting::PetAppeared(pet, ..) => format!("pet {}", pet.id),
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),

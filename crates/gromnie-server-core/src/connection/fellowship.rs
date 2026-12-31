@@ -290,7 +290,7 @@ impl Connection {
                 }
                 Sighting::CorpseAppeared(corpse) => self.build_corpse(&corpse),
                 Sighting::PortalAppeared(portal) => self.build_portal(&portal),
-                Sighting::PetAppeared(pet, owner) => self.build_pet(&pet, owner),
+                Sighting::PetAppeared(pet, bearing, owner) => self.build_pet(&pet, bearing, owner),
                 Sighting::FixtureAppeared(fixture, door, tenancy, hung) => {
                     self.build_fixture(&fixture, door, &tenancy, &hung)
                 }
