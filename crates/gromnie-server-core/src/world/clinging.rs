@@ -108,6 +108,7 @@ mod tests {
     use crate::monsters::temporary;
     use crate::store::{MemoryStore, Played};
     use crate::world::World;
+    use crate::world::chases::PLAYER_RADIUS;
 
     #[tokio::test]
     async fn nobody_pushes_a_monster_out_of_its_circle() {
@@ -124,7 +125,7 @@ mod tests {
         let mut backs_off_from = |distance: f64| {
             Arc::make_mut(&mut living.monster).position = edge;
             let mut cling = Cling::to(1, 0.0);
-            living.keep_up(&mut cling, edge.ahead(distance, 0.0), 0.6788, 0.2);
+            living.keep_up(&mut cling, edge.ahead(distance, 0.0), PLAYER_RADIUS, 0.2);
             let position = living.monster.position;
             assert!(living.may_go_to(&position), "{position:?}");
             // Clients have it back off either way, so they have to hear where it is.
@@ -149,7 +150,7 @@ mod tests {
         let living = state.monsters.get_mut(id).unwrap();
         let there = living.placed.position.ahead(3.0, 0.0);
         let own = living.monster.legs.radius;
-        for radius in [0.2786, 0.6788] {
+        for radius in [0.2786, PLAYER_RADIUS] {
             living.keep_up(&mut Cling::to(1, 0.0), there, radius, 0.9);
             let distance = living.monster.position.distance(&there);
             assert!((distance - (0.3 + own + radius)).abs() < 0.001);
@@ -187,7 +188,7 @@ mod tests {
         put(&mut state, 0.0, 1.0);
         state.monsters.get_mut(id).unwrap().cling = Some(Cling::to(1, 0.0));
         let radius = state.monsters.get(id).unwrap().monster.legs.radius;
-        let next_to_them = 0.3 + radius + 0.6788;
+        let next_to_them = 0.3 + radius + PLAYER_RADIUS;
         for (now, meters) in [(0.2, 1.0), (0.5, 4.0), (0.9, 2.0)] {
             put(&mut state, now, meters);
             state.cling(id, now);
@@ -217,7 +218,7 @@ mod tests {
             let mut cling = Cling::to(1, 0.0);
             let mut there = home;
             there.origin[0] = x - west;
-            living.keep_up(&mut cling, there, 0.6788, 0.2);
+            living.keep_up(&mut cling, there, PLAYER_RADIUS, 0.2);
             living.monster.position.origin[0] - x
         };
         // Its corridor ends 0.72 m to the east.

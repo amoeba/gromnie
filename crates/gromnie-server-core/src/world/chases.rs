@@ -37,7 +37,7 @@ pub(super) const GETTING_READY: f64 = 1.3;
 pub(crate) const WALKING_RANGE: f32 = 15.0;
 /// How wide a player is from the middle, in meters. It's from the setups of humans in
 /// client_portal.dat.
-const PLAYER_RADIUS: f64 = 0.6788;
+pub(super) const PLAYER_RADIUS: f64 = 0.6788;
 /// Positions are rounded, so a monster can be this far away from where it stops, in meters.
 const ROUNDING: f64 = 0.01;
 /// How much space a monster leaves to the point that it strolls toward, in meters. It's
@@ -799,7 +799,7 @@ mod tests {
     /// middle of the other.
     fn stopping_distance(state: &State, id: u32) -> f64 {
         let legs = state.monsters.get(id).unwrap().monster.legs;
-        f64::from(legs.stops_at) + legs.radius + 0.6788
+        f64::from(legs.stops_at) + legs.radius + PLAYER_RADIUS
     }
 
     #[tokio::test]

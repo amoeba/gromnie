@@ -508,6 +508,7 @@ mod tests {
     use crate::monsters::{MonsterRecord, temporary};
     use crate::skills::{CREATION_SKILLS, ENDURANCE, MELEE_DEFENSE, QUICKNESS, STRENGTH, Skills};
     use crate::store::{MemoryStore, Played};
+    use crate::world::chases::PLAYER_RADIUS;
     use crate::world::{Presence, Sighting, World};
 
     /// A world with this monster, which doesn't walk. It stands 1 m from where players enter and always
@@ -965,8 +966,8 @@ mod tests {
         let state = world.lock();
         let radius = |id: u32| state.whereabouts(id).unwrap().radius;
         let own = state.monsters.get(first).unwrap().monster.legs.radius;
-        assert_eq!([radius(1), radius(first)], [0.6788, own]);
-        assert_ne!(own, 0.6788);
+        assert_eq!([radius(1), radius(first)], [PLAYER_RADIUS, own]);
+        assert_ne!(own, PLAYER_RADIUS);
         assert!(state.whereabouts(2).is_none());
     }
 

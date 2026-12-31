@@ -425,10 +425,10 @@ async fn a_golem_stands_untouched_beside_a_fight() {
                 attacks += u32::from([hurt, evaded].contains(&first(8)));
             } else if payload.len() >= 4 {
                 moves += u32::from(first(0) == id);
-                assert_ne!(first(0), golem, "{opcode:04X}");
-                let has_golem = payload.windows(4).any(|it| it == golem.to_le_bytes());
-                assert!(!has_golem, "{opcode:04X}");
             }
+            // Nobody hears about it, not even as the target of something.
+            let has_golem = payload.windows(4).any(|it| it == golem.to_le_bytes());
+            assert!(!has_golem, "{opcode:04X}");
         }
     }
     assert!(attacks > 2 && moves > 2, "{attacks} {moves}");
