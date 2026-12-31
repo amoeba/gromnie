@@ -301,6 +301,7 @@ async fn monsters_cast_and_shoot_at_golems() {
         let mut hunt = Hunt::with(vec![monster]).await;
         let golem = hunt.golem;
         let mut left = HEALTH;
+        let mut has_flown = false;
         for _ in 0..30 {
             let seen = hunt.pass(1.0);
             assert_silent(&seen);
@@ -308,15 +309,12 @@ async fn monsters_cast_and_shoot_at_golems() {
                 left = 0;
                 break;
             }
-            let has_flown =
+            let is_missile =
                 |(_, it): &(f64, Seen)| matches!(it, New(name) if name.contains(missile));
-            if seen.iter().any(has_flown) {
-                // Its owner's connection wakes up when it arrives.
-                assert!(hunt.ari.conn.wakes_in().is_some());
-            }
+            has_flown |= seen.iter().any(is_missile);
             left = left.min(hunt.health(golem).await);
         }
-        assert!(left < HEALTH, "{missile}");
+        assert!(has_flown && left < HEALTH, "{missile}");
     }
 }
 

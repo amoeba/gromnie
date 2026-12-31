@@ -129,15 +129,19 @@ impl State {
     /// seeing it until the effect was over, and then both of them were gone. Only those whose time
     /// ran out before that went earlier.
     pub(super) fn leave_pet_behind(&mut self, owner: u32) {
-        let id = self.monsters.pet_of(owner).map(|(id, _)| id);
-        let Some(living) = id.and_then(|id| self.monsters.get_mut(id)) else {
-            return;
-        };
-        if let Some(bond) = &mut living.bond {
-            bond.is_leaving = true;
+        // Also one that was killed and is still falling.
+        let own = self.monsters.pets().filter(|it| it.2.owner == owner);
+        let own: Vec<u32> = own.map(|(id, ..)| id).collect();
+        for id in own {
+            let Some(living) = self.monsters.get_mut(id) else {
+                continue;
+            };
+            if let Some(bond) = &mut living.bond {
+                bond.is_leaving = true;
+            }
+            let place = living.monster.position;
+            self.tell_near([place; 2], None);
         }
-        let place = living.monster.position;
-        self.tell_near([place; 2], None);
     }
 
     fn take_pets(&mut self, is_gone: impl Fn(&Living, &Bond) -> bool) {
@@ -307,6 +311,30 @@ pub(super) mod tests {
         assert!(!state.monsters.get(pet).unwrap().is_roused);
         state.call_others(pet, 1, 0.0);
         assert!(!state.monsters.get(id).unwrap().is_roused);
+    }
+
+    /// Also one that was killed just before, and is still falling.
+    #[tokio::test]
+    async fn a_pet_leaves_with_an_owner_who_is_teleported() {
+        for is_killed in [false, true] {
+            let drudge = placed(temporary()[0].clone(), 40.0);
+            let by = drudge.id;
+            let world = world(vec![drudge]).await;
+            let mut players = [1, 2].map(|id| enter(&world, id));
+            let pet = summon(&world, &players[0]);
+            players.iter_mut().for_each(|it| drop(it.look(0.0)));
+            let mut state = world.lock();
+            if is_killed {
+                state.hurt_monster(0.0, by, pet, u32::MAX);
+            }
+            state.leave_pet_behind(1);
+            assert!(state.monsters.has(pet));
+            drop(state);
+            players[1].look(0.1);
+            assert!(!players[1].seen_monsters.contains_key(&pet), "{is_killed}");
+            world.expire(47.0);
+            assert!(!world.lock().monsters.has(pet));
+        }
     }
 
     /// Whoever saw it is told once, and nothing about it stays.

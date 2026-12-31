@@ -3,9 +3,10 @@
 //! where they came into the world. All of that is as in the retail captures of January 2017. The rest
 //! of a fight is that of monsters: see `foes` and `chases`.
 //!
-//! The server doesn't know where walls are. So pets only fight where they and the monster are both
+//! The server doesn't know where walls are. So pets only go where they and the monster are both
 //! on the open ground around that monster's home, which it doesn't leave either. A pet that goes
 //! from the ground of one monster to that of another remembers where, and goes back the same way.
+//! Outdoors, they also fight whoever they can strike from where they stand, as monsters do.
 //!
 //! TODO: In retail, they also went where no monster lives, and up to 58 m away.
 
@@ -102,14 +103,15 @@ impl Living {
 }
 
 impl State {
-    /// Whether this pet can fight this monster where both are now.
+    /// Whether this pet can fight this monster where both are now. If the monster has a floor,
+    /// there can be a wall between it and those who aren't on it.
     pub(super) fn may_fight_for_owner(&self, pet: u32, monster: u32) -> bool {
         let both = self.monsters.get(pet).zip(self.monsters.get(monster));
         both.is_some_and(|(pet, monster)| {
             let ground = &monster.placed;
-            [pet, monster]
-                .iter()
-                .all(|it| ground.has_ground_at(&it.monster.position))
+            let places = [pet, monster].map(|it| it.monster.position);
+            places.iter().all(|it| ground.has_ground_at(it))
+                || ground.floor.is_none() && places[0].can_strike(&places[1])
         }) && self.may_attack(pet, monster).is_ok()
     }
 
@@ -156,7 +158,10 @@ impl State {
             return;
         };
         let (here, home) = (living.monster.position, living.placed.position);
-        if let Some(bond) = &mut living.bond {
+        // Else it only strikes from where it stands.
+        if let Some(bond) = &mut living.bond
+            && ground.has_ground_at(&here)
+        {
             bond.trail.step_onto(&ground, here, home);
         }
         if here.can_strike(&there) {
@@ -351,10 +356,82 @@ mod tests {
             let id = drudge(0.0).id;
             assert_eq!(state.may_fight_for_owner(pet, id), expected, "{north}");
             assert_eq!(state.sees_monster(pet, 0.0), expected);
-            // The monster can be led out of it.
+            // The monster can be led out of it, here to more than 4 m from the pet.
             Arc::make_mut(&mut state.monsters.get_mut(id).unwrap().monster).position =
-                at(f64::from(north + radius) + 0.1);
+                at(f64::from(north + radius) + 5.0);
             assert!(!state.may_fight_for_owner(pet, id));
+        }
+    }
+
+    /// Else such a monster could hit the pet, which would never hit back. Many don't walk at all, such as
+    /// the Mukkirs. The pet is 3 m north, and reaches 4 m.
+    #[tokio::test]
+    async fn a_pet_fights_whoever_it_can_strike_from_where_it_stands() {
+        let mut all = crate::monsters::all().into_iter();
+        let mukkir = all.find(|it| !it.quests.is_empty()).unwrap();
+        assert!(mukkir.home_radius == 0.0 && mukkir.floor == 0);
+        for (monster, expected) in [
+            (placed(mukkir.clone(), 5.0), true),
+            (placed(mukkir, 9.0), false),
+            // It walks, but not as far as to the pet.
+            (in_circle(0, 6.0, 2.0), true),
+            (in_circle(0, 9.0, 2.0), false),
+        ] {
+            let monster = MonsterRecord {
+                health: 1,
+                melee_defense: 0,
+                attacks: Vec::new(),
+                spells: Vec::new(),
+                ..monster
+            };
+            let id = monster.id;
+            let world = world(vec![monster]).await;
+            let player = enter(&world, 1);
+            let pet = summon(&world, &player);
+            let home = world.lock().place_of(pet).unwrap();
+            for step in 1..150 {
+                world.expire(f64::from(step) / 5.0);
+                let here = world.lock().place_of(pet).unwrap();
+                assert!(home.distance(&here) < 0.1, "{here:?}");
+            }
+            let state = world.lock();
+            assert_eq!(!state.monsters.is_alive(id), expected);
+            assert!(state.monsters.get(pet).unwrap().stage.is_none());
+        }
+    }
+
+    /// There can be a wall in between.
+    #[tokio::test]
+    async fn a_pet_does_not_strike_monsters_on_floors_where_it_is_not() {
+        for (south, expected) in [(2.0, true), (4.0, false)] {
+            let tile = TileRecord {
+                cell: 0x0107_0100,
+                west: -8.0,
+                south,
+                east: 8.0,
+                north: 12.0,
+            };
+            let drudge = MonsterRecord {
+                cell: tile.cell,
+                x: 0.0,
+                y: 5.0,
+                z: 0.0,
+                home_radius: 0.0,
+                floor: 1,
+                tiles: vec![tile],
+                ..drudge(0.0)
+            };
+            let id = drudge.id;
+            let world = world(vec![drudge]).await;
+            let player = enter(&world, 1);
+            let place = Position::new(0x0107_0100, [0.0; 3], [1.0, 0.0, 0.0, 0.0]);
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.body.teleport(0.0, place.unwrap());
+            session.body.finish_loading();
+            drop(state);
+            let pet = summon(&world, &player);
+            assert_eq!(world.lock().may_fight_for_owner(pet, id), expected);
         }
     }
 
