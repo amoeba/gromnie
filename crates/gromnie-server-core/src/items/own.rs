@@ -10,7 +10,7 @@ use asheron_rs::enums::{IconHighlight, ImbuedEffectType, ItemType, MaterialType,
 use super::Definition;
 use super::enchanted::Enchanted;
 
-/// These values are its own. The first eight, those of its color and those of its magic replace
+/// These values are its own. The first eight, those of its look and those of its magic replace
 /// those of its definition.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
@@ -50,6 +50,12 @@ pub struct Values {
     pub palette: Option<u32>,
     pub shade: Option<f32>,
     pub icon: Option<u32>,
+    /// Which files it looks like, and its name, if those are from another item: see `tailoring`.
+    pub setup: Option<u32>,
+    pub clothing: Option<u32>,
+    pub name: Option<Arc<str>>,
+    /// The palette that its colors replace, if `clothing` is there and it isn't the usual one.
+    pub base_palette: Option<u32>,
     /// The next two are for wands: by how many percent it raises Mana Conversion, and the number of
     /// the spell that whoever holds it can cast with it.
     pub mana_conversion: Option<u32>,
@@ -87,6 +93,7 @@ const SHADE: &str = "shade";
 const TINKERED_VARIANCE: &str = "tinkered_variance";
 const OWN_SPELLS: &str = "own_spells";
 const DESCRIPTION: &str = "description";
+const NAME: &str = "name";
 
 const CRIPPLING_BLOW: u32 = ImbuedEffectType::CripplingBlow as u32;
 
@@ -113,7 +120,7 @@ fn numbers(spells: &[u16]) -> String {
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 26] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 29] {
         [
             ("value", &mut self.value),
             ("burden", &mut self.burden),
@@ -133,6 +140,9 @@ impl Values {
             ("imbue", &mut self.imbue),
             ("palette", &mut self.palette),
             ("icon", &mut self.icon),
+            ("setup", &mut self.setup),
+            ("clothing", &mut self.clothing),
+            ("base_palette", &mut self.base_palette),
             ("mana_conversion", &mut self.mana_conversion),
             ("spell", &mut self.spell),
             ("spellcraft", &mut self.spellcraft),
@@ -153,6 +163,7 @@ impl Values {
                 TINKERER => Some(&mut values.tinkerer),
                 IMBUER => Some(&mut values.imbuer),
                 DESCRIPTION => Some(&mut values.description),
+                NAME => Some(&mut values.name),
                 _ => None,
             };
             if let Some(text) = text {
@@ -217,6 +228,9 @@ impl Values {
         }
         if let Some(description) = &self.description {
             there.push(format!("{DESCRIPTION}={description}"));
+        }
+        if let Some(name) = &self.name {
+            there.push(format!("{NAME}={name}"));
         }
         if let Some(name) = &self.tinkerer {
             there.push(format!("{TINKERER}={name}"));
@@ -300,12 +314,17 @@ impl Own {
         let is_magical = spell.is_some() || own.own_spells.is_some();
         let glow = is_magical.then_some(IconHighlight::MAGICAL.bits());
         let spells = own.own_spells.as_deref().map(numbers);
+        // The class's plural and description are about something else then.
+        let is_renamed = own.name.is_some();
         let units = uses.or(definition.max_uses).unwrap_or_default();
         (definition.max_stack == 1).then(|| Definition {
             name: match own.items {
                 // As in retail, whatever the material is
                 Some(_) if definition.name != FULL_BAG => format!("Salvage ({units})"),
-                _ => definition.name.clone(),
+                _ => match &own.name {
+                    Some(name) => name.to_string(),
+                    None => definition.name.clone(),
+                },
             },
             value: own.value.unwrap_or(definition.value),
             burden: Self::burden_of(Some(self), definition),
@@ -320,6 +339,12 @@ impl Own {
             palette_template: own.palette.or(definition.palette_template),
             shade: own.shade.or(definition.shade),
             icon: own.icon.unwrap_or(definition.icon),
+            setup_id: own.setup.unwrap_or(definition.setup_id),
+            clothing_id: own.clothing.or(definition.clothing_id),
+            base_palette: match own.clothing {
+                Some(_) => own.base_palette,
+                None => definition.base_palette,
+            },
             icon_underlay: match self.has_crippling_blow() {
                 true => Some(CRIPPLING_BLOW_UNDERLAY),
                 false => definition.icon_underlay,
@@ -344,7 +369,10 @@ impl Own {
                 .description
                 .as_ref()
                 .map(|it| it.to_string())
-                .or_else(|| definition.description.clone()),
+                .or_else(|| definition.description.clone().filter(|_| !is_renamed)),
+            // The class's short description stays. In the captures of tailoring, the name and the
+            // long description are the only texts that change.
+            plural: definition.plural.clone().filter(|_| !is_renamed),
             ..definition.clone()
         })
     }
@@ -370,7 +398,9 @@ impl Own {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::definitions::{SPINE_GLAIVE, STAFF, by_class, temporary};
+    use crate::items::definitions::{
+        CHAINMAIL_GIRTH, SPINE_GLAIVE, STAFF, STUDDED_LEATHER_GIRTH, by_class, temporary,
+    };
 
     #[test]
     fn values_are_read_as_they_were_written() {
@@ -409,6 +439,31 @@ mod tests {
         assert_eq!(underlay(&own), Some(0x3357));
         let plain = Own::parse(&"tinkers=1".into()).unwrap();
         assert_eq!(underlay(&plain), None);
+    }
+
+    /// Tailoring does that.
+    #[test]
+    fn an_item_has_the_look_and_name_of_another() {
+        let known = by_class(temporary());
+        let [chainmail, leather] = [CHAINMAIL_GIRTH, STUDDED_LEATHER_GIRTH].map(|it| &known[&it]);
+        let values = Values {
+            setup: Some(0x0200_1234),
+            clothing: leather.clothing_id,
+            name: Some("Studded Leather Girth".into()),
+            ..Values::default()
+        };
+        let own = Own::new(values.clone()).unwrap();
+        let text = "setup=33559092;clothing=268435528;name=Studded Leather Girth";
+        assert_eq!(&**own.text(), text);
+        assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
+        let tailored = own.apply(chainmail, None).unwrap();
+        let expected = Definition {
+            setup_id: 0x0200_1234,
+            clothing_id: leather.clothing_id,
+            name: leather.name.clone(),
+            ..Definition::clone(chainmail)
+        };
+        assert_eq!(tailored, expected);
     }
 
     #[test]
@@ -496,6 +551,8 @@ mod tests {
             "own_spells=1477  558",
             "own_spells=1;own_spells=2",
             "description=",
+            "name=",
+            "name=Girth;name=Girth",
             "shade=1.1",
             "shade=0;shade=1",
             "tinkered_variance=1.1",

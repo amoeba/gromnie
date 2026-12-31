@@ -649,7 +649,9 @@ pub(crate) const SPINE_GLAIVE: u32 = 31779;
 /// What gives armor another color, see `dyes`, and what's left of it.
 pub(crate) const LAPYAN_DYE_POT: u32 = 8650;
 pub(crate) const HENNACIN_DYE_POT: u32 = 8044;
+/// What takes the look off armor, and what that makes of a girth: see `tailoring`.
 pub(crate) const ARMOR_TAILORING_KIT: u32 = 41956;
+pub(crate) const GIRTH_APPEARANCE: u32 = 42409;
 pub(crate) const COOKING_POT: u32 = 4759;
 /// What else Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
@@ -4346,7 +4348,6 @@ pub(crate) fn temporary() -> Vec<Definition> {
         note(20629, 0x2760, 200_000),
         note(TRADE_NOTE, 0x2761, 250_000),
         // As examined in the captures.
-        // TODO: It can't be used yet.
         Definition {
             kind: ItemType::GEM.bits(),
             behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
@@ -4356,6 +4357,24 @@ pub(crate) fn temporary() -> Vec<Definition> {
             sellable: Some(0),
             description: Some("A Tailoring Kit used on a piece of armor to take its appearance so it may be applied to another piece of armor. This process will destroy the initial target armor.".into()),
             ..trophy(ARMOR_TAILORING_KIT, "Armor Tailoring Kit", 0x6BCB, 0x0200_04DD, None, 1, 10)
+        },
+        // The look of some girth, whose name and look each has. In the captures, all that were made
+        // of girths had the rest, whatever the girth was. This name is the one in ACE World.
+        Definition {
+            icon_overlay: Some(0x11F7),
+            coverage: Some(CoverageMask::HANDS.bits()),
+            ..part(
+                ItemType::ARMOR | ItemType::CLOTHING,
+                protecting(
+                    0,
+                    [1.3, 1.0, 1.0, 0.4, 0.4, 0.6, 0.4],
+                    ArmorType::None,
+                    Definition {
+                        kind: ItemType::GEM.bits(),
+                        ..trophy(GIRTH_APPEARANCE, "Yoroi Girth", 0x12F2, 0x0200_00D7, None, 653, 919)
+                    },
+                ),
+            )
         },
         // This is as in ACE World, and in the captures where those show it.
         // TODO: It was for the gamblers beside Monty.

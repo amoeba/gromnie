@@ -74,6 +74,7 @@ mod spells;
 mod staff;
 mod state;
 mod suicides;
+mod tailoring;
 mod tinkering;
 mod titles;
 mod trade;

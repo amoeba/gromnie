@@ -13,6 +13,7 @@ use asheron_rs::enums::{
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsSoundEvent, ItemCreateObject, QualitiesPrivateUpdateInt,
 };
+use asheron_rs::types::PackedDWORD;
 use common::examining::{appraise, examine};
 use common::items::{
     APPLE, BUCKLER, CAP, DAGGER, HAND, PYREAL, SPAWN, TRINKET, TRINKET_SLOT, Test, Told, action,
@@ -300,6 +301,38 @@ async fn a_lost_item_keeps_its_own_values() {
     assert_eq!(own(test.ari).await, expected);
     let info = appraise(&mut ari, dagger).await;
     assert_eq!(info.weapon_profile.unwrap().damage, 30);
+}
+
+#[tokio::test]
+async fn a_lost_girth_keeps_the_look_of_another() {
+    let (test, mut ari) = ari(40).await;
+    let values = Values {
+        value: Some(5000),
+        name: Some("Studded Leather Girth".into()),
+        icon: Some(0x2003),
+        setup: Some(0x0200_00D7),
+        clothing: Some(0x1000_0048),
+        palette: Some(88),
+        shade: Some(0.5),
+        ..Values::default()
+    };
+    let girth = test.fill(&[special(415, values)]).await[0];
+    let before = test.store.inner.list_items(test.ari).await.unwrap();
+    ari.send(wear(girth, EquipMask::ABDOMEN)).await;
+    let received = die(&test, &mut ari).await;
+    assert_eq!(test.has().await, []);
+
+    let opened = ari.send(use_object(corpse(&received))).await;
+    let created = opened.iter();
+    let created = created.filter(|it| it.0 == S2CMessage::ItemCreateObject as u32);
+    let mut created = created.map(|(_, payload)| read::<ItemCreateObject>(payload));
+    let shown = created.find(|it| it.object_id.0 == girth).unwrap();
+    let about = shown.weenie_description;
+    assert_eq!(about.name, "Studded Leather Girth");
+    assert_eq!(about.icon, PackedDWORD(0x2003));
+    ari.send(put(girth, test.ari, 0)).await;
+    let after = test.store.inner.list_items(test.ari).await.unwrap();
+    assert_eq!(after[0].own, before[0].own);
 }
 
 /// At this level, it's only one. By its class, a dagger is worth less than a buckler.

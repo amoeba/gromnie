@@ -9,8 +9,8 @@ use std::sync::Arc;
 use asheron_rs::enums::{ItemType, SkillId};
 
 use crate::items::definitions::{
-    CHAINMAIL_BREASTPLATE, CHAINMAIL_GIRTH, CHAINMAIL_LEGGINGS, HENNACIN_DYE_POT, LAPYAN_DYE_POT,
-    STEEL_TOED_BOOTS, STUDDED_LEATHER_GIRTH,
+    CHAINMAIL_BREASTPLATE, CHAINMAIL_GIRTH, CHAINMAIL_LEGGINGS, GIRTH_APPEARANCE, HENNACIN_DYE_POT,
+    LAPYAN_DYE_POT, STEEL_TOED_BOOTS, STUDDED_LEATHER_GIRTH,
 };
 use crate::items::{Own, Stack};
 use crate::looks::clothing::Clothing;
@@ -38,9 +38,15 @@ const DYEABLE: [u32; 5] = [
     STEEL_TOED_BOOTS,
 ];
 
-/// Whether armor of this class takes dye, which players see when they examine it.
-pub(crate) fn is_dyeable(class: u32) -> bool {
+/// Whether armor of this class takes dye.
+fn is_dyeable(class: u32) -> bool {
     DYEABLE.contains(&class)
+}
+
+/// Whether players see that when they examine something of this class. The look that a kit took off
+/// a girth says so too, as in the captures, but only armor can be dyed.
+pub(crate) fn shows_dyeable(class: u32) -> bool {
+    is_dyeable(class) || class == GIRTH_APPEARANCE
 }
 
 /// A pot of dye and a piece of armor that it can be used on.

@@ -6,8 +6,9 @@ use std::sync::Arc;
 use asheron_rs::enums::{
     ChatFragmentType, Command, ConfirmationType, ContainerProperties, CurVitalId, EmoteCategory,
     EmoteType, EndTradeReason, EquipMask, GameAction, GameEvent, MaterialType, ParentLocation,
-    PropertyBool, PropertyDataId, PropertyInstanceId, PropertyInt, PropertyInt64, PropertyString,
-    S2CMessage, SkillId, Sound, SpellCategory, TradeSide, WeenieError, WeenieErrorWithString,
+    PropertyBool, PropertyDataId, PropertyFloat, PropertyInstanceId, PropertyInt, PropertyInt64,
+    PropertyString, S2CMessage, SkillId, Sound, SpellCategory, TradeSide, WeenieError,
+    WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -26,7 +27,8 @@ use asheron_rs::messages::s2c::{
     ItemUpdateStackSize, MovementPositionEvent, MovementSetObjectMovement,
     QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt,
     QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill, QualitiesUpdateBool,
-    QualitiesUpdateDataId, QualitiesUpdateInstanceId, QualitiesUpdateInt, QualitiesUpdateString,
+    QualitiesUpdateDataId, QualitiesUpdateFloat, QualitiesUpdateInstanceId, QualitiesUpdateInt,
+    QualitiesUpdateString,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
@@ -306,6 +308,13 @@ pub enum Told {
     Icon(u32, u32),
     /// What's behind that icon.
     Underlay(u32, u32),
+    /// Which files it looks like: its setup, clothing file or palette.
+    File(u32, PropertyDataId, u32),
+    /// The shade of its color.
+    Shade(u32, f64),
+    Flag(u32, PropertyBool, bool),
+    /// Its name or description.
+    Label(u32, PropertyString, String),
     /// The palette template of an item, and its armor level.
     ColorIs(u32, i32),
     ArmorIs(u32, i32),
@@ -409,7 +418,7 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let is = match update.key {
                 PropertyString::TinkerName => Told::TinkeredBy,
                 PropertyString::ImbuerName => Told::ImbuedBy,
-                other => panic!("{other:?}"),
+                key => return Told::Label(update.object_id.0, key, update.value),
             };
             return is(update.object_id.0, update.value);
         }
@@ -418,7 +427,7 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let is = match update.key {
                 PropertyDataId::Icon => Told::Icon,
                 PropertyDataId::IconUnderlay => Told::Underlay,
-                other => panic!("{other:?}"),
+                key => return Told::File(update.object_id.0, key, update.value),
             };
             return is(update.object_id.0, update.value);
         }
@@ -429,8 +438,15 @@ pub fn told(received: &[Received]) -> Vec<Told> {
         }
         if is(S2CMessage::QualitiesUpdateBool) {
             let update: QualitiesUpdateBool = read(payload);
-            assert_eq!(update.key, PropertyBool::Locked);
-            return Told::Locked(update.object_id.0, update.value);
+            return match update.key {
+                PropertyBool::Locked => Told::Locked(update.object_id.0, update.value),
+                key => Told::Flag(update.object_id.0, key, update.value),
+            };
+        }
+        if is(S2CMessage::QualitiesUpdateFloat) {
+            let update: QualitiesUpdateFloat = read(payload);
+            assert_eq!(update.key, PropertyFloat::Shade);
+            return Told::Shade(update.object_id.0, update.value);
         }
         if is(S2CMessage::MovementSetObjectMovement) {
             let update: MovementSetObjectMovement = read(payload);

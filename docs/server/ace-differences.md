@@ -30,6 +30,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | An item that gives more units than fit in the bag | One bag of 100, and the rest is lost: 17 of 17 | The rest goes into another bag. A comment there says that this differs on purpose | `WorldObjects/Player_Crafting.cs` | #424 |
 | The place in the pack of an item that was tinkered, or otherwise changed so that the server sent all of it again | It keeps its old place, which players see after logging in again: 3 of 3 lists of packs that could show it. The changes were 7 tinkers on one item, tailoring, and revealing the sigil of an Aetheria. Until then, the client shows the item in the first slot | It moves to the first slot for good | `Managers/RecipeManager.cs`, `UpdateObj` | #723 |
 | Salvaging with a tinkering skill that isn't trained | It counts: one character used it 45 times | It has to be trained | `WorldObjects/Player_Crafting.cs`, `GetStructure` | #424 |
+| What tailored armor has from the other piece | Its look, name and icon, and whether it takes dye. Its own material and size stay | Also the material and the size | `Entity/Tailoring.cs`, `UpdateCommonProps` | #734 |
+| What examining tailored armor says about it | Nothing: the description was emptied in 15 of 15 cases, and that of the thing in between was empty for all 10 that were examined | A new text that ACE makes for it | `Entity/Tailoring.cs`, `SetCommonProperties` | #734 |
+| Tailoring armor that was made with Sandstone | "The target is retained!", 2 of 2 times. Nothing here can be made that way | "You must use Sandstone Salvage to remove the retained property before tailoring." | `Entity/Tailoring.cs`, `VerifyUseRequirements` | #734 |
 
 ## Fighting, resting and dying
 

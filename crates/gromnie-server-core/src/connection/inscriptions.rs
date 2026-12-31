@@ -19,7 +19,7 @@ use super::item_spells::WatchedMana;
 use super::items::parse;
 use super::spells::layered;
 use crate::armor::{self, Armor};
-use crate::dyes::is_dyeable;
+use crate::dyes::shows_dyeable;
 use crate::enchantments::{Enchantments, WeaponAura};
 use crate::healing::Kit;
 use crate::items::inscriptions::{Inscription, MAX_INSCRIPTION_LENGTH};
@@ -595,19 +595,23 @@ impl Connection {
             false => None,
         };
         // Everything with workmanship had a description, which was its name for many. Bags
-        // of salvage only had a short one.
+        // of salvage only had a short one, and what was tailored had an empty one.
         let workmanship = stack.workmanship();
         let salvaged_items = stack.salvaged_items();
+        let values = stack.own.as_ref().map(Own::values);
         let now = (self.now_fn)();
         let presence = self.presence.as_ref();
         let working = presence.map(|it| it.spells_on(now, id, stack));
         let working = working.unwrap_or_default();
         let aura = self.presence.as_ref().map(|it| it.weapon_aura(id));
         let aura = aura.unwrap_or_default().and(&working);
-        let values = stack.own.as_ref().map(Own::values);
         let has_name = workmanship.is_some() && salvaged_items.is_none();
-        let name = has_name.then_some(&stack.definition.name);
-        let description = stack.definition.description.as_ref().or(name).cloned();
+        let name = has_name.then(|| stack.definition.name.clone());
+        let tailored = values
+            .and_then(|it| it.name.as_ref())
+            .map(|_| String::new());
+        let description = stack.definition.description.clone();
+        let description = description.or(tailored).or(name);
         ItemSheet {
             value: stack.value(),
             burden: stack.burden(),
@@ -627,7 +631,7 @@ impl Connection {
             is_scroll: stack.definition.teaches().is_some(),
             cooldown: stack.definition.cooldown(),
             unlimited_use: stack.definition.unlimited_use,
-            dyeable: is_dyeable(stack.class()).then_some(1),
+            dyeable: shows_dyeable(stack.class()).then_some(1),
             magic: Magic::of(stack),
             charge: stack.charge(),
             working,

@@ -104,7 +104,9 @@ chance first uses the same messages as the one to accept gifts, and
 `LoginPlayerDescription`. Salvaging also uses `CommunicationWeenieError` and the messages of
 Carrying items. Tinkering also uses all messages of Basic crafting, and
 `QualitiesUpdateString` and `ItemUpdateObject` from Signs, doors and houses. Dyes use the same
-messages as Tinkering without `QualitiesUpdateString`, and `QualitiesUpdateInt` for the color and the armor level. Items also use `ItemAppraise`
+messages as Tinkering without `QualitiesUpdateString`, and `QualitiesUpdateInt` for the color and the armor level. Tailoring uses those of Basic crafting,
+`QualitiesUpdateInt`, `QualitiesUpdateBool`, `QualitiesUpdateDataId`, `QualitiesUpdateFloat`, `QualitiesUpdateString`
+and `ItemUpdateObject`. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Spells on items also use
 these two, `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` if a skill is too low,
 `CommunicationTextboxString`, `EffectsSoundEvent`,
@@ -229,6 +231,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Salvaging | Action | `InventoryCreateTinkeringTool` |
 | Salvaging | Event | `InventorySalvageOperationsResultData` |
 | Tinkering | S2C | `QualitiesUpdateDataId` |
+| Tailoring | S2C | `QualitiesUpdateFloat` |
 | Skill training | Action | `TrainTrainSkill`, `TrainTrainSkillAdvancementClass` |
 | Skill training | S2C | `QualitiesPrivateUpdateSkill` |
 | Experience for using skills | S2C | `QualitiesPrivateUpdateSkill` |
@@ -312,7 +315,7 @@ a mechanic that's in scope needs it, and move it to that mechanic's row above.
 
 | Mechanic | Kind | Messages |
 | --- | --- | --- |
-| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt64`, `QualitiesPrivateUpdateFloat`, `QualitiesUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
+| Object properties | S2C | `QualitiesPrivateRemoveIntEvent`, `QualitiesRemoveIntEvent`, `QualitiesPrivateRemoveBoolEvent`, `QualitiesRemoveBoolEvent`, `QualitiesPrivateRemoveFloatEvent`, `QualitiesRemoveFloatEvent`, `QualitiesPrivateRemoveStringEvent`, `QualitiesRemoveStringEvent`, `QualitiesPrivateRemoveDataIdEvent`, `QualitiesRemoveDataIdEvent`, `QualitiesPrivateRemoveInstanceIdEvent`, `QualitiesRemoveInstanceIdEvent`, `QualitiesPrivateRemoveInt64Event`, `QualitiesRemoveInt64Event`, `QualitiesUpdateInt64`, `QualitiesPrivateUpdateFloat`, `QualitiesPrivateUpdateString`, `QualitiesPrivateUpdateInstanceId`, `QualitiesUpdateAttribute`, `QualitiesUpdateAttributeLevel`, `QualitiesUpdateAttribute2nd`, `QualitiesUpdateAttribute2ndLevel` |
 
 ## Packet flags
 
