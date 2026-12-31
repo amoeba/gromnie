@@ -151,6 +151,9 @@ Rules:
   pull request.
 - When retail captures show something that ACE does differently, add it to
   [`docs/server/ace-differences.md`](docs/server/ace-differences.md).
+- When you build only part of something, such as two kinds of an item that had six, add it to
+  [`docs/server/left-out.md`](docs/server/left-out.md) in the same pull request: what's missing, the
+  real reason, and what adding it would take. When you fill such a gap, remove or shorten its entry.
 
 This applies only to the `gromnie-server*` crates, not to the clients.
 
