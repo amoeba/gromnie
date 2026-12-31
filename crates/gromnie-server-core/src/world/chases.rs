@@ -113,8 +113,8 @@ pub(super) struct Walk {
     moved_at: f64,
     /// When clients heard where it is.
     told_at: f64,
-    /// How far from there it stops, in meters, from the middle of it to the middle of whoever it
-    /// runs after.
+    /// How far from there it stops, in meters. Home is 0. Whoever it runs after keeps some space
+    /// around them, and this is from the middle of one to the middle of the other.
     space: f64,
     /// How long it takes to stop after a stroll, in seconds.
     stops_for: f64,
@@ -276,7 +276,7 @@ impl Living {
 }
 
 impl State {
-    /// Everyone whom monsters fight. TODO: Also pets.
+    /// Everyone whom monsters look for to fight. TODO: Also pets.
     pub(super) fn foes(&self) -> impl Iterator<Item = Whereabouts> {
         let players = self.sessions.iter();
         players.map(|(id, it)| Whereabouts::of_player(*id, &it.body))
@@ -817,6 +817,38 @@ mod tests {
         let mut distances = (1..200).filter_map(|step| distance(f64::from(step) * 0.05));
         let stops_at = distances.next().unwrap();
         assert!((stops_at - stopping_distance(&world.lock(), id)).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn how_close_a_monster_comes_to_a_creature_depends_on_how_wide_that_is() {
+        let [mut drudge, _, mut golem, ..] = temporary();
+        for (monster, north) in [(&mut drudge, 0.0), (&mut golem, 9.0)] {
+            monster.idles.clear();
+            monster.cell = Position::HOLTBURG.cell;
+            [monster.x, monster.y, monster.z] = Position::HOLTBURG.origin;
+            monster.y += north;
+        }
+        let (id, target) = (drudge.id, golem.id);
+        let store = MemoryStore::new().with_monsters(vec![drudge, golem]);
+        let world = World::new();
+        world.load_npcs(&store).await.unwrap();
+        assert!(world.load_monsters(&store).await.unwrap().is_empty());
+        let mut state = world.lock();
+        let at = state.place_of(target).unwrap();
+        let course = Course::After {
+            target,
+            at,
+            stops_at: 1.0,
+        };
+        state.set_out(id, course, &at, 5.0, 0.0);
+        let [own, others] = [id, target].map(|id| state.whereabouts(id).unwrap().radius);
+        assert!(others > PLAYER_RADIUS + 0.1, "{others}");
+        let stage = &state.monsters.get(id).unwrap().stage;
+        let space = match stage {
+            Some(Stage::Walking(walk)) => walk.space,
+            _ => panic!("{stage:?}"),
+        };
+        assert!((space - (1.0 + own + others)).abs() < 0.001, "{space}");
     }
 
     #[tokio::test]

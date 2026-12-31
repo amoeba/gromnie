@@ -137,6 +137,25 @@ mod tests {
         assert_eq!(backs_off_from(-0.4), 0.0);
     }
 
+    #[tokio::test]
+    async fn a_monster_stays_closer_to_a_narrow_target() {
+        let [drudge, ..] = temporary();
+        let id = drudge.id;
+        let store = MemoryStore::new().with_monsters(vec![drudge]);
+        let world = World::new();
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        let mut state = world.lock();
+        let living = state.monsters.get_mut(id).unwrap();
+        let there = living.placed.position.ahead(3.0, 0.0);
+        let own = living.monster.legs.radius;
+        for radius in [0.2786, 0.6788] {
+            living.keep_up(&mut Cling::to(1, 0.0), there, radius, 0.9);
+            let distance = living.monster.position.distance(&there);
+            assert!((distance - (0.3 + own + radius)).abs() < 0.001);
+        }
+    }
+
     /// Whoever runs away at the start of a swing has the monster next to them for a second.
     #[tokio::test]
     async fn a_monster_stays_next_to_its_target() {

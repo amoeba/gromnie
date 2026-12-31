@@ -1,6 +1,8 @@
-//! How monsters fight back: they attack players who come close. Most of it also works with a
-//! creature as the target, but `State::may_attack` doesn't allow that yet. How they get to them is in
+//! How monsters fight back: they attack players who come close. How they get to them is in
 //! `chases`.
+//!
+//! Most of it also works with a creature as the target, but `State::may_attack` doesn't allow that
+//! yet, and `State::foes` only has players. While there are no players, monsters do nothing.
 //!
 //! Like the rest of a fight, all of this happens in `World::expire`, and there's
 //! nothing to do for a monster that nobody is near.
@@ -931,7 +933,7 @@ mod tests {
         let (world, [first, second]) = two_monsters(-2.0).await;
         let mut state = world.lock();
         state.attack(first, second, 0.0);
-        let there = state.monsters.place(second).unwrap();
+        let there = state.place_of(second).unwrap();
         let living = state.monsters.get(first).unwrap();
         assert!(living.monster.position.angle_to(&there) < 0.001);
         assert!(living.cling.is_some());

@@ -1073,8 +1073,7 @@ impl State {
 
     /// Where a player or a living monster is.
     pub(super) fn place_of(&self, id: u32) -> Option<Position> {
-        let player = self.sessions.get(&id).map(|it| *it.body.position());
-        player.or_else(|| self.monsters.place(id))
+        self.whereabouts(id).map(|it| it.position)
     }
 
     /// Someone as this kind of damage finds them. Their armor depends on where a hit lands, so

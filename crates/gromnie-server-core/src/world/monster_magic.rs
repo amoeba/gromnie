@@ -578,8 +578,8 @@ mod tests {
             state.cast_at(golem_id(), drudge, spell, 1.0);
             let casting = stage(&state);
             assert!(matches!(casting, Some(Stage::Casting { target, .. }) if target == drudge));
-            let there = state.monsters.place(drudge).unwrap();
-            let here = state.monsters.place(golem_id()).unwrap();
+            let there = state.place_of(drudge).unwrap();
+            let here = state.place_of(golem_id()).unwrap();
             assert!(here.angle_to(&there) < 0.001);
         }
     }

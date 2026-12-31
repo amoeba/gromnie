@@ -103,12 +103,6 @@ impl Monsters {
         living.map(|(id, it)| (*id, it.monster.legs.radius))
     }
 
-    /// Where a living monster stands.
-    pub(super) fn place(&self, id: u32) -> Option<Position> {
-        let living = self.0.get(&id).filter(|it| it.is_alive())?;
-        Some(living.monster.position)
-    }
-
     /// How healthy a monster is, and the most that it can be.
     pub(super) fn health(&self, id: u32) -> Option<(u32, u32)> {
         let living = self.0.get(&id).filter(|it| it.is_alive())?;
