@@ -33,6 +33,8 @@ use crate::world::{Presence, Used};
 
 const CANNOT_BUY: &str = "You can't buy that.";
 const CANNOT_SELL: &str = "You can't sell that.";
+/// No capture shows this. It's what the client says itself, if it knows.
+const TOO_EXPENSIVE: &str = "You don't have enough money";
 
 /// Why a player can't buy or sell something.
 enum Refused {
@@ -118,11 +120,13 @@ fn profile(good: &Good, vendor: u32) -> ItemProfile {
     })
 }
 
-/// Its own wares come first, as in 1,286 of 1,290 captured windows.
-fn describe_shop(vendor: u32, shop: &Shop, resold: &[Ware]) -> VendorVendorInfo {
+/// Its own wares come first, as in 1,286 of 1,290 captured windows. `held` is how much the player has
+/// of what the vendor takes instead of pyreals.
+fn describe_shop(vendor: u32, shop: &Shop, held: u32, resold: &[Ware]) -> VendorVendorInfo {
     let goods = shop.goods.iter().map(|good| profile(good, vendor));
     let resold = resold.iter().map(|ware| resold_profile(ware, vendor));
     let goods: Vec<_> = goods.chain(resold).collect();
+    let currency = shop.currency.as_ref();
     VendorVendorInfo {
         object_id: ObjectId(vendor),
         profile: VendorProfile {
@@ -133,10 +137,10 @@ fn describe_shop(vendor: u32, shop: &Shop, resold: &[Ware]) -> VendorVendorInfo 
             deals_magic: true,
             buy_price: shop.buy_rate,
             sell_price: shop.sell_rate,
-            // These are for vendors that don't take pyreals.
-            currency_id: 0,
-            currency_amount: 0,
-            currency_name: String::new(),
+            // All of them are empty for pyreals.
+            currency_id: currency.map_or(0, |it| it.class),
+            currency_amount: held,
+            currency_name: currency.map_or(String::new(), |it| it.plural()),
         },
         items: PackableList {
             count: goods.len() as u32,
@@ -148,22 +152,47 @@ fn describe_shop(vendor: u32, shop: &Shop, resold: &[Ware]) -> VendorVendorInfo 
 impl Connection {
     /// Show the window with what a vendor sells, also what players sold to it. In the captures,
     /// others who had the window open got no new one: 616 times, and 2 aren't clear.
-    fn build_shop(&mut self, vendor: u32, shop: &Shop, resold: &[Ware]) -> Vec<Vec<u8>> {
+    ///
+    /// The client takes the price of its last purchase off `held`, until the player chooses a tab or
+    /// sells something, or the window opens again. So after a purchase, that's the number from before
+    /// it, as in all 13 captured purchases from Ianto. After a sale, it's what's left.
+    /// After a refusal, the client shows too few until then, but it checks the price and the room
+    /// itself before it asks.
+    fn build_shop(&mut self, vendor: u32, shop: &Shop, held: u32, resold: &[Ware]) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
-        let payload = protocol::encode_message(&describe_shop(vendor, shop, resold));
+        let payload = protocol::encode_message(&describe_shop(vendor, shop, held, resold));
         self.build_ordered_game_event(character_id, GameEvent::VendorVendorInfo as u32, &payload)
     }
 
-    /// Open the window of a vendor. If the store fails, it only has the vendor's own wares.
+    /// How much there is among these items of what the vendor takes instead of pyreals, without what
+    /// the player is about to trade away. It's what `Inventory::buy_with` can use.
+    fn held(&self, shop: &Shop, items: &[Item]) -> u32 {
+        let Some(currency) = &shop.currency else {
+            return 0;
+        };
+        let items = items.iter().filter(|item| {
+            item.stack.class() == currency.class && item.is_in_pack() && !self.is_traded(item.id)
+        });
+        items.map(|item| u32::from(item.stack.amount)).sum()
+    }
+
+    /// Open the window of a vendor. If the store fails, it only has the vendor's own wares, and shows
+    /// that the player has nothing to pay with, unless that's pyreals.
     pub(super) async fn open_shop(&mut self, vendor: &Npc) -> Vec<Vec<u8>> {
         let Some(shop) = &vendor.shop else {
             return Vec::new();
         };
         let mut dealing = Inventory::default();
+        let mut held = 0;
         if let Some(locks) = self.lock_items(Some(vendor.id)).await {
             self.visit(&locks, vendor, None, &mut dealing).await;
+            if shop.currency.is_some() {
+                let (character_id, _) = self.actor_identity();
+                let inventory = self.load_items(character_id).await;
+                held = inventory.map_or(0, |it| self.held(shop, it.items()));
+            }
         }
-        self.build_shop(vendor.id, shop, &dealing.wares())
+        self.build_shop(vendor.id, shop, held, &dealing.wares())
     }
 
     /// Have the inventory `deal_with` this vendor, who clears what players sold it first, if it's
@@ -317,14 +346,16 @@ impl Connection {
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
         let visited = self.visit(&locks, &npc, None, &mut inventory).await;
         visited.ok_or(Refused::Impossible)?;
-        let mut purchase = match inventory.buy_with(shop.sell_rate, &wanted, &resold) {
+        let currency = shop.currency.as_ref().map_or(PYREAL, |it| it.class);
+        let held = self.held(shop, inventory.items());
+        let mut purchase = match inventory.buy_with(currency, shop.sell_rate, &wanted, &resold) {
             Ok(purchase) => purchase,
             Err(NoDeal::NoRoom) => {
                 // Retail's, in the only such capture. The player had carried more before, so it
                 // was about room there. It named nobody whom it's about, unlike for sales.
                 let reasons = ["You are too encumbered to purchase that!"];
                 let mut outputs = self.build_reasons(&reasons);
-                outputs.extend(self.build_shop(vendor, shop, &inventory.wares()));
+                outputs.extend(self.build_shop(vendor, shop, held, &inventory.wares()));
                 outputs.extend(self.build_use_done(WeenieError::None));
                 return Ok(outputs);
             }
@@ -333,12 +364,15 @@ impl Connection {
                 // No capture shows this. ACE leaves such things out without a word. This text and
                 // the new window are our own.
                 let mut outputs = self.build_reasons(&[CANNOT_BUY]);
-                outputs.extend(self.build_shop(vendor, shop, &inventory.wares()));
+                outputs.extend(self.build_shop(vendor, shop, held, &inventory.wares()));
                 outputs.extend(self.build_use_done(WeenieError::None));
                 return Ok(outputs);
             }
             // As in ACE
             Err(NoDeal::TooMany) => return Err(Refused::because("Invalid amount")),
+            Err(NoDeal::TooExpensive) if shop.currency.is_some() => {
+                return Err(Refused::because(TOO_EXPENSIVE));
+            }
             Err(NoDeal::TooExpensive) => {
                 return Err(Refused::because("You don't have enough pyreals."));
             }
@@ -358,11 +392,14 @@ impl Connection {
         let (mut outputs, old, wares) = stored.await?;
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
-        outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        // As in the captures, Ianto's customers hear nothing about their pyreals.
+        if shop.currency.is_none() || coins != old.coins() {
+            outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
+        }
         if purchase.given.is_empty() {
             // Only services. This is retail's order for those. They don't change the burden. If
             // others gave the player something meanwhile, `store_deal` told that.
-            outputs.extend(self.build_shop(vendor, shop, &wares));
+            outputs.extend(self.build_shop(vendor, shop, held, &wares));
             outputs.extend(self.build_use_done(WeenieError::None));
             outputs.extend(self.build_taken(&purchase.taken));
             self.order(&npc, customer, services);
@@ -375,7 +412,7 @@ impl Connection {
         }
         outputs.extend(self.build_given(&inventory, &purchase));
         // Retail did this too. It empties the client's list of what to buy.
-        outputs.extend(self.build_shop(vendor, shop, &wares));
+        outputs.extend(self.build_shop(vendor, shop, held, &wares));
         outputs.extend(self.build_use_done(WeenieError::None));
         self.order(&npc, customer, services);
         Ok(outputs)
@@ -494,6 +531,8 @@ impl Connection {
             Err(_) if !reasons.is_empty() => return Err(Refused::Because(reasons)),
             Err(_) => return Err(Refused::Impossible),
         };
+        let after = sale.after(&inventory, &vec![0; sale.given.len()]);
+        let held = self.held(shop, &after);
         let stored = self.store_deal(&locks, vendor, &inventory, &mut sale);
         let (stored, old, wares) = stored.await?;
         // Retail sent these before anything else, also when the rest was sold: 20 of 20.
@@ -517,7 +556,7 @@ impl Connection {
         outputs.extend(self.build_sound(Sound::PickUpItem));
         outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         outputs.extend(self.build_given(&inventory, &sale));
-        outputs.extend(self.build_shop(vendor, shop, &wares));
+        outputs.extend(self.build_shop(vendor, shop, held, &wares));
         outputs.extend(self.build_use_done(WeenieError::None));
         Ok(outputs)
     }

@@ -697,7 +697,8 @@ fn gesture(command: Command) -> EmoteRecord {
 /// one of four gestures half of the time. The chances are those of ACE World. In the captures, 83 of
 /// 417 neither turned nor spoke, about half made a gesture in either case, and the four were about as
 /// common. Novedion and the Scrivener of Void Magic always greet, and have no gestures in ACE World.
-/// In the captures, they did greet all 12 times, and one of them made a gesture once.
+/// In the captures, they did greet all 12 times, and one of them made a gesture once. Ianto greeted
+/// players all 15 times, but has the usual 80% in ACE World, without gestures.
 pub(crate) fn vendor() -> Vec<EmoteRecord> {
     welcome(&GESTURES)
 }

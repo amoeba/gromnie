@@ -530,6 +530,11 @@ impl Item {
     pub(crate) fn is_carried(&self) -> bool {
         ![ON_GROUND, ELSEWHERE].contains(&self.container)
     }
+
+    /// The same, but only if they neither wear nor hold it.
+    pub(crate) fn is_in_pack(&self) -> bool {
+        self.is_carried() && self.worn_in().is_none()
+    }
 }
 
 /// Those that the character has, out of `items`: not what's on the ground, or in something

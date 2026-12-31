@@ -14,8 +14,8 @@ use asheron_rs::enums::ItemType;
 use serde::Deserialize;
 
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
-use crate::items::deals::Terms;
-use crate::items::definitions::{HENNACIN_DYE_POT, LAPYAN_DYE_POT};
+use crate::items::deals::{PYREAL, Terms};
+use crate::items::definitions::{ARMOR_TAILORING_KIT, HENNACIN_DYE_POT, LAPYAN_DYE_POT};
 use crate::items::{Definition, TRADE_NOTE};
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
 use crate::salvage::UST;
@@ -44,6 +44,9 @@ pub struct ShopRecord {
     pub buy_rate: f32,
     /// How much of an item's value players pay: at least 1.
     pub sell_rate: f32,
+    /// The class of what players pay with, which can't be packs. 0 is pyreals. Whatever it is, the
+    /// vendor pays in pyreals.
+    pub currency: u32,
     /// The classes of what it sells, in order.
     pub goods: Vec<u32>,
 }
@@ -56,6 +59,8 @@ pub(crate) struct Shop {
     pub(crate) max_value: u32,
     pub(crate) buy_rate: f32,
     pub(crate) sell_rate: f32,
+    /// What players pay with, if it isn't pyreals.
+    pub(crate) currency: Option<Arc<Definition>>,
     pub(crate) goods: Vec<Good>,
 }
 
@@ -87,18 +92,31 @@ impl Default for GoodsIds {
 }
 
 impl ShopRecord {
-    /// `None` if the rates are impossible. Also returns the classes of goods that
-    /// are left out, as they have no definition.
+    /// Fails with the reason, for the log, if the rates or the currency are impossible. Also returns
+    /// the classes of goods that are left out, as they have no definition.
     pub(crate) fn shop(
         self,
         definitions: &HashMap<u32, Arc<Definition>>,
         ids: &mut GoodsIds,
-    ) -> Option<(Shop, Vec<u32>)> {
+    ) -> Result<(Shop, Vec<u32>), String> {
         let is_possible =
             (0.0..=1.0).contains(&self.buy_rate) && (1.0..=MAX_RATE).contains(&self.sell_rate);
         if !is_possible {
-            return None;
+            return Err("its rates are impossible".into());
         }
+        let currency = match self.currency {
+            0 | PYREAL => None,
+            // Without its definition, the client couldn't say what things cost, and they shouldn't
+            // cost pyreals instead.
+            class => match definitions.get(&class) {
+                None => return Err(format!("there's no item {class} to pay with")),
+                // They could have something in them.
+                Some(pack) if pack.items_capacity.is_some() => {
+                    return Err(format!("nobody can pay with a pack, such as {class}"));
+                }
+                Some(currency) => Some(currency.clone()),
+            },
+        };
         let mut goods = Vec::new();
         let mut unknown = Vec::new();
         for class in self.goods {
@@ -115,9 +133,10 @@ impl ShopRecord {
             max_value: self.max_value,
             buy_rate: self.buy_rate,
             sell_rate: self.sell_rate,
+            currency,
             goods,
         };
-        Some((shop, unknown))
+        Ok((shop, unknown))
     }
 }
 
@@ -132,6 +151,7 @@ pub(crate) fn temporary() -> ShopRecord {
         max_value: 100_000,
         buy_rate: 0.9,
         sell_rate: 1.35,
+        currency: 0,
         goods: vec![
             258,  // Apple
             259,  // Bread
@@ -267,6 +287,7 @@ pub(crate) fn gem_seller() -> ShopRecord {
         max_value: 25_000,
         buy_rate: 0.9,
         sell_rate: 1.35,
+        currency: 0,
         goods: vec![
             9426, // Armor Diamond
             9432, // Sharp Topaz
@@ -297,6 +318,7 @@ pub(crate) fn shopkeeper() -> ShopRecord {
         max_value: 1_000_000,
         buy_rate: 0.9,
         sell_rate: 1.35,
+        currency: 0,
         goods: vec![
             115,  // Leather Boots
             119,  // Cowl
@@ -327,6 +349,7 @@ pub(crate) fn archmage() -> ShopRecord {
         max_value: 1_000_000,
         buy_rate: 0.9,
         sell_rate: 1.35,
+        currency: 0,
         goods: vec![
             691,   // Lead Scarab
             689,   // Iron Scarab
@@ -359,6 +382,7 @@ pub(crate) fn jeeves() -> ShopRecord {
         max_value: 0,
         buy_rate: 0.0,
         sell_rate: 1.0,
+        currency: 0,
         goods: vec![HENNACIN_DYE_POT, LAPYAN_DYE_POT],
     }
 }
@@ -372,18 +396,34 @@ pub(crate) fn scrivener(goods: &[u32]) -> ShopRecord {
         max_value: 100_000,
         buy_rate: 0.5,
         sell_rate: 50.0,
+        currency: 0,
         goods: goods.to_vec(),
     }
 }
 
+/// What Ianto sells. In the captures, all his windows had these terms, and also three reduction tools,
+/// two layering tools and a kit for weapons, which are left out here.
+pub(crate) fn ianto() -> ShopRecord {
+    ShopRecord {
+        kinds: 0,
+        min_value: 0,
+        max_value: 100_000,
+        buy_rate: 1.0,
+        sell_rate: 1.0,
+        currency: TRADE_NOTE,
+        goods: vec![ARMOR_TAILORING_KIT],
+    }
+}
+
 /// The columns of both tables, apart from `temporary`.
-const VENDORS: [(&str, Column); 6] = [
+const VENDORS: [(&str, Column); 7] = [
     ("class", CLASS),
     ("kinds", Column::Number(0, u32::MAX)),
     ("min_value", Column::Number(0, u32::MAX)),
     ("max_value", Column::Number(0, u32::MAX)),
     ("buy_rate", Column::Real(0, 1)),
     ("sell_rate", Column::Real(1, MAX_RATE as i32)),
+    ("currency", CLASS),
 ];
 const GOODS: [(&str, Column); 3] = [
     ("vendor", CLASS),
@@ -404,9 +444,12 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
             max_value,
             buy_rate,
             sell_rate,
+            currency,
             ..
         } = shop;
-        format!("{class}, {kinds}, {min_value}, {max_value}, {buy_rate:?}, {sell_rate:?}")
+        format!(
+            "{class}, {kinds}, {min_value}, {max_value}, {buy_rate:?}, {sell_rate:?}, {currency}"
+        )
     });
     let sold = shops.clone().flat_map(|(class, shop)| {
         let goods = shop.goods.iter();

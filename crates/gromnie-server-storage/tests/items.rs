@@ -738,7 +738,7 @@ async fn vendors_sell_what_players_sold_to_them() {
         let planned = if sells {
             has.sell(&terms, &wanted, &definitions[&PYREAL]).exchange
         } else {
-            has.buy_with(1.0, &[], &wanted)
+            has.buy_with(PYREAL, 1.0, &[], &wanted)
         };
         let Ok(planned) = planned else { continue };
         let moved = memory.make_deal(owner, &planned.deal).await.unwrap();
@@ -756,7 +756,7 @@ async fn vendors_sell_what_players_sold_to_them() {
         };
         let mut other = inventory(&**memory, next).await;
         other.deal_with(VENDOR, Vec::new(), &stock, &[]);
-        if !sells && let Ok(late) = other.buy_with(1.0, &[], &wanted) {
+        if !sells && let Ok(late) = other.buy_with(PYREAL, 1.0, &[], &wanted) {
             for store in &stores {
                 assert_eq!(store.make_deal(next, &late.deal).await.unwrap(), None);
             }
@@ -1867,6 +1867,7 @@ fn a_world_database_without_scripts_is_refused() {
     let columns = [
         ("npc_emotes", "gift"),
         ("npc_emotes", "percent"),
+        ("npc_vendors", "currency"),
         ("quest_definitions", "max_solves"),
         ("contract_definitions", "progress"),
         ("monster_quests", "silent"),

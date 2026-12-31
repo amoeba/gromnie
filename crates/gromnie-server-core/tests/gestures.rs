@@ -345,7 +345,7 @@ async fn vendors_turn_to_customers_and_back() {
 
 /// Nearly all vendors: in the captures, 83 of 417 neither turned nor spoke when someone used them, and
 /// made as many gestures as the others. Novedion and the Scrivener of Void Magic did both, all 12
-/// times. In ACE World, the chances of the greetings are 80% and 100%.
+/// times, and Ianto spoke all 15 times. In ACE World, the chances of the greetings are 80% and 100%.
 #[tokio::test]
 async fn vendors_neither_turn_nor_speak_one_time_in_five() {
     for (name, silent, gestures) in [
@@ -355,6 +355,7 @@ async fn vendors_neither_turn_nor_speak_one_time_in_five() {
         ("Jeeves", 15..=70, 5..=60),
         ("Novedion the Gem Seller", 0..=0, 0..=0),
         ("Scrivener of Void Magic", 0..=0, 0..=0),
+        ("Ianto", 0..=0, 0..=0),
     ] {
         let vendor = looking_away(name);
         let (test, mut ari) = enter(vec![vendor.clone()]).await;
