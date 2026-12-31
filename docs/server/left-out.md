@@ -39,7 +39,10 @@ in italics.
 
 | What we have | What's missing | Why | What it would take / where to read more |
 | --- | --- | --- | --- |
-| Minor and Lesser Mana Stones in corpses, which vendors buy | Using them: taking an item's mana, filling items. What examining one shows | The maintainer left them out for now (2026-12-27) | [Random treasure](mechanics.md#random-treasure), [phase 7](roadmap.md#7-magic-items) |
+| Minor and Lesser Mana Stones, which drain items and fill others | The Mana Stone, and the Moderate, Greater and Major ones | They only drop in higher loot tiers, from 2 to 5 on. The captures do show them | A row each and loot of these tiers. Their numbers are in [Mana stones](mechanics.md#mana-stones) |
+| The Great Mana Charge | The seven other mana charges | Nothing here leaves or sells them | A row each, and something that leaves or sells them: [Mana stones](mechanics.md#mana-stones) |
+| The same stones | Refusing to drain items that are Retained | Nothing here is Retained | A flag in the item's definition, and a check: [Mana stones](mechanics.md#mana-stones) |
+| The same stones | Aetheria, Adjanite, Aligned, Enchanted and Unstable Mana Stones | Nobody has looked into what they do | [Mana stones](mechanics.md#mana-stones) |
 | Temporary data for the items that are needed, one color and one armor layer each | More items and starting items, jewelry, colors of single items, layered armor, hiding a cloak | Temporary data. No jewelry data, no layered armor or cloaks yet | [In](mechanics.md#in) *Carrying items*, *Wearing and holding items* |
 | Items with values of their own | Own protections, gems and wield requirements | Not recorded | [Where we are](roadmap.md#where-we-are) |
 | Level, skill and attribute requirements for four items | Trained or specialized skills, vitals, attributes with spells, creature kinds, heritage, owner, allegiance rank | Not recorded | [Item requirements](mechanics.md#item-requirements) |
@@ -267,8 +270,10 @@ something out. These are only the ones that players could notice most.
   [In](mechanics.md#in) *Corpses of monsters*.
 - When a walk to something far gives up, after 15 seconds as ACE guesses:
   [In](mechanics.md#in) *Walking up to things*.
-- In which order a mana charge filled items, and what it did for a full one:
-  [Spells on items](mechanics.md#spells-on-items).
+- In which order mana stones and charges filled worn items, and what they did for a full one:
+  [Mana stones](mechanics.md#mana-stones).
+- What a mana stone did to an item that somebody wore, which is from ACE, and to one with too little
+  mana to give it any: [Mana stones](mechanics.md#mana-stones).
 - Most rules of `/permit` beyond the client's help and texts are from ACE:
   [In](mechanics.md#in) *Corpses of players*.
 - Which attribute a bow or thrown weapon uses, and how much it counts, is from ACE:
