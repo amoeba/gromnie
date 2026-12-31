@@ -66,6 +66,7 @@ Players examine pets with `ItemAppraise` and `ItemSetAppraiseInfo`, and select t
 `CombatQueryHealthResponse`, as with monsters.
 Pets that fight use `MovementSetObjectMovement`, `MovementPositionEvent`, `EffectsSoundEvent` and `EffectsPlayScriptType`, as monsters do,
 but no texts and none of the combat events.
+Masteries of Summoning use `QualitiesPrivateUpdateInt`, `CommunicationTextboxString`, `LoginPlayerDescription`, and the messages of NPCs that ask with yes or no.
 Bows, crossbows, atlatls and thrown weapons also use the messages of Wearing and holding items, those of Fighting monsters in melee
 apart from `CombatTargetedMeleeAttack`, `MovementSetObjectMovement`, `InventoryPickupEvent`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and `EffectsPlayScriptType`, and those of

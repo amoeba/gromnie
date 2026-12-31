@@ -512,8 +512,8 @@ async fn the_operator_decides_what_npcs_want() {
         .execute_batch(
             "UPDATE npc_emotes SET text = 'It''s mine.', temporary = 0 WHERE item = 5027 AND step = 1;
              UPDATE npc_emotes SET text = 'This one is not.' WHERE item = 5027 AND step = 2;
-             INSERT INTO npc_emotes (npc, category, item, quest, step, action, delay, text, gift, amount, min, max, percent)
-                 VALUES (1000001, 6, 166, '', 2, 62, 0.5, '', 0, 5, 0, 0, 0.0), (1000001, 6, 166, '', 1, 10, 0.0, 'Yes', 0, 0, 0, 0, 0.0);",
+             INSERT INTO npc_emotes (npc, category, item, quest, step, action, delay, text, gift, stat, amount, min, max, percent)
+                 VALUES (1000001, 6, 166, '', 2, 62, 0.5, '', 0, 0, 5, 0, 0, 0.0), (1000001, 6, 166, '', 1, 10, 0.0, 'Yes', 0, 0, 0, 0, 0, 0.0);",
         )
         .unwrap();
     let [greeter, flinrala, ..] = temporary();
@@ -595,6 +595,7 @@ fn the_database_refuses_emotes_that_cannot_be() {
         "min = -1",
         "delay = 60.5",
         "delay = 'soon'",
+        "stat = -1",
         "amount = -1",
         "amount = 0.5",
         "text = x'00'",

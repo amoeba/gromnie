@@ -10,6 +10,7 @@
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
+use asheron_rs::enums::SummoningMastery;
 use serde::Deserialize;
 
 use crate::appearance::{CharacterSetup, body_for};
@@ -187,7 +188,11 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// Asenala is in Archmage Cindrue's building. All about her is from the captures, where she appeared
 /// 1,349 times, apart from her class, which is that of ACE World, and what `looks` has instead of a
 /// heritage and a gender. She stood facing this way 831 times, and had turned to a player the others.
-pub fn temporary() -> [NpcRecord; 31] {
+///
+/// The last three are the statues in Arwic, about 6 km southeast of Holtburg. All about them is from
+/// the captures, where about 1,460 messages described each, always the same way. Only their classes
+/// and IDs are ACE World's.
+pub fn temporary() -> [NpcRecord; 34] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -756,6 +761,52 @@ pub fn temporary() -> [NpcRecord; 31] {
         shop: Some(vendors::asenala()),
         emotes: npc_emotes::vendor(),
     };
+    let naturalist = NpcRecord {
+        id: 0x7C6A_9057,
+        class: 49514,
+        name: "Naturalist".into(),
+        template: String::new(),
+        heritage: 0,
+        gender: 0,
+        level: 0,
+        health: 0,
+        greeting: String::new(),
+        cell: 0xC6A9_0019,
+        x: 77.1954,
+        y: 22.9199,
+        z: 43.0315,
+        qw: 1.0,
+        qz: 0.0,
+        looks: npc_looks::naturalist(),
+        shop: None,
+        emotes: npc_emotes::statue(SummoningMastery::Naturalist),
+    };
+    let necromancer = NpcRecord {
+        id: 0x7C6A_9056,
+        class: 49515,
+        name: "Necromancer".into(),
+        x: 82.3692,
+        y: 22.9877,
+        z: 43.027,
+        qw: 0.999984,
+        qz: -0.0057,
+        looks: npc_looks::necromancer(),
+        emotes: npc_emotes::statue(SummoningMastery::Necromancer),
+        ..naturalist.clone()
+    };
+    let primalist = NpcRecord {
+        id: 0x7C6A_9052,
+        class: 49516,
+        name: "Primalist".into(),
+        x: 79.7583,
+        y: 22.9318,
+        z: 43.0405,
+        qw: -FRAC_1_SQRT_2,
+        qz: -FRAC_1_SQRT_2,
+        looks: npc_looks::primalist(),
+        emotes: npc_emotes::statue(SummoningMastery::Primalist),
+        ..naturalist.clone()
+    };
     [
         greeter,
         flinrala,
@@ -788,6 +839,9 @@ pub fn temporary() -> [NpcRecord; 31] {
         monty,
         ianto,
         asenala,
+        naturalist,
+        necromancer,
+        primalist,
     ]
 }
 
@@ -955,11 +1009,11 @@ mod tests {
     fn the_temporary_npcs_can_be_shown_from_where_players_start() {
         let [greeter, others @ ..] = temporary().map(|record| record.npc().unwrap());
         let here = Position::HOLTBURG;
-        // Aun Akuarea, the Reformed Bandit and Monty live far away from there, and Jeeves in Hotel
-        // Swank.
+        // Aun Akuarea, the Reformed Bandit and Monty live far away from there, Jeeves in Hotel
+        // Swank, and the statues are in Arwic.
         for other in others
             .iter()
-            .filter(|it| ![27266, 14410, 6826, 9492].contains(&it.class))
+            .filter(|it| ![27266, 14410, 6826, 9492, 49514, 49515, 49516].contains(&it.class))
         {
             assert!(here.can_see(&other.position, false), "{}", other.name);
         }

@@ -135,9 +135,11 @@ pub(crate) fn duration(seconds: u32) -> String {
 /// in the captures, where ACE has a limit of 11. The second is for having that task, and the
 /// third counts all of them, for a contract too, whose list in the client says 10.
 ///
-/// The last four are the Holtburg part of Regicide, with ACE World's names, waits and limits. In
+/// The next four are the Holtburg part of Regicide, with ACE World's names, waits and limits. In
 /// the captures, players were told to wait as long for the note.
-const TEMPORARY: [(&str, u32, u32); 15] = [
+///
+/// The last two are for masteries of Summoning. All about them is from ACE World.
+const TEMPORARY: [(&str, u32, u32); 17] = [
     (AXE_QUEST, 20 * 60 * 60, 0),
     (LETTER_QUEST, 20 * 60 * 60, 0),
     (LIFESTONE_QUEST, 0, 1),
@@ -153,6 +155,8 @@ const TEMPORARY: [(&str, u32, u32); 15] = [
     (TEMPLE_QUEST, 0, 1),
     (SPHERULE_QUEST, 20 * 60 * 60, 0),
     (HOLTBURG_QUEST, 20 * 60 * 60, 0),
+    (FREE_MASTERY_QUEST, 0, 1),
+    (MASTERY_QUEST, 27 * 24 * 60 * 60, 0),
 ];
 pub(crate) const AXE_QUEST: &str = "AxeBrogordQuest";
 pub(crate) const LETTER_QUEST: &str = "HoltburgNoteBrogord1204";
@@ -178,6 +182,10 @@ pub(crate) const TEMPLE_QUEST: &str = "PortalAsugerTemplePermissionGiven";
 pub(crate) const SPHERULE_QUEST: &str = "SpheruleRegicidePickUp";
 /// Giving that to him, too.
 pub(crate) const HOLTBURG_QUEST: &str = "HoltburgComplete";
+/// Getting the first mastery from a statue in Arwic.
+pub(crate) const FREE_MASTERY_QUEST: &str = "UsedFreeSummoningMasteryReset";
+/// Getting any mastery there.
+pub(crate) const MASTERY_QUEST: &str = "UsedSummoningMasteryReset";
 
 fn temporary(quest: &str) -> Option<&(&str, u32, u32)> {
     TEMPORARY.iter().find(|(name, ..)| *name == quest)

@@ -18,6 +18,9 @@
 //! (`TakeItems`), out of all their stacks. It can also have the player answer yes or no
 //! (`InqYesNo`). After both questions, it goes on with `TestSuccess` or `TestFailure`.
 //!
+//! It can also ask for a number of the player (`InqIntStat`): their level, or their mastery of
+//! Summoning, which it can give them too (`SetIntStat`). This goes on in the same way.
+//!
 //! In what the NPC says in such a set, `%tqt` stands for how long the player has to wait
 //! until they can do the quest again, `%tqc` for how often they did it, and `%tqm` for its
 //! limit. These are Turbine's, and ACE has them too (`EmoteManager.Replace`).
@@ -35,11 +38,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use asheron_rs::enums::{Command, ContractId, EmoteCategory, EmoteType};
+use asheron_rs::enums::{
+    Command, ContractId, EmoteCategory, EmoteType, PropertyInt, SummoningMastery,
+};
 use serde::Deserialize;
 
 use crate::contracts::{Contract, Contracts};
-use crate::experience::experience_to_next_level;
+use crate::experience::{CharacterStats, experience_to_next_level};
 use crate::fellowship::MAX_MESSAGE_LENGTH;
 use crate::items::deals::PYREAL;
 use crate::items::{
@@ -50,10 +55,10 @@ use crate::items::{
 use crate::npcs::{ANY, CLASS, Column, NpcRecord, is_readable, table, table_name};
 use crate::salvage::{FULL_GRANITE_BAG, FULL_STEEL_BAG, values_of_full_bag};
 use crate::stamps::{
-    BARTENDER_QUEST, HOLTBURG_QUEST, LIFESTONE_QUEST, MUKKIR_COUNTER, MUKKIR_QUEST, NOTE_QUEST,
-    PATHWARDEN_QUEST, Quest, SLUDGE_LORD_COUNTER, SLUDGE_LORD_QUEST, SLUDGE_LORD_TOTAL,
-    SPHERULE_QUEST, Stamp, TEMPLE_QUEST, TOKEN_QUEST, duration as wait_text, temporary_limit,
-    temporary_wait, time_left,
+    BARTENDER_QUEST, FREE_MASTERY_QUEST, HOLTBURG_QUEST, LIFESTONE_QUEST, MASTERY_QUEST,
+    MUKKIR_COUNTER, MUKKIR_QUEST, NOTE_QUEST, PATHWARDEN_QUEST, Quest, SLUDGE_LORD_COUNTER,
+    SLUDGE_LORD_QUEST, SLUDGE_LORD_TOTAL, SPHERULE_QUEST, Stamp, TEMPLE_QUEST, TOKEN_QUEST,
+    duration as wait_text, temporary_limit, temporary_wait, time_left,
 };
 
 /// The longest pause before one, in seconds. This and the next two are only there so
@@ -107,11 +112,14 @@ pub struct EmoteRecord {
     pub text: String,
     /// The class of the item that it gives, takes or counts, or 0.
     pub gift: u32,
-    /// How much experience it gives, how many of the item, how often the player did the
+    /// The `PropertyInt` of the player that it asks for or sets, or 0.
+    pub stat: u32,
+    /// What it sets that to, how much experience it gives, how many of the item, how often the player did the
     /// quest now, or the number of the contract, title or gesture, or 0. A gesture's is that
     /// of `Command`. ACE has the first and the last ones but gestures here too.
     pub amount: u32,
-    /// At least and at most this much: how often the player did the quest, if it asks that,
+    /// At least and at most this much: how often the player did the quest, or their number for
+    /// `stat`, if it asks that,
     /// or the experience that it gives for their level. For experience, 0 is no limit.
     pub min: u32,
     pub max: u32,
@@ -147,6 +155,8 @@ pub(crate) enum Action {
     },
     /// The number of a title, which the player has from now on.
     Title(u32),
+    /// The player has this mastery of Summoning from now on.
+    Mastery(SummoningMastery),
     Give(Stack),
     /// This many of them, however many stacks that takes. The player gives them up at once,
     /// also if the NPC says something before.
@@ -202,6 +212,32 @@ impl Action {
     }
 }
 
+/// A number of the player that an NPC can ask for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Stat {
+    Level,
+    /// That of their `SummoningMastery`, or 0.
+    Mastery,
+}
+
+impl Stat {
+    /// `None` if the server doesn't know what players have there.
+    fn from_number(number: u32) -> Option<Self> {
+        match PropertyInt::try_from(number).ok()? {
+            PropertyInt::Level => Some(Self::Level),
+            PropertyInt::SummoningMastery => Some(Self::Mastery),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn of(self, stats: &CharacterStats) -> u32 {
+        match self {
+            Self::Level => stats.level,
+            Self::Mastery => stats.summoning_mastery,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Step {
     /// In seconds, after the step before.
@@ -226,6 +262,8 @@ pub(crate) enum Question {
     Times(Quest, u32, u32),
     /// Whether they have this many of this class.
     Owns(u32, u32),
+    /// Whether this number of theirs is at least and at most this.
+    Is(Stat, u32, u32),
     /// Whether they want something, which only they can say.
     Wants(String),
 }
@@ -234,7 +272,7 @@ impl Question {
     pub(crate) fn quest(&self) -> Option<&Quest> {
         match self {
             Self::IsDone(quest) | Self::Times(quest, ..) => Some(quest),
-            Self::Owns(..) | Self::Wants(_) => None,
+            Self::Owns(..) | Self::Is(..) | Self::Wants(_) => None,
         }
     }
 }
@@ -255,7 +293,7 @@ impl Test {
     }
 
     /// How the NPC goes on for someone with this stamp for the quest that it asks about, and
-    /// who has this many of the item. `None` if the player has to answer.
+    /// who has this many of the item, or this number. `None` if the player has to answer.
     pub(crate) fn answer(&self, stamp: Option<Stamp>, has: u32, now: f64) -> Option<&Reaction> {
         let is_yes = match &self.question {
             Question::IsDone(quest) => !quest.is_open(stamp, now),
@@ -263,6 +301,7 @@ impl Test {
                 (min..=max).contains(&&stamp.map_or(0, |stamp| stamp.times))
             }
             Question::Owns(_, amount) => has >= *amount,
+            Question::Is(_, min, max) => (min..=max).contains(&&has),
             Question::Wants(_) => return None,
         };
         Some(self.after(is_yes))
@@ -352,7 +391,9 @@ impl EmoteRecord {
             EmoteType::InqQuestEmoteType | EmoteType::InqQuestSolvesEmoteType => {
                 Some([QuestSuccessEmoteCategory, QuestFailureEmoteCategory])
             }
-            EmoteType::InqOwnsItemsEmoteType | EmoteType::InqYesNoEmoteType => {
+            EmoteType::InqOwnsItemsEmoteType
+            | EmoteType::InqIntStatEmoteType
+            | EmoteType::InqYesNoEmoteType => {
                 Some([TestSuccessEmoteCategory, TestFailureEmoteCategory])
             }
             _ => None,
@@ -369,6 +410,10 @@ impl EmoteRecord {
             EmoteType::InqOwnsItemsEmoteType => {
                 let is_known = definitions.contains_key(&self.gift) && self.amount > 0;
                 is_known.then_some(Question::Owns(self.gift, self.amount))
+            }
+            EmoteType::InqIntStatEmoteType => {
+                let stat = Stat::from_number(self.stat)?;
+                Some(Question::Is(stat, self.min, self.max))
             }
             EmoteType::InqYesNoEmoteType => Some(Question::Wants(self.readable_text()?)),
             _ => None,
@@ -420,6 +465,11 @@ impl EmoteRecord {
             EmoteType::StampQuestEmoteType => Action::Stamp(self.quest()?),
             EmoteType::SetQuestCompletionsEmoteType => Action::SetTimes(self.quest()?, self.amount),
             EmoteType::EraseQuestEmoteType => Action::Erase(self.quest()?),
+            EmoteType::SetIntStatEmoteType => {
+                Stat::from_number(self.stat).filter(|it| *it == Stat::Mastery)?;
+                let mastery = SummoningMastery::try_from(self.amount as i32).ok()?;
+                (mastery != SummoningMastery::Undef).then_some(Action::Mastery(mastery))?
+            }
             EmoteType::AddCharacterTitleEmoteType if self.amount > 0 => Action::Title(self.amount),
             EmoteType::AwardLevelProportionalXPEmoteType
                 if (0.0..=f64::from(MAX_PERCENT)).contains(&self.percent) =>
@@ -502,6 +552,8 @@ struct Room {
     stamped: Vec<String>,
     /// The classes of what it took or gave since the player last did something.
     changed: BTreeSet<u32>,
+    /// The numbers of the player that it changed since then.
+    changed_stats: Vec<Stat>,
 }
 
 struct Sets<'a> {
@@ -541,10 +593,14 @@ impl Sets<'_> {
                 room.stamped.push(quest.name.clone());
             }
             match &step.action {
-                Action::Give(stack) => room.changed.insert(stack.class()),
-                Action::Take(definition, _) => room.changed.insert(definition.class),
-                _ => false,
-            };
+                Action::Give(stack) => _ = room.changed.insert(stack.class()),
+                Action::Take(definition, _) => _ = room.changed.insert(definition.class),
+                Action::Mastery(_) => room.changed_stats.push(Stat::Mastery),
+                Action::Experience(_) | Action::LevelExperience { .. } => {
+                    room.changed_stats.push(Stat::Level);
+                }
+                _ => {}
+            }
         }
         // TODO: Only one for now, which is all that the store can change at once.
         room.contracts = room.contracts.checked_sub(contracts)?;
@@ -558,8 +614,12 @@ impl Sets<'_> {
             // All before a question is stored in one go with what comes after it, so the server
             // would count what the player had before.
             Question::Owns(class, _) if room.changed.contains(&class) => return None,
+            Question::Is(stat, ..) if room.changed_stats.contains(&stat) => return None,
             // By the time that the player answers, it's stored.
-            Question::Wants(_) => room.changed.clear(),
+            Question::Wants(_) => {
+                room.changed.clear();
+                room.changed_stats.clear();
+            }
             _ => {}
         }
         let [yes, no] = test.answers()?;
@@ -600,6 +660,7 @@ pub(crate) fn reactions(
         contracts: 1,
         stamped: Vec::new(),
         changed: BTreeSet::new(),
+        changed_stats: Vec::new(),
     };
     let mut all = Reactions::default();
     let [given, examined, used] = [
@@ -762,6 +823,24 @@ fn erase(quest: &str) -> EmoteRecord {
 /// Have the player answer this with yes or no.
 fn ask_player(text: &str) -> EmoteRecord {
     with_text(EmoteType::InqYesNoEmoteType, text)
+}
+
+/// Ask for a number of the player. What the NPC does then is in the sets for `text`.
+fn ask_number(text: &str, stat: PropertyInt, min: u32, max: u32) -> EmoteRecord {
+    EmoteRecord {
+        stat: stat as u32,
+        min,
+        max,
+        ..with_text(EmoteType::InqIntStatEmoteType, text)
+    }
+}
+
+fn set_mastery(mastery: SummoningMastery) -> EmoteRecord {
+    EmoteRecord {
+        stat: PropertyInt::SummoningMastery as u32,
+        amount: mastery as u32,
+        ..with_text(EmoteType::SetIntStatEmoteType, "")
+    }
 }
 
 fn give_title(title: u32) -> EmoteRecord {
@@ -1319,8 +1398,87 @@ pub(crate) fn aun_akuarea() -> Vec<EmoteRecord> {
     ])
 }
 
+/// Those of a statue in Arwic that gives this mastery of Summoning. The question, both answers and
+/// their order are from the captures, where players used one 5 times. The answers for those who
+/// have a mastery already are only from ACE World. It asks for level 50 before the first one, but
+/// in the captures, somebody got theirs at level 16.
+///
+/// TODO: In ACE World, someone of level 200 who walks the Path of Light can change it after 27
+/// days for trade notes and luminance, or at once for a Mastery Reset Certificate.
+pub(crate) fn statue(mastery: SummoningMastery) -> Vec<EmoteRecord> {
+    let name = mastery.to_string();
+    let number = mastery.clone() as u32;
+    let question = format!("Would you like to become a {name}? Future changes will be costly.");
+    // The names of these sets are those of ACE World.
+    let is_same = format!("SummoningMastery_{number}-{number}");
+    let is_high_enough = "Level_200-9999";
+    let yes = EmoteCategory::TestSuccessEmoteCategory as u32;
+    let no = EmoteCategory::TestFailureEmoteCategory as u32;
+    let after = |category: u32, text: &str, emotes: Vec<EmoteRecord>| {
+        let emotes = (1..).zip(emotes);
+        let emotes = emotes.map(|(step, emote)| EmoteRecord {
+            category,
+            quest: text.into(),
+            step,
+            ..emote
+        });
+        emotes.collect::<Vec<_>>()
+    };
+    let says = |text: &str| vec![server_text(text)];
+    let stat = PropertyInt::SummoningMastery;
+    all_of([
+        set(
+            USED,
+            vec![(0.0, ask_number(&is_same, stat, number, number))],
+        ),
+        after(yes, &is_same, says(&format!("You are already a {name}."))),
+        after(no, &is_same, vec![ask(FREE_MASTERY_QUEST)]),
+        set(open(FREE_MASTERY_QUEST), vec![(0.0, ask_player(&question))]),
+        after(
+            yes,
+            &question,
+            vec![
+                stamp(FREE_MASTERY_QUEST),
+                stamp(MASTERY_QUEST),
+                set_mastery(mastery),
+                server_text(&format!("You are now a {name}.")),
+            ],
+        ),
+        after(
+            no,
+            &question,
+            says(&format!("Use the statue again if wish to become a {name}")),
+        ),
+        set(done(FREE_MASTERY_QUEST), vec![(0.0, ask(MASTERY_QUEST))]),
+        set(
+            done(MASTERY_QUEST),
+            vec![(
+                0.0,
+                server_text("You have changed your summoning mastery too recently"),
+            )],
+        ),
+        set(
+            open(MASTERY_QUEST),
+            vec![(
+                0.0,
+                ask_number(is_high_enough, PropertyInt::Level, 200, 9999),
+            )],
+        ),
+        after(
+            no,
+            is_high_enough,
+            says("You must be at least level 200 to change your mastery again."),
+        ),
+        after(
+            yes,
+            is_high_enough,
+            says("You must walk the Path of Light to change your mastery again."),
+        ),
+    ])
+}
+
 /// The columns of `npc_emotes`, apart from `temporary`. The first five are its key.
-const EMOTES: [(&str, Column); 13] = [
+const EMOTES: [(&str, Column); 14] = [
     ("npc", CLASS),
     ("category", ANY),
     ("item", ANY),
@@ -1330,6 +1488,7 @@ const EMOTES: [(&str, Column); 13] = [
     ("delay", Column::Real(0, MAX_DELAY)),
     ("text", Column::Text),
     ("gift", ANY),
+    ("stat", ANY),
     ("amount", ANY),
     ("min", ANY),
     ("max", ANY),
@@ -1349,6 +1508,7 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
             action,
             delay,
             gift,
+            stat,
             amount,
             min,
             max,
@@ -1356,7 +1516,7 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
             ..
         } = emote;
         let [quest, text] = [&emote.quest, &emote.text].map(|text| text.replace('\'', "''"));
-        format!("{npc}, {category}, {item}, '{quest}', {step}, {action}, {delay:?}, '{text}', {gift}, {amount}, {min}, {max}, {percent:?}")
+        format!("{npc}, {category}, {item}, '{quest}', {step}, {action}, {delay:?}, '{text}', {gift}, {stat}, {amount}, {min}, {max}, {percent:?}")
     });
     let rows: Vec<String> = rows.collect();
     table(&table_name(prefix, "npc_emotes"), &EMOTES, 5, &rows)
@@ -1942,6 +2102,108 @@ mod tests {
             let reward = Action::LevelExperience { percent, min, max };
             let expected = Action::Experience(expected);
             assert_eq!(reward.for_level(level), expected, "{level} {min} {max}");
+        }
+    }
+
+    #[test]
+    fn a_statue_asks_only_those_without_a_mastery() {
+        let all = all(statue(SummoningMastery::Necromancer));
+        assert_eq!((all.wants, all.examines), (vec![], vec![]));
+        assert_eq!(all.unusable, []);
+        let first = all.used.unwrap().test.unwrap();
+        assert_eq!(first.question, Question::Is(Stat::Mastery, 2, 2));
+        let says = |reaction: &Reaction| {
+            let [step] = &reaction.steps[..] else {
+                panic!("{reaction:?}");
+            };
+            step.action.clone()
+        };
+        let already = Action::Text("You are already a Necromancer.".into());
+        assert_eq!(says(first.answer(None, 2, 0.0).unwrap()), already);
+        for other in [0, 1, 3] {
+            let next = first.answer(None, other, 0.0).unwrap().test.as_ref();
+            let quest = next.unwrap().question.quest().unwrap();
+            assert_eq!(quest.name, FREE_MASTERY_QUEST);
+        }
+    }
+
+    #[test]
+    fn the_server_only_knows_some_numbers_of_players() {
+        let mut stats = CharacterStats::new();
+        (stats.level, stats.summoning_mastery) = (7, 3);
+        let of = |stat: PropertyInt| Stat::from_number(stat as u32).map(|it| it.of(&stats));
+        assert_eq!(of(PropertyInt::Level), Some(7));
+        assert_eq!(of(PropertyInt::SummoningMastery), Some(3));
+        assert_eq!(of(PropertyInt::Gender), None);
+        assert_eq!(Stat::from_number(u32::MAX), None);
+    }
+
+    /// Nor can they ask for or set anything else.
+    #[test]
+    fn statues_only_give_masteries_that_there_are() {
+        let (set, ask) = (
+            EmoteType::SetIntStatEmoteType,
+            EmoteType::InqIntStatEmoteType,
+        );
+        let mastery = PropertyInt::SummoningMastery as u32;
+        for (action, stat, amount) in [
+            (&set, mastery, 0),
+            (&set, mastery, 4),
+            (&set, PropertyInt::Level as u32, 1),
+            (&set, 0, 1),
+            (&ask, 0, 0),
+        ] {
+            let mut emotes = statue(SummoningMastery::Naturalist);
+            let changed = first(&mut emotes, action.clone());
+            (changed.stat, changed.amount) = (stat, amount);
+            assert_eq!(all(emotes).used, None, "{action:?} {stat} {amount}");
+        }
+    }
+
+    /// It would still be the old one. After the player answered, it's the new one.
+    #[test]
+    fn a_number_that_just_changed_can_not_be_asked_for() {
+        let experience = |action| EmoteRecord {
+            amount: 5,
+            percent: 0.5,
+            ..with_text(action, "")
+        };
+        let mastery = || set_mastery(SummoningMastery::Primalist);
+        let (level, number) = (PropertyInt::Level, PropertyInt::SummoningMastery);
+        for (before, stat, is_usable) in [
+            (vec![mastery()], number.clone(), false),
+            (vec![mastery()], level.clone(), true),
+            (
+                vec![experience(EmoteType::AwardNoShareXPEmoteType)],
+                level.clone(),
+                false,
+            ),
+            (
+                vec![experience(EmoteType::AwardNoShareXPEmoteType)],
+                number.clone(),
+                true,
+            ),
+            (
+                vec![experience(EmoteType::AwardLevelProportionalXPEmoteType)],
+                level.clone(),
+                false,
+            ),
+            (vec![mastery(), ask_player("Sure?")], number, true),
+        ] {
+            let what = format!("{before:?} {stat:?}");
+            let mut emotes = before;
+            emotes.push(ask_number("Which?", stat, 1, 1));
+            // What comes after a question is in the set for its answer.
+            let asks = emotes.iter().position(|it| it.text == "Sure?");
+            let after = asks.map(|asked| emotes.split_off(asked + 1));
+            let mut all_sets = set(USED, emotes.into_iter().map(|it| (0.0, it)).collect());
+            all_sets.extend(after.into_iter().flatten().map(|it| EmoteRecord {
+                category: EmoteCategory::TestSuccessEmoteCategory as u32,
+                quest: "Sure?".into(),
+                step: 1,
+                ..it
+            }));
+            assert_eq!(all(all_sets).used.is_some(), is_usable, "{what}");
         }
     }
 

@@ -350,6 +350,11 @@ fn describe(target: u32, sheet: Sheet) -> ItemSetAppraiseInfo {
 ///
 /// TODO: With the skill, players also see the attributes.
 fn describe_npc(npc: &Npc) -> ItemSetAppraiseInfo {
+    let body = npc.looks.body.as_ref();
+    if body.is_some_and(|body| body.kind == 0) {
+        // Retail also sent that all of its ratings are 0, for the three in Arwic.
+        return properties(npc.id, Vec::new(), Vec::new());
+    }
     let heritage = npc.setup.heritage_group;
     let mut ints = vec![
         (PropertyInt::Level, int(npc.level)),
