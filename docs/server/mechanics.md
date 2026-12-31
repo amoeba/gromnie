@@ -560,9 +560,11 @@ The captures don't show the following, so it's our own:
 - If someone else bought a thing, or the vendor cleared it, since the player saw the window, nothing
   of that purchase works. They pay nothing, read "You can't buy that.", and get the current window. ACE leaves
   such things out without a word, and has no text for it.
-- Whoever buys some of the things that are shown as one gets those that came later, and the one that's shown last.
-- The part of a stack that a player sells is a new item, and the player's keeps its ID, as when someone splits a stack. If a player
-  buys a part, or more than one stack, they get new ones, and what's left at the vendor keeps its ID.
+- Whoever buys some of the things that are shown as one gets a whole item with exactly that amount, if there is one.
+  Otherwise they get those that came later first, and the one that's shown last.
+- Whole items keep their ID, also several at once if they don't stack, such as healing kits. If a player buys a
+  part of a stack, or takes from several, they get new ones, and what's left at the vendor keeps its ID.
+- The part of a stack that a player sells is a new item, and the player's keeps its ID, as when someone splits a stack.
 
 ### Twenty notes for Monty
 

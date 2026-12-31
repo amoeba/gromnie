@@ -238,9 +238,10 @@ struct Parted {
 }
 
 impl Parted {
-    /// Take this much of a ware that has as much. Whole items keep their IDs. If it takes several
-    /// stacks or a part of one, the player gets new ones, and what's left of a stack keeps its ID,
-    /// as when a player splits one. No capture shows either.
+    /// Take this much of a ware that has as much: a whole item with that amount, if there is one, and
+    /// else the first ones. Whole items keep their IDs, also several that don't stack. If it takes
+    /// several stacks or a part of one, the player gets new ones, and what's left of a stack keeps
+    /// its ID, as when a player splits one. No capture shows either.
     ///
     /// Also what doesn't stack can have a larger amount, if its definition changed.
     fn take(&mut self, ware: &Ware, amount: u32) -> Result<(), NoDeal> {
