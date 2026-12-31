@@ -894,6 +894,26 @@ If they're in the world, have them leave and enter it again. For the native serv
 and `gromnie-server reset-stamp "Their Character" --all`.
 [mechanics.md](../../docs/server/mechanics.md#trying-quests-again) says which stamps belong together.
 
+## Giving a character experience
+
+This leaves experience for a character, 1,000,000,000 here, which it gets when it enters the world
+the next time:
+
+```bash
+wrangler d1 execute gromnie-shard --remote --command \
+  "INSERT INTO waiting_experience (character_id, experience) SELECT id, amount FROM characters, (SELECT 1000000000 AS amount) WHERE name = 'Their Character' COLLATE NOCASE AND typeof(amount) = 'integer' AND amount BETWEEN 1 AND 4294967295 ORDER BY id LIMIT 1 ON CONFLICT (character_id) DO UPDATE SET experience = experience + excluded.experience WHERE experience + excluded.experience <= 4294967295 RETURNING experience"
+```
+
+It says how much waits now. If it says nothing, then nothing changed: there's no such character, or
+the amount isn't a whole number from 1 on,
+or it would be more than 4,294,967,295, which is all that can wait at once. For more, have the player enter
+the world in between.
+
+It goes the way of what vassals earn while someone is away, because SQL can't work out levels. So the
+player reads that it came from their vassals, it doesn't help them to recover from their deaths, and
+what's more than the highest level takes is lost. For the native server, it's
+`gromnie-server give-experience "Their Character" 1000000000`, which has none of these limits.
+
 ## Getting monsters back sooner
 
 Monsters come back after [as long as in retail](../../docs/server/mechanics.md#when-monsters-come-back),
