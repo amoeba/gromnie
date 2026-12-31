@@ -8,6 +8,7 @@
 use asheron_rs::enums::{CreatureType, Gender, HeritageGroup};
 use asheron_rs::types::{AnimPartChange, ObjDesc, Subpalette, TextureMapChange};
 use serde::Deserialize;
+use std::f64::consts::FRAC_1_SQRT_2;
 
 use crate::appearance::body_for;
 use crate::looks::tables::{plain_description, without_type};
@@ -53,7 +54,7 @@ pub struct PartRecord {
 /// `npc_bodies`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct BodyRecord {
-    /// `CreatureType`
+    /// `CreatureType`, or 0 for a statue. Examining one shows no level and no health.
     pub kind: u32,
     pub icon: u32,
     /// These three do have their first byte.
@@ -64,6 +65,8 @@ pub struct BodyRecord {
     pub scale: f32,
     /// The palette of the setup, which the others change.
     pub palette: u32,
+    /// How much of what's behind it can be seen: 0 for nothing, and 1 if it's invisible.
+    pub translucency: f32,
 }
 
 /// All of that for one class, each in the order of the first columns.
@@ -81,7 +84,8 @@ impl LooksRecord {
     pub(crate) fn fits(&self) -> bool {
         let counts = [self.palettes.len(), self.textures.len(), self.parts.len()];
         let is_body = |body: &BodyRecord| {
-            CreatureType::try_from(body.kind).is_ok()
+            (body.kind == 0 || CreatureType::try_from(body.kind).is_ok())
+                && (0.0..=1.0).contains(&body.translucency)
                 && body.scale > 0.0
                 && body.scale <= MAX_SCALE as f32
         };
@@ -624,6 +628,7 @@ const BODIES: (&str, &[(&str, Column)], usize) = (
         ("sounds", ANY),
         ("scale", Column::Real(0, MAX_SCALE)),
         ("palette", ID),
+        ("translucency", Column::Real(0, 1)),
     ],
     1,
 );
@@ -663,9 +668,10 @@ pub(crate) fn schema(prefix: Option<&str>, npcs: &[NpcRecord]) -> String {
                 sounds,
                 scale,
                 palette,
+                translucency,
             } = it;
             format!(
-                "{}, {kind}, {icon}, {setup}, {motions}, {sounds}, {scale:?}, {palette}",
+                "{}, {kind}, {icon}, {setup}, {motions}, {sounds}, {scale:?}, {palette}, {translucency:?}",
                 npc.class
             )
         };
@@ -721,6 +727,9 @@ pub(crate) fn setup_width(setup: u32) -> Option<f64> {
     match setup {
         AUN => Some(0.650_538),
         EMPYREAN => Some(0.589_727),
+        NATURALIST => Some(FRAC_1_SQRT_2),
+        NECROMANCER => Some(0.678_823),
+        PRIMALIST => Some(0.449_72),
         UMBRAEN => Some(body_for(HeritageGroup::Shadowbound as u32, Gender::Male as u32).width()),
         _ => None,
     }
@@ -728,6 +737,11 @@ pub(crate) fn setup_width(setup: u32) -> Option<f64> {
 
 /// Asenala's setup.
 const EMPYREAN: u32 = 0x0200_1A10;
+
+/// The setups of the three statues in Arwic.
+const NATURALIST: u32 = 0x0200_1121;
+const NECROMANCER: u32 = 0x0200_1A96;
+const PRIMALIST: u32 = 0x0200_04AB;
 
 /// The setup of a male Umbraen.
 const UMBRAEN: u32 = 0x0200_196F;
@@ -743,6 +757,7 @@ pub(crate) fn scrivener_of_void() -> LooksRecord {
             sounds: 0x2000_0001,
             scale: 1.0,
             palette: BASE_PALETTE,
+            translucency: 0.0,
         }),
         ..scrivener_of_voids_clothes()
     }
@@ -804,6 +819,7 @@ pub(crate) fn aun_akuarea() -> LooksRecord {
             sounds: 0x2000_0013,
             scale: 0.9,
             palette: 0x1140,
+            translucency: 0.0,
         }),
         ..looks(&[(0, 0, 0x1196)], &[], &[])
     }
@@ -934,6 +950,7 @@ pub(crate) fn novedion() -> LooksRecord {
             sounds: 0x2000_000A,
             scale: 1.0,
             palette: 0x10C6,
+            translucency: 0.0,
         }),
         ..looks(
             &[(0, 0, 0x10CA)],
@@ -1194,6 +1211,7 @@ pub(crate) fn asenala() -> LooksRecord {
             sounds: 0x2000_0002,
             scale: 1.15,
             palette: 0x007E,
+            translucency: 0.0,
         }),
         ..looks(
             &[
@@ -1255,6 +1273,101 @@ pub(crate) fn asenala() -> LooksRecord {
                 (16, 0x3F77),
             ],
         )
+    }
+}
+
+/// The statues in Arwic, from the captures, where each looked the same in all of about 1,460 messages.
+///
+/// TODO: The Necromancer also had a Flaming Hatchet in the right hand.
+pub(crate) fn naturalist() -> LooksRecord {
+    LooksRecord {
+        body: Some(BodyRecord {
+            kind: 0,
+            icon: 0x103A,
+            setup: NATURALIST,
+            motions: 0x0900_0167,
+            sounds: 0x2000_000E,
+            scale: 0.9,
+            palette: 0x18FE,
+            translucency: 0.0,
+        }),
+        ..looks(&[(0, 0, 0x1900)], &[], &[])
+    }
+}
+
+pub(crate) fn necromancer() -> LooksRecord {
+    LooksRecord {
+        body: Some(BodyRecord {
+            kind: 0,
+            icon: 0x1226,
+            setup: NECROMANCER,
+            motions: 0x0900_0001,
+            sounds: 0x2000_0016,
+            scale: 0.9,
+            palette: BASE_PALETTE,
+            translucency: 0.0,
+        }),
+        ..looks(
+            &[
+                (40, 24, 0x05CD),
+                (72, 8, 0x044E),
+                (80, 12, 0x0479),
+                (92, 4, 0x044E),
+                (96, 12, 0x047B),
+                (116, 12, 0x047A),
+                (128, 8, 0x044D),
+                (136, 16, 0x047A),
+                (152, 8, 0x069A),
+                (160, 8, 0x069A),
+                (168, 6, 0x047A),
+                (174, 12, 0x0451),
+                (186, 12, 0x0451),
+                (216, 24, 0x0479),
+            ],
+            &[
+                (0, 0x0BB0, 0x025D),
+                (0, 0x0CBE, 0x0CEA),
+                (2, 0x2F2E, 0x2F70),
+                (6, 0x2F2E, 0x2F70),
+                (9, 0x03D4, 0x025E),
+                (9, 0x03D5, 0x025F),
+            ],
+            &[
+                (0, 0x4425),
+                (1, 0x4433),
+                (2, 0x4432),
+                (3, 0x442D),
+                (4, 0x4436),
+                (5, 0x4435),
+                (6, 0x4434),
+                (7, 0x442E),
+                (8, 0x4437),
+                (9, 0x442B),
+                (10, 0x4428),
+                (11, 0x4427),
+                (12, 0x442F),
+                (13, 0x442A),
+                (14, 0x4429),
+                (15, 0x4430),
+            ],
+        )
+    }
+}
+
+pub(crate) fn primalist() -> LooksRecord {
+    LooksRecord {
+        body: Some(BodyRecord {
+            kind: 0,
+            icon: 0x141B,
+            setup: PRIMALIST,
+            motions: 0x0900_0032,
+            sounds: 0x2000_0048,
+            scale: 1.0,
+            // It has no colors to change.
+            palette: 0,
+            translucency: 0.4,
+        }),
+        ..LooksRecord::default()
     }
 }
 
@@ -1361,6 +1474,12 @@ mod tests {
                 ianto(),
                 "110414117E00B802001814201808BC022008B816AE42109800FD11104C024F1110F5028211105C02CD1100B00B4A2200BE0C4F2202DA03492206DA03492203C00C492207C00C492204DC03492208DC03492205D803492201D803492209D5034B2209D4034C220ACC024D220BC4024E220DCC024D220EC4024E220C58000F5B00100080F847004E0002FF11060012034C00075000044B000852000517120118120954000A2B120BFE110D2C120EFD110000",
             ),
+            (naturalist(), "11010000FE1800190000"),
+            (
+                necromancer(),
+                "110E06107E00CD0528189A0698087A0488107904D8185104BA0C5104AE0C7904500C4E0448084E045C047A04740C4D0480087B04600C7A04A8069A06A00809D5035F0209D4035E0200B00B5D0200BE0CEA0C022E2F702F062E2F702F050080354401008033440900802B4400008025440D00802A440A008028440E008029440B008027440F008030440C00802F44020080324406008034440300802D440700802E4404008036440800803744",
+            ),
+            (primalist(), "11000000"),
             (
                 asenala(),
                 "11061D117E009D1F28289D1F500C9D1F600C9B1F00189B1F18089B1F2008007918C31F007818C31F01F01AC01F02F11AC71F02EF1AC91F05F01AC01F06F11AC71F06EF1AC91F090617C81F090017C61F0AEF1AC91F0AE71AC21F0BE61AC41F0BE51AC51F0BE41AC11F0CD303D3030DEF1AC91F0DE71AC21F0EE61AC41F0EE51AC51F0EE41AC11F0FD303D30310EF1AC91F10EE1A3C2D10ED1A3D2D10EC1A3E2D105C02911010F5027210104C02421000191A01F92A02F32A03EC0104EC0105FC2A06F62A07EC0108EC010962190AED2A0BE72A0C542F0DF02A0EEA2A0F552F10773F",
@@ -1430,6 +1549,17 @@ mod tests {
         let body = asenala().body.unwrap();
         let width = setup_width(body.setup).unwrap() * f64::from(body.scale);
         assert!((width - 0.678).abs() < 0.001, "{width}");
+    }
+
+    /// The database can have others.
+    #[test]
+    fn a_body_can_not_be_more_than_invisible() {
+        let mut statue = primalist();
+        assert!(statue.fits());
+        for (translucency, fits) in [(1.0, true), (1.1, false), (-0.1, false), (f32::NAN, false)] {
+            statue.body.as_mut().unwrap().translucency = translucency;
+            assert_eq!(statue.fits(), fits, "{translucency}");
+        }
     }
 
     #[test]

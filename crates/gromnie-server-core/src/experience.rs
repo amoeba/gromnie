@@ -363,6 +363,10 @@ pub struct CharacterStats {
     /// When the character last killed another Player Killer, in seconds.
     #[serde(default)]
     pub killed_at: Option<u64>,
+    /// The number of its `SummoningMastery`, which a statue in Arwic gave it, or 0. Older
+    /// characters don't have it.
+    #[serde(default)]
+    pub summoning_mastery: u32,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,

@@ -105,7 +105,7 @@ fn describe(npc: &Npc, stands: &Snapshot) -> ItemCreateObject {
         state |= PhysicsState::EDGE_SLIDE;
         radar_color = Some(RadarColor::Yellow);
     }
-    describe_creature(Creature {
+    let mut object = describe_creature(Creature {
         id: npc.id,
         class: npc.class,
         name: &npc.name,
@@ -125,7 +125,14 @@ fn describe(npc: &Npc, stands: &Snapshot) -> ItemCreateObject {
         use_radius: Some(NPC_RADIUS),
         radar: RadarBehavior::ShowAlways,
         radar_color,
-    })
+    });
+    let translucency = npc.looks.body.as_ref().map(|body| body.translucency);
+    if let Some(translucency) = translucency.filter(|it| *it > 0.0) {
+        let body = &mut object.physics_description;
+        body.flags |= TRANSLUCENCY;
+        body.translucency = Some(translucency);
+    }
+    object
 }
 
 pub(super) fn wire_position(position: &Position) -> WirePosition {

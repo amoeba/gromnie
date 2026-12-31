@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use asheron_rs::enums::{
     ChatFragmentType, Command, ConfirmationType, GameEvent, PropertyInt, PropertyInt64, Sound,
-    WeenieError, WeenieErrorWithString,
+    SummoningMastery, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::{CharacterConfirmationResponse, InventoryGiveObjectRequest};
 use asheron_rs::gameevents::{
@@ -77,6 +77,7 @@ enum News {
     Contract(Arc<Contract>),
     /// The number of a title that the player didn't have.
     Title(u32),
+    Mastery(SummoningMastery),
     /// The player did this quest this many times now, which their contracts can be about.
     Stamp(String, u32),
     /// The same, but they lost the stamp for it.
@@ -246,6 +247,7 @@ fn lines(
             },
             Action::Contract(contract) => News::Contract(contract),
             Action::Title(title) if stats.titles.earn(title) => News::Title(title),
+            Action::Mastery(mastery) => News::Mastery(mastery),
             Action::Stamp(quest) | Action::SetTimes(quest, _) => {
                 let times = times(&quest.name);
                 News::Stamp(quest.name, times)
@@ -560,6 +562,7 @@ impl Connection {
             }
             let has = match test.question {
                 Question::Owns(class, _) => self.count(character_id, class, cause).await?,
+                Question::Is(stat, ..) => stat.of(&self.load_stats(character_id).await?),
                 _ => 0,
             };
             let Some(answer) = test.answer(stamp, has, now) else {
@@ -624,6 +627,7 @@ impl Connection {
                 Experience(_)
                     | LevelExperience { .. }
                     | Title(_)
+                    | Mastery(_)
                     | Give(_)
                     | Take(..)
                     | Contract(_)
@@ -697,8 +701,10 @@ impl Connection {
         let mut stats = old_stats.clone();
         stats.gain_experience(experience(&steps));
         for step in &steps {
-            if let Action::Title(title) = step.action {
-                stats.titles.earn(title);
+            match &step.action {
+                Action::Title(title) => _ = stats.titles.earn(*title),
+                Action::Mastery(mastery) => stats.summoning_mastery = mastery.clone() as u32,
+                _ => {}
             }
         }
         let mut hand_in = HandIn {
@@ -929,6 +935,9 @@ impl Connection {
             }
             Some(News::Contract(contract)) => self.build_new_contract(contract),
             Some(News::Title(title)) => self.build_new_title(title),
+            Some(News::Mastery(mastery)) => {
+                self.build_item_total(PropertyInt::SummoningMastery, mastery as i32)
+            }
             Some(News::Stamp(quest, times)) => self.build_stamped(quest, times),
             Some(News::Erased(quest)) => self.build_erased(&quest),
             // Everyone near is told about a turn.

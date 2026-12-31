@@ -117,6 +117,10 @@ pub(crate) fn encode_login_player_description(
         ),
         (PropertyInt::CoinValue as u32, total_coins(items.items())),
     ];
+    if stats.summoning_mastery > 0 {
+        let mastery = stats.summoning_mastery as i32;
+        int_props.push((PropertyInt::SummoningMastery as u32, mastery));
+    }
     if stats.deaths.count > 0 {
         let deaths = vitae::properties(&stats.deaths).into_iter();
         int_props.extend(deaths.map(|(key, value)| (key as u32, value)));

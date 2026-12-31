@@ -308,6 +308,8 @@ pub enum Told {
     Says(u32, String),
     Level(i32),
     Credits(i32),
+    /// The number of their `SummoningMastery`
+    Mastery(i32),
     /// All experience, and what can still be spent.
     Experience(i64),
     Unspent(i64),
@@ -536,6 +538,7 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                 PropertyInt::CoinValue => Told::Coins(update.value),
                 PropertyInt::Level => Told::Level(update.value),
                 PropertyInt::AvailableSkillCredits => Told::Credits(update.value),
+                PropertyInt::SummoningMastery => Told::Mastery(update.value),
                 other => panic!("{other:?}"),
             };
         }

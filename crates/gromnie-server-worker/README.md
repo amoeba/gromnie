@@ -564,7 +564,7 @@ in asheron-rs. These categories work so far:
 - 7: a player uses it. Without any rows for that, it says its `greeting`.
 - 12 and 13: what it does after it asked about the `quest`. 12 is for players who
   can't do that now, as they did it already, and 13 for all others.
-- 22 and 23: what it does after a yes or a no to 75 or 76, whose `text` is the `quest` here.
+- 22 and 23: what it does after a yes or a no to 75, 76 or 36, whose `text` is the `quest` here.
 
 And these actions:
 
@@ -585,6 +585,10 @@ And these actions:
   leaves out such a set and those that lead to it, and says so in its log (`UNUSABLE_EMOTES`).
 - 75: have the player answer `text` with yes or no, and go on with 22 or 23. After 10 seconds without
   an answer, it's a no.
+- 36: ask whether a number of the player is at least `min` and at most `max`, and go on with 22 or 23. `stat` says which
+  one: 25 for their level, or 362 for their mastery of Summoning, which is 0 without one. These are numbers of
+  `PropertyInt` in asheron-rs. `text` can be any name for the question. This has to be the last step.
+- 53: give the player the mastery of Summoning `amount`: 1 for Primalist, 2 for Necromancer and 3 for Naturalist. `stat` has to be 362.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
   has to be the last step. After the name of the quest, there can be an `@` and more
   text: then it goes on with the rows that have all of that as their `quest`.
