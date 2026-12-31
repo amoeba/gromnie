@@ -158,6 +158,28 @@ async fn whoever_did_the_quest_passes() {
     assert!(teleports(&received));
 }
 
+/// The room that the player was last said to be in, and the place in it.
+fn place(received: &[Received], id: u32) -> Option<(u32, [f32; 3])> {
+    let seen = whereabouts(received, id).into_iter().rev();
+    let mut places = seen.filter_map(|it| match it {
+        Whereabouts::At(room, place, _) => Some((room, place)),
+        _ => None,
+    });
+    places.next()
+}
+
+/// In the captures, players were at 0, 0 in this room up to a second after they arrived.
+/// In another one, they see nothing.
+#[tokio::test]
+async fn the_temple_is_entered_and_left_in_the_room_that_clients_have_there() {
+    let hall = Some((0x010B_0199, [0.0; 3]));
+    let mut ari = Visitor::new(temple(), 20, 1).await;
+    assert_eq!(place(&ari.go(3.0).await, ari.id), hall);
+    ari.player.log_off().await;
+    let received = ari.player.enter(ari.id).await;
+    assert_eq!(place(&received, ari.id), hall, "after coming back");
+}
+
 /// As in ACE, it's for those who did the quest and can't do it again yet.
 #[tokio::test]
 async fn it_closes_when_the_quest_can_be_done_again() {

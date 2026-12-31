@@ -301,7 +301,7 @@ fn height_in(jump: &Jump, from: &Position, [east, north]: [f64; 2]) -> Option<f6
 /// Then the way into the Asuger Temple, which only opens after a part of the quest Regicide
 /// (see `npc_emotes::rylanan`), and out of it. Where they stand and what players see is from the
 /// captures. Its quest and the exact places where players arrive are from ACE World, but one
-/// capture of each journey fits.
+/// capture of each journey fits. The room that they arrive in is the last client's.
 ///
 /// The restrictions of the first four are from ACE-World.
 ///
@@ -450,7 +450,9 @@ pub fn temporary() -> [PortalRecord; 8] {
         max_solves: temporary_limit(TEMPLE_QUEST),
         restrictions: no_summoning | PortalBitmask::NoRecall as u32,
         setup: 0x0200_05D3,
-        to_cell: 0x010B_0101,
+        // ACE World has 0x010B_0101, and retail sent that first, but 0, 0, 0 isn't in it, and
+        // clients then show nothing. In the captures, players are in this room a moment later.
+        to_cell: 0x010B_0199,
         to_x: 0.0,
         to_y: 0.0,
         to_z: 0.0,
@@ -633,6 +635,27 @@ mod tests {
             let distance = from.destination.distance(&to.position);
             assert!(distance > 5.0, "{}: {distance}", from.name);
         }
+    }
+
+    /// The last client's `client_cell_1.dat` says where the rooms are, but it isn't in the
+    /// repository. So these were looked up there by hand: each room contains the place.
+    /// Otherwise, players see nothing at all. Look up new or changed ones there too, not in
+    /// ACE-World.
+    #[test]
+    fn whoever_arrives_in_a_dungeon_is_in_the_room_that_clients_have_there() {
+        let portals = [&temporary()[..], &unplaced()].concat();
+        let destinations = portals
+            .into_iter()
+            .map(|it| (it.class, it.portal().unwrap().destination));
+        let indoors = destinations.filter(|(_, to)| to.is_indoors());
+        let rooms: Vec<_> = indoors.map(|(id, to)| (id, to.cell, to.origin)).collect();
+        let expected = [
+            (4937, 0x0162_01D1, [60.0, -10.0, 12.0]), // Cave of Alabree
+            (6827, 0x018A_0273, [120.0, -79.9, 0.0]), // Hotel Swank
+            (1125, 0x01F6_0289, [96.7, -10.0, 0.0]),  // Holtburg Dungeon
+            (7198, 0x010B_0199, [0.0, 0.0, 0.0]),     // Asuger Temple
+        ];
+        assert_eq!(rooms, expected);
     }
 
     /// The portal to Hotel Swank takes everyone, so nobody should get into it by accident.
