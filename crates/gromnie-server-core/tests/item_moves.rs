@@ -7,7 +7,7 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{ContainerProperties, GameAction, GameEvent, WeenieError};
-use asheron_rs::gameevents::{ItemOnViewContents, LoginPlayerDescription};
+use asheron_rs::gameevents::LoginPlayerDescription;
 use asheron_rs::messages::s2c::ItemCreateObject;
 use asheron_rs::types::ObjectId;
 use common::items::*;
@@ -15,36 +15,6 @@ use common::*;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::store::Store;
-
-/// What the player has when they enter the world: the main pack in order, and
-/// then each side pack with its contents.
-fn packs(received: &[Received]) -> (Vec<u32>, Vec<(u32, Vec<u32>)>) {
-    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
-    let mut main = Vec::new();
-    let mut side = Vec::new();
-    for (_, payload) in events {
-        let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
-        if event == GameEvent::LoginPlayerDescription as u32 {
-            let description: LoginPlayerDescription = read(&payload[12..]);
-            main = description.content_profile.list;
-        } else if event == GameEvent::ItemOnViewContents as u32 {
-            let contents: ItemOnViewContents = read(&payload[12..]);
-            let ids = contents.items.list.iter().map(|item| item.object_id.0);
-            side.push((contents.container_id.0, ids.collect()));
-        }
-    }
-    let containers: Vec<u32> = main
-        .iter()
-        .filter(|item| item.container_type == ContainerProperties::Container)
-        .map(|item| item.object_id.0)
-        .collect();
-    let opened: Vec<u32> = side.iter().map(|(id, _)| *id).collect();
-    assert_eq!(containers, opened);
-    let items = main
-        .iter()
-        .filter(|item| item.container_type == ContainerProperties::None);
-    (items.map(|item| item.object_id.0).collect(), side)
-}
 
 #[tokio::test]
 async fn an_item_moves_to_a_side_pack_and_stays_there() {

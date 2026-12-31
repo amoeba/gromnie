@@ -254,6 +254,25 @@ async fn a_color_outlasts_a_restart() {
     assert_eq!(shown(&created.object_description).1, [(0x0FCC, 100, 8)]);
 }
 
+/// As with tinkering, only the client moves it to the front. The empty pot is new, so it goes there.
+#[tokio::test]
+async fn dyed_armor_keeps_its_place_in_the_pack() {
+    let items = [
+        NewItem::new(APPLE, 1),
+        NewItem::new(GIRTH, 1),
+        pots(LAPYAN, 2),
+    ];
+    let (test, mut ari, ids) = dyer(1000, &items).await;
+    let [apple, girth, pot] = ids[..] else {
+        panic!()
+    };
+    dye(&mut ari, pot, girth).await;
+    ari.log_off().await;
+    let received = ari.enter(test.ari).await;
+    let empty = pot + 1;
+    assert_eq!(packs(&received), (vec![empty, apple, girth, pot], vec![]));
+}
+
 #[tokio::test]
 async fn only_some_armor_takes_dye() {
     let items = [

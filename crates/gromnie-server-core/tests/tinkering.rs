@@ -752,6 +752,36 @@ async fn a_tinkered_weapon_with_spells_stays_as_it_is_while_its_mana_changes() {
     }
 }
 
+/// The client moves it to the front of its pack when it hears about the change, but only until the
+/// next login. That's as in retail: boots in a side pack that were tinkered seven times
+/// (pkt_2017-1-27_1485541031_log.pcap.zst, Darktide) were in their old place after it.
+#[tokio::test]
+async fn a_tinkered_item_keeps_its_place_in_the_pack() {
+    let things = [APPLE, BREAD, SACK, APPLE].map(|class| NewItem::new(class, 1));
+    let bags = [bag(100, 10), bag(100, 10), bag(100, 10)];
+    let items = [&things[..], &[girth(None), girth(None)], &bags].concat();
+    let (test, mut ari, ids) = workshop(1000, &items).await;
+    let [apple, bread, sack, other, main, side, bags @ ..] = &ids[..] else {
+        panic!()
+    };
+    ari.send(put(*other, *sack, 0)).await;
+    ari.send(put(*side, *sack, 1)).await;
+    for (bag, girth) in bags.iter().zip([main, side, side]) {
+        let changed = told(&tinker(&mut ari, *bag, *girth).await);
+        let changed = changed
+            .iter()
+            .any(|it| matches!(it, Told::Changed(id, ..) if id == girth));
+        assert!(changed);
+    }
+    ari.log_off().await;
+    let received = ari.enter(test.ari).await;
+    let expected = (
+        vec![*apple, *bread, *main],
+        vec![(*sack, vec![*other, *side])],
+    );
+    assert_eq!(packs(&received), expected);
+}
+
 /// How many bags someone has to try, as an imbue works a third of the time at best. That none of
 /// them works comes once in 10 million times.
 const TRIES: usize = 40;

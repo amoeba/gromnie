@@ -16,9 +16,9 @@ use asheron_rs::gameevents::{
     CommunicationWeenieError, CommunicationWeenieErrorWithString,
     InventorySalvageOperationsResultData, ItemOnViewContents, ItemServerSaysContainId,
     ItemServerSaysMoveItem, ItemStopViewingObjectContents, ItemUseDone, ItemWearItem,
-    MagicUpdateEnchantment, SocialAddOrSetCharacterTitle, SocialSendClientContractTracker,
-    TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade, TradeDeclineTrade, TradeRegisterTrade,
-    TradeResetTrade, TradeTradeFailure,
+    LoginPlayerDescription, MagicUpdateEnchantment, SocialAddOrSetCharacterTitle,
+    SocialSendClientContractTracker, TradeAcceptTrade, TradeAddToTrade, TradeCloseTrade,
+    TradeDeclineTrade, TradeRegisterTrade, TradeResetTrade, TradeTradeFailure,
 };
 use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent, InventoryPickupEvent,
@@ -196,6 +196,36 @@ pub fn read<T: ACDataType>(payload: &[u8]) -> T {
     let value = T::read(&mut reader).unwrap();
     assert_eq!(reader.position(), payload.len() as u64);
     value
+}
+
+/// What the player has when they enter the world: the main pack in order, and
+/// then each side pack with its contents.
+pub fn packs(received: &[Received]) -> (Vec<u32>, Vec<(u32, Vec<u32>)>) {
+    let events = received.iter().filter(|(opcode, _)| *opcode == GAME_EVENT);
+    let mut main = Vec::new();
+    let mut side = Vec::new();
+    for (_, payload) in events {
+        let event = u32::from_le_bytes(payload[8..12].try_into().unwrap());
+        if event == GameEvent::LoginPlayerDescription as u32 {
+            let description: LoginPlayerDescription = read(&payload[12..]);
+            main = description.content_profile.list;
+        } else if event == GameEvent::ItemOnViewContents as u32 {
+            let contents: ItemOnViewContents = read(&payload[12..]);
+            let ids = contents.items.list.iter().map(|item| item.object_id.0);
+            side.push((contents.container_id.0, ids.collect()));
+        }
+    }
+    let containers: Vec<u32> = main
+        .iter()
+        .filter(|item| item.container_type == ContainerProperties::Container)
+        .map(|item| item.object_id.0)
+        .collect();
+    let opened: Vec<u32> = side.iter().map(|(id, _)| *id).collect();
+    assert_eq!(containers, opened);
+    let items = main
+        .iter()
+        .filter(|item| item.container_type == ContainerProperties::None);
+    (items.map(|item| item.object_id.0).collect(), side)
 }
 
 /// What the server told the client, in short.

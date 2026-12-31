@@ -155,7 +155,8 @@ impl Connection {
         self.build_ui_message(S2CMessage::QualitiesUpdateDataId as u32, &update)
     }
 
-    /// The player's own item is different now.
+    /// The player's own item is different now. The client moves it to the front of its pack, but it
+    /// keeps its place here, as in retail: after the next login, it's where it was before.
     pub(super) fn build_changed_item(&mut self, item: &Item) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
         let object = self.describe_own(character_id, item, 0);
