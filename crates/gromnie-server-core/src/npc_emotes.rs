@@ -2174,12 +2174,12 @@ mod tests {
             (vec![mastery()], number.clone(), false),
             (vec![mastery()], level.clone(), true),
             (
-                vec![experience(EmoteType::AwardXPEmoteType)],
+                vec![experience(EmoteType::AwardNoShareXPEmoteType)],
                 level.clone(),
                 false,
             ),
             (
-                vec![experience(EmoteType::AwardXPEmoteType)],
+                vec![experience(EmoteType::AwardNoShareXPEmoteType)],
                 number.clone(),
                 true,
             ),
