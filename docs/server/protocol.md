@@ -62,6 +62,8 @@ Summoning a portal also uses `ItemCreateObject` and `ItemDeleteObject`.
 Summoning a pet with an essence uses `InventoryUseEvent`, `QualitiesUpdateInt` for the charges, `ItemCreateObject`, `ItemDeleteObject`,
 `MagicUpdateEnchantment` for the cooldown and `ItemUseDone`, and `CommunicationWeenieError`, `CommunicationWeenieErrorWithString`,
 `CommunicationTransientString` and `CommunicationTextboxString` when that doesn't work.
+Players examine pets with `ItemAppraise` and `ItemSetAppraiseInfo`, and select them with `CombatQueryHealth` and
+`CombatQueryHealthResponse`, as with monsters.
 Bows, crossbows, atlatls and thrown weapons also use the messages of Wearing and holding items, those of Fighting monsters in melee
 apart from `CombatTargetedMeleeAttack`, `MovementSetObjectMovement`, `InventoryPickupEvent`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and `EffectsPlayScriptType`, and those of

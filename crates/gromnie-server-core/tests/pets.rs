@@ -7,8 +7,8 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
-    AttackHeight, CombatMode, CreatureType, GameAction, GameEvent, PropertyInt, RadarBehavior,
-    S2CMessage, SkillId, WeenieError, WeenieErrorWithString,
+    AttackHeight, CombatMode, CreatureType, GameAction, GameEvent, HeritageGroup, PropertyInt,
+    RadarBehavior, S2CMessage, SkillId, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatQueryHealthResponse, CommunicationTransientString, CommunicationWeenieError,
@@ -19,6 +19,7 @@ use asheron_rs::messages::s2c::{
 };
 use common::examining::{appraise, examine};
 use common::items::*;
+use common::looks;
 use common::running::{run, run_after};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
@@ -424,6 +425,20 @@ async fn a_golem_whose_time_ran_out_is_replaced_at_once() {
     assert_eq!(charges(&scene.test, scene.essence).await, Some(48));
 }
 
+/// Otherwise it would be there for as long as the clock was set back.
+#[tokio::test]
+async fn a_clock_that_is_set_back_keeps_no_golem() {
+    let mut scene = Scene::at(0.0).await;
+    scene.wait(30_000);
+    scene.test.server.set_back(20);
+    scene.wait(0);
+    // It's still less than what it had left at first.
+    assert_eq!(scene.seen_by_bo(), []);
+    scene.test.server.set_back(3600);
+    scene.wait(0);
+    assert_eq!(scene.seen_by_bo(), [Gone(scene.golem)]);
+}
+
 /// Nobody saw it end, and nobody finds it later.
 #[tokio::test]
 async fn its_time_runs_out_when_nobody_is_near() {
@@ -575,6 +590,41 @@ async fn an_essence_needs_the_skill() {
     let untrained = "You must have Summoning trained to use that item's magic";
     assert_eq!(told, [Status(untrained.into()), Done(WeenieError::None)]);
     assert_eq!(charges(&test, essences[0]).await, None);
+}
+
+/// Only a mistake of the operator can do that.
+#[tokio::test]
+async fn an_essence_that_needs_an_unknown_skill_does_nothing() {
+    let (test, essences) = summoner(1).await;
+    *test.store.use_skill.lock().unwrap() = Some(9999);
+    let mut ari = test.play().await;
+    loaded(&mut ari).await;
+    let told = heard(&ari.send(use_it(essences[0])).await);
+    assert_eq!(told, [Done(WeenieError::ActionCancelled)]);
+    assert_eq!(charges(&test, essences[0]).await, None);
+    let log = ari.log();
+    assert!(log.contains("UNUSABLE_SKILL 9999 of item 48886"), "{log}");
+}
+
+/// The captures don't show that. It's as for gems.
+#[tokio::test]
+async fn olthoi_summon_nothing() {
+    let (test, _) = summoner(0).await;
+    test.store.inner.set_look_tables(looks::tables()).unwrap();
+    let olthoi = looks::Choice {
+        heritage: HeritageGroup::Olthoi as u32,
+        ..looks::CHOICE
+    };
+    let me = looks::create(&test.server, "Novice", olthoi).await;
+    learn(&test, me, 50).await;
+    let essence = test.give_to("Novice", ESSENCE, 1).await;
+    let before = test.store.inner.list_items(me).await.unwrap();
+    let mut novice = test.server.enter("Novice", me).await;
+    loaded(&mut novice).await;
+    let told = heard(&novice.send(use_it(essence)).await);
+    let refused = Status("Olthoi can't interact with that!".into());
+    assert_eq!(told, [refused, Done(WeenieError::None)]);
+    assert_eq!(test.store.inner.list_items(me).await.unwrap(), before);
 }
 
 /// In the captures, the error came first, and then the same end as always.

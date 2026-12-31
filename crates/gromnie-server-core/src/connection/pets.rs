@@ -46,15 +46,16 @@ fn describe(pet: &Monster, owner: u32) -> ItemCreateObject {
 enum Unable {
     Untrained(&'static str),
     Trouble(Trouble),
+    /// There's no skill with this number, so it's a mistake in the definition.
+    Unknown(u32),
 }
 
 fn check_skill(definition: &Definition, stats: &CharacterStats) -> Result<(), Unable> {
     let Some((skill, needed)) = definition.use_skill() else {
         return Ok(());
     };
-    // Nobody can learn a skill that doesn't exist.
     let Some(skill) = skills::info(skill) else {
-        return Err(Unable::Untrained("an unknown skill"));
+        return Err(Unable::Unknown(skill));
     };
     match stats.skill_level(skill) {
         None => Err(Unable::Untrained(skill.name)),
@@ -123,6 +124,11 @@ impl Connection {
                 Unable::Untrained(skill) => {
                     let text = format!("You must have {skill} trained to use that item's magic");
                     self.build_status(&text)
+                }
+                Unable::Unknown(skill) => {
+                    let class = definition.class;
+                    self.log(&format!("UNUSABLE_SKILL {skill} of item {class}"));
+                    return Err(failed);
                 }
             };
             outputs.extend(self.build_use_done(WeenieError::None));
