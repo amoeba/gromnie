@@ -28,6 +28,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Value of a bag of salvage | Item's value x skill / 967.5, which fits 672 single items. 967.5 is our fit, not a published number | Divides by 387, so bags are worth 2.5 times as much. The wiki page that it cites is about the time before 2013 | `WorldObjects/Player_Crafting.cs` | #424 |
 | Value of several items salvaged together | Added up before rounding: 131 of 131 | Each one is rounded | `WorldObjects/Player_Crafting.cs` | #424 |
 | An item that gives more units than fit in the bag | One bag of 100, and the rest is lost: 17 of 17 | The rest goes into another bag. A comment there says that this differs on purpose | `WorldObjects/Player_Crafting.cs` | #424 |
+| The place in the pack of an item that was tinkered, or otherwise changed so that the server sent all of it again | It keeps its old place, which players see after logging in again: 3 of 3 lists of packs that could show it. The changes were 7 tinkers on one item, tailoring, and revealing the sigil of an Aetheria. Until then, the client shows the item in the first slot | It moves to the first slot for good | `Managers/RecipeManager.cs`, `UpdateObj` | #723 |
 | Salvaging with a tinkering skill that isn't trained | It counts: one character used it 45 times | It has to be trained | `WorldObjects/Player_Crafting.cs`, `GetStructure` | #424 |
 
 ## Fighting, resting and dying
