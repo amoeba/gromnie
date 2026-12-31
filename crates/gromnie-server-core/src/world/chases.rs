@@ -726,6 +726,7 @@ mod tests {
             x,
             y: y + north,
             z,
+            respawn: 60,
             ..drudge
         };
         let id = drudge.id;

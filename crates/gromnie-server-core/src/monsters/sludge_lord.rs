@@ -20,8 +20,11 @@
 //! captures, only those who had it read how many they killed. The other counts all kills
 //! from the first one on, and nobody reads anything about it, but a contract shows it.
 //!
-//! That it comes back after a minute is for testing, as with the other monsters. Its corpse has
-//! the same trophies as that of the Mud Golem, as in ACE World: one of the 9 that players opened
+//! It comes back after half an hour, which is only the delay of the generator that ACE World has
+//! there. ACE looks every 10 minutes whether that's over, see `monsters::temporary`. No capture shows
+//! one that came back.
+//!
+//! Its corpse has the same trophies as that of the Mud Golem, as in ACE World: one of the 9 that players opened
 //! had a Mud Golem Heart. Its treasure is that of the Mud Golem too, of type 465: 8 of the 9 had
 //! one random item, and all had one or two mundane things, only pyreals, peas and mana stones. ACE
 //! World has type 36, which leaves 10 to 20 items. TODO: 9 corpses aren't many.
@@ -68,6 +71,7 @@ pub(super) fn monster(golem: MonsterRecord) -> MonsterRecord {
         z: 90.02,
         qw: 0.621,
         qz: -0.784,
+        respawn: 1800,
         home_radius: 15.0,
         ..golem
     }

@@ -41,6 +41,11 @@ DATA_DIR=target/client-harness/data cargo run --release -p gromnie-server -- \
   import-rooms "$HOME/.local/share/wineprefixes/asherons-call/drive_c/Turbine/Asheron's Call/client_cell_1.dat"
 ```
 
+Monsters stay away as long as in retail after they die, up to half an hour. Restarting the
+server the same way brings them all back. For several kills in a row, change how long one takes: see
+[Getting monsters back sooner](../../crates/gromnie-server-worker/README.md#getting-monsters-back-sooner).
+The database is `target/client-harness/data/world.db`.
+
 ## More than one player
 
 Each player has a name, which is also their account. Choose one with `--as`:

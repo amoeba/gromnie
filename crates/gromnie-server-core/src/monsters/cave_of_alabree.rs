@@ -13,8 +13,9 @@
 //! shortest distance that retail told clients.
 //!
 //! Most came back from one and a half to two and a half minutes after they had died. ACE
-//! World has them come back after 90 seconds, and up to 60 more until its generator looks.
-//! TODO: Here, it's always the middle of that.
+//! World has them come back after 90 seconds, and its generators look once a minute. If one dies
+//! while all others are there, that's two minutes, see `monsters::temporary`. TODO: Here, it's always
+//! that, also if others died before.
 //!
 //! Of the 185 corpses that players opened in the captures, 4 had one kind of Little Green Seeds
 //! and 4 the other, and ACE World has each in 1 of 100. The rest was random treasure. TODO: Nearly

@@ -642,7 +642,7 @@ to `most` of an `item`, by its class. `chance` is how likely that's there, from 
 row by itself. `own_values` makes such an item different from others of
 its class, in the same way as in `items`. It's empty for all others, and only works if
 `most` is 1. `experience` is what killing one gives, all in all, and `respawn` is
-after how many seconds it comes back.
+after how many seconds it comes back, see [below](#getting-monsters-back-sooner).
 `monster_spells` has what a monster casts instead of an attack: `spell` is a number in
 `spells`, of one that throws a bolt or drains stamina, but no curse, and `chance` how likely that is each time, from 0 to 1.
 The spell works after `lands` seconds, and the monster goes on after `lasts`. `war_magic` is
@@ -893,6 +893,38 @@ If they're in the world, have them leave and enter it again. For the native serv
 `gromnie-server list-stamps "Their Character"`, `gromnie-server reset-stamp "Their Character" AxeBrogordQuest`
 and `gromnie-server reset-stamp "Their Character" --all`.
 [mechanics.md](../../docs/server/mechanics.md#trying-quests-again) says which stamps belong together.
+
+## Getting monsters back sooner
+
+Monsters come back after [as long as in retail](../../docs/server/mechanics.md#when-monsters-come-back),
+which is up to half an hour. If that takes too long while you try something, there are two ways:
+
+- **Restart the server.** All monsters are there again then, as which ones are dead is only in memory. On
+  Cloudflare, `wrangler deploy` restarts it. Everyone has to log in again.
+- **Change the time,** also for good. `respawn` in `monster_placements` in the world database is in
+  seconds, from 1 on. Set `temporary` to 0 too, or the server changes it back when it starts. The server
+  only reads it when it starts, so restart it afterwards.
+
+This has the Mud Golem Sludge Lord come back after 5 seconds. In the native server's folder
+(`DATA_DIR`, or `gromnie-data`), while it's stopped:
+
+```bash
+sqlite3 gromnie-data/world.db \
+  "UPDATE monster_placements SET respawn = 5, temporary = 0 WHERE class = 27255"
+```
+
+On Cloudflare, before you deploy again:
+
+```bash
+wrangler d1 execute gromnie-world --remote --command \
+  "UPDATE monster_placements SET respawn = 5, temporary = 0 WHERE class = 27255"
+```
+
+With `temporary` = 1, the next start puts the usual time back. These are the classes and their names:
+
+```sql
+SELECT class, name, respawn FROM monster_placements JOIN monster_definitions USING (class) GROUP BY class, name, respawn
+```
 
 ## Moderators
 

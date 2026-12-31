@@ -1995,13 +1995,13 @@ async fn a_monster_dies_and_comes_back() {
     assert_eq!(gone(&seen, monster.id), 1);
     // The player doesn't attack it any longer, and isn't told that something failed.
     assert_eq!(done(&received), [0]);
-    let received = pass(&server, &mut ari, 50);
+    let received = pass(&server, &mut ari, 297);
     assert!(swings(&received, id).is_empty());
     assert_eq!(appeared(&received, monster.id), 0);
     assert!(experience(&ari.woken().await).is_empty());
 
-    // It comes back after a minute, as good as new.
-    let received = pass(&server, &mut ari, 15);
+    // This one comes back 5 minutes after it fell, as good as new.
+    let received = pass(&server, &mut ari, 3);
     assert_eq!(appeared(&received, monster.id), 1);
     assert_eq!(health(&mut ari, monster.id).await, 1.0);
     let received = kill(&server, &mut ari, monster.id).await;
@@ -2250,6 +2250,7 @@ async fn nobody_passes_up_experience_to_a_patron_below_their_level() {
     let monster = MonsterRecord {
         health: 5,
         experience: 100_000,
+        respawn: 60,
         ..dummy()
     };
     let server = server(std::slice::from_ref(&monster));

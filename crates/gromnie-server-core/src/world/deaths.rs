@@ -577,6 +577,7 @@ mod tests {
     async fn world(players: &[u32]) -> (Arc<World>, Vec<Presence>, u32) {
         let [mut drudge, ..] = temporary();
         drudge.idles.clear();
+        drudge.respawn = 60;
         let id = drudge.id;
         let world = Arc::new(World::new());
         world.load_npcs(&MemoryStore::new()).await.unwrap();

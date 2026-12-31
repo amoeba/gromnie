@@ -11,7 +11,9 @@
 //! motion tables. The breath was 37% of their attacks up close in the captures. With the
 //! client's tables, it's 39%.
 //!
-//! That they come back after a minute is for testing, as with the other monsters.
+//! They come back after 10 minutes. In a capture from Thistledown, the first of the two did that
+//! 600.1 seconds after its corpse appeared. The other one, which had died 15 seconds later, took
+//! 644.7, as retail only looked once a minute: see `monsters::temporary`. ACE World has 800 seconds.
 //!
 //! Their treasure is of type 453 and tier 1. ACE World has 451, which is of tier 2. In the 31
 //! corpses that players opened, 8 of 10 lockpicks were Plain, all 4 healing kits Handy and all 3
@@ -131,7 +133,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         z: 58.0,
         qw: 0.910204,
         qz: 0.41416,
-        respawn: 60,
+        respawn: 600,
         home_radius: 0.0,
         floor: 0,
         tiles: Vec::new(),
