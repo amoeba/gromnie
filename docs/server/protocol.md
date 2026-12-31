@@ -236,7 +236,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Vendors | Action | `VendorBuy`, `VendorSell` |
 | Vendors | Event | `VendorVendorInfo`, `CommunicationTransientString` |
 | Basic crafting | Action | `InventoryUseWithTargetEvent`, `CharacterConfirmationResponse` |
-| Basic crafting | Event | `CharacterConfirmationRequest` |
+| Basic crafting | Event | `CharacterConfirmationRequest`, `CharacterConfirmationDone` |
 | Salvaging | Action | `InventoryCreateTinkeringTool` |
 | Salvaging | Event | `InventorySalvageOperationsResultData` |
 | Tinkering | S2C | `QualitiesUpdateDataId` |

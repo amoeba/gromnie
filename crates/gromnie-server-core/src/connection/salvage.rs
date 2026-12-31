@@ -93,8 +93,10 @@ impl Connection {
     fn find_part(&self, inventory: &Inventory, id: u32) -> Option<Part> {
         let is_free = |item: &&Item| {
             let is_worn = item.worn_in().is_some();
+            // Only an operator can make several of one. They'd count as one, and all be gone.
+            let is_single = item.stack.amount == 1;
             // No pack is made of anything, but a wrong one could be in the store.
-            !is_worn && item.stack.capacity().is_none() && !self.is_traded(id)
+            !is_worn && is_single && item.stack.capacity().is_none() && !self.is_traded(id)
         };
         let item = inventory.carried(id).ok().filter(is_free)?;
         Part::of(&item.stack)

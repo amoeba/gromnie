@@ -647,7 +647,12 @@ async fn a_script_that_makes_no_sense_is_left_out() {
     let (test, mut ari) = ready(&npc).await;
     let hello = [(0.0, Told::Says(npc.id, "Hello.".into()))];
     test.hears(&mut ari, &npc, &hello).await;
-    assert!(ari.log().contains("UNUSABLE_EMOTES"), "{}", ari.log());
+    let bad = &npc.emotes[3];
+    let (id, category, step) = (npc.id, bad.category, bad.step);
+    let line = format!(
+        "UNUSABLE_EMOTES of 0x{id:08X}: category 7, item 0, quest \"\": bad row: category {category}, item 0, quest {QUEST:?}, step {step}"
+    );
+    assert!(ari.log().contains(&line), "{}", ari.log());
     assert_eq!(test.got().await, NOTHING);
 }
 

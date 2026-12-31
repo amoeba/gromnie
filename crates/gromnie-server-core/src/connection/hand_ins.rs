@@ -889,12 +889,13 @@ impl Connection {
         let npc = talk.npc.clone();
         let line = talk.lines.pop_front();
         let current = current.unwrap_or_else(|| talk.last.clone());
-        let (granted, at) = (talk.granted, talk.next_at);
+        // If the clock was set back, that can be long after now, and the turn would seem to be over.
+        let (granted, at) = (talk.granted, talk.next_at.min((self.now_fn)()));
         let is_turn = matches!(&line, Some(line) if matches!(line.news, News::Turn));
         let turn = self.presence.as_ref().filter(|_| is_turn);
         let turning_time = turn.map_or(0.0, |presence| presence.turn_npc(at, &npc));
         match talk.lines.front() {
-            Some(next) => talk.next_at += turning_time + next.delay,
+            Some(next) => talk.next_at = at + turning_time + next.delay,
             None => {
                 self.flow.talks.remove(index);
             }

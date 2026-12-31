@@ -5,7 +5,7 @@
 #[allow(dead_code, reason = "each test crate uses its own part")]
 mod common;
 
-use asheron_rs::enums::{Command, GameAction, GameEvent, S2CMessage, StanceMode};
+use asheron_rs::enums::{Command, EmoteCategory, GameAction, GameEvent, S2CMessage, StanceMode};
 use asheron_rs::gameevents::CommunicationHearDirectSpeech;
 use asheron_rs::messages::s2c::{ItemCreateObject, MovementSetObjectMovement};
 use asheron_rs::types::MovementData;
@@ -21,6 +21,7 @@ use gromnie_server_core::world::UPKEEP_INTERVAL;
 const FLINRALA: &str = "Flinrala Ryndmad";
 const RENALD: &str = "Shopkeeper Renald the Elder";
 const AXE: u32 = 5027;
+const USE: u32 = EmoteCategory::UseEmoteCategory as u32;
 const TOLD: u32 = GameEvent::CommunicationHearDirectSpeech as u32;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -542,6 +543,28 @@ async fn an_npc_that_is_still_busy_does_not_say_the_rest_at_once() {
     assert_eq!(seen(&bo.pushed()), []);
 }
 
+/// The turn begins when it's told, so what comes after it waits for its end.
+#[tokio::test]
+async fn an_npc_still_turns_all_the_way_after_the_clock_was_set_back() {
+    let mut flinrala = looking_away(FLINRALA);
+    flinrala.emotes.retain(|it| it.category == USE);
+    // She waits before she turns.
+    flinrala.emotes[0].delay = 60.0;
+    let (test, mut ari) = enter(vec![flinrala.clone()]).await;
+    assert_seen(
+        &after(&test, &mut ari, use_npc(&flinrala), 1000).await,
+        &[(0, Done)],
+    );
+    test.server.set_back(3600);
+    let heard = after(&test, &mut ari, loaded(), 4000).await;
+    let expected = [
+        (0, Turns(test.ari)),
+        (2094, Makes(Command::BowDeep)),
+        (3484, says("Greetings! Welcome to")),
+    ];
+    assert_seen(&heard, &expected);
+}
+
 /// It can still make a gesture.
 #[tokio::test]
 async fn a_vendor_without_a_greeting_does_not_turn() {
@@ -565,9 +588,14 @@ async fn a_vendor_whose_gestures_make_no_sense_still_greets_everyone() {
     ];
     for change in changes {
         let mut renald = looking_away(RENALD);
-        change(renald.emotes.last_mut().unwrap());
+        let bad = renald.emotes.last_mut().unwrap();
+        change(bad);
+        let line = format!(
+            "UNUSABLE_EMOTES of 0x{:08X}: category 2, item 0, quest \"\": bad row: category 2, item 0, quest \"\", step {}",
+            renald.id, bad.step
+        );
         let (test, mut ari) = enter(vec![renald.clone()]).await;
-        assert!(ari.log().contains("UNUSABLE_EMOTES"), "{}", ari.log());
+        assert!(ari.log().contains(&line), "{}", ari.log());
         for _ in 0..30 {
             let heard = after(&test, &mut ari, use_npc(&renald), 2200).await;
             assert_eq!(heard[..2], [(0, Done), (0, Shop)]);

@@ -611,7 +611,7 @@ After a question about a quest, `%tqt` in `text` stands for how long the player 
 until they can do it again, `%tqc` for how often they did it, and `%tqm` for its limit.
 
 If a step can't work, the server leaves out everything that leads to it and logs that
-(`UNUSABLE_EMOTES`). At most 20 steps can follow each other. A vendor can't do
+(`UNUSABLE_EMOTES`), with the first row that's wrong. At most 20 steps can follow each other. A vendor can't do
 anything but what category 2 has: the client never offers it items, and using it opens the shop. `quests` and
 `character_quests`, which a database from before can still have, aren't used anymore.
 

@@ -12,7 +12,7 @@ use super::fights::{Fight, MAX_WAITING, is_due};
 use super::player_deaths::Blow;
 use super::shots::Shot;
 use super::{Presence, State};
-use crate::bolts::{Ballistics, Bolt, Build, HUMAN, Path, Spread, path};
+use crate::bolts::{Bolt, Build, HUMAN, Path, Spread, path};
 use crate::combat::{NETHER, splatter};
 use crate::enchantments::Standing;
 use crate::items::{Definition, LAST_ITEM_ID};
@@ -139,13 +139,6 @@ impl Load {
             Self::Arrow(shot) => Missile::Arrow(shot.arrow.clone()),
         }
     }
-
-    fn ballistics(&self) -> Ballistics {
-        match self {
-            Self::Bolt(throw) => throw.bolt.flight,
-            Self::Arrow(shot) => shot.ballistics,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -202,7 +195,7 @@ impl State {
         let mut others = Vec::new();
         if let Load::Bolt(throw) = &load {
             for mut path in ways {
-                let met = self.first_met(by, &path, load.ballistics().gravity);
+                let met = self.first_met(by, &path, throw.bolt);
                 let target = met.map_or(NOBODY, |(id, _)| id);
                 path.lasts = met.map_or(path.lasts, |(_, time)| time);
                 let throw = Throw {
@@ -220,14 +213,17 @@ impl State {
 
     /// Whom a bolt meets first of those that `by` can harm, and after how many seconds. It flies
     /// through everyone else.
-    fn first_met(&self, by: u32, path: &Path, gravity: f64) -> Option<(u32, f64)> {
+    fn first_met(&self, by: u32, path: &Path, bolt: &Bolt) -> Option<(u32, f64)> {
+        let (gravity, size) = (bolt.flight.gravity, bolt.size());
         let players = self.sessions.iter();
         let players = players.map(|(id, it)| (*id, *it.body.position(), HUMAN));
         let monsters = self.monsters.all().map(|it| &it.monster);
         let monsters = monsters.map(|it| (it.id, it.position, Build::of(it)));
         let met = players.chain(monsters).filter_map(|(id, there, build)| {
             let is_near = path.start.can_see(&there, true);
-            let time = path.meets(&there, build, gravity).filter(|_| is_near)?;
+            let time = path
+                .meets(&there, build, gravity, size)
+                .filter(|_| is_near)?;
             self.may_attack(by, id).ok()?;
             Some((id, time))
         });
