@@ -33,6 +33,7 @@ impl Connection {
         let tinkering = found.map_err(|unfit| match unfit {
             Unfit::NoRecipe => Failure::NoRecipe,
             Unfit::Because(text) => Failure::Unfit(text),
+            Unfit::Several => Failure::Unsuited,
         })?;
         let chance = |level| tinkering.chance(level);
         let works = match self.decide(tinkering.skill, chance, is_confirmed).await? {

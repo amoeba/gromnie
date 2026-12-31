@@ -58,6 +58,8 @@ pub(crate) enum Unfit {
     NoRecipe,
     /// The player reads this. `TOO_MANY` was in the captures, and the others are from ACE World.
     Because(&'static str),
+    /// Only an operator can make several of one, and the others would be lost.
+    Several,
 }
 
 pub(crate) const TOO_MANY: &str = "The target item has been tinkered too many times already!";
@@ -102,6 +104,9 @@ fn plan(bag: &Stack, item: &Stack) -> Option<Result<Tinkering, Unfit>> {
     }
     if bag.uses().is_none_or(|(left, max)| left < max) {
         return Some(Err(Unfit::Because(NOT_FULL)));
+    }
+    if [bag, item].iter().any(|it| it.amount != 1) {
+        return Some(Err(Unfit::Several));
     }
     Some(Ok(Tinkering {
         skill: skills::info(skill as u32)?,

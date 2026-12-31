@@ -306,6 +306,20 @@ async fn only_some_armor_takes_dye() {
     assert_eq!(test.has().await, before);
 }
 
+/// Only an operator could make several of one, and the others would be lost.
+#[tokio::test]
+async fn nobody_loses_several_of_one() {
+    let several = NewItem {
+        amount: 3,
+        ..special(GIRTH, girth())
+    };
+    let (test, mut ari, ids) = dyer(400, &[pots(LAPYAN, 1), several]).await;
+    let before = (test.has().await, own(&test, ids[1]).await);
+    let refused = Told::Used(WeenieError::YouDoNotPassCraftingRequirements);
+    assert_eq!(told(&dye(&mut ari, ids[0], ids[1]).await), [refused]);
+    assert_eq!((test.has().await, own(&test, ids[1]).await), before);
+}
+
 #[tokio::test]
 async fn it_takes_cooking() {
     let store = MemoryStore::new();

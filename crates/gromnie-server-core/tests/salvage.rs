@@ -328,6 +328,21 @@ async fn worn_and_offered_items_stay() {
     assert_eq!(test.has().await, before);
 }
 
+/// Only an operator could make several of one. They would only count as one, and all be gone.
+#[tokio::test]
+async fn nobody_loses_several_of_one() {
+    let several = NewItem {
+        amount: 3,
+        ..girth(1_000, 4)
+    };
+    let items = [NewItem::new(UST, 1), several];
+    let (test, mut ari, ids) = workshop(140, &items).await;
+    let before = test.has().await;
+    let told = tell(&mut ari, salvage(ids[0], &ids[1..])).await;
+    assert_eq!(told, [Told::Salvaged(SALVAGING, vec![ids[1]], vec![])]);
+    assert_eq!(test.has().await, before);
+}
+
 #[tokio::test]
 async fn nothing_is_lost_if_it_cannot_be_stored() {
     let items = [NewItem::new(UST, 1), girth(1_000, 4)];

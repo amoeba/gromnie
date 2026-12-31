@@ -26,6 +26,7 @@ impl Connection {
         let dyeing = found.map_err(|reason| match reason {
             Undyeable::NoRecipe => Failure::NoRecipe,
             Undyeable::Because(text) => Failure::Unfit(text),
+            Undyeable::Several => Failure::Unsuited,
             Undyeable::NoLooks => {
                 let class = attempt.target.stack.class();
                 self.log(&format!(

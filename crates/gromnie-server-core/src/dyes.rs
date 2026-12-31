@@ -74,6 +74,8 @@ pub(crate) enum Undyeable {
     Because(&'static str),
     /// Nobody knows what it would look like, as the operator didn't import that.
     NoLooks,
+    /// Only an operator can make several of one, and the others would be lost.
+    Several,
 }
 
 /// `None` if the first isn't a pot of dye. `look` is the clothing file of the second.
@@ -98,6 +100,9 @@ fn plan(template: u32, item: &Stack, look: Option<&Clothing>) -> Result<Dyeing, 
     }
     if !is_dyeable(item.class()) {
         return Err(Undyeable::Because(NOT_DYEABLE));
+    }
+    if item.amount != 1 {
+        return Err(Undyeable::Several);
     }
     let color = |template| {
         // Icons of items go without their type.
