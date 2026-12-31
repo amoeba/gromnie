@@ -1,4 +1,5 @@
-//! How monsters fight back: they attack players who come close. How they get to them is in
+//! How monsters fight back: they attack players who come close. Most of it also works with a
+//! creature as the target, but `State::may_attack` doesn't allow that yet. How they get to them is in
 //! `chases`.
 //!
 //! Like the rest of a fight, all of this happens in `World::expire`, and there's
@@ -43,9 +44,9 @@ pub(super) enum Stage {
     /// It swings at this time, or runs after someone: the one whom it fought before, if
     /// it can.
     Waiting { until: f64, last: Option<u32> },
-    /// It's on its way to a player, or home.
+    /// It's on its way to a target, or home.
     Walking(Walk),
-    /// It turns to a player until then, and casts or shoots as it has planned.
+    /// It turns to its target until then, and casts or shoots as it has planned.
     Turning { target: u32, until: f64 },
     /// The hit lands at the first time, unless it did already, and the swing ends at
     /// the second one.
@@ -65,7 +66,7 @@ pub(super) enum Stage {
     },
     /// It puts an arrow on its bow until then.
     Reloading { until: f64, last: Option<u32> },
-    /// It aims at a player, and the arrow leaves the bow then.
+    /// It aims at its target, and the arrow leaves the bow then.
     Aiming { target: u32, until: f64 },
 }
 
@@ -241,7 +242,7 @@ impl State {
         self.monsters.get(id).is_some_and(|it| it.archer.is_some())
     }
 
-    /// Turn to the players who are near, if there are any to fight.
+    /// Turn to the foes who are near, if there are any to fight.
     fn look_around(&mut self, id: u32, now: f64) {
         if !self.is_archer(id) && !self.in_reach_of(id).is_empty() {
             self.wait(id, now + pause(), None);
@@ -266,7 +267,7 @@ impl State {
             Plan::Swing => pick(&self.in_reach_of(id), roll()).copied(),
             Plan::Shoot => self.pick_near(id, last, |_| true),
             Plan::Cast(spell) => {
-                self.pick_near(id, last, |player| self.is_in_range(id, player, &spell))
+                self.pick_near(id, last, |target| self.is_in_range(id, target, &spell))
             }
         };
         // Someone with a bow doesn't come any closer, so it shoots at whom its spell can't reach.
@@ -283,7 +284,7 @@ impl State {
         }
     }
 
-    /// Swing at a player, shoot at them or cast a spell at them, as the monster has planned.
+    /// Swing at a target, shoot at it or cast a spell at it, as the monster has planned.
     pub(super) fn attack(&mut self, id: u32, target: u32, at: f64) {
         let Some(living) = self.monsters.get(id) else {
             return;
@@ -296,11 +297,10 @@ impl State {
         }
     }
 
-    /// Turn to a player, if the monster needs to before it can do what it has planned. Returns
+    /// Turn to a target, if the monster needs to before it can do what it has planned. Returns
     /// whether it does.
     fn turns_to(&mut self, id: u32, target: u32, at: f64) -> bool {
-        let there = self.sessions.get(&target);
-        let there = there.map(|session| *session.body.position());
+        let there = self.place_of(target);
         let Some((living, there)) = self.monsters.get_mut(id).zip(there) else {
             return false;
         };
@@ -343,7 +343,7 @@ impl State {
         let last = last.filter(|last| self.chased(id, *last).is_some() && fits(*last));
         last.or_else(|| {
             let noticed = self.noticed_by(id).into_iter();
-            let near: Vec<u32> = noticed.filter(|player| fits(*player)).collect();
+            let near: Vec<u32> = noticed.filter(|target| fits(*target)).collect();
             pick(&near, roll()).copied()
         })
     }
@@ -373,10 +373,9 @@ impl State {
             .collect()
     }
 
-    /// Swing at a player.
+    /// Swing at a target.
     fn swing_at(&mut self, id: u32, target: u32, at: f64) {
-        let there = self.sessions.get(&target);
-        let there = there.map(|session| *session.body.position());
+        let there = self.place_of(target);
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -905,6 +904,68 @@ mod tests {
         let (evaded, most) = fight(30.0);
         assert!(evaded > 0);
         assert!(most < Some(10), "{most:?}");
+    }
+
+    /// Two monsters that don't fight each other yet: the second is this far north of the first,
+    /// which looks north.
+    async fn two_monsters(north: f32) -> (Arc<World>, [u32; 2]) {
+        let start = Position::HOLTBURG;
+        let [mut first, mut second, ..] = temporary();
+        for (monster, north) in [(&mut first, 0.0), (&mut second, north)] {
+            monster.idles.clear();
+            monster.cell = start.cell;
+            [monster.x, monster.y, monster.z] = start.origin;
+            monster.y += north;
+            (monster.qw, monster.qz) = (1.0, 0.0);
+        }
+        let ids = [first.id, second.id];
+        let store = MemoryStore::new().with_monsters(vec![first, second]);
+        let world = Arc::new(World::new());
+        world.load_npcs(&store).await.unwrap();
+        assert!(world.load_monsters(&store).await.unwrap().is_empty());
+        (world, ids)
+    }
+
+    #[tokio::test]
+    async fn a_monster_can_swing_at_a_creature() {
+        let (world, [first, second]) = two_monsters(-2.0).await;
+        let mut state = world.lock();
+        state.attack(first, second, 0.0);
+        let there = state.monsters.place(second).unwrap();
+        let living = state.monsters.get(first).unwrap();
+        assert!(living.monster.position.angle_to(&there) < 0.001);
+        assert!(living.cling.is_some());
+        let stage = living.stage.clone();
+        assert!(matches!(stage, Some(Stage::Swinging { target, .. }) if target == second));
+    }
+
+    /// For now, there's nothing that a monster may attack but players.
+    #[tokio::test]
+    async fn monsters_do_not_hurt_each_other() {
+        let (world, [first, second]) = two_monsters(1.0).await;
+        let _player = play(&world, 0.0, 1);
+        let mut state = world.lock();
+        let health = state.health_of(second);
+        assert!(!state.noticed_by(first).contains(&second));
+        assert!(!state.in_reach_of(first).contains(&second));
+        assert_eq!(state.chased(first, second), None);
+        let attack = state.monsters.get(first).unwrap().monster.attacks[0].clone();
+        for _ in 0..50 {
+            state.land_swing(first, second, &attack, 0.0);
+        }
+        assert_eq!(state.health_of(second), health);
+    }
+
+    #[tokio::test]
+    async fn how_wide_a_target_is_depends_on_what_it_is() {
+        let (world, [first, _]) = two_monsters(1.0).await;
+        let _player = play(&world, 0.0, 1);
+        let state = world.lock();
+        let radius = |id: u32| state.whereabouts(id).unwrap().radius;
+        let own = state.monsters.get(first).unwrap().monster.legs.radius;
+        assert_eq!([radius(1), radius(first)], [0.6788, own]);
+        assert_ne!(own, 0.6788);
+        assert!(state.whereabouts(2).is_none());
     }
 
     /// With strength 155, it does 2.1 times what its fist does, and twice that if it's critical.

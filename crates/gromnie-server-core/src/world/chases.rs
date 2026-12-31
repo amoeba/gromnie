@@ -320,7 +320,7 @@ impl State {
         let next = last.or_else(|| {
             let noticed = self.noticed_by(id).into_iter();
             let near: Vec<_> = noticed
-                .filter_map(|player| Some((player, self.chased(id, player)?)))
+                .filter_map(|target| Some((target, self.chased(id, target)?)))
                 .collect();
             pick(&near, roll()).copied()
         });

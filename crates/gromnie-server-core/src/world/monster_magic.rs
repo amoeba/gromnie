@@ -97,20 +97,19 @@ impl Living {
 }
 
 impl State {
-    /// Whether the player is close enough for this spell of the monster.
+    /// Whether the target is close enough for this spell of the monster.
     pub(super) fn is_in_range(&self, id: u32, target: u32, spell: &KnownSpell) -> bool {
         let monster = self.monsters.living(id);
-        let session = self.sessions.get(&target);
-        monster.zip(session).is_some_and(|(monster, session)| {
+        let there = self.place_of(target);
+        monster.zip(there).is_some_and(|(monster, there)| {
             let range = spell.spell.reach(monster.war_magic);
-            let there = session.body.position();
-            monster.position.is_in_range(there, range)
+            monster.position.is_in_range(&there, range)
         })
     }
 
-    /// Begin to cast a spell at a player.
+    /// Begin to cast a spell at a target.
     pub(super) fn cast_at(&mut self, id: u32, target: u32, spell: Arc<KnownSpell>, at: f64) {
-        let there = self.sessions.get(&target).map(|it| *it.body.position());
+        let there = self.place_of(target);
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -130,7 +129,7 @@ impl State {
         self.show_fight(&here, None, &Fight::Casts { monster: id, state });
     }
 
-    /// The spell works, and the monster stands again. Nothing happens if the player died or
+    /// The spell works, and the monster stands again. Nothing happens if the target died or
     /// left.
     pub(super) fn throw_at(&mut self, id: u32, target: u32, spell: &KnownSpell, now: f64) {
         if let Some(living) = self.monsters.get_mut(id) {
@@ -169,8 +168,8 @@ impl State {
         }
     }
 
-    /// The monster takes stamina from a player, but only as much as it can use. The player also
-    /// sees and reads about it if that's nothing, as in the captures.
+    /// The monster takes stamina from a target, but only as much as it can use. Players also
+    /// see and read about it if that's nothing, as in the captures.
     fn drain(&mut self, now: f64, id: u32, target: u32, spell: &SpellRecord) {
         let monster = self.monsters.living(id);
         let monster = monster.map(|it| (it.name.clone(), it.war_magic));
@@ -190,14 +189,18 @@ impl State {
         // What someone who logs off has is stored already.
         let session = self.sessions.get(&target);
         let session = session.filter(|it| it.leaves_at.is_none());
-        let points = session.map_or(0, |it| it.details.traits.vitals[STAMINA]);
+        let points = session.map(|it| it.details.traits.vitals[STAMINA]);
+        let points = points.or_else(|| self.monsters.get(target).map(|it| it.stamina));
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
         let missing = living.monster.max_stamina.saturating_sub(living.stamina);
-        let [lost, gained] = spell.moved(points, missing);
+        let [lost, gained] = spell.moved(points.unwrap_or(0), missing);
         living.stamina += gained;
         self.tire(now, target, lost);
+        if let Some(living) = self.monsters.get_mut(target) {
+            living.tire(lost);
+        }
         let seen = effect(target, spell.script as i32, spell.intensity());
         self.show_fight(&hit.place, None, &seen);
         // Also the two spaces are from the captures.
@@ -534,6 +537,65 @@ mod tests {
             let text = format!("You {lost} due to Mud Golem casting Drain Stamina Other I on you");
             assert_eq!(told, Some(text));
         }
+    }
+
+    /// A golem, and a drudge this far away from it.
+    async fn golem_and_drudge(away: f32) -> (Arc<World>, u32) {
+        let [mut drudge, _, mut golem, ..] = temporary();
+        let id = drudge.id;
+        let start = Position::HOLTBURG;
+        for (monster, east) in [(&mut golem, 0.0), (&mut drudge, away)] {
+            monster.idles.clear();
+            monster.cell = start.cell;
+            [monster.x, monster.y, monster.z] = start.origin;
+            monster.x += east;
+        }
+        golem.war_magic = 1000;
+        let store = MemoryStore::new().with_monsters(vec![golem, drudge]);
+        let world = Arc::new(World::new());
+        world.load_npcs(&store).await.unwrap();
+        assert!(world.load_monsters(&store).await.unwrap().is_empty());
+        (world, id)
+    }
+
+    #[tokio::test]
+    async fn a_golem_can_cast_at_a_creature() {
+        for (away, is_in_range) in [(10.0, true), (100.0, false)] {
+            let (world, drudge) = golem_and_drudge(away).await;
+            let mut state = world.lock();
+            let living = state.monsters.get_mut(golem_id()).unwrap();
+            let spell = living.spells[0].clone();
+            assert_eq!(state.is_in_range(golem_id(), drudge, &spell), is_in_range);
+            // It turns first.
+            let living = state.monsters.get_mut(golem_id()).unwrap();
+            living.plan = Some(Plan::Cast(spell.clone()));
+            let here = living.monster.position.heading_to(270.0);
+            Arc::make_mut(&mut living.monster).position = here;
+            state.attack(golem_id(), drudge, 0.0);
+            let stage = |state: &State| state.monsters.get(golem_id()).unwrap().stage.clone();
+            let turning = stage(&state);
+            assert!(matches!(turning, Some(Stage::Turning { target, .. }) if target == drudge));
+            state.cast_at(golem_id(), drudge, spell, 1.0);
+            let casting = stage(&state);
+            assert!(matches!(casting, Some(Stage::Casting { target, .. }) if target == drudge));
+            let there = state.monsters.place(drudge).unwrap();
+            let here = state.monsters.place(golem_id()).unwrap();
+            assert!(here.angle_to(&there) < 0.001);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_golem_drains_stamina_from_a_creature() {
+        let mut spells = crate::spells::temporary().into_iter();
+        let drain = spells.find(|it| it.id == 1249).unwrap();
+        let (world, drudge) = golem_and_drudge(5.0).await;
+        let mut state = world.lock();
+        state.monsters.get_mut(golem_id()).unwrap().stamina = 0;
+        state.monsters.get_mut(drudge).unwrap().stamina = 200;
+        state.drain(0.1, golem_id(), drudge, &drain);
+        // As from a player with as much
+        let stamina = |id: u32| state.monsters.get(id).unwrap().stamina;
+        assert_eq!([stamina(golem_id()), stamina(drudge)], [40, 180]);
     }
 
     /// What they have is stored already.
