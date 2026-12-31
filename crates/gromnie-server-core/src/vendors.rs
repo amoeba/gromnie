@@ -14,7 +14,7 @@ use asheron_rs::enums::ItemType;
 use serde::Deserialize;
 
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
-use crate::items::deals::Terms;
+use crate::items::deals::{PYREAL, Terms};
 use crate::items::definitions::{ARMOR_TAILORING_KIT, HENNACIN_DYE_POT, LAPYAN_DYE_POT};
 use crate::items::{Definition, TRADE_NOTE};
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
@@ -44,7 +44,8 @@ pub struct ShopRecord {
     pub buy_rate: f32,
     /// How much of an item's value players pay: at least 1.
     pub sell_rate: f32,
-    /// The class of what players pay with. 0 is pyreals. Whatever it is, the vendor pays in pyreals.
+    /// The class of what players pay with, which can't be packs. 0 is pyreals. Whatever it is, the
+    /// vendor pays in pyreals.
     pub currency: u32,
     /// The classes of what it sells, in order.
     pub goods: Vec<u32>,
@@ -91,23 +92,30 @@ impl Default for GoodsIds {
 }
 
 impl ShopRecord {
-    /// `None` if the rates are impossible. Also returns the classes of goods that
-    /// are left out, as they have no definition.
+    /// Fails with the reason, for the log, if the rates or the currency are impossible. Also returns
+    /// the classes of goods that are left out, as they have no definition.
     pub(crate) fn shop(
         self,
         definitions: &HashMap<u32, Arc<Definition>>,
         ids: &mut GoodsIds,
-    ) -> Option<(Shop, Vec<u32>)> {
+    ) -> Result<(Shop, Vec<u32>), String> {
         let is_possible =
             (0.0..=1.0).contains(&self.buy_rate) && (1.0..=MAX_RATE).contains(&self.sell_rate);
         if !is_possible {
-            return None;
+            return Err("its rates are impossible".into());
         }
-        // Without its definition, the client couldn't say what things cost, and they shouldn't cost
-        // pyreals instead.
         let currency = match self.currency {
-            0 => None,
-            class => Some(definitions.get(&class)?.clone()),
+            0 | PYREAL => None,
+            // Without its definition, the client couldn't say what things cost, and they shouldn't
+            // cost pyreals instead.
+            class => match definitions.get(&class) {
+                None => return Err(format!("there's no item {class} to pay with")),
+                // They could have something in them.
+                Some(pack) if pack.items_capacity.is_some() => {
+                    return Err(format!("nobody can pay with a pack, such as {class}"));
+                }
+                Some(currency) => Some(currency.clone()),
+            },
         };
         let mut goods = Vec::new();
         let mut unknown = Vec::new();
@@ -128,7 +136,7 @@ impl ShopRecord {
             currency,
             goods,
         };
-        Some((shop, unknown))
+        Ok((shop, unknown))
     }
 }
 

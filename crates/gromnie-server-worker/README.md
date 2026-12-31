@@ -532,7 +532,7 @@ An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
 can't be less than 1. So nobody can make money by selling what they just bought.
 `currency` is the class of what players pay with, such as 20630 for Trade Notes (250,000), or 0 for pyreals. Each one
-counts as 1, whatever its value. For what it buys, the vendor pays in pyreals all the same.
+counts as 1, whatever its value or state, and it can't be a kind of pack. For what it buys, the vendor pays in pyreals all the same.
 Trade notes, whose `kind` is 262144, ignore both, and `max_value`: every vendor sells them for 1.15 times
 their value, and those that buy that `kind` pay all of it.
 If the item's `kind` in `item_definitions` is 1048576, with no other bit set, it's a service: the vendor casts its `spell` on

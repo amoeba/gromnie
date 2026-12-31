@@ -533,6 +533,7 @@ be used yet: [tailoring](#in-but-not-built-yet) comes next.
 - **The price** is the item's value times the vendor's rate, as with others, but in notes: the value of a note
   doesn't count. A kit is worth 1 and his rate is 1.
 - **The window** says what he takes, and how many the player has. The notes can be in any pack, but not in a trade.
+  If a vendor takes something that players can wear or hold, what they wear or hold doesn't count, as in ACE.
 - **After a purchase,** the window has the number from before it, as in 13 of 13 captured purchases. The client takes the
   price off itself, until the player chooses a tab. The coins stay as they are, and the player hears nothing about them.
   After several purchases, the client's text can say one note too many until the player selects something, as it's
@@ -551,7 +552,8 @@ such lines are undecided for all vendors. **Not in captures:** a refused purchas
 and what other vendors do.
 
 **For operators:** `currency` in `npc_vendors` is the class of what a vendor takes, or 0 for pyreals. If there's no such
-item, the vendor has no shop, and the log says why. A vendor that buys things still pays in pyreals.
+item, or it's a pack, the vendor has no shop, and the log says why. Any item of that class pays as one, also if it's used,
+attuned, tinkered or inscribed. A vendor that buys things still pays in pyreals.
 
 ### What players sold to vendors
 

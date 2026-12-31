@@ -221,13 +221,15 @@ impl World {
                 };
                 if let Some(shop) = shop {
                     match shop.shop(&definitions, &mut ids) {
-                        Some((shop, unknown)) => {
+                        Ok((shop, unknown)) => {
                             npc.shop = Some(shop);
                             if !unknown.is_empty() {
                                 problems.push(format!("UNKNOWN_GOODS of 0x{id:08X}: {unknown:?}"));
                             }
                         }
-                        None => problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}")),
+                        Err(why) => {
+                            problems.push(format!("UNUSABLE_SHOP of 0x{id:08X}: {why}"));
+                        }
                     }
                 }
                 let mut lost_welcome = None;

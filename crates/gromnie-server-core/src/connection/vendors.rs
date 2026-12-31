@@ -127,7 +127,6 @@ fn describe_shop(vendor: u32, shop: &Shop, held: u32, resold: &[Ware]) -> Vendor
     let resold = resold.iter().map(|ware| resold_profile(ware, vendor));
     let goods: Vec<_> = goods.chain(resold).collect();
     let currency = shop.currency.as_ref();
-    let currency_name = currency.map(|it| it.plural.as_ref().unwrap_or(&it.name));
     VendorVendorInfo {
         object_id: ObjectId(vendor),
         profile: VendorProfile {
@@ -141,7 +140,7 @@ fn describe_shop(vendor: u32, shop: &Shop, held: u32, resold: &[Ware]) -> Vendor
             // All of them are empty for pyreals.
             currency_id: currency.map_or(0, |it| it.class),
             currency_amount: held,
-            currency_name: currency_name.cloned().unwrap_or_default(),
+            currency_name: currency.map_or(String::new(), |it| it.plural()),
         },
         items: PackableList {
             count: goods.len() as u32,
@@ -166,13 +165,13 @@ impl Connection {
     }
 
     /// How much there is among these items of what the vendor takes instead of pyreals, without what
-    /// the player is about to trade away.
+    /// the player is about to trade away. It's what `Inventory::buy_with` can use.
     fn held(&self, shop: &Shop, items: &[Item]) -> u32 {
         let Some(currency) = &shop.currency else {
             return 0;
         };
         let items = items.iter().filter(|item| {
-            item.stack.class() == currency.class && item.is_carried() && !self.is_traded(item.id)
+            item.stack.class() == currency.class && item.is_in_pack() && !self.is_traded(item.id)
         });
         items.map(|item| u32::from(item.stack.amount)).sum()
     }

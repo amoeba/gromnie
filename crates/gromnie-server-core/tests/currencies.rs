@@ -230,31 +230,83 @@ async fn the_window_counts_what_is_left_after_a_sale() {
     assert_eq!(amount_of(&test, PYREAL).await, 100 + 500_000);
 }
 
-/// A pack can't be paid with while there's something in it.
-#[tokio::test]
-async fn nobody_pays_with_a_pack_that_is_not_empty() {
+/// Ianto, but he takes this class, and Ari with this many of it, each as a stack of its own.
+async fn taking(currency: u32, amounts: &[u32]) -> (Test, Vec<u32>) {
     let mut vendor = ianto();
-    vendor.shop.as_mut().unwrap().currency = SACK;
+    vendor.shop.as_mut().unwrap().currency = currency;
     let test = customer(vec![vendor]).await;
-    let sack = test.give(SACK, 1).await;
-    let apples = test.give(APPLE, 1).await;
-    let mut ari = test.play().await;
-    ari.send(put(apples, sack, 0)).await;
-    let reason = refused(&test, &mut ari, buy_kits(1)).await;
-    assert_eq!(reason, "You can't buy that.");
-    ari.send(put(apples, test.ari, 0)).await;
-    traded(&mut ari, buy_kits(1)).await;
-    assert_eq!(amount_of(&test, SACK).await, 0);
+    let mut ids = Vec::new();
+    for amount in amounts {
+        ids.push(test.give(currency, *amount).await);
+    }
+    (test, ids)
 }
 
-/// Otherwise it would sell its things for pyreals, or the client couldn't say what they cost.
+/// Otherwise it would sell its things for pyreals, or the client couldn't say what they cost. Packs
+/// could have something in them.
 #[tokio::test]
-async fn a_shop_with_an_unknown_currency_does_not_open() {
-    let mut vendor = ianto();
-    vendor.shop.as_mut().unwrap().currency = 999_999;
-    let test = customer(vec![vendor]).await;
+async fn a_shop_with_an_unusable_currency_does_not_open() {
+    for (currency, why) in [
+        (999_999, "there's no item 999999 to pay with"),
+        (SACK, "nobody can pay with a pack, such as 166"),
+    ] {
+        let (test, _) = taking(currency, &[]).await;
+        let mut ari = test.play().await;
+        let received = open(&mut ari).await;
+        assert_eq!(events(&received, SHOP).len(), 0);
+        let expected = format!("UNUSABLE_SHOP of 0x7A9B407D: {why}");
+        assert!(ari.log().contains(&expected), "{}", ari.log());
+    }
+}
+
+/// As the server calls several of anything else that has no plural of its own.
+#[tokio::test]
+async fn a_currency_without_a_plural_gets_one() {
+    let (test, _) = taking(KIT, &[2]).await;
     let mut ari = test.play().await;
-    let received = open(&mut ari).await;
-    assert_eq!(events(&received, SHOP).len(), 0);
-    assert!(ari.log().contains("UNUSABLE_SHOP"), "{}", ari.log());
+    let profile = window(&open(&mut ari).await).profile;
+    assert_eq!(profile.currency_name, "Armor Tailoring Kits");
+    assert_eq!(profile.currency_amount, 2);
+}
+
+#[tokio::test]
+async fn pyreals_as_the_currency_are_as_without_one() {
+    let (test, _) = taking(PYREAL, &[]).await;
+    let mut ari = test.play().await;
+    let profile = window(&open(&mut ari).await).profile;
+    assert_eq!((profile.currency_id, profile.currency_amount), (0, 0));
+    assert_eq!(profile.currency_name, "");
+    let news = traded(&mut ari, buy_kits(3)).await;
+    assert!(news.contains(&Told::Coins(97)), "{news:?}");
+    let reason = refused(&test, &mut ari, buy_kits(98)).await;
+    assert_eq!(reason, "You don't have enough pyreals.");
+}
+
+/// As in ACE. Nobody loses the shirt that they wear.
+#[tokio::test]
+async fn what_someone_wears_does_not_pay() {
+    let (test, ids) = taking(SHIRT, &[1, 1]).await;
+    let mut ari = test.play().await;
+    ari.send(wear(ids[0], shirt())).await;
+    assert_eq!(shown(&open(&mut ari).await), 1);
+    assert_eq!(refused(&test, &mut ari, buy_kits(2)).await, TOO_FEW);
+    let news = traded(&mut ari, buy_kits(1)).await;
+    assert!(news.contains(&Told::Gone(ids[1])), "{news:?}");
+    assert_eq!(amount_of(&test, SHIRT).await, 1);
+    assert_eq!(shown(&open(&mut ari).await), 0);
+}
+
+/// Three apples cost 21, and come from the same vendor who takes them.
+#[tokio::test]
+async fn a_vendor_can_sell_what_it_takes() {
+    let mut vendor = ianto();
+    let shop = vendor.shop.as_mut().unwrap();
+    (shop.currency, shop.goods) = (APPLE, vec![APPLE]);
+    let test = customer(vec![vendor]).await;
+    test.give(APPLE, 25).await;
+    let mut ari = test.play().await;
+    // With the five that Ari has anyway
+    assert_eq!(shown(&ari.send(buy_kits(3)).await), 30);
+    assert_eq!(amount_of(&test, APPLE).await, 30 - 21 + 3);
+    assert_eq!(shown(&open(&mut ari).await), 12);
 }

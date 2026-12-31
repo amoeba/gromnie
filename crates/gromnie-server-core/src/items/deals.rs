@@ -318,6 +318,7 @@ impl Inventory {
     /// was gone.
     ///
     /// It's paid with things of the class `currency`, each of which counts as one, whatever its value.
+    /// As in ACE (`GetNumInventoryItemsOfWCID` in `Container.cs`), what the player wears doesn't pay.
     pub fn buy_with(
         &self,
         currency: u32,
@@ -365,8 +366,8 @@ impl Inventory {
             .collect();
         let new = new_stacks(&goods)?.into_iter().map(new_item);
         let given = new.chain(parted.given).collect();
-        let paid = self.take_class(currency, total, |_| true)?;
-        self.has_nothing_in(&paid)?;
+        let in_pack = |id| self.items.iter().any(|it| it.id == id && it.is_in_pack());
+        let paid = self.take_class(currency, total, in_pack)?;
         self.exchange_items(paid, given, parted.left)
     }
 
@@ -518,7 +519,11 @@ impl Inventory {
                 }
             }
         }
-        self.has_nothing_in(&taken)?;
+        // Also what nobody sees now
+        let is_gone = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
+        if self.records.iter().any(|it| is_gone(it.container)) {
+            return Err(NoDeal::NotEmpty);
+        }
         self.exchange_stacks(taken, gifts.to_vec())
     }
 
@@ -752,7 +757,11 @@ impl Inventory {
             }
             taken.extend(self.take_class(*class, *amount, |id| offered.contains(&id))?);
         }
-        self.has_nothing_in(&taken)?;
+        // Also what nobody sees now
+        let is_used_up = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
+        if self.records.iter().any(|it| is_used_up(it.container)) {
+            return Err(NoDeal::NotEmpty);
+        }
         self.exchange(taken, &[])
     }
 
@@ -805,16 +814,6 @@ impl Inventory {
             return Err(NoDeal::BadRequest);
         }
         Ok((self.spend(offered, &[(class, amount)])?, amount))
-    }
-
-    /// It's `NotEmpty` if one of these is a pack that would be gone with something in it, also if
-    /// that's something that nobody sees now.
-    fn has_nothing_in(&self, taken: &[Item]) -> Result<(), NoDeal> {
-        let is_gone = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
-        match self.records.iter().any(|it| is_gone(it.container)) {
-            true => Err(NoDeal::NotEmpty),
-            false => Ok(()),
-        }
     }
 
     /// The items of a class that the player can pay with, if their IDs may be used.
