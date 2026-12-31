@@ -146,10 +146,8 @@ impl State {
             self.monsters.all_mut().for_each(Living::settle);
             return;
         }
-        let players = self.sessions.iter();
-        let players = players.map(|(id, it)| Whereabouts::of(*id, &it.body));
-        let players: Vec<Whereabouts> = players.collect();
-        let busy = self.monsters.in_a_fight_or_near(&players);
+        let foes: Vec<Whereabouts> = self.foes().collect();
+        let busy = self.monsters.in_a_fight_or_near(&foes);
         for id in busy {
             self.go_on_with_monster(id, now);
         }
@@ -364,16 +362,14 @@ impl State {
         }
     }
 
-    /// The players whom this monster can attack from where it stands.
+    /// The foes whom this monster can attack from where it stands.
     pub(super) fn in_reach_of(&self, id: u32) -> Vec<u32> {
         let living = self.monsters.get(id).filter(|it| it.is_alive());
         let Some(living) = living else {
             return Vec::new();
         };
-        let sessions = self.sessions.iter();
-        let near = sessions.filter(|(id, it)| living.reaches(&Whereabouts::of(**id, &it.body)));
-        let near = near.map(|(player, _)| *player);
-        near.filter(|player| self.may_attack(id, *player).is_ok())
+        let near = self.foes().filter(|it| living.reaches(it)).map(|it| it.id);
+        near.filter(|target| self.may_attack(id, *target).is_ok())
             .collect()
     }
 

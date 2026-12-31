@@ -23,7 +23,7 @@ use super::fights::{Fight, is_due};
 use super::foes::Stage;
 use super::monsters::Living;
 use crate::combat::pick;
-use crate::monsters::Legs;
+use crate::monsters::{Legs, Monster};
 use crate::movement::{Body, Position, Snapshot};
 
 /// How often clients hear where a monster is while it's on its way, in seconds. It's what
@@ -37,7 +37,7 @@ pub(super) const GETTING_READY: f64 = 1.3;
 pub(crate) const WALKING_RANGE: f32 = 15.0;
 /// How wide a player is from the middle, in meters. It's from the setups of humans in
 /// client_portal.dat.
-pub(super) const PLAYER_RADIUS: f64 = 0.6788;
+const PLAYER_RADIUS: f64 = 0.6788;
 /// Positions are rounded, so a monster can be this far away from where it stops, in meters.
 const ROUNDING: f64 = 0.01;
 /// How much space a monster leaves to the point that it strolls toward, in meters. It's
@@ -67,8 +67,8 @@ const SHORT_WAYS: [f64; 2] = [0.36, 0.95];
 /// Where a monster goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Course {
-    /// To a player, who was `at` this place when it began, until there's only so much space
-    /// between them.
+    /// To a player or a creature, who was `at` this place when it began, until there's only so
+    /// much space between them.
     After {
         target: u32,
         at: Position,
@@ -104,7 +104,7 @@ impl Course {
 #[derive(Clone, Debug)]
 pub(super) struct Walk {
     pub(super) course: Course,
-    /// Where it runs to now: a player can move.
+    /// Where it runs to now: whoever it runs after can move.
     to: Position,
     /// In m/s
     speed: f64,
@@ -113,7 +113,8 @@ pub(super) struct Walk {
     moved_at: f64,
     /// When clients heard where it is.
     told_at: f64,
-    /// How far from the point a stroll ends, in meters.
+    /// How far from there it stops, in meters, from the middle of it to the middle of whoever it
+    /// runs after.
     space: f64,
     /// How long it takes to stop after a stroll, in seconds.
     stops_for: f64,
@@ -129,20 +130,32 @@ pub(crate) struct Bearing {
     pub(crate) course: Option<Course>,
 }
 
-/// Where a player is.
+/// Where someone is whom a monster can fight: a player or a creature.
 pub(super) struct Whereabouts {
-    player: u32,
-    position: Position,
+    pub(super) id: u32,
+    pub(super) position: Position,
     /// The same, or where they jumped.
     footing: Position,
+    /// How wide they are from the middle, in meters.
+    pub(super) radius: f64,
 }
 
 impl Whereabouts {
-    pub(super) fn of(player: u32, body: &Body) -> Self {
+    fn of_player(id: u32, body: &Body) -> Self {
         Self {
-            player,
+            id,
             position: *body.position(),
             footing: body.footing(),
+            radius: PLAYER_RADIUS,
+        }
+    }
+
+    fn of_creature(monster: &Monster) -> Self {
+        Self {
+            id: monster.id,
+            position: monster.position,
+            footing: monster.position,
+            radius: monster.legs.radius,
         }
     }
 }
@@ -176,10 +189,10 @@ impl Living {
         matches!(&self.stage, Some(Stage::Walking(walk)) if matches!(walk.course, Course::Home(_)))
     }
 
-    /// Whether it would fight this player at all.
-    pub(super) fn may_fight(&self, player: u32) -> bool {
+    /// Whether it would fight this target at all.
+    pub(super) fn may_fight(&self, target: u32) -> bool {
         let attacks = !self.monster.attacks.is_empty() || self.archer.is_some();
-        attacks && (!self.monster.is_peaceful || self.provoked_by.contains(&player))
+        attacks && (!self.monster.is_peaceful || self.provoked_by.contains(&target))
     }
 
     /// Whether it may go to this place.
@@ -199,32 +212,28 @@ impl Living {
         }
     }
 
-    /// Whether it can hit this player from where it stands. In a dungeon, there can be a wall
+    /// Whether it can hit this target from where it stands. In a dungeon, there can be a wall
     /// between it and those who aren't on its floor. It only fights them if they attacked it.
-    pub(super) fn reaches(&self, player: &Whereabouts) -> bool {
-        let Whereabouts {
-            player,
-            position,
-            footing,
-        } = player;
+    pub(super) fn reaches(&self, target: &Whereabouts) -> bool {
         let is_open = match &self.monster.floor {
-            Some(floor) => floor.has(footing) || self.provoked_by.contains(player),
+            Some(floor) => floor.has(&target.footing) || self.provoked_by.contains(&target.id),
             None => true,
         };
-        is_open && self.may_fight(*player) && self.monster.position.can_strike(position)
+        let here = &self.monster.position;
+        is_open && self.may_fight(target.id) && here.can_strike(&target.position)
     }
 
-    /// Whether it can hit this player from where it stands, or sees them and can run to them.
-    fn notices(&self, player: &Whereabouts) -> bool {
-        let there = &player.footing;
+    /// Whether it can hit this target from where it stands, or sees it and can run to it.
+    fn notices(&self, target: &Whereabouts) -> bool {
+        let there = &target.footing;
         let awareness = self.monster.legs.awareness;
         let sees = self.monster.position.is_in_range(there, awareness) && self.may_go_to(there);
-        self.reaches(player) || sees && self.may_fight(player.player)
+        self.reaches(target) || sees && self.may_fight(target.id)
     }
 
-    /// Whether it's worth a look at what it could do, with players at these places.
-    pub(super) fn is_busy(&self, players: &[Whereabouts]) -> bool {
-        self.is_alive() && (self.stage.is_some() || players.iter().any(|it| self.notices(it)))
+    /// Whether it's worth a look at what it could do, with these foes.
+    pub(super) fn is_busy(&self, foes: &[Whereabouts]) -> bool {
+        self.is_alive() && (self.stage.is_some() || foes.iter().any(|it| self.notices(it)))
     }
 
     /// Be back at home right away, and calm.
@@ -267,24 +276,35 @@ impl Living {
 }
 
 impl State {
-    /// Where a player stands whom this monster could run to.
+    /// Everyone whom monsters fight. TODO: Also pets.
+    pub(super) fn foes(&self) -> impl Iterator<Item = Whereabouts> {
+        let players = self.sessions.iter();
+        players.map(|(id, it)| Whereabouts::of_player(*id, &it.body))
+    }
+
+    /// Where a player or a living creature is.
+    pub(super) fn whereabouts(&self, id: u32) -> Option<Whereabouts> {
+        let player = self.sessions.get(&id);
+        let player = player.map(|it| Whereabouts::of_player(id, &it.body));
+        player.or_else(|| self.monsters.living(id).map(Whereabouts::of_creature))
+    }
+
+    /// Where a target stands that this monster could run to.
     pub(super) fn chased(&self, id: u32, target: u32) -> Option<Position> {
         self.may_attack(id, target).ok()?;
-        let there = self.sessions.get(&target)?.body.footing();
+        let there = self.whereabouts(target)?.footing;
         let living = self.monsters.get(id)?;
         let is_possible = living.may_fight(target) && living.may_go_to(&there);
         is_possible.then_some(there)
     }
 
-    /// The players whom this monster notices.
+    /// The foes whom this monster notices.
     pub(super) fn noticed_by(&self, id: u32) -> Vec<u32> {
         let Some(living) = self.monsters.get(id) else {
             return Vec::new();
         };
-        let sessions = self.sessions.iter();
-        let near = sessions.filter(|(id, it)| living.notices(&Whereabouts::of(**id, &it.body)));
-        let near = near.map(|(player, _)| *player);
-        near.filter(|player| self.may_attack(id, *player).is_ok())
+        let near = self.foes().filter(|it| living.notices(it)).map(|it| it.id);
+        near.filter(|target| self.may_attack(id, *target).is_ok())
             .collect()
     }
 
@@ -385,8 +405,7 @@ impl State {
         if let Some(Stage::Walking(walk)) = &living.stage
             && walk.ends_at.is_none()
         {
-            let space = if goes_home { 0.0 } else { walk.space };
-            let there = walk.to;
+            let (there, space) = (walk.to, walk.space);
             living.walk_on(&there, space, now);
         }
         if goes_home {
@@ -432,6 +451,10 @@ impl State {
     }
 
     fn set_out(&mut self, id: u32, course: Course, to: &Position, speed: f64, now: f64) {
+        let target = match course {
+            Course::After { target, .. } => self.whereabouts(target),
+            _ => None,
+        };
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -452,9 +475,15 @@ impl State {
         } else {
             0.0
         };
-        if matches!(course, Course::After { .. }) {
-            living.has_run = true;
-        }
+        let space = match course {
+            Course::After { stops_at, .. } => {
+                living.has_run = true;
+                let radius = target.map_or(PLAYER_RADIUS, |it| it.radius);
+                f64::from(stops_at) + living.monster.legs.radius + radius
+            }
+            Course::Home(_) => 0.0,
+            Course::Stroll(_) | Course::Crossing { .. } => left - way,
+        };
         living.goes_to(before.facing(to));
         living.stage = Some(Stage::Walking(Walk {
             course,
@@ -462,7 +491,7 @@ impl State {
             speed,
             moved_at: now + turning,
             told_at: now,
-            space: left - way,
+            space,
             stops_for: if way > 0.0 { STOPPING } else { 0.0 },
             ends_at: None,
         }));
@@ -497,7 +526,7 @@ impl State {
         }
     }
 
-    /// Go on with the way to a player or home, or with a stroll.
+    /// Go on with the way to a target or home, or with a stroll.
     pub(super) fn go_on_walking(&mut self, id: u32, now: f64) {
         let Some(living) = self.monsters.get(id) else {
             return;
@@ -505,16 +534,10 @@ impl State {
         let Some(Stage::Walking(walk)) = &living.stage else {
             return;
         };
-        let (legs, course) = (living.monster.legs, walk.course);
-        let (to, space) = match course {
-            Course::After {
-                target, stops_at, ..
-            } => {
-                let space = f64::from(stops_at) + legs.radius + PLAYER_RADIUS;
-                (self.chased(id, target), space)
-            }
-            Course::Home(home) => (Some(home), 0.0),
-            Course::Stroll(to) | Course::Crossing { to, .. } => (Some(to), walk.space),
+        let (course, space) = (walk.course, walk.space);
+        let to = match course {
+            Course::After { target, .. } => self.chased(id, target),
+            Course::Home(to) | Course::Stroll(to) | Course::Crossing { to, .. } => Some(to),
         };
         let strolls = course.passes_time();
         let is_alone = strolls && self.noticed_by(id).is_empty();
@@ -527,7 +550,7 @@ impl State {
         let Some(Stage::Walking(walk)) = &mut living.stage else {
             return;
         };
-        // It ran on to where the player was last.
+        // It ran on to where the target was last.
         let there = to.unwrap_or(walk.to);
         let is_news = !(0.0..NEWS_INTERVAL).contains(&(now - walk.told_at));
         if is_news {

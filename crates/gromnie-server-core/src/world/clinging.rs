@@ -4,7 +4,7 @@
 //! out the same, as it has to know where the monster is afterwards.
 
 use super::State;
-use super::chases::PLAYER_RADIUS;
+use super::chases::Whereabouts;
 use super::fights::is_due;
 use super::monsters::Living;
 use crate::movement::Position;
@@ -21,7 +21,7 @@ const SPACE: f64 = 0.3;
 /// Clients aren't told again where it is if it went less far than this, in meters.
 const LEAST: f64 = 0.01;
 
-/// A monster that stays with a player.
+/// A monster that stays with a player or a creature.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Cling {
     target: u32,
@@ -43,15 +43,16 @@ impl Cling {
 }
 
 impl Living {
-    /// Go to where clients have it by now, if the target is at `there`.
-    fn keep_up(&mut self, cling: &mut Cling, mut there: Position, now: f64) {
+    /// Go to where clients have it by now, if the target is at `there` and this wide from the
+    /// middle.
+    fn keep_up(&mut self, cling: &mut Cling, mut there: Position, radius: f64, now: f64) {
         let here = self.monster.position;
         // It stays on the ground if they jump.
         there.origin[2] = here.origin[2];
         let legs = &self.monster.legs;
         let seconds = (now.min(cling.until) - cling.moved_at).max(0.0);
         let most = legs.run_speed * HASTE * seconds;
-        let left = here.distance(&there) - (SPACE + legs.radius + PLAYER_RADIUS);
+        let left = here.distance(&there) - (SPACE + legs.radius + radius);
         let step = left.clamp(-most, most);
         cling.has_moved |= step.abs() > LEAST;
         let here = here.facing(&there);
@@ -63,7 +64,7 @@ impl Living {
 }
 
 impl State {
-    /// Go on with staying with a player. Whoever leaves the open ground around the monster's
+    /// Go on with staying with a target. Whoever leaves the open ground around the monster's
     /// home gets away. Clients have it go on for the rest of the second then, until
     /// they hear where it is.
     pub(super) fn cling(&mut self, id: u32, now: f64) {
@@ -73,15 +74,17 @@ impl State {
         let Some(mut cling) = living.cling else {
             return;
         };
-        let target = self.sessions.get(&cling.target);
-        let there = target.map(|session| *session.body.position());
-        let there = there
-            .filter(|there| living.may_go_to(there) && self.may_attack(id, cling.target).is_ok());
+        let target = self.whereabouts(cling.target).filter(|it| {
+            living.may_go_to(&it.position) && self.may_attack(id, cling.target).is_ok()
+        });
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
-        if let Some(there) = there {
-            living.keep_up(&mut cling, there, now);
+        if let Some(Whereabouts {
+            position, radius, ..
+        }) = target
+        {
+            living.keep_up(&mut cling, position, radius, now);
         } else {
             cling.has_moved = true;
         }
@@ -121,7 +124,7 @@ mod tests {
         let mut backs_off_from = |distance: f64| {
             Arc::make_mut(&mut living.monster).position = edge;
             let mut cling = Cling::to(1, 0.0);
-            living.keep_up(&mut cling, edge.ahead(distance, 0.0), 0.2);
+            living.keep_up(&mut cling, edge.ahead(distance, 0.0), 0.6788, 0.2);
             let position = living.monster.position;
             assert!(living.may_go_to(&position), "{position:?}");
             // Clients have it back off either way, so they have to hear where it is.
@@ -195,7 +198,7 @@ mod tests {
             let mut cling = Cling::to(1, 0.0);
             let mut there = home;
             there.origin[0] = x - west;
-            living.keep_up(&mut cling, there, 0.2);
+            living.keep_up(&mut cling, there, 0.6788, 0.2);
             living.monster.position.origin[0] - x
         };
         // Its corridor ends 0.72 m to the east.

@@ -115,10 +115,10 @@ impl Monsters {
         Some((living.health, living.monster.max_health))
     }
 
-    /// The monsters that do something, and those that could, as one of `players` is
+    /// The monsters that do something, and those that could, as one of `foes` is
     /// close enough.
-    pub(super) fn in_a_fight_or_near(&self, players: &[Whereabouts]) -> Vec<u32> {
-        let busy = self.0.iter().filter(|(_, living)| living.is_busy(players));
+    pub(super) fn in_a_fight_or_near(&self, foes: &[Whereabouts]) -> Vec<u32> {
+        let busy = self.0.iter().filter(|(_, living)| living.is_busy(foes));
         busy.map(|(id, _)| *id).collect()
     }
 
