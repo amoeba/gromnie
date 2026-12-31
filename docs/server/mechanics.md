@@ -369,28 +369,39 @@ What's still missing:
 
 ### When monsters come back
 
-The time counts from when the corpse appears, and is always the same for a monster.
+The time counts from when the corpse appears, and is always the same for a monster. ACE World has a
+delay for each place, and an interval at which ACE looks whether it's over.
 
-| Monster | Comes back after | Where that's from |
-| --- | --- | --- |
-| Hollow Minion in the house of the Reformed Bandit | 30 seconds | Captures: 30.0 to 30.2 seconds in five of them, for the first of the three there to die. ACE World has the same |
-| Blood Shreth and Hunter Shreth in the Cave of Alabree | 2 minutes | Captures: most took from one and a half to two and a half. ACE World: 90 seconds, and a look every minute |
-| The Chicken | 3 minutes | Captures: 180.0 and 180.1 seconds. ACE World has the same |
-| Hollow Minion in the Asuger Temple | 3 minutes | ACE World. In the captures, others in the temple took from 180.0 seconds to 4 minutes |
-| Chicken | 4 minutes | ACE World: 210 seconds, and a look every minute. In a capture, a Black Rabbit from a generator of the same kind took 240.0 seconds |
-| Drudge Skulker | 5 minutes | ACE World, for that place |
-| Tan Rat | 5 minutes | ACE World, for that place, but it has no Tan Rat there |
-| Mud Golem | 5 minutes | ACE World, for the golems around a Mud Golem Sludge Lord: 10 seconds, and a look every 5 minutes. The captured one stood next to one |
-| Small Fledgling Mukkir | 10 minutes | Captures: 600.1 seconds for the first one to die. ACE World has 800 |
-| Small Shadow Child | 20 minutes | ACE World, for that place |
-| Mud Golem Sludge Lord | 30 minutes | ACE World, for that place |
+| Monster | Here | ACE World: delay, look every | So in ACE | Retail, from captures |
+| --- | --- | --- | --- | --- |
+| Hollow Minion in the house of the Reformed Bandit | 30 seconds | 30 s, 30 s | 30 to 60 s | **Exact:** 30.0 to 30.2 s in five captures, for the first of the three there to die |
+| Blood Shreth and Hunter Shreth in the Cave of Alabree | 2 minutes | 90 s, 60 s | 90 to 150 s | Most took from one and a half to two and a half minutes |
+| The Chicken | 3 minutes | 180 s, 60 s | 180 to 240 s | **Exact:** 180.0 and 180.1 s |
+| Hollow Minion in the Asuger Temple | 3 minutes | 180 s, 60 s | 180 to 240 s | Not this one. Others in the temple took from 180.0 s to 4 minutes |
+| Chicken | 4 minutes | 210 s, 60 s | 210 to 270 s | At most 322.6 s, once. A Black Rabbit, which has the same delay, took 240.0 s |
+| Drudge Skulker | 5 minutes | 300 s, 60 s | 300 to 360 s | Nothing for this place |
+| Tan Rat | 5 minutes | The skulker's: ACE World has no Tan Rat there | 300 to 360 s | Nothing for this place |
+| Mud Golem | 5 minutes | 10 s, 300 s | 10 to 310 s | More than about 160 s, once |
+| Small Fledgling Mukkir | 10 minutes | 800 s, 60 s | 800 to 860 s | **Exact:** 600.1 s for the first of the two to die, once |
+| Small Shadow Child | 20 minutes | 1,200 s, 60 s | 1,200 to 1,260 s | Nothing |
+| Mud Golem Sludge Lord | 30 minutes | 1,800 s, 600 s | 1,800 to 2,400 s | Nothing |
 
-**How retail did it:** a place had a delay, and the server only looked now and then whether it was over.
-It began to count when the first monster of a group died. In the house, all 24 minions that came back
-did so within 0.2 seconds of a multiple of 30 seconds after that. So one that dies while
-the rest of its group is there comes back after its delay, rounded up to whole looks. Our monsters are on
-their own, so that's their time. In retail, one that died later than the others of its group could
-take up to one look longer.
+**When the looks begin:** in ACE, they go on all the time, so it's chance how long a monster waits for the next
+one after its delay. In retail, they began when the first monster of a group died: in the house, all 24 minions
+that came back did so within 0.2 seconds of a multiple of 30 seconds after that. So one that died while the rest of
+its group was there came back after its delay, rounded up to whole looks. Our monsters are on their own, so
+we use that for the times from ACE World too:
+
+- **The delay itself:** the skulker, the rat, the Small Shadow Child, the Sludge Lord and the minion in the temple. Their
+  delays are whole looks already.
+- **Rounded up to a look:** the Chicken from 210 to 240 seconds, and the monsters in the cave from 90 to 120.
+- **The interval:** the Mud Golem. Its 5 minutes are our reading of ACE World, not captured: the golem in the
+  capture stood next to a Mud Golem Sludge Lord, and in ACE World, those replace the golems around them. With a
+  delay of 10 seconds, nearly all of the wait is for the next look. In ACE, that's any time up to about 5 minutes, but by
+  retail's rule, it's all 5 for the first golem to die. The capture fits that: one that died next to that Sludge Lord
+  wasn't back after about 160 seconds, which is longer than ACE takes on average.
+
+In retail, one that died later than the others of its group could take up to one look longer.
 
 Restarting the server brings all monsters back. The operator can also change the time of
 each one: see the [README](../../crates/gromnie-server-worker/README.md#getting-monsters-back-sooner).

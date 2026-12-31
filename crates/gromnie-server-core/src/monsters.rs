@@ -888,22 +888,22 @@ impl MonsterRecord {
 /// How long they fall is from the motion tables, and fits the captures.
 ///
 /// How long they stay away counts from when the corpse appears. ACE World's generators have a
-/// delay for that, and only look every 30 seconds to 10 minutes whether it's over. In the
-/// captures, they began to count when the first of their monsters fell, not all the time as in
-/// ACE: in a house west of Holtburg, all 24 Hollow Minions that came back did so within 0.2
-/// seconds of such a look. So a monster that has a place of its own comes back after its delay,
-/// rounded up to whole looks. All of these times are that.
+/// delay for that, and an interval at which ACE looks whether it's over. There, the looks go on
+/// all the time, so the wait for the next one is chance. In the captures, they began when the first
+/// monster of a group fell: in a house west of Holtburg, all 24 Hollow Minions that came back did so
+/// within 0.2 seconds of such a look. So a monster on its own takes its delay, rounded up to whole
+/// looks. Only the first of these times is captured. The others are ACE World's by that rule:
 ///
-/// - The Chicken: 3 minutes, seen twice.
-/// - Chicken: 4, from ACE World's 210 seconds and a look every minute. A Black Rabbit from another
-///   generator of the same kind took exactly that long.
-/// - Drudge Skulker: 5, from the generator that ACE World has at this place. The captures show
-///   such drudges there. It has no Tan Rat, which gets the same time.
-/// - Small Shadow Child: 20, from the generator that ACE World has there.
-/// - Mud Golem: 5. The one in the capture stood 7 m from a Mud Golem Sludge Lord, and in ACE
-///   World, those have up to 8 golems around them. They replace them after 10 seconds, but only
-///   look every 5 minutes. In the capture, one that had died next to it wasn't back after 160
-///   seconds, which fits. No capture shows one that came back.
+/// - The Chicken: 180 seconds, which it took twice in the captures. ACE World has the same delay.
+/// - Chicken: a delay of 210 and a look every 60, so 240. In the captures, one took at most 322.6,
+///   and a Black Rabbit with the same delay took 240.0.
+/// - Drudge Skulker: 300, the delay of the generator that ACE World has at this place, with a look
+///   every 60. It has no Tan Rat, which gets the same time.
+/// - Small Shadow Child: 1,200, the delay of the generator there, with a look every 60.
+/// - Mud Golem: 300, which is the interval. The one in the capture stood 7 m from a Mud Golem
+///   Sludge Lord, and in ACE World, those have up to 8 golems around them, with a delay of 10. So in
+///   ACE, one is back after 10 to 310 seconds, but by retail's rule after 300. In the capture, one that
+///   had died next to that Sludge Lord wasn't back after about 160.
 ///
 /// TODO: Outdoors, retail put a monster of another kind there after a minute, most of the time.
 /// See `docs/server/left-out.md`.

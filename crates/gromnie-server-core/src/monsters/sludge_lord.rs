@@ -20,8 +20,9 @@
 //! captures, only those who had it read how many they killed. The other counts all kills
 //! from the first one on, and nobody reads anything about it, but a contract shows it.
 //!
-//! It comes back after half an hour, which is only from the generator that ACE World has there. No
-//! capture shows one that came back.
+//! It comes back after half an hour, which is only the delay of the generator that ACE World has
+//! there. ACE looks every 10 minutes whether that's over, see `monsters::temporary`. No capture shows
+//! one that came back.
 //!
 //! Its corpse has the same trophies as that of the Mud Golem, as in ACE World: one of the 9 that players opened
 //! had a Mud Golem Heart. Its treasure is that of the Mud Golem too, of type 465: 8 of the 9 had
