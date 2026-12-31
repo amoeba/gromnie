@@ -14,8 +14,8 @@ use asheron_rs::enums::{
     Sound, WeenieError,
 };
 use asheron_rs::gameevents::{
-    CharacterConfirmationRequest, CommunicationTransientString, CommunicationWeenieError,
-    ItemUseDone,
+    CharacterConfirmationDone, CharacterConfirmationRequest, CommunicationTransientString,
+    CommunicationWeenieError, ItemUseDone,
 };
 use asheron_rs::messages::s2c::MovementSetObjectMovement;
 use asheron_rs::types::MovementData;
@@ -34,6 +34,8 @@ const SHOW_CHANCE: u32 = 0x1A;
 enum Answer {
     /// The dialog with the chance: its number and text.
     Asks(u32, String),
+    /// The dialog with this number closes.
+    AsksNoMore(u32),
     /// This character claps, for the nth time.
     Claps(u32, u16),
     /// The red text over the world.
@@ -68,6 +70,11 @@ fn read_answers(received: &[Received]) -> Vec<Answer> {
                 let request: CharacterConfirmationRequest = read(payload);
                 assert_eq!(request.confirmation_type, ConfirmationType::Craft);
                 return Asks(request.context_id, request.text);
+            }
+            if event == GameEvent::CharacterConfirmationDone as u32 {
+                let done: CharacterConfirmationDone = read(payload);
+                assert_eq!(done.confirmation_type, ConfirmationType::Craft);
+                return AsksNoMore(done.context_id);
             }
             if event == GameEvent::CommunicationTransientString as u32 {
                 return Because(read::<CommunicationTransientString>(payload).message);
@@ -1012,7 +1019,7 @@ async fn ask(player: &mut Player, [source, target]: [u32; 2], percent: u8) -> u3
 async fn players_can_see_the_chance_first() {
     let (test, mut ari, [flour, water], number) = asked(quiet()).await;
     assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
-    assert_eq!(ari.conn.wakes_in(), None);
+    assert_eq!(ari.conn.wakes_in(), Some(Duration::from_secs(30)));
     let dough = water + 1;
     assert_eq!(
         answer(&mut ari, number, true).await,
@@ -1092,9 +1099,66 @@ async fn nobody_does_something_else_while_they_are_asked() {
     let pk_lite = action(GameAction::CharacterEnterPKLite, &[]);
     let busy = [Failed(WeenieError::YoureTooBusy)];
     assert_eq!(read_answers(&ari.send(pk_lite).await), busy);
-    assert!(ari.wake().await.is_empty());
+    assert!(ari.woken().await.is_empty());
     assert_eq!(answer(&mut ari, number, true).await.len(), 6);
     assert_eq!(test.has().await.len(), 3);
+}
+
+/// What the client is told when nobody answered for 30 seconds: that the dialog closes, and then
+/// the same as after a no.
+fn too_late(number: u32) -> [Answer; 4] {
+    [
+        Item(Told::Text(
+            "You waited too long to answer the question!".into(),
+        )),
+        AsksNoMore(number),
+        Failed(WeenieError::YouChickenOut),
+        Done(WeenieError::YouChickenOut),
+    ]
+}
+
+#[tokio::test]
+async fn the_dialog_closes_after_a_while() {
+    let (test, mut ari, items, number) = asked(quiet()).await;
+    let before = [(items[0], 3, 0), (items[1], 3, 0)];
+    test.server.wait_millis(29_900);
+    assert_eq!(read_answers(&ari.woken().await), []);
+    test.server.wait_millis(200);
+    assert_eq!(read_answers(&ari.woken().await), too_late(number));
+    assert_eq!(ari.conn.wakes_in(), None);
+    assert_eq!(test.has().await, before);
+
+    // The client says no by itself when the dialog closes. That's nothing to log.
+    assert_eq!(answer(&mut ari, number, false).await, []);
+    assert!(!ari.log().contains("UNEXPECTED_CRAFT_ANSWER"));
+    // A yes that was on its way comes too late.
+    assert_eq!(answer(&mut ari, number, true).await, []);
+    assert!(ari.log().contains("UNEXPECTED_CRAFT_ANSWER"));
+    assert_eq!(test.has().await, before);
+
+    // They can try again.
+    let second = ask(&mut ari, items, 100).await;
+    assert_eq!(answer(&mut ari, second, true).await.len(), 6);
+}
+
+/// The host can be late, too.
+#[tokio::test]
+async fn an_answer_after_the_time_is_too_late() {
+    for yes in [true, false] {
+        let (test, mut ari, [flour, water], number) = asked(quiet()).await;
+        test.server.wait(31);
+        assert_eq!(answer(&mut ari, number, yes).await, too_late(number));
+        assert!(ari.woken().await.is_empty());
+        assert_eq!(test.has().await, [(flour, 3, 0), (water, 3, 0)]);
+    }
+}
+
+/// Nobody has to wait for longer than that, also if the host's clock was wrong.
+#[tokio::test]
+async fn the_dialog_closes_if_the_clock_was_set_back() {
+    let (test, mut ari, _, number) = asked(quiet()).await;
+    test.server.set_back(100);
+    assert_eq!(read_answers(&ari.wake().await), too_late(number));
 }
 
 #[tokio::test]

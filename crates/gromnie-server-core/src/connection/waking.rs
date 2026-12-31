@@ -1,6 +1,6 @@
 //! What takes a character some time: an NPC goes on talking after a pause, or when nobody answers
 //! its question, a craft is
-//! done after a clap, food after it's eaten, a heal
+//! done after a clap or given up when nobody answers, food after it's eaten, a heal
 //! after its motion, a lost packet of the client is asked for again, and someone who doesn't get to where
 //! they walk stops. A host waits for that, as there are no timers here.
 
@@ -13,7 +13,7 @@ impl Connection {
     /// call `wake` then. This changes with every datagram.
     pub fn wakes_in(&self) -> Option<Duration> {
         let now = (self.now_fn)();
-        let craft = self.crafting.as_ref().and_then(|it| it.time_left(now));
+        let craft = self.crafting.as_ref().map(|it| it.time_left(now));
         let meal = self.meal.as_ref().map(|it| it.time_left(now));
         let healing = self.healing.as_ref().map(|it| it.time_left(now));
         let reaching = self.reaching.as_ref().map(|it| it.time_left(now));
@@ -189,12 +189,10 @@ impl Connection {
             }
             return outputs;
         }
-        let craft = self
-            .crafting
-            .take_if(|it| it.time_left(now) == Some(Duration::ZERO));
+        let craft = self.crafting.take_if(|it| it.time_left(now).is_zero());
         outputs.extend(match craft {
             // Another connection may play the character now.
-            Some(craft) if self.is_in_world() => self.finish_craft(craft, false).await,
+            Some(craft) if self.is_in_world() => self.go_on_crafting(craft).await,
             Some(_) => Vec::new(),
             None => match self.turning.take_if(|it| it.time_left(now).is_zero()) {
                 Some(turning) => self.finish_turning(&turning),

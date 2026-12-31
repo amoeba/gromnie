@@ -79,7 +79,7 @@ in italics.
 | --- | --- | --- | --- |
 | Recipes for bread and apple pie | More recipes, ones that make something on failure or only use things up sometimes | Temporary data | [In](mechanics.md#in) *Basic crafting* |
 | No Alchemy or Fletching | Recipes for them | ACE World has none where players could get both ingredients here | [In, but not built yet](mechanics.md#in-but-not-built-yet) |
-| The clap and the dialog | Whether anything interrupts the clap, and whether the dialog ends without an answer | Undecided | [In](mechanics.md#in) *Basic crafting* |
+| The clap | Whether anything interrupts it | Undecided | [In](mechanics.md#in) *Basic crafting* |
 | Salvaging steel and pine | Other materials | Not recorded | [In](mechanics.md#in) *Salvaging* |
 | Tinkering with steel, pine, granite and fire opal | Other materials for weapons, the rest of Magic Item Tinkering | Later: needs materials from random loot | [In, but not built yet](mechanics.md#in-but-not-built-yet), [Loot](roadmap.md#loot) |
 | Granite from Thorolf, one bag for each character. Fire opal only from the operator | More granite, and any fire opal in the world | Not recorded. No loot is made of them | [In](mechanics.md#in) *Tinkering*, [Where we are](roadmap.md#where-we-are) |

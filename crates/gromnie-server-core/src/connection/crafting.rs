@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use asheron_rs::enums::{CharacterOptions1, ConfirmationType, GameEvent, PropertyInt, WeenieError};
 use asheron_rs::gameactions::{CharacterConfirmationResponse, InventoryUseWithTargetEvent};
-use asheron_rs::gameevents::{CharacterConfirmationRequest, CommunicationWeenieError};
+use asheron_rs::gameevents::{
+    CharacterConfirmationDone, CharacterConfirmationRequest, CommunicationWeenieError,
+};
 
 use super::Connection;
 use super::items::{parse, total_burden};
@@ -44,6 +46,14 @@ const SHOW_CHANCE: u32 = 0x1A;
 /// after the character arrived from a portal.
 const CLAP_TIME: f64 = 1.0;
 
+/// How long someone has to say whether to go on, in seconds. After that, it's a no.
+///
+/// No capture shows retail's limit: players answered all 609 of these questions, after 7.54
+/// seconds at most. This is ACE's (`confirmationTimeout` in `ConfirmationManager.cs`), as the
+/// maintainer decided on 2026-12-31. It differs from `QUESTION_SECONDS` on purpose: NPCs of retail
+/// only waited for 10 seconds.
+const ANSWER_SECONDS: f64 = 30.0;
+
 /// What a player uses on what, until it's done.
 #[derive(Debug)]
 pub(super) struct Crafting {
@@ -56,19 +66,24 @@ pub(super) struct Crafting {
 enum WaitsFor {
     /// The character claps until then.
     Clap(f64),
-    /// The answer to the dialog with this number.
-    ///
-    /// TODO: undecided: whether it ends without one. ACE gives up after 30 seconds. In
-    /// the captures, players took up to 7.5.
-    Answer(u32),
+    /// The answer to the dialog with this number, until then.
+    Answer { number: u32, ends_at: f64 },
 }
 
 impl Crafting {
-    /// How long it still takes, unless that's up to the player.
-    pub(super) fn time_left(&self, now: f64) -> Option<Duration> {
+    /// How long the clap still takes, or the player still has to answer.
+    pub(super) fn time_left(&self, now: f64) -> Duration {
         match self.waits_for {
-            WaitsFor::Clap(ends_at) => Some(time_left(ends_at, now, CLAP_TIME)),
-            WaitsFor::Answer(_) => None,
+            WaitsFor::Clap(ends_at) => time_left(ends_at, now, CLAP_TIME),
+            WaitsFor::Answer { ends_at, .. } => time_left(ends_at, now, ANSWER_SECONDS),
+        }
+    }
+
+    /// The number of the dialog, if it waits for an answer.
+    fn dialog(&self) -> Option<u32> {
+        match self.waits_for {
+            WaitsFor::Clap(_) => None,
+            WaitsFor::Answer { number, .. } => Some(number),
         }
     }
 }
@@ -260,23 +275,56 @@ impl Connection {
         outputs
     }
 
-    /// The player says whether to go on. This counts once, and only for the last dialog.
+    /// The time for this is over: go on after the clap, or as after a no if nobody answered.
+    pub(super) async fn go_on_crafting(&mut self, crafting: Crafting) -> Vec<Vec<u8>> {
+        match crafting.dialog() {
+            None => self.finish_craft(crafting, false).await,
+            Some(context_id) => self.close_craft_dialog(context_id),
+        }
+    }
+
+    /// Nobody answered in time. ACE only closes the dialog, and the client says no by itself then.
+    /// We don't wait for that, so that the player isn't busy if it never comes.
+    fn close_craft_dialog(&mut self, context_id: u32) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_textbox_string("You waited too long to answer the question!");
+        let done = CharacterConfirmationDone {
+            confirmation_type: ConfirmationType::Craft,
+            context_id,
+        };
+        outputs.extend(self.build_event(GameEvent::CharacterConfirmationDone, &done));
+        outputs.extend(self.refuse_craft());
+        outputs
+    }
+
+    /// What the client is told after a no.
+    fn refuse_craft(&mut self) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_error(WeenieError::YouChickenOut);
+        outputs.extend(self.build_use_done(WeenieError::YouChickenOut));
+        outputs
+    }
+
+    /// The player says whether to go on. This counts once, only for the last dialog, and only until
+    /// that closes.
     pub(super) async fn handle_craft_answer(
         &mut self,
         answer: &CharacterConfirmationResponse,
     ) -> Vec<Vec<u8>> {
         let mut outputs = self.hear_of_death();
-        let is_asked = |it: &mut Crafting| match it.waits_for {
-            WaitsFor::Answer(number) => number == answer.context,
-            WaitsFor::Clap(_) => false,
-        };
+        let is_asked = |it: &mut Crafting| it.dialog() == Some(answer.context);
         let Some(crafting) = self.crafting.take_if(is_asked) else {
-            self.log(&format!("UNEXPECTED_CRAFT_ANSWER {}", answer.context));
+            // The client says no by itself when it hears that a dialog closes.
+            if answer.accepted {
+                self.log(&format!("UNEXPECTED_CRAFT_ANSWER {}", answer.context));
+            }
             return outputs;
         };
+        // The host may be late.
+        if crafting.time_left((self.now_fn)()).is_zero() {
+            outputs.extend(self.close_craft_dialog(answer.context));
+            return outputs;
+        }
         if !answer.accepted {
-            outputs.extend(self.build_error(WeenieError::YouChickenOut));
-            outputs.extend(self.build_use_done(WeenieError::YouChickenOut));
+            outputs.extend(self.refuse_craft());
             return outputs;
         }
         // ACE checks this again too.
@@ -455,7 +503,10 @@ impl Connection {
         self.last_question = self.last_question.wrapping_add(1);
         let context_id = self.last_question;
         self.crafting = Some(Crafting {
-            waits_for: WaitsFor::Answer(context_id),
+            waits_for: WaitsFor::Answer {
+                number: context_id,
+                ends_at: (self.now_fn)() + ANSWER_SECONDS,
+            },
             ..crafting
         });
         let request = CharacterConfirmationRequest {
