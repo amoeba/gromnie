@@ -17,6 +17,7 @@ use common::{Server, train};
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::store::Oath;
 use gromnie_server_storage::SqliteStore;
+use rusqlite::OptionalExtension;
 
 const HIGHEST: u64 = 191_226_310_247;
 
@@ -184,19 +185,61 @@ async fn nothing_is_lost_while_the_character_is_in_the_world() {
     assert_eq!(test.enters().await, (92, 1_000_001_000, 1_000_000_900));
 }
 
+/// The database changes the character just before the command does, as a server could.
+#[tokio::test]
+async fn it_tries_again_if_the_server_changes_the_character_meanwhile() {
+    let test = Test::new("meanwhile").await;
+    test.enters().await;
+    let shard = rusqlite::Connection::open(test.dir.join("shard.db")).unwrap();
+    // They earn 100 each time that the command wants to store something, `times` times.
+    let interfere = |times: u32| {
+        let sql = format!(
+            "DROP TRIGGER IF EXISTS interfere;
+             DROP TABLE IF EXISTS interfered;
+             CREATE TABLE interfered (time INTEGER);
+             CREATE TRIGGER interfere BEFORE UPDATE ON character_stats
+             WHEN (SELECT COUNT(*) FROM interfered) < {times}
+             BEGIN
+                 INSERT INTO interfered VALUES (1);
+                 UPDATE character_stats SET stats = json_set(stats,
+                     '$.total_experience', json_extract(stats, '$.total_experience') + 100,
+                     '$.available_experience', json_extract(stats, '$.available_experience') + 100)
+                 WHERE character_id = OLD.character_id;
+                 SELECT RAISE(IGNORE);
+             END;"
+        );
+        shard.execute_batch(&sql).unwrap();
+    };
+    interfere(1);
+    test.gives(&["Ari", "1000000000"]);
+    let expected = (92, 1_000_001_100, 1_000_001_100);
+    assert_eq!(test.has(test.ari).await, expected);
+
+    // It gives up at some point, and says so.
+    interfere(1000);
+    let said = test.fails(&["Ari", "5"]);
+    let expected = "nothing changed: the server changed \"Ari\" each time. Try again";
+    assert_eq!(said, expected);
+    let expected = (92, 1_000_001_600, 1_000_001_600);
+    assert_eq!(test.has(test.ari).await, expected);
+}
+
 /// The README of the worker has SQL for a server on Cloudflare, which can't run the command. It
 /// leaves the experience where that from vassals waits.
 #[tokio::test]
 async fn the_sql_for_cloudflare_lets_it_wait_for_the_character() {
     let test = Test::new("sql").await;
     let bo = test.server.add("bob", "Their Character").await;
-    let sql = "INSERT INTO waiting_experience (character_id, experience) SELECT id, amount FROM characters, (SELECT 1000000000 AS amount) WHERE name = 'Their Character' COLLATE NOCASE AND amount BETWEEN 1 AND 4294967295 ORDER BY id LIMIT 1 ON CONFLICT (character_id) DO UPDATE SET experience = experience + excluded.experience WHERE experience + excluded.experience <= 4294967295 RETURNING experience";
+    let sql = "INSERT INTO waiting_experience (character_id, experience) SELECT id, amount FROM characters, (SELECT 1000000000 AS amount) WHERE name = 'Their Character' COLLATE NOCASE AND typeof(amount) = 'integer' AND amount BETWEEN 1 AND 4294967295 ORDER BY id LIMIT 1 ON CONFLICT (character_id) DO UPDATE SET experience = experience + excluded.experience WHERE experience + excluded.experience <= 4294967295 RETURNING experience";
     let readme = include_str!("../../gromnie-server-worker/README.md");
     assert!(readme.contains(&format!("\"{sql}\"")));
     let shard = rusqlite::Connection::open(test.dir.join("shard.db")).unwrap();
-    let run = |sql: &str| shard.query_row(sql, [], |row| row.get::<_, i64>(0)).ok();
+    let run = |sql: &str| {
+        let waits = shard.query_row(sql, [], |row| row.get::<_, i64>(0));
+        waits.optional().unwrap()
+    };
     let give = |amount: &str| run(&sql.replace("1000000000", amount));
-    for amount in ["-1", "0", "4294967296"] {
+    for amount in ["-1", "0", "1.5", "'much'", "4294967296"] {
         assert_eq!(give(amount), None, "{amount}");
     }
     // The most that can wait

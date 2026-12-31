@@ -652,15 +652,28 @@ mod tests {
         assert_eq!(stats.give_experience(1), Err(0));
     }
 
+    #[test]
+    fn what_was_spent_stays_spent_when_an_operator_gives_more() {
+        let mut stats = CharacterStats::new();
+        stats.welcome();
+        stats.available_experience = 300;
+        assert_eq!(stats.give_experience(5000), Ok(()));
+        assert_eq!(stats.total_experience, 6000);
+        assert_eq!(stats.available_experience, 5300);
+    }
+
     /// Otherwise they'd miss what everyone gets the first time they enter the world.
     #[test]
     fn someone_who_never_entered_the_world_is_welcomed_first() {
         let mut stats = CharacterStats::new();
-        assert_eq!(
-            stats.give_experience(MAX_EXPERIENCE),
-            Err(MAX_EXPERIENCE - 1000)
-        );
-        assert_eq!(stats, CharacterStats::new());
+        let most = MAX_EXPERIENCE - 1000;
+        for amount in [most + 1, MAX_EXPERIENCE] {
+            assert_eq!(stats.give_experience(amount), Err(most));
+            assert_eq!(stats, CharacterStats::new());
+        }
+        let mut highest = stats.clone();
+        assert_eq!(highest.give_experience(most), Ok(()));
+        assert_eq!(highest.total_experience, MAX_EXPERIENCE);
         assert_eq!(stats.give_experience(0), Ok(()));
         assert_eq!(stats, CharacterStats::new());
         assert_eq!(stats.give_experience(5000), Ok(()));

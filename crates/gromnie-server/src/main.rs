@@ -173,7 +173,8 @@ enum Command {
     GiveExperience {
         /// The character's name, in any case
         character: String,
-        /// How much, in digits only. All levels together take 191226310247
+        /// How much, in digits only. All levels together take 191226310247, which includes
+        /// the 1000 that everyone gets for entering the world the first time
         #[arg(value_parser = clap::value_parser!(u64).range(1..))]
         amount: u64,
     },
