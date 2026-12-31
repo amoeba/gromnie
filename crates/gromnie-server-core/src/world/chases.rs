@@ -795,7 +795,6 @@ mod tests {
         assert!(way.iter().chain(&later).all(|[home, _]| *home == 0.0));
     }
 
-    /// Clients have it run on until they hear about something else, so it doesn't jump back.
     /// How far a drudge stands from whom it ran to, in meters: from the middle of one to the
     /// middle of the other.
     fn stopping_distance(state: &State, id: u32) -> f64 {
@@ -822,7 +821,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_monster_runs_to_where_someone_was_who_vanished() {
-        let (world, id, player) = world(9.0).await;
+        let (world, id, _player) = world(9.0).await;
         pass(&world, id, 0.0, 2.0);
         let mut state = world.lock();
         let place = |state: &State| state.monsters.get(id).unwrap().monster.position;
@@ -837,10 +836,9 @@ mod tests {
         assert!((left - stopping_distance(&state, id)).abs() < 0.01);
         let living = state.monsters.get(id).unwrap();
         assert!(living.goes_home());
-        drop(state);
-        drop(player);
     }
 
+    /// Clients have it run on until they hear about something else, so it doesn't jump back.
     #[tokio::test]
     async fn nothing_of_the_way_is_lost_when_a_monster_turns_back() {
         let (world, id, mut player) = world(9.0).await;
