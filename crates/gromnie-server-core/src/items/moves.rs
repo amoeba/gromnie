@@ -373,7 +373,7 @@ impl Inventory {
 
     /// Deal with a vendor, who never runs out of the classes `goods`, and also has the `stock` that
     /// players sold to it.
-    pub(crate) fn deal_with(&mut self, vendor: u32, goods: Vec<u32>, stock: &Self) {
+    pub fn deal_with(&mut self, vendor: u32, goods: Vec<u32>, stock: &Self) {
         // Also what nobody sees now
         let last = stock.records.iter().map(|record| record.place).max();
         self.dealer = Some(Dealer {

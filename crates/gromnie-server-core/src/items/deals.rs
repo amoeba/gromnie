@@ -280,9 +280,10 @@ impl Inventory {
         self.buy_with(rate, wanted, &[])
     }
 
-    /// The same, and this much of each of these `wares`, by the IDs that the window shows. It's all
-    /// or nothing: no capture shows what retail did if something was gone.
-    pub(crate) fn buy_with(
+    /// The same, and this much of each of these things that players sold to the vendor, by the IDs
+    /// that its window shows. It's all or nothing: no capture shows what retail did if something
+    /// was gone.
+    pub fn buy_with(
         &self,
         rate: f32,
         wanted: &[(Arc<Definition>, u32)],

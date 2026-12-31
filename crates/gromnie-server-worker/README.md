@@ -535,6 +535,10 @@ their value, and those that buy that `kind` pay all of it.
 If the item's `kind` in `item_definitions` is 1048576, with no other bit set, it's a service: the vendor casts its `spell` on
 whoever buys it, who gets no item. So far, that only works if the spell's `effect` in `spells` is 24.
 
+Vendors sell what players sold to them. That's in `items` in the `gromnie-shard` database, with the ID of the NPC as
+the `owner`. It's gone after a restart, or when the vendor clears it. An item is destroyed instead if its
+`destroyed_on_sale` in `item_definitions` is 1, if it's attuned, or if the vendor has it in `vendor_goods`.
+
 `npc_emotes` says what an NPC does, by its class, when it gets an item that it wants
 or when a player uses it. Each row is one `step` of that, `delay` seconds after the
 one before. `category` and `action` are the numbers of `EmoteCategory` and `EmoteType`
