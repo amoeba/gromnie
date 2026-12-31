@@ -50,7 +50,7 @@ what's still missing, and why.
 | Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. They can drop them, and whoever is near can pick them up, up to three times what the character can carry without slowing down. They can give all or some of a stack to a player, unless that player turned gifts off or can't carry it. After 10 minutes on the ground, items disappear, and cheap ones sooner, as in retail: half a minute and a second for each pyreal that all of a stack is worth, if that's 250 or less. When someone gets an item from a player or NPC, takes one off the ground or out of a corpse or chest, or drops one, they and those who are near hear it. As in retail, dropping a part of a stack is silent. The shortcut bar holds up to 18 of a player's items, or the player, and is kept across logins. What characters start with depends on their heritage and skills, see [New characters](#new-characters). Foci take the place of a pack, as in retail. Apart from that and what NPCs, monsters and chests have, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal, Sack, Guide to Chat, Book, Parchment, Letter to Ryndya, Water, Flour, Dough, Baking Pan, Apple Pie, Writ of Refuge, Iron Heart (the last two are for buying a house later), Pathwarden Token, Pathwarden Supply Key, Great Mana Charge, Viamont Toast, six kinds of Letter From Home, Olthoi Fibrous Healing Tissue, Acidic Infusion and those that players can wear or hold so far | Data for more kinds of items, as those are temporary; [some starting items](#new-characters) that retail gave; how fast players may move items (undecided: 30 at once, then 1 a second), or change shortcuts (undecided: 60 at once, then 1 a second); how many can lie on the ground (undecided: 100 in sight of each other and 2,000 in total, and players see up to 200); dropping and giving packs that aren't empty (undecided); whether a gift from someone who's squelched should be refused (undecided); why some items without a value disappeared within about a minute in the captures, as all of them stay for 10 here; slower running for others who carry too much, which only their own client shows |
 | Wearing and holding items | Players can wear clothes, and hold a weapon in one hand and a shield in the other, or a bow, crossbow or atlatl, see Bows, which leaves no hand for either, or something to throw, see Thrown weapons, which leaves one for a shield, or a weapon that takes both, see Weapons for two hands, or a weapon in each, see One weapon in each hand. Each kind of item has its slots. Only one item fits in a slot, except that clothes can share one if they cover different parts of the body, like a shirt and pants. Worn items weigh as much as carried ones, and players can drop, give, trade and sell them right away, or hand them to an NPC who wants them. Everyone near sees what a player holds, and can examine it. They hear when someone puts something on or takes it off, clothes too, and whenever something that was worn or held goes elsewhere, such as in a trade, into the corpse of whoever wore it, or with the last arrow. Entering the world makes none of these sounds. No armor so far can be worn over other armor, only over a Doublet, which has an armor level of 0, so it's always clear which piece a hit lands on. Items that are held, or lie on the ground, have the colors, textures and models that they had in retail, if the operator [imported looks](#looks), and so do arrows on their way. When the client asks about an item that it knew and that's somewhere else now, it's told again what that item is like, as in retail. Clothes change the look of whoever wears them, for everyone near, if the operator [imported looks](#looks). The clothes that a player chose at creation are such items, too, with the colors that they chose, see [New characters](#new-characters). With the option to show the helmet off, nobody sees what someone wears only on their head, from the moment they change it. The hood of a robe still shows. The only such items so far are Dagger, Training Spadone, the 21 training weapons for one hand that [new characters](#new-characters) can have, Buckler, Cloth Cap, Shirt, Pants, Shoes, 32 more hats, shirts, trousers and shoes that new characters can choose, Round Shield, Training Shortbow, Arrow, Light Training Crossbow, Quarrel, Training Atlatl, Atlatl Dart, Throwing Dagger, Training Wand, Hieromancer's Orb, Searing Orb, Staff, Brogord's Axe, Chainmail Girth, War Axe, Light Crossbow, Spine Glaive, Studded Leather Girth, Chainmail Leggings, Chainmail Breastplate, Steel Toed Boots, Cloth Gloves, Lugian Axe, Jaleh's Chain Shirt, Renegade Hauberk, Greater Celdon Shadow Girth, and the Pathwarden armor, robe and trinket. They're temporary, and only the operator can hand them out, except for what new characters start with, what the vendors in Holtburg sell, see Bows, Brogord's Axe, which is part of a [quest](#brogords-axe), the girth and the War Axe, which Drudge Skulkers leave, those and ten other classes as [plain items](#plain-items), and what's from the Pathwardens' [chest](#chests). Some have spells, see [Spells on items](#spells-on-items) | Other jewelry, which has no data yet; which layer of armor counts and is seen, once there are items that go over each other; colors of single items that aren't from creation: each kind has one for now; the option that hides a cloak, as there are none. Some of what retail items need, see [Item requirements](#item-requirements) |
 | Item requirements | Some items can only be worn or held by those who have what they need: a skill, with or without spells, an attribute without spells, or a level. Everyone can see that when they examine the item. Others are refused, and the item stays where it is, see [below](#item-requirements) | Other kinds of requirements. There's a list [below](#item-requirements) |
-| Spells on items | An item protects or strengthens whoever wears it, or gives them more experience, for as long as its mana lasts: the Pathwarden armor, robe and trinket, and the [magic items](#magic-items) that monsters leave. Those of Pathwarden are the spells that the items had in retail, also if players can't cast them here. Examining these items, using up their mana, and filling it up again with a Great Mana Charge work too, see [below](#spells-on-items) | Mana stones, which drain other items: the maintainer left them out for now on 2026-12-27. **Later:** more kinds of magic items |
+| Spells on items | An item protects or strengthens whoever wears it, or gives them more experience, for as long as its mana lasts: the Pathwarden armor, robe and trinket, and the [magic items](#magic-items) that monsters leave. Those of Pathwarden are the spells that the items had in retail, also if players can't cast them here. Examining these items, using up their mana, and filling it up again with a Great Mana Charge or a [mana stone](#mana-stones) work too, see [below](#spells-on-items). In scope for mana stones since 2026-12-31 | The four stronger mana stones and the other mana charges, for now: see [Mana stones](#mana-stones). **Later:** more kinds of magic items |
 | Player trade | A player can ask another to trade, which opens the trade window for both. They can offer up to 50 items each and swap them. The swap happens when both agreed to exactly the same items, completely or not at all. Any change needs both to agree again, and nobody can agree within a second after one, as in retail. Players can also offer what they wear or hold, and both can examine what's offered. Offered items can't be moved, put on, merged, split, dropped, given away, inscribed, written in, sold or paid with. Both need room for what they get, and can't carry more than for picking something up. The trade ends when someone closes it, goes more than 5 m away, logs off or loses the connection. Players can ignore trade requests, and those whom they squelched can't ask. Five requests at once, then one every 10 seconds | Trading packs that aren't empty (undecided); how fast players may offer items and agree (undecided: 60 at once, then 2 a second, both together) |
 | Books and inscriptions | Players can open a book that they carry, and turn its pages. What Guide to Chat says is in the database, the same for everyone. In a Book (50 pages) or a Parchment (1 page), whoever carries it can add pages of up to 1000 characters, and change and remove the ones that they wrote. Pages stay with their book. Only the operator can hand out books, except for Letter to Ryndya, which is part of a [quest](#brogords-axe), A Cryptic Note and Sir Rylanan's Letter to Sir Tenshin, which are part of [another](#the-holtburg-part-of-regicide), the Letters From Home that [new characters](#new-characters) have, and Shopkeeper Renald the Elder in Holtburg sells Parchments. Examining an item that they carry or wear, that a player in sight holds, that lies on the ground in sight, that their partner offers in a trade, or that a vendor in sight sells shows its value, its burden, how many pages a book has, and what's inscribed on it. Players can add and change 100 pages at once, then one every second. That limit is our own, not retail's. They can inscribe items that allow it, which are Sack, Book, Parchment, Baking Pan, Iron Heart and those to wear and hold so far. Items of quests also show a description, and that they're bound to whoever has them. Weapons show their damage, speed and skill, and a bow also what it does to the damage of its arrows and how far it shoots. While someone holds one, its damage, speed, attack and Melee Defense include what spells on them change, and are marked as better. Only who wrote an inscription can change or remove it, while they carry or wear the item. Gagged players can still write and inscribe, as in ACE: its gags are only for chat, and no capture shows one | How fast players may inscribe items (undecided: 10 at once, then one every 3 seconds); books in which anyone may change every page; what players see if a page can't be given to them, such as while the database fails (undecided: a page without text, which the client asks for again when they turn back to it), or if they can't add one (undecided: the client loads the book again, or shows it without pages until they open it again); the other things that retail showed about items, such as how to use them; more books; reading books that lie on the ground or hang on hooks |
 | Walking up to things | A player who uses an NPC, a vendor, a portal, a door, a lifestone, a chest or a house's crystal, picks up an item, uses a key on a chest or a lockpick on a lock, gives something to an NPC or a player, asks a player to trade, or uses a healing kit on one, from too far away walks there first, as in retail, and everyone near sees that. The client does the walking: it goes up to 3 m from an NPC or a crystal, 2 m from a door or a lifestone, 1 m from a chest, 2 m from a corpse, 0.6 m from an item, or from whoever gets something or is asked to trade, and right up to whoever is healed, or into a portal. Chests and corpses open right away only if there's no more than their distance between them and the player, as the client closes them otherwise: 1 m for a chest and 2 m for a corpse. The same goes for a house's hooks, with 10 m. If something hangs there, the server doesn't know how wide that is, so players may walk a bit further than they'd have to. It goes for vendors too, with 3 m, as the client closes their shops otherwise, and for other NPCs. For everything else, the server doesn't know how wide it is, so it adds 1.5 m. Someone who stands still for 2 seconds on the way reads that they can't get there, as in retail. A chest, corpse or shop stays closed then, and nobody loses a key. For everything else, 5 m are near enough then, which isn't from retail: it's for those who stop a bit too early, as the server doesn't know how wide things are, and for clients that can't walk. On arrival, it checks again whether the player can do that. The walk ends when the player moves or jumps, attacks, gets ready to fight or stops that, takes another fighting stance because of what they hold, crafts, uses `/pklite`, recalls, goes through a portal or has to leave a house, or wants to do another of these things. As in retail, the player reads that they can't get there, or that it was cancelled. It also ends after 15 seconds. That's a guess of ACE's, not from retail | Walking to a vendor who's too far away to buy or sell, after the window opened. Those who come near during the walk, or saw the player jump just before it, see the character move without walking. Left out: turning to something that's near already, which retail had players do unless they stood within a container's distance from its center, the animation for picking something up, and walking to something in the world to use a carried item on it, apart from healing kits, keys and lockpicks |
@@ -139,7 +139,7 @@ The chickens have none. The [chest in the Cave of Alabree](#a-chest-that-fills-u
 - **Healing kits:** three of four are Handy, the others Adept, with 25 uses and 75 for the skill.
 - **Lockpicks:** three of four are Plain, the others Reliable, with 35 uses. As in ACE World, a Reliable
   one adds as little to the skill as a Plain one.
-- **Mana stones:** three of four are Minor, the others Lesser.
+- **Mana stones:** three of four are Minor, the others Lesser. See [what they do](#mana-stones).
 - **Peas:** always a Lead Pea.
 - **Food and potions:** 16% Stamina Potion, 8% each for Potion of Healing and Mana Potion, and 1% each
   for Apple, Bread and Chicken. The other 65% are the ten that are missing, see below.
@@ -163,12 +163,8 @@ What's still missing:
   and 459 have nothing although they'd have one of these in retail.
 - **Coalesced Mana,** which was in 58 of the 4,514 corpses and in none of the 580. ACE has it in 2 of 100.
   No source says what it did.
-- **What peas and mana stones are for.** Players can't split a pea or fill a stone, though the stone's text
-  says how. Using a stone on something without mana gives one of retail's two texts. In retail, using it on
-  an item with mana took that and destroyed the item. Here, nothing happens to either, and the player reads that
-  they can't use the one on the other. Using a pea by itself does nothing, and there's no text, as no capture shows
-  what retail did. In retail, examining a stone also showed how much mana it takes from an item and how likely
-  that destroys the stone. Archmage Cindrue buys peas and mana stones, and Shopkeeper Renald the Elder lockpicks.
+- **What peas are for.** Players can't split a pea. Using one by itself does nothing, and there's no text, as no
+  capture shows what retail did. Archmage Cindrue buys peas and mana stones, and Shopkeeper Renald the Elder lockpicks.
 - Most plain and magic items, and higher tiers.
 
 #### Plain items
@@ -1424,7 +1420,64 @@ items got some, and how much they still need. The charge is gone then, even if s
 left. If nothing needs mana, players keep it. The spells of an item that had run out of mana only
 work again when the player puts it on again. Items that are part of a trade get none.
 
-Not known: in which order retail filled the items, and what it did with a charge for an item that's full.
+What's [not known](#mana-stones) about filling items is listed with the mana stones.
+
+### Mana stones
+
+Monsters [leave](#random-treasure) Minor and Lesser Mana Stones. An empty one takes the mana of an item,
+and gives it to others later:
+
+| Stone | Part of the item's mana that it gets | Chance that it breaks when it gives it |
+|---|---|---|
+| Minor | 10% | 2.5% |
+| Lesser | 25% | 5% |
+
+- **Draining:** players use the empty stone on an item with mana that they have. The client asks them first
+  whether to destroy that item. Then the item is gone, and the stone has its part of the mana, rounded down.
+  This never breaks the stone, and needs no skill.
+- **Giving:** a full stone works like a mana charge, on the player or on a single item. After
+  that, it's empty, also if the items needed less, unless it breaks: then it's gone. If nothing needs mana, it stays full.
+- **Looks:** full stones glow in the pack, and the client knows by that whether to ask. Examining a stone
+  shows both numbers, how much mana it has, and what it's for: that text is another one when it's full.
+- **Stacks:** the stone takes the mana of one, such as a Holtburg Portal Gem, which has 50, and the rest stay. That's
+  as in ACE. The captures only show a single Facility Hub Portal Gem that somebody drained. It has 70, and a Minor
+  stone got 7.
+- An item without mana, or one that's part of a trade, stays as it is, and so does the stone.
+- Full stones keep their mana when they're dropped, given away, traded, sold or left in a corpse.
+
+The values are those of the captures and of ACE, and the texts are from the captures. There, stones took mana
+810 times. In 733 of the 735 cases where the item's mana was known, they got exactly this part of it. The other
+two items had been examined some time before. Of 34 full Minor ones, none broke, and of 104 Lesser ones, two.
+
+Left out for now:
+
+- **The four stronger mana stones.** Retail had them, and the captures show them more often than the two here. But
+  they only drop from tier 2 on, and monsters here only have loot of tier 1. All of them weigh 50, as the two here do:
+
+  | Stone | Class | Part of the mana | Chance to break | Value | Broke in the captures | Lowest tier in ACE |
+  |---|---|---|---|---|---|---|
+  | Mana Stone | 2435 | 60% | 10% | 1,000 | 4 of 55 | 2 |
+  | Moderate | 27330 | 120% | 15% | 2,500 | 10 of 87 | 3 |
+  | Greater | 2436 | 200% | 20% | 5,000 | 34 of 176 | 4 |
+  | Major | 27328 | 300% | 25% | 7,500 | 113 of 410 | 5 |
+
+  To add them, each needs a row in `items/definitions.rs`, with its icon and model from the captures, and something that
+  leaves or sells it: the loot of higher tiers, with the chances of ACE's `ManaStoneWcids.cs`. What stones do needs no change.
+- **The other seven mana charges:** Tiny, Small, Moderate, High, Superb, Titan and Massive. In the captures, they always broke, as
+  the Great one does. Nothing here leaves or sells them. Each needs a row too, with how much mana it has.
+- **Items that can't be drained,** which retail calls Retained. The client refuses these by itself, and so does ACE's server.
+  Nothing here is Retained. Once something is, its definition has to say so, and the server has to refuse it.
+- **Other things called mana stones,** such as the Aetheria, Adjanite, Aligned, Enchanted and Unstable ones. They aren't in
+  the counts above, and nobody has looked into what they do.
+
+Not known, as no capture shows it:
+
+- **In which order worn items are filled.** One is full before the next one gets any, but the order isn't that of
+  their IDs, their slots or their mana. This matters when the mana isn't enough for all. Here, it's the order in which the server has them.
+- **Draining an item that somebody wears.** None of the 810 were worn. As in ACE, it works here.
+- **Items with so little mana that the stone gets none.** The least that a stone got was 7 points. Here, the item is
+  gone, and the stone stays empty.
+- **A full stone or charge on an item that's full.** Nothing happens here, and the text is ACE's.
 
 ### Spells on armor
 

@@ -7,10 +7,8 @@ mod common;
 use std::time::Duration;
 
 use asheron_rs::enums::{
-    EquipMask, GameAction, GameEvent, PropertyFloat, PropertyInt, PropertyString, WeenieError,
+    EquipMask, GameAction, PropertyFloat, PropertyInt, PropertyString, WeenieError,
 };
-use asheron_rs::gameevents::CommunicationTransientString;
-use common::allegiance::events;
 use common::examining::{examine, mana_of, query, share};
 use common::items::*;
 use common::trading::{offer, open};
@@ -143,25 +141,6 @@ async fn an_empty_stone_finds_no_mana() {
         assert_eq!(nobody, [DONE]);
         assert_eq!(test.has().await, before);
     }
-}
-
-/// Retail drained the item and destroyed it. That isn't here yet, so the player reads what they
-/// do about any two items that don't go together.
-#[tokio::test]
-async fn an_empty_stone_does_not_drain_an_item_yet() {
-    let (test, mut ari, _, armor) = ari(&[(HELM, 5)]).await;
-    let stone = test.give(MINOR_MANA_STONE, 1).await;
-    let before = test.has().await;
-    ari.send(use_on(stone, armor[0])).await;
-    let received = ari.wake().await;
-    let texts = events(&received, GameEvent::CommunicationTransientString as u32);
-    let reads: CommunicationTransientString = read(&texts[0]);
-    let cannot = "You cannot use Minor Mana Stone on Pathwarden Helm.";
-    assert_eq!(reads.message, cannot);
-    let done = events(&received, GameEvent::ItemUseDone as u32);
-    assert_eq!(done.len(), 1);
-    assert_eq!(test.has().await, before);
-    assert_eq!(mana_of(&mut ari, armor[0]).await, 5);
 }
 
 /// Clients wait until they hear that it's done. No capture shows what retail said about a pea.

@@ -118,6 +118,7 @@ and `ItemUpdateObject`. Items also use `ItemAppraise`
 and `ItemSetAppraiseInfo`, which are listed under Examining players. Spells on items also use
 these two, `CommunicationWeenieError`, `CommunicationWeenieErrorWithString` if a skill is too low,
 `CommunicationTextboxString`, `EffectsSoundEvent`,
+`QualitiesUpdateInt` when a mana stone begins or stops to glow,
 `MagicUpdateEnchantment` and `EffectsPlayScriptType` when the spell of a worn item begins,
 `QualitiesPrivateUpdateAttribute2ndLevel` when a vital drops because such a spell ends, and the
 messages of Wearing and holding items. Item requirements also use `InventoryGetAndWieldItem`,

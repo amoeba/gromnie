@@ -187,6 +187,12 @@ pub struct Definition {
     pub mana: Option<u32>,
     /// How much of it they use each second.
     pub mana_rate: Option<f32>,
+    /// How much mana a mana stone gets from an item for each point that this has, from 0 to 1000.
+    /// Without it, it can't take any.
+    pub efficiency: Option<f64>,
+    /// How likely a mana stone breaks when it gives its mana to others, from 0 to 1. Without it, it
+    /// always does.
+    pub break_chance: Option<f64>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
     /// The same, but only for some. The first says how to use it.
@@ -256,7 +262,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 87] = [
+const COLUMNS: [(&str, Column); 89] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -317,6 +323,8 @@ const COLUMNS: [(&str, Column); 87] = [
     ("max_mana", Column::OptionalNumber),
     ("mana", Column::OptionalNumber),
     ("mana_rate", Column::OptionalLength),
+    ("efficiency", Column::OptionalLength),
+    ("break_chance", Column::OptionalShade),
     ("description", Column::OptionalText),
     ("use_text", Column::OptionalText),
     ("short_description", Column::OptionalText),
@@ -554,6 +562,7 @@ impl Definition {
     fn values(&self) -> String {
         let number = |number: Option<u32>| number.map_or("NULL".into(), |n| n.to_string());
         let length = |length: Option<f32>| length.map_or("NULL".into(), |l| format!("{l:?}"));
+        let exact = |number: Option<f64>| number.map_or("NULL".into(), |n| format!("{n:?}"));
         let values: [String; COLUMNS.len()] = [
             self.class.to_string(),
             quote(&self.name),
@@ -615,6 +624,8 @@ impl Definition {
             number(self.max_mana),
             number(self.mana),
             length(self.mana_rate),
+            exact(self.efficiency),
+            exact(self.break_chance),
             self.description.as_deref().map_or("NULL".into(), quote),
             self.use_text.as_deref().map_or("NULL".into(), quote),
             self.short_description
@@ -686,6 +697,11 @@ pub(crate) const MUD_GOLEM_HEART: u32 = 11351;
 pub(crate) const LITTLE_GREEN_SEEDS: u32 = 11688;
 pub(crate) const MORE_GREEN_SEEDS: u32 = 11689;
 
+/// How to use a mana stone that has some mana, in the captures.
+pub(super) const GIVES_MANA: &str =
+    "Use on a magic item to give the stone's stored Mana to that item.";
+/// The same for an empty one.
+pub(super) const DRAINS_MANA: &str = "Use on a magic item to destroy that item and drain its Mana.";
 /// What both kinds of bags of steel say.
 const FOR_ARMOR: &str = "Apply this material to treasure-generated armor to increase the armor's armor level by 20. This material cannot be used on Covenant Armor.";
 
@@ -755,6 +771,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
         max_mana: None,
         mana: None,
         mana_rate: None,
+        efficiency: None,
+        break_chance: None,
         description: None,
         use_text: None,
         short_description: None,
@@ -874,9 +892,10 @@ pub(crate) fn temporary() -> Vec<Definition> {
         healing_factor: Some(1.0),
         ..food(class, name, None, icon, 0x0200_02FA)
     };
-    // An empty one. TODO: Players can't fill it yet, which is what this text is about. Retail also
-    // told them how much of an item's mana it takes, 10% or 25%, and how likely that destroys the stone.
-    let mana_stone = |class, name: &str, icon, setup_id, value| Definition {
+    // An empty one. What players read about a full one is in `Stack::use_text`.
+    let mana_stone = |class, name: &str, icon, setup_id, value, efficiency, chance| Definition {
+        efficiency: Some(efficiency),
+        break_chance: Some(chance),
         kind: ItemType::MANA_STONE.bits(),
         behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE).bits(),
         usable: Some(
@@ -898,7 +917,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         value,
         max_stack: 1,
         hooks: Some(HookType::WALL.bits()),
-        use_text: Some("Use on a magic item to destroy that item and drain its Mana.".into()),
+        use_text: Some(DRAINS_MANA.into()),
         ..food(class, name, None, icon, setup_id)
     };
     // What all bags of salvage have in common
@@ -2411,8 +2430,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
         lockpick(514, "Excellent Lockpick", 0x1D68, 750, 35, 10),
         // These are from the captures, apart from what the lockpick adds.
         lockpick(545, "Reliable Lockpick", 0x1D6D, 400, 35, 0),
-        mana_stone(27331, "Minor Mana Stone", 0x32CE, 0x0200_04B9, 250),
-        mana_stone(2434, "Lesser Mana Stone", 0x32CF, 0x0200_04B7, 500),
+        mana_stone(27331, "Minor Mana Stone", 0x32CE, 0x0200_04B9, 250, 0.1, 0.025),
+        mana_stone(2434, "Lesser Mana Stone", 0x32CF, 0x0200_04B7, 500, 0.25, 0.05),
         Definition {
             scale: Some(0.33),
             value: 500,
@@ -4215,15 +4234,13 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 (0x0FCF, 0x0200_00DA, 0x1000_002C),
             )
         },
-        // How much mana it gives, and what players read about it, are from the captures.
+        // How much mana it gives is from the captures.
         Definition {
             icon_effects: Some(IconHighlight::MAGICAL.bits()),
             max_mana: Some(1000),
             hooks: None,
-            use_text: Some(
-                "Use on a magic item to give the stone's stored Mana to that item.".into(),
-            ),
-            ..mana_stone(4616, "Great Mana Charge", 0x32CC, 0x0200_04B9, 5500)
+            use_text: Some(GIVES_MANA.into()),
+            ..mana_stone(4616, "Great Mana Charge", 0x32CC, 0x0200_04B9, 5500, 1.0, 1.0)
         },
         // Endurance, Impenetrability, Focus, Willpower and Strength Self II
         Definition {

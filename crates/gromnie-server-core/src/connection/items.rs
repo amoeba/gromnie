@@ -283,7 +283,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.usable.is_some(), USABLE)
         | when(definition.use_radius.is_some(), USE_RADIUS)
         | when(definition.target_kind.is_some(), TARGET_TYPE)
-        | when(definition.icon_effects.is_some(), ICON_EFFECTS)
+        | when(stack.icon_effects().is_some(), ICON_EFFECTS)
         | when(definition.icon_overlay.is_some(), ICON_OVERLAY)
         | when(definition.hooks.is_some(), HOOK_TYPE)
         | when(definition.spell.is_some(), SPELL)
@@ -359,7 +359,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             useability: definition.usable.map(Usable::from_bits_retain),
             use_radius: definition.use_radius,
             target_type: definition.target_kind.map(ItemType::from_bits_retain),
-            effects: definition.icon_effects.map(IconHighlight::from_bits_retain),
+            effects: stack.icon_effects().map(IconHighlight::from_bits_retain),
             combat_use,
             structure,
             max_structure: uses.map(|(_, max)| max),
@@ -1818,6 +1818,11 @@ mod tests {
 
     /// How a new item of the same class looks in the same place, and what a retail server sent.
     fn compare(hex: &str) -> (String, String) {
+        compare_as(hex, |stack| stack)
+    }
+
+    /// The same for one that isn't new.
+    fn compare_as(hex: &str, change: impl FnOnce(Stack) -> Stack) -> (String, String) {
         const HOOK_TYPE: u32 = 0x1000_0000;
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
@@ -1829,7 +1834,9 @@ mod tests {
         let definition = temporary().into_iter().find(|it| it.class == class);
         let item = Item {
             id: retail.object_id.0,
-            stack: Stack::new(definition.unwrap(), weenie.stack_size.unwrap_or(1).into()).unwrap(),
+            stack: change(
+                Stack::new(definition.unwrap(), weenie.stack_size.unwrap_or(1).into()).unwrap(),
+            ),
             container: 0,
             place: 0,
         };
@@ -1948,6 +1955,24 @@ mod tests {
         for hex in captured {
             let (ours, retail) = compare(hex);
             assert_eq!(ours, retail);
+        }
+    }
+
+    /// The glow tells the client that it's full.
+    #[test]
+    fn full_mana_stones_look_as_in_retail() {
+        let captured = [
+            "DC8F39D811000000010002001404000065000000B704000200000000000000000000000000000000000000009840281011004C6573736572204D616E612053746F6E65008209CF320000080012000000F401000008000A001F890000010000001AAE1A5032000200", // Lesser Mana Stone
+            "39C75FD811000000010002001404000065000000B904000200000000000000000000000000000000070000009840281010004D696E6F72204D616E612053746F6E650000C36ACE320000080012000000FA00000008000A001F89000001000000A47B1E5032000200", // Minor Mana Stone
+        ];
+        for hex in captured {
+            let (ours, retail) = compare_as(hex, |stack| stack.with_charge(307).unwrap());
+            assert_eq!(ours, retail);
+            let (emptied, _) = compare_as(hex, |stack| {
+                stack.with_charge(307).unwrap().with_charge(0).unwrap()
+            });
+            assert_eq!(emptied, compare(hex).0);
+            assert_ne!(emptied, retail);
         }
     }
 

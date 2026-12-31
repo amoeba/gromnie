@@ -323,6 +323,8 @@ pub enum Told {
     TinkeredBy(u32, String),
     ImbuedBy(u32, String),
     Icon(u32, u32),
+    /// An item, and the `IconHighlight` that its icon has now.
+    Glows(u32, u32),
     /// What's behind that icon.
     Underlay(u32, u32),
     /// Which files it looks like: its setup, clothing file or palette.
@@ -423,6 +425,9 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                 PropertyInt::Structure => Told::Uses,
                 PropertyInt::PaletteTemplate => Told::ColorIs,
                 PropertyInt::ArmorLevel => Told::ArmorIs,
+                PropertyInt::UiEffects => {
+                    return Told::Glows(update.object_id.0, update.value as u32);
+                }
                 PropertyInt::CurrentWieldedLocation => {
                     return Told::SlotsAre(update.object_id.0, update.value as u32);
                 }

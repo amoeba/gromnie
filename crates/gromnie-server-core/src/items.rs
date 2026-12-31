@@ -29,7 +29,9 @@ pub mod store;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use asheron_rs::enums::{DamageType, EquipMask, ItemType, MaterialType, ParentLocation, Placement};
+use asheron_rs::enums::{
+    DamageType, EquipMask, IconHighlight, ItemType, MaterialType, ParentLocation, Placement,
+};
 pub use definitions::Definition;
 pub(crate) use definitions::Weapon;
 use enchanted::Enchanted;
@@ -332,20 +334,67 @@ impl Stack {
         self.definition.kind & ItemType::MANA_STONE.bits() != 0
     }
 
-    /// How much mana it gives to other items. `None` if it isn't a mana charge.
+    /// How much mana it gives to other items: what a mana stone got from one, or all that a mana
+    /// charge has. 0 for an empty stone, and `None` for anything else.
     pub(crate) fn charge(&self) -> Option<u32> {
-        self.definition.max_mana.filter(|_| self.is_mana_stone())
+        let own = self.own.as_ref().and_then(|own| own.values().mana);
+        let charge = own.or(self.definition.max_mana).unwrap_or(0);
+        self.is_mana_stone().then_some(charge)
     }
 
-    /// Whether it's a mana stone that has no mana to give.
-    pub(crate) fn is_empty_stone(&self) -> bool {
-        self.is_mana_stone() && self.charge().is_none()
+    /// The same mana stone with this much mana to give. `None` if it isn't one.
+    pub(crate) fn with_charge(&self, mana: u32) -> Option<Self> {
+        self.charge()?;
+        let own = self.own.as_ref().map(|own| own.values().clone());
+        // Without a number, a mana charge is as full as a new one.
+        let new = self.definition.max_mana.unwrap_or(0);
+        self.with_values(Values {
+            mana: (mana != new).then_some(mana),
+            ..own.unwrap_or_default()
+        })
+    }
+
+    /// How much mana a mana stone gets out of an item that has this much. `None` if it isn't one,
+    /// or has no `efficiency`: then nothing happens to the item.
+    ///
+    /// It's rounded down: that fits 733 of the 735 times in the captures where it's known how much the
+    /// item had. The other two were examined some time before. ACE rounds to the nearest number, which
+    /// doesn't fit 88 of them.
+    pub(crate) fn takes(&self, mana: u32) -> Option<u32> {
+        let efficiency = self
+            .definition
+            .efficiency
+            .filter(|_| self.is_mana_stone())?;
+        // A float can be a bit less than the number that it stands for: 100 * 0.29 is less than 29.
+        let exact = f64::from(mana) * efficiency * (1.0 + 2.0 * f64::EPSILON);
+        Some(exact as u32)
+    }
+
+    /// `IconHighlight`: the glow around the icon. That of a mana stone tells the client that it's
+    /// full. Otherwise, it asks the player whether to destroy the item that they use it on.
+    pub(crate) fn icon_effects(&self) -> Option<u32> {
+        let glow = IconHighlight::MAGICAL.bits();
+        let effects = self.definition.icon_effects;
+        match self.charge() {
+            None => effects,
+            Some(0) => effects.map(|it| it & !glow).filter(|it| *it != 0),
+            Some(_) => Some(effects.unwrap_or(0) | glow),
+        }
+    }
+
+    /// How to use it.
+    pub(crate) fn use_text(&self) -> Option<String> {
+        match self.charge() {
+            Some(0) => Some(definitions::DRAINS_MANA.into()),
+            Some(_) => Some(definitions::GIVES_MANA.into()),
+            _ => self.definition.use_text.clone(),
+        }
     }
 
     /// How much mana it has left for its spells, and how much a new one has. `None` if
     /// it doesn't have any.
     pub(crate) fn mana(&self) -> Option<(u32, u32)> {
-        if self.charge().is_some() {
+        if self.is_mana_stone() {
             return None;
         }
         let max = self.definition.max_mana?;
@@ -384,10 +433,14 @@ impl Stack {
     /// stacks.
     pub(crate) fn with_enchanted(&self, spells: Option<Enchanted>) -> Option<Self> {
         let own = self.own.as_ref().map(|own| own.values().clone());
-        let values = Values {
+        self.with_values(Values {
             spells,
             ..own.unwrap_or_default()
-        };
+        })
+    }
+
+    /// The same item with these values instead of its own.
+    fn with_values(&self, values: Values) -> Option<Self> {
         let own = match values == Values::default() {
             true => None,
             false => Some(Own::new(values)?),
@@ -737,6 +790,50 @@ mod tests {
         let steady = Stack::new(definition, 1).unwrap();
         let steady = steady.with_mana(10, Some(100)).unwrap();
         assert_eq!(steady.counted(u32::MAX).unwrap().mana().unwrap().0, 10);
+    }
+
+    /// What the six kinds of stones took in the captures, and of what
+    #[test]
+    fn mana_stones_round_down_what_they_take() {
+        let mana_stone = temporary().into_iter().find(|it| it.class == 2434).unwrap();
+        let takes = |efficiency, mana| {
+            let efficiency = Some(efficiency);
+            let definition = Definition {
+                efficiency,
+                ..mana_stone.clone()
+            };
+            Stack::new(definition, 1).unwrap().takes(mana)
+        };
+        for (efficiency, had, took) in [
+            (0.1, 549, 54),
+            (0.1, 90, 9),
+            (0.25, 4667, 1166),
+            (0.6, 1618, 970),
+            (1.2, 1984, 2380),
+            (2.0, 2834, 5668),
+            (3.0, 9334, 28_002),
+            // As a float, that's a bit less than 29.
+            (0.29, 100, 29),
+        ] {
+            assert_eq!(takes(efficiency, had), Some(took));
+        }
+        assert_eq!(takes(3.0, u32::MAX), Some(u32::MAX));
+        assert_eq!([takes(0.1, 9), takes(0.1, 10)], [Some(0), Some(1)]);
+        let apple = Stack::new(temporary().swap_remove(0), 1).unwrap();
+        assert_eq!((apple.takes(100), apple.charge()), (None, None));
+    }
+
+    #[test]
+    fn mana_charges_can_be_empty_too() {
+        let charge = temporary().into_iter().find(|it| it.class == 4616).unwrap();
+        let charge = Stack::new(charge, 1).unwrap();
+        assert_eq!(charge.charge(), Some(1000));
+        let empty = charge.with_charge(0).unwrap();
+        assert_eq!((empty.charge(), empty.icon_effects()), (Some(0), None));
+        let [gives, drains] = [&charge, &empty].map(|it| it.use_text().unwrap());
+        assert!(gives.contains("give the stone's stored Mana"), "{gives}");
+        assert!(drains.contains("destroy that item"), "{drains}");
+        assert_eq!(empty.with_charge(70).unwrap().charge(), Some(70));
     }
 
     /// Definitions can be anything, and adding up must not fail.

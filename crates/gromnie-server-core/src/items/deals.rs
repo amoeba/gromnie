@@ -657,18 +657,49 @@ impl Inventory {
         self.exchange(vec![pot, dyed], &[(empty.clone(), 1)])
     }
 
-    /// Use up a mana charge for more mana in these items, which are as they are after it.
-    pub(crate) fn charge(&self, charge: u32, filled: Vec<Item>) -> Result<Exchange, NoDeal> {
-        let mut charge = self
-            .carried(charge)
-            .map_err(|_| NoDeal::BadRequest)?
-            .clone();
-        let left = charge.stack.amount.checked_sub(1);
-        charge.stack.amount = left.ok_or(NoDeal::BadRequest)?;
-        if filled.iter().any(|item| item.id == charge.id) {
+    /// Use a mana stone or a mana charge for more mana in these items, which are as they are after
+    /// it. One that doesn't break is empty then.
+    pub(crate) fn charge(
+        &self,
+        stone: u32,
+        breaks: bool,
+        filled: Vec<Item>,
+    ) -> Result<Exchange, NoDeal> {
+        let stone = self.carried(stone).map_err(|_| NoDeal::BadRequest)?;
+        let mut stone = self.with_charge(stone, 0)?;
+        if breaks {
+            stone.stack.amount = 0;
+        }
+        if filled.iter().any(|item| item.id == stone.id) {
             return Err(NoDeal::BadRequest);
         }
-        self.exchange([vec![charge], filled].concat(), &[])
+        self.exchange([vec![stone], filled].concat(), &[])
+    }
+
+    /// Destroy an item, or one of a stack, so that a mana stone has this much mana.
+    pub(crate) fn drain(&self, stone: u32, item: u32, mana: u32) -> Result<Exchange, NoDeal> {
+        let [stone, item] = [stone, item].map(|id| self.carried(id));
+        let stone = self.with_charge(stone.map_err(|_| NoDeal::BadRequest)?, mana)?;
+        let mut item = item.map_err(|_| NoDeal::BadRequest)?.clone();
+        let left = item.stack.amount.checked_sub(1);
+        let left = left.filter(|_| item.id != stone.id);
+        item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
+        // Also what nobody sees now
+        if self.records.iter().any(|it| it.container == item.id) {
+            return Err(NoDeal::NotEmpty);
+        }
+        self.exchange(vec![item, stone], &[])
+    }
+
+    /// The same mana stone with this much mana. It has to be a single one, or all of them would
+    /// have that.
+    fn with_charge(&self, stone: &Item, mana: u32) -> Result<Item, NoDeal> {
+        let stack = stone.stack.with_charge(mana);
+        let stack = stack.filter(|stack| stack.amount == 1);
+        Ok(Item {
+            stack: stack.ok_or(NoDeal::BadRequest)?,
+            ..stone.clone()
+        })
     }
 
     /// Have this instead of the same item as it was.

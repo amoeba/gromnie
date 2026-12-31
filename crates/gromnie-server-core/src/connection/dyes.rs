@@ -104,7 +104,7 @@ impl Connection {
         self.build_number(sequence, item, PropertyInt::ArmorLevel, armor)
     }
 
-    fn build_number(
+    pub(super) fn build_number(
         &mut self,
         sequence: u8,
         item: &Item,

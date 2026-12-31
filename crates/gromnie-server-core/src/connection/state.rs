@@ -83,6 +83,8 @@ pub(crate) struct ItemSequences {
     pub(crate) underlay: u8,
     /// Of its icon.
     pub(crate) icon: u8,
+    /// Of the glow around that.
+    pub(crate) glow: u8,
     /// Of its color.
     pub(crate) color: u8,
     /// Of its armor level.
