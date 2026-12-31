@@ -570,6 +570,25 @@ Some stamps belong together. If only one of them is gone, the NPC can have nothi
 | [Five Sludge Lords](#sludge-lords-for-aun-akuarea) | `GolemMudSludgeLordSlayerQuest`, which counts them, and `OnGolemMudSludgeLordSlayerQuest` |
 | [Regicide](#the-holtburg-part-of-regicide) | `NoteRegicideHoltburgPickUp`, `PortalAsugerTemplePermissionGiven`, `SpheruleRegicidePickUp` and `HoltburgComplete`, to start over |
 
+### Giving experience
+
+Some things take more experience than anyone has who only tries them. The operator can give a character
+some, on the server's command line and not in the game:
+
+```bash
+gromnie-server give-experience "Their Character" 1000000000
+```
+
+- **It counts as if they had earned it:** they can spend it, and get the levels and skill credits that it reaches.
+  It also reduces the vitae. Fellows and patrons get nothing of it, which is as for ACE's `grantxp`.
+- **Several times add up.** If it's more than the highest level takes, nothing changes, and the command says
+  how much is possible.
+- **If the character is in the world,** it's stored at once, but the client may not show it and others may still see the old
+  level, so have the player leave and enter the world again.
+
+The [README of the worker](../../crates/gromnie-server-worker/README.md#giving-a-character-experience) has
+SQL for a server on Cloudflare, which can do less.
+
 ### Trade notes
 
 Trade notes, also called promissory notes, are how players carry a lot of money: one weighs 1 burden unit,

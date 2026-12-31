@@ -186,7 +186,7 @@ pub struct Stack {
 }
 
 /// A number as retail wrote it: "1,500".
-pub(crate) fn grouped(number: u64) -> String {
+pub fn grouped(number: u64) -> String {
     match (number / 1000, number % 1000) {
         (0, rest) => rest.to_string(),
         (thousands, rest) => format!("{},{rest:03}", grouped(thousands)),

@@ -436,6 +436,22 @@ impl CharacterStats {
         self.receive_experience(amount)
     }
 
+    /// The same for what an operator gives, which is all of it or nothing: the error is how much
+    /// more there is until the highest level. It counts for the vitae too, but nobody shares it:
+    /// both are as for `grantxp` in ACE (`DeveloperCommands.cs`).
+    pub fn give_experience(&mut self, amount: u64) -> Result<(), u64> {
+        let mut stats = self.clone();
+        // Those who have some don't get it anymore when they enter the world.
+        stats.welcome();
+        let left = stats.experience_left();
+        if amount > left {
+            return Err(left);
+        }
+        stats.gain_experience(amount);
+        *self = stats;
+        Ok(())
+    }
+
     /// The same for experience from vassals, which doesn't reduce the vitae: see
     /// `Player.GrantXP` in ACE.
     pub(crate) fn receive_experience(&mut self, amount: u64) -> bool {
@@ -607,5 +623,44 @@ mod tests {
         stats.level = 100;
         assert_eq!(stats.granted_level(), 100);
         assert_eq!(stats.without_experience(5000, 0).level, 100);
+    }
+
+    #[test]
+    fn an_operator_gives_experience_as_if_it_was_earned() {
+        let mut stats = CharacterStats::new();
+        stats.welcome();
+        stats.weaken();
+        let mut earned = stats.clone();
+        earned.gain_experience(1_000_000_000);
+        assert_eq!(stats.give_experience(1_000_000_000), Ok(()));
+        assert_eq!(stats, earned);
+        assert_eq!((stats.level, stats.enchantments.vitae()), (92, 0));
+        assert_eq!(stats.available_experience, 1_000_001_000);
+
+        // Up to the highest level, and never only a part of it
+        let left = MAX_EXPERIENCE - 1_000_001_000;
+        for amount in [left + 1, u64::MAX] {
+            assert_eq!(stats.give_experience(amount), Err(left));
+            assert_eq!(stats, earned);
+        }
+        assert_eq!(stats.give_experience(left), Ok(()));
+        assert_eq!((stats.level, stats.total_experience), (275, MAX_EXPERIENCE));
+        assert_eq!(stats.available_experience, MAX_EXPERIENCE);
+        assert_eq!(stats.give_experience(1), Err(0));
+    }
+
+    /// Otherwise they'd miss what everyone gets the first time they enter the world.
+    #[test]
+    fn someone_who_never_entered_the_world_is_welcomed_first() {
+        let mut stats = CharacterStats::new();
+        assert_eq!(
+            stats.give_experience(MAX_EXPERIENCE),
+            Err(MAX_EXPERIENCE - 1000)
+        );
+        assert_eq!(stats, CharacterStats::new());
+        assert_eq!(stats.give_experience(5000), Ok(()));
+        assert_eq!(stats.total_experience, 6000);
+        assert!(!stats.welcome());
+        assert_eq!(stats.total_experience, 6000);
     }
 }

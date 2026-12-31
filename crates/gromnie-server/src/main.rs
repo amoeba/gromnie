@@ -21,8 +21,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::DateTime;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
+use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions;
-use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Own, Stack};
+use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Own, Stack, grouped};
 use gromnie_server_core::links::check_did;
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
@@ -160,6 +161,21 @@ enum Command {
         /// README of the worker lists all that there is
         #[arg(long)]
         values: Option<String>,
+    },
+    /// Give a character experience, and exit. The server can be running.
+    ///
+    /// It's as if they had earned it: they can spend it, get the levels and skill credits that it
+    /// reaches, and recover from their deaths. Their fellows and patron get nothing of it. It adds
+    /// up if you do it again, and either all of it counts or nothing.
+    ///
+    /// It's stored at once. If they're in the world, have them leave and enter it again: until
+    /// then, their client may not show it, and others may still see the old level.
+    GiveExperience {
+        /// The character's name, in any case
+        character: String,
+        /// How much, in digits only. All levels together take 191226310247
+        #[arg(value_parser = clap::value_parser!(u64).range(1..))]
+        amount: u64,
     },
     /// List the stamps of a character, and exit. The server can be running.
     ///
@@ -389,6 +405,48 @@ fn give_item(
     }
 }
 
+/// How often to try if the server changes the character at the same time.
+const ATTEMPTS: usize = 5;
+
+/// Returns what to tell the operator.
+async fn give_experience(character: &str, amount: u64) -> Result<String, String> {
+    let failed = |err| format!("couldn't give the experience: {err}");
+    let store = open_store(false)?;
+    let found = store.find_character(CharacterKey::Name(character)).await;
+    let Some(found) = found.map_err(failed)? else {
+        return Err(format!("there's no character {character:?}"));
+    };
+    for _ in 0..ATTEMPTS {
+        let old = store.get_stats(found.id).await.map_err(failed)?;
+        let mut stats = old.clone().unwrap_or_else(CharacterStats::new);
+        match stats.give_experience(amount) {
+            Ok(()) => {}
+            Err(0) => {
+                return Err(format!(
+                    "nothing changed: {character:?} has all the experience that there is until the highest level"
+                ));
+            }
+            Err(left) => {
+                return Err(format!(
+                    "nothing changed: {character:?} can only get {} more, which is all until the highest level",
+                    grouped(left)
+                ));
+            }
+        }
+        let replaced = store.replace_stats(found.id, old.as_ref(), &stats).await;
+        if replaced.map_err(failed)? {
+            return Ok(format!(
+                "{character:?} has {} more experience, and is level {} now. If they're in the world, have them leave and enter the world again",
+                grouped(amount),
+                stats.level
+            ));
+        }
+    }
+    Err(format!(
+        "nothing changed: the server changed {character:?} each time. Try again"
+    ))
+}
+
 /// Returns the character's ID, and their stamps in the order of their names.
 async fn find_stamps(
     store: &SqliteStore,
@@ -546,6 +604,7 @@ async fn run(command: Command) -> Result<String, String> {
             amount,
             values,
         } => give_item(&character, &item, amount, values),
+        Command::GiveExperience { character, amount } => give_experience(&character, amount).await,
         Command::ListStamps { character } => list_stamps(&character).await,
         // Without a stamp, there has to be `--all`.
         Command::ResetStamp {
