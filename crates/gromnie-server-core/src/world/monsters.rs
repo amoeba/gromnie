@@ -103,22 +103,16 @@ impl Monsters {
         living.map(|(id, it)| (*id, it.monster.legs.radius))
     }
 
-    /// Where a living monster stands.
-    pub(super) fn place(&self, id: u32) -> Option<Position> {
-        let living = self.0.get(&id).filter(|it| it.is_alive())?;
-        Some(living.monster.position)
-    }
-
     /// How healthy a monster is, and the most that it can be.
     pub(super) fn health(&self, id: u32) -> Option<(u32, u32)> {
         let living = self.0.get(&id).filter(|it| it.is_alive())?;
         Some((living.health, living.monster.max_health))
     }
 
-    /// The monsters that do something, and those that could, as one of `players` is
+    /// The monsters that do something, and those that could, as one of `foes` is
     /// close enough.
-    pub(super) fn in_a_fight_or_near(&self, players: &[Whereabouts]) -> Vec<u32> {
-        let busy = self.0.iter().filter(|(_, living)| living.is_busy(players));
+    pub(super) fn in_a_fight_or_near(&self, foes: &[Whereabouts]) -> Vec<u32> {
+        let busy = self.0.iter().filter(|(_, living)| living.is_busy(foes));
         busy.map(|(id, _)| *id).collect()
     }
 

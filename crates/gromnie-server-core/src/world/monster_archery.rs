@@ -229,21 +229,21 @@ impl Presence {
 }
 
 impl State {
-    /// Aim at a player.
+    /// Aim at a target.
     pub(super) fn shoot_at(&mut self, id: u32, target: u32, at: f64) {
-        let player = self.target(at, target, DamageType::PIERCING);
+        let found = self.target(at, target, DamageType::PIERCING);
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
-        let Some((archer, player)) = living.archer.as_ref().zip(player) else {
+        let Some((archer, found)) = living.archer.as_ref().zip(found) else {
             living.stage = None;
             return;
         };
         let ballistics = archer.bow.ballistics;
-        let here = living.monster.position.facing(&player.place);
+        let here = living.monster.position.facing(&found.place);
         Arc::make_mut(&mut living.monster).position = here;
         let build = Build::of(&living.monster);
-        let way = path(&here, build, &player.place, player.height, ballistics);
+        let way = path(&here, build, &found.place, found.height, ballistics);
         let aim = Aim::along(way.velocity);
         let mut state = living.moves(true);
         state.motion.forward = Some(Forward::Aim(aim));
@@ -253,7 +253,7 @@ impl State {
     }
 
     /// The arrow leaves the bow, and the monster takes the next one. Nothing leaves if the
-    /// player died or left.
+    /// target died or left.
     pub(super) fn shoot(&mut self, id: u32, target: u32, at: f64, now: f64) {
         if self.may_attack(id, target).is_err() {
             self.stand(id, Some(target), at);

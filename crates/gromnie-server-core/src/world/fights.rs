@@ -462,7 +462,7 @@ pub(super) struct Order {
     pub(super) power: f32,
 }
 
-/// An attack by a player that hits or not now, or an arrow of a monster.
+/// An attack by a player or a monster that hits or not now.
 #[derive(Clone)]
 pub(super) struct Attempt {
     pub(super) by: u32,
@@ -1073,8 +1073,7 @@ impl State {
 
     /// Where a player or a living monster is.
     pub(super) fn place_of(&self, id: u32) -> Option<Position> {
-        let player = self.sessions.get(&id).map(|it| *it.body.position());
-        player.or_else(|| self.monsters.place(id))
+        self.whereabouts(id).map(|it| it.position)
     }
 
     /// Someone as this kind of damage finds them. Their armor depends on where a hit lands, so

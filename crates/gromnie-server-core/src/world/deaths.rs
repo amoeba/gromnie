@@ -753,7 +753,7 @@ mod tests {
     #[tokio::test]
     async fn monsters_come_back_as_they_were() {
         let (world, _players, id) = world(&[1]).await;
-        let before = world.lock().monsters.place(id);
+        let before = world.lock().place_of(id);
         world.lock().hurt_monster(0.0, 1, id, 42);
         world.expire(1.3);
         assert!(matches!(
@@ -765,7 +765,7 @@ mod tests {
         assert!(!world.lock().monsters.is_alive(id));
         world.expire(62.0);
         assert_eq!(world.lock().monsters.health(id), Some((42, 42)));
-        assert_eq!(world.lock().monsters.place(id), before);
+        assert_eq!(world.lock().place_of(id), before);
         // Not if the clock was set back, or it'd be gone for ages.
         world.lock().hurt_monster(1e6, 1, id, 42);
         world.expire(1e6 + 2.0);

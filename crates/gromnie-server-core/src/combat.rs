@@ -28,6 +28,10 @@ pub(crate) const UNARMED_TIME: u32 = 0;
 /// `GetWeaponCriticalChance`).
 pub(crate) const CRITICAL_CHANCE: f32 = 0.1;
 
+/// Monsters always use this much of the power bar (`WorldObjects/Monster_Melee.cs`,
+/// `GetCombatManeuver`).
+pub(crate) const MONSTER_POWER: f32 = 0.5;
+
 /// What a critical hit adds with most weapons, in times the most that the weapon does. For bolts,
 /// it's in times half of the spell's most, or of its least between players.
 pub(crate) const USUAL_BLOW: f32 = 1.0;
@@ -158,28 +162,7 @@ pub(crate) fn points_by_player(damage: f32) -> u32 {
     damage.ceil() as u32
 }
 
-/// The same for a hit by a monster on a player. Monsters always use half of the power bar
-/// (`WorldObjects/Monster_Melee.cs`, `GetCombatManeuver`).
-pub(crate) fn monster_damage(
-    weapon: Damage,
-    roll: f32,
-    critical: bool,
-    strength: u32,
-    armor: f32,
-    shield: f32,
-) -> f32 {
-    whole_damage(
-        weapon,
-        roll,
-        critical.then_some(USUAL_BLOW),
-        0.5,
-        strength_factor(strength),
-        armor,
-        shield,
-    )
-}
-
-/// The points of health that such a hit takes. Hits on players without armor always
+/// The same for a hit by a monster. Hits on players without armor always
 /// did some damage in the captures, and those on players with armor sometimes did
 /// none. That fits ACE, which rounds to the nearest number.
 pub(crate) fn points(damage: f32) -> u32 {
@@ -771,7 +754,11 @@ mod tests {
             most: 2.0,
             variance: 0.75,
         };
-        let damage = |roll, critical| monster_damage(hand, roll, critical, 70, 0.0, 1.0);
+        let damage = |roll, critical: bool| {
+            let blow = critical.then_some(USUAL_BLOW);
+            let strength = strength_factor(70);
+            whole_damage(hand, roll, blow, MONSTER_POWER, strength, 0.0, 1.0)
+        };
         assert!((damage(0.0, false) - 0.5825).abs() < 1e-4);
         assert!((damage(1.0, false) - 2.33).abs() < 1e-4);
         assert!((damage(0.0, true) - 4.66).abs() < 1e-4);
