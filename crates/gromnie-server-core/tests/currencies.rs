@@ -157,6 +157,30 @@ async fn nothing_else_pays_for_a_kit() {
     assert_eq!(refused(&test, &mut ari, buy_kits(1)).await, TOO_FEW);
 }
 
+/// Someone else counts on getting those, so the window doesn't count them either.
+#[tokio::test]
+async fn notes_in_a_trade_do_not_pay() {
+    let (test, ids) = with_notes(&[2, 3]).await;
+    let bo = test.server.add("bob", "Bo").await;
+    let mut ari = test.play().await;
+    let mut bob = test.server.enter("bob", bo).await;
+    ari.pushed();
+    bob.send(action(GameAction::TradeOpenTradeNegotiations, &[test.ari]))
+        .await;
+    ari.pushed();
+    ari.send(action(GameAction::TradeAddToTrade, &[ids[0], 0]))
+        .await;
+    assert_eq!(shown(&open(&mut ari).await), 3);
+    assert_eq!(refused(&test, &mut ari, buy_kits(4)).await, TOO_FEW);
+    traded(&mut ari, buy_kits(3)).await;
+    assert_eq!(amount_of(&test, NOTE).await, 2);
+    assert_eq!(shown(&open(&mut ari).await), 0);
+
+    ari.send(action(GameAction::TradeCloseTradeNegotiations, &[]))
+        .await;
+    assert_eq!(shown(&open(&mut ari).await), 2);
+}
+
 #[tokio::test]
 async fn a_full_pack_has_no_room_for_a_kit() {
     // One of the two notes stays.

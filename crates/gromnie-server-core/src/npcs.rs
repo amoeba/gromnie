@@ -181,8 +181,8 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// client's data has another number for his room, see `fixtures`.
 ///
 /// Ianto is in a building in Holtburg. All about him is from the captures, where he appeared 1,169 times,
-/// apart from his class, which is that of ACE World. He looked this way 488 times, and three others the
-/// rest.
+/// apart from his class, which is that of ACE World. He stood facing this way 488 times, and three others
+/// the rest.
 pub fn temporary() -> [NpcRecord; 30] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,

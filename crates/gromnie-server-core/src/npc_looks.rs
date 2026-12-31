@@ -957,7 +957,7 @@ pub(crate) fn novedion() -> LooksRecord {
     }
 }
 
-/// Ianto, as he looked all 1,169 times in the captures.
+/// Ianto's clothes, skin and hair, which were the same all 1,169 times in the captures.
 pub(crate) fn ianto() -> LooksRecord {
     looks(
         &[
