@@ -556,7 +556,8 @@ attuned, tinkered or inscribed. A vendor that buys things still pays in pyreals.
 
 ### Summoning
 
-Players can have a Mud Golem Essence, but not use it yet: the golem comes in the next pull request.
+Using a Mud Golem Essence summons a golem that belongs to the player. It doesn't fight yet: it stands where it appeared,
+and nobody can attack it. How essences work is from 5,722 captured uses of essences of all kinds, on nine servers.
 
 - **Where it's from:** new characters who train or specialize Summoning have one, and Asenala in Holtburg sells it for
   100 pyreals.
@@ -571,6 +572,24 @@ Players can have a Mud Golem Essence, but not use it yet: the golem comes in the
   same terms. She had the essences of six more golems there: Sandstone, Copper, Oak, Gold, Coral and Iron.
 - **Left out,** as for all vendors, are the lines that she had when players bought something ("May it serve you
   well."), sold something ("Money matters not.") and left ("The world is full of magics to be studied.").
+- **Using it** takes a charge and starts the cooldown, which all essences share. The player makes no gesture and reads
+  nothing. An essence without charges stays: using it only starts the cooldown, and the player reads "Your summoning
+  device does not have enough charges to function!" Refilling is left out.
+- **It does nothing,** and costs nothing, for someone whose Summoning is too low, who has to wait for the cooldown, who
+  is busy or dead, or who offers it in a trade. The text for someone who hasn't trained Summoning is from ACE, and what happens in a
+  trade is as for gems: the captures show neither.
+- **The golem** appears 3 meters in front of the player, facing the same way. It looks as in all 76 captured messages about
+  such golems, with "'s Golem" after the name of its owner. It isn't on the radar, and others can walk through it. Examining it shows that
+  it's a golem of level 15 with 135 health. Retail also sent its stance, which our server leaves out, as for monsters.
+- **It stays** for 40 to 46 seconds, and each time in between is as likely: in the captures, 98% of 5,500 pets were there for 40.1 to 46.2.
+  The cooldown takes 45, so some golems are still there when it's over. Using the essence then only sends the golem away: that costs no charge,
+  but starts the cooldown again. It was so all 7 times in the captures.
+- **It leaves with its owner:** when they teleport, recall, go through a portal, die and come back, log off, lose their connection, log in
+  again elsewhere, or are kicked or banned. Others see it until its owner's effect is over, and then both are gone at once, as
+  all 22 times in the captures. If the owner is still near after teleporting, it's gone at once, which the captures don't show.
+- **Pets are only in memory,** so there are none after a restart. Their numbers are in `monster_definitions` like those of monsters,
+  but without a placement: `pet` in `item_definitions` says which one an item summons. Its attributes, skills and damage are from ACE World. Nothing uses those yet.
+- **Not known:** whether retail let players drop, give or sell an essence while its pet is out. Our server does.
 
 ### What players sold to vendors
 
@@ -1626,7 +1645,7 @@ parts need the maintainer first.
 | Item requirements | Requirements for using items, such as those of some gems, see [Item requirements](#item-requirements) for what works already | |
 | Contracts | The rest of retail's starter contracts in Holtburg. Left out until players can do the first of their quests: contracts for sale, and Barkeeper Wilomine, who sold the three above in Holtburg | The starter contracts of the other towns. All others that count kills are out, apart from [the one for Sludge Lords](#sludge-lords-for-aun-akuarea), and so are all other contracts |
 | Housing | What the [hooks](#houses) in the cottages of Evensong Settlement still lack. Everything else about these works already | Villas, mansions, apartments, access for allegiances |
-| Summoning | Using the Mud Golem essence, with its charges and cooldown. Players can have, buy and examine one already, see [Summoning](#summoning). The masteries. One combat pet at a time, monsters that fight back against it, and credit for what a pet kills. It comes after the six other mechanics of 2026-12-29, and a plan goes to the maintainer before any code. Our own limit, not retail's: hills, walls and trees are ignored, and pets fight monsters only inside those monsters' own circles. **Out for now:** pets that follow their owner, elemental pets, refilling essences, and essences as random loot, so those rolls keep leaving nothing | |
+| Summoning | Players can have, buy and use a Mud Golem Essence already, and its golem appears, see [Summoning](#summoning). Still to come: the golem fights, with monsters that fight back against it and credit for what it kills, and the masteries. It comes after the six other mechanics of 2026-12-29, and a plan goes to the maintainer before any code. Our own limit, not retail's: hills, walls and trees are ignored, and pets fight monsters only inside those monsters' own circles. **Out for now:** pets that follow their owner, elemental pets, refilling essences, and essences as random loot, so those rolls keep leaving nothing | |
 
 ## Out
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gromnie_server_core::monsters::{
     AttackRecord, DropRecord, HoldRecord, IdleRecord, KillQuestRecord, KnownSpellRecord,
-    MonsterRecord, PartRecord, TileRecord, all, temporary,
+    ModelRecord, MonsterRecord, PartRecord, TileRecord, all, pets, temporary,
 };
 use gromnie_server_core::store::{MemoryStore, Store, world_schema};
 use gromnie_server_core::treasure::{
@@ -47,18 +47,67 @@ fn with_the_rest<const N: usize>(monsters: [MonsterRecord; N]) -> Vec<MonsterRec
     monsters
 }
 
+/// Those that have a place
 async fn monsters(store: &dyn Store) -> Vec<MonsterRecord> {
-    store.monsters().await.unwrap()
+    let mut monsters = store.monsters().await.unwrap();
+    monsters.retain(|monster| monster.id != 0);
+    monsters
 }
 
 #[tokio::test]
 async fn every_store_has_the_temporary_monsters() {
-    let expected = all();
+    let expected = [pets(), all()].concat();
     let reversed = expected.iter().rev().cloned().collect();
     let memory = MemoryStore::new().with_monsters(reversed);
-    assert_eq!(monsters(&memory).await, expected);
+    assert_eq!(memory.monsters().await.unwrap(), expected);
     let sqlite = SqliteStore::in_memory().unwrap();
-    assert_eq!(monsters(&sqlite).await, expected);
+    assert_eq!(sqlite.monsters().await.unwrap(), expected);
+}
+
+/// A pet is there because an item summons it, and has no place even if monsters of its class do.
+#[tokio::test]
+async fn the_operator_can_change_pets() {
+    let dir = TempDir::new("pets");
+    let [mut golem] = pets().try_into().unwrap();
+    drop(dir.open());
+    let world = dir.world();
+    world
+        .execute_batch(&format!(
+            "UPDATE monster_definitions SET health = 55, temporary = 0 WHERE class = {0};
+             UPDATE monster_models SET model = 1, temporary = 0 WHERE class = {0} AND part = 0;
+             INSERT INTO monster_models (class, part, model) VALUES ({0}, 255, 2);
+             INSERT INTO monster_placements (id, class, cell, x, y, z, qw, qz, respawn, home_radius, floor)
+                 VALUES (0x7EDEE1F0, {0}, 0xA8B50034, 150, 84, 28, 1, 0, 60, 0, 0);",
+            golem.class
+        ))
+        .unwrap();
+    golem.health = 55;
+    golem.models[0].model = 1;
+    golem.models.push(ModelRecord {
+        part: 255,
+        model: 2,
+    });
+    let placed = MonsterRecord {
+        id: 0x7EDE_E1F0,
+        cell: 0xA8B5_0034,
+        x: 150.0,
+        y: 84.0,
+        z: 28.0,
+        qw: 1.0,
+        respawn: 60,
+        ..golem.clone()
+    };
+    let of_class = async |store: &dyn Store| {
+        let all = store.monsters().await.unwrap().into_iter();
+        all.filter(|it| it.class == golem.class).collect::<Vec<_>>()
+    };
+    let store = dir.open();
+    assert_eq!(of_class(&store).await, [golem.clone(), placed.clone()]);
+    drop(store);
+    // Without an item for it, it's only a monster.
+    let forget = "UPDATE item_definitions SET pet = NULL, temporary = 0 WHERE pet IS NOT NULL";
+    assert_eq!(world.execute(forget, []), Ok(1));
+    assert_eq!(of_class(&dir.open()).await, [placed]);
 }
 
 #[tokio::test]
@@ -536,6 +585,8 @@ fn the_database_refuses_what_a_server_could_not_read() {
         "UPDATE monster_spells SET lasts = 6.0",
         "UPDATE monster_textures SET part = 256",
         "UPDATE monster_textures SET new = 0x5000001",
+        "UPDATE monster_models SET part = 256",
+        "UPDATE monster_models SET model = 0x1000001",
         "UPDATE monster_holds SET item = -1",
         "UPDATE monster_quests SET quest = ''",
         "UPDATE monster_drops SET least = 0",

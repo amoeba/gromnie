@@ -236,7 +236,7 @@ impl Connection {
         [old_stats, stats]: [&CharacterStats; 2],
         contract: Option<u32>,
     ) -> Option<UsedUp> {
-        let mut exchange = inventory.hand_in(Some(id), &[]).ok()?;
+        let mut exchange = inventory.use_one(id).ok()?;
         let hand_in = HandIn {
             deal: exchange.deal.clone(),
             old_stats: old_stats.clone(),

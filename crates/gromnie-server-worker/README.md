@@ -634,7 +634,9 @@ how good it is at that, also for the drain. Each spell takes its `mana` in `spel
 `stamina` is how much of that a monster can have. It only matters for how much a drain takes.
 `translucency` is how transparent the monster is, from 0 to 1. `monster_textures` has the textures that a monster has instead of
 those of its setup: on this `part` of the body, `new` takes the place of `old`. The IDs are
-without the 0x05000000 that they start with.
+without the 0x05000000 that they start with. `monster_models` has the `model` of each `part` of the body that isn't its setup's,
+without the 0x01000000.
+A pet that an essence summons has a definition too, but no placement: `pet` in `item_definitions` is its class.
 `monster_holds` has what a monster has in its hands, by the class of the `item`: a bow (no
 crossbow or atlatl), and arrows for it. It shoots with those instead of its attacks, and never leaves them in its
 corpse. Then, `melee_attack` is how good it is with the bow, `strength` is its coordination,

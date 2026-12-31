@@ -60,6 +60,7 @@ mod monsters;
 mod movement;
 mod npcs;
 mod permits;
+mod pets;
 mod player_corpses;
 mod portals;
 mod questions;

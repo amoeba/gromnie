@@ -527,6 +527,29 @@ impl Inventory {
         self.exchange_stacks(taken, gifts.to_vec())
     }
 
+    /// Use one of an item for what it gives. An essence for a pet loses a charge, and all others
+    /// are gone then.
+    pub(crate) fn use_one(&self, id: u32) -> Result<Exchange, NoDeal> {
+        let item = self.carried(id).map_err(|_| NoDeal::BadRequest)?;
+        match item.stack.definition.pet {
+            Some(_) => self.use_charge(id),
+            None => self.hand_in(Some(id), &[]),
+        }
+    }
+
+    /// Use a charge of an item, which stays when it has none left.
+    pub fn use_charge(&self, id: u32) -> Result<Exchange, NoDeal> {
+        let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();
+        let (left, _) = item.stack.uses().ok_or(NoDeal::BadRequest)?;
+        // All in a stack have the same number of charges.
+        if item.stack.amount != 1 {
+            return Err(NoDeal::BadRequest);
+        }
+        let left = left.checked_sub(1).ok_or(NoDeal::BadRequest)?;
+        item.stack.uses = Some(left);
+        self.exchange(vec![item], &[])
+    }
+
     /// Use an item once that's used up bit by bit. After the last time, it's gone.
     pub fn use_once(&self, id: u32) -> Result<Exchange, NoDeal> {
         let mut item = self.carried(id).map_err(|_| NoDeal::BadRequest)?.clone();

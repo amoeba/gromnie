@@ -260,6 +260,8 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(spot.is_some(), POSITION);
     let combat_use = definition.combat_use.and_then(|n| n.try_into().ok());
     let uses = stack.uses();
+    // In the captures, essences without any charges had none in here.
+    let structure = uses.map(|(left, _)| left).filter(|left| *left > 0);
     let value = Some(stack.value()).filter(|value| *value > 0);
     let material = stack.own.as_ref().and_then(Own::material);
     let workmanship = stack.average_workmanship();
@@ -273,7 +275,8 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
         | when(definition.coverage.is_some(), COVERAGE)
         | when(definition.ammunition_type.is_some(), AMMUNITION_TYPE)
         | when(combat_use.is_some(), COMBAT_USE)
-        | when(uses.is_some(), STRUCTURE | MAX_STRUCTURE)
+        | when(structure.is_some(), STRUCTURE)
+        | when(uses.is_some(), MAX_STRUCTURE)
         | when(is_stack, STACK_SIZE | MAX_STACK_SIZE)
         | when(definition.items_capacity.is_some(), ITEMS_CAPACITY)
         | when(definition.plural.is_some(), PLURAL_NAME)
@@ -358,7 +361,7 @@ pub(super) fn describe(item: &Item, place: Place, contents: u32) -> ItemCreateOb
             target_type: definition.target_kind.map(ItemType::from_bits_retain),
             effects: definition.icon_effects.map(IconHighlight::from_bits_retain),
             combat_use,
-            structure: uses.map(|(left, _)| left),
+            structure,
             max_structure: uses.map(|(_, max)| max),
             stack_size: is_stack.then_some(stack.amount),
             max_stack_size: is_stack.then_some(definition.max_stack),
