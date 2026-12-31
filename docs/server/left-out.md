@@ -179,7 +179,7 @@ retail's waiting times, and all 15 herbs and riddles.
   Enlightenment want no token, and nobody has to wait for them.
 - **Waiting times:** Gems of Forgetfulness come four at once, then one after 6 days each, which the wardens call a week, from the 9th on after two
   weeks and from the 17th on after three. Gems of Lowering and of Raising come nine of each at once, then one a week, and from the 19th on every two
-  weeks.
+  weeks. A command for operators that resets the flags of quests would make these times testable, once it exists.
 - **Asheron's Castle,** through a portal (35293) about 10.7 km from Holtburg, also had Wardens of Enlightenment and the volatile gems, but no
   Forgetfulness.
 
