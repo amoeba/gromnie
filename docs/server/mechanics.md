@@ -500,6 +500,36 @@ What's still missing:
   Ours are always awake.
 - The spherule's glow while it lies on the ground.
 
+### Trying quests again
+
+Waiting times and limits are as in retail. To try a quest again without waiting, the operator resets
+what the server remembers about it, its stamps. That's only on the server's command line, not in the game:
+
+```bash
+gromnie-server list-stamps "Their Character"
+gromnie-server reset-stamp "Their Character" AxeBrogordQuest
+gromnie-server reset-stamp "Their Character" --all
+```
+
+The [README of the worker](../../crates/gromnie-server-worker/README.md#trying-quests-again) has the same
+for a server on Cloudflare.
+
+- **If the character is in the world,** NPCs and items of quests heed it at once. Portals, the list of
+  contracts and what counts kills go by what the character had when it entered, so have the player leave
+  and enter the world again. The server never brings an old stamp back.
+- **Contracts stay on the list,** and go back to what the stamps that are left say. With none left, the
+  contract is like one that the player just got, and the quest starts over.
+- **Everything else stays:** items, experience, titles and masteries that the character got.
+  Items that they only get once and gave away, such as the Pathwarden Token, are for `give-item`.
+
+Some stamps belong together. If only one of them is gone, the NPC can have nothing more to say:
+
+| Quest | Reset together |
+| --- | --- |
+| [First steps in Holtburg](#first-steps-in-holtburg) | `LifestoneFound1111` for Alcott and `BartenderFound1111` for Buckminster work alone. For Pathwarden Thorolf, both `PathwardenFound1111` and `PathwardenComplete` |
+| [Five Sludge Lords](#sludge-lords-for-aun-akuarea) | `GolemMudSludgeLordSlayerQuest`, which counts them, and `OnGolemMudSludgeLordSlayerQuest` |
+| [Regicide](#the-holtburg-part-of-regicide) | `NoteRegicideHoltburgPickUp`, `PortalAsugerTemplePermissionGiven`, `SpheruleRegicidePickUp` and `HoltburgComplete`, to start over |
+
 ### Trade notes
 
 Trade notes, also called promissory notes, are how players carry a lot of money: one weighs 1 burden unit,

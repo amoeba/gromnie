@@ -19,13 +19,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use chrono::DateTime;
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use gromnie_server_core::items::definitions;
 use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Own, Stack};
 use gromnie_server_core::links::check_did;
 use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::rooms;
+use gromnie_server_core::stamps::Stamp;
+use gromnie_server_core::store::{CharacterKey, Store};
 use gromnie_server_core::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker, TicketKey};
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql, rooms_as_sql};
 use tracing_subscriber::EnvFilter;
@@ -157,6 +160,36 @@ enum Command {
         /// README of the worker lists all that there is
         #[arg(long)]
         values: Option<String>,
+    },
+    /// List the stamps of a character, and exit. The server can be running.
+    ///
+    /// Stamps are quest flags: which quests the character did, how often, and when they last
+    /// did. For a quest that counts kills, it's how many, and there can be a stamp with 0.
+    ListStamps {
+        /// The character's name, in any case
+        character: String,
+    },
+    /// Reset a stamp of a character, as if they had never done that quest, and exit. The
+    /// server can be running.
+    ///
+    /// This is for trying quests again without waiting. They keep what they got for the quest,
+    /// and their contracts. If they're in the world, NPCs and items of quests heed it at
+    /// once, but have them leave and enter it again: until then, portals, the list of
+    /// contracts and what counts their kills can still go by the old stamps.
+    ///
+    /// Some quests have several stamps that belong together, and an NPC can have nothing more
+    /// to say if only one of them is gone. Then reset the others too.
+    // Otherwise the character would come last there.
+    #[command(override_usage = "gromnie-server reset-stamp <CHARACTER> <STAMP|--all>")]
+    #[command(group(ArgGroup::new("which").args(["stamp", "all"]).required(true)))]
+    ResetStamp {
+        /// The character's name, in any case
+        character: String,
+        /// The exact name, as `list-stamps` writes it
+        stamp: Option<String>,
+        /// Reset all that the character has instead
+        #[arg(long)]
+        all: bool,
     },
     /// Let someone log in to an account with their login tickets, and exit. The server can be
     /// running.
@@ -356,6 +389,70 @@ fn give_item(
     }
 }
 
+/// Returns the character's ID, and their stamps in the order of their names.
+async fn find_stamps(
+    store: &SqliteStore,
+    character: &str,
+) -> Result<(u32, Vec<(String, Stamp)>), String> {
+    let failed = |err| format!("couldn't read the stamps: {err}");
+    let found = store.find_character(CharacterKey::Name(character)).await;
+    let Some(found) = found.map_err(failed)? else {
+        return Err(format!("there's no character {character:?}"));
+    };
+    let tracked = store.tracked(found.id).await.map_err(failed)?;
+    Ok((found.id, tracked.quests))
+}
+
+fn describe_stamp(quest: &str, stamp: Stamp) -> String {
+    let times = match stamp.times {
+        1 => "once,".into(),
+        times => format!("{times} times, last"),
+    };
+    let at = DateTime::from_timestamp(stamp.stamped_at as i64, 0);
+    let at = at.map_or("an unknown day".into(), |at| {
+        at.format("%Y-%m-%d at %H:%M:%S UTC").to_string()
+    });
+    format!("{quest}: {times} on {at}")
+}
+
+/// Returns what to tell the operator.
+async fn list_stamps(character: &str) -> Result<String, String> {
+    let store = open_store(false)?;
+    let (_, stamps) = find_stamps(&store, character).await?;
+    if stamps.is_empty() {
+        return Ok(format!("{character:?} has no stamps"));
+    }
+    let lines = stamps.iter().map(|(it, stamp)| describe_stamp(it, *stamp));
+    let lines = lines.collect::<Vec<_>>().join("\n");
+    Ok(format!("{character:?} has these stamps:\n{lines}"))
+}
+
+/// Reset all if there's no `stamp`. Returns what to tell the operator.
+async fn reset_stamp(character: &str, stamp: Option<&str>) -> Result<String, String> {
+    let store = open_store(false)?;
+    let (id, stamps) = find_stamps(&store, character).await?;
+    let lost = store.reset_stamps(id, stamp);
+    let lost = lost.map_err(|err| format!("couldn't reset the stamps: {err}"))?;
+    let what = match (stamp, lost.is_empty()) {
+        (None, true) => return Ok(format!("{character:?} has no stamps")),
+        (Some(_), true) if stamps.is_empty() => {
+            return Err(format!("{character:?} has no stamps"));
+        }
+        (Some(stamp), true) => {
+            let names: Vec<_> = stamps.into_iter().map(|(it, _)| it).collect();
+            return Err(format!(
+                "{character:?} has no stamp {stamp:?}. These are there: {}",
+                names.join(", ")
+            ));
+        }
+        (Some(stamp), false) => format!("the stamp {stamp}"),
+        (None, false) => format!("these stamps: {}", lost.join(", ")),
+    };
+    Ok(format!(
+        "{character:?} lost {what}. If they're in the world, have them leave and enter the world again"
+    ))
+}
+
 /// Returns the public key.
 fn make_ticket_key(path: &Path) -> Result<String, String> {
     let key = TicketKey::generate()?;
@@ -449,6 +546,11 @@ async fn run(command: Command) -> Result<String, String> {
             amount,
             values,
         } => give_item(&character, &item, amount, values),
+        Command::ListStamps { character } => list_stamps(&character).await,
+        // Without a stamp, there has to be `--all`.
+        Command::ResetStamp {
+            character, stamp, ..
+        } => reset_stamp(&character, stamp.as_deref()).await,
         Command::LinkAccount { account, did } => link_account(&account, &did),
         Command::UnlinkAccount { account } => unlink_account(&account),
         Command::MakeTicketKey { file } => make_ticket_key(&file),

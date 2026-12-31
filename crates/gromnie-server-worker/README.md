@@ -864,6 +864,36 @@ unless there's a recipe for that too. The server reads them once, when someone f
 crafts, so changes need a restart. The five that are there are temporary, like the
 NPCs: three for cooking, and two for the same pair of gems, which works both ways. `crates/gromnie-server-core/src/recipes.rs` says where they come from.
 
+## Trying quests again
+
+What a character did is in `character_stamps` in the shard database: the `quest`, how many `times`, and when
+they last did. For a quest that counts kills, `times` is how many. This lists them:
+
+```bash
+wrangler d1 execute gromnie-shard --remote --command \
+  "SELECT quest, times, datetime(stamped_at, 'unixepoch') AS last FROM character_stamps WHERE character_id = (SELECT id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1) ORDER BY quest"
+```
+
+To let a character do a quest again without waiting, reset its stamp. The name has to be exactly
+as in the list:
+
+```bash
+wrangler d1 execute gromnie-shard --remote --command \
+  "DELETE FROM character_stamps WHERE character_id = (SELECT id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1) AND quest = 'AxeBrogordQuest'"
+```
+
+Without the last part, it resets all that they have:
+
+```bash
+wrangler d1 execute gromnie-shard --remote --command \
+  "DELETE FROM character_stamps WHERE character_id = (SELECT id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1)"
+```
+
+If they're in the world, have them leave and enter it again. For the native server, it's
+`gromnie-server list-stamps "Their Character"`, `gromnie-server reset-stamp "Their Character" AxeBrogordQuest`
+and `gromnie-server reset-stamp "Their Character" --all`.
+[mechanics.md](../../docs/server/mechanics.md#trying-quests-again) says which stamps belong together.
+
 ## Moderators
 
 Nobody is a moderator until you say so. Have them log in once, then run this
