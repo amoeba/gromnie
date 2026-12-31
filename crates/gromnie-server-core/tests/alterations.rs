@@ -505,7 +505,8 @@ fn number_of(answer: &[u8]) -> u32 {
     u32::from_le_bytes(answer[start..start + 4].try_into().unwrap())
 }
 
-/// The first came 3 times in the captures, and the second 6 times. The last is ACE's.
+/// Not trained came 3 times in the captures, and too few credits 6 times. The limit of 70 credits is
+/// ACE's.
 #[tokio::test]
 async fn not_every_skill_can_be_specialized() {
     use WeenieErrorWithString::*;
@@ -533,7 +534,13 @@ async fn not_every_skill_can_be_specialized() {
     full.train_skill(void, void.training_cost, 1).unwrap();
     let (life, life_cost) = (skills::info(33).unwrap(), 12);
     full.train_skill(life, life_cost, 1).unwrap();
+    // With Void Magic, 60 credits are in specialized skills, and Summoning would take 12.
+    let mut too_full = serde_json::to_value(&full).unwrap();
+    too_full["skills"]["43"]["advancement"] = "specialized".into();
+    let too_full: CharacterStats = serde_json::from_value(too_full).unwrap();
+    assert!(too_full.available_skill_credits(1) >= 4);
     for (stats, error) in [
+        (too_full, TooManyCreditsInSpecializedSkills),
         (with_skills(&[], 0), YourSkillMustBeTrained),
         (
             with_skills(&[(SUMMONING, SPECIALIZED)], 0),
@@ -552,6 +559,31 @@ async fn not_every_skill_can_be_specialized() {
     let kind = ConfirmationType::AlterSkill;
     for stats in [poor(5), full] {
         asked(&stats, ENLIGHTENMENT, kind.clone(), SPECIALIZE).await;
+    }
+}
+
+/// No gem here is for such a skill, but operators can add some. Nobody can specialize Item
+/// Tinkering, and everyone has Run.
+#[tokio::test]
+async fn a_gem_for_something_impossible_changes_nothing() {
+    for (class, change) in [
+        (
+            ENLIGHTENMENT,
+            (|it| it.altered_skill = Some(SkillId::ItemTinkering as u32)) as fn(&mut Definition),
+        ),
+        (FORGETFULNESS, |it| {
+            it.altered_skill = Some(SkillId::Run as u32)
+        }),
+    ] {
+        let test = Test::new().await;
+        let stats = with_skills(&[(SkillId::ItemTinkering as u32, TRAINED)], 0);
+        test.is(&stats).await;
+        let gem = test.give(class, 1).await;
+        let mut ari = test.play().await;
+        *test.store.other_definitions.lock().unwrap() = Some(change);
+        let failed = [Told::Used(WeenieError::YouFailToAlterSkill)];
+        assert_eq!(tell(&mut ari, use_it(gem)).await, failed);
+        is_unchanged(&test, &stats, gem).await;
     }
 }
 

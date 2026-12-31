@@ -171,6 +171,11 @@ mod tests {
             ("4 1 91 7 1 200", with(100, 40), with(90, 50), true),
             ("4 4 40", with(100, 40), with(90, 50), false),
             ("7 1", with(100, 40), with(90, 50), false),
+            // Fletching is a third of coordination and focus, and focus is 10: from 37 to 33. In
+            // the captures, arrows that need it stopped such a change.
+            ("2 37 33", with(50, 100), with(60, 90), false),
+            ("2 37 34", with(50, 100), with(60, 90), true),
+            ("1 37 34", with(50, 100), with(60, 90), true),
         ] {
             let item = needing(requirements);
             assert_eq!(item.is_lost_by(&before, &after), is_lost, "{requirements}");

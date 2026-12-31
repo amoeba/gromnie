@@ -329,5 +329,8 @@ mod tests {
         assert_eq!(cannot as u32, 0x4E0);
         let done = WeenieError::YouHaveSucceededTransferringAttributes;
         assert_eq!(done as u32, 0x4E1);
+        // No capture has these two, whose numbers are also ACE's.
+        assert_eq!(WeenieError::YouFailToAlterSkill as u32, 0x4D0);
+        assert_eq!(WeenieError::YouHaveFailedToAlterAttributes as u32, 0x4DD);
     }
 }

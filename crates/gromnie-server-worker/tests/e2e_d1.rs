@@ -2664,7 +2664,7 @@ async fn worker_d1_makes_things_out_of_items() {
     let world = file_with(&persist, "recipes").expect("a world database");
     let world = rusqlite::Connection::open(&world).unwrap();
     let sql = "UPDATE recipes SET skill = 0, temporary = 0";
-    assert_eq!(world.execute(sql, []), Ok(3));
+    assert_eq!(world.execute(sql, []), Ok(5));
     drop(world);
     let shard = rusqlite::Connection::open(&file).unwrap();
     let sql = "SELECT DISTINCT owner FROM items WHERE owner <> 1";

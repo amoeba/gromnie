@@ -326,4 +326,15 @@ mod tests {
         assert_eq!(Error::YouHaveSucceededUnspecializingSkill as u32, 0x4D7);
         assert_eq!(Error::YouHaveSucceededUntrainingSkill as u32, 0x4D8);
     }
+
+    /// No capture has these.
+    #[test]
+    fn other_values_have_the_numbers_of_ace() {
+        use WeenieErrorWithString as Error;
+        assert_eq!(Error::YourSkillIsAlreadyUntrained as u32, 0x4D4);
+        assert_eq!(Error::CannotLowerSkillWhileWieldingItem as u32, 0x4D5);
+        assert_eq!(Error::TooManyCreditsInSpecializedSkills as u32, 0x4DA);
+        assert_eq!(Error::AttributeTransferFromTooLow as u32, 0x4DE);
+        assert_eq!(Error::AttributeTransferToTooHigh as u32, 0x4DF);
+    }
 }

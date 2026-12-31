@@ -1746,7 +1746,7 @@ on 2026-12-31 with these examples, and only the operator can hand them out for n
   Coordination." After a no, nothing changes, and the gem stays. Someone who doesn't answer within 30 seconds reads "You waited
   too long to answer the question!", and it's as after a no.
 - **Specializing** needs the skill trained, enough credits, and at most 70 credits in specialized skills, where tinkering and
-  salvaging don't count. The experience stays in the skill, which has fewer ranks for it but starts 10 points higher.
+  salvaging don't count. The experience stays in the skill, which has more ranks for it, and starts 10 points higher.
 - **Lowering** gives back all the experience in the skill, and the credits of that one step. A skill that's lowered from
   specialized is trained without any ranks. Lowering it again gives the rest of the credits back.
 - **Attributes** only change in the part that players choose at creation, from 10 to 100. What they trained with experience stays. If
