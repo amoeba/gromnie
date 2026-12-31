@@ -354,7 +354,8 @@ impl Stack {
         })
     }
 
-    /// How much mana a mana stone gets out of an item that has this much. `None` if it isn't one.
+    /// How much mana a mana stone gets out of an item that has this much. `None` if it isn't one,
+    /// or has no `efficiency`: then nothing happens to the item.
     ///
     /// It's rounded down: that fits 733 of the 735 times in the captures where it's known how much the
     /// item had. The other two were examined some time before. ACE rounds to the nearest number, which

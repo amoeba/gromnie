@@ -204,6 +204,8 @@ pub struct FlakyStore {
     pub use_skill: Mutex<Option<u32>>,
     /// How likely mana stones break, if it isn't as in retail
     pub break_chance: Mutex<Option<f64>>,
+    /// Whether the definitions of mana stones don't say how much they take and how likely they break
+    pub vague_mana_stones: AtomicBool,
     /// Only for handing items to NPCs.
     pub failing_hand_ins: AtomicBool,
     /// Only for counting kills.
@@ -614,6 +616,11 @@ impl Store for FlakyStore {
             if let Some(chance) = break_chance {
                 let chances = found.iter_mut().filter_map(|it| it.break_chance.as_mut());
                 chances.for_each(|it| *it = chance);
+            }
+            if self.vague_mana_stones.load(Ordering::Relaxed) {
+                for definition in &mut found {
+                    (definition.efficiency, definition.break_chance) = (None, None);
+                }
             }
             Ok(found)
         })

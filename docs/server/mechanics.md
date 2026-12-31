@@ -1435,8 +1435,8 @@ and gives it to others later:
 - **Draining:** players use the empty stone on an item with mana that they have. The client asks them first
   whether to destroy that item. Then the item is gone, and the stone has its part of the mana, rounded down.
   This never breaks the stone, and needs no skill.
-- **Giving:** a full stone works like a mana charge, on the player or on a single item. It's empty after
-  that, also if the items needed less, or it breaks. If nothing needs mana, it stays full.
+- **Giving:** a full stone works like a mana charge, on the player or on a single item. After
+  that, it's empty, also if the items needed less, unless it breaks: then it's gone. If nothing needs mana, it stays full.
 - **Looks:** full stones glow in the pack, and the client knows by that whether to ask. Examining a stone
   shows both numbers, how much mana it has, and what it's for: that text is another one when it's full.
 - **Stacks:** the stone takes the mana of one, such as a Holtburg Portal Gem, which has 50, and the rest stay. That's

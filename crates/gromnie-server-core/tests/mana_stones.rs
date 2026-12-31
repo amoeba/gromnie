@@ -22,6 +22,7 @@ use gromnie_server_core::store::Store;
 const GAUNTLETS: u32 = 33606;
 const MINOR: u32 = 27331;
 const LESSER: u32 = 2434;
+const GREAT_CHARGE: u32 = 4616;
 const PORTAL_GEM: u32 = 8976;
 const DONE: Told = Told::Used(WeenieError::None);
 const NOTHING: u32 = 0;
@@ -448,4 +449,51 @@ async fn two_uses_at_once_take_the_mana_once() {
         let own = stored(&test, ids[0]).await;
         assert_eq!(own, Some(Some("mana=100".into())), "after {uses} uses");
     }
+}
+
+/// Only an operator can make an empty one. It works like a stone that takes everything.
+#[tokio::test]
+async fn an_empty_mana_charge_can_be_filled_and_used_again() {
+    let items = [
+        with_mana(GREAT_CHARGE, 0),
+        with_mana(HELM, 400),
+        with_mana(HELM, 5),
+    ];
+    for (chance, left) in [(0.0, Some(0)), (1.0, None)] {
+        let (test, mut ari, ids) = ari(&items, chance).await;
+        assert_eq!(mana_of(&mut ari, ids[0]).await, 0);
+        let used = tell(&mut ari, use_on(ids[0], ids[1])).await;
+        assert_eq!(used, drained(ids[0], ids[1], "400", 650));
+        assert_eq!(mana_of(&mut ari, ids[0]).await, 400);
+        ari.send(use_on(ids[0], ids[2])).await;
+        assert_eq!(mana_of(&mut ari, ids[2]).await, 405);
+        let charge = test.has().await.iter().any(|it| it.0 == ids[0]);
+        assert_eq!(charge, left.is_some());
+        if let Some(left) = left {
+            assert_eq!(mana_of(&mut ari, ids[0]).await, left);
+        }
+    }
+}
+
+/// An operator's own stones don't need these numbers.
+#[tokio::test]
+async fn stones_without_numbers_take_nothing_and_always_break() {
+    let test = Test::new().await;
+    test.store.vague_mana_stones.store(true, Ordering::Relaxed);
+    let items = [
+        NewItem::new(LESSER, 1),
+        with_mana(LESSER, 50),
+        with_mana(HELM, 400),
+    ];
+    let ids = test.fill(&items).await;
+    let mut ari = test.play().await;
+    let before = test.has().await;
+    let used = tell(&mut ari, use_on(ids[0], ids[2])).await;
+    assert_eq!(used, [Told::Used(WeenieError::ActionCancelled)]);
+    assert_eq!(test.has().await, before);
+    assert_eq!(mana_of(&mut ari, ids[2]).await, 400);
+
+    let used = tell(&mut ari, use_on(ids[1], ids[2])).await;
+    assert!(used.contains(&Told::Gone(ids[1])), "{used:?}");
+    assert_eq!(mana_of(&mut ari, ids[2]).await, 450);
 }

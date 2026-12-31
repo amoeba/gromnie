@@ -187,9 +187,11 @@ pub struct Definition {
     pub mana: Option<u32>,
     /// How much of it they use each second.
     pub mana_rate: Option<f32>,
-    /// How much mana a mana stone gets from an item, for each point that this has, and how likely
-    /// it breaks when it gives that to others, from 0 to 1. It always breaks without the second.
+    /// How much mana a mana stone gets from an item for each point that this has, from 0 to 1000.
+    /// Without it, it can't take any.
     pub efficiency: Option<f64>,
+    /// How likely a mana stone breaks when it gives its mana to others, from 0 to 1. Without it, it
+    /// always does.
     pub break_chance: Option<f64>,
     /// What the client shows when someone examines it.
     pub description: Option<String>,
