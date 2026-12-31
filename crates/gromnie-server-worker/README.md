@@ -587,7 +587,8 @@ And these actions:
   an answer, it's a no.
 - 36: ask whether a number of the player is at least `min` and at most `max`, and go on with 22 or 23. `stat` says which
   one: 25 for their level, or 362 for their mastery of Summoning, which is 0 without one. These are numbers of
-  `PropertyInt` in asheron-rs. `text` can be any name for the question. This has to be the last step.
+  `PropertyInt` in asheron-rs. `text` can be any name for the question. This has to be the last step. As with 76, the server leaves
+  out a set that asks for a number that it changed just before: the mastery, or the level by giving experience.
 - 53: give the player the mastery of Summoning `amount`: 1 for Primalist, 2 for Necromancer and 3 for Naturalist. `stat` has to be 362.
 - 21: ask whether the player can do the quest in `text`, and go on with 12 or 13. This
   has to be the last step. After the name of the quest, there can be an `@` and more

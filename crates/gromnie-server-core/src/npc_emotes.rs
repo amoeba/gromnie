@@ -552,6 +552,8 @@ struct Room {
     stamped: Vec<String>,
     /// The classes of what it took or gave since the player last did something.
     changed: BTreeSet<u32>,
+    /// The numbers of the player that it changed since then.
+    changed_stats: Vec<Stat>,
 }
 
 struct Sets<'a> {
@@ -591,10 +593,14 @@ impl Sets<'_> {
                 room.stamped.push(quest.name.clone());
             }
             match &step.action {
-                Action::Give(stack) => room.changed.insert(stack.class()),
-                Action::Take(definition, _) => room.changed.insert(definition.class),
-                _ => false,
-            };
+                Action::Give(stack) => _ = room.changed.insert(stack.class()),
+                Action::Take(definition, _) => _ = room.changed.insert(definition.class),
+                Action::Mastery(_) => room.changed_stats.push(Stat::Mastery),
+                Action::Experience(_) | Action::LevelExperience { .. } => {
+                    room.changed_stats.push(Stat::Level);
+                }
+                _ => {}
+            }
         }
         // TODO: Only one for now, which is all that the store can change at once.
         room.contracts = room.contracts.checked_sub(contracts)?;
@@ -608,8 +614,12 @@ impl Sets<'_> {
             // All before a question is stored in one go with what comes after it, so the server
             // would count what the player had before.
             Question::Owns(class, _) if room.changed.contains(&class) => return None,
+            Question::Is(stat, ..) if room.changed_stats.contains(&stat) => return None,
             // By the time that the player answers, it's stored.
-            Question::Wants(_) => room.changed.clear(),
+            Question::Wants(_) => {
+                room.changed.clear();
+                room.changed_stats.clear();
+            }
             _ => {}
         }
         let [yes, no] = test.answers()?;
@@ -650,6 +660,7 @@ pub(crate) fn reactions(
         contracts: 1,
         stamped: Vec::new(),
         changed: BTreeSet::new(),
+        changed_stats: Vec::new(),
     };
     let mut all = Reactions::default();
     let [given, examined, used] = [
@@ -2146,6 +2157,53 @@ mod tests {
             let changed = first(&mut emotes, action.clone());
             (changed.stat, changed.amount) = (stat, amount);
             assert_eq!(all(emotes).used, None, "{action:?} {stat} {amount}");
+        }
+    }
+
+    /// It would still be the old one. After the player answered, it's the new one.
+    #[test]
+    fn a_number_that_just_changed_can_not_be_asked_for() {
+        let experience = |action| EmoteRecord {
+            amount: 5,
+            percent: 0.5,
+            ..with_text(action, "")
+        };
+        let mastery = || set_mastery(SummoningMastery::Primalist);
+        let (level, number) = (PropertyInt::Level, PropertyInt::SummoningMastery);
+        for (before, stat, is_usable) in [
+            (vec![mastery()], number.clone(), false),
+            (vec![mastery()], level.clone(), true),
+            (
+                vec![experience(EmoteType::AwardXPEmoteType)],
+                level.clone(),
+                false,
+            ),
+            (
+                vec![experience(EmoteType::AwardXPEmoteType)],
+                number.clone(),
+                true,
+            ),
+            (
+                vec![experience(EmoteType::AwardLevelProportionalXPEmoteType)],
+                level.clone(),
+                false,
+            ),
+            (vec![mastery(), ask_player("Sure?")], number, true),
+        ] {
+            let what = format!("{before:?} {stat:?}");
+            let mut emotes = before;
+            emotes.push(ask_number("Which?", stat, 1, 1));
+            // What comes after a question is in the set for its answer.
+            let asks = emotes.iter().position(|it| it.text == "Sure?");
+            let after = asks.map(|asked| emotes.split_off(asked + 1));
+            let mut all_sets = set(USED, emotes.into_iter().map(|it| (0.0, it)).collect());
+            all_sets.extend(after.into_iter().flatten().map(|it| EmoteRecord {
+                category: EmoteCategory::TestSuccessEmoteCategory as u32,
+                quest: "Sure?".into(),
+                step: 1,
+                ..it
+            }));
+            assert_eq!(all(all_sets).used.is_some(), is_usable, "{what}");
         }
     }
 

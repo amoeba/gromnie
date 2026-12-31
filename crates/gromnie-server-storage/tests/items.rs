@@ -1914,6 +1914,8 @@ fn a_world_database_without_scripts_is_refused() {
     let columns = [
         ("npc_emotes", "gift"),
         ("npc_emotes", "percent"),
+        ("npc_emotes", "stat"),
+        ("npc_bodies", "translucency"),
         ("npc_vendors", "currency"),
         ("quest_definitions", "max_solves"),
         ("contract_definitions", "progress"),
