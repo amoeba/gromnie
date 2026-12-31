@@ -185,8 +185,8 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// the rest.
 ///
 /// Asenala is in Archmage Cindrue's building. All about her is from the captures, where she appeared
-/// 1,349 times, apart from her class, which is that of ACE World. She stood facing this way 831
-/// times, and had turned to a player the others.
+/// 1,349 times, apart from her class, which is that of ACE World, and what `looks` has instead of a
+/// heritage and a gender. She stood facing this way 831 times, and had turned to a player the others.
 pub fn temporary() -> [NpcRecord; 31] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,

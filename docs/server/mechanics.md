@@ -566,7 +566,7 @@ Players can have a Mud Golem Essence, but not use it yet: the golem comes in the
   essence of any kind. Healing kits are worth less with each use. So players get as much
   for a used essence as for a new one, and others pay as much for it.
 - **Asenala** stands in the same building as Archmage Cindrue. She sells at 20 times the value, and buys gems, wands,
-  mana stones and odds and ends worth up to 1,000,000 for 0.9 times. She turns, greets and makes gestures like most
+  other magic items to wield, mana stones and odds and ends worth up to 1,000,000 for 0.9 times. She turns, greets and makes gestures like most
   vendors. Her place, looks, level, health, greeting and prices are from the captures, where all 59 of her windows had the
   same terms. She had the essences of six more golems there: Sandstone, Copper, Oak, Gold, Coral and Iron.
 - **Left out,** as for all vendors, are the lines that she had when players bought something ("May it serve you

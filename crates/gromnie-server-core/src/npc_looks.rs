@@ -1424,6 +1424,14 @@ mod tests {
         }
     }
 
+    /// From the client's data. Without it, her shop wouldn't open for those who walk there.
+    #[test]
+    fn asenala_is_as_wide_as_for_the_client() {
+        let body = asenala().body.unwrap();
+        let width = setup_width(body.setup).unwrap() * f64::from(body.scale);
+        assert!((width - 0.678).abs() < 0.001, "{width}");
+    }
+
     #[test]
     fn without_rows_an_npc_looks_like_its_setup() {
         assert_eq!(LooksRecord::default().description(), plain_description());

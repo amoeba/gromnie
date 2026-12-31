@@ -265,6 +265,30 @@ async fn asenala_sells_the_essence_for_100_pyreals() {
     assert!(has.iter().any(|item| item.class == ESSENCE));
 }
 
+/// Her own place, and what clients were told about her all 1,349 times in the captures. Her looks are
+/// tested with the other NPCs'.
+#[tokio::test]
+async fn players_see_asenala_as_retail_showed_her() {
+    let asenala = temporary().into_iter().find(|it| it.class == 49518);
+    let asenala = asenala.unwrap();
+    let place = (asenala.cell, asenala.x, asenala.y, asenala.z);
+    assert_eq!(place, (0xA9B4_011B, 155.743, 129.897, 69.00575));
+    let store = MemoryStore::new().with_npcs(vec![asenala]);
+    let test = Test::with_store(store).await;
+    let mut ari = test.server.log_in("alice").await;
+    let received = ari.enter(test.ari).await;
+    let seen = object(&received, 0x7A9B_4086).unwrap();
+    let body = seen.physics_description;
+    let ids = [body.setup_id, body.motion_id, body.sound_id].map(|id| id.unwrap().0);
+    assert_eq!(ids, [0x0200_1A10, 0x0900_0207, 0x2000_0002]);
+    assert_eq!(body.scale, Some(1.15));
+    assert_eq!(seen.weenie_description.icon.0, 0x6E2E);
+    let info = appraise(&mut ari, 0x7A9B_4086).await;
+    let ints = info.int_properties.unwrap().table;
+    let kind = CreatureType::Empyrean as i32;
+    assert_eq!(ints[&PropertyInt::CreatureType], kind);
+}
+
 /// All of this is from the captures.
 #[tokio::test]
 async fn asenala_is_a_geomancer() {
