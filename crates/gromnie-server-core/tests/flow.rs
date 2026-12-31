@@ -139,7 +139,7 @@ fn packet(flags: u32, body: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();
     v.extend_from_slice(&2u32.to_le_bytes()); // sequence
     v.extend_from_slice(&flags.to_le_bytes());
-    v.extend_from_slice(&[0; 8]); // checksum, id, time
+    v.extend_from_slice(&[0; 8]);
     v.extend_from_slice(&(body.len() as u16).to_le_bytes()); // size
     v.extend_from_slice(&1u16.to_le_bytes()); // iteration
     v.extend_from_slice(body);

@@ -128,7 +128,6 @@ pub fn rooms_as_sql(rooms: &AllRooms) -> impl Iterator<Item = String> {
 fn attach(conn: &Connection, path: &Path, alias: &str) -> rusqlite::Result<()> {
     let literal = sql_literal(&path.to_string_lossy());
     conn.execute_batch(&format!("ATTACH '{literal}' AS {alias};"))?;
-    // Setting this writes to the file, even if the value stays the same.
     let version: i32 = conn.pragma_query_value(Some(alias), "user_version", |row| row.get(0))?;
     conn.pragma_update(Some(alias), "user_version", version)
 }
@@ -1256,7 +1255,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&placements::list(WORLD)).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let placements = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(placements.collect())
         })
@@ -1632,7 +1630,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&npcs::list(Some("world"))).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let npcs = rows.iter().filter_map(|npc| serde_json::from_str(npc).ok());
             Ok(npcs.collect())
         })
@@ -1646,7 +1643,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&contracts::list(WORLD)).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let contracts = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(contracts.collect())
         })
@@ -1660,7 +1656,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&recipes::list(Some("world"))).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let recipes = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(recipes.collect())
         })
@@ -1674,7 +1669,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&spells::list(Some("world"))).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let spells = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(spells.collect())
         })
@@ -1688,7 +1682,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&monsters::list(Some("world"))).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let monsters = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(monsters.collect())
         })
@@ -1703,7 +1696,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&list).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let details = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(details.collect())
         })
@@ -1883,7 +1875,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&portals::list(Some("world"))).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let portals = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(portals.collect())
         })
@@ -1897,7 +1888,6 @@ impl Store for SqliteStore {
             let mut stmt = conn.prepare(&fixtures::list(Some("world"))).map_err(err)?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(err)?;
             let rows: Vec<String> = rows.collect::<Result<_, _>>().map_err(err)?;
-            // One that can't be read must not hide the others.
             let fixtures = rows.iter().filter_map(|row| serde_json::from_str(row).ok());
             Ok(fixtures.collect())
         })

@@ -298,7 +298,6 @@ fn import_rooms(client_cell: &Path, sql: Option<&Path>) -> Result<String, String
 /// Write what was imported to a new file. Returns what to tell the operator.
 fn write_sql(path: &Path, statements: impl IntoIterator<Item = String>) -> Result<String, String> {
     let write = || {
-        // Don't overwrite anything.
         let mut file = BufWriter::new(File::create_new(path)?);
         for statement in statements {
             file.write_all(statement.as_bytes())?;
@@ -366,7 +365,6 @@ fn make_ticket_key(path: &Path) -> Result<String, String> {
 
 fn write_key(path: &Path, secret: &str) -> Result<(), String> {
     let mut options = File::options();
-    // Don't overwrite anything.
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);

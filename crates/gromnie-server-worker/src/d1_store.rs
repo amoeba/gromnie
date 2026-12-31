@@ -1219,7 +1219,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(placements::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<PlacementRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.placement).ok())
@@ -1613,7 +1612,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(npcs::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<NpcRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             let npcs = rows.iter();
             Ok(npcs
                 .filter_map(|row| serde_json::from_str(&row.npc).ok())
@@ -1628,7 +1626,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(contracts::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<ContractRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             let contracts = rows.iter();
             Ok(contracts
                 .filter_map(|row| serde_json::from_str(&row.contract).ok())
@@ -1643,7 +1640,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(recipes::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<RecipeRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             let recipes = rows.iter();
             Ok(recipes
                 .filter_map(|row| serde_json::from_str(&row.recipe).ok())
@@ -1658,7 +1654,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(spells::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<SpellRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             let spells = rows.iter();
             Ok(spells
                 .filter_map(|row| serde_json::from_str(&row.spell).ok())
@@ -1673,7 +1668,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(monsters::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<MonsterRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.monster).ok())
@@ -1688,7 +1682,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(treasure::list_details(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<DetailsRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.details).ok())
@@ -1703,7 +1696,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(portals::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<PortalRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.portal).ok())
@@ -1878,7 +1870,6 @@ impl Store for D1Store {
             let stmt = self.world.prepare(fixtures::list(None));
             let result = SendFuture::new(stmt.all()).await.map_err(err)?;
             let rows: Vec<FixtureRow> = result.results().map_err(err)?;
-            // One that can't be read must not hide the others.
             Ok(rows
                 .iter()
                 .filter_map(|row| serde_json::from_str(&row.fixture).ok())
