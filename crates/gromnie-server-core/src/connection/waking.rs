@@ -14,6 +14,7 @@ impl Connection {
     pub fn wakes_in(&self) -> Option<Duration> {
         let now = (self.now_fn)();
         let craft = self.crafting.as_ref().map(|it| it.time_left(now));
+        let altering = self.altering.as_ref().map(|it| it.time_left(now));
         let meal = self.meal.as_ref().map(|it| it.time_left(now));
         let healing = self.healing.as_ref().map(|it| it.time_left(now));
         let reaching = self.reaching.as_ref().map(|it| it.time_left(now));
@@ -51,6 +52,7 @@ impl Connection {
             .chain(recalling)
             .chain(casting)
             .chain(departing);
+        let actions = actions.chain(altering);
         let actions = actions.chain(errand).chain(earned);
         let actions = actions
             .chain(enchantment)
@@ -186,6 +188,13 @@ impl Connection {
             // Another connection may play the character now.
             if self.is_in_world() {
                 outputs.extend(self.finish_reaching(reaching, now).await);
+            }
+            return outputs;
+        }
+        if let Some(altering) = self.altering.take_if(|it| it.time_left(now).is_zero()) {
+            // Another connection may play the character now.
+            if self.is_in_world() {
+                outputs.extend(self.close_alteration(&altering));
             }
             return outputs;
         }

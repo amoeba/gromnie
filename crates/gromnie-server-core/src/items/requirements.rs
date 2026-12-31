@@ -59,6 +59,13 @@ impl Definition {
         let requirements = self.requirements();
         requirements.is_some_and(|all| all.iter().all(|it| it.is_met(stats)))
     }
+
+    /// Whether someone who changes from `before` to `after` loses anything that it needs.
+    pub(crate) fn is_lost_by(&self, before: &CharacterStats, after: &CharacterStats) -> bool {
+        let requirements = self.requirements().unwrap_or_default();
+        let mut requirements = requirements.iter();
+        requirements.any(|it| it.is_met(before) && !it.is_met(after))
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +151,34 @@ mod tests {
         for kind in [1, 2] {
             assert!(needing(&format!("{kind} {axes} 50")).can_be_put_on(&stats));
             assert!(!needing(&format!("{kind} {axes} 51")).can_be_put_on(&stats));
+        }
+    }
+
+    #[test]
+    fn a_change_can_leave_someone_without_what_they_had() {
+        let with = |strength, coordination| {
+            let mut stats = CharacterStats::new();
+            stats.attributes[0].innate = strength;
+            stats.attributes[3].innate = coordination;
+            stats
+        };
+        for (requirements, before, after, is_lost) in [
+            ("4 1 90", with(100, 40), with(90, 50), false),
+            ("4 1 91", with(100, 40), with(90, 50), true),
+            // They didn't have it anyway.
+            ("4 1 101", with(100, 40), with(90, 50), false),
+            // One of two is enough, also if the other wasn't there.
+            ("4 1 91 7 1 200", with(100, 40), with(90, 50), true),
+            ("4 4 40", with(100, 40), with(90, 50), false),
+            ("7 1", with(100, 40), with(90, 50), false),
+            // Fletching is a third of coordination and focus, and focus is 10: from 37 to 33. In
+            // the captures, arrows that need it stopped such a change.
+            ("2 37 33", with(50, 100), with(60, 90), false),
+            ("2 37 34", with(50, 100), with(60, 90), true),
+            ("1 37 34", with(50, 100), with(60, 90), true),
+        ] {
+            let item = needing(requirements);
+            assert_eq!(item.is_lost_by(&before, &after), is_lost, "{requirements}");
         }
     }
 

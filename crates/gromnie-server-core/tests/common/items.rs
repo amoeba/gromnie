@@ -4,11 +4,11 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ChatFragmentType, Command, ConfirmationType, ContainerProperties, CurVitalId, EmoteCategory,
-    EmoteType, EndTradeReason, EquipMask, GameAction, GameEvent, MaterialType, ParentLocation,
-    PropertyBool, PropertyDataId, PropertyFloat, PropertyInstanceId, PropertyInt, PropertyInt64,
-    PropertyString, S2CMessage, SkillId, Sound, SpellCategory, TradeSide, WeenieError,
-    WeenieErrorWithString,
+    AttributeId, ChatFragmentType, Command, ConfirmationType, ContainerProperties, CurVitalId,
+    EmoteCategory, EmoteType, EndTradeReason, EquipMask, GameAction, GameEvent, MaterialType,
+    ParentLocation, PropertyBool, PropertyDataId, PropertyFloat, PropertyInstanceId, PropertyInt,
+    PropertyInt64, PropertyString, S2CMessage, SkillId, Sound, SpellCategory, TradeSide,
+    WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{
@@ -25,10 +25,10 @@ use asheron_rs::messages::s2c::{
     CommunicationTextboxString, EffectsPlayScriptType, EffectsSoundEvent, InventoryPickupEvent,
     ItemCreateObject, ItemDeleteObject, ItemParentEvent, ItemServerSaysRemove, ItemUpdateObject,
     ItemUpdateStackSize, MovementPositionEvent, MovementSetObjectMovement,
-    QualitiesPrivateUpdateAttribute2ndLevel, QualitiesPrivateUpdateInt,
-    QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill, QualitiesUpdateBool,
-    QualitiesUpdateDataId, QualitiesUpdateFloat, QualitiesUpdateInstanceId, QualitiesUpdateInt,
-    QualitiesUpdateString,
+    QualitiesPrivateUpdateAttribute, QualitiesPrivateUpdateAttribute2ndLevel,
+    QualitiesPrivateUpdateInt, QualitiesPrivateUpdateInt64, QualitiesPrivateUpdateSkill,
+    QualitiesUpdateBool, QualitiesUpdateDataId, QualitiesUpdateFloat, QualitiesUpdateInstanceId,
+    QualitiesUpdateInt, QualitiesUpdateString,
 };
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
@@ -315,6 +315,8 @@ pub enum Told {
     Unspent(i64),
     /// A skill, how much experience is in it, and how hard its last use was that counted.
     Skill(u32, u32, u32),
+    /// An attribute: its innate points, its ranks, and how much experience is in it.
+    Attribute(AttributeId, u32, u32, u32),
     /// Text about reaching a level.
     Advanced(String),
     /// Text about something that a player made.
@@ -349,6 +351,9 @@ pub enum Told {
     Asks(u32, String),
     /// They don't have to anymore.
     AsksNoMore(u32),
+    /// The same for whether to change the character.
+    AsksAbout(ConfirmationType, u32, String),
+    AsksAboutNoMore(ConfirmationType, u32),
     /// The client starts to show a contract, or stops to if it does already. The other
     /// two are the `ContractStage`, and whether it's the one to show first.
     ContractChanges(u32, u32, bool),
@@ -562,6 +567,11 @@ pub fn told(received: &[Received]) -> Vec<Told> {
             let difficulty = skill.resistance_of_last_check;
             return Told::Skill(update.key as u32, skill.experience_spent, difficulty);
         }
+        if is(S2CMessage::QualitiesPrivateUpdateAttribute) {
+            let QualitiesPrivateUpdateAttribute { key, value, .. } = read(payload);
+            let (innate, ranks) = (value.innate_points, value.points_raised);
+            return Told::Attribute(key, innate, ranks, value.experience_spent);
+        }
         if is(S2CMessage::CommunicationTextboxString) {
             let text: CommunicationTextboxString = read(payload);
             if text.type_ == ChatFragmentType::Advancement {
@@ -664,12 +674,16 @@ fn told_about_trade(event: u32, payload: &[u8]) -> Option<Told> {
         Told::PopUp(read::<CommunicationPopUpString>(payload).message)
     } else if is(GameEvent::CharacterConfirmationRequest) {
         let request: CharacterConfirmationRequest = read(payload);
-        assert_eq!(request.confirmation_type, ConfirmationType::YesNo);
-        Told::Asks(request.context_id, request.text)
+        match request.confirmation_type {
+            ConfirmationType::YesNo => Told::Asks(request.context_id, request.text),
+            kind => Told::AsksAbout(kind, request.context_id, request.text),
+        }
     } else if is(GameEvent::CharacterConfirmationDone) {
         let done: CharacterConfirmationDone = read(payload);
-        assert_eq!(done.confirmation_type, ConfirmationType::YesNo);
-        Told::AsksNoMore(done.context_id)
+        match done.confirmation_type {
+            ConfirmationType::YesNo => Told::AsksNoMore(done.context_id),
+            kind => Told::AsksAboutNoMore(kind, done.context_id),
+        }
     } else if is(GameEvent::ItemUseDone) {
         Told::Used(read::<ItemUseDone>(payload).failure_type)
     } else if is(GameEvent::TradeRegisterTrade) {

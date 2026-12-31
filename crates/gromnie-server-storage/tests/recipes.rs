@@ -42,14 +42,14 @@ async fn recipes(store: &dyn Store) -> Vec<RecipeRecord> {
 #[tokio::test]
 async fn every_store_has_the_temporary_recipes() {
     let memory = recipes(&MemoryStore::new()).await;
-    assert_eq!(memory.len(), 3);
+    assert_eq!(memory.len(), 5);
     assert_eq!(recipes(&SqliteStore::in_memory().unwrap()).await, memory);
 }
 
 #[tokio::test]
 async fn the_operator_can_replace_and_add_recipes() {
     let dir = TempDir::new("replace");
-    let [dough, bread, pie] = temporary();
+    let [dough, bread, pie, gems, other_gems] = temporary();
     drop(dir.open());
     let world = dir.world();
     world
@@ -83,7 +83,8 @@ async fn the_operator_can_replace_and_add_recipes() {
         text: "It's mine now.".into(),
         ..dough
     };
-    assert_eq!(recipes(&dir.open()).await, [added, bread, pie, mine]);
+    let expected = [added, bread, pie, mine, other_gems, gems];
+    assert_eq!(recipes(&dir.open()).await, expected);
 }
 
 #[test]

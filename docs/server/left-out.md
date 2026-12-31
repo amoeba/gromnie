@@ -151,6 +151,38 @@ in italics.
 | A shadow child with a bow | Changing to fists, elemental bows, more spells, crossbows, thrown weapons, the rest of its random treasure | Fists: rule unknown, and nothing stops arrows. Elemental: damage unknown. Else not recorded | [In](mechanics.md#in) *Monsters that shoot* |
 | Experience for kills | Luminance | Not recorded | [In](mechanics.md#in) *Monsters that die* |
 
+## Changing skills and attributes
+
+| What we have | What's missing | Why | What it would take / where to read more |
+| --- | --- | --- | --- |
+| Five [gems](mechanics.md#changing-skills-and-attributes) from the operator | The temples where players got them | The maintainer wants them only from the operator for now | [The temples](#the-temples) |
+| Gems for Summoning, and from Strength to Coordination | Those for the other skills and attributes | Works the same. One or two examples | A row each in `items/definitions.rs`, and for attributes two recipes each |
+| Lowering Summoning | Skills that everyone has for free: Arcane Lore, Jump, Loyalty, Magic Defense, Run and Salvaging | No gem here is for one. No capture shows it | In ACE, they stay trained, and only the experience comes back, with the text 0x4D9 (`CannotUntrainSkillButRecoveredXP`). Now, it's refused |
+| The same | Skills specialized by an augmentation, such as tinkering | There are no augmentations | In ACE, only the experience comes back, with the text 0x55C |
+| Gems that stay until they're used | Volatile gems for attributes, which are gone after 15 minutes | They came from Asheron's Castle, far from Holtburg, which isn't here | Items that end after a time |
+
+### The temples
+
+What someone needs to know to build them. **ACE World** marks what no capture shows. If they're built, the maintainer wants
+retail's waiting times, and all 15 herbs and riddles.
+
+- **The way in:** the Guardian of the Temple of Forgetfulness (class 22754) stands at 88.8N, 0.1E (cell 7FEE001C), and that of Enlightenment
+  (22753) in cell 7F15001F. Using one, players read a riddle such as "Bring me the essence of Malar and I will let you
+  pass." Whoever gives the right herb is teleported inside, so NPCs have to be able to teleport players, which they can't yet. For a wrong
+  one they say "That is not what I asked for! Try again!" ACE World asks for level 25.
+- **Seven riddles from the captures:** Cruath is Ginseng, Jevak Myrrh, Malar Hyssop, Puish Saffron, Roiga Yarrow, Volae Eyebright and Zojak
+  Hawthorn. The other eight herbs are only in ACE World: Bistort, Comfrey, Damiana, Dragonsblood, Mandrake, Mugwort, Vervain and
+  Wormwood.
+- **Getting there from Holtburg:** Jeeves in Hotel Swank sells all 15 herbs (ACE World). The hotel's portal called Surface that we have
+  (22760) leads next to the Guardian of Forgetfulness, and another one (22756, in cell 018A0201) next to that of Enlightenment (ACE World).
+- **Inside,** in the dungeons 5D48 and 5D47, Servants give a Token of Modification (32399), and wardens take one and give a gem. The Wardens of
+  Enlightenment want no token, and nobody has to wait for them.
+- **Waiting times:** Gems of Forgetfulness come four at once, then one after 6 days each, which the wardens call a week, from the 9th on after two
+  weeks and from the 17th on after three. Gems of Lowering and of Raising come nine of each at once, then one a week, and from the 19th on every two
+  weeks. A command for operators that resets the flags of quests would make these times testable, once it exists.
+- **Asheron's Castle,** through a portal (35293) about 10.7 km from Holtburg, also had Wardens of Enlightenment and the volatile gems, but no
+  Forgetfulness.
+
 ## Summoning
 
 | What we have | What's missing | Why | What it would take / where to read more |
@@ -255,6 +287,8 @@ something out. These are only the ones that players could notice most.
 - How much damage the summoned golem does: [Summoning](mechanics.md#summoning).
 - Whether retail let players drop, give or sell an essence while its pet is out:
   [Summoning](mechanics.md#summoning).
+- How long retail waited for an answer about changing a skill or an attribute, and what it did with a skill that a worn item
+  needs: [Changing skills and attributes](mechanics.md#changing-skills-and-attributes).
 - Fellows far away get less or no experience, only from ACE: [In](mechanics.md#in) *Fellowships*.
 - How near fellows must be for a kill to count is from ACE:
   [Mukkirs](mechanics.md#mukkirs-for-the-royal-guard).

@@ -43,6 +43,7 @@ what's still missing, and why.
 | Allegiances | Swear to someone within 5 m, with their consent; break, info for leaders, login notices, allegiance chat, names, message of the day, officers and titles, boots, bans, locks, chat gags. Patrons get some of all experience that their vassals earn, and so on up to the monarch. Loyalty and Leadership raise that, and so do the time since the oath, the time played since then and the number of vassals. In a fellowship, everyone's own share counts. Vassals of a higher level than their patron pass up nothing until the patron reaches it. The panel shows how much each vassal has passed up. What vassals earn while their patron isn't in the world waits for them, which the panel shows too. Patrons get it as soon as they enter the world, and read how much it was. If the store fails then, they get it the next time | |
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | Choosing skills at creation, training them with credits and spending experience on them | |
+| Changing skills and attributes | Gems specialize or lower a skill, or move 10 points from one attribute to another, after the player said yes, see [below](#changing-skills-and-attributes). Only the operator can hand them out | Gems for other skills and attributes, and the temples where players got them |
 | Experience for using skills | The maintainer's decision of 2026-12-27. Whoever tinkers, heals or makes something from a recipe that can fail gets experience for the skill, as much as it was hard. So does whoever casts a spell and makes it cheaper with Mana Conversion, if the easier of its two chances worked. A failure gives nothing. Something harder than the last use that counted gives all of it at once. Anything else gives nothing for 2 minutes, and then more and more until it's all of it again after 15, also if they log off in between. ACE gives nothing at all for those 15 minutes, and less for something harder. The experience goes right into the skill, and there's a tenth more to spend, which fellows share like the experience for monsters. All of it counts towards the level. Skills at their highest rank give nothing. All of this is as in the captures, apart from what others in a fellowship get, which is inferred. There's no other limit on how often players do it. If the store fails, only the experience is lost | Later, with those mechanics: other skills |
 | Character info | `/age` and `/birth`, about the player's own character | |
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday, number of titles and number of deaths, and whether to use Deception against Assess Person | Chess rank and fishing skill, which the server doesn't have |
@@ -1726,6 +1727,56 @@ heritage or a rank in an allegiance, and requirements for using items. The refus
 retail for requirements: in the captures, the client was also told where the item is after some other
 refusals, such as those of attuned items, which gromnie-server doesn't do.
 
+### Changing skills and attributes
+
+Players can change what they chose for their character. It takes a gem, which is used up. The maintainer approved this
+on 2026-12-31 with these examples, and only the operator can hand them out for now:
+
+| Gem | Class | What it does |
+|---|---|---|
+| Summoning Gem of Enlightenment | 49484 | Specializes Summoning, for 4 credits |
+| Summoning Gem of Forgetfulness | 49481 | Lowers it from specialized to trained, or from trained to untrained |
+| Gem of Lowering Strength | 22942 | Nothing alone |
+| Gem of Raising Coordination | 22943 | Nothing alone |
+| Strength To Coordination Gem | 23070 | Moves 10 points from Strength to Coordination |
+
+- **Two gems make one:** using either of the two attribute gems on the other makes the third, as in [basic crafting](#in). It
+  needs no skill and never fails.
+- **The question:** using a gem asks first, such as "This action will transfer 10 points from your Strength to your
+  Coordination." After a no, nothing changes, and the gem stays. Someone who doesn't answer within 30 seconds reads "You waited
+  too long to answer the question!", and it's as after a no.
+- **Specializing** needs the skill trained, enough credits, and at most 70 credits in specialized skills, where tinkering and
+  salvaging don't count. The experience stays in the skill, which has more ranks for it, and starts 10 points higher.
+- **Lowering** gives back all the experience in the skill, and the credits of that one step. A skill that's lowered from
+  specialized is trained without any ranks. Lowering it again gives the rest of the credits back.
+- **Attributes** only change in the part that players choose at creation, from 10 to 100. What they trained with experience stays. If
+  there's room for fewer than 10 points, fewer move, though the question still says 10.
+- **Worn items:** it's refused if the player wears or holds something whose [requirements](#item-requirements) they'd no longer meet.
+  They're told that after the yes, and the gem stays.
+- **Other refusals** come at once, without a question. The player reads why, and the gem stays.
+- **After a yes, all of it is checked again.** If the question isn't true anymore, the gem was offered in a trade or is gone, or the
+  player died, nothing changes. The change and the gem that's used up are stored together or not at all.
+- **Health, stamina and mana** above a new, lower maximum fall to it at once.
+- **Summoning:** a [golem](#summoning) that's out when its owner lowers the skill stays until its time is over. The essence asks for
+  the skill whenever it's used, so without it, the owner can't send the golem away either. That follows from the rules for essences.
+  No capture shows it.
+
+**From retail captures** of January 2017: 112 such questions, 61 about skills and 51 about attributes. All were answered, two of them with no, after
+0.49 to 13.55 seconds. 49 transfers, 48 specialized skills and 11 lowered ones are what the texts, the order of the messages, the ranks, the credits and the
+experience here come from. So do 9 refusals for a skill that wasn't trained or too few credits, and 2 for a worn item, both of the same
+player: their arrows needed a Fletching skill that the transfer would have made too low. Six transfers before that went through with
+the same arrows.
+
+**Not in the captures:**
+
+- **The 30 seconds** are ACE's limit, as the maintainer decided. Retail's was longer than 13.55.
+- **Worn items when a skill is lowered:** that the same rule holds as for attributes is our reading. ACE has another one, see
+  [`ace-differences.md`](ace-differences.md).
+- **From ACE:** the 70 credits, the refusals at 10 and 100 points and their texts, that fewer than 10 points can move, and that Olthoi can't use these gems.
+- **A skill that's already untrained:** the text is the client's, and ACE uses it for that.
+
+What's left out, with what we know about the temples, is in [`left-out.md`](left-out.md#changing-skills-and-attributes).
+
 ## In, but not built yet
 
 The maintainer approved these on 2026-12-26, and on 2026-12-27
@@ -1736,7 +1787,8 @@ skill and level requirements for items. On 2026-12-29 came services of vendors, 
 and nod, quests that want more than one item at once (done), portals that only open after a quest (done), promissory
 notes (done, see [Trade notes](#trade-notes)), vendors that resell (done, see [What players sold to vendors](#what-players-sold-to-vendors)) or take other currencies (done, see [Vendors that take something else](#vendors-that-take-something-else)), one imbue, dyes for armor, and Summoning.
 The imbue works already, see [Crippling Blow](#crippling-blow), and so do the dyes, see [Dyes for armor](#dyes-for-armor).
-On 2026-12-30 came [tailoring](#tailoring) for armor, which works already. The things that players sold are the only ones that
+On 2026-12-30 came [tailoring](#tailoring) for armor, which works already, and on 2026-12-31
+[changing skills and attributes](#changing-skills-and-attributes), which does too. The things that players sold are the only ones that
 vendors run out of: there will be no vendor with limited stock of its own.
 Each is meant to work as in retail, but with one or two real examples instead of everything that retail had.
 The services work already, see [Dispels](#services-of-archmage-cindrue), and so do

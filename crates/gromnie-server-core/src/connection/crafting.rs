@@ -158,6 +158,7 @@ impl Connection {
     /// Whether anything is under way that this connection finishes, apart from walking.
     fn has_task(&self) -> bool {
         self.crafting.is_some()
+            || self.altering.is_some()
             || self.meal.is_some()
             || self.healing.is_some()
             || self.reaching.is_some()
@@ -197,6 +198,7 @@ impl Connection {
         self.turning = None;
         let uses = [
             self.crafting.take().is_some(),
+            self.altering.take().is_some(),
             self.casting.take().is_some(),
             self.meal.take().is_some(),
             self.healing.take().is_some(),

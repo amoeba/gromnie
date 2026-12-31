@@ -254,7 +254,7 @@ impl Connection {
         ((self.now_fn)() * 1000.0) as u64
     }
 
-    fn build_private_update_skill(
+    pub(super) fn build_private_update_skill(
         &mut self,
         stats: &CharacterStats,
         skill: &SkillInfo,

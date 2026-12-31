@@ -11,9 +11,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    AmmoType, ArmorType, AttunedStatus, BondedStatus, CombatUse, Command, ContractId, CoverageMask,
-    CurVitalId, DamageType, EquipMask, HookType, IconHighlight, ItemType, ObjectDescriptionFlag,
-    SkillId, Sound, Usable, WeaponType, WieldRequirement,
+    AmmoType, ArmorType, AttributeId, AttunedStatus, BondedStatus, CombatUse, Command, ContractId,
+    CoverageMask, CurVitalId, DamageType, EquipMask, HookType, IconHighlight, ItemType,
+    ObjectDescriptionFlag, SkillId, Sound, Usable, WeaponType, WieldRequirement,
 };
 use serde::Deserialize;
 
@@ -32,6 +32,7 @@ use super::{
     PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY, PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN,
     STORAGE_KEY, TASTY_PUDDING, TRADE_NOTE, WOOD_HEART, grouped,
 };
+use crate::alterations;
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
     TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
@@ -153,6 +154,13 @@ pub struct Definition {
     /// `SkillId`: the skill that someone needs to use it, and how much of it.
     pub use_skill: Option<u32>,
     pub use_skill_level: Option<u32>,
+    /// What using it does to a skill: see `alterations`. asheron-rs has no names for this.
+    pub alteration: Option<u32>,
+    /// `SkillId`: that skill.
+    pub altered_skill: Option<u32>,
+    /// `AttributeId`: from which attribute it moves points, and to which.
+    pub lowers_attribute: Option<u32>,
+    pub raises_attribute: Option<u32>,
     /// The class of the pet that using it summons, if it's an essence.
     pub pet: Option<u32>,
     /// The class of the portal that using it opens a way to, if it's a gem with a spell that
@@ -262,7 +270,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 89] = [
+const COLUMNS: [(&str, Column); 93] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -308,6 +316,10 @@ const COLUMNS: [(&str, Column); 89] = [
     ("unlimited_use", Column::OptionalCapacity),
     ("use_skill", Column::OptionalNumber),
     ("use_skill_level", Column::OptionalNumber),
+    ("alteration", Column::OptionalNumber),
+    ("altered_skill", Column::OptionalNumber),
+    ("lowers_attribute", Column::OptionalNumber),
+    ("raises_attribute", Column::OptionalNumber),
     ("pet", Column::OptionalNumber),
     ("portal", Column::OptionalNumber),
     ("healing_bonus", Column::OptionalNumber),
@@ -609,6 +621,10 @@ impl Definition {
             number(self.unlimited_use.map(Into::into)),
             number(self.use_skill),
             number(self.use_skill_level),
+            number(self.alteration),
+            number(self.altered_skill),
+            number(self.lowers_attribute),
+            number(self.raises_attribute),
             number(self.pet),
             number(self.portal),
             number(self.healing_bonus),
@@ -680,6 +696,10 @@ pub(crate) const HENNACIN_DYE_POT: u32 = 8044;
 pub(crate) const ARMOR_TAILORING_KIT: u32 = 41956;
 pub(crate) const GIRTH_APPEARANCE: u32 = 42409;
 pub(crate) const COOKING_POT: u32 = 4759;
+/// Two gems that make a third one, which moves points from one attribute to the other.
+pub(crate) const LOWERING_STRENGTH: u32 = 22942;
+pub(crate) const RAISING_COORDINATION: u32 = 22943;
+pub(crate) const STRENGTH_TO_COORDINATION: u32 = 23070;
 /// What summons a Mud Golem, and the class of that.
 pub(crate) const MUD_GOLEM_ESSENCE: u32 = 48886;
 pub const MUD_GOLEM_PET: u32 = 48887;
@@ -756,6 +776,10 @@ pub(crate) fn temporary() -> Vec<Definition> {
         unlimited_use: None,
         use_skill: None,
         use_skill_level: None,
+        alteration: None,
+        altered_skill: None,
+        lowers_attribute: None,
+        raises_attribute: None,
         pet: None,
         portal: None,
         healing_bonus: None,
@@ -1348,6 +1372,23 @@ pub(crate) fn temporary() -> Vec<Definition> {
             trophy(class, name, icon, 0x0200_0179, None, 200, 10),
         )
     };
+    // Gems that change skills and attributes. All of it is from the captures, apart from which file
+    // their colors come from, which is ACE World's.
+    let altering = |class, name: &str, setup_id, color, icon, text: &str| Definition {
+        usable: Some(Usable::SOURCE_CONTAINED.bits()),
+        sounds: None,
+        effects: None,
+        attuned: Some(AttunedStatus::Attuned as u8),
+        bonded: Some(BondedStatus::Bonded as u8),
+        use_text: Some(text.into()),
+        ..colored(
+            0x1000_010B,
+            color,
+            trophy(class, name, icon, setup_id, None, 0, 10),
+        )
+    };
+    let raising_gem = |class, name, icon, text| altering(class, name, 0x0200_0E48, 8, icon, text);
+    let lowering_gem = |class, name, icon, text| altering(class, name, 0x0200_0E47, 14, icon, text);
     // Nobody ever has one: whoever buys it gets the spell. The captures had them in 1,035 windows of
     // vendors. Only the setup is from ACE World.
     let service = |class, name: &str, value, spell| Definition {
@@ -4084,6 +4125,67 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 0x1000_010B,
                 82,
                 food(8976, "Holtburg Portal Gem", None, 0x2D29, 0x0200_0921),
+            )
+        },
+        Definition {
+            kind: ItemType::GEM.bits(),
+            icon_overlay: Some(0x7412),
+            alteration: Some(alterations::SPECIALIZE),
+            altered_skill: Some(SkillId::Summoning as u32),
+            ..raising_gem(
+                49484,
+                "Summoning Gem of Enlightenment",
+                0x28FC,
+                "Use this gem to specialize a trained skill. It will cost you four skill credits to specialize the Summoning skill.",
+            )
+        },
+        // ACE World's text is another one.
+        Definition {
+            kind: ItemType::GEM.bits(),
+            icon_overlay: Some(0x7412),
+            alteration: Some(alterations::LOWER),
+            altered_skill: Some(SkillId::Summoning as u32),
+            ..lowering_gem(
+                49481,
+                "Summoning Gem of Forgetfulness",
+                0x28FD,
+                "Use this gem to lower a specialized skill to trained, or a trained skill to untrained. This gem will return four skill credits when used to unspecialize or eight skill credits when used to untrain the Summoning skill. ",
+            )
+        },
+        // These two only make the third one, see `recipes`.
+        part(
+            ItemType::MISC,
+            Definition {
+                icon_overlay: Some(0x29AF),
+                ..lowering_gem(
+                    LOWERING_STRENGTH,
+                    "Gem of Lowering Strength",
+                    0x28FD,
+                    "Combine this gem with an attribute raising gem to transfer up to 10 points of strength to another attribute. ",
+                )
+            },
+        ),
+        part(
+            ItemType::MISC,
+            Definition {
+                icon_overlay: Some(0x29AA),
+                ..raising_gem(
+                    RAISING_COORDINATION,
+                    "Gem of Raising Coordination",
+                    0x28FC,
+                    "Combine this gem with an attribute lowering gem to transfer up to 10 points of another attribute to your coordination. ",
+                )
+            },
+        ),
+        Definition {
+            lowers_attribute: Some(AttributeId::Strength as u32),
+            raises_attribute: Some(AttributeId::Coordination as u32),
+            sellable: Some(0),
+            ..lowering_gem(
+                STRENGTH_TO_COORDINATION,
+                "Strength To Coordination Gem",
+                0x29A5,
+                "Use this gem to transfer up to 10 points of your Strength into your Coordination. ",
             )
         },
         magic_gem(9426, "Armor Diamond", 0x13CD, 61, 2393, "A gem of armor."),

@@ -13,6 +13,9 @@ use asheron_rs::enums::SkillId;
 use serde::Deserialize;
 
 use crate::fellowship::MAX_MESSAGE_LENGTH;
+use crate::items::definitions::{
+    LOWERING_STRENGTH, RAISING_COORDINATION, STRENGTH_TO_COORDINATION,
+};
 use crate::items::{Definition, Stack};
 use crate::npcs::{Column, is_readable, table, table_name};
 use crate::skills::{self, SkillInfo};
@@ -151,7 +154,10 @@ impl RecipeRecord {
 /// `recipe`, where they have the numbers 65, 39 and 56. In retail captures from
 /// January 2017, players used all three, with the same texts, amounts and results.
 /// Nobody failed at one there, so what happens then is only from that database.
-pub fn temporary() -> [RecipeRecord; 3] {
+///
+/// The last two are 4051 and 4060 there, and need no skill. Players in the captures combined such
+/// gems 16 times, with the same text.
+pub fn temporary() -> [RecipeRecord; 5] {
     let dough = RecipeRecord {
         source: 4761, // Flour
         target: 4746, // Water
@@ -195,7 +201,19 @@ pub fn temporary() -> [RecipeRecord; 3] {
         failed_target_used: 1,
         failed_text: "You fail to make an apple pie.".into(),
     };
-    [dough, bread, pie]
+    let transfer = |source, target| RecipeRecord {
+        source,
+        target,
+        source_used: 1,
+        target_used: 1,
+        result: STRENGTH_TO_COORDINATION,
+        amount: 1,
+        text: "You combine the gems into an Attribute Transfer gem.".into(),
+        ..RecipeRecord::default()
+    };
+    let gems = transfer(RAISING_COORDINATION, LOWERING_STRENGTH);
+    let other_way = transfer(LOWERING_STRENGTH, RAISING_COORDINATION);
+    [dough, bread, pie, gems, other_way]
 }
 
 const CLASS: Column = Column::Number(0, u32::MAX);
@@ -306,7 +324,8 @@ mod tests {
     #[test]
     fn better_cooks_have_better_chances() {
         let definitions = by_class(definitions());
-        let texts = temporary().map(|record| {
+        let [dough, bread, pie, ..] = temporary();
+        let texts = [dough, bread, pie].map(|record| {
             let risk = record.recipe(&definitions).unwrap().risk.unwrap();
             [0, 20, 200, u32::MAX].map(|level| describe(risk.chance(level)))
         });

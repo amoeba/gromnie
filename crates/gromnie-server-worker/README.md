@@ -398,6 +398,13 @@ Gems:
 - Holtburg Portal Gem (8976), which opens a portal
 - Sharp Topaz (9432), which casts a spell on whoever uses it
 
+Gems that change a character, which only you can give:
+
+- Gem of Lowering Strength (22942) and Gem of Raising Coordination (22943), which make the next one together
+- Strength To Coordination Gem (23070), which moves 10 points from one attribute to the other
+- Summoning Gem of Enlightenment (49484), which specializes the skill
+- Summoning Gem of Forgetfulness (49481), which makes it trained if it's specialized, or untrained if it's trained
+
 Services, which a vendor casts on whoever buys them. Nobody can have one, so never add them to `items`:
 
 - Cleanse All Magic Other (8182)
@@ -473,6 +480,10 @@ they use each second. For mana stones and charges, `efficiency` is the part of a
 better, or that change an attribute or skill of the player, how well they protect themselves, their weapons or their
 experience. Such a spell has to be in `spells`. Players only see the others so far. If the spells need another skill, too, `magic_skill` is its number (`SkillId`), and
 `magic_skill_level` how much of it.
+
+For a gem that changes a skill, `alteration` is 1 to specialize it or 2 to lower it by one step, and `altered_skill` is
+the number of the skill (`SkillId`). For one that moves points between attributes, `lowers_attribute` and `raises_attribute` are the
+numbers of these (`AttributeId`). A gem with only one of them does nothing by itself. Both kinds ask the player first.
 
 `requirements` is what someone needs to wear or hold the item: up to four groups of three
 numbers, with spaces between them all. The first is the kind (`WieldRequirement`), the second
@@ -850,8 +861,8 @@ needs, such as 39 for Cooking, and `difficulty` how hard it is. If either is 0, 
 always works. If it fails, `failed_source_used` and `failed_target_used` are used up
 instead, and the player is told `failed_text`. It doesn't work the other way around,
 unless there's a recipe for that too. The server reads them once, when someone first
-crafts, so changes need a restart. The three that are there are temporary, like the
-NPCs. `crates/gromnie-server-core/src/recipes.rs` says where they come from.
+crafts, so changes need a restart. The five that are there are temporary, like the
+NPCs: three for cooking, and two for the same pair of gems, which works both ways. `crates/gromnie-server-core/src/recipes.rs` says where they come from.
 
 ## Moderators
 
