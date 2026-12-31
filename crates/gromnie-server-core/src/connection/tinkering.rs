@@ -17,6 +17,7 @@ use super::crafting::{Attempt, Crafting, Decision, Failure};
 use crate::items::Item;
 use crate::protocol;
 use crate::tinkering::{Tinkering, Unfit, describe};
+use crate::world::News;
 
 /// What the IDs of icons start with.
 const ICONS: u32 = 0x0600_0000;
@@ -73,7 +74,7 @@ impl Connection {
         let stacks = [&source.stack, &target.stack];
         let text = describe(&name, stacks, scribe.as_deref(), works);
         if let Some(presence) = &self.presence {
-            presence.tell_of_tinkering(&text);
+            presence.tell_near(&News::Tinkered(text.clone()));
         }
         outputs.extend(self.build_tinkered(&text));
         if let Some(item) = &improved {

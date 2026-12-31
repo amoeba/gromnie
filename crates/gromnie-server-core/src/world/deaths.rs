@@ -156,13 +156,22 @@ enum Event {
     Death {
         /// Player Killers Lite lose nothing to each other.
         is_weaker: bool,
-        /// If a player killed a Player Killer: see `CharacterStats::respite_until`.
+        /// Only if a player killed a Player Killer: see `CharacterStats::respite_until`.
         respite_until: Option<u32>,
     },
     /// It killed a Player Killer at this time, in seconds.
     Kill(u64),
     /// A monster died that counts for this quest.
     Slain(Arc<KillQuest>),
+}
+
+/// What a death did to a character's spells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Purge {
+    /// Whether an augmentation kept those that do it good.
+    pub(crate) keeps_good: bool,
+    /// Whether any spell ended.
+    pub(crate) has_ended: bool,
 }
 
 impl Earned {
@@ -229,8 +238,8 @@ impl Earned {
         events.any(|event| matches!(event, Event::Death { .. }))
     }
 
-    /// What it does to a character's stats. Returns whether that ended any spells.
-    pub(crate) fn apply(&self, stats: &mut CharacterStats) -> bool {
+    /// What it does to a character's stats. Returns what happened to its spells, if it died.
+    pub(crate) fn apply(&self, stats: &mut CharacterStats) -> Option<Purge> {
         for event in &self.0 {
             match event {
                 Event::Experience(experience) => {
@@ -242,7 +251,26 @@ impl Earned {
                 Event::Death { .. } | Event::Kill(_) | Event::Slain(_) => event.weaken(stats),
             }
         }
-        self.has_died() && stats.enchantments.purge()
+        self.purge(stats)
+    }
+
+    /// Only what dying does to the spells. `None` if the character didn't die.
+    ///
+    /// Enduring Enchantment keeps those that do it good, unless a player killed a Player Killer. In the
+    /// captures from Darktide, all 21 who had it and died like that lost them. The 30 whom Player
+    /// Killers Lite killed elsewhere all kept them, as the gem says.
+    pub(super) fn purge(&self, stats: &mut CharacterStats) -> Option<Purge> {
+        let mut deaths = self.0.iter().filter_map(|event| match event {
+            Event::Death { respite_until, .. } => Some(respite_until.is_some()),
+            _ => None,
+        });
+        let is_defeated = deaths.clone().any(|it| it);
+        deaths.next()?;
+        let keeps_good = stats.augmentations.keeps_spells() && !is_defeated;
+        Some(Purge {
+            keeps_good,
+            has_ended: stats.enchantments.purge(keeps_good),
+        })
     }
 
     /// Only the part about deaths and kills, apart from the spells.

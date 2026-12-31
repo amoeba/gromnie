@@ -92,11 +92,8 @@ const ICON_UNDERLAY: u32 = 0x1;
 const COOLDOWN_ID: u32 = 0x2;
 const COOLDOWN_DURATION: u32 = 0x4;
 
-/// A character can carry this many burden units for each point of strength. Up to
-/// here, it doesn't slow them down. From ACE's `EncumbranceSystem`.
-const BURDEN_PER_STRENGTH: u32 = 150;
-
-/// How many times that much they can carry at most, also as in ACE. Retail refused
+/// How many times as much as `Augmentations::capacity` a character can carry at most, as in ACE. Up
+/// to that capacity, it doesn't slow them down. Retail refused
 /// to let someone pick up too much, too (`WeenieError::YouAreTooEncumbered`).
 const MAX_LOAD: u32 = 3;
 
@@ -465,7 +462,7 @@ pub(super) fn container_id(container: u32, owner: u32) -> u32 {
 /// How much a character with these stats can carry.
 pub(super) fn burden_limit(stats: &CharacterStats) -> i32 {
     let strength = stats.attribute(0);
-    let max = strength.saturating_mul(BURDEN_PER_STRENGTH * MAX_LOAD);
+    let max = strength.saturating_mul(stats.augmentations.capacity() * MAX_LOAD);
     i32::try_from(max).unwrap_or(i32::MAX)
 }
 

@@ -310,6 +310,8 @@ pub enum Told {
     Credits(i32),
     /// The number of their `SummoningMastery`
     Mastery(i32),
+    /// How many of an augmentation they have.
+    Augmented(PropertyInt, i32),
     /// All experience, and what can still be spent.
     Experience(i64),
     Unspent(i64),
@@ -549,6 +551,10 @@ pub fn told(received: &[Received]) -> Vec<Told> {
                 PropertyInt::Level => Told::Level(update.value),
                 PropertyInt::AvailableSkillCredits => Told::Credits(update.value),
                 PropertyInt::SummoningMastery => Told::Mastery(update.value),
+                PropertyInt::AugmentationIncreasedCarryingCapacity
+                | PropertyInt::AugmentationSpellsRemainPastDeath => {
+                    Told::Augmented(update.key, update.value)
+                }
                 other => panic!("{other:?}"),
             };
         }

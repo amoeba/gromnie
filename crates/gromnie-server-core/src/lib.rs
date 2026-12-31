@@ -78,6 +78,7 @@ mod allegiance;
 mod alterations;
 pub mod appearance;
 mod armor;
+pub mod augmentations;
 mod bolts;
 mod bows;
 mod charter;

@@ -131,7 +131,7 @@ in italics.
 | Hit sounds, kicks, gloves | Sounds of hits on armored monsters, damage of shoes and gloves | Shoes: no source shows it well enough. Else not recorded | [In](mechanics.md#in) *Fighting monsters in melee* |
 | A few bows, a crossbow, an atlatl and Throwing Daggers | Other bows, ammunition and things to throw, such as spell phials. Buying quarrels and darts, part of a stack | One or two examples for thrown. Else not recorded | [In](mechanics.md#in) *Bows*, *Thrown weapons* |
 | Arrows and daggers that are used up | Picking up missed ones, aiming ahead of moving targets, other aim at high and low targets | Not recorded | [In](mechanics.md#in) *Bows*, *Thrown weapons* |
-| Regeneration with rest and Regeneration Self I | Other spells, augmentations, other rates for other monsters | Not recorded | [In](mechanics.md#in) *Passive regeneration* |
+| Regeneration with rest and Regeneration Self I | Other spells, the [augmentation](#augmentations) for it, other rates for other monsters | Not recorded | [In](mechanics.md#in) *Passive regeneration* |
 | Player Killer Lite | A corpse for the loser, other refusals after a fight, recall during the 15 seconds | Captures aren't clear on the corpse. Recall: as in ACE. Else not recorded | [In](mechanics.md#in) *Player Killer Lite* |
 | Player Killers with two altars | All other altars, kills without a line for everyone | Line: captures show no reason for it. Altars: not recorded | [In](mechanics.md#in) *Player Killers* |
 | PvP on normal servers | Servers where everyone is a player killer | Undecided | [In, but not built yet](mechanics.md#in-but-not-built-yet) |
@@ -162,7 +162,7 @@ in italics.
 | Five [gems](mechanics.md#changing-skills-and-attributes) from the operator | The temples where players got them | The maintainer wants them only from the operator for now | [The temples](#the-temples) |
 | Gems for Summoning, and from Strength to Coordination | Those for the other skills and attributes | Works the same. One or two examples | A row each in `items/definitions.rs`, and for attributes two recipes each |
 | Lowering Summoning | Skills that everyone has for free: Arcane Lore, Jump, Loyalty, Magic Defense, Run and Salvaging | No gem here is for one. No capture shows it | In ACE, they stay trained, and only the experience comes back, with the text 0x4D9 (`CannotUntrainSkillButRecoveredXP`). Now, it's refused |
-| The same | Skills specialized by an augmentation, such as tinkering | There are no augmentations | In ACE, only the experience comes back, with the text 0x55C |
+| The same | Skills specialized by an augmentation, such as tinkering | There are no such [augmentations](#augmentations) here | In ACE, only the experience comes back, with the text 0x55C |
 | Gems that stay until they're used | Volatile gems for attributes, which are gone after 15 minutes | They came from Asheron's Castle, far from Holtburg, which isn't here | Items that end after a time |
 
 ### The temples
@@ -186,6 +186,28 @@ retail's waiting times, and all 15 herbs and riddles.
   weeks. The operator can [reset stamps](mechanics.md#trying-quests-again), which makes these times testable if they're kept as stamps.
 - **Asheron's Castle,** through a portal (35293) about 10.7 km from Holtburg, also had Wardens of Enlightenment and the volatile gems, but no
   Forgetfulness.
+
+## Augmentations
+
+| What we have | What's missing | Why | What it would take / where to read more |
+| --- | --- | --- | --- |
+| Two [gems](mechanics.md#augmentations) from the operator | The trainers who had them, and the blank gems that they took | The maintainer wants them only from the operator for now | [The trainers](#the-trainers) |
+| Might of the Seventh Mule and Enduring Enchantment | All others, such as those for attributes, resistances, skills, spells that last longer, or fewer items lost at death | One or two examples | A row in `items/definitions.rs`, a kind in `augmentations.rs`, and what it does. In ACE, all six for attributes share a limit of 10, and all for resistances one of 2, with the refusal 0x558 (`AugmentationTypeUsedTooManyTimes`). The highest sums in the captures were the same |
+| Paying with experience | Augmentations that cost luminance | Luminance is out | Other numbers (`PropertyInt` from 333 on) and texts |
+| `reset-augmentations` takes all of them away | Taking away a single one, or a refund | Not needed for trying them out | `give-experience` gives back what they cost |
+
+### The trainers
+
+What someone needs to know to build them:
+
+- **Each gem had one trainer,** who takes a Blank Augmentation Gem (29295) and gives their own gem at once. In the
+  captures, that happened within seconds of buying the augmentation.
+- **Might of the Seventh Mule:** Husoon (28689) in cell 8090000F, about 10.5 km from Holtburg. **Enduring
+  Enchantment:** Erik Festus (28690) in cell 11340147, about 38 km away. The places are ACE World's. None was in
+  Holtburg. The nearest were in Cragstone, about 5 km away, for tinkering and salvaging.
+- **Blank gems** came from other NPCs, all known only from ACE World apart from Fiun Rehlyun (28698), who took a
+  token for one in a capture. The others are Sir Bellas (28716), Donatello Linante (34259), three Operations
+  Specialists and Marid. Nalicana gave them for luminance, which is out.
 
 ## Summoning
 
@@ -293,6 +315,8 @@ something out. These are only the ones that players could notice most.
   [Summoning](mechanics.md#summoning).
 - How long retail waited for an answer about changing a skill or an attribute, and what it did with a skill that a worn item
   needs: [Changing skills and attributes](mechanics.md#changing-skills-and-attributes).
+- What retail told players who had too little experience for an augmentation, or had it already:
+  [Augmentations](mechanics.md#augmentations).
 - Fellows far away get less or no experience, only from ACE: [In](mechanics.md#in) *Fellowships*.
 - How near fellows must be for a kill to count is from ACE:
   [Mukkirs](mechanics.md#mukkirs-for-the-royal-guard).

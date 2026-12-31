@@ -125,6 +125,8 @@ pub(crate) fn encode_login_player_description(
         let deaths = vitae::properties(&stats.deaths).into_iter();
         int_props.extend(deaths.map(|(key, value)| (key as u32, value)));
     }
+    let augmentations = stats.augmentations.all();
+    int_props.extend(augmentations.map(|(it, count)| (it.property() as u32, count as i32)));
     int_props.extend(others.into_iter().map(|(key, value)| (key as u32, value)));
     let int64_props: [(u32, i64); 2] = [
         (

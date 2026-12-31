@@ -205,6 +205,8 @@ pub(crate) enum News {
     Starts(String),
     /// Someone near tinkered an item. This is what players read about it.
     Tinkered(String),
+    /// Someone near got an augmentation. This is what players read about it.
+    Augmented(String),
     /// Someone lets this player loot their corpse, or not anymore. This is what the player
     /// reads about it.
     Permit(String),

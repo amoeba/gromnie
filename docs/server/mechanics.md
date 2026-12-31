@@ -44,11 +44,12 @@ what's still missing, and why.
 | Character deletion | Deleting characters, restoring them for an hour | |
 | Skill training | Choosing skills at creation, training them with credits and spending experience on them | |
 | Changing skills and attributes | Gems specialize or lower a skill, or move 10 points from one attribute to another, after the player said yes, see [below](#changing-skills-and-attributes). Only the operator can hand them out | Gems for other skills and attributes, and the temples where players got them |
+| Augmentations | Two gems take experience for something that the character keeps for good: Might of the Seventh Mule lets it carry more, and Enduring Enchantment keeps its good spells when it dies, see [below](#augmentations). Only the operator can hand them out | All other augmentations, and the trainers who had the gems |
 | Experience for using skills | The maintainer's decision of 2026-12-27. Whoever tinkers, heals or makes something from a recipe that can fail gets experience for the skill, as much as it was hard. So does whoever casts a spell and makes it cheaper with Mana Conversion, if the easier of its two chances worked. A failure gives nothing. Something harder than the last use that counted gives all of it at once. Anything else gives nothing for 2 minutes, and then more and more until it's all of it again after 15, also if they log off in between. ACE gives nothing at all for those 15 minutes, and less for something harder. The experience goes right into the skill, and there's a tenth more to spend, which fellows share like the experience for monsters. All of it counts towards the level. Skills at their highest rank give nothing. All of this is as in the captures, apart from what others in a fellowship get, which is inferred. There's no other limit on how often players do it. If the store fails, only the experience is lost | Later, with those mechanics: other skills |
 | Character info | `/age` and `/birth`, about the player's own character | |
 | Examining players | The panel shows the level, heritage, gender, title, attributes, vitals, fellowship and allegiance of a player in sight, or of the player's own character. Players choose whether it also shows their age, birthday, number of titles and number of deaths, and whether to use Deception against Assess Person | Chess rank and fishing skill, which the server doesn't have |
 | Admin and moderation | Boots, bans and gags by moderators, whom only the operator can appoint; abuse reports; a log; advocates, whom only the operator can appoint too; chat channels for all of these: Abuse, Admin, Audit, Advocate 1 to 3 and Sentinel | |
-| Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. They can drop them, and whoever is near can pick them up, up to three times what the character can carry without slowing down. They can give all or some of a stack to a player, unless that player turned gifts off or can't carry it. After 10 minutes on the ground, items disappear, and cheap ones sooner, as in retail: half a minute and a second for each pyreal that all of a stack is worth, if that's 250 or less. When someone gets an item from a player or NPC, takes one off the ground or out of a corpse or chest, or drops one, they and those who are near hear it. As in retail, dropping a part of a stack is silent. The shortcut bar holds up to 18 of a player's items, or the player, and is kept across logins. What characters start with depends on their heritage and skills, see [New characters](#new-characters). Foci take the place of a pack, as in retail. Apart from that and what NPCs, monsters and chests have, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal, Sack, Guide to Chat, Book, Parchment, Letter to Ryndya, Water, Flour, Dough, Baking Pan, Apple Pie, Writ of Refuge, Iron Heart (the last two are for buying a house later), Pathwarden Token, Pathwarden Supply Key, Great Mana Charge, Viamont Toast, six kinds of Letter From Home, Olthoi Fibrous Healing Tissue, Acidic Infusion and those that players can wear or hold so far | Data for more kinds of items, as those are temporary; [some starting items](#new-characters) that retail gave; how fast players may move items (undecided: 30 at once, then 1 a second), or change shortcuts (undecided: 60 at once, then 1 a second); how many can lie on the ground (undecided: 100 in sight of each other and 2,000 in total, and players see up to 200); dropping and giving packs that aren't empty (undecided); whether a gift from someone who's squelched should be refused (undecided); why some items without a value disappeared within about a minute in the captures, as all of them stay for 10 here; slower running for others who carry too much, which only their own client shows |
+| Carrying items | Players see the items that they have, and how much they weigh. They can order them, put them in packs, and merge and split stacks. They can drop them, and whoever is near can pick them up, up to three times what the character can carry without slowing down, which [Might of the Seventh Mule](#augmentations) raises. They can give all or some of a stack to a player, unless that player turned gifts off or can't carry it. After 10 minutes on the ground, items disappear, and cheap ones sooner, as in retail: half a minute and a second for each pyreal that all of a stack is worth, if that's 250 or less. When someone gets an item from a player or NPC, takes one off the ground or out of a corpse or chest, or drops one, they and those who are near hear it. As in retail, dropping a part of a stack is silent. The shortcut bar holds up to 18 of a player's items, or the player, and is kept across logins. What characters start with depends on their heritage and skills, see [New characters](#new-characters). Foci take the place of a pack, as in retail. Apart from that and what NPCs, monsters and chests have, only the operator can create items, outside of the game. What kinds of items there are is in the database: Apple, Bread, Pyreal, Sack, Guide to Chat, Book, Parchment, Letter to Ryndya, Water, Flour, Dough, Baking Pan, Apple Pie, Writ of Refuge, Iron Heart (the last two are for buying a house later), Pathwarden Token, Pathwarden Supply Key, Great Mana Charge, Viamont Toast, six kinds of Letter From Home, Olthoi Fibrous Healing Tissue, Acidic Infusion and those that players can wear or hold so far | Data for more kinds of items, as those are temporary; [some starting items](#new-characters) that retail gave; how fast players may move items (undecided: 30 at once, then 1 a second), or change shortcuts (undecided: 60 at once, then 1 a second); how many can lie on the ground (undecided: 100 in sight of each other and 2,000 in total, and players see up to 200); dropping and giving packs that aren't empty (undecided); whether a gift from someone who's squelched should be refused (undecided); why some items without a value disappeared within about a minute in the captures, as all of them stay for 10 here; slower running for others who carry too much, which only their own client shows |
 | Wearing and holding items | Players can wear clothes, and hold a weapon in one hand and a shield in the other, or a bow, crossbow or atlatl, see Bows, which leaves no hand for either, or something to throw, see Thrown weapons, which leaves one for a shield, or a weapon that takes both, see Weapons for two hands, or a weapon in each, see One weapon in each hand. Each kind of item has its slots. Only one item fits in a slot, except that clothes can share one if they cover different parts of the body, like a shirt and pants. Worn items weigh as much as carried ones, and players can drop, give, trade and sell them right away, or hand them to an NPC who wants them. Everyone near sees what a player holds, and can examine it. They hear when someone puts something on or takes it off, clothes too, and whenever something that was worn or held goes elsewhere, such as in a trade, into the corpse of whoever wore it, or with the last arrow. Entering the world makes none of these sounds. No armor so far can be worn over other armor, only over a Doublet, which has an armor level of 0, so it's always clear which piece a hit lands on. Items that are held, or lie on the ground, have the colors, textures and models that they had in retail, if the operator [imported looks](#looks), and so do arrows on their way. When the client asks about an item that it knew and that's somewhere else now, it's told again what that item is like, as in retail. Clothes change the look of whoever wears them, for everyone near, if the operator [imported looks](#looks). The clothes that a player chose at creation are such items, too, with the colors that they chose, see [New characters](#new-characters). With the option to show the helmet off, nobody sees what someone wears only on their head, from the moment they change it. The hood of a robe still shows. The only such items so far are Dagger, Training Spadone, the 21 training weapons for one hand that [new characters](#new-characters) can have, Buckler, Cloth Cap, Shirt, Pants, Shoes, 32 more hats, shirts, trousers and shoes that new characters can choose, Round Shield, Training Shortbow, Arrow, Light Training Crossbow, Quarrel, Training Atlatl, Atlatl Dart, Throwing Dagger, Training Wand, Hieromancer's Orb, Searing Orb, Staff, Brogord's Axe, Chainmail Girth, War Axe, Light Crossbow, Spine Glaive, Studded Leather Girth, Chainmail Leggings, Chainmail Breastplate, Steel Toed Boots, Cloth Gloves, Lugian Axe, Jaleh's Chain Shirt, Renegade Hauberk, Greater Celdon Shadow Girth, and the Pathwarden armor, robe and trinket. They're temporary, and only the operator can hand them out, except for what new characters start with, what the vendors in Holtburg sell, see Bows, Brogord's Axe, which is part of a [quest](#brogords-axe), the girth and the War Axe, which Drudge Skulkers leave, those and ten other classes as [plain items](#plain-items), and what's from the Pathwardens' [chest](#chests). Some have spells, see [Spells on items](#spells-on-items) | Other jewelry, which has no data yet; which layer of armor counts and is seen, once there are items that go over each other; colors of single items that aren't from creation: each kind has one for now; the option that hides a cloak, as there are none. Some of what retail items need, see [Item requirements](#item-requirements) |
 | Item requirements | Some items can only be worn or held by those who have what they need: a skill, with or without spells, an attribute without spells, or a level. Everyone can see that when they examine the item. Others are refused, and the item stays where it is, see [below](#item-requirements) | Other kinds of requirements. There's a list [below](#item-requirements) |
 | Spells on items | An item protects or strengthens whoever wears it, or gives them more experience, for as long as its mana lasts: the Pathwarden armor, robe and trinket, and the [magic items](#magic-items) that monsters leave. Those of Pathwarden are the spells that the items had in retail, also if players can't cast them here. Examining these items, using up their mana, and filling it up again with a Great Mana Charge or a [mana stone](#mana-stones) work too, see [below](#spells-on-items). In scope for mana stones since 2026-12-31 | The four stronger mana stones and the other mana charges, for now: see [Mana stones](#mana-stones). **Later:** more kinds of magic items |
@@ -1867,6 +1868,74 @@ the same arrows.
 
 What's left out, with what we know about the temples, is in [`left-out.md`](left-out.md#changing-skills-and-attributes).
 
+### Augmentations
+
+Players can buy something with the experience that they haven't spent, which their character keeps for good. It
+takes a gem too, which is used up. The maintainer approved this on 2026-12-31 with these two examples, and only the
+operator can hand them out for now:
+
+| Gem | Class | Cost | What it does | How often |
+|---|---|---|---|---|
+| Might of the Seventh Mule | 29268 | 1,000,000,000 | The character can carry 20% more | 5 times |
+| Enduring Enchantment | 29271 | 4,000,000,000 | Spells that do the character good stay when it dies | Once |
+
+- **The question:** using a gem asks first, such as "This action will augment your character with Might of the
+  Seventh Mule and will cost 1,000,000,000 available experience." No, no answer within 30 seconds, and what's
+  checked again after a yes are as for [gems that change skills](#changing-skills-and-attributes). The experience,
+  the augmentation and the gem that's used up are stored together or not at all.
+- **Only the experience that's left** goes down. The total, the level and the skill credits stay.
+- **Everyone near** sees an effect on the character and reads "... has acquired the Might of the Seventh Mule
+  augmentation!" Nobody can see by examining someone which ones they have. Their own client shows them in the panel
+  about the character.
+- **Refusals:** with too little experience, or if the character has all that it can have, the player reads why, and
+  the gem stays.
+- **Might of the Seventh Mule:** for each point of strength, a character can carry 150 burden units without slowing
+  down, and 30 more with each of these gems. The most that it can carry at all is three times that, wherever it gets
+  things: from the ground, corpses and chests, other players, trades, vendors, NPCs and crafting. The client works
+  out by itself how much slows the character down.
+- **Enduring Enchantment:** when the character dies, the good spells that someone cast on it go on. Harmful ones
+  end, also curses of Void Magic. As for everyone, the spells of worn items and cooldowns stay, and so does the
+  vitae, which gets worse. The player reads "Your augmentation prevents the tides of death from ripping away your
+  current enchantments!" It doesn't work if a player killed a [Player Killer](#in), who then loses all of them, but
+  it does for Player Killers Lite.
+
+**Trying them** takes 9 billion experience for all six gems. The operator can [give it](#giving-experience), and
+take the augmentations away again, on the server's command line and not in the game:
+
+```bash
+gromnie-server give-experience "Their Character" 9000000000
+gromnie-server give-item "Their Character" "Might of the Seventh Mule"
+gromnie-server reset-augmentations "Their Character"
+```
+
+- **There's no refund:** a reset only takes the augmentations away, all of them.
+- **Whoever carries too much then** keeps it. They can move it around, drop it and give it away, but can't get more
+  until they have less than what they can carry.
+- **While the server runs,** it works too. If the character buys something at the same moment, either that counts
+  first or the reset does, and nothing is lost. If they're in the world, have them leave and enter it again, as
+  their client still shows the augmentations.
+
+**From retail captures** of January 2017:
+
+- **Buying:** 57 gems of 17 kinds, 9 of them Might of the Seventh Mule and 2 Enduring Enchantment. All were answered
+  with yes, after 0.54 to 8.64 seconds, and all worked. The texts, the costs and the order of the messages come from
+  there.
+- **How many:** 4,366 logins had up to 5 Mules and never more than one Enduring Enchantment.
+- **Dying with Enduring Enchantment:** we know the spells for 162 such deaths, and all players read the text. The
+  client is told that harmful spells end in 129 deaths of characters who had some, and not in 32 without any. One
+  death doesn't fit: the client was told although we found no harmful spell. We do as in the other 161.
+- **Killed by a player:** all 30 whom Player Killers Lite killed kept their good spells. All 21 whom Player Killers
+  killed on Darktide lost all of them, without the text. The gem says the same.
+
+**Not in the captures:**
+
+- **From ACE:** both refusals, that the experience is checked first, the 30 seconds, and that three times the
+  capacity is the most.
+- **How much 20% is:** 30 burden units for each point of strength is what the client, ACE and GDLE have. The gem
+  only says 20%.
+
+What's left out, with what we know about the trainers, is in [`left-out.md`](left-out.md#augmentations).
+
 ## In, but not built yet
 
 The maintainer approved these on 2026-12-26, and on 2026-12-27
@@ -1878,7 +1947,7 @@ and nod, quests that want more than one item at once (done), portals that only o
 notes (done, see [Trade notes](#trade-notes)), vendors that resell (done, see [What players sold to vendors](#what-players-sold-to-vendors)) or take other currencies (done, see [Vendors that take something else](#vendors-that-take-something-else)), one imbue, dyes for armor, and Summoning.
 The imbue works already, see [Crippling Blow](#crippling-blow), and so do the dyes, see [Dyes for armor](#dyes-for-armor).
 On 2026-12-30 came [tailoring](#tailoring) for armor, which works already, and on 2026-12-31
-[changing skills and attributes](#changing-skills-and-attributes), which does too. The things that players sold are the only ones that
+[changing skills and attributes](#changing-skills-and-attributes) and [augmentations](#augmentations), which do too. The things that players sold are the only ones that
 vendors run out of: there will be no vendor with limited stock of its own.
 Each is meant to work as in retail, but with one or two real examples instead of everything that retail had.
 The services work already, see [Dispels](#services-of-archmage-cindrue), and so do

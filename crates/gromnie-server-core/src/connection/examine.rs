@@ -6,7 +6,7 @@ use std::hash::Hash;
 
 use asheron_rs::enums::{
     CharacterOptions1, CharacterOptions2, ChatFragmentType, CreatureType, GameEvent, HeritageGroup,
-    PropertyBool, PropertyFloat, PropertyInt, PropertyString,
+    PropertyBool, PropertyFloat, PropertyInt, PropertyInt64, PropertyString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
 use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
@@ -35,6 +35,7 @@ const INT_PROPERTIES: u32 = 0x0001;
 const BOOL_PROPERTIES: u32 = 0x0002;
 const FLOAT_PROPERTIES: u32 = 0x0004;
 const STRING_PROPERTIES: u32 = 0x0008;
+const INT64_PROPERTIES: u32 = 0x2000;
 pub(super) const SPELL_BOOK: u32 = 0x0010;
 pub(super) const WEAPON_PROFILE: u32 = 0x0020;
 pub(super) const ARMOR_PROFILE: u32 = 0x0080;
@@ -53,6 +54,7 @@ const CANNOT_BE_ATTACKED: i32 = 0x10;
 
 // How many buckets the client's hash tables have, as in retail captures.
 const INT_BUCKETS: u16 = 16;
+const INT64_BUCKETS: u16 = 8;
 const BOOL_BUCKETS: u16 = 8;
 const FLOAT_BUCKETS: u16 = 8;
 const STRING_BUCKETS: u16 = 8;
@@ -171,6 +173,19 @@ pub(super) fn with_floats(
     ItemSetAppraiseInfo {
         flags: answer.flags | FLOAT_PROPERTIES,
         float_properties: Some(table(FLOAT_BUCKETS, floats)),
+        ..answer
+    }
+}
+
+/// The same with this number too, if there are none of that size yet.
+pub(super) fn with_int64(
+    answer: ItemSetAppraiseInfo,
+    key: PropertyInt64,
+    value: i64,
+) -> ItemSetAppraiseInfo {
+    ItemSetAppraiseInfo {
+        flags: answer.flags | INT64_PROPERTIES,
+        int64_properties: Some(table(INT64_BUCKETS, [(key, value)])),
         ..answer
     }
 }
