@@ -1,16 +1,16 @@
 //! Pets that players summon with essences, such as golems.
 //!
-//! They're only in memory, so there are none after a restart. They look like monsters, but aren't
-//! among those: for now, they stand where they came, and nobody can hurt them.
+//! They're only in memory, so there are none after a restart. Each is a `Living` among the monsters,
+//! with a bond to its owner. For now, they stand where they came, as `State::may_attack` lets nobody
+//! hurt them.
 //! TODO: They don't fight yet.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::view::{Shown, Viewer};
-use super::{Presence, Sighting, State};
+use super::monsters::{Living, Monsters};
+use super::{Presence, State};
 use crate::monsters::{Monster, pet_name};
-use crate::movement::Position;
 
 /// The IDs that they can have. No other objects do.
 const FIRST_ID: u32 = 0x6300_0000;
@@ -22,30 +22,30 @@ const DISTANCE: f64 = 3.0;
 /// all kinds were there for 40.1 to 46.2 seconds, and each time in between was about as likely.
 const LIFETIME: [f64; 2] = [40.0, 46.0];
 
-#[derive(Debug)]
-struct Pet {
-    looks: Arc<Monster>,
-    owner: u32,
+/// What makes a creature a pet.
+#[derive(Clone, Debug)]
+pub(super) struct Bond {
+    pub(super) owner: u32,
     /// When it's gone.
     until: f64,
     /// How far ahead that can be, in seconds. If it's further, the clock was set back.
     lasts: f64,
     /// Whether its owner was teleported away. Only those who still see the effect of that see
     /// the pet too, and it isn't the owner's anymore.
-    is_leaving: bool,
+    pub(super) is_leaving: bool,
 }
 
-impl Pet {
+impl Bond {
     fn is_over(&self, now: f64) -> bool {
         self.until <= now || self.until > now + self.lasts
     }
 }
 
+/// What pets are like, and which ID the next one gets. Those that are there are among the monsters.
 #[derive(Debug, Default)]
 pub(super) struct Pets {
-    /// What they're like, by class.
+    /// By class
     kinds: HashMap<u32, Arc<Monster>>,
-    all: BTreeMap<u32, Pet>,
     last_id: Option<u32>,
 }
 
@@ -54,59 +54,36 @@ impl Pets {
         self.kinds = kinds;
     }
 
-    fn next_id(&mut self) -> Option<u32> {
+    fn next_id(&mut self, monsters: &Monsters) -> Option<u32> {
         let next = match self.last_id {
             Some(last) if last < LAST_ID => last + 1,
             _ => FIRST_ID,
         };
         // Only after millions of others, so whatever is there can't be old.
-        if self.all.contains_key(&next) {
+        if monsters.has(next) {
             return None;
         }
         self.last_id = Some(next);
         self.last_id
     }
+}
 
-    fn of(&self, owner: u32) -> Option<u32> {
-        let mut own = self.all.iter().filter(|(_, it)| it.owner == owner);
-        own.find(|(_, it)| !it.is_leaving).map(|(id, _)| *id)
+impl Monsters {
+    /// All pets, by ID. The other monsters have other IDs, so this doesn't look at those.
+    fn pets(&self) -> impl Iterator<Item = (u32, &Living, &Bond)> {
+        let pets = self.0.range(FIRST_ID..=LAST_ID);
+        pets.filter_map(|(id, living)| Some((*id, living, living.bond.as_ref()?)))
     }
 
-    /// What changed in what `viewer` sees, who saw `seen` before. `vanishes` tells whether they
-    /// see the effect of someone who was teleported away. Nobody sees that of their own character.
-    pub(super) fn look(
-        &self,
-        viewer: &Viewer,
-        seen: &mut BTreeMap<u32, Shown>,
-        vanishes: impl Fn(u32) -> bool,
-    ) -> Vec<Sighting> {
-        let mut sightings = Vec::new();
-        seen.retain(|id, _| {
-            let pet = self.all.get(id);
-            let is_there = pet.is_some_and(|it| !it.is_leaving || vanishes(it.owner));
-            if !is_there {
-                sightings.push(Sighting::Left(*id));
-            }
-            is_there
-        });
-        let present = self.all.iter().filter(|(_, it)| !it.is_leaving);
-        sightings.extend(present.filter_map(|(id, pet)| {
-            let appeared = || Sighting::PetAppeared(pet.looks.clone(), pet.owner);
-            viewer.look_at(*id, &pet.looks.position, seen, appeared)
-        }));
-        sightings
+    /// The pet that this player has now.
+    fn pet_of(&self, owner: u32) -> Option<(u32, &Bond)> {
+        let mut own = self.pets().filter(|(_, _, bond)| bond.owner == owner);
+        let own = own.find(|(_, _, bond)| !bond.is_leaving);
+        own.map(|(id, _, bond)| (id, bond))
     }
 
-    /// The pet with this ID, if it's among those `seen` before and someone at `here` still sees it.
-    pub(super) fn in_sight(
-        &self,
-        here: &Position,
-        seen: &BTreeMap<u32, Shown>,
-        id: u32,
-    ) -> Option<&Arc<Monster>> {
-        let looks = &self.all.get(&id)?.looks;
-        let sees = seen.contains_key(&id) && here.can_see(&looks.position, true);
-        sees.then_some(looks)
+    pub(super) fn is_pet(&self, id: u32) -> bool {
+        self.get(id).is_some_and(|it| it.bond.is_some())
     }
 }
 
@@ -125,26 +102,28 @@ impl State {
     /// seeing it until the effect was over, and then both of them were gone. Only those whose time
     /// ran out before that went earlier.
     pub(super) fn leave_pet_behind(&mut self, owner: u32) {
-        let id = self.pets.of(owner);
-        let Some(pet) = id.and_then(|id| self.pets.all.get_mut(&id)) else {
+        let id = self.monsters.pet_of(owner).map(|(id, _)| id);
+        let Some(living) = id.and_then(|id| self.monsters.get_mut(id)) else {
             return;
         };
-        pet.is_leaving = true;
-        let place = pet.looks.position;
+        if let Some(bond) = &mut living.bond {
+            bond.is_leaving = true;
+        }
+        let place = living.monster.position;
         self.tell_near([place; 2], None);
     }
 
-    fn take_pets(&mut self, is_gone: impl Fn(&Pet) -> bool) {
-        let mut places = Vec::new();
-        self.pets.all.retain(|_, it| {
-            let is_gone = is_gone(it);
-            if is_gone {
-                places.push(it.looks.position);
-            }
-            !is_gone
-        });
-        for place in places {
-            self.tell_near([place; 2], None);
+    fn take_pets(&mut self, is_gone: impl Fn(&Bond) -> bool) {
+        let pets = self.monsters.pets().filter(|(_, _, bond)| is_gone(bond));
+        let gone: Vec<u32> = pets.map(|(id, ..)| id).collect();
+        for id in gone {
+            self.take_pet(id);
+        }
+    }
+
+    fn take_pet(&mut self, id: u32) {
+        if let Some(pet) = self.monsters.remove(id) {
+            self.tell_near([pet.monster.position; 2], None);
         }
     }
 }
@@ -159,8 +138,8 @@ impl Presence {
     /// Whether the character has a pet whose time isn't over.
     pub(crate) fn has_pet(&self, now: f64) -> bool {
         self.world().is_some_and(|it| {
-            let pet = it.pets.of(self.character).map(|id| &it.pets.all[&id]);
-            pet.is_some_and(|pet| !pet.is_over(now))
+            let pet = it.monsters.pet_of(self.character);
+            pet.is_some_and(|(_, bond)| !bond.is_over(now))
         })
     }
 
@@ -183,7 +162,7 @@ impl Presence {
         let mut looks = Monster::clone(kind);
         looks.name = pet_name(&session.avatar.name, &kind.name);
         looks.position = position;
-        let Some(id) = state.pets.next_id() else {
+        let Some(id) = state.pets.next_id(&state.monsters) else {
             return;
         };
         looks.id = id;
@@ -191,24 +170,123 @@ impl Presence {
         state.take_pets(|it| it.owner == self.character && !it.is_leaving);
         let [least, most] = LIFETIME;
         let lasts = least + roll * (most - least);
-        let pet = Pet {
-            looks: Arc::new(looks),
+        let bond = Bond {
             owner: self.character,
             until: now + lasts,
             lasts,
             is_leaving: false,
         };
-        state.pets.all.insert(id, pet);
+        let pet = Living {
+            bond: Some(bond),
+            ..Living::new(looks)
+        };
+        state.monsters.insert(pet);
         state.tell_near([position; 2], None);
     }
 
     /// The player sends their pet away.
     pub(crate) fn dismiss_pet(&self) {
         if let Some(mut state) = self.world()
-            && let Some(id) = state.pets.of(self.character)
-            && let Some(pet) = state.pets.all.remove(&id)
+            && let Some((id, _)) = state.monsters.pet_of(self.character)
         {
-            state.tell_near([pet.looks.position; 2], None);
+            state.take_pet(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
+    use crate::items::definitions::MUD_GOLEM_PET;
+    use crate::monsters::{MonsterRecord, pets, temporary};
+    use crate::movement::Position;
+    use crate::store::{MemoryStore, Played};
+    use crate::world::World;
+    use crate::world::fights::Refusal;
+
+    /// This monster, this far north of where players enter. It has nothing to do.
+    fn placed(monster: MonsterRecord, north: f32) -> MonsterRecord {
+        let [x, y, z] = Position::HOLTBURG.origin;
+        MonsterRecord {
+            cell: Position::HOLTBURG.cell,
+            x,
+            y: y + north,
+            z,
+            idles: Vec::new(),
+            ..monster
+        }
+    }
+
+    async fn world(monsters: Vec<MonsterRecord>) -> Arc<World> {
+        let records = monsters.into_iter().chain(pets()).collect();
+        let store = MemoryStore::new().with_monsters(records);
+        let world = Arc::new(World::new());
+        world.load_npcs(&store).await.unwrap();
+        assert!(world.load_monsters(&store).await.unwrap().is_empty());
+        world
+    }
+
+    fn enter(world: &Arc<World>, id: u32) -> Presence {
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(id, &format!("Player {id}"), &stats);
+        let setup = CharacterSetup::default();
+        let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
+        player.finish_loading(0.0);
+        player
+    }
+
+    /// The player's new pet, which stays as long as any can.
+    fn summon(world: &World, player: &Presence) -> u32 {
+        player.summon_pet(0.0, MUD_GOLEM_PET, 0.99);
+        world.lock().monsters.pet_of(player.character).unwrap().0
+    }
+
+    #[tokio::test]
+    async fn pets_and_players_never_hurt_each_other() {
+        let world = world(Vec::new()).await;
+        let players = [1, 2].map(|id| enter(&world, id));
+        let pets = players.each_ref().map(|it| summon(&world, it));
+        let state = world.lock();
+        for (one, other) in [(1, pets[0]), (2, pets[0]), (pets[0], pets[1])] {
+            for (by, target) in [(one, other), (other, one)] {
+                let refused = state.may_attack(by, target);
+                assert_eq!(refused, Err(Refusal::Impossible), "{by:X} {target:X}");
+            }
+        }
+    }
+
+    /// They're golems both.
+    #[tokio::test]
+    async fn monsters_call_no_pets_and_pets_call_no_monsters() {
+        let [_, _, golem, ..] = temporary();
+        let golem = placed(golem, 6.0);
+        let id = golem.id;
+        let world = world(vec![golem]).await;
+        let player = enter(&world, 1);
+        let pet = summon(&world, &player);
+        let mut state = world.lock();
+        // Else neither could go after the player.
+        assert!(state.chased(id, 1).is_some());
+        state.call_others(id, 1, 0.0);
+        assert!(!state.monsters.get(pet).unwrap().is_roused);
+        state.call_others(pet, 1, 0.0);
+        assert!(!state.monsters.get(id).unwrap().is_roused);
+    }
+
+    /// Whoever saw it is told once, and nothing about it stays.
+    #[tokio::test]
+    async fn nothing_is_left_of_a_pet_that_is_gone() {
+        let world = world(Vec::new()).await;
+        let mut players = [1, 2].map(|id| enter(&world, id));
+        let pet = summon(&world, &players[0]);
+        players.iter_mut().for_each(|it| drop(it.look(0.0)));
+        assert!(players.iter().all(|it| it.seen_monsters.contains_key(&pet)));
+        world.expire(47.0);
+        assert!(!world.lock().monsters.has(pet));
+        players.iter_mut().for_each(|it| drop(it.look(47.0)));
+        assert!(players.iter().all(|it| it.seen_monsters.is_empty()));
     }
 }

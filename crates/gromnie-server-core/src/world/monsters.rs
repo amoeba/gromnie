@@ -12,6 +12,7 @@ use super::foes::Stage;
 use super::holding::SeenHeld;
 use super::monster_archery::Archer;
 use super::monster_magic::{KnownSpell, Plan};
+use super::pets::Bond;
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, World};
 use crate::enchantments::Enchantments;
@@ -59,11 +60,13 @@ pub(super) struct Living {
     pub(super) regeneration: Regeneration,
     /// The spells on it. Those that ran out can still be here: see `Living::affected_by`.
     pub(super) enchantments: Enchantments,
+    /// Whose pet it is, if it's one.
+    pub(super) bond: Option<Bond>,
 }
 
-/// All monsters, by ID.
+/// All monsters and pets, by ID.
 #[derive(Default)]
-pub(super) struct Monsters(BTreeMap<u32, Living>);
+pub(super) struct Monsters(pub(super) BTreeMap<u32, Living>);
 
 impl Monsters {
     /// Whether this is the ID of a monster, even if that's dead.
@@ -116,20 +119,38 @@ impl Monsters {
         busy.map(|(id, _)| *id).collect()
     }
 
-    #[cfg(test)]
-    pub(super) fn remove(&mut self, id: u32) {
-        self.0.remove(&id);
+    pub(super) fn insert(&mut self, living: Living) {
+        self.0.insert(living.monster.id, living);
     }
 
-    /// What changed in what `viewer` sees, who saw `seen` before.
+    pub(super) fn remove(&mut self, id: u32) -> Option<Living> {
+        self.0.remove(&id)
+    }
+
+    /// What changed in what `viewer` sees, who saw `seen` before. `vanishes` tells whether they
+    /// see the effect of someone who was teleported away, as pets leave with their owners. Nobody
+    /// sees that of their own character.
     pub(super) fn look(
         &self,
         viewer: &Viewer,
         seen: &mut BTreeMap<u32, Shown>,
         seen_held: &mut BTreeMap<u32, SeenHeld>,
+        vanishes: impl Fn(u32) -> bool,
     ) -> Vec<Sighting> {
         let mut sightings = Vec::new();
-        for (id, living) in &self.0 {
+        let is_leaving = |living: &Living| living.bond.as_ref().is_some_and(|it| it.is_leaving);
+        // Only pets are ever gone for good.
+        seen.retain(|id, _| {
+            let living = self.0.get(id);
+            let is_there = living.is_some_and(|it| {
+                !is_leaving(it) || it.bond.as_ref().is_some_and(|it| vanishes(it.owner))
+            });
+            if !is_there {
+                sightings.push(Sighting::Left(*id));
+            }
+            is_there
+        });
+        for (id, living) in self.0.iter().filter(|(_, it)| !is_leaving(it)) {
             let news = living.look(*id, viewer, seen);
             let Some(archer) = &living.archer else {
                 sightings.extend(news);
@@ -176,6 +197,34 @@ impl Monsters {
 }
 
 impl Living {
+    /// A creature that's as well as it can be, and calm, at its home.
+    pub(super) fn new(monster: Monster) -> Self {
+        let monster = Arc::new(monster);
+        Self {
+            placed: monster.clone(),
+            health: monster.max_health,
+            stamina: monster.max_stamina,
+            mana: monster.max_mana,
+            fate: Fate::Alive,
+            harm: Harm::default(),
+            stage: None,
+            spells: Vec::new(),
+            archer: None,
+            plan: None,
+            is_roused: false,
+            has_run: false,
+            motions: 0,
+            positions: 0,
+            idles_at: 0.0,
+            cling: None,
+            provoked_by: BTreeSet::new(),
+            regeneration: Regeneration::default(),
+            enchantments: Enchantments::default(),
+            bond: None,
+            monster,
+        }
+    }
+
     /// What changed about whether `viewer` sees it.
     fn look(&self, id: u32, viewer: &Viewer, seen: &mut BTreeMap<u32, Shown>) -> Option<Sighting> {
         match self.fate {
@@ -185,7 +234,10 @@ impl Living {
             Fate::Dying(_) => return None,
             Fate::Dead(_) => return seen.remove(&id).map(|_| Sighting::Left(id)),
         }
-        let appeared = || Sighting::MonsterAppeared(self.monster.clone(), self.bearing());
+        let appeared = || match &self.bond {
+            Some(bond) => Sighting::PetAppeared(self.monster.clone(), bond.owner),
+            None => Sighting::MonsterAppeared(self.monster.clone(), self.bearing()),
+        };
         viewer.look_at(id, &self.monster.position, seen, appeared)
     }
 }
@@ -281,32 +333,15 @@ impl World {
                 problems.push(format!("UNUSABLE_MONSTER 0x{id:08X}"));
                 continue;
             };
-            let monster = Arc::new(monster);
             let living = Living {
-                placed: monster.clone(),
-                health: monster.max_health,
-                stamina: monster.max_stamina,
-                mana: monster.max_mana,
-                fate: Fate::Alive,
-                harm: Harm::default(),
-                stage: None,
                 spells,
                 archer,
-                plan: None,
-                is_roused: false,
-                has_run: false,
-                motions: 0,
-                positions: 0,
-                idles_at: 0.0,
-                cling: None,
-                provoked_by: BTreeSet::new(),
-                regeneration: Regeneration::default(),
-                enchantments: Enchantments::default(),
-                monster,
+                ..Living::new(monster)
             };
             monsters.insert(id, living);
         }
         let mut state = self.lock();
+        // There are no pets yet, as nobody could summon any without `kinds`.
         state.monsters = Monsters(monsters);
         state.pets.set_kinds(kinds);
         // If this failed before, there can be players already.
@@ -335,14 +370,6 @@ impl Presence {
         session.watched = None;
         let here = *session.body.position();
         if self.npc_in_sight(&here, target).is_some() {
-            return Some(1.0);
-        }
-        if state
-            .pets
-            .in_sight(&here, &self.seen_pets, target)
-            .is_some()
-        {
-            // Nothing hurts them yet.
             return Some(1.0);
         }
         let monster = state.monsters.in_sight(&here, &self.seen_monsters, target);
