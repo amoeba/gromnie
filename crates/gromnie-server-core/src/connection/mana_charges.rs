@@ -1,15 +1,22 @@
-//! Filling up the mana of items with a mana charge, and what players hear about empty mana stones.
+//! Mana stones take the mana of an item, which destroys that, and give it to others. Mana charges
+//! only do the latter.
 //!
-//! The texts and their order are from retail captures of January 2017, unless it says otherwise.
+//! The texts and their order are from retail captures of January 2017, unless it says otherwise:
+//! 810 times that a stone took mana, and 1,232 times that something gave it. The client asks the
+//! player first whether to destroy an item, and the server didn't. There was neither a gesture nor a
+//! sound, and no skill mattered.
 
 use asheron_rs::enums::{PropertyInt, WeenieError};
 
 use super::Connection;
+use super::contracts::UsedUp;
+use crate::items::deals::Exchange;
 use crate::items::mana::share;
 use crate::items::moves::Inventory;
 use crate::items::{Item, grouped, is_item_id};
+use crate::world::examine::roll;
 
-/// Who or what the player uses a charge on.
+/// Who or what the player uses a stone or a charge on.
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     /// Everything that they wear
@@ -17,9 +24,11 @@ enum Target {
     Item(u32),
 }
 
-/// What the player reads when they use any mana stone on an item that never has mana. In the
-/// captures, it says this for all kinds of stones, 11 times for empty ones.
+/// What the player reads when they use a mana stone or a charge on an item that never has mana: 16
+/// times in the captures, once for a charge.
 const NOT_ON_THAT: &str = "You can't use a Mana Stone on that!";
+/// The same for an empty one, 11 times about the player, and once about an item.
+const NO_MANA: &str = "That item has no Mana to drain.";
 
 /// How much mana an item has, and how much it can have.
 fn mana(item: &Item) -> (u32, u32) {
@@ -47,9 +56,8 @@ fn describe(charge: u32, target: Target, names: &[&str], lacks: u32) -> String {
 }
 
 impl Connection {
-    /// Use a mana charge or an empty mana stone on the player or on an item. `None` if it's neither,
-    /// if the player doesn't have it, or if retail's answer isn't here. As in ACE, they can do that
-    /// while they fight.
+    /// Use a mana stone or a mana charge on the player or on an item. `None` if it's neither, or if
+    /// the player doesn't have it. As in ACE, they can do that while they fight.
     pub(super) async fn use_mana_stone(&mut self, stone: u32, on: u32) -> Option<Vec<Vec<u8>>> {
         if !self.has_character() || !is_item_id(stone) {
             return None;
@@ -57,13 +65,9 @@ impl Connection {
         let (character_id, _) = self.actor_identity();
         // Whoever uses something else finds out about a failure there.
         let inventory = self.load_items(character_id).await?;
-        let used = &inventory.carried(stone).ok()?.stack;
-        let charge = used.charge();
-        if charge.is_none() && !used.is_empty_stone() {
-            return None;
-        }
+        inventory.carried(stone).ok()?.stack.charge()?;
         if self.is_busy() {
-            // Retail said so in 100 of 100 cases, and that it's done.
+            // Retail said so in all 382 cases, and that it's done.
             let mut outputs = self.build_error(WeenieError::YoureTooBusy);
             outputs.extend(self.build_use_done(WeenieError::None));
             return Some(outputs);
@@ -72,55 +76,82 @@ impl Connection {
             true => Target::Own,
             false => Target::Item(on),
         };
-        let Some(gives) = charge else {
-            return self.use_empty_stone(&inventory, stone, target);
-        };
-        let filled = self.fill(stone, gives, target).await;
-        Some(filled.unwrap_or_else(|reason| self.build_use_done(reason)))
+        let used = self.use_stone(stone, target).await;
+        Some(used.unwrap_or_else(|reason| self.build_use_done(reason)))
     }
 
-    /// `None` if it's used on something that has mana, or that the player doesn't have.
-    ///
-    /// TODO: In retail, it took the mana of an item that had some, which destroyed the item. Here,
-    /// that's answered like any two items that don't go together.
-    fn use_empty_stone(
-        &mut self,
-        inventory: &Inventory,
-        stone: u32,
-        target: Target,
-    ) -> Option<Vec<Vec<u8>>> {
-        if self.is_traded(stone) || matches!(target, Target::Item(id) if self.is_traded(id)) {
-            return Some(self.build_use_done(WeenieError::TradeItemBeingTraded));
-        }
-        // In the captures, it said this 11 times about the player, and once about an item.
-        const NO_MANA: &str = "That item has no Mana to drain.";
-        let text = match target {
-            Target::Own => NO_MANA,
-            Target::Item(id) => match inventory.carried(id).ok()?.stack.mana() {
-                None => NOT_ON_THAT,
-                Some((0, _)) => NO_MANA,
-                Some(_) => return None,
-            },
-        };
-        let mut outputs = self.build_textbox_string(text);
-        outputs.extend(self.build_use_done(WeenieError::None));
-        Some(outputs)
-    }
-
-    async fn fill(
-        &mut self,
-        charge: u32,
-        gives: u32,
-        target: Target,
-    ) -> Result<Vec<Vec<u8>>, WeenieError> {
+    async fn use_stone(&mut self, stone: u32, target: Target) -> Result<Vec<Vec<u8>>, WeenieError> {
         let failed = WeenieError::ActionCancelled;
         let (character_id, _) = self.actor_identity();
         let _locks = self.lock_items(None).await.ok_or(failed.clone())?;
-        if self.is_traded(charge) || matches!(target, Target::Item(id) if self.is_traded(id)) {
+        if self.is_traded(stone) || matches!(target, Target::Item(id) if self.is_traded(id)) {
             return Err(WeenieError::TradeItemBeingTraded);
         }
         let inventory = self.load_items(character_id).await;
         let inventory = inventory.ok_or(failed.clone())?;
+        let used = inventory.carried(stone).map_err(|_| WeenieError::None)?;
+        match used.stack.charge().ok_or(failed)? {
+            0 => self.drain(&inventory, used, target).await,
+            gives => self.fill(&inventory, used, gives, target).await,
+        }
+    }
+
+    /// Say why nothing happens.
+    fn build_useless(&mut self, text: &str) -> Vec<Vec<u8>> {
+        let mut outputs = self.build_textbox_string(text);
+        outputs.extend(self.build_use_done(WeenieError::None));
+        outputs
+    }
+
+    /// Destroy an item to get its mana.
+    ///
+    /// The captures don't show what retail did about something that the player wears. As in ACE, it
+    /// doesn't matter, and the client lets them choose that too. Clients refuse what's retained, but
+    /// nothing here is.
+    async fn drain(
+        &mut self,
+        inventory: &Inventory,
+        stone: &Item,
+        target: Target,
+    ) -> Result<Vec<Vec<u8>>, WeenieError> {
+        let failed = WeenieError::ActionCancelled;
+        let Target::Item(id) = target else {
+            return Ok(self.build_useless(NO_MANA));
+        };
+        // For an item that was gone already, both answers in the captures had no error.
+        let item = inventory.carried(id).map_err(|_| WeenieError::None)?;
+        let had = match item.stack.mana() {
+            None => return Ok(self.build_useless(NOT_ON_THAT)),
+            Some((0, _)) => return Ok(self.build_useless(NO_MANA)),
+            Some((had, _)) => had,
+        };
+        let takes = stone.stack.takes(had).ok_or(failed.clone())?;
+        let exchange = inventory.drain(stone.id, id, takes);
+        let exchange = exchange.map_err(|_| failed)?;
+        let mut used = self.store_use(stone.id, inventory, exchange).await?;
+        let mut outputs = std::mem::take(&mut used.outputs);
+        outputs.extend(self.build_new_burden(&used));
+        let name = &item.stack.definition.name;
+        outputs.extend(self.build_textbox_string(&format!(
+            "The Mana Stone drains {} points of mana from the {name}.\nThe {name} is destroyed.",
+            grouped(takes.into())
+        )));
+        outputs.extend(self.build_use_done(WeenieError::None));
+        outputs.extend(self.build_item_gone(id));
+        let stone = used.items.iter().find(|it| it.id == stone.id);
+        outputs.extend(stone.map_or_else(Vec::new, |it| self.build_glow(it)));
+        Ok(outputs)
+    }
+
+    /// Give a stone's mana to items.
+    async fn fill(
+        &mut self,
+        inventory: &Inventory,
+        stone: &Item,
+        gives: u32,
+        target: Target,
+    ) -> Result<Vec<Vec<u8>>, WeenieError> {
+        let failed = WeenieError::ActionCancelled;
         let items: Vec<&Item> = match target {
             // TODO: In which order retail filled them. It isn't that of their IDs, their slots or
             // their mana.
@@ -145,9 +176,7 @@ impl Connection {
             _ => None,
         };
         if let Some(text) = useless {
-            let mut outputs = self.build_textbox_string(&text);
-            outputs.extend(self.build_use_done(WeenieError::None));
-            return Ok(outputs);
+            return Ok(self.build_useless(&text));
         }
 
         let needs: Vec<_> = items.iter().map(|item| mana(item)).collect();
@@ -163,18 +192,12 @@ impl Connection {
                 });
             }
         }
-        let exchange = inventory.charge(charge, filled.clone());
-        let mut exchange = exchange.map_err(|_| failed.clone())?;
-        let moved = match self.store.make_deal(character_id, &exchange.deal).await {
-            Ok(Some(moved)) => moved,
-            other => {
-                self.log(&match other {
-                    Err(err) => format!("STORE_ERROR make_deal({character_id}): {err}"),
-                    Ok(_) => format!("OUTDATED_CHARGE of {character_id}"),
-                });
-                return Err(failed);
-            }
-        };
+        let chance = stone.stack.definition.break_chance;
+        let breaks = roll() < chance.unwrap_or(1.0);
+        let exchange = inventory.charge(stone.id, breaks, filled.clone());
+        let exchange = exchange.map_err(|_| failed)?;
+        let mut used = self.store_use(stone.id, inventory, exchange).await?;
+        let mut outputs = std::mem::take(&mut used.outputs);
         if let Some(presence) = &self.presence {
             let now = (self.now_fn)();
             for item in &filled {
@@ -183,22 +206,60 @@ impl Connection {
                 }
             }
         }
-        let (mut outputs, old) =
-            self.settle_exchange("Mana charge", charge, &inventory, &mut exchange, moved);
         let names: Vec<_> = filled
             .iter()
             .map(|it| it.stack.definition.name.as_str())
             .collect();
         outputs.extend(self.build_textbox_string(&describe(gives, target, &names, lacks)));
-        let burden = self.flow.load.burden();
-        if burden != old.burden() {
-            outputs.extend(self.build_item_total(PropertyInt::EncumbranceVal, burden));
+        if breaks {
+            outputs.extend(self.build_new_burden(&used));
+            outputs.extend(self.build_textbox_string("The Mana Stone is destroyed."));
         }
-        outputs.extend(self.build_textbox_string("The Mana Stone is destroyed."));
         outputs.extend(self.build_use_done(WeenieError::None));
-        let used: Vec<Item> = exchange.taken.into_iter().take(1).collect();
-        outputs.extend(self.build_used_up(&used));
+        let stone = used.items.iter().find(|it| it.id == stone.id);
+        outputs.extend(match stone {
+            Some(stone) if breaks => self.build_used_up(std::slice::from_ref(stone)),
+            Some(stone) => self.build_glow(stone),
+            None => Vec::new(),
+        });
         outputs.extend(self.build_watched_mana(&filled));
         Ok(outputs)
+    }
+
+    /// Store all that using a stone changes at once, or nothing. The caller has the lock.
+    async fn store_use(
+        &mut self,
+        stone: u32,
+        inventory: &Inventory,
+        mut exchange: Exchange,
+    ) -> Result<UsedUp, WeenieError> {
+        let (character_id, _) = self.actor_identity();
+        let moved = match self.store.make_deal(character_id, &exchange.deal).await {
+            Ok(Some(moved)) => moved,
+            other => {
+                self.log(&match other {
+                    Err(err) => format!("STORE_ERROR make_deal({character_id}): {err}"),
+                    Ok(_) => format!("OUTDATED_MANA_STONE of {character_id}"),
+                });
+                return Err(WeenieError::ActionCancelled);
+            }
+        };
+        let (outputs, old) =
+            self.settle_exchange("Mana stone", stone, inventory, &mut exchange, moved);
+        let burden = self.flow.load.burden();
+        Ok(UsedUp {
+            outputs,
+            burden: Some(burden).filter(|it| *it != old.burden()),
+            items: exchange.taken,
+        })
+    }
+
+    /// Tell the client whether the stone is full or empty now.
+    fn build_glow(&mut self, stone: &Item) -> Vec<Vec<u8>> {
+        let sequence = &mut self.flow.item_sequences.entry(stone.id).or_default().glow;
+        *sequence = sequence.wrapping_add(1);
+        let sequence = *sequence;
+        let glow = stone.stack.icon_effects();
+        self.build_number(sequence, stone, PropertyInt::UiEffects, glow)
     }
 }

@@ -117,8 +117,7 @@ pub(super) struct ItemSheet {
     pub(super) dyeable: Option<u8>,
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
-    /// How much mana it gives to other items.
-    pub(super) charge: Option<u32>,
+    pub(super) stone: Option<Stone>,
     /// The spells that work on the item itself now: its own, and those that someone cast on it.
     pub(super) working: Enchantments,
     /// How it protects whoever wears it.
@@ -163,6 +162,25 @@ impl Magic {
             mana,
             max_mana,
             rate: definition.mana_rate,
+        })
+    }
+}
+
+/// What there is to know about a mana stone or a mana charge.
+pub(super) struct Stone {
+    /// How much it gives to other items.
+    charge: u32,
+    /// `Definition::efficiency` and `break_chance`
+    efficiency: Option<f64>,
+    break_chance: Option<f64>,
+}
+
+impl Stone {
+    fn of(stack: &Stack) -> Option<Self> {
+        Some(Self {
+            charge: stack.charge()?,
+            efficiency: stack.definition.efficiency,
+            break_chance: stack.definition.break_chance,
         })
     }
 }
@@ -349,8 +367,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
         ints.push((PropertyInt::UseRequiresSkill, int(skill)));
         ints.push((PropertyInt::UseRequiresSkillLevel, int(level)));
     }
-    if let Some(charge) = sheet.charge {
-        ints.push((PropertyInt::ItemCurMana, int(charge)));
+    // In the captures, empty ones had 0, all 19,625 times.
+    if let Some(stone) = &sheet.stone {
+        ints.push((PropertyInt::ItemCurMana, int(stone.charge)));
     }
     let weapon = sheet.weapon.as_ref();
     let profile = weapon.and_then(WeaponSheet::profile);
@@ -436,10 +455,12 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(rate) = sheet.magic.as_ref().and_then(|magic| magic.rate) {
         floats.push((PropertyFloat::ManaRate, -f64::from(rate)));
     }
-    if sheet.charge.is_some() {
-        // It gives all of its mana, and it's always gone after that.
-        floats.push((PropertyFloat::ItemEfficiency, 1.0));
-        floats.push((PropertyFloat::ManaStoneDestroyChance, 1.0));
+    if let Some(stone) = &sheet.stone {
+        let numbers = [
+            (PropertyFloat::ItemEfficiency, stone.efficiency),
+            (PropertyFloat::ManaStoneDestroyChance, stone.break_chance),
+        ];
+        floats.extend(numbers.into_iter().filter_map(|(key, it)| Some((key, it?))));
     }
     let mut info = with_floats(properties(target, ints, strings), floats);
     let bools = [
@@ -631,7 +652,7 @@ impl Connection {
             sellable: stack.definition.sellable,
             requirements: stack.definition.requirements().unwrap_or_default(),
             description,
-            use_text: stack.definition.use_text.clone(),
+            use_text: stack.use_text(),
             short_description: stack.definition.short_description.clone(),
             spell: stack.definition.spell,
             is_scroll: stack.definition.teaches().is_some(),
@@ -640,7 +661,7 @@ impl Connection {
             use_skill: stack.definition.use_skill(),
             dyeable: shows_dyeable(stack.class()).then_some(1),
             magic: Magic::of(stack),
-            charge: stack.charge(),
+            stone: Stone::of(stack),
             working,
             armor: Armor::of(&stack.definition),
             weapon: stack.definition.any_weapon().map(|weapon| WeaponSheet {

@@ -202,6 +202,8 @@ pub struct FlakyStore {
     pub without_quests: AtomicBool,
     /// The skill that items which need one need instead
     pub use_skill: Mutex<Option<u32>>,
+    /// How likely mana stones break, if it isn't as in retail
+    pub break_chance: Mutex<Option<f64>>,
     /// Only for handing items to NPCs.
     pub failing_hand_ins: AtomicBool,
     /// Only for counting kills.
@@ -596,6 +598,7 @@ impl Store for FlakyStore {
 
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
         let other_skill = *self.use_skill.lock().unwrap();
+        let break_chance = *self.break_chance.lock().unwrap();
         let missing = self.missing_definitions.lock().unwrap().clone();
         let found = self.unless_failing(self.inner.item_definitions(classes));
         Box::pin(async move {
@@ -607,6 +610,10 @@ impl Store for FlakyStore {
             if let Some(skill) = other_skill {
                 let skills = found.iter_mut().filter_map(|it| it.use_skill.as_mut());
                 skills.for_each(|it| *it = skill);
+            }
+            if let Some(chance) = break_chance {
+                let chances = found.iter_mut().filter_map(|it| it.break_chance.as_mut());
+                chances.for_each(|it| *it = chance);
             }
             Ok(found)
         })

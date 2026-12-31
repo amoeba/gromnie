@@ -43,7 +43,7 @@ pub(super) struct UsedUp {
     /// What the client is told first: what others gave the player in the meantime.
     pub(super) outputs: Vec<Vec<u8>>,
     /// The new burden, for `build_new_burden`. `None` if it's the same as before.
-    burden: Option<i32>,
+    pub(super) burden: Option<i32>,
     /// What's left of it, for `build_used_up`.
     pub(super) items: Vec<Item>,
 }

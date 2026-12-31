@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::{GameAction, PropertyString};
+use asheron_rs::enums::{GameAction, PropertyInt, PropertyString};
 use asheron_rs::gameevents::VendorVendorInfo;
 use asheron_rs::types::ItemProfile;
 use common::allegiance::{events, words};
@@ -161,6 +161,30 @@ async fn someone_else_can_buy_what_a_player_sold() {
     assert_eq!((bought.class, &bought.own), (sold.class, &sold.own));
     let coins = has.iter().find(|item| item.class == PYREAL).unwrap();
     assert_eq!(coins.amount, 5_000 - 2_030);
+}
+
+/// The mana that a stone holds is its own.
+#[tokio::test]
+async fn full_mana_stones_keep_their_mana_at_a_vendor() {
+    const LESSER_MANA_STONE: u32 = 2434;
+    let stone = |mana| {
+        special(
+            LESSER_MANA_STONE,
+            Values {
+                mana,
+                ..Values::default()
+            },
+        )
+    };
+    let empty = NewItem::new(LESSER_MANA_STONE, 1);
+    let (_test, mut ari, mut bo, ids) = both(&[stone(Some(70)), stone(Some(90)), empty]).await;
+    ari.send(sell(&all(&ids))).await;
+    let sold = [(ids[2], 1, 500), (ids[1], 1, 500), (ids[0], 1, 500)];
+    assert_eq!(look(&mut bo).await, sold);
+    bo.send(buy(&[(ids[0], 1)])).await;
+    assert_eq!(look(&mut bo).await, sold[..2]);
+    let seen = appraise(&mut bo, ids[0]).await.int_properties.unwrap();
+    assert_eq!(seen.table[&PropertyInt::ItemCurMana], 70);
 }
 
 /// In the captures, that's so for all 343 sales of several things that weren't shown as one.
