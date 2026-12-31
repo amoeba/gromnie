@@ -2368,6 +2368,26 @@ async fn worker_d1_keeps_inscriptions() {
     friend.send(0xF7B1, &set);
     friend.send(0xF7B1, &words(&[0, examine, ITEM]));
     friend.wait_for(b"It's\nmine");
+    // The vendor sells sacks, so it only keeps those that someone wrote on. Sacks have no
+    // pages, but the query doesn't care.
+    let [vendor, ..] = npcs::temporary();
+    for id in [ITEM + 1, ITEM + 2] {
+        assert_eq!(shard.execute(sql, [id, SACK, bo]), Ok(1));
+    }
+    let page =
+        "INSERT INTO item_pages (item_id, author_id, author, text) VALUES (?1, ?2, 'Bo', 'Bo')";
+    assert_eq!(shard.execute(page, [ITEM + 1, bo]), Ok(1));
+    let sell = GameAction::VendorSell as u32;
+    let sold = [1, ITEM, 1, ITEM + 1, 1, ITEM + 2];
+    let request = [&[0, sell, vendor.id, 3], &sold[..]].concat();
+    friend.send(0xF7B1, &words(&request));
+    friend.wait_for(&words(&[GameEvent::VendorVendorInfo as u32, vendor.id]));
+    let mut kept = shard
+        .prepare("SELECT id FROM items WHERE owner = ?1 ORDER BY id")
+        .unwrap();
+    let kept = kept.query_map([vendor.id], |row| row.get::<_, u32>(0));
+    let kept: Vec<u32> = kept.unwrap().map(Result::unwrap).collect();
+    assert_eq!(kept, [ITEM, ITEM + 1]);
     drop(worker);
 
     // workerd without wrangler can't run this.

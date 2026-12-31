@@ -161,18 +161,20 @@ impl Connection {
         };
         let mut dealing = Inventory::default();
         if let Some(locks) = self.lock_items(Some(vendor.id)).await {
-            self.visit(&locks, vendor, &mut dealing).await;
+            self.visit(&locks, vendor, None, &mut dealing).await;
         }
         self.build_shop(vendor.id, shop, &dealing.wares())
     }
 
     /// Have the inventory `deal_with` this vendor, who clears what players sold it first, if it's
     /// time. The locks are those of the player and the vendor, from `lock_items`: nobody else buys,
-    /// sells or clears anything there meanwhile. Returns nothing if the store fails.
+    /// sells or clears anything there meanwhile, or writes on what they have. For a sale, `seller` is
+    /// the player. Returns nothing if the store fails.
     async fn visit(
         &self,
         _locks: &CharacterLocks,
         vendor: &Npc,
+        seller: Option<u32>,
         inventory: &mut Inventory,
     ) -> Option<()> {
         let id = vendor.id;
@@ -182,7 +184,10 @@ impl Connection {
         let own = goods.len();
         // The store always knows, also if an answer got lost.
         let stock = self.load_items(id).await?;
-        inventory.deal_with(id, goods.clone(), &stock);
+        let owner = (!stock.records().is_empty()).then_some(id);
+        let owners: Vec<u32> = owner.into_iter().chain(seller).collect();
+        let written = self.written_items(&owners).await?;
+        inventory.deal_with(id, goods.clone(), &stock, &written);
         let wares = inventory.wares();
         if !self.world.clears_stock(now, id, own, wares.len()) {
             self.world.has_stock(now, id, wares);
@@ -198,15 +203,30 @@ impl Connection {
             if let Some(problem) = problem {
                 self.log(&problem);
                 // The items are still there, so the world still lets players examine them.
-                inventory.deal_with(id, goods, &Inventory::default());
+                inventory.deal_with(id, goods, &Inventory::default(), &written);
                 return None;
             }
             let count = stock.records().len();
             self.log(&format!("STOCK of 0x{id:08X} cleared: {count} items"));
         }
-        inventory.deal_with(id, goods, &Inventory::default());
+        inventory.deal_with(id, goods, &Inventory::default(), &written);
         self.world.has_stock(now, id, Vec::new());
         Some(())
+    }
+
+    /// Which items of these owners players wrote something on. Nobody may take one of those for
+    /// new, so unlike in `load_inscription`, a failure counts.
+    async fn written_items(&self, owners: &[u32]) -> Option<Vec<u32>> {
+        if owners.is_empty() {
+            return Some(Vec::new());
+        }
+        match self.store.written_items(owners).await {
+            Ok(written) => Some(written),
+            Err(err) => {
+                self.log(&format!("STORE_ERROR written_items({owners:?}): {err}"));
+                None
+            }
+        }
     }
 
     /// Buy something from a vendor, or sell something. The client doesn't let the
@@ -295,7 +315,7 @@ impl Connection {
         // Someone else may be about to get those.
         let ids = inventory.items().iter().map(|item| item.id);
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
-        let visited = self.visit(&locks, &npc, &mut inventory).await;
+        let visited = self.visit(&locks, &npc, None, &mut inventory).await;
         visited.ok_or(Refused::Impossible)?;
         let mut purchase = match inventory.buy_with(shop.sell_rate, &wanted, &resold) {
             Ok(purchase) => purchase,
@@ -459,7 +479,8 @@ impl Connection {
         let mut inventory = inventory.ok_or(Refused::Impossible)?;
         let ids = inventory.items().iter().map(|item| item.id);
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
-        let visited = self.visit(&locks, &npc, &mut inventory).await;
+        let seller = Some(character_id);
+        let visited = self.visit(&locks, &npc, seller, &mut inventory).await;
         visited.ok_or(Refused::Impossible)?;
         let sale = inventory.sell(&shop.terms(), &wanted, &coins);
         let mut reasons: Vec<_> = sale.unsold.into_iter().map(describe_unsold).collect();

@@ -6,7 +6,7 @@
 //! only if the character still has exactly what it was planned with. So whatever
 //! happens in between, no item gets lost or doubled.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use asheron_rs::enums::EquipMask;
@@ -236,6 +236,8 @@ pub(super) struct Dealer {
     pub(super) stock: Vec<Item>,
     /// Where the next thing goes that a player sells to it.
     pub(super) next_place: u32,
+    /// The IDs of the items that players wrote something on, see `Store::written_items`.
+    pub(super) written: HashSet<u32>,
 }
 
 /// What a character carries.
@@ -372,14 +374,16 @@ impl Inventory {
     }
 
     /// Deal with a vendor, who never runs out of the classes `goods`, and also has the `stock` that
-    /// players sold to it.
-    pub fn deal_with(&mut self, vendor: u32, goods: Vec<u32>, stock: &Self) {
+    /// players sold to it. Players wrote something on those of its and the character's items whose
+    /// IDs are in `written`.
+    pub fn deal_with(&mut self, vendor: u32, goods: Vec<u32>, stock: &Self, written: &[u32]) {
         // Also what nobody sees now
         let last = stock.records.iter().map(|record| record.place).max();
         self.dealer = Some(Dealer {
             goods,
             stock: stock.contents(0).cloned().collect(),
             next_place: last.map_or(0, |last| last.saturating_add(1)),
+            written: written.iter().copied().collect(),
         });
         self.from = Some(Recipient {
             id: vendor,
@@ -389,8 +393,8 @@ impl Inventory {
 
     /// What players sold to the vendor, as its window shows it.
     pub(crate) fn wares(&self) -> Vec<Ware> {
-        let dealer = self.dealer.iter();
-        wares(dealer.flat_map(|dealer| &dealer.stock))
+        let dealer = self.dealer.as_ref();
+        dealer.map_or_else(Vec::new, |dealer| wares(&dealer.stock, &dealer.written))
     }
 
     /// The same, after a deal. `new_ids` are the IDs of the items that are new, in their order.
@@ -402,7 +406,7 @@ impl Inventory {
         let mut stock: Vec<Item> = dealer.stock.iter().filter(is_same).cloned().collect();
         stock.extend(self.changed(planned, new_ids, &dealer.stock, true));
         stock.sort_by_key(|item| (item.place, item.id));
-        wares(&stock)
+        wares(&stock, &dealer.written)
     }
 
     /// Everything that's stored for the character, also if it doesn't make sense.

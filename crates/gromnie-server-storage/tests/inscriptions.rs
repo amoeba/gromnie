@@ -2,6 +2,7 @@
 
 use gromnie_server_core::appearance::CharacterSetup;
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::items::deals::{PYREAL, Terms};
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::inscriptions::Inscription;
@@ -131,6 +132,45 @@ async fn only_the_scribe_can_change_an_inscription_and_only_while_they_have_it()
         hand_over(store, way, ari, bo, FIRST).await;
         assert!(inscribe(store, bo, "Bo", FIRST, "Bo's").await);
         assert_eq!(text(store, SECOND).await, None);
+    }
+}
+
+/// Vendors don't take these for new.
+#[tokio::test]
+async fn stores_know_what_players_wrote_on() {
+    for store in stores() {
+        let store = &*store;
+        let ari = add(store, "Ari", 4).await;
+        let bo = add(store, "Bo", 1).await;
+        let theirs = FIRST + 4;
+        let written =
+            async |owners: &[u32]| -> Vec<u32> { store.written_items(owners).await.unwrap() };
+        assert_eq!(written(&[ari, bo]).await, Vec::<u32>::new());
+
+        assert!(inscribe(store, ari, "Ari", SECOND, "Ari's").await);
+        assert!(inscribe(store, bo, "Bo", theirs, "Bo's").await);
+        for (item, author) in [(FIRST, "Ari"), (SECOND, "Ari"), (FIRST + 2, "Ari")] {
+            let change = PageChange::Add { author };
+            assert!(store.change_page(ari, item, 0, change).await.unwrap());
+        }
+        assert_eq!(written(&[ari]).await, [FIRST, SECOND, FIRST + 2]);
+        assert_eq!(written(&[bo]).await, [theirs]);
+        assert_eq!(
+            written(&[bo, ari]).await,
+            [FIRST, SECOND, FIRST + 2, theirs]
+        );
+        assert_eq!(written(&[]).await, Vec::<u32>::new());
+        assert_eq!(written(&[bo + 1]).await, Vec::<u32>::new());
+
+        // A page that was emptied is still its author's. One that was removed is gone.
+        let empty = PageChange::Write { text: "" };
+        assert!(store.change_page(ari, FIRST, 0, empty).await.unwrap());
+        for item in [SECOND, FIRST + 2] {
+            let change = store.change_page(ari, item, 0, PageChange::Remove);
+            assert!(change.await.unwrap());
+        }
+        assert!(inscribe(store, ari, "Ari", SECOND, "").await);
+        assert_eq!(written(&[ari]).await, [FIRST]);
     }
 }
 

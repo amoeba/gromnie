@@ -649,6 +649,16 @@ impl Items {
         self.inscriptions.get(&item).cloned()
     }
 
+    pub(crate) fn written(&self, owners: &[u32]) -> Vec<u32> {
+        let is_written = |id: &u32| {
+            let has_pages = self.pages.get(id).is_some_and(|pages| !pages.is_empty());
+            has_pages || self.inscriptions.contains_key(id)
+        };
+        let items = self.items.iter();
+        let items = items.filter(|(id, (owner, _))| owners.contains(owner) && is_written(id));
+        items.map(|(id, _)| *id).collect()
+    }
+
     pub(crate) fn inscribe(&mut self, item: u32, inscription: &Inscription) -> bool {
         let scribe = inscription.scribe_id;
         let before = self.inscriptions.get(&item);

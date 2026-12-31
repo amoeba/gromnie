@@ -1157,6 +1157,23 @@ impl Store for D1Store {
         })
     }
 
+    fn written_items<'a>(
+        &'a self,
+        owners: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let owners = serde_json::to_string(owners).map_err(err)?;
+            let stmt = self
+                .shard
+                .prepare(inscriptions::written_items(None))
+                .bind(&[JsValue::from_str(&owners)])
+                .map_err(err)?;
+            let result = SendFuture::new(stmt.all()).await.map_err(err)?;
+            let rows: Vec<IdRow> = result.results().map_err(err)?;
+            Ok(rows.into_iter().map(|row| row.id).collect())
+        })
+    }
+
     fn inscribe<'a>(
         &'a self,
         item: u32,
