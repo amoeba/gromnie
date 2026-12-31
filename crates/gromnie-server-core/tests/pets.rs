@@ -805,14 +805,23 @@ async fn an_owner_can_come_back_and_teleport_again_before_others_look() {
 /// after 42 to 45 seconds.
 #[tokio::test]
 async fn its_time_can_run_out_while_its_owner_vanishes() {
-    let mut scene = Scene::at(250.0).await;
-    scene.test.server.wait(45);
-    scene.ari.send(action(RECALL, &[])).await;
-    assert_eq!(scene.seen_by_bo(), []);
-    scene.wait(1000);
-    assert_eq!(scene.seen_by_bo(), [Gone(scene.golem)]);
-    scene.wait(4000);
-    assert_eq!(scene.seen_by_bo(), [Gone(scene.test.ari)]);
+    // Two in three last for more than 42 seconds.
+    for _ in 0..100 {
+        let mut scene = Scene::at(250.0).await;
+        scene.wait(42_000);
+        if scene.seen_by_bo() == [Gone(scene.golem)] {
+            continue;
+        }
+        scene.ari.send(action(RECALL, &[])).await;
+        assert_eq!(scene.seen_by_bo(), []);
+        // None lasts for more than 46.
+        scene.wait(4000);
+        assert_eq!(scene.seen_by_bo(), [Gone(scene.golem)]);
+        scene.wait(1000);
+        assert_eq!(scene.seen_by_bo(), [Gone(scene.test.ari)]);
+        return;
+    }
+    panic!("none lasted for 42 seconds");
 }
 
 /// The recall to the lifestone, where people arrive later.

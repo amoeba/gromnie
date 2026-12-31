@@ -816,9 +816,13 @@ whoever uses it instead. That uses it up too, unless its `unlimited_use` is 1. S
 works if the spell's `effect` is 5 or 23, or 18 for a gem that opens a portal. Where that one leads is
 in `portal`: the class of a portal in `portal_definitions`. Either way, the spell has to be in `spells`. Such a
 gem with a `cooldown_id` and a `cooldown` can't be used again for that many seconds, and neither can
-others with the same `cooldown_id`. That also works for items that give a contract. For other
-items, these two don't do anything yet, although
-clients show them.
+others with the same `cooldown_id`. That also works for items that give a contract and for essences,
+see below. For other items, these two don't do anything yet, although clients show them.
+
+If the item has a `pet`, it's an essence, which summons the pet of that class. Its name can have up to 29 letters, as the
+owner's comes before it. The essence has as many charges as its `max_uses`, and each pet takes one. It stays
+when none is left, but then summons nothing. If it has a `use_skill` and a `use_skill_level`, only those whose skill is
+at least that high can use it.
 
 If the item's `kind` is 1048576, it's a service. Nobody learns its spell: a vendor casts it, see above.
 
