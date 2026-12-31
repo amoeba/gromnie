@@ -22,6 +22,7 @@ use gromnie_server_core::store::Store;
 const GAUNTLETS: u32 = 33606;
 const MINOR: u32 = 27331;
 const LESSER: u32 = 2434;
+const PORTAL_GEM: u32 = 8976;
 const DONE: Told = Told::Used(WeenieError::None);
 const NOTHING: u32 = 0;
 const GLOWS: u32 = IconHighlight::MAGICAL.bits();
@@ -291,19 +292,45 @@ async fn nothing_is_doubled_if_an_answer_is_lost() {
     assert_eq!(own, Some(Some("mana=100".into())));
 }
 
-/// Only an operator can make such an item. Otherwise the others would be lost, or all of the
-/// stones be full.
+/// As in ACE, it takes the mana of one. In the captures, somebody drained a single portal gem.
 #[tokio::test]
-async fn several_in_one_item_stay_as_they_are() {
+async fn a_stone_takes_one_of_a_stack() {
+    let items = [
+        NewItem::new(LESSER, 1),
+        NewItem::new(PORTAL_GEM, 2),
+        NewItem::new(LESSER, 1),
+    ];
+    let (test, mut ari, ids) = ari(&items, 0.0).await;
+    let says = "The Mana Stone drains 12 points of mana from the Holtburg Portal Gem.\n\
+                The Holtburg Portal Gem is destroyed.";
+    let used = tell(&mut ari, use_on(ids[0], ids[1])).await;
+    let expected = [
+        Told::Burden(110),
+        text(says),
+        DONE,
+        Told::Size(ids[1], 1, 500),
+        Told::Glows(ids[0], GLOWS),
+    ];
+    assert_eq!(used, expected);
+    let left = [(ids[0], 1, 0), (ids[1], 1, 0), (ids[2], 1, 0)];
+    assert_eq!(test.has().await, left);
+    let used = tell(&mut ari, use_on(ids[2], ids[1])).await;
+    assert!(used.contains(&Told::Gone(ids[1])), "{used:?}");
+    assert_eq!(test.has().await, [(ids[0], 1, 0), (ids[2], 1, 0)]);
+    for stone in [ids[0], ids[2]] {
+        assert_eq!(mana_of(&mut ari, stone).await, 12);
+    }
+}
+
+/// Only an operator can make such stones. Otherwise all of them would be full, or the others be
+/// lost.
+#[tokio::test]
+async fn several_stones_in_one_item_stay_as_they_are() {
     let several = |mut item: NewItem| {
         item.amount = 3;
         item
     };
     for (chance, items) in [
-        (
-            0.0,
-            [NewItem::new(LESSER, 1), several(with_mana(HELM, 400))],
-        ),
         (
             0.0,
             [several(NewItem::new(LESSER, 1)), with_mana(HELM, 400)],

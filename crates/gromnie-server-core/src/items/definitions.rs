@@ -695,10 +695,12 @@ pub(crate) const MUD_GOLEM_HEART: u32 = 11351;
 pub(crate) const LITTLE_GREEN_SEEDS: u32 = 11688;
 pub(crate) const MORE_GREEN_SEEDS: u32 = 11689;
 
-/// What both kinds of bags of steel say.
 /// How to use a mana stone that has some mana, in the captures.
 pub(super) const GIVES_MANA: &str =
     "Use on a magic item to give the stone's stored Mana to that item.";
+/// The same for an empty one.
+pub(super) const DRAINS_MANA: &str = "Use on a magic item to destroy that item and drain its Mana.";
+/// What both kinds of bags of steel say.
 const FOR_ARMOR: &str = "Apply this material to treasure-generated armor to increase the armor's armor level by 20. This material cannot be used on Covenant Armor.";
 
 /// TODO: These are temporary, until there's data for all items. All of it is
@@ -913,7 +915,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         value,
         max_stack: 1,
         hooks: Some(HookType::WALL.bits()),
-        use_text: Some("Use on a magic item to destroy that item and drain its Mana.".into()),
+        use_text: Some(DRAINS_MANA.into()),
         ..food(class, name, None, icon, setup_id)
     };
     // What all bags of salvage have in common

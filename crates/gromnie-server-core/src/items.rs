@@ -384,7 +384,8 @@ impl Stack {
     /// How to use it.
     pub(crate) fn use_text(&self) -> Option<String> {
         match self.charge() {
-            Some(1..) => Some(definitions::GIVES_MANA.into()),
+            Some(0) => Some(definitions::DRAINS_MANA.into()),
+            Some(_) => Some(definitions::GIVES_MANA.into()),
             _ => self.definition.use_text.clone(),
         }
     }
@@ -828,6 +829,9 @@ mod tests {
         assert_eq!(charge.charge(), Some(1000));
         let empty = charge.with_charge(0).unwrap();
         assert_eq!((empty.charge(), empty.icon_effects()), (Some(0), None));
+        let [gives, drains] = [&charge, &empty].map(|it| it.use_text().unwrap());
+        assert!(gives.contains("give the stone's stored Mana"), "{gives}");
+        assert!(drains.contains("destroy that item"), "{drains}");
         assert_eq!(empty.with_charge(70).unwrap().charge(), Some(70));
     }
 

@@ -103,7 +103,7 @@ impl Connection {
         outputs
     }
 
-    /// Destroy an item to get its mana.
+    /// Destroy an item to get its mana, or one of a stack, as in ACE.
     ///
     /// The captures don't show what retail did about something that the player wears. As in ACE, it
     /// doesn't matter, and the client lets them choose that too. Clients refuse what's retained, but
@@ -137,9 +137,12 @@ impl Connection {
             grouped(takes.into())
         )));
         outputs.extend(self.build_use_done(WeenieError::None));
-        outputs.extend(self.build_item_gone(id));
-        let stone = used.items.iter().find(|it| it.id == stone.id);
-        outputs.extend(stone.map_or_else(Vec::new, |it| self.build_glow(it)));
+        for changed in &used.items {
+            outputs.extend(match changed.id == stone.id {
+                true => self.build_glow(changed),
+                false => self.build_used_up(std::slice::from_ref(changed)),
+            });
+        }
         Ok(outputs)
     }
 

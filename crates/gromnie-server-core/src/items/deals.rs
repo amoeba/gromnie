@@ -676,19 +676,18 @@ impl Inventory {
         self.exchange([vec![stone], filled].concat(), &[])
     }
 
-    /// Destroy an item, so that a mana stone has this much mana.
+    /// Destroy an item, or one of a stack, so that a mana stone has this much mana.
     pub(crate) fn drain(&self, stone: u32, item: u32, mana: u32) -> Result<Exchange, NoDeal> {
         let [stone, item] = [stone, item].map(|id| self.carried(id));
         let stone = self.with_charge(stone.map_err(|_| NoDeal::BadRequest)?, mana)?;
         let mut item = item.map_err(|_| NoDeal::BadRequest)?.clone();
-        if item.id == stone.id || item.stack.amount != 1 {
-            return Err(NoDeal::BadRequest);
-        }
+        let left = item.stack.amount.checked_sub(1);
+        let left = left.filter(|_| item.id != stone.id);
+        item.stack.amount = left.ok_or(NoDeal::BadRequest)?;
         // Also what nobody sees now
         if self.records.iter().any(|it| it.container == item.id) {
             return Err(NoDeal::NotEmpty);
         }
-        item.stack.amount = 0;
         self.exchange(vec![item, stone], &[])
     }
 

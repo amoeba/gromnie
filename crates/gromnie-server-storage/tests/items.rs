@@ -475,6 +475,12 @@ async fn the_database_refuses_definitions_that_cannot_be() {
         "spells = ''",
         "spells = '1482,1328'",
         "mana_rate = -1.0",
+        "efficiency = -0.1",
+        "efficiency = 1001.0",
+        "efficiency = 'quarter'",
+        "break_chance = -0.1",
+        "break_chance = 1.1",
+        "break_chance = 'never'",
         "temporary = 2",
     ] {
         let sql = format!("UPDATE item_definitions SET {change} WHERE class = 258");
