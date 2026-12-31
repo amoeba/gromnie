@@ -354,9 +354,9 @@ impl Stack {
 
     /// How much mana a mana stone gets out of an item that has this much. `None` if it isn't one.
     ///
-    /// It's rounded down: that fits all 733 times in the captures where it's known how much the item
-    /// had, apart from two where some was probably used since. ACE rounds to the nearest number,
-    /// which doesn't fit 88 of them.
+    /// It's rounded down: that fits 733 of the 735 times in the captures where it's known how much the
+    /// item had. The other two were examined some time before. ACE rounds to the nearest number, which
+    /// doesn't fit 88 of them.
     pub(crate) fn takes(&self, mana: u32) -> Option<u32> {
         let efficiency = self
             .definition
