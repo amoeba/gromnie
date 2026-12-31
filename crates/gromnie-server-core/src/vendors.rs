@@ -13,9 +13,9 @@ use asheron_rs::enums::ItemType;
 use serde::Deserialize;
 
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
-use crate::items::Definition;
 use crate::items::deals::Terms;
 use crate::items::definitions::{HENNACIN_DYE_POT, LAPYAN_DYE_POT};
+use crate::items::{Definition, TRADE_NOTE};
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
 use crate::salvage::UST;
 
@@ -33,12 +33,13 @@ const MAX_RATE: f32 = 1000.0;
 pub struct ShopRecord {
     /// `ItemType`: what the vendor buys.
     pub kinds: u32,
-    /// The lowest and highest value of what it buys.
+    /// The lowest and highest value of what it buys. Trade notes can be worth more.
     pub min_value: u32,
     pub max_value: u32,
     /// How much of an item's value the vendor pays: at most 1. As `sell_rate`
     /// is at least 1, nobody can make money by selling what they bought, also
-    /// not from another vendor, and not with how prices are rounded.
+    /// not from another vendor, and not with how prices are rounded. Trade notes have
+    /// rates of their own, see `items::deals`.
     pub buy_rate: f32,
     /// How much of an item's value players pay: at least 1.
     pub sell_rate: f32,
@@ -334,7 +335,16 @@ pub(crate) fn archmage() -> ShopRecord {
             8180,  // Evaporate All Magic Other
             8181,  // Extinguish All Magic Other
             8182,  // Cleanse All Magic Other
-            8976,  // Holtburg Portal Gem
+            2621,  // Trade Note (100)
+            2622,  // Trade Note (500)
+            2623,  // Trade Note (1,000)
+            2624,  // Trade Note (5,000)
+            2625,  // Trade Note (10,000)
+            2626,  // Trade Note (50,000)
+            2627,  // Trade Note (100,000)
+            20628, // Trade Note (150,000)
+            20629, // Trade Note (200,000)
+            TRADE_NOTE, 8976, // Holtburg Portal Gem
         ],
     }
 }

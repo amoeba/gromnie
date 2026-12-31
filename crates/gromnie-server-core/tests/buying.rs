@@ -15,7 +15,6 @@ use common::*;
 use gromnie_server_core::npcs::NpcRecord;
 
 const EXPENSIVE: &str = "You don't have enough pyreals.";
-const NO_ROOM: &str = "You don't have enough room in your main pack to buy that.";
 const HEAVY: &str = "You are too encumbered to buy that!";
 const FAILED: &str = "You can't buy that.";
 
@@ -119,7 +118,7 @@ async fn refused_purchases_say_why() {
     // Everyone starts with a strength of 10 here, which is good for 4,500.
     test.give(PYREAL, 25_000).await;
     assert_eq!(refused(&test, &mut ari, buy(&[(APPLES, 86)])).await, HEAVY);
-    assert_eq!(refused(&test, &mut ari, buy(&[(SACKS, 8)])).await, NO_ROOM);
+    has_no_room(&test, &mut ari, buy(&[(SACKS, 8)])).await;
     assert_eq!(
         refused(&test, &mut ari, buy(&[(LOAVES, 4_999)])).await,
         HEAVY

@@ -110,7 +110,19 @@ pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> Stri
     refused_about(about, test, player, message).await
 }
 
-/// The same, if it fails with this ID.
+/// Try to buy something without room for it. In the only capture of that, retail sent this, and no
+/// ID that it failed with.
+pub async fn has_no_room(test: &Test, player: &mut Player, message: Vec<u8>) {
+    let before = test.has().await;
+    let received = player.send(message).await;
+    let kinds: Vec<u32> = received.iter().map(event).collect();
+    assert_eq!(kinds, [REASON, SHOP, USED]);
+    let reasons = texts(&received);
+    assert_eq!(reasons, ["You are too encumbered to purchase that!"]);
+    assert_eq!(test.has().await, before);
+}
+
+/// The same as `refused`, if it fails with this ID.
 pub async fn refused_about(
     about: u32,
     test: &Test,

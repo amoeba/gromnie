@@ -30,7 +30,7 @@ use super::store::{quote, table};
 use super::{
     BOTH_HANDS, CRYPTIC_NOTE, GAMBLING_TOKEN, GLASS_SPHERULE, LETTER_TO_TENSHIN, MUDSLINGER_TOKEN,
     PATHWARDEN_GAUNTLETS, PATHWARDEN_HELM, PATHWARDEN_KEY, PATHWARDEN_SOLLERETS, PATHWARDEN_TOKEN,
-    STORAGE_KEY, TASTY_PUDDING, TRADE_NOTE, WOOD_HEART,
+    STORAGE_KEY, TASTY_PUDDING, TRADE_NOTE, WOOD_HEART, grouped,
 };
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
@@ -426,6 +426,11 @@ impl Definition {
     /// casts its `spell` on them.
     pub(crate) fn is_service(&self) -> bool {
         self.kind == ItemType::SERVICE.bits()
+    }
+
+    /// Whether it's a trade note, which has the same price at every vendor.
+    pub(crate) fn is_note(&self) -> bool {
+        self.kind == ItemType::PROMISSORY_NOTE.bits()
     }
 
     /// Whether it takes the place of a pack in the main one. That's so for packs, and for
@@ -1231,6 +1236,26 @@ pub(crate) fn temporary() -> Vec<Definition> {
         burden,
         max_stack: 1,
         ..food(class, name, None, icon, setup_id)
+    };
+    // Trade notes, which all had this in common in the captures.
+    let note = |class, icon, value: u32| {
+        let amount = grouped(value.into());
+        Definition {
+            plural: Some(format!("Trade Notes ({amount})")),
+            kind: ItemType::PROMISSORY_NOTE.bits(),
+            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
+            max_stack: 250,
+            bonded: Some(BondedStatus::Bonded as u8),
+            ..trophy(
+                class,
+                &format!("Trade Note ({amount})"),
+                icon,
+                0x0200_0155,
+                None,
+                value,
+                1,
+            )
+        }
     };
     // The same for those that are used on something else.
     let part = |target_kind: ItemType, trophy| Definition {
@@ -4303,16 +4328,19 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 ..trophy(WOOD_HEART, "Wood Heart", 0x1A5C, 0x0200_0181, Some(0.4), 5, 150)
             },
         ),
-        // These two are as in ACE World, and in the captures where those show it.
-        // TODO: Vendors sold the note. The token was for the gamblers beside Monty.
-        Definition {
-            plural: Some("Trade Notes (250,000)".into()),
-            kind: ItemType::PROMISSORY_NOTE.bits(),
-            behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
-            max_stack: 250,
-            bonded: Some(BondedStatus::Bonded as u8),
-            ..trophy(TRADE_NOTE, "Trade Note (250,000)", 0x2761, 0x0200_0155, None, 250_000, 1)
-        },
+        // The icons and values are from the captures.
+        note(2621, 0x16CB, 100),
+        note(2622, 0x16CD, 500),
+        note(2623, 0x16CE, 1_000),
+        note(2624, 0x16CC, 5_000),
+        note(2625, 0x16C9, 10_000),
+        note(2626, 0x16CA, 50_000),
+        note(2627, 0x16CF, 100_000),
+        note(20628, 0x275F, 150_000),
+        note(20629, 0x2760, 200_000),
+        note(TRADE_NOTE, 0x2761, 250_000),
+        // This is as in ACE World, and in the captures where those show it.
+        // TODO: It was for the gamblers beside Monty.
         Definition {
             behavior: ObjectDescriptionFlag::ATTACKABLE.bits(),
             max_stack: 100,

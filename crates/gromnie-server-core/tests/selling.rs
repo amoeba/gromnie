@@ -21,7 +21,7 @@ const FAILED: &str = "You can't sell that.";
 const UNWANTED: &str = "The item is unsellable.";
 const NOT_FOR_SALE: &str = "This item cannot be sold.";
 const NOT_EMPTY: &str = "You can't sell a pack that isn't empty.";
-const NO_ROOM: &str = "You do not have enough free pack space to sell that!";
+const NO_ROOM: &str = "You are too encumbered to sell that!";
 
 /// The order is that of retail captures. This vendor pays 0.9 times the value.
 #[tokio::test]

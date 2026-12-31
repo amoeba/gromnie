@@ -180,6 +180,16 @@ async fn archmage_cindrue_sells_what_spells_need() {
             (8180, "Evaporate All Magic Other", 1000),
             (8181, "Extinguish All Magic Other", 2000),
             (8182, "Cleanse All Magic Other", 3000),
+            (2621, "Trade Note (100)", 100),
+            (2622, "Trade Note (500)", 500),
+            (2623, "Trade Note (1,000)", 1_000),
+            (2624, "Trade Note (5,000)", 5_000),
+            (2625, "Trade Note (10,000)", 10_000),
+            (2626, "Trade Note (50,000)", 50_000),
+            (2627, "Trade Note (100,000)", 100_000),
+            (20628, "Trade Note (150,000)", 150_000),
+            (20629, "Trade Note (200,000)", 200_000),
+            (20630, "Trade Note (250,000)", 250_000),
             (8976, "Holtburg Portal Gem", 500),
         ]
     );

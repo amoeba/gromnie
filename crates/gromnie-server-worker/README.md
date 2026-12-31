@@ -192,7 +192,16 @@ Tools, money and what holds other items:
 - Salvaged Pine (20990) (a bag from the Ust)
 - Salvaged Steel (20993) (a bag from the Ust)
 - Storage Key (14436) (from a quest)
-- Trade Note (250,000) (20630), for Monty the Munificent
+- Trade Note (100) (2621)
+- Trade Note (500) (2622)
+- Trade Note (1,000) (2623)
+- Trade Note (5,000) (2624)
+- Trade Note (10,000) (2625)
+- Trade Note (50,000) (2626)
+- Trade Note (100,000) (2627)
+- Trade Note (150,000) (20628)
+- Trade Note (200,000) (20629)
+- Trade Note (250,000) (20630), also for Monty the Munificent
 - Ust (20646) for salvaging
 
 Books and letters:
@@ -419,7 +428,7 @@ Titles:
 
 - Mudslinger Title Token (27273) (Aun Akuarea gives it)
 
-A stack has at most 25,000 pyreals, 250 Trade Notes, 25 Holtburg Portal Gems, 25 Gems of Stillness, 10 Tasty Puddings, or 100 of any other
+A stack has at most 25,000 pyreals, 250 Trade Notes of a kind, 25 Holtburg Portal Gems, 25 Gems of Stillness, 10 Tasty Puddings, or 100 of any other
 food, potion, ingredient or token;
 sacks, books, baking pans, cooking pots, healing kits, lockpicks, mana stones, foci, scrolls, contracts, Blackmoor's Favor, Armor Diamonds, Sharp Topazes and Mudslinger Title Tokens don't stack. The main pack has room for 7 packs
 and 102 other items. This command doesn't check any of that. For the native

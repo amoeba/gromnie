@@ -22,6 +22,13 @@ use crate::recipes::Outcome;
 /// The class of coins, each of which is worth 1. Nothing else counts as money.
 pub const PYREAL: u32 = 273;
 
+/// How much of their value trade notes cost, and how much vendors pay for them, whatever
+/// their other rates are. In the captures, that's so for 360 of 362 purchases, and the
+/// client works it out the same way (`ShopSystem::SellPrice` and `BuyPrice` in 2013's).
+/// ACE has the same numbers (`GetSellCost` and `GetBuyCost` in `Vendor.cs`).
+const NOTE_SELL_RATE: f32 = 1.15;
+const NOTE_BUY_RATE: f32 = 1.0;
+
 /// Why a deal isn't possible.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoDeal {
@@ -65,7 +72,7 @@ pub struct Terms {
     pub rate: f32,
     /// `ItemType`
     pub kinds: u32,
-    /// Of one item, not of all in a stack
+    /// Of one item, not of all in a stack. Trade notes can be worth more.
     pub min_value: u32,
     pub max_value: u32,
 }
@@ -161,7 +168,7 @@ fn per_stack(definition: &Definition) -> u16 {
 }
 
 impl Inventory {
-    /// Buy this many of each, at `rate` times their value.
+    /// Buy this many of each, at `rate` times their value, apart from trade notes.
     ///
     /// Everything goes to the main pack, in new stacks. Services only cost something. As in ACE
     /// (`BuyItems_ValidateTransaction` in `Vendor.cs`), nobody can buy the same one twice at once.
@@ -179,6 +186,11 @@ impl Inventory {
         }
         let mut total: u32 = 0;
         for (definition, amount) in wanted {
+            let rate = if definition.is_note() {
+                NOTE_SELL_RATE
+            } else {
+                rate
+            };
             let price = price(definition.value, *amount, rate).ok_or(NoDeal::TooExpensive)?;
             total = total.checked_add(price).ok_or(NoDeal::TooExpensive)?;
         }
@@ -197,8 +209,10 @@ impl Inventory {
     /// they're left out without a word, as in ACE (`VerifySellItems`). Neither do they show
     /// which reason counts if there are several.
     ///
-    /// TODO: undecided: retail refused some sales by players who carried too much.
-    /// The three in the captures don't show from which burden on.
+    /// The coins need room in the main pack, and what's sold makes some. That fits all 75
+    /// sales that retail refused for this. How much the player carries doesn't matter: 21
+    /// times, the same or a bigger sale worked soon after, with as many coins, and as much
+    /// burden wherever that's known.
     pub fn sell(&self, terms: &Terms, wanted: &[(u32, u32)], coins: &Arc<Definition>) -> Sale {
         let mut total: Option<u32> = Some(0);
         let mut sold: Vec<Item> = Vec::new();
@@ -238,10 +252,18 @@ impl Inventory {
             return Err(Unsold::NotForSale);
         }
         let value = item.stack.unit_value();
+        // The client offers notes of any value, unless it's too low (`InqAcceptability` in
+        // 2013's `VendorProfile`). In the captures, vendors took 87 that were worth more
+        // than their maximum, and refused none for that.
+        let (rate, max_value) = if definition.is_note() {
+            (NOTE_BUY_RATE, u32::MAX)
+        } else {
+            (terms.rate, terms.max_value)
+        };
         let is_wanted = definition.class != PYREAL
             && definition.kind & terms.kinds != 0
-            && (terms.min_value..=terms.max_value).contains(&value);
-        let payout = payout(value, amount, terms.rate).filter(|_| is_wanted);
+            && (terms.min_value..=max_value).contains(&value);
+        let payout = payout(value, amount, rate).filter(|_| is_wanted);
         let payout = payout.ok_or(Unsold::Unwanted)?;
         if self.kept.contains(&item.id) {
             return Err(Unsold::Kept);
@@ -987,6 +1009,42 @@ mod tests {
         ] {
             assert_eq!(payout(value, amount, rate), got, "{value} {amount} {rate}");
         }
+    }
+
+    /// Notes have rates of their own, whatever those of the vendor are.
+    #[test]
+    fn notes_cost_and_bring_the_same_everywhere() {
+        const NOTE: u32 = 2623; // 1,000
+        let items = with(&[(PYREAL, 25_000), (NOTE, 10)]);
+        for rate in [1.0, 1.35, 50.0] {
+            let purchase = buy(&items, rate, &[(NOTE, 3)]).unwrap();
+            assert_eq!(purchase.taken[0].stack.amount, 25_000 - 3_450, "{rate}");
+        }
+        let mixed = buy(&items, 2.0, &[(NOTE, 1), (APPLE, 1)]).unwrap();
+        assert_eq!(mixed.taken[0].stack.amount, 25_000 - 1_150 - 14);
+
+        let notes = has(&items).items()[1].id;
+        for rate in [0.0, 0.5, 1.0] {
+            let terms = Terms {
+                kinds: ItemType::PROMISSORY_NOTE.bits(),
+                ..terms(rate)
+            };
+            // This vendor buys nothing else that's worth more than 65.
+            let sale = sell(&items, terms, &[(notes, 4)]).unwrap();
+            assert_eq!(sale.given[0].stack.amount, 4_000, "{rate}");
+            // But notes can be worth too little.
+            let picky = Terms {
+                min_value: 1_001,
+                max_value: 100_000,
+                ..terms
+            };
+            assert_eq!(unsold(&items, picky, &[(notes, 1)]), [Unsold::Unwanted]);
+        }
+        // Not every vendor takes them.
+        assert_eq!(
+            unsold(&items, terms(0.9), &[(notes, 1)]),
+            [Unsold::Unwanted]
+        );
     }
 
     #[test]

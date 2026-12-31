@@ -160,8 +160,8 @@ impl Connection {
                 action_data.len()
             ));
         }
-        // Retail named the vendor in all 119 refused sales in the captures. No purchase was
-        // refused there, and ACE names the player.
+        // Retail named the vendor in all 119 refused sales in the captures. The only purchase
+        // that was refused there is in `buy`. For the others, ACE names the player.
         let (about, _) = self.actor_identity();
         let about = match &request {
             Some((ObjectId(vendor), _)) if !is_purchase => *vendor,
@@ -213,16 +213,24 @@ impl Connection {
         // Someone else may be about to get those.
         let ids = inventory.items().iter().map(|item| item.id);
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
-        let purchase = inventory.buy(shop.sell_rate, &wanted);
-        let mut purchase = purchase.map_err(|reason| match reason {
-            // As in ACE
-            NoDeal::TooMany => Refused::because("Invalid amount"),
-            NoDeal::TooExpensive => Refused::because("You don't have enough pyreals."),
-            NoDeal::NoRoom => {
-                Refused::because("You don't have enough room in your main pack to buy that.")
+        let mut purchase = match inventory.buy(shop.sell_rate, &wanted) {
+            Ok(purchase) => purchase,
+            Err(NoDeal::NoRoom) => {
+                // Retail's, in the only such capture. The player had carried more before, so it
+                // was about room there. It named nobody whom it's about, unlike for sales.
+                let reasons = ["You are too encumbered to purchase that!"];
+                let mut outputs = self.build_reasons(&reasons);
+                outputs.extend(self.build_shop(vendor, shop));
+                outputs.extend(self.build_use_done(WeenieError::None));
+                return Ok(outputs);
             }
-            _ => Refused::Impossible,
-        })?;
+            // As in ACE
+            Err(NoDeal::TooMany) => return Err(Refused::because("Invalid amount")),
+            Err(NoDeal::TooExpensive) => {
+                return Err(Refused::because("You don't have enough pyreals."));
+            }
+            Err(_) => return Err(Refused::Impossible),
+        };
         let after = purchase.after(&inventory, &vec![0; purchase.given.len()]);
         let max_burden = self.max_burden(character_id).await;
         if total_burden(after.iter()) > max_burden.map_err(|_| Refused::Impossible)? {
@@ -359,8 +367,8 @@ impl Connection {
         let mut sale = match sale.exchange {
             Ok(exchange) => exchange,
             Err(NoDeal::NoRoom) => {
-                // As in ACE
-                reasons.push("You do not have enough free pack space to sell that!");
+                // Retail's: 75 of 75. It's about room all the same, see `Inventory::sell`.
+                reasons.push("You are too encumbered to sell that!");
                 return Err(Refused::Because(reasons));
             }
             Err(_) if !reasons.is_empty() => return Err(Refused::Because(reasons)),
