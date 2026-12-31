@@ -192,8 +192,8 @@ impl Scene {
         self.test.server.world.expire(self.test.server.now());
     }
 
-    /// Both leave Bo's sight in the same moment, as all 22 did in the captures whose owner left
-    /// while others saw it.
+    /// Both leave Bo's sight in the same moment, as 22 did in the captures whose owner left while
+    /// others saw it.
     fn both_leave(&mut self) {
         let both = [Gone(self.test.ari), Gone(self.golem)];
         assert_eq!(self.seen_by_bo(), both);
@@ -675,6 +675,20 @@ async fn it_leaves_with_an_owner_who_teleports() {
     scene.both_leave();
 }
 
+/// In the captures, 9 pets were gone 1.7 to 4.3 seconds before the effect of their owner was over,
+/// after 42 to 45 seconds.
+#[tokio::test]
+async fn its_time_can_run_out_while_its_owner_vanishes() {
+    let mut scene = Scene::at(250.0).await;
+    scene.test.server.wait(45);
+    scene.ari.send(action(RECALL, &[])).await;
+    assert_eq!(scene.seen_by_bo(), []);
+    scene.wait(1000);
+    assert_eq!(scene.seen_by_bo(), [Gone(scene.golem)]);
+    scene.wait(4000);
+    assert_eq!(scene.seen_by_bo(), [Gone(scene.test.ari)]);
+}
+
 /// The recall to the lifestone, where people arrive later.
 #[tokio::test]
 async fn it_leaves_with_an_owner_who_recalls_to_their_lifestone() {
@@ -757,6 +771,8 @@ async fn a_new_golem_can_come_while_the_old_one_leaves() {
     loaded(&mut scene.ari).await;
     let golem = summon(&mut scene.ari, scene.essence).await;
     assert_ne!(golem, scene.golem);
+    // The new one is out of Bo's sight, who goes on seeing the old one.
+    assert_eq!(scene.seen_by_bo(), []);
 }
 
 #[tokio::test]

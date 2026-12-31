@@ -122,7 +122,8 @@ impl State {
     }
 
     /// Someone was teleported, and their pet doesn't come along. In the captures, others went on
-    /// seeing it until the effect was over, and then both of them were gone.
+    /// seeing it until the effect was over, and then both of them were gone. Only those whose time
+    /// ran out before that went earlier.
     pub(super) fn leave_pet_behind(&mut self, now: f64, owner: u32) {
         let id = self.pets.of(owner);
         let Some(pet) = id.and_then(|id| self.pets.all.get_mut(&id)) else {
@@ -186,8 +187,8 @@ impl Presence {
             return;
         };
         looks.id = id;
-        // Nobody has two.
-        state.lose_pets(self.character);
+        // Nobody has two, but others may still see the last one leave.
+        state.take_pets(|it| it.owner == self.character && !it.is_leaving);
         let [least, most] = LIFETIME;
         let lasts = least + roll * (most - least);
         let pet = Pet {

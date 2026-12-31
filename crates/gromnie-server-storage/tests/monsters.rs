@@ -64,6 +64,37 @@ async fn every_store_has_the_temporary_monsters() {
     assert_eq!(sqlite.monsters().await.unwrap(), expected);
 }
 
+/// Pets all have the ID 0, so they're in the order of their classes.
+#[tokio::test]
+async fn every_store_has_several_pets_in_the_same_order() {
+    let dir = TempDir::new("order-of-pets");
+    let [golem] = pets().try_into().unwrap();
+    drop(dir.open());
+    dir.world()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE pet AS SELECT * FROM monster_definitions WHERE class = {0};
+             UPDATE pet SET class = 1, temporary = 0;
+             INSERT INTO monster_definitions SELECT * FROM pet;
+             CREATE TEMP TABLE essence AS SELECT * FROM item_definitions WHERE pet = {0};
+             UPDATE essence SET class = 0x7FFFFFFF, pet = 1, temporary = 0;
+             INSERT INTO item_definitions SELECT * FROM essence;",
+            golem.class
+        ))
+        .unwrap();
+    let classes = async |store: &dyn Store| {
+        let all = store.monsters().await.unwrap().into_iter();
+        let pets = all.filter(|it| it.id == 0);
+        pets.map(|it| it.class).collect::<Vec<_>>()
+    };
+    let first = MonsterRecord {
+        class: 1,
+        ..golem.clone()
+    };
+    let memory = MemoryStore::new().with_monsters(vec![golem.clone(), first]);
+    assert_eq!(classes(&dir.open()).await, [1, golem.class]);
+    assert_eq!(classes(&memory).await, [1, golem.class]);
+}
+
 /// A pet is there because an item summons it, and has no place even if monsters of its class do.
 #[tokio::test]
 async fn the_operator_can_change_pets() {

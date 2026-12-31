@@ -1171,7 +1171,8 @@ impl MemoryStore {
 
     /// Have these monsters. Without this, there are none.
     pub fn with_monsters(mut self, mut monsters: Vec<MonsterRecord>) -> Self {
-        monsters.sort_by_key(|monster| monster.id);
+        // Pets all have the ID 0.
+        monsters.sort_by_key(|monster| (monster.id, monster.class));
         self.monsters = Arc::new(monsters);
         self
     }
