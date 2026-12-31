@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use super::view::{Shown, Viewer};
-use super::{Presence, Sighting, State, VANISHING_TIME};
+use super::{Presence, Sighting, State};
 use crate::monsters::Monster;
 use crate::movement::Position;
 
@@ -124,14 +124,12 @@ impl State {
     /// Someone was teleported, and their pet doesn't come along. In the captures, others went on
     /// seeing it until the effect was over, and then both of them were gone. Only those whose time
     /// ran out before that went earlier.
-    pub(super) fn leave_pet_behind(&mut self, now: f64, owner: u32) {
+    pub(super) fn leave_pet_behind(&mut self, owner: u32) {
         let id = self.pets.of(owner);
         let Some(pet) = id.and_then(|id| self.pets.all.get_mut(&id)) else {
             return;
         };
         pet.is_leaving = true;
-        // Others may only look a little later.
-        pet.until = pet.until.min(now + 2.0 * VANISHING_TIME);
         let place = pet.looks.position;
         self.tell_near([place; 2], None);
     }

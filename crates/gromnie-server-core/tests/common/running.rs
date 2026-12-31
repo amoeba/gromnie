@@ -10,6 +10,17 @@ pub const SPAWN: [f32; 3] = [84.0, 7.1, 94.005];
 
 /// Run east or west, from one distance east of the spawn point to another.
 pub async fn run(player: &mut Player, server: &Server, from: f32, to: f32) -> Vec<Received> {
+    run_after(player, server, 0, from, to).await
+}
+
+/// The same for someone who was teleported this many times since they entered.
+pub async fn run_after(
+    player: &mut Player,
+    server: &Server,
+    teleports: u16,
+    from: f32,
+    to: f32,
+) -> Vec<Received> {
     let steps = ((to - from).abs() / 10.0).ceil();
     let mut received = Vec::new();
     for step in 1..=steps as u32 {
@@ -22,7 +33,7 @@ pub async fn run(player: &mut Player, server: &Server, from: f32, to: f32) -> Ve
         // The server's clock only goes up, so it can number the actions.
         let mut data = words(&[server.now() as u32, AUTONOMOUS_POSITION, cell]);
         data.extend(place.into_iter().flat_map(f32::to_le_bytes));
-        let stamps = [1u16, 0, 0, 0, 1, 0]; // The last two are the contact.
+        let stamps = [1u16, 0, teleports, 0, 1, 0]; // The last two are the contact.
         data.extend(stamps.into_iter().flat_map(u16::to_le_bytes));
         received.extend(player.send(message(0xF7B1, &data)).await);
     }

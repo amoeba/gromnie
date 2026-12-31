@@ -264,17 +264,17 @@ impl Connection {
             self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
             return self.build_use_done(WeenieError::None);
         };
-        if self.is_falling() {
-            if self.has_essence(target).await {
-                return self.build_essence_refusal(WeenieError::Dead);
-            }
-            return self.build_use_done(WeenieError::YoureTooBusy);
-        }
         let now = (self.now_fn)();
         match self.presence.as_ref().and_then(|p| p.allow_use(now)) {
             None => return self.build_use_done(WeenieError::None),
             Some(false) => return self.build_use_done(WeenieError::YoureTooBusy),
             Some(true) => {}
+        }
+        if self.is_falling() {
+            if self.has_essence(target).await {
+                return self.build_essence_refusal(WeenieError::Dead);
+            }
+            return self.build_use_done(WeenieError::YoureTooBusy);
         }
         match self.use_carried(target).await {
             Ok(Some(outputs)) => outputs,

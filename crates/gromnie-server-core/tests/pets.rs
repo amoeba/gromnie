@@ -19,7 +19,7 @@ use asheron_rs::messages::s2c::{
 };
 use common::examining::{appraise, examine};
 use common::items::*;
-use common::running::run;
+use common::running::{run, run_after};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::definitions::by_class;
@@ -223,6 +223,17 @@ async fn charges(test: &Test, essence: u32) -> Option<u16> {
     let items = test.store.inner.list_items(test.ari).await.unwrap();
     let essence = items.iter().find(|it| it.id == essence).unwrap();
     essence.uses
+}
+
+async fn take_charges(test: &Test, essence: u32, count: usize) {
+    let store = &test.store.inner;
+    let known = by_class(store.item_definitions(&[ESSENCE]).await.unwrap());
+    for _ in 0..count {
+        let items = store.list_items(test.ari).await.unwrap();
+        let used = Inventory::new(items, &known).0.use_charge(essence).unwrap();
+        let stored = store.make_deal(test.ari, &used.deal).await.unwrap();
+        assert!(stored.is_some());
+    }
 }
 
 /// The order is that of nearly all 5,722 captured uses of essences.
@@ -465,7 +476,10 @@ async fn an_essence_has_to_cool_down() {
 /// the cooldown over. ACE refuses.
 #[tokio::test]
 async fn using_the_essence_again_dismisses_a_golem_that_is_still_there() {
-    let (test, essences) = summoner(4).await;
+    let (test, essences) = summoner(5).await;
+    // The captures don't show an empty one doing it.
+    let empty = essences[4];
+    take_charges(&test, empty, 50).await;
     let (mut bo, _) = bo(&test).await;
     let mut ari = test.play().await;
     loaded(&mut ari).await;
@@ -483,7 +497,8 @@ async fn using_the_essence_again_dismisses_a_golem_that_is_still_there() {
             ari.pushed();
             continue;
         }
-        let told = heard(&ari.send(use_it(essence)).await);
+        let again = [essence, empty][dismissed];
+        let told = heard(&ari.send(use_it(again)).await);
         let expected = [
             Gone(golem),
             CoolsDown(COOLDOWN, 45.0),
@@ -506,14 +521,7 @@ async fn using_the_essence_again_dismisses_a_golem_that_is_still_there() {
 async fn an_essence_without_charges_stays_but_does_nothing() {
     let (test, essences) = summoner(1).await;
     let essence = essences[0];
-    let store = &test.store.inner;
-    let known = by_class(store.item_definitions(&[ESSENCE]).await.unwrap());
-    for _ in 0..49 {
-        let items = store.list_items(test.ari).await.unwrap();
-        let used = Inventory::new(items, &known).0.use_charge(essence).unwrap();
-        let stored = store.make_deal(test.ari, &used.deal).await.unwrap();
-        assert!(stored.is_some());
-    }
+    take_charges(&test, essence, 49).await;
     let mut ari = test.play().await;
     loaded(&mut ari).await;
     let told = heard(&ari.send(use_it(essence)).await);
@@ -600,6 +608,12 @@ async fn someone_busy_or_dead_summons_nothing() {
         assert_eq!(told, refused(WeenieError::YoureTooBusy));
     }
     assert_eq!(reasons, [WeenieError::Dead]);
+    // The server only looks for the essence a few times in a row.
+    let mut told = Vec::new();
+    for _ in 0..5 {
+        told = heard(&ari.send(use_it(essences[0])).await);
+    }
+    assert_eq!(told, [Done(WeenieError::YoureTooBusy)]);
     assert_eq!(charges(&test, essences[0]).await, None);
 }
 
@@ -683,6 +697,70 @@ async fn it_leaves_with_an_owner_who_teleports() {
         "{told:?}"
     );
     scene.wait(100);
+    scene.both_leave();
+}
+
+/// The effect starts when they look, so the golem has to be there until it's over for them too.
+#[tokio::test]
+async fn whoever_looks_late_sees_both_vanish_together() {
+    for late in [6_000, 11_000] {
+        let mut scene = Scene::at(250.0).await;
+        scene.ari.send(action(RECALL, &[])).await;
+        scene.wait(late);
+        assert_eq!(scene.seen_by_bo(), [], "{late}");
+        scene.wait(4_900);
+        assert_eq!(scene.seen_by_bo(), [], "{late}");
+        scene.wait(100);
+        scene.both_leave();
+    }
+}
+
+/// Whether someone who ran back saw Bo appear.
+fn is_back(received: &[Received]) -> bool {
+    opcodes(received).contains(&CREATE_OBJECT)
+}
+
+/// Nobody sees the old golem again, though it's still in memory, as nothing takes it away here.
+#[tokio::test]
+async fn an_owner_who_comes_back_does_not_have_the_old_golem() {
+    for looks_before in [true, false] {
+        let mut scene = Scene::at(250.0).await;
+        // Only the cooldown is over.
+        scene.test.server.wait(45);
+        scene.ari.send(action(RECALL, &[])).await;
+        if looks_before {
+            assert_eq!(scene.seen_by_bo(), []);
+        }
+        loaded(&mut scene.ari).await;
+        summon(&mut scene.ari, scene.essence).await;
+        let old = scene.golem;
+        let is_old = |it: &Heard| matches!(it, Appears(id, _) if *id == old);
+        let received = run_after(&mut scene.ari, &scene.test.server, 1, 0.0, 250.0).await;
+        assert!(is_back(&received));
+        assert!(!heard(&received).iter().any(is_old));
+        let told = scene.seen_by_bo();
+        assert!(told.contains(&Gone(old)), "{told:?}");
+        assert!(!told.iter().any(is_old), "{told:?}");
+        // The new one is far away, and leaves too.
+        scene.ari.send(action(RECALL, &[])).await;
+        let mut told = scene.seen_by_bo();
+        scene.wait(5000);
+        told.extend(scene.seen_by_bo());
+        assert_eq!(told, [Gone(scene.test.ari)]);
+    }
+}
+
+/// They see neither of the two leave twice.
+#[tokio::test]
+async fn an_owner_can_come_back_and_teleport_again_before_others_look() {
+    let mut scene = Scene::at(250.0).await;
+    scene.ari.send(action(RECALL, &[])).await;
+    loaded(&mut scene.ari).await;
+    let received = run_after(&mut scene.ari, &scene.test.server, 1, 0.0, 250.0).await;
+    assert!(is_back(&received));
+    scene.ari.send(action(RECALL, &[])).await;
+    assert_eq!(scene.seen_by_bo(), []);
+    scene.wait(5000);
     scene.both_leave();
 }
 

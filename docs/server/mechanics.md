@@ -574,7 +574,8 @@ and nobody can attack it. How essences work is from 5,722 captured uses of essen
   well."), sold something ("Money matters not.") and left ("The world is full of magics to be studied.").
 - **Using it** takes a charge and starts the cooldown, which all essences share. The player makes no gesture and reads
   nothing. An essence without charges stays: using it only starts the cooldown, and the player reads "Your summoning
-  device does not have enough charges to function!" Refilling is left out.
+  device does not have enough charges to function!" If a golem is still there, it sends that away instead, as below, which the
+  captures don't show. Refilling is left out.
 - **It does nothing,** and costs nothing, for someone whose Summoning is too low, who has to wait for the cooldown, who
   is busy or dead, or who offers it in a trade. The text for someone who hasn't trained Summoning is from ACE, and what happens in a
   trade is as for gems: the captures show neither.
@@ -586,7 +587,7 @@ and nobody can attack it. How essences work is from 5,722 captured uses of essen
   but starts the cooldown again. It was so all 7 times in the captures.
 - **It leaves with its owner:** when they teleport, recall, go through a portal, die and come back, log off, lose their connection, log in
   again elsewhere, or are kicked or banned. Others see it until its owner's effect is over, and then both are gone at once, as
-  all 22 times in the captures. If the owner is still near after teleporting, it's gone at once, which the captures don't show.
+  22 times in the captures. Only if its time runs out before that, it goes alone, as 9 times. If the owner is still near after teleporting, it's gone at once, which the captures don't show.
 - **Pets are only in memory,** so there are none after a restart. Their numbers are in `monster_definitions` like those of monsters,
   but without a placement: `pet` in `item_definitions` says which one an item summons. Its attributes, skills and damage are from ACE World. Nothing uses those yet.
 - **Not known:** whether retail let players drop, give or sell an essence while its pet is out. Our server does.

@@ -2288,7 +2288,7 @@ mod tests {
             ..good
         };
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 69] = [
+        let changes: [fn(&mut MonsterRecord); 70] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -2337,6 +2337,7 @@ mod tests {
             |monster| monster.spells[0].lasts = f32::INFINITY,
             |monster| monster.spells = vec![monster.spells[0].clone(); MAX_SPELLS + 1],
             |monster| monster.textures = vec![monster.textures[0].clone(); MAX_TEXTURES + 1],
+            |monster| monster.models = vec![ModelRecord { part: 0, model: 1 }; MAX_MODELS + 1],
             |monster| monster.drops[0].least = 0,
             |monster| monster.drops[0].least = monster.drops[0].most + 1,
             |monster| monster.drops[0].most = 0x1_0000, // More than a stack can have

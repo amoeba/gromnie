@@ -187,7 +187,7 @@ impl State {
                 }
             }
         }
-        self.leave_pet_behind(now, character);
+        self.leave_pet_behind(character);
         self.announce(character, now);
         Some(correction)
     }
