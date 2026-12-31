@@ -150,6 +150,11 @@ pub struct Definition {
     pub cooldown: Option<f32>,
     /// 1 if using it doesn't use it up, which players see when they examine it.
     pub unlimited_use: Option<u8>,
+    /// `SkillId`: the skill that someone needs to use it, and how much of it.
+    pub use_skill: Option<u32>,
+    pub use_skill_level: Option<u32>,
+    /// The class of the pet that using it summons, if it's an essence.
+    pub pet: Option<u32>,
     /// The class of the portal that using it opens a way to, if it's a gem with a spell that
     /// summons portals: see `portals`.
     pub portal: Option<u32>,
@@ -251,7 +256,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 84] = [
+const COLUMNS: [(&str, Column); 87] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -295,6 +300,9 @@ const COLUMNS: [(&str, Column); 84] = [
     ("cooldown_id", Column::OptionalShort),
     ("cooldown", Column::OptionalLength),
     ("unlimited_use", Column::OptionalCapacity),
+    ("use_skill", Column::OptionalNumber),
+    ("use_skill_level", Column::OptionalNumber),
+    ("pet", Column::OptionalNumber),
     ("portal", Column::OptionalNumber),
     ("healing_bonus", Column::OptionalNumber),
     ("healing_factor", Column::OptionalLength),
@@ -466,6 +474,11 @@ impl Definition {
         self.cooldown_id.zip(Some(seconds).filter(|it| *it > 0))
     }
 
+    /// The skill that someone needs to use it, and how much of it.
+    pub(crate) fn use_skill(&self) -> Option<(u32, u32)> {
+        self.use_skill.zip(self.use_skill_level)
+    }
+
     /// The numbers of its spells, see `spells`.
     pub(crate) fn spells(&self) -> Vec<u16> {
         let numbers = self.spells.iter().flat_map(|it| it.split_whitespace());
@@ -585,6 +598,9 @@ impl Definition {
             number(self.cooldown_id.map(Into::into)),
             length(self.cooldown),
             number(self.unlimited_use.map(Into::into)),
+            number(self.use_skill),
+            number(self.use_skill_level),
+            number(self.pet),
             number(self.portal),
             number(self.healing_bonus),
             length(self.healing_factor),
@@ -653,6 +669,9 @@ pub(crate) const HENNACIN_DYE_POT: u32 = 8044;
 pub(crate) const ARMOR_TAILORING_KIT: u32 = 41956;
 pub(crate) const GIRTH_APPEARANCE: u32 = 42409;
 pub(crate) const COOKING_POT: u32 = 4759;
+/// What summons a Mud Golem, and the class of that.
+pub(crate) const MUD_GOLEM_ESSENCE: u32 = 48886;
+const MUD_GOLEM_PET: u32 = 48887;
 /// What else Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
 pub(crate) const PEPPERMINT_STICK: u32 = 13222;
@@ -719,6 +738,9 @@ pub(crate) fn temporary() -> Vec<Definition> {
         cooldown_id: None,
         cooldown: None,
         unlimited_use: None,
+        use_skill: None,
+        use_skill_level: None,
+        pet: None,
         portal: None,
         healing_bonus: None,
         healing_factor: None,
@@ -4374,6 +4396,36 @@ pub(crate) fn temporary() -> Vec<Definition> {
                         ..trophy(GIRTH_APPEARANCE, "Yoroi Girth", 0x12F2, 0x0200_00D7, None, 653, 919)
                     },
                 ),
+            )
+        },
+        // The same in all captures: 68 messages about it, and 35 examinations. Only the class of the
+        // pet is from ACE World.
+        // TODO: It can't be used yet.
+        Definition {
+            kind: ItemType::MISC.bits(),
+            behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)
+                .bits(),
+            target_kind: Some(ItemType::CREATURE.bits()),
+            icon_overlay: Some(0x742D),
+            icon_underlay: Some(0x7420),
+            icon_effects: Some(IconHighlight::MAGICAL.bits()),
+            scale: Some(0.4),
+            value: 5,
+            max_stack: 1,
+            max_uses: Some(50),
+            cooldown_id: Some(213),
+            cooldown: Some(45.0),
+            use_skill: Some(SkillId::Summoning as u32),
+            use_skill_level: Some(50),
+            pet: Some(MUD_GOLEM_PET),
+            attuned: Some(AttunedStatus::Normal as u8),
+            bonded: Some(BondedStatus::Bonded as u8),
+            sellable: Some(1),
+            use_text: Some("Use this essence to summon or dismiss your Mud Golem.".into()),
+            ..colored(
+                0x1000_0178,
+                20,
+                food(MUD_GOLEM_ESSENCE, "Mud Golem Essence", None, 0x741F, 0x0200_0181),
             )
         },
         // This is as in ACE World, and in the captures where those show it.

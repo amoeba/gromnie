@@ -720,10 +720,14 @@ const AUN: u32 = 0x0200_0A7D;
 pub(crate) fn setup_width(setup: u32) -> Option<f64> {
     match setup {
         AUN => Some(0.650_538),
+        EMPYREAN => Some(0.589_727),
         UMBRAEN => Some(body_for(HeritageGroup::Shadowbound as u32, Gender::Male as u32).width()),
         _ => None,
     }
 }
+
+/// Asenala's setup.
+const EMPYREAN: u32 = 0x0200_1A10;
 
 /// The setup of a male Umbraen.
 const UMBRAEN: u32 = 0x0200_196F;
@@ -1179,6 +1183,81 @@ pub(crate) fn monty() -> LooksRecord {
     )
 }
 
+/// Asenala, an Empyrean: the same all 1,349 times in the captures.
+pub(crate) fn asenala() -> LooksRecord {
+    LooksRecord {
+        body: Some(BodyRecord {
+            kind: CreatureType::Empyrean as u32,
+            icon: 0x6E2E,
+            setup: EMPYREAN,
+            motions: 0x0900_0207,
+            sounds: 0x2000_0002,
+            scale: 1.15,
+            palette: 0x007E,
+        }),
+        ..looks(
+            &[
+                (0, 24, 0x1F9B),
+                (24, 8, 0x1F9B),
+                (32, 8, 0x1F9B),
+                (40, 40, 0x1F9D),
+                (80, 12, 0x1F9D),
+                (96, 12, 0x1F9D),
+            ],
+            &[
+                (0, 0x1878, 0x1FC3),
+                (0, 0x1879, 0x1FC3),
+                (1, 0x1AF0, 0x1FC0),
+                (2, 0x1AEF, 0x1FC9),
+                (2, 0x1AF1, 0x1FC7),
+                (5, 0x1AF0, 0x1FC0),
+                (6, 0x1AEF, 0x1FC9),
+                (6, 0x1AF1, 0x1FC7),
+                (9, 0x1700, 0x1FC6),
+                (9, 0x1706, 0x1FC8),
+                (10, 0x1AE7, 0x1FC2),
+                (10, 0x1AEF, 0x1FC9),
+                (11, 0x1AE4, 0x1FC1),
+                (11, 0x1AE5, 0x1FC5),
+                (11, 0x1AE6, 0x1FC4),
+                (12, 0x03D3, 0x03D3),
+                (13, 0x1AE7, 0x1FC2),
+                (13, 0x1AEF, 0x1FC9),
+                (14, 0x1AE4, 0x1FC1),
+                (14, 0x1AE5, 0x1FC5),
+                (14, 0x1AE6, 0x1FC4),
+                (15, 0x03D3, 0x03D3),
+                (16, 0x024C, 0x1042),
+                (16, 0x025C, 0x1091),
+                (16, 0x02F5, 0x1072),
+                (16, 0x1AEC, 0x2D3E),
+                (16, 0x1AED, 0x2D3D),
+                (16, 0x1AEE, 0x2D3C),
+                (16, 0x1AEF, 0x1FC9),
+            ],
+            &[
+                (0, 0x1A19),
+                (1, 0x2AF9),
+                (2, 0x2AF3),
+                (3, 0x01EC),
+                (4, 0x01EC),
+                (5, 0x2AFC),
+                (6, 0x2AF6),
+                (7, 0x01EC),
+                (8, 0x01EC),
+                (9, 0x1962),
+                (10, 0x2AED),
+                (11, 0x2AE7),
+                (12, 0x2F54),
+                (13, 0x2AF0),
+                (14, 0x2AEA),
+                (15, 0x2F55),
+                (16, 0x3F77),
+            ],
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -1282,6 +1361,10 @@ mod tests {
                 ianto(),
                 "110414117E00B802001814201808BC022008B816AE42109800FD11104C024F1110F5028211105C02CD1100B00B4A2200BE0C4F2202DA03492206DA03492203C00C492207C00C492204DC03492208DC03492205D803492201D803492209D5034B2209D4034C220ACC024D220BC4024E220DCC024D220EC4024E220C58000F5B00100080F847004E0002FF11060012034C00075000044B000852000517120118120954000A2B120BFE110D2C120EFD110000",
             ),
+            (
+                asenala(),
+                "11061D117E009D1F28289D1F500C9D1F600C9B1F00189B1F18089B1F2008007918C31F007818C31F01F01AC01F02F11AC71F02EF1AC91F05F01AC01F06F11AC71F06EF1AC91F090617C81F090017C61F0AEF1AC91F0AE71AC21F0BE61AC41F0BE51AC51F0BE41AC11F0CD303D3030DEF1AC91F0DE71AC21F0EE61AC41F0EE51AC51F0EE41AC11F0FD303D30310EF1AC91F10EE1A3C2D10ED1A3D2D10EC1A3E2D105C02911010F5027210104C02421000191A01F92A02F32A03EC0104EC0105FC2A06F62A07EC0108EC010962190AED2A0BE72A0C542F0DF02A0EEA2A0F552F10773F",
+            ),
         ];
         for (looks, captured) in captured {
             assert_eq!(looks.description(), read(captured));
@@ -1339,6 +1422,14 @@ mod tests {
             aun.body.as_mut().unwrap().scale = scale;
             assert!(!aun.fits(), "{scale}");
         }
+    }
+
+    /// From the client's data. Without it, her shop wouldn't open for those who walk there.
+    #[test]
+    fn asenala_is_as_wide_as_for_the_client() {
+        let body = asenala().body.unwrap();
+        let width = setup_width(body.setup).unwrap() * f64::from(body.scale);
+        assert!((width - 0.678).abs() < 0.001, "{width}");
     }
 
     #[test]

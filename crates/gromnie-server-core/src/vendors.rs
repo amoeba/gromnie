@@ -15,7 +15,9 @@ use serde::Deserialize;
 
 use crate::bows::{TRAINING_ARROW, TRAINING_SHORTBOW};
 use crate::items::deals::{PYREAL, Terms};
-use crate::items::definitions::{ARMOR_TAILORING_KIT, HENNACIN_DYE_POT, LAPYAN_DYE_POT};
+use crate::items::definitions::{
+    ARMOR_TAILORING_KIT, HENNACIN_DYE_POT, LAPYAN_DYE_POT, MUD_GOLEM_ESSENCE,
+};
 use crate::items::{Definition, TRADE_NOTE};
 use crate::npcs::{CLASS, Column, NpcRecord, table, table_name};
 use crate::salvage::UST;
@@ -412,6 +414,25 @@ pub(crate) fn ianto() -> ShopRecord {
         sell_rate: 1.0,
         currency: TRADE_NOTE,
         goods: vec![ARMOR_TAILORING_KIT],
+    }
+}
+
+/// What Asenala sells. In the captures, all 59 of her windows had these terms, and also the essences
+/// of six more golems, which are left out here.
+pub(crate) fn asenala() -> ShopRecord {
+    let kinds = ItemType::MISC
+        | ItemType::GEM
+        | ItemType::CASTER
+        | ItemType::MANA_STONE
+        | ItemType::MAGIC_WIELDABLE;
+    ShopRecord {
+        kinds: kinds.bits(),
+        min_value: 0,
+        max_value: 1_000_000,
+        buy_rate: 0.9,
+        sell_rate: 20.0,
+        currency: 0,
+        goods: vec![MUD_GOLEM_ESSENCE],
     }
 }
 
