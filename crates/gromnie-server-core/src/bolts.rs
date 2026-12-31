@@ -32,7 +32,8 @@ pub(crate) struct Bolt {
     pub(crate) scale: Option<f32>,
     pub(crate) kind: DamageType,
     pub(crate) flight: Ballistics,
-    /// The radius of the sphere in its setup, in meters. `scale` doesn't change where bolts start.
+    /// The radius of the sphere in its setup, in meters. `scale` doesn't change where bolts start, but
+    /// see `size`.
     pub(crate) radius: f64,
 }
 
@@ -356,6 +357,18 @@ impl Bolt {
         std::iter::once(first.clone()).chain(sides).collect()
     }
 
+    /// How big it is when it hits someone: its radius, in meters. Unlike for where it starts, `scale`
+    /// matters, as in ACE (`PhysicsObj.transition`).
+    ///
+    /// Of the bolts in the captures that flew past someone who stood still, 67 to 85% burst there up
+    /// to this gap between the middle of the bolt and the body, and 24 to 41% in the 0.05 m after it,
+    /// about as many as farther away: 0.25 m for Corruption, 0.15 for lightning, 0.1 for flame and
+    /// shock waves, and 0.05 for those with a scale of 0.4 or 0.5. We counted in steps of 0.05 m, so
+    /// this can't tell the 0.04 m of a scale of 0.4 from 0.05.
+    pub(crate) fn size(&self) -> f64 {
+        self.radius * f64::from(self.scale.unwrap_or(1.0))
+    }
+
     /// Whether it turns over in the air, instead of pointing where it flies.
     pub(crate) fn spins(&self) -> bool {
         self.kind == DamageType::SLASHING
@@ -557,24 +570,28 @@ fn path_from(
 }
 
 impl Path {
-    /// After how many seconds it's at a body like this that stands here, if that's in its way.
-    /// It falls faster by `gravity` each second, in m/s.
-    pub(crate) fn meets(&self, there: &Position, build: Build, gravity: f64) -> Option<f64> {
+    /// After how many seconds something of this size is at a body like this that stands here, if
+    /// that's in its way. It falls faster by `gravity` each second, in m/s.
+    pub(crate) fn meets(
+        &self,
+        there: &Position,
+        build: Build,
+        gravity: f64,
+        size: f64,
+    ) -> Option<f64> {
         let [x, y, up] = self.start.offset_to(there);
         let [east, north, rise] = self.velocity.map(f64::from);
         let speed = east.hypot(north);
         let along = (x * east + y * north) / speed;
         let across = (x * north - y * east) / speed;
-        // TODO: Bolts of lightning and Corruption are bigger. We haven't checked whom those hit in the
-        // captures.
-        let reach = build.bump + RADIUS;
+        let reach = build.bump + size;
         // It can also start right at them.
         let is_ahead = along > 0.0 || x.hypot(y) <= reach;
         let time = along.max(0.0) / speed;
         let height = rise * time - gravity / 2.0 * time * time - up;
         let is_met = is_ahead
             && across.abs() <= reach
-            && (-RADIUS..=build.height + RADIUS).contains(&height)
+            && (-size..=build.height + size).contains(&height)
             && time <= self.lasts;
         is_met.then_some(time)
     }
@@ -696,7 +713,7 @@ mod tests {
         ] {
             let mut there = there;
             there.origin[0] += east;
-            let met = [&outer[0], &outer[1]].map(|it| it.meets(&there, HUMAN, 0.0).is_some());
+            let met = [&outer[0], &outer[1]].map(|it| it.meets(&there, HUMAN, 0.0, 0.1).is_some());
             assert_eq!(met, expected, "{east}");
         }
     }
@@ -711,13 +728,13 @@ mod tests {
             there.origin[0] += x;
             there.origin[1] += y;
             there.origin[2] += z;
-            left.meets(&there, HUMAN, 0.0)
+            left.meets(&there, HUMAN, 0.0, 0.1)
         };
         let time = at(-5.0, 5.0, 0.0).unwrap();
         let speed = f64::from(left.velocity[0]).hypot(left.velocity[1].into());
         let [x, y, _] = Position::HOLTBURG.offset_to(&left.start);
         assert!((time - (50_f64.sqrt() - x.hypot(y)) / speed).abs() < 0.0001);
-        // Someone reaches 0.48 m to each side, and the bolt 0.1.
+        // Someone reaches 0.48 m to each side, and something this big 0.1.
         assert!(at(-5.0 - 0.4, 5.0 - 0.4, 0.0).is_some());
         assert!(at(-5.0 - 0.42, 5.0 - 0.42, 0.0).is_none());
         // Above it, below it, behind it and too far away
@@ -735,8 +752,34 @@ mod tests {
         let mut there = here;
         there.origin[0] -= side;
         there.origin[1] += side;
-        assert!(arcs[1].meets(&there, HUMAN, GRAVITY).is_some());
-        assert!(arcs[1].meets(&there, HUMAN, 0.0).is_none());
+        assert!(arcs[1].meets(&there, HUMAN, GRAVITY, 0.1).is_some());
+        assert!(arcs[1].meets(&there, HUMAN, 0.0, 0.1).is_none());
+    }
+
+    /// See `Bolt::size` for the captures.
+    #[test]
+    fn larger_bolts_reach_farther() {
+        // How big it is, and how far beside its way and above and below it others can stand
+        for (class, size) in [(43344, 0.25), (1635, 0.15), (1499, 0.1), (1633, 0.05)] {
+            let [here, there] = north(10.0);
+            let ways = bolt(class).volley(spread(3), &here, HUMAN, &there, 1.835);
+            let meets = |beside: f64, up: f64| {
+                let mut there = there;
+                there.origin[0] = here.origin[0] - 5.0 - (beside / 2.0_f64.sqrt()) as f32;
+                there.origin[1] = here.origin[1] + 5.0 - (beside / 2.0_f64.sqrt()) as f32;
+                there.origin[2] = here.origin[2] + up as f32;
+                ways[1]
+                    .meets(&there, HUMAN, 0.0, bolt(class).size())
+                    .is_some()
+            };
+            // It flies at two thirds of their height, if they stand on the same ground.
+            let (reach, above) = (HUMAN.bump + size, HUMAN.height * MIDDLE + size);
+            let below = HUMAN.height * (1.0 - MIDDLE) + size;
+            for (side, up) in [(reach, 0.0), (-reach, 0.0), (0.0, above), (0.0, -below)] {
+                let at = |share: f64| meets(side * share, up * share);
+                assert_eq!([at(0.98), at(1.02)], [true, false], "{class} {side} {up}");
+            }
+        }
     }
 
     /// From a Training Shortbow
@@ -885,7 +928,7 @@ mod tests {
         let way = bolt(1499).path(&here, HUMAN, &here, 1.5);
         assert_eq!(way.start.offset_to(&here)[..2], [0.0; 2]);
         assert!(way.velocity[1] > 0.0, "{way:?}");
-        assert!(way.meets(&here, HUMAN, 0.0).is_some(), "{way:?}");
+        assert!(way.meets(&here, HUMAN, 0.0, 0.1).is_some(), "{way:?}");
     }
 
     /// At targets almost or exactly above and below: how far to the side and how much higher they

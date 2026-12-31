@@ -1594,9 +1594,10 @@ captures show best, with 92 and 142 requests to cast them, and III is what playe
   player reads a text for each. At level III, a bolt does 15 to 31 points of damage, and at VI 34 to 69, and 5%
   more, see [Damage rating](#damage-rating).
 - **Whom they hit:** the one in the middle hits the target. The outer ones hit the first monster in their way, or
-  player whom the caster can harm, as those of Corruption I do, see [Void Magic](#void-magic). So a target that
-  stands alone gets one bolt, and the others burst after 5 seconds. That's how it was in the captures too, unless
-  they hit a wall first.
+  player whom the caster can harm, as those of Corruption I do, see [Void Magic](#void-magic). How far they reach to
+  each side is their own size: 0.15 m for lightning, 0.1 for flame and shock waves, and less for smaller ones. So a
+  target that stands alone gets one bolt, and the others burst after 5 seconds. That's how it was in the captures
+  too, unless they hit a wall first.
 - **Casting:** they take the mana and the components of other spells of their level: 15 mana, a Copper Scarab and
   three tapers for III, and 30 mana, a Pyreal Scarab and four tapers for VI. They use them up more often than bolts
   do, and are a bit harder to cast. Volleys reach 15 m and blasts 30, and both 0.5 m more for each point of skill
@@ -1674,8 +1675,8 @@ with 8 points about every 5 seconds for 30 seconds, made stronger as for Corrosi
 16 captured casts, where often several targets were hit.
 
 - **The outer bolts** hit the first monster in their way, or player whom the caster can harm, at the
-  moment when they start. They fly through everyone else. The same target can also be hit twice, which only starts the time
-  over.
+  moment when they start. They reach 0.25 m to each side, their own size, as in the captures. They fly through
+  everyone else. The same target can also be hit twice, which only starts the time over.
 - **If there's nobody,** they burst after 5 seconds, however fast they are, as in the captures. As the server knows
   no walls, they fly through those until then. All of them are as fast as the first, which is slow if its target is near.
 

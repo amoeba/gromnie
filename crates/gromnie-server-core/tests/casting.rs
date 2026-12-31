@@ -8223,7 +8223,8 @@ async fn corruption_curses_whoever_is_in_the_way_of_each_bolt() {
     };
     let monsters = [
         at(0, "Ahead", 0.0, 12.0),
-        at(1, "Left", -6.0, 6.0),
+        // 0.61 m beside the way of the bolt, which grazes this one, as it's 0.25 m wide to each side.
+        at(1, "Left", -6.43, 5.57),
         // The first one stops the bolt.
         at(2, "Behind Left", -12.0, 12.0),
         at(3, "Right", 7.2, 7.0),
