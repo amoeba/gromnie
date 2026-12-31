@@ -59,6 +59,11 @@ cell. Spells that last also use `LoginPlayerDescription`.
 Spells on armor and those that harm items also use `ItemAppraise` and `ItemSetAppraiseInfo`.
 Recalling with a spell also uses the messages of Recall commands.
 Summoning a portal also uses `ItemCreateObject` and `ItemDeleteObject`.
+Summoning a pet with an essence uses `InventoryUseEvent`, `QualitiesUpdateInt` for the charges, `ItemCreateObject`, `ItemDeleteObject`,
+`MagicUpdateEnchantment` for the cooldown and `ItemUseDone`, and `CommunicationWeenieError`, `CommunicationWeenieErrorWithString`,
+`CommunicationTransientString` and `CommunicationTextboxString` when that doesn't work.
+Players examine pets with `ItemAppraise` and `ItemSetAppraiseInfo`, and select them with `CombatQueryHealth` and
+`CombatQueryHealthResponse`, as with monsters.
 Bows, crossbows, atlatls and thrown weapons also use the messages of Wearing and holding items, those of Fighting monsters in melee
 apart from `CombatTargetedMeleeAttack`, `MovementSetObjectMovement`, `InventoryPickupEvent`,
 `CommunicationWeenieError`, `EffectsSoundEvent` and `EffectsPlayScriptType`, and those of

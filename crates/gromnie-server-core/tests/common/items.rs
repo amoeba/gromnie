@@ -33,6 +33,8 @@ use asheron_rs::messages::s2c::{
 use asheron_rs::readers::ACDataType;
 use asheron_rs::types::{MovementData, ObjectId};
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::items::definitions::by_class;
+use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::own::{Own, Values};
 use gromnie_server_core::items::{GiveItem, Move, NewItem, Stack};
 use gromnie_server_core::npc_emotes::EmoteRecord;
@@ -146,6 +148,19 @@ impl Test {
 
     pub async fn give(&self, class: u32, amount: u32) -> u32 {
         self.give_to("Ari", class, amount).await
+    }
+
+    /// Take this many charges out of one of Ari's essences.
+    pub async fn take_charges(&self, essence: u32, count: usize) {
+        let store = &self.store.inner;
+        for _ in 0..count {
+            let items = store.list_items(self.ari).await.unwrap();
+            let classes: Vec<u32> = items.iter().map(|it| it.class).collect();
+            let known = by_class(store.item_definitions(&classes).await.unwrap());
+            let used = Inventory::new(items, &known).0.use_charge(essence).unwrap();
+            let stored = store.make_deal(self.ari, &used.deal).await.unwrap();
+            assert!(stored.is_some());
+        }
     }
 
     /// Ari has these instead of everything else. Returns their IDs.

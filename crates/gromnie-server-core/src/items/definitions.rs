@@ -671,7 +671,7 @@ pub(crate) const GIRTH_APPEARANCE: u32 = 42409;
 pub(crate) const COOKING_POT: u32 = 4759;
 /// What summons a Mud Golem, and the class of that.
 pub(crate) const MUD_GOLEM_ESSENCE: u32 = 48886;
-const MUD_GOLEM_PET: u32 = 48887;
+pub const MUD_GOLEM_PET: u32 = 48887;
 /// What else Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
 pub(crate) const PEPPERMINT_STICK: u32 = 13222;
@@ -4400,7 +4400,6 @@ pub(crate) fn temporary() -> Vec<Definition> {
         },
         // The same in all captures: 68 messages about it, and 35 examinations. Only the class of the
         // pet is from ACE World.
-        // TODO: It can't be used yet.
         Definition {
             kind: ItemType::MISC.bits(),
             behavior: (ObjectDescriptionFlag::INSCRIBABLE | ObjectDescriptionFlag::ATTACKABLE)

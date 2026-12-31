@@ -251,6 +251,10 @@ impl Presence {
         if let Some((monster, health)) = state.monsters.in_sight(here, seen, target) {
             return Some(Examined::Monster(monster, health));
         }
+        if let Some(pet) = state.pets.in_sight(here, &self.seen_pets, target) {
+            // Nothing hurts them yet.
+            return Some(Examined::Monster(pet.clone(), pet.max_health));
+        }
         if let Some(corpse) = self.corpse_in_sight(&state, here, target) {
             return Some(Examined::Corpse(corpse));
         }

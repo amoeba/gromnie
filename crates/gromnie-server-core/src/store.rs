@@ -732,7 +732,8 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>>;
 
-    /// All monsters, in the order of their IDs.
+    /// All monsters, in the order of their IDs, and pets, which all have the ID 0, in the order of
+    /// their classes.
     fn monsters(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<MonsterRecord>, StoreError>> + Send + '_>>;
@@ -1171,7 +1172,8 @@ impl MemoryStore {
 
     /// Have these monsters. Without this, there are none.
     pub fn with_monsters(mut self, mut monsters: Vec<MonsterRecord>) -> Self {
-        monsters.sort_by_key(|monster| monster.id);
+        // Pets all have the ID 0.
+        monsters.sort_by_key(|monster| (monster.id, monster.class));
         self.monsters = Arc::new(monsters);
         self
     }

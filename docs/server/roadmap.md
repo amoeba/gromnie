@@ -145,7 +145,7 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   Weapons (Light Crossbow, Spine Glaive, War Axe), armor and clothes (Studded Leather Girth, Chainmail
   Leggings and Breastplate, Steel Toed Boots, Cloth Gloves, Shoes, Doublet): done as well, and the plain Staff
   with the first PR of phase 7.
-- **Leaves out:** spells, gems on items, jewelry's use, summoning essences (they'd need pets), tableware.
+- **Leaves out:** spells, gems on items, jewelry's use, summoning essences (only vendors and new characters have them), tableware.
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
   is our own fit, and marked as that. The number of items is the captured one. Each class is as likely as in
@@ -215,7 +215,7 @@ which was too long for D1 once before. That's one more reason for a dozen classe
 | --- | --- |
 | Rare items | One in 2,500 kills of monsters above one's level (A, W), and about 290 items, many with effects of their own. Hardly anyone here would ever see one |
 | Tiers 7 and 8, with item sets, ratings and epic cantrips | For levels 150 and 180. T doesn't have them, so all numbers would be ACE's |
-| Aetheria, cloaks, summoning essences | Each is a mechanic of its own. Loot is only where they came from |
+| Aetheria, cloaks, and summoning essences as loot | Each is a mechanic of its own. Loot is only where they came from. Players get their essences from vendors, or start with one |
 | Armor of societies, slag for Olthoi players, casinos | They need societies, more play for Olthoi, or gambling |
 | "Quality" of a treasure type | Nobody knows exactly what it did |
 | Loot lying around | Retail took it away itself (W) |

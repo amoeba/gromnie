@@ -195,6 +195,9 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Time to answer a question of an NPC with yes or no | 10 seconds: 5 of 5 that nobody answered, and none of 2,625 was answered after 10.04. Then the player reads "You waited too long to answer the question!", and the NPC goes on as after a no | 30 seconds | `WorldObjects/Managers/ConfirmationManager.cs`, `confirmationTimeout` | #713 |
 | Showing an item to an NPC that waits for the player's answer | Refused, as it's busy, 344 times. 13 times, nothing came back | The NPC isn't busy once it has asked | `WorldObjects/Managers/EmoteManager.cs`, `Enqueue` | #713 |
 | Room that players arrive in through the Asuger Temple Portal | 0x010B0101 at first, as ACE World has it, and 0x010B0199 up to a second later: 4 of 4. The place is only in the second one | 0x010B0199 at once, and so do we: with the first one alone, the client's screen stays black | `WorldObjects/WorldObject.cs`, `AdjustDungeonCells` | #722 |
+| Using an essence while the pet is still there and the cooldown is over | The pet is gone at once, and the cooldown starts again. It costs no charge, and players read nothing: 7 of 7 times | Refuses, with "(name) is already active" on the screen | `WorldObjects/PetDevice.cs`, `CheckUseRequirements`; `WorldObjects/Pet.cs`, `HandleCurrentActivePet` | #737 |
+| A pet whose owner teleports or logs off | Others see both vanish in the same moment, 22 times. Only pets whose time ran out during the owner's effect went before, 9 times | Nothing takes it away when its owner teleports, so it stays until its time is over | `WorldObjects/Pet.cs`; `WorldObjects/Player_Location.cs`, `Teleport` | #737 |
+| Where a pet appears | 3.0 m straight ahead of its owner, whatever its size: 2.94 to 3.03 m for 98% of 723 uses | As far as the radii of both and 2 m | `WorldObjects/Pet.cs`, `Init` | #737 |
 
 ## ACE World
 
@@ -249,6 +252,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | When Monty the Munificent turns to someone who shows him notes | Only once he has taken them, never while he counts and asks, in 43 trades. The tokens come when he looks at the player | Before he counts them and asks. The tokens come at once | #713 |
 | What Monty the Munificent says when he's used | Two lines at once, 5 of 5 times | A second between them, and "Best of luck to you." after another | #713 |
 | Where Monty the Munificent stands | At 93.4444 to the north in his cell | At 93.0 | #713 |
+| Vitals of the golem from the Mud Golem Essence | 135 health, 210 stamina and 160 mana, whenever one was examined | 55, 110 and 60 | #737 |
 
 ## Less certain
 

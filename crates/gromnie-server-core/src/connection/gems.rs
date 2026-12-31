@@ -58,10 +58,7 @@ impl Connection {
         let Some(number) = definition.casts() else {
             return Ok(None);
         };
-        let presence = self.presence.as_ref();
-        if presence.is_some_and(|it| is_olthoi(it.heritage())) {
-            let mut outputs = self.build_status("Olthoi can't interact with that!");
-            outputs.extend(self.build_use_done(WeenieError::None));
+        if let Some(outputs) = self.refuse_olthoi() {
             return Ok(Some(outputs));
         }
         if self.is_traded(id) {
@@ -215,6 +212,17 @@ impl Connection {
         }
         outputs.extend(self.drain_mailbox());
         outputs
+    }
+
+    /// What the client is told if the character is an Olthoi, who can't use such items.
+    pub(super) fn refuse_olthoi(&mut self) -> Option<Vec<Vec<u8>>> {
+        let presence = self.presence.as_ref()?;
+        if !is_olthoi(presence.heritage()) {
+            return None;
+        }
+        let mut outputs = self.build_status("Olthoi can't interact with that!");
+        outputs.extend(self.build_use_done(WeenieError::None));
+        Some(outputs)
     }
 
     /// What the client is told if the character has to wait before they can use such an item

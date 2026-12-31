@@ -15,8 +15,6 @@ use common::items::*;
 use common::looks::{CHOICE, create, object, tables};
 use common::vendors::*;
 use common::*;
-use gromnie_server_core::items::definitions::by_class;
-use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::looks::clothing::{Clothing, Color, Dye};
 use gromnie_server_core::looks::tables::{Changes, Tables};
 use gromnie_server_core::npcs::{NpcRecord, temporary};
@@ -65,18 +63,6 @@ fn looks() -> Tables {
     let mut tables = tables();
     tables.clothing.insert(ESSENCE_LOOK, look);
     tables
-}
-
-/// Take this many charges out of one of Ari's essences.
-async fn take_charges(test: &Test, essence: u32, charges: usize) {
-    let store = &test.store.inner;
-    let known = by_class(store.item_definitions(&[ESSENCE]).await.unwrap());
-    for _ in 0..charges {
-        let items = store.list_items(test.ari).await.unwrap();
-        let used = Inventory::new(items, &known).0.use_once(essence).unwrap();
-        let stored = store.make_deal(test.ari, &used.deal).await.unwrap();
-        assert!(stored.is_some());
-    }
 }
 
 /// All of it is from the captures, where it was the same in all 68 messages about such essences.
@@ -182,7 +168,7 @@ async fn examining_an_essence_shows_its_charges_and_the_skill() {
 async fn a_used_essence_is_worth_as_much_as_a_new_one() {
     let test = customer(vec![asenala()]).await;
     let essence = test.give(ESSENCE, 1).await;
-    take_charges(&test, essence, 45).await;
+    test.take_charges(essence, 45).await;
     let mut ari = test.play().await;
     let seen = examine(&mut ari, essence).await;
     assert_eq!(seen.ints[&(PropertyInt::Structure as u32)], 5);

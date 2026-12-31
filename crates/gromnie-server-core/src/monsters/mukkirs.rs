@@ -124,6 +124,7 @@ pub(super) fn monsters() -> Vec<MonsterRecord> {
         palette: 0x0400_1EE3,
         translucency: 0.0,
         textures: Vec::new(),
+        models: Vec::new(),
         cell: 0xACB5_0027,
         x: 98.7595,
         y: 165.868,

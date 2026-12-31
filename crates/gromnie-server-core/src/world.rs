@@ -87,6 +87,7 @@ mod npcs;
 mod oaths;
 mod passing_up;
 pub(crate) mod permits;
+mod pets;
 pub(crate) mod player_corpses;
 pub(crate) mod player_deaths;
 mod portals;
@@ -331,6 +332,8 @@ pub(crate) enum Sighting {
     MonsterAppeared(Arc<Monster>, chases::Bearing),
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
+    /// The second is its owner.
+    PetAppeared(Arc<Monster>, u32),
     FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy, hooks::Hung),
     /// Something else hangs on this hook now, or nothing.
     HookChanged(Arc<Fixture>, homes::Tenancy, hooks::Hung),
@@ -400,6 +403,7 @@ struct State {
     flights: flights::Flights,
     corpses: corpses::Corpses,
     gateways: gateways::Gateways,
+    pets: pets::Pets,
     /// The players who died and haven't left their corpse yet, by character.
     deaths: HashMap<u32, player_deaths::Death>,
     opened: containers::Opened,
@@ -609,6 +613,7 @@ impl Default for World {
                 flights: flights::Flights::default(),
                 corpses: corpses::Corpses::default(),
                 gateways: gateways::Gateways::default(),
+                pets: pets::Pets::default(),
                 deaths: HashMap::new(),
                 opened: containers::Opened::default(),
                 doors: fixtures::Doors::default(),
@@ -695,6 +700,7 @@ impl World {
         state.close_deserted(now);
         state.go_on_with_corpses(now);
         state.go_on_with_gateways(now);
+        state.go_on_with_pets(now);
         state.go_on_with_monsters(now);
         state.go_on_with_services(now);
         state.turn_vendors_back(now);
@@ -990,6 +996,7 @@ impl World {
             seen_monsters_held: BTreeMap::new(),
             seen_corpses: BTreeMap::new(),
             seen_gateways: BTreeMap::new(),
+            seen_pets: BTreeMap::new(),
             contents: None,
             seen_gestures: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
@@ -1166,6 +1173,7 @@ impl State {
     fn leave(&mut self, now: f64, character: u32) {
         self.end_trade(character);
         self.lose_services(now, character);
+        self.lose_pets(character);
         let session = self.sessions.get(&character);
         if session.is_some_and(|it| it.leaves_at.is_some()) {
             // As in ACE, the time that it took to log off counts as played. So spells go on, and
@@ -1228,6 +1236,8 @@ pub(crate) struct Presence {
     seen_corpses: BTreeMap<u32, Shown>,
     /// The same for summoned portals.
     seen_gateways: BTreeMap<u32, Shown>,
+    /// The same for pets.
+    seen_pets: BTreeMap<u32, Shown>,
     /// What's in the container that the player looks into.
     contents: Option<containers::Contents>,
     /// How many swings and gestures of each monster the client was told about, since the player
@@ -1751,6 +1761,10 @@ impl Presence {
         sightings.extend(state.corpses.look(&viewer, &mut self.seen_corpses));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         sightings.extend(state.gateways.look(&viewer, &mut self.seen_gateways));
+        // After the players, as pets leave with their owners.
+        let vanishes = |id| self.seen.get(&id).is_some_and(|it| it.gone_at.is_some());
+        let pets = &mut self.seen_pets;
+        sightings.extend(state.pets.look(&viewer, pets, vanishes));
         let fixtures = &self.world.fixtures;
         sightings.extend(fixtures.look(&viewer, &state, &mut self.seen_fixtures, &mut self.pace));
         sightings
@@ -1910,6 +1924,7 @@ mod tests {
             Sighting::MonsterAppeared(monster, _) => format!("monster {}", monster.id),
             Sighting::CorpseAppeared(corpse) => format!("corpse {}", corpse.id),
             Sighting::PortalAppeared(portal) => format!("portal {}", portal.id),
+            Sighting::PetAppeared(pet, _) => format!("pet {}", pet.id),
             Sighting::FixtureAppeared(fixture, ..) => format!("fixture {}", fixture.id),
             Sighting::DoorMoved(id, _) => format!("door {id}"),
             Sighting::LockTurned(id, _) => format!("lock {id}"),

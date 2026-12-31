@@ -227,7 +227,19 @@ impl World {
         }
         let mut problems = Vec::new();
         let mut monsters = BTreeMap::new();
-        let records = store.monsters().await?;
+        let (pets, records): (Vec<_>, Vec<_>) = store
+            .monsters()
+            .await?
+            .into_iter()
+            .partition(|it| it.id == 0);
+        let mut kinds = HashMap::new();
+        for record in pets {
+            let class = record.class;
+            match record.pet() {
+                Some(pet) => drop(kinds.insert(class, Arc::new(pet))),
+                None => problems.push(format!("UNUSABLE_PET {class}")),
+            }
+        }
         let items = records.iter().flat_map(|record| {
             let drops = record.drops.iter().map(|drop| drop.item);
             let parts = [&record.mundane, &record.plain, &record.magic];
@@ -302,6 +314,7 @@ impl World {
         }
         let mut state = self.lock();
         state.monsters = Monsters(monsters);
+        state.pets.set_kinds(kinds);
         // If this failed before, there can be players already.
         for session in state.sessions.values_mut() {
             session.tell_about_players();
@@ -328,6 +341,14 @@ impl Presence {
         session.watched = None;
         let here = *session.body.position();
         if self.npc_in_sight(&here, target).is_some() {
+            return Some(1.0);
+        }
+        if state
+            .pets
+            .in_sight(&here, &self.seen_pets, target)
+            .is_some()
+        {
+            // Nothing hurts them yet.
             return Some(1.0);
         }
         let monster = state.monsters.in_sight(&here, &self.seen_monsters, target);

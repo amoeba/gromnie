@@ -7,7 +7,7 @@
 use asheron_rs::enums::{GameEvent, ObjectDescriptionFlag, PhysicsState, RadarBehavior, Usable};
 use asheron_rs::gameevents::CombatQueryHealthResponse;
 use asheron_rs::messages::s2c::ItemCreateObject;
-use asheron_rs::types::{ObjDesc, ObjectId, Subpalette, TextureMapChange};
+use asheron_rs::types::{AnimPartChange, ObjDesc, ObjectId, Subpalette, TextureMapChange};
 
 use super::Connection;
 use super::npcs::{Creature, TRANSLUCENCY, describe_creature};
@@ -24,9 +24,16 @@ pub(super) fn looks(monster: &Monster) -> ObjDesc {
         new_tex_id: without_type(texture.new),
     });
     let changes: Vec<_> = changes.collect();
+    let models = monster.models.iter().map(|it| AnimPartChange {
+        part_index: it.part,
+        part_id: without_type(it.model),
+    });
+    let models: Vec<_> = models.collect();
     let plain = ObjDesc {
         texture_count: changes.len() as u8, // `MAX_TEXTURES` fits.
+        model_count: models.len() as u8,    // So does `MAX_MODELS`.
         tm_changes: changes,
+        ap_changes: models,
         ..plain_description()
     };
     let Some([base_palette, palette]) = monster.colors else {
@@ -49,7 +56,7 @@ pub(super) fn looks(monster: &Monster) -> ObjDesc {
 
 /// Unlike retail, this leaves out how it moves. In a fight, the client sees that with its
 /// next swing.
-fn describe(monster: &Monster, sequences: &Sequences) -> ItemCreateObject {
+pub(super) fn describe(monster: &Monster, sequences: &Sequences) -> ItemCreateObject {
     let mut object = describe_creature(Creature {
         id: monster.id,
         class: monster.class,

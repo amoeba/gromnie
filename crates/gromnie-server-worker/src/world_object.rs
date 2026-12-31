@@ -147,7 +147,7 @@ async fn open_store(env: &Env) -> std::result::Result<Arc<dyn Store>, StoreError
         console_log!("gromnie-server: D1 bindings absent; using in-memory store");
         let store = MemoryStore::new()
             .with_npcs(npcs::temporary().to_vec())
-            .with_monsters(monsters::all())
+            .with_monsters([monsters::all(), monsters::pets()].concat())
             .with_portals([&portals::temporary()[..], &portals::unplaced()].concat())
             .with_fixtures(fixtures::temporary())
             .with_placements(placements::temporary().to_vec());

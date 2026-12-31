@@ -200,6 +200,8 @@ pub struct FlakyStore {
     pub failing_books: AtomicBool,
     /// Whether the quests of all items are missing.
     pub without_quests: AtomicBool,
+    /// The skill that items which need one need instead
+    pub use_skill: Mutex<Option<u32>>,
     /// Only for handing items to NPCs.
     pub failing_hand_ins: AtomicBool,
     /// Only for counting kills.
@@ -593,6 +595,7 @@ impl Store for FlakyStore {
     }
 
     fn item_definitions<'a>(&'a self, classes: &'a [u32]) -> StoreFuture<'a, Vec<Definition>> {
+        let other_skill = *self.use_skill.lock().unwrap();
         let missing = self.missing_definitions.lock().unwrap().clone();
         let found = self.unless_failing(self.inner.item_definitions(classes));
         Box::pin(async move {
@@ -600,6 +603,10 @@ impl Store for FlakyStore {
             found.retain(|definition| !missing.contains(&definition.class));
             if self.without_quests.load(Ordering::Relaxed) {
                 found.iter_mut().for_each(|it| it.quest_wait = None);
+            }
+            if let Some(skill) = other_skill {
+                let skills = found.iter_mut().filter_map(|it| it.use_skill.as_mut());
+                skills.for_each(|it| *it = skill);
             }
             Ok(found)
         })

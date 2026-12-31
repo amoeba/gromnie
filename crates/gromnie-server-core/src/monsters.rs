@@ -1,25 +1,27 @@
 //! Monsters: what they're like, and where they stand.
 //!
-//! They're in the world database, as two tables like those of NPCs:
-//! `monster_definitions` and `monster_placements`. How they attack is in a third one,
-//! `monster_attacks`, what protects each part of their bodies in `monster_parts`, which
-//! spells they cast in `monster_spells`, the trophies and other fixed items in their corpses in
-//! `monster_drops`, and the random treasure there in `treasure_types`, `treasure_chances` and
-//! `treasure_items` (see `treasure`), what they hold in `monster_holds`, which textures they have instead of
-//! their setup's in `monster_textures`, what they do while they're calm in
-//! `monster_idles`, and which quests count how many of them someone killed in
-//! `monster_quests`. Where those in dungeons can go is in `monster_floors`. The server
-//! reads them once, so changes need a restart. What happens
-//! to a monster is only in memory: see `world::monsters`.
+//! They're in the world database, as two tables like those of NPCs: `monster_definitions` and
+//! `monster_placements`. How they attack is in a third one, `monster_attacks`, what protects
+//! each part of their bodies in `monster_parts`, which spells they cast in `monster_spells`,
+//! the trophies and other fixed items in their corpses in `monster_drops`, and the random
+//! treasure there in `treasure_types`, `treasure_chances` and `treasure_items` (see
+//! `treasure`), what they hold in `monster_holds`, which textures and body parts they have
+//! instead of their setup's in `monster_textures` and `monster_models`, what they do while
+//! they're calm in `monster_idles`, and which quests count how many of them someone killed in
+//! `monster_quests`. Where those in dungeons can go is in `monster_floors`. The server reads
+//! them once, so changes need a restart. What happens to a monster is only in memory: see
+//! `world::monsters`.
 //!
-//! TODO: How they look is one setup in one color: many of retail's also had other body
-//! parts. What they can hold is only a bow with arrows.
+//! The pets that players summon are of the same kind, but have no placement: see `world::pets`.
+//!
+//! TODO: How they look is one setup in one color. What they can hold is only a bow with arrows.
 
 mod bodies;
 mod cave_of_alabree;
 mod floors;
 mod hollow_minions;
 mod mukkirs;
+mod pets;
 mod sludge_lord;
 
 use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
@@ -37,14 +39,18 @@ use crate::items::definitions::{
 };
 use crate::items::own::{Own, Values};
 use crate::movement::{Position, run_rate};
+use crate::name;
+pub use crate::npc_looks::PartRecord as ModelRecord;
 use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
     is_readable, table, table_name,
 };
+use crate::towns::StartingTown;
 use crate::treasure::{self, AllDetails, Amounts, Treasure, TreasureRecord};
 use crate::world::chases::{STROLL_SPACE, WALKING_RANGE};
 pub(crate) use floors::Floor;
 pub use floors::TileRecord;
+pub use pets::pets;
 
 /// The most health that a monster can have. In the captures from WintersEbb, it's
 /// far less than this.
@@ -79,6 +85,8 @@ const MAX_DROPS: usize = 32;
 const MAX_HELD: usize = 2;
 /// How many textures it can have. Clients are told the number in one byte.
 const MAX_TEXTURES: usize = 255;
+/// The same for the body parts that its setup doesn't have
+const MAX_MODELS: usize = 255;
 /// How many quests can count it.
 const MAX_QUESTS: usize = 8;
 /// How many things it can do while it's calm.
@@ -108,7 +116,7 @@ const GESTURES: [Command; 5] = [
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct MonsterRecord {
     /// The object's ID, which clients name it by. It's one of those for NPCs, but
-    /// no NPC can have the same.
+    /// no NPC can have the same. 0 for a pet, which has no place either until someone summons it.
     pub id: u32,
     /// Which definition it has.
     pub class: u32,
@@ -229,6 +237,9 @@ pub struct MonsterRecord {
     pub translucency: f32,
     /// In the order of the parts, and then of the old textures.
     pub textures: Vec<TextureRecord>,
+    /// The body parts that its setup doesn't have, in the order of their numbers. The models are
+    /// without the 0x01000000 that they start with.
+    pub models: Vec<ModelRecord>,
     /// The landblock in the upper half, and the cell in the lower one.
     pub cell: u32,
     /// In meters from the landblock's southwest corner.
@@ -655,12 +666,43 @@ pub(crate) struct Monster {
     pub(crate) colors: Option<[u32; 2]>,
     pub(crate) translucency: f32,
     pub(crate) textures: Vec<TextureRecord>,
+    pub(crate) models: Vec<ModelRecord>,
     pub(crate) position: Position,
     /// The floor that it can walk on, if it's in a dungeon.
     pub(crate) floor: Option<Floor>,
 }
 
+/// What a pet is called, as in the captures.
+pub(crate) fn pet_name(owner: &str, kind: &str) -> String {
+    format!("{owner}'s {kind}")
+}
+
 impl MonsterRecord {
+    /// The kind of a pet, which gets its ID and its place when someone summons one. The name of
+    /// its owner comes before its own then, so that has to be shorter than for others.
+    pub(crate) fn pet(self) -> Option<Monster> {
+        let longest = pet_name(&"a".repeat(name::MAX_LENGTH), &self.name);
+        if longest.len() > MAX_NAME_LENGTH {
+            return None;
+        }
+        let Position { cell, origin, .. } = StartingTown::Holtburg.position();
+        let [x, y, z] = origin;
+        let somewhere = Self {
+            id: FIRST_NPC_ID,
+            cell,
+            x,
+            y,
+            z,
+            qw: 1.0,
+            qz: 0.0,
+            respawn: 1,
+            home_radius: 0.0,
+            floor: 0,
+            ..self
+        };
+        somewhere.monster()
+    }
+
     /// `None` if clients couldn't be told about it, or it couldn't live.
     pub(crate) fn monster(self) -> Option<Monster> {
         let origin = [self.x, self.y, self.z];
@@ -720,6 +762,7 @@ impl MonsterRecord {
             && self.spells.len() <= MAX_SPELLS
             && self.spells.iter().all(KnownSpellRecord::fits)
             && self.textures.len() <= MAX_TEXTURES
+            && self.models.len() <= MAX_MODELS
             && (0.0..=MAX_HEIGHT).contains(&self.height)
             && self.drops.len() <= MAX_DROPS
             && self.holds.len() <= MAX_HELD
@@ -817,6 +860,7 @@ impl MonsterRecord {
             colors: (!colors.contains(&0)).then_some(colors),
             translucency: self.translucency,
             textures: self.textures,
+            models: self.models,
             position,
             floor,
         })
@@ -1045,6 +1089,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         palette: 0x0400_0F71,
         translucency: 0.0,
         textures: Vec::new(),
+        models: Vec::new(),
         cell: 0xA8B5_0034,
         x: 150.0,
         y: 84.0,
@@ -1282,6 +1327,7 @@ pub fn temporary() -> [MonsterRecord; 6] {
         holds: Vec::new(),
         quests: Vec::new(),
         textures: Vec::new(),
+        models: Vec::new(),
         icon: 0x2C41,
         setup: 0x0200_05A2,
         motions: 0x0900_012C,
@@ -1668,6 +1714,13 @@ const TEXTURE_COLUMNS: [(&str, Column); 4] = [
     ("new", Column::Number(0, 0xFF_FFFF)),
 ];
 
+/// The columns of `monster_models`, apart from `temporary`.
+const MODEL_COLUMNS: [(&str, Column); 3] = [
+    ("class", CLASS),
+    ("part", Column::Number(0, 0xFF)),
+    ("model", Column::Number(0, 0xFF_FFFF)),
+];
+
 /// The columns of `monster_drops`, apart from `temporary`.
 const DROP_COLUMNS: [(&str, Column); 6] = [
     ("class", CLASS),
@@ -1702,9 +1755,11 @@ const QUEST_COLUMNS: [(&str, Column); 3] = [
 /// database, or `None` for D1.
 pub(crate) fn schema(prefix: Option<&str>) -> String {
     let placed = all();
+    let pets = pets();
     // Several can be of the same class, and on the same floor.
     let mut classes = BTreeSet::new();
-    let monsters = placed.iter().filter(|it| classes.insert(it.class));
+    let monsters = placed.iter().chain(&pets);
+    let monsters = monsters.filter(|it| classes.insert(it.class));
     let monsters: Vec<&MonsterRecord> = monsters.collect();
     let mut numbers = BTreeSet::new();
     let floors = placed.iter().filter(|it| numbers.insert(it.floor));
@@ -1848,6 +1903,16 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         3,
         &textures.collect::<Vec<_>>(),
     );
+    let models = monsters.iter().flat_map(|monster| {
+        let row = |it: &ModelRecord| format!("{}, {}, {}", monster.class, it.part, it.model);
+        monster.models.iter().map(row)
+    });
+    let models = table(
+        &table_name(prefix, "monster_models"),
+        &MODEL_COLUMNS,
+        2,
+        &models.collect::<Vec<_>>(),
+    );
     let drops = monsters.iter().flat_map(|monster| {
         let row = |drop: &DropRecord| {
             let DropRecord {
@@ -1930,12 +1995,12 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     );
     let treasure = treasure::schema(prefix);
     format!(
-        "{definitions} {placements} {attacks} {parts} {spells} {textures} {drops} {idles} {holds} {floors} {quests} {treasure}"
+        "{definitions} {placements} {attacks} {parts} {spells} {textures} {models} {drops} {idles} {holds} {floors} {quests} {treasure}"
     )
 }
 
 /// Selects `monster`: a `MonsterRecord` as JSON. Leaves out placements of a class
-/// that has no definition.
+/// that has no definition. The pets that essences summon are there too, without a place.
 pub fn list(prefix: Option<&str>) -> String {
     let [
         definitions,
@@ -1944,12 +2009,14 @@ pub fn list(prefix: Option<&str>) -> String {
         parts,
         spells,
         textures,
+        models,
         drops,
         idles,
         holds,
         floors,
         quests,
         known_quests,
+        items,
     ] = [
         "monster_definitions",
         "monster_placements",
@@ -1957,15 +2024,28 @@ pub fn list(prefix: Option<&str>) -> String {
         "monster_parts",
         "monster_spells",
         "monster_textures",
+        "monster_models",
         "monster_drops",
         "monster_idles",
         "monster_holds",
         "monster_floors",
         "monster_quests",
         "quest_definitions",
+        "item_definitions",
     ]
     .map(|name| table_name(prefix, name));
     let of_placement = placement_columns();
+    let names = of_placement.iter().map(|(name, _)| *name);
+    let names = names.collect::<Vec<_>>().join(", ");
+    // Only the class isn't 0.
+    let of_pet = of_placement.iter().map(|(name, _)| match *name {
+        "class" => "pet",
+        _ => "0",
+    });
+    let of_pet = of_pet.collect::<Vec<_>>().join(", ");
+    let placements = format!(
+        "(SELECT {names} FROM {placements} UNION ALL SELECT DISTINCT {of_pet} FROM {items} WHERE pet IS NOT NULL)"
+    );
     let of_placement = of_placement.iter().map(|(name, _)| ("p", *name));
     let of_definition = DEFINITIONS[1..].iter().map(|(name, _)| ("d", *name));
     let fields = of_placement
@@ -1988,6 +2068,7 @@ pub fn list(prefix: Option<&str>) -> String {
     let parts = list(&parts, &PART_COLUMNS, "part");
     let spells = list(&spells, &SPELL_COLUMNS, "spell");
     let textures = list(&textures, &TEXTURE_COLUMNS, "part, old");
+    let models = list(&models, &MODEL_COLUMNS, "part");
     let drops = list(&drops, &DROP_COLUMNS, "item");
     let idles = list(&idles, &IDLE_COLUMNS, "number");
     let holds = list(&holds, &HOLD_COLUMNS, "item");
@@ -1999,6 +2080,7 @@ pub fn list(prefix: Option<&str>) -> String {
         ("parts", parts),
         ("spells", spells),
         ("textures", textures),
+        ("models", models),
         ("drops", drops),
         ("idles", idles),
         ("holds", holds),
@@ -2014,7 +2096,7 @@ pub fn list(prefix: Option<&str>) -> String {
     let lists = lists.map(|(name, rows)| format!("'{name}', {rows}"));
     let monster = json_object(&fields.chain(lists).collect::<Vec<_>>());
     format!(
-        "SELECT {monster} AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id"
+        "SELECT {monster} AS monster FROM {placements} p JOIN {definitions} d ON d.class = p.class ORDER BY p.id, p.class"
     )
 }
 
@@ -2208,6 +2290,20 @@ mod tests {
         assert_eq!(round(chicken), [1.36, 3.36, 1.24]);
     }
 
+    /// Together they can't be longer than other names either.
+    #[test]
+    fn the_name_of_a_pet_leaves_room_for_that_of_its_owner() {
+        let [golem] = pets().try_into().unwrap();
+        let named = |length| MonsterRecord {
+            name: "a".repeat(length),
+            ..golem.clone()
+        };
+        let whole = |length| format!("{}'s {}", "o".repeat(name::MAX_LENGTH), "a".repeat(length));
+        assert_eq!(whole(29).len(), MAX_NAME_LENGTH);
+        assert!(named(29).pet().is_some());
+        assert_eq!(named(30).pet(), None);
+    }
+
     #[test]
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
         let [drudge, _, good, _, child, _] = temporary();
@@ -2217,7 +2313,7 @@ mod tests {
             ..good
         };
         assert!(good.clone().monster().is_some());
-        let changes: [fn(&mut MonsterRecord); 69] = [
+        let changes: [fn(&mut MonsterRecord); 70] = [
             |monster| monster.id = 0x5000_0001, // A player's
             |monster| monster.id = 0x7F00_0000, // For what vendors sell
             |monster| monster.id = 0x8000_0000, // An item's
@@ -2266,6 +2362,7 @@ mod tests {
             |monster| monster.spells[0].lasts = f32::INFINITY,
             |monster| monster.spells = vec![monster.spells[0].clone(); MAX_SPELLS + 1],
             |monster| monster.textures = vec![monster.textures[0].clone(); MAX_TEXTURES + 1],
+            |monster| monster.models = vec![ModelRecord { part: 0, model: 1 }; MAX_MODELS + 1],
             |monster| monster.drops[0].least = 0,
             |monster| monster.drops[0].least = monster.drops[0].most + 1,
             |monster| monster.drops[0].most = 0x1_0000, // More than a stack can have

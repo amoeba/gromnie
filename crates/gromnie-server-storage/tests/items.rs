@@ -29,6 +29,7 @@ const FOCI_OF_STRIFE: u32 = 15271;
 const GUIDE: u32 = 29328;
 const LETTER: u32 = 30492;
 const DAGGER: u32 = 314;
+const ESSENCE: u32 = 48886;
 const BUCKLER: u32 = 44;
 const SHIRT: u32 = 130;
 const KIT: u32 = 628;
@@ -483,7 +484,7 @@ async fn the_database_refuses_definitions_that_cannot_be() {
 }
 
 async fn inventory(store: &dyn Store, owner: u32) -> Inventory {
-    let classes = [&ALL[..], &[365, 4709, BUCKLER]].concat();
+    let classes = [&ALL[..], &[365, 4709, BUCKLER, ESSENCE]].concat();
     let found = store.item_definitions(&classes).await.unwrap();
     let (inventory, wrong) =
         Inventory::new(store.list_items(owner).await.unwrap(), &by_class(found));
@@ -873,6 +874,29 @@ async fn an_item_keeps_its_uses_until_the_last_one() {
         }
         assert_eq!(uses(ari).await, []);
         assert_eq!(uses(bo).await, []);
+    }
+}
+
+/// An essence stays when it has no charges left, whoever has it.
+#[tokio::test]
+async fn an_essence_stays_without_charges() {
+    for store in stores() {
+        let ari = add(&*store, "Ari").await;
+        store.give("Ari", stack(ESSENCE, 1).await).unwrap();
+        let id = FIRST_ITEM_ID;
+        for left in (0..50).rev() {
+            let has = inventory(&*store, ari).await;
+            let used = has.use_charge(id).unwrap();
+            store.make_deal(ari, &used.deal).await.unwrap().unwrap();
+            let items = store.list_items(ari).await.unwrap();
+            assert_eq!((items.len(), items[0].uses), (1, Some(left)));
+        }
+        let has = inventory(&*store, ari).await;
+        assert!(has.use_charge(id).is_err());
+        let planned = has.drop(id, spot(1.0)).unwrap().0;
+        assert!(store.move_items(ari, &planned).await.unwrap().is_some());
+        let row = store.ground_items().await.unwrap().remove(0);
+        assert_eq!(row.uses, Some(0));
     }
 }
 
@@ -1760,7 +1784,7 @@ async fn the_database_refuses_items_that_are_in_two_places() {
         format!("owner = 1 WHERE owner = {ari}"),
         format!("location = '1 2 3' WHERE owner = {ari}"),
         format!("container = 4294967295 WHERE owner = {ari}"),
-        "uses = 0".into(),
+        "uses = -1".into(),
         "uses = 65536".into(),
         "uses = 'many'".into(),
         "uses = 1.5".into(),
@@ -1816,6 +1840,25 @@ fn a_database_from_before_stamps_could_be_at_zero_is_refused() {
     ] {
         dir.execute(change).unwrap();
     }
+    let Err(error) = SqliteStore::open_file(&dir.0) else {
+        panic!("opened it");
+    };
+    assert!(error.to_string().contains("older version"), "{error}");
+}
+
+/// Nobody could use the last charge of an essence with it.
+#[test]
+fn a_database_from_before_items_could_have_no_uses_left_is_refused() {
+    let dir = TempDir::new("no-empty");
+    drop(dir.open());
+    let shard = rusqlite::Connection::open(dir.0.join("shard.db")).unwrap();
+    let find = "SELECT sql FROM sqlite_master WHERE name = 'items'";
+    let schema: String = shard.query_row(find, [], |row| row.get(0)).unwrap();
+    let old = schema.replace("uses BETWEEN 0 AND", "uses BETWEEN 1 AND");
+    assert_ne!(old, schema);
+    shard.execute_batch("DROP TABLE items").unwrap();
+    shard.execute_batch(&old).unwrap();
+    drop(shard);
     let Err(error) = SqliteStore::open_file(&dir.0) else {
         panic!("opened it");
     };

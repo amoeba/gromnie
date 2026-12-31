@@ -257,21 +257,24 @@ impl Connection {
         self.build_object_message(protocol::OPCODE_ITEM_CREATE_OBJECT, &payload)
     }
 
-    /// Use something: a book, a contract or food that the character carries, an NPC, a portal, a
+    /// Use something: a book, a contract, an essence or food that the character carries, an NPC, a portal, a
     /// door, the crystal of a house or a corpse. The client waits until it's told that this is done, so there's always an answer.
     pub(super) async fn handle_use(&mut self, action_data: &[u8]) -> Vec<Vec<u8>> {
         let Some(target) = protocol::parse_use(action_data) else {
             self.log(&format!("UNPARSEABLE_USE size={}", action_data.len()));
             return self.build_use_done(WeenieError::None);
         };
-        if self.is_falling() {
-            return self.build_use_done(WeenieError::YoureTooBusy);
-        }
         let now = (self.now_fn)();
         match self.presence.as_ref().and_then(|p| p.allow_use(now)) {
             None => return self.build_use_done(WeenieError::None),
             Some(false) => return self.build_use_done(WeenieError::YoureTooBusy),
             Some(true) => {}
+        }
+        if self.is_falling() {
+            if self.has_essence(target).await {
+                return self.build_essence_refusal(WeenieError::Dead);
+            }
+            return self.build_use_done(WeenieError::YoureTooBusy);
         }
         match self.use_carried(target).await {
             Ok(Some(outputs)) => outputs,
@@ -294,6 +297,9 @@ impl Connection {
             return Ok(Some(outputs));
         }
         if let Some(outputs) = self.use_scroll(id).await? {
+            return Ok(Some(outputs));
+        }
+        if let Some(outputs) = self.use_essence(id).await? {
             return Ok(Some(outputs));
         }
         Ok(self.start_meal(id).await)
