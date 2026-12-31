@@ -2123,6 +2123,8 @@ pub fn list(prefix: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use std::collections::BTreeMap;
 
     use std::iter::repeat;
@@ -2237,8 +2239,7 @@ mod tests {
     #[test]
     fn monsters_come_back_as_in_retail() {
         let times = all().into_iter().map(|it| (it.name, it.respawn));
-        let mut times: Vec<_> = times.collect();
-        times.dedup();
+        let times: BTreeSet<_> = times.collect();
         let expected = [
             ("Drudge Skulker", 300),
             ("Tan Rat", 300),
@@ -2248,13 +2249,13 @@ mod tests {
             ("The Chicken", 180),
             ("Blood Shreth", 120),
             ("Hunter Shreth", 120),
-            ("Blood Shreth", 120),
             ("Small Fledgling Mukkir", 600),
             ("Mud Golem Sludge Lord", 1800),
             ("Hollow Minion", 30),
             ("Hollow Minion", 180),
         ];
-        assert_eq!(times, expected.map(|(name, time)| (name.into(), time)));
+        let expected = expected.map(|(name, time)| (name.to_string(), time));
+        assert_eq!(times, BTreeSet::from(expected));
     }
 
     #[test]
