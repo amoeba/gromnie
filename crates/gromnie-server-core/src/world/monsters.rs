@@ -235,7 +235,7 @@ impl Living {
             Fate::Dead(_) => return seen.remove(&id).map(|_| Sighting::Left(id)),
         }
         let appeared = || match &self.bond {
-            Some(bond) => Sighting::PetAppeared(self.monster.clone(), bond.owner),
+            Some(bond) => Sighting::PetAppeared(self.monster.clone(), self.bearing(), bond.owner),
             None => Sighting::MonsterAppeared(self.monster.clone(), self.bearing()),
         };
         viewer.look_at(id, &self.monster.position, seen, appeared)

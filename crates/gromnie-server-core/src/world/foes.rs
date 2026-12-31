@@ -1,8 +1,8 @@
-//! How monsters fight back: they attack players who come close. How they get to them is in
+//! How monsters fight back: they attack players and pets who come close. How they get to them is in
 //! `chases`.
 //!
-//! Most of it also works with a creature as the target, but `State::may_attack` doesn't allow that
-//! yet, and `State::foes` only has players. While there are no players, monsters do nothing.
+//! Pets fight them in the same way, but whom they take is in `pet_fights`. Whoever can fight whom is
+//! up to `State::may_attack`. While there are no players, monsters do nothing.
 //!
 //! Like the rest of a fight, all of this happens in `World::expire`, and there's
 //! nothing to do for a monster that nobody is near.
@@ -246,7 +246,11 @@ impl State {
 
     /// Turn to the foes who are near, if there are any to fight.
     fn look_around(&mut self, id: u32, now: f64) {
-        if !self.is_archer(id) && !self.in_reach_of(id).is_empty() {
+        if self.monsters.is_pet(id) {
+            if self.sees_monster(id, now) {
+                self.get_ready(id, None, now);
+            }
+        } else if !self.is_archer(id) && !self.in_reach_of(id).is_empty() {
             self.wait(id, now + pause(), None);
         } else if !self.noticed_by(id).is_empty() {
             self.get_ready(id, None, now);
@@ -262,6 +266,10 @@ impl State {
 
     /// Attack someone in reach, or run after someone.
     pub(super) fn fight_someone(&mut self, id: u32, last: Option<u32>, at: f64, now: f64) {
+        if self.monsters.is_pet(id) {
+            self.fight_for_owner(id, last, at, now);
+            return;
+        }
         let Some(living) = self.monsters.get_mut(id) else {
             return;
         };
@@ -942,7 +950,7 @@ mod tests {
         assert!(matches!(stage, Some(Stage::Swinging { target, .. }) if target == second));
     }
 
-    /// For now, there's nothing that a monster may attack but players.
+    /// Only pets and players are foes of a monster.
     #[tokio::test]
     async fn monsters_do_not_hurt_each_other() {
         let (world, [first, second]) = two_monsters(1.0).await;
