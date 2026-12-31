@@ -127,7 +127,7 @@ async fn totals_are_right_if_a_gift_is_stored_after_a_deal() {
     let (test, mut ari, mut bob, bread) = with_bo(BREAD, 4).await;
     let before = test.has().await;
     let deal = async { traded(&mut ari, buy(&[(APPLES, 3)])).await };
-    let deal = test.store.start_after(4, deal);
+    let deal = test.store.start_after(6, deal);
     assert_ne!(test.has().await, before);
     let gift = tell(&mut bob, give(test.ari, bread, 4));
     let (told, _, waited) = interrupt(deal, gift).await;

@@ -124,6 +124,8 @@ pub struct Definition {
     pub bonded: Option<u8>,
     /// 0 if no vendor buys it, whatever else they buy.
     pub sellable: Option<u8>,
+    /// Whether a vendor destroys it instead of selling it again: 1 if so.
+    pub destroyed_on_sale: Option<u8>,
     /// What someone did who takes one that the world has: see `placements`.
     pub quest: Option<String>,
     /// How many seconds they have to wait then until they can take the next one. That isn't in
@@ -249,7 +251,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 83] = [
+const COLUMNS: [(&str, Column); 84] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -282,6 +284,7 @@ const COLUMNS: [(&str, Column); 83] = [
     ("attuned", Column::OptionalCapacity),
     ("bonded", Column::OptionalCapacity),
     ("sellable", Column::OptionalCapacity),
+    ("destroyed_on_sale", Column::OptionalCapacity),
     ("quest", Column::OptionalText),
     ("contract", Column::OptionalNumber),
     ("unlocks", Column::OptionalText),
@@ -571,6 +574,7 @@ impl Definition {
             number(self.attuned.map(Into::into)),
             number(self.bonded.map(Into::into)),
             number(self.sellable.map(Into::into)),
+            number(self.destroyed_on_sale.map(Into::into)),
             self.quest.as_deref().map_or("NULL".into(), quote),
             number(self.contract),
             self.unlocks.as_deref().map_or("NULL".into(), quote),
@@ -700,6 +704,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
         attuned: None,
         bonded: None,
         sellable: None,
+        destroyed_on_sale: None,
         quest: None,
         quest_wait: None,
         contract: None,
@@ -4380,8 +4385,30 @@ pub(crate) fn temporary() -> Vec<Definition> {
     ];
     let mut all = first();
     all.extend(rest());
+    for definition in &mut all {
+        if DESTROYED_ON_SALE.contains(&definition.class) {
+            definition.destroyed_on_sale = Some(1);
+        }
+    }
     all
 }
+
+/// The classes that have `DestroyOnSell` in ACE World. In the captures, vendors didn't offer 488 of
+/// 490 such things that players had just sold them, but 2,837 of 2,884 others.
+const DESTROYED_ON_SALE: [u32; 167] = [
+    1549, 1550, 1552, 1554, 1555, 1556, 1559, 1564, 1565, 1569, 1573, 1577, 1578, 1584, 1585, 1588,
+    1589, 1638, 1639, 1640, 1641, 1642, 1658, 1776, 1778, 1782, 1783, 1785, 1837, 1857, 1859, 1862,
+    1872, 1874, 1879, 1880, 1885, 1887, 1891, 1894, 1895, 1896, 1898, 2135, 2621, 2622, 2623, 2624,
+    2625, 2626, 2627, 2679, 2680, 2681, 2702, 2703, 2704, 2705, 2706, 2782, 2783, 2784, 2902, 2903,
+    2904, 2905, 2906, 2927, 2930, 3669, 3672, 3673, 3725, 4133, 5027, 5492, 5998, 5999, 6000, 6001,
+    6002, 6353, 8329, 8920, 9064, 9193, 9426, 9432, 11351, 11710, 12739, 12740, 12741, 12742,
+    12743, 12744, 12745, 12746, 12747, 12748, 12749, 14424, 14436, 14439, 14445, 14838, 15268,
+    15269, 15270, 15271, 20241, 20246, 20440, 20618, 20619, 20620, 20621, 20622, 20623, 20624,
+    20628, 20629, 20630, 20854, 20990, 20993, 21302, 23735, 27234, 27236, 27237, 27260, 28002,
+    29575, 33608, 33613, 33620, 33621, 37721, 37723, 37724, 37777, 37787, 40439, 43173, 43286,
+    43294, 43302, 43310, 43318, 43320, 43329, 43338, 45533, 45534, 45537, 45538, 45541, 45542,
+    45545, 45546, 45549, 45550, 45553, 45554, 45557, 45558,
+];
 
 /// The clothing IDs of all items and fixtures that have one, for what those look like.
 pub fn clothing_ids() -> BTreeSet<u32> {

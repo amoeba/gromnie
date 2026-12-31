@@ -287,7 +287,7 @@ impl Presence {
             })
             .or_else(|| state.shown_item(self.character, id, now))
             .or_else(|| Some(self.item_inside(&state, id)?.stack.clone()))
-            .or_else(|| self.good_in_sight(&here, id))
+            .or_else(|| self.good_in_sight(&state, &here, id))
     }
 
     fn change_details(&self, change: impl FnOnce(&mut Details)) -> bool {

@@ -483,7 +483,7 @@ async fn the_database_refuses_definitions_that_cannot_be() {
 }
 
 async fn inventory(store: &dyn Store, owner: u32) -> Inventory {
-    let classes = [&ALL[..], &[365, BUCKLER]].concat();
+    let classes = [&ALL[..], &[365, 4709, BUCKLER]].concat();
     let found = store.item_definitions(&classes).await.unwrap();
     let (inventory, wrong) =
         Inventory::new(store.list_items(owner).await.unwrap(), &by_class(found));
@@ -681,6 +681,99 @@ async fn deals_never_create_value() {
     }
     let done = [bought, sold, refused];
     assert!(done.iter().all(|done| *done > 10), "{done:?}");
+}
+
+/// Two players sell things to a vendor and buy them there. Every item stays the same one and has
+/// one owner, whatever happens in between, and the stores agree.
+#[tokio::test]
+async fn vendors_sell_what_players_sold_to_them() {
+    const VENDOR: u32 = 0x7000_0001;
+    const PIE: u32 = 4709;
+    let stores = stores();
+    let definitions = stores[0].item_definitions(&[PYREAL, PIE, KIT]).await;
+    let definitions = by_class(definitions.unwrap());
+    let mut owners = Vec::new();
+    for store in &stores {
+        let both = [add(&**store, "Ari").await, add(&**store, "Bo").await];
+        for name in ["Ari", "Bo"] {
+            store.give(name, stack(PYREAL, 25_000).await).unwrap();
+            for _ in 0..6 {
+                store.give(name, stack(PIE, 20).await).unwrap();
+                store.give(name, stack(KIT, 1).await).unwrap();
+            }
+        }
+        owners.push(both);
+    }
+    assert_eq!(owners[0], owners[1]);
+    let owners = owners[0];
+    let [memory, sqlite] = &stores;
+    let everyone = [owners[0], owners[1], VENDOR];
+    let terms = Terms {
+        rate: 1.0,
+        kinds: u32::MAX,
+        min_value: 0,
+        max_value: u32::MAX,
+    };
+    let mut number: u64 = 5;
+    let mut below = |limit: usize| {
+        number = number.wrapping_mul(6_364_136_223_846_793_005) + 1;
+        (number >> 33) as usize % limit
+    };
+    // Sold, bought, and refused as it's outdated
+    let mut done = [0; 3];
+    for _ in 0..600 {
+        let owner = owners[below(2)];
+        let mut has = inventory(&**memory, owner).await;
+        let stock = inventory(&**memory, VENDOR).await;
+        has.deal_with(VENDOR, Vec::new(), &stock);
+        let sells = below(2) == 0;
+        let from = if sells { &has } else { &stock };
+        if from.items().is_empty() {
+            continue;
+        }
+        let item = &from.items()[below(from.items().len())];
+        let amount = 1 + below(item.stack.amount().into()) as u32;
+        let amount = [amount, item.stack.amount().into()][below(2)];
+        let wanted = [(item.id, amount)];
+        let planned = if sells {
+            has.sell(&terms, &wanted, &definitions[&PYREAL]).exchange
+        } else {
+            has.buy_with(1.0, &[], &wanted)
+        };
+        let Ok(planned) = planned else { continue };
+        let moved = memory.make_deal(owner, &planned.deal).await.unwrap();
+        assert!(moved.is_some());
+        assert_eq!(sqlite.make_deal(owner, &planned.deal).await.unwrap(), moved);
+        done[usize::from(!sells)] += 1;
+        for store in &stores {
+            assert_eq!(store.make_deal(owner, &planned.deal).await.unwrap(), None);
+        }
+        // Nor does it work for someone who saw the same stock.
+        let next = if owner == owners[0] {
+            owners[1]
+        } else {
+            owners[0]
+        };
+        let mut other = inventory(&**memory, next).await;
+        other.deal_with(VENDOR, Vec::new(), &stock);
+        if !sells && let Ok(late) = other.buy_with(1.0, &[], &wanted) {
+            for store in &stores {
+                assert_eq!(store.make_deal(next, &late.deal).await.unwrap(), None);
+            }
+            done[2] += 1;
+        }
+
+        let mut amounts = BTreeMap::new();
+        for owner in everyone {
+            let records = memory.list_items(owner).await.unwrap();
+            assert_eq!(sqlite.list_items(owner).await.unwrap(), records);
+            for record in records {
+                *amounts.entry(record.class).or_insert(0) += record.amount;
+            }
+        }
+        assert_eq!((amounts[&PIE], amounts[&KIT]), (240, 12));
+    }
+    assert!(done.iter().all(|done| *done > 20), "{done:?}");
 }
 
 /// Nobody gets anything for food that they don't have any more, nor loses it for

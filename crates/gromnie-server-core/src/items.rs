@@ -23,6 +23,7 @@ pub mod own;
 pub mod placements;
 pub(crate) mod requirements;
 pub(crate) mod starting;
+pub(crate) mod stock;
 pub mod store;
 
 use std::collections::HashMap;

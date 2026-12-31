@@ -464,13 +464,16 @@ impl Presence {
         sees.then(|| npc.clone())
     }
 
-    /// One of what a vendor in sight of someone at `here` sells, by the good's ID.
-    pub(super) fn good_in_sight(&self, here: &Position, id: u32) -> Option<Stack> {
+    /// One of what a vendor in sight of someone at `here` sells, by the good's ID, also if a player
+    /// sold it.
+    pub(super) fn good_in_sight(&self, state: &State, here: &Position, id: u32) -> Option<Stack> {
         let vendors = self.seen_npcs.keys();
         let mut vendors = vendors.filter_map(|vendor| self.npc_in_sight(here, *vendor));
         vendors.find_map(|vendor| {
             let mut goods = vendor.shop.as_ref()?.goods.iter();
-            let good = goods.find(|good| good.id == id)?;
+            let Some(good) = goods.find(|good| good.id == id) else {
+                return state.stocks.ware(vendor.id, id);
+            };
             Some(Stack {
                 definition: good.definition.clone(),
                 amount: 1,
