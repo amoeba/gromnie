@@ -22,7 +22,7 @@ use common::allegiance::events;
 use common::examining::examine;
 use common::items::*;
 use common::running::run;
-use common::vendors::{SHOP, SOUND, USED, buy_from, event, refused, vendor};
+use common::vendors::{SHOP, SOUND, USED, buy_from, event, has_no_room, refused, vendor};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::{MAX_PACK_ITEMS, NewItem};
@@ -476,11 +476,7 @@ async fn a_service_needs_no_room() {
     let mut ari = play(&test).await;
     let full = test.has().await;
     assert_eq!(full.len(), usize::from(MAX_PACK_ITEMS));
-    let reason = refused(&test, &mut ari, buy(&[SCARAB_ID])).await;
-    assert_eq!(
-        reason,
-        "You don't have enough room in your main pack to buy that."
-    );
+    has_no_room(&test, &mut ari, buy(&[SCARAB_ID])).await;
     ari.send(buy(&[CLEANSE_ID])).await;
     let has = test.has().await;
     assert_eq!(has.len(), full.len());
