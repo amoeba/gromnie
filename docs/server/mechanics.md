@@ -535,6 +535,9 @@ be used yet: [tailoring](#in-but-not-built-yet) comes next.
 - **The window** says what he takes, and how many the player has. The notes can be in any pack, but not in a trade.
 - **After a purchase,** the window has the number from before it, as in 13 of 13 captured purchases. The client takes the
   price off itself, until the player chooses a tab. The coins stay as they are, and the player hears nothing about them.
+  After several purchases, the client's text can say one note too many until the player selects something, as it's
+  written before the client takes over the new number. That's from reading the client of 2013, and the last one does it too.
+  It still goes by the right number when the player buys something.
 - **With too few notes,** the client says "You don't have enough money", and doesn't ask the server. If it does, the
   server says the same, and nothing changes. **Without room** for the kit, it's as with any vendor. If the last note is
   gone with the purchase, that makes room.
