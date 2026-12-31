@@ -187,6 +187,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Portals whose quest a player did too long ago | Only `QuestSolvedTooLongAgo`, 19 times in 8 captures | Also a text. A comment there says that it isn't from captures | `WorldObjects/Portal.cs`, `CheckUseRequirements` | #701 |
 | Time to answer a question of an NPC with yes or no | 10 seconds: 5 of 5 that nobody answered, and none of 2,625 was answered after 10.04. Then the player reads "You waited too long to answer the question!", and the NPC goes on as after a no | 30 seconds | `WorldObjects/Managers/ConfirmationManager.cs`, `confirmationTimeout` | #713 |
 | Showing an item to an NPC that waits for the player's answer | Refused, as it's busy, 344 times. 13 times, nothing came back | The NPC isn't busy once it has asked | `WorldObjects/Managers/EmoteManager.cs`, `Enqueue` | #713 |
+| Room that players arrive in through the Asuger Temple Portal | 0x010B0101 at first, as ACE World has it, and 0x010B0199 up to a second later: 4 of 4. The place is only in the second one | 0x010B0199 at once, and so do we: with the first one alone, the client's screen stays black | `WorldObjects/WorldObject.cs`, `AdjustDungeonCells` | #722 |
 
 ## ACE World
 
@@ -235,7 +236,6 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What Swift Killer adds, as clients are told | Points above 0: 10 at level I to 80 at level VIII. They make weapons faster all the same | Points below 0, such as -10 | #607 |
 | Experience from Sir Rylanan for the Glass Spherule | 50,000, in the captures of this quest (5 have all of it) | 5,000 | #701 |
 | Heights of the portals into and out of the Asuger Temple | 99.1497, and -0.063 | 99.2244, and 0 | #701 |
-| Room that players arrive in through the Asuger Temple Portal | 0x010B0101 at first, and 0x010B0199 up to a second later: 4 of 4. The place is only in the second one | 0x010B0199 at once (`AdjustDungeonCells` in `WorldObjects/WorldObject.cs`), as here: with the first one alone, the client's screen stays black | #722 |
 | When Monty the Munificent turns to someone who shows him notes | Only once he has taken them, never while he counts and asks, in 43 trades. The tokens come when he looks at the player | Before he counts them and asks. The tokens come at once | #713 |
 | What Monty the Munificent says when he's used | Two lines at once, 5 of 5 times | A second between them, and "Best of luck to you." after another | #713 |
 | Where Monty the Munificent stands | At 93.4444 to the north in his cell | At 93.0 | #713 |

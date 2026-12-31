@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{GameAction, GameEvent, WeenieError};
 use asheron_rs::gameevents::{CommunicationWeenieError, ItemUseDone};
-use asheron_rs::messages::s2c::{EffectsPlayerTeleport, MovementPositionEvent};
+use asheron_rs::messages::s2c::EffectsPlayerTeleport;
 use common::allegiance::{events, words};
 use common::items::{action, read};
 use common::*;
@@ -19,7 +19,6 @@ use gromnie_server_core::store::MemoryStore;
 
 const ERROR: u32 = GameEvent::CommunicationWeenieError as u32;
 const TELEPORT: u32 = 0xF751;
-const POSITION: u32 = 0xF748;
 const CELL: u32 = 0xA9B4_0019;
 /// Where new characters arrive.
 const START: [f32; 3] = [84.0, 7.1, 94.005];
@@ -159,25 +158,26 @@ async fn whoever_did_the_quest_passes() {
     assert!(teleports(&received));
 }
 
-/// The room and the place in it that the client is told.
-fn place(received: &[Received]) -> (u32, [f32; 3]) {
-    let last = received.iter().rfind(|(opcode, _)| *opcode == POSITION);
-    let event: MovementPositionEvent = read(&last.expect("no position").1);
-    let frame = event.position.origin;
-    let at = frame.location;
-    (frame.landcell.0, [at.x, at.y, at.z])
+/// The room that the player was last said to be in, and the place in it.
+fn place(received: &[Received], id: u32) -> Option<(u32, [f32; 3])> {
+    let seen = whereabouts(received, id).into_iter().rev();
+    let mut places = seen.filter_map(|it| match it {
+        Whereabouts::At(room, place, _) => Some((room, place)),
+        _ => None,
+    });
+    places.next()
 }
 
 /// In the captures, players were at 0, 0 in this room up to a second after they arrived.
 /// In another one, they see nothing.
 #[tokio::test]
 async fn the_temple_is_entered_and_left_in_the_room_that_clients_have_there() {
-    let hall = (0x010B_0199, [0.0; 3]);
+    let hall = Some((0x010B_0199, [0.0; 3]));
     let mut ari = Visitor::new(temple(), 20, 1).await;
-    assert_eq!(place(&ari.go(3.0).await), hall);
+    assert_eq!(place(&ari.go(3.0).await, ari.id), hall);
     ari.player.log_off().await;
     let received = ari.player.enter(ari.id).await;
-    assert_eq!(place(&received), hall, "after coming back");
+    assert_eq!(place(&received, ari.id), hall, "after coming back");
 }
 
 /// As in ACE, it's for those who did the quest and can't do it again yet.
