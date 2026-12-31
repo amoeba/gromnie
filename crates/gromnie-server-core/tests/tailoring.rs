@@ -303,6 +303,55 @@ async fn armor_can_be_tailored_again() {
     assert_eq!(own, expected);
 }
 
+/// Also after a break. A look that's taken off has nothing of either.
+#[tokio::test]
+async fn spells_and_what_someone_wrote_stay_on_the_armor() {
+    let values = Values {
+        spellcraft: Some(100),
+        difficulty: Some(5),
+        max_mana: Some(500),
+        mana_time: Some(20),
+        own_spells: Some(vec![1477, 558]),
+        ..Values::default()
+    };
+    let items = [
+        special(CHAINMAIL, values),
+        blue_look(),
+        NewItem::new(KIT, 1),
+    ];
+    let (test, mut ari, ids) = tailor(&items).await;
+    let [armor, look, kit] = ids[..] else {
+        panic!()
+    };
+    ari.send(inscribe(armor, "Bo's")).await;
+    let mut expected = examine(&mut ari, armor).await;
+    assert_eq!(expected.spells, [1477, 558]);
+    let written = PropertyString::Inscription as u32;
+    assert_eq!(expected.strings[&written], "Bo's");
+    assert_eq!(expected.ints[&(PropertyInt::ItemCurMana as u32)], 500);
+
+    let changed = told(&sew(&mut ari, look, armor).await);
+    assert!(changed.contains(&Told::Text(ONTO.into())), "{changed:?}");
+    // Tailored armor says that it has no description.
+    let description = PropertyString::LongDesc as u32;
+    expected.strings.insert(description, String::new());
+    assert_eq!(examine(&mut ari, armor).await, expected);
+    ari.log_off().await;
+    test.server.wait(60);
+    let mut ari = test.server.log_in("alice").await;
+    ari.enter(test.ari).await;
+    assert_eq!(examine(&mut ari, armor).await, expected);
+
+    sew(&mut ari, kit, armor).await;
+    let has = test.has().await;
+    let [(look, 1, 0)] = has[..] else {
+        panic!("{has:?}")
+    };
+    let seen = examine(&mut ari, look).await;
+    assert!(seen.spells.is_empty(), "{seen:?}");
+    assert!(!seen.strings.contains_key(&written), "{seen:?}");
+}
+
 /// A kit only takes looks of girths, which only go on girths. The kit and all else stay.
 #[tokio::test]
 async fn nothing_is_used_up_if_things_do_not_fit() {
