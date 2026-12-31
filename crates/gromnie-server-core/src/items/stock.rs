@@ -8,11 +8,19 @@
 //! as one, with the ID of the first. Here, that's only so in the window: each stays an item of its
 //! own in the store.
 
-use super::{Item, Stack};
+use std::collections::HashSet;
 
-/// Whether it's the same as any other of its class.
-pub(super) fn is_as_new(stack: &Stack) -> bool {
-    stack.own.is_none() && stack.uses().is_none_or(|(left, max)| left == max)
+use super::Item;
+
+/// Whether it's the same as any other of its class. `written` are the IDs of the items that players
+/// wrote something on. Those stay apart, so that buyers get what they examined, and nothing that
+/// somebody wrote is lost. That's our own choice: in the captures, an inscribed Pocket Watch still
+/// had its inscription at the vendor, but no vendor had an inscribed thing and another of its class.
+pub(super) fn is_as_new(item: &Item, written: &HashSet<u32>) -> bool {
+    let stack = &item.stack;
+    !written.contains(&item.id)
+        && stack.own.is_none()
+        && stack.uses().is_none_or(|(left, max)| left == max)
 }
 
 /// What the window shows as one thing.
@@ -37,15 +45,16 @@ impl Ware {
     }
 }
 
-/// All wares, in the order of the window. `items` are in the order of their places.
-pub(crate) fn wares<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<Ware> {
+/// All wares, in the order of the window. `items` are in the order of their places, and `written`
+/// is as for `is_as_new`.
+pub(super) fn wares(items: &[Item], written: &HashSet<u32>) -> Vec<Ware> {
     let mut wares: Vec<Ware> = Vec::new();
     for item in items {
         let joins = |ware: &&mut Ware| {
-            let shown = &ware.shown.stack;
-            shown.class() == item.stack.class() && is_as_new(shown)
+            let shown = &ware.shown;
+            shown.stack.class() == item.stack.class() && is_as_new(shown, written)
         };
-        let ware = is_as_new(&item.stack).then(|| wares.iter_mut().find(joins));
+        let ware = is_as_new(item, written).then(|| wares.iter_mut().find(joins));
         match ware.flatten() {
             Some(ware) => ware.others.push(item.clone()),
             None => wares.push(Ware {
@@ -60,6 +69,7 @@ pub(crate) fn wares<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<Ware> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::Stack;
     use crate::items::definitions::{by_class, temporary};
 
     /// In the captures, that's how it was for 46 things that came later, and a used essence.
@@ -82,11 +92,14 @@ mod tests {
             // That's all of them.
             item(5, KIT, 1, Some(25)),
             item(6, PIE, 5, None),
+            // Someone wrote on it.
+            item(7, KIT, 1, None),
+            item(8, KIT, 1, None),
         ];
-        let wares = wares(&items);
+        let wares = wares(&items, &HashSet::from([7]));
         let shown = wares.iter().map(|ware| (ware.shown.id, ware.amount()));
         let shown: Vec<_> = shown.collect();
-        assert_eq!(shown, [(1, 1), (2, 25), (3, 2), (4, 1)]);
+        assert_eq!(shown, [(1, 1), (2, 25), (3, 3), (4, 1), (7, 1)]);
         let order: Vec<_> = wares[1].items().map(|item| item.id).collect();
         assert_eq!(order, [6, 2]);
     }

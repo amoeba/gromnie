@@ -725,7 +725,7 @@ async fn vendors_sell_what_players_sold_to_them() {
         let owner = owners[below(2)];
         let mut has = inventory(&**memory, owner).await;
         let stock = inventory(&**memory, VENDOR).await;
-        has.deal_with(VENDOR, Vec::new(), &stock);
+        has.deal_with(VENDOR, Vec::new(), &stock, &[]);
         let sells = below(2) == 0;
         let from = if sells { &has } else { &stock };
         if from.items().is_empty() {
@@ -755,7 +755,7 @@ async fn vendors_sell_what_players_sold_to_them() {
             owners[0]
         };
         let mut other = inventory(&**memory, next).await;
-        other.deal_with(VENDOR, Vec::new(), &stock);
+        other.deal_with(VENDOR, Vec::new(), &stock, &[]);
         if !sells && let Ok(late) = other.buy_with(1.0, &[], &wanted) {
             for store in &stores {
                 assert_eq!(store.make_deal(next, &late.deal).await.unwrap(), None);

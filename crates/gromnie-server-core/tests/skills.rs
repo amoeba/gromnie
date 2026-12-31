@@ -493,6 +493,10 @@ impl Store for TestStore {
         self.inner.inscription(item)
     }
 
+    fn written_items<'a>(&'a self, owners: &'a [u32]) -> StoreFuture<'a, Vec<u32>> {
+        self.inner.written_items(owners)
+    }
+
     fn inscribe<'a>(&'a self, item: u32, inscription: &'a Inscription) -> StoreFuture<'a, bool> {
         self.inner.inscribe(item, inscription)
     }

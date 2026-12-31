@@ -1195,6 +1195,20 @@ impl Store for SqliteStore {
         })
     }
 
+    fn written_items<'a>(
+        &'a self,
+        owners: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let owners = serde_json::to_string(owners).map_err(err)?;
+            let conn = self.lock()?;
+            let sql = inscriptions::written_items(SHARD);
+            let mut stmt = conn.prepare(&sql).map_err(err)?;
+            let ids = stmt.query_map([owners], |row| row.get(0));
+            ids.map_err(err)?.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
     fn inscribe<'a>(
         &'a self,
         item: u32,

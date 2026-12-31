@@ -627,6 +627,13 @@ impl Store for FlakyStore {
         self.unless_failing(self.inner.inscription(item))
     }
 
+    fn written_items<'a>(&'a self, owners: &'a [u32]) -> StoreFuture<'a, Vec<u32>> {
+        if self.failing_inscriptions.load(Ordering::Relaxed) {
+            return Box::pin(async { Err(StoreError::new("unavailable")) });
+        }
+        self.unless_failing(self.inner.written_items(owners))
+    }
+
     fn inscribe<'a>(&'a self, item: u32, inscription: &'a Inscription) -> StoreFuture<'a, bool> {
         if self.failing_inscriptions.load(Ordering::Relaxed) {
             return Box::pin(async { Err(StoreError::new("unavailable")) });

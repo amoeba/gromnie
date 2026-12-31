@@ -530,7 +530,8 @@ buys most kinds of things. The numbers are from 1,474 captured sales.
 
 - **It's the same item.** It keeps its ID, its uses, its spells and mana, its own values and what's written on it.
   In the captures, 20 of 22 items that players examined before the sale and at the vendor were the same, and in the
-  other two, one number differed by next to nothing. No capture shows whether inscriptions and tinkering stayed.
+  other two, one number differed by next to nothing. A Pocket Watch still had its inscription at the vendor,
+  with the name of who wrote it. No capture shows whether tinkering stayed.
   A spell that someone cast on it goes on by the clock, as when it lies on the ground.
 - **It costs what the vendor's rate says,** for its own value. Only two such purchases are in the captures, and
   both fit.
@@ -557,6 +558,10 @@ buys most kinds of things. The numbers are from 1,474 captured sales.
 
 The captures don't show the following, so it's our own:
 
+- What a player inscribed, and books with pages that a player wrote, stay apart from others of their kind, and are
+  for sale even if the vendor never runs out of that kind. So players get what they examined, and nothing that
+  someone wrote is lost. A page that was emptied counts as well, as only its author can write on it, but
+  not text that comes with every item of a kind, such as that of Letters From Home.
 - If someone else bought a thing, or the vendor cleared it, since the player saw the window, nothing
   of that purchase works. They pay nothing, read "You can't buy that.", and get the current window. ACE leaves
   such things out without a word, and has no text for it.

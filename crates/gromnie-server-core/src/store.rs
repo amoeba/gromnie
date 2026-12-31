@@ -483,6 +483,13 @@ pub trait Store: Send + Sync + 'static {
         item: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Inscription>, StoreError>> + Send + '_>>;
 
+    /// Which items of these characters and vendors a player wrote something on or in: an
+    /// inscription, or pages of a book, also empty ones. In the order of their IDs.
+    fn written_items<'a>(
+        &'a self,
+        owners: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + 'a>>;
+
     /// Write on an item, or remove what's there if the text is empty. Returns
     /// whether anything changed: the scribe has to have the item, and nobody
     /// else's inscription can be on it. This has to be atomic.
@@ -1566,6 +1573,13 @@ impl Store for MemoryStore {
         item: u32,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Inscription>, StoreError>> + Send + '_>> {
         Box::pin(async move { Ok(lock(&self.items)?.inscription(item)) })
+    }
+
+    fn written_items<'a>(
+        &'a self,
+        owners: &'a [u32],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u32>, StoreError>> + Send + 'a>> {
+        Box::pin(async move { Ok(lock(&self.items)?.written(owners)) })
     }
 
     fn inscribe<'a>(

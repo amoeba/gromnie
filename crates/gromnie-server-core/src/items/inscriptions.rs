@@ -54,6 +54,20 @@ pub fn get(prefix: Option<&str>) -> String {
     )
 }
 
+/// Parameter: the IDs of the owners, as a JSON array. Selects the `id` of each item that they have
+/// and that a player wrote something on or in: an inscription, or pages of a book. Text that comes
+/// with the class of an item is in the world database, so it doesn't count.
+pub fn written_items(prefix: Option<&str>) -> String {
+    let [items, inscriptions, pages] =
+        ["items", "item_inscriptions", "item_pages"].map(|name| table(prefix, name));
+    let written = [inscriptions, pages]
+        .map(|texts| format!("EXISTS (SELECT 1 FROM {texts} WHERE item_id = i.id)"));
+    format!(
+        "SELECT i.id AS id FROM {items} i WHERE i.owner IN (SELECT value FROM json_each(?1)) AND ({}) ORDER BY i.id",
+        written.join(" OR ")
+    )
+}
+
 /// Write an inscription, or remove it if the text is empty. Returns the `id` of
 /// the item, or nothing if nothing changed: the scribe has to have the item now,
 /// and nobody else's inscription can be on it.

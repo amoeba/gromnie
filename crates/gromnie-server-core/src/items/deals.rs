@@ -241,10 +241,10 @@ fn new_item(stack: Stack) -> Item {
 impl Dealer {
     /// Whether it sells this again. In the captures, vendors didn't do that with what's
     /// `destroyed_on_sale` or attuned (6 of 6), or what they never run out of.
-    fn keeps(&self, stack: &Stack) -> bool {
-        let definition = &stack.definition;
+    fn keeps(&self, item: &Item) -> bool {
+        let definition = &item.stack.definition;
         let is_destroyed = definition.destroyed_on_sale.is_some_and(|it| it > 0);
-        let has_anyway = is_as_new(stack) && self.goods.contains(&definition.class);
+        let has_anyway = is_as_new(item, &self.written) && self.goods.contains(&definition.class);
         !is_destroyed && !definition.is_attuned() && !has_anyway
     }
 }
@@ -422,7 +422,7 @@ impl Inventory {
             return Vec::new();
         };
         let had = |item: &Item| self.carried(item.id).map_or(0, |it| it.stack.amount);
-        let kept = sold.iter().rev().filter(|item| dealer.keeps(&item.stack));
+        let kept = sold.iter().rev().filter(|item| dealer.keeps(item));
         let kept = (dealer.next_place..).zip(kept).map(|(place, item)| {
             let left = item.stack.amount;
             ChangedItem {
@@ -939,7 +939,7 @@ mod tests {
             if owner != VENDOR {
                 let stock = Inventory::new(items.list(VENDOR), &known).0;
                 inventory.count_down(age, now);
-                inventory.deal_with(VENDOR, Vec::new(), &stock);
+                inventory.deal_with(VENDOR, Vec::new(), &stock, &[]);
             }
             inventory
         };
@@ -989,7 +989,7 @@ mod tests {
         let stock = Inventory::new(stock.iter().map(record).collect(), &known).0;
         let buyer = with(&[(PYREAL, 25_000)]).list(OWNER);
         let mut buyer = Inventory::new(buyer, &known).0;
-        buyer.deal_with(9, Vec::new(), &stock);
+        buyer.deal_with(9, Vec::new(), &stock, &[]);
         buyer
     }
 

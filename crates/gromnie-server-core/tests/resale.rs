@@ -14,6 +14,7 @@ use common::items::*;
 use common::vendors::*;
 use common::*;
 use gromnie_server_core::items::NewItem;
+use gromnie_server_core::items::books::PageChange;
 use gromnie_server_core::items::definitions::by_class;
 use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::items::own::Values;
@@ -60,6 +61,8 @@ fn girth(value: u32) -> NewItem {
 const COINS: u32 = 5_000;
 const HANDY_KIT: u32 = 628;
 const ADEPT_KIT: u32 = 629;
+const PARCHMENT: u32 = 365;
+const LETTER_FROM_HOME: u32 = 30988;
 const SOLD_OUT: &str = "You can't buy that.";
 
 /// Ari with these items, and Bo with that many pyreals, both at the dealer.
@@ -286,7 +289,7 @@ async fn only_one_of_two_players_gets_it() {
     let before = coins(&test, test.ari).await;
     let first = async { bo.send(buy(&all(&ids))).await };
     // Until it's stored
-    let first = test.store.start_after(6, first);
+    let first = test.store.start_after(7, first);
     assert_eq!(has(&test, bob, 415).await.len(), 1);
     let second = async { ari.send(buy(&all(&ids))).await };
     let (first, second, waited) = interrupt(first, second).await;
@@ -386,7 +389,7 @@ async fn someone_can_leave_in_the_middle() {
     let bob = test.store.find("Bo").await;
     ari.send(sell(&all(&ids))).await;
     let purchase = async { bo.send(buy(&all(&ids))).await };
-    drop(test.store.start_after(6, purchase));
+    drop(test.store.start_after(7, purchase));
     assert_eq!(look(&mut ari).await, []);
     shows_again(&ari.send(buy(&all(&ids))).await, SOLD_OUT);
     assert_eq!(coins(&test, bob).await, COINS - 100);
@@ -448,7 +451,7 @@ async fn nobody_buys_something_while_it_is_cleared() {
     sell_many(&mut ari, &ids).await;
     test.server.wait(300);
     let using = async { look(&mut ari).await };
-    let using = test.store.start_after(3, using);
+    let using = test.store.start_after(4, using);
     assert_eq!(stored(&test).await, 0);
     let purchase = async { bo.send(buy(&all(&ids[..1]))).await };
     let (seen, received, waited) = interrupt(using, purchase).await;
@@ -523,4 +526,123 @@ async fn several_things_cost_what_the_window_says() {
         left -= price;
         assert_eq!(coins(&test, bob).await, left, "{wanted:?}");
     }
+}
+
+/// Our own choice, as no capture shows it. Otherwise, the buyer of one of several would get
+/// another one than they examined.
+#[tokio::test]
+async fn what_has_an_inscription_stays_apart() {
+    let pants = [(); 3].map(|()| NewItem::new(PANTS, 1));
+    let (test, mut ari, mut bo, ids) = both(&pants).await;
+    let bob = test.store.find("Bo").await;
+    ari.send(inscribe(ids[1], "For Bo")).await;
+    ari.send(sell(&all(&ids))).await;
+    let wares: Vec<_> = look(&mut bo).await.iter().map(|it| (it.0, it.1)).collect();
+    assert_eq!(wares, [(ids[2], 2), (ids[1], 1)]);
+    bo.send(buy(&[(ids[1], 1)])).await;
+    let has = has(&test, bob, PANTS).await;
+    assert_eq!(has.iter().map(|it| it.0).collect::<Vec<_>>(), [ids[1]]);
+    let kept = test.store.inner.inscription(ids[1]).await.unwrap();
+    assert_eq!(kept.unwrap().text, "For Bo");
+}
+
+/// Also our own choice.
+#[tokio::test]
+async fn an_inscription_is_not_destroyed_if_the_vendor_has_that_kind() {
+    let mut dealer = dealer();
+    dealer.shop.as_mut().unwrap().goods.push(PANTS);
+    let id = dealer.id;
+    let test = Test::with_npcs(vec![dealer]).await;
+    let ids = test.fill(&[(); 3].map(|()| NewItem::new(PANTS, 1))).await;
+    let mut ari = test.play().await;
+    ari.send(inscribe(ids[0], "Mine")).await;
+    // It's gone again.
+    ari.send(inscribe(ids[1], "Mine too")).await;
+    ari.send(inscribe(ids[1], "")).await;
+    let received = ari.send(sell(&all(&ids))).await;
+    let shown: Vec<u32> = resold(&received).iter().map(|it| it.0).collect();
+    assert_eq!(shown, [ids[0]]);
+    assert_eq!(has(&test, id, PANTS).await, [(ids[0], 1, None)]);
+}
+
+/// The same goes for the pages that players wrote. Those stay who they're from: only the author can
+/// change them, as after a trade.
+#[tokio::test]
+async fn what_players_wrote_in_books_goes_with_them() {
+    let mut dealer = dealer();
+    dealer.shop.as_mut().unwrap().goods.push(PARCHMENT);
+    let test = Test::with_npcs(vec![dealer]).await;
+    let bob = test.server.add("bob", "Bo").await;
+    test.give_to("Bo", PYREAL, COINS).await;
+    let ids = test
+        .fill(&[(); 3].map(|()| NewItem::new(PARCHMENT, 1)))
+        .await;
+    let store = &test.store.inner;
+    let change = async |who, item, change| store.change_page(who, item, 0, change).await.unwrap();
+    let write = |text| PageChange::Write { text };
+    for id in &ids[..2] {
+        assert!(change(test.ari, *id, PageChange::Add { author: "Ari" }).await);
+    }
+    assert!(change(test.ari, ids[0], write("For Bo")).await);
+    let (mut ari, mut bo) = enter(&test).await;
+    // Nobody but Ari could write on the page that's empty, so that isn't a new one either.
+    let received = ari.send(sell(&all(&ids))).await;
+    let shown: Vec<u32> = resold(&received).iter().map(|it| it.0).collect();
+    assert_eq!(shown, [ids[1], ids[0]]);
+    let pages = store.item_pages(ids[0]).await.unwrap();
+    assert_eq!(pages[0].text, "For Bo");
+
+    bo.send(buy(&[(ids[0], 1)])).await;
+    assert_eq!(has(&test, bob, PARCHMENT).await, [(ids[0], 1, None)]);
+    assert_eq!(store.item_pages(ids[0]).await.unwrap(), pages);
+    assert!(!change(bob, ids[0], write("Mine")).await);
+    // Ari buys it back.
+    bo.send(sell(&all(&ids[..1]))).await;
+    test.give(PYREAL, 100).await;
+    ari.send(buy(&all(&ids[..1]))).await;
+    assert!(change(test.ari, ids[0], write("Mine")).await);
+    assert!(change(test.ari, ids[0], PageChange::Remove).await);
+    // Without the page, it's like a new one.
+    let received = ari.send(sell(&all(&ids[..1]))).await;
+    let shown: Vec<u32> = resold(&received).iter().map(|it| it.0).collect();
+    assert_eq!(shown, [ids[1]]);
+}
+
+/// All of these have the same text, from the world database.
+#[tokio::test]
+async fn text_that_comes_with_a_class_is_not_from_a_player() {
+    let letters = [(); 2].map(|()| NewItem::new(LETTER_FROM_HOME, 1));
+    let (test, mut ari, _, ids) = both(&letters).await;
+    let text = test.store.inner.book_pages(LETTER_FROM_HOME).await.unwrap();
+    assert!(!text[0].text.is_empty());
+    let received = ari.send(sell(&all(&ids))).await;
+    let wares: Vec<_> = resold(&received).iter().map(|it| (it.0, it.1)).collect();
+    assert_eq!(wares, [(ids[1], 2)]);
+}
+
+/// What the store doesn't say could be written on.
+#[tokio::test]
+async fn nothing_counts_as_new_if_the_store_fails() {
+    let pants = [(); 3].map(|()| NewItem::new(PANTS, 1));
+    let (test, mut ari, mut bo, ids) = both(&pants).await;
+    let bob = test.store.find("Bo").await;
+    ari.send(inscribe(ids[0], "Ari's")).await;
+    let fails = |fails| {
+        test.store
+            .failing_inscriptions
+            .store(fails, Ordering::Relaxed);
+    };
+    fails(true);
+    let reason = refused(&test, &mut ari, sell(&all(&ids))).await;
+    assert_eq!(reason, "You can't sell that.");
+    assert_eq!(stored(&test).await, 0);
+    fails(false);
+    ari.send(sell(&all(&ids))).await;
+    fails(true);
+    let received = bo.send(buy(&all(&ids[2..]))).await;
+    assert_eq!(texts(&received), [SOLD_OUT]);
+    assert_eq!(look(&mut bo).await, []);
+    assert_eq!((coins(&test, bob).await, stored(&test).await), (COINS, 3));
+    fails(false);
+    assert_eq!(look(&mut bo).await.len(), 2);
 }
