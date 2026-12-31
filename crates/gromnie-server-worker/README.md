@@ -445,7 +445,7 @@ One item can also differ from others of its class: put that in its `own_values`,
 whole numbers. Weapons can also have `weapon_time`, and `damage_variance` and `damage_factor` in hundredths:
 `damage_factor=220` is 2.2. `material` is retail's number for it, such as 57 for brass. `mana` is how much
 mana it has left, if its definition has a `max_mana`: without it, the item has
-as much as a new one.
+as much as a new one. For a mana stone, it's how much the stone gives, and the stone is empty without it: `mana=300`.
 Single items can also have magic of their own, with or without any in their definition: `own_spells` is
 the numbers of the spells that work while someone wears or holds it, with spaces between them, `spellcraft` and
 `difficulty` are how strong they are and how much Arcane Lore they need, `magic_skill` and
@@ -468,7 +468,8 @@ see an item whose `own_values` make no sense, but keep it.
 In `item_definitions`, `spells` has the numbers of an item's spells, with spaces between
 them: `1482 1328`. `spellcraft` and `difficulty` are how strong they are and how much Arcane
 Lore they need, `max_mana` is how much mana the item can have, or how much a mana charge gives (a `kind` with 0x80000), `mana` how much a new one has, if that's less, and `mana_rate` how much of it
-they use each second. When a player puts the item on, those spells work that make its armor
+they use each second. For mana stones and charges, `efficiency` is the part of an item's mana that an empty one takes, from 0 to 1000:
+0.25 is a quarter, and without a number it takes none and leaves the item alone. `break_chance` is how likely one breaks when it gives its mana, from 0 to 1, and it always does without a number. When a player puts the item on, those spells work that make its armor
 better, or that change an attribute or skill of the player, how well they protect themselves, their weapons or their
 experience. Such a spell has to be in `spells`. Players only see the others so far. If the spells need another skill, too, `magic_skill` is its number (`SkillId`), and
 `magic_skill_level` how much of it.

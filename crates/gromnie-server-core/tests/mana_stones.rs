@@ -299,12 +299,19 @@ async fn several_in_one_item_stay_as_they_are() {
         item.amount = 3;
         item
     };
-    for items in [
-        [NewItem::new(LESSER, 1), several(with_mana(HELM, 400))],
-        [several(NewItem::new(LESSER, 1)), with_mana(HELM, 400)],
-        [several(with_mana(LESSER, 40)), with_mana(HELM, 400)],
+    for (chance, items) in [
+        (
+            0.0,
+            [NewItem::new(LESSER, 1), several(with_mana(HELM, 400))],
+        ),
+        (
+            0.0,
+            [several(NewItem::new(LESSER, 1)), with_mana(HELM, 400)],
+        ),
+        (0.0, [several(with_mana(LESSER, 40)), with_mana(HELM, 400)]),
+        (1.0, [several(with_mana(LESSER, 40)), with_mana(HELM, 400)]),
     ] {
-        let (test, mut ari, ids) = ari(&items, 0.0).await;
+        let (test, mut ari, ids) = ari(&items, chance).await;
         let before = test.has().await;
         let used = tell(&mut ari, use_on(ids[0], ids[1])).await;
         assert_eq!(used, [Told::Used(WeenieError::ActionCancelled)]);

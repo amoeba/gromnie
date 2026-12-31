@@ -666,15 +666,10 @@ impl Inventory {
         filled: Vec<Item>,
     ) -> Result<Exchange, NoDeal> {
         let stone = self.carried(stone).map_err(|_| NoDeal::BadRequest)?;
-        let stone = match breaks {
-            true => {
-                let mut stone = stone.clone();
-                let left = stone.stack.amount.checked_sub(1);
-                stone.stack.amount = left.ok_or(NoDeal::BadRequest)?;
-                stone
-            }
-            false => self.with_charge(stone, 0)?,
-        };
+        let mut stone = self.with_charge(stone, 0)?;
+        if breaks {
+            stone.stack.amount = 0;
+        }
         if filled.iter().any(|item| item.id == stone.id) {
             return Err(NoDeal::BadRequest);
         }

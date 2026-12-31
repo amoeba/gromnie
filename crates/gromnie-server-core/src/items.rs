@@ -346,8 +346,10 @@ impl Stack {
     pub(crate) fn with_charge(&self, mana: u32) -> Option<Self> {
         self.charge()?;
         let own = self.own.as_ref().map(|own| own.values().clone());
+        // Without a number, a mana charge is as full as a new one.
+        let new = self.definition.max_mana.unwrap_or(0);
         self.with_values(Values {
-            mana: (mana > 0).then_some(mana),
+            mana: (mana != new).then_some(mana),
             ..own.unwrap_or_default()
         })
     }
@@ -362,15 +364,21 @@ impl Stack {
             .definition
             .efficiency
             .filter(|_| self.is_mana_stone())?;
-        Some((f64::from(mana) * efficiency) as u32)
+        // A float can be a bit less than the number that it stands for: 100 * 0.29 is less than 29.
+        let exact = f64::from(mana) * efficiency * (1.0 + 2.0 * f64::EPSILON);
+        Some(exact as u32)
     }
 
     /// `IconHighlight`: the glow around the icon. That of a mana stone tells the client that it's
     /// full. Otherwise, it asks the player whether to destroy the item that they use it on.
     pub(crate) fn icon_effects(&self) -> Option<u32> {
-        let glow = self.charge().filter(|mana| *mana > 0);
-        let glow = glow.map(|_| IconHighlight::MAGICAL.bits());
-        glow.or(self.definition.icon_effects)
+        let glow = IconHighlight::MAGICAL.bits();
+        let effects = self.definition.icon_effects;
+        match self.charge() {
+            None => effects,
+            Some(0) => effects.map(|it| it & !glow).filter(|it| *it != 0),
+            Some(_) => Some(effects.unwrap_or(0) | glow),
+        }
     }
 
     /// How to use it.
@@ -802,6 +810,8 @@ mod tests {
             (1.2, 1984, 2380),
             (2.0, 2834, 5668),
             (3.0, 9334, 28_002),
+            // As a float, that's a bit less than 29.
+            (0.29, 100, 29),
         ] {
             assert_eq!(takes(efficiency, had), Some(took));
         }
@@ -809,6 +819,16 @@ mod tests {
         assert_eq!([takes(0.1, 9), takes(0.1, 10)], [Some(0), Some(1)]);
         let apple = Stack::new(temporary().swap_remove(0), 1).unwrap();
         assert_eq!((apple.takes(100), apple.charge()), (None, None));
+    }
+
+    #[test]
+    fn mana_charges_can_be_empty_too() {
+        let charge = temporary().into_iter().find(|it| it.class == 4616).unwrap();
+        let charge = Stack::new(charge, 1).unwrap();
+        assert_eq!(charge.charge(), Some(1000));
+        let empty = charge.with_charge(0).unwrap();
+        assert_eq!((empty.charge(), empty.icon_effects()), (Some(0), None));
+        assert_eq!(empty.with_charge(70).unwrap().charge(), Some(70));
     }
 
     /// Definitions can be anything, and adding up must not fail.
