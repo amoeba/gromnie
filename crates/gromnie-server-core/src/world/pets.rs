@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::view::{Shown, Viewer};
 use super::{Presence, Sighting, State};
-use crate::monsters::Monster;
+use crate::monsters::{Monster, pet_name};
 use crate::movement::Position;
 
 /// The IDs that they can have. No other objects do.
@@ -181,7 +181,7 @@ impl Presence {
         // are. The client looks for the right one itself.
         let position = session.body.ground().ahead(DISTANCE, 0.0);
         let mut looks = Monster::clone(kind);
-        looks.name = format!("{}'s {}", session.avatar.name, kind.name);
+        looks.name = pet_name(&session.avatar.name, &kind.name);
         looks.position = position;
         let Some(id) = state.pets.next_id() else {
             return;

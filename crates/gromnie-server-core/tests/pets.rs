@@ -23,8 +23,6 @@ use common::looks;
 use common::running::{run, run_after};
 use common::*;
 use gromnie_server_core::experience::CharacterStats;
-use gromnie_server_core::items::definitions::by_class;
-use gromnie_server_core::items::moves::Inventory;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::monsters::{self, MonsterRecord};
 use gromnie_server_core::portals::{self, PortalRecord};
@@ -224,17 +222,6 @@ async fn charges(test: &Test, essence: u32) -> Option<u16> {
     let items = test.store.inner.list_items(test.ari).await.unwrap();
     let essence = items.iter().find(|it| it.id == essence).unwrap();
     essence.uses
-}
-
-async fn take_charges(test: &Test, essence: u32, count: usize) {
-    let store = &test.store.inner;
-    let known = by_class(store.item_definitions(&[ESSENCE]).await.unwrap());
-    for _ in 0..count {
-        let items = store.list_items(test.ari).await.unwrap();
-        let used = Inventory::new(items, &known).0.use_charge(essence).unwrap();
-        let stored = store.make_deal(test.ari, &used.deal).await.unwrap();
-        assert!(stored.is_some());
-    }
 }
 
 /// The order is that of nearly all 5,722 captured uses of essences.
@@ -494,7 +481,7 @@ async fn using_the_essence_again_dismisses_a_golem_that_is_still_there() {
     let (test, essences) = summoner(5).await;
     // The captures don't show an empty one doing it.
     let empty = essences[4];
-    take_charges(&test, empty, 50).await;
+    test.take_charges(empty, 50).await;
     let (mut bo, _) = bo(&test).await;
     let mut ari = test.play().await;
     loaded(&mut ari).await;
@@ -536,7 +523,7 @@ async fn using_the_essence_again_dismisses_a_golem_that_is_still_there() {
 async fn an_essence_without_charges_stays_but_does_nothing() {
     let (test, essences) = summoner(1).await;
     let essence = essences[0];
-    take_charges(&test, essence, 49).await;
+    test.take_charges(essence, 49).await;
     let mut ari = test.play().await;
     loaded(&mut ari).await;
     let told = heard(&ari.send(use_it(essence)).await);

@@ -4,7 +4,7 @@
 //! and drops whatever breaks them. Other clients don't have to, so the server
 //! checks them again.
 
-const MAX_LENGTH: usize = 32;
+pub(crate) const MAX_LENGTH: usize = 32;
 
 /// `name` the way that the retail client would write it, or `None` if it would
 /// change more than the case and the spaces around it.

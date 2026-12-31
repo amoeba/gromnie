@@ -39,6 +39,7 @@ use crate::items::definitions::{
 };
 use crate::items::own::{Own, Values};
 use crate::movement::{Position, run_rate};
+use crate::name;
 pub use crate::npc_looks::PartRecord as ModelRecord;
 use crate::npcs::{
     ANY, CLASS, Column, FIRST_NPC_ID, LAST_NPC_ID, LENGTH, MAX_CLASS, MAX_NAME_LENGTH, PLACEMENTS,
@@ -671,9 +672,19 @@ pub(crate) struct Monster {
     pub(crate) floor: Option<Floor>,
 }
 
+/// What a pet is called, as in the captures.
+pub(crate) fn pet_name(owner: &str, kind: &str) -> String {
+    format!("{owner}'s {kind}")
+}
+
 impl MonsterRecord {
-    /// The kind of a pet, which gets its ID and its place when someone summons one.
+    /// The kind of a pet, which gets its ID and its place when someone summons one. The name of
+    /// its owner comes before its own then, so that has to be shorter than for others.
     pub(crate) fn pet(self) -> Option<Monster> {
+        let longest = pet_name(&"a".repeat(name::MAX_LENGTH), &self.name);
+        if longest.len() > MAX_NAME_LENGTH {
+            return None;
+        }
         let Position { cell, origin, .. } = StartingTown::Holtburg.position();
         let [x, y, z] = origin;
         let somewhere = Self {
@@ -2277,6 +2288,20 @@ mod tests {
         assert_eq!(round(golem), [1.36, 3.83, 1.63]);
         // Its rate is from the captures too.
         assert_eq!(round(chicken), [1.36, 3.36, 1.24]);
+    }
+
+    /// Together they can't be longer than other names either.
+    #[test]
+    fn the_name_of_a_pet_leaves_room_for_that_of_its_owner() {
+        let [golem] = pets().try_into().unwrap();
+        let named = |length| MonsterRecord {
+            name: "a".repeat(length),
+            ..golem.clone()
+        };
+        let whole = |length| format!("{}'s {}", "o".repeat(name::MAX_LENGTH), "a".repeat(length));
+        assert_eq!(whole(29).len(), MAX_NAME_LENGTH);
+        assert!(named(29).pet().is_some());
+        assert_eq!(named(30).pet(), None);
     }
 
     #[test]
