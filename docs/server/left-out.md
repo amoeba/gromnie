@@ -29,6 +29,7 @@ in italics.
 | What we have | What's missing | Why | What it would take / where to read more |
 | --- | --- | --- | --- |
 | Character sheets and reports to a site | The same in the Cloudflare version | Not recorded | [In](mechanics.md#in) *Character sheets* |
+| The operator can give experience to a character | All of that in the Cloudflare version: more than 4,294,967,295 at once, without a text about vassals, with less vitae for it, and refused beyond the highest level | SQL can't work out levels, so it goes the way of experience from vassals | A command that reaches the worker: [its README](../../crates/gromnie-server-worker/README.md#giving-a-character-experience) |
 | New characters start in their town, others where they left | The Training Academy. Places that retail didn't let characters come back to | Academy: retail started there, they skip it here. Places: none can be reached yet | [In](mechanics.md#in) *World entry* |
 | Starting items for most skills | What came with Fletching, Alchemy and Lockpick, Gearknight tools, what Olthoi spit with, the Calling Stone | Mostly their use isn't supported yet | [New characters](mechanics.md#new-characters) |
 | Barber with `@barber` | A barber who stands in a town | Not recorded | [In](mechanics.md#in) *Barber* |

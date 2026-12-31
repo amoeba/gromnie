@@ -440,6 +440,9 @@ impl CharacterStats {
     /// more there is until the highest level. It counts for the vitae too, but nobody shares it:
     /// both are as for `grantxp` in ACE (`DeveloperCommands.cs`).
     pub fn give_experience(&mut self, amount: u64) -> Result<(), u64> {
+        if amount == 0 {
+            return Ok(());
+        }
         let mut stats = self.clone();
         // Those who have some don't get it anymore when they enter the world.
         stats.welcome();
@@ -657,6 +660,8 @@ mod tests {
             stats.give_experience(MAX_EXPERIENCE),
             Err(MAX_EXPERIENCE - 1000)
         );
+        assert_eq!(stats, CharacterStats::new());
+        assert_eq!(stats.give_experience(0), Ok(()));
         assert_eq!(stats, CharacterStats::new());
         assert_eq!(stats.give_experience(5000), Ok(()));
         assert_eq!(stats.total_experience, 6000);

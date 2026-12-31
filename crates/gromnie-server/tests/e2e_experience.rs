@@ -15,6 +15,7 @@ use common::allegiance::events;
 use common::items::read;
 use common::{Server, train};
 use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::store::Oath;
 use gromnie_server_storage::SqliteStore;
 
 const HIGHEST: u64 = 191_226_310_247;
@@ -98,7 +99,18 @@ impl Drop for Test {
 #[tokio::test]
 async fn it_counts_like_experience_that_the_character_earned() {
     let test = Test::new("gives").await;
+    // Ari's patron
     let bo = test.server.add("bob", "Bo").await;
+    let oath = Oath {
+        patron: bo,
+        sworn_at: test.server.now(),
+        played_at: 0,
+        passes_up: true,
+        passed_up: 0,
+    };
+    let sworn = test.server.store.swear(test.ari, oath).await;
+    assert!(sworn.unwrap().is_some());
+    let before = test.stats(bo).await;
     // Everyone gets 1,000 for entering the world.
     assert_eq!(test.enters().await, (2, 1000, 1000));
 
@@ -113,7 +125,9 @@ async fn it_counts_like_experience_that_the_character_earned() {
         (146, 9_000_001_000, 9_000_001_000)
     );
     assert_eq!(test.enters().await, (146, 9_000_001_000, 9_000_001_000));
-    assert_ne!(test.stats(bo).await.map(|it| it.level), Some(146));
+    assert_eq!(test.stats(bo).await, before);
+    let waits = test.server.store.waiting_experience(bo).await;
+    assert_eq!(waits.unwrap(), 0);
 
     // It's not cut off at the highest level.
     let left = HIGHEST - 9_000_001_000;
@@ -148,8 +162,10 @@ async fn mistakes_change_nothing() {
 #[tokio::test]
 async fn a_character_that_never_entered_the_world_can_get_some() {
     let test = Test::new("new").await;
-    test.gives(&["Ari", "5000"]);
-    assert_eq!(test.enters().await.1, 6000);
+    let said = test.gives(&["Ari", "5000"]);
+    let expected = "\"Ari\" has 5,000 more experience, and the 1,000 for entering the world the first time, and is level 4 now. If they're in the world, have them leave and enter the world again";
+    assert_eq!(said, expected);
+    assert_eq!(test.enters().await, (4, 6000, 6000));
 }
 
 /// The player can spend it already, but the client doesn't know about it yet, as the command says.
@@ -179,8 +195,22 @@ async fn the_sql_for_cloudflare_lets_it_wait_for_the_character() {
     assert!(readme.contains(&format!("\"{sql}\"")));
     let shard = rusqlite::Connection::open(test.dir.join("shard.db")).unwrap();
     let run = |sql: &str| shard.query_row(sql, [], |row| row.get::<_, i64>(0)).ok();
-    // Too much at once
-    assert_eq!(run(&sql.replace("1000000000", "4294967296")), None);
+    let give = |amount: &str| run(&sql.replace("1000000000", amount));
+    for amount in ["-1", "0", "4294967296"] {
+        assert_eq!(give(amount), None, "{amount}");
+    }
+    // The most that can wait
+    assert_eq!(give("4294967294"), Some(4_294_967_294));
+    assert_eq!(give("2"), None);
+    assert_eq!(give("1"), Some(4_294_967_295));
+    assert_eq!(give("1"), None);
+    let wiped = shard.execute("DELETE FROM waiting_experience", []);
+    assert_eq!(wiped, Ok(1));
+    assert_eq!(give("4294967295"), Some(4_294_967_295));
+    let waits = test.server.store.waiting_experience(bo).await;
+    assert_eq!(waits.unwrap(), u32::MAX);
+    let wiped = shard.execute("DELETE FROM waiting_experience", []);
+    assert_eq!(wiped, Ok(1));
     for times in 1..=4 {
         assert_eq!(run(sql), Some(times * 1_000_000_000));
     }

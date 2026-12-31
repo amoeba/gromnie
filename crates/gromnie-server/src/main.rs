@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::DateTime;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
-use gromnie_server_core::experience::CharacterStats;
+use gromnie_server_core::experience::{CharacterStats, WELCOME_EXPERIENCE};
 use gromnie_server_core::items::definitions;
 use gromnie_server_core::items::{GiveItem, MAX_PACK_ITEMS, MAX_SIDE_PACKS, Own, Stack, grouped};
 use gromnie_server_core::links::check_did;
@@ -435,8 +435,16 @@ async fn give_experience(character: &str, amount: u64) -> Result<String, String>
         }
         let replaced = store.replace_stats(found.id, old.as_ref(), &stats).await;
         if replaced.map_err(failed)? {
+            // They got that too if they never entered the world.
+            let welcome = match old.is_none_or(|old| old.total_experience == 0) {
+                true => format!(
+                    ", and the {} for entering the world the first time",
+                    grouped(WELCOME_EXPERIENCE)
+                ),
+                false => String::new(),
+            };
             return Ok(format!(
-                "{character:?} has {} more experience, and is level {} now. If they're in the world, have them leave and enter the world again",
+                "{character:?} has {} more experience{welcome}, and is level {} now. If they're in the world, have them leave and enter the world again",
                 grouped(amount),
                 stats.level
             ));
