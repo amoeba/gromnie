@@ -62,9 +62,12 @@ pub(crate) fn find(source: &Item, target: &Item) -> Option<Result<Tailoring, Uns
     };
     // As in ACE, armor that someone wears can't be tailored. In the captures, nobody tried.
     let fits = GIRTHS.contains(&target.stack.class()) && target.is_in_pack();
+    // Only an operator can make several of one. A kit takes one of them, but putting a look on
+    // makes one item of the two, so the rest would be lost.
+    let is_single = source.stack.amount == 1 && target.stack.amount == 1;
     let look = match is_kit {
         true => Look::of(&target.stack.definition),
-        false => Look::taken(&source.stack),
+        false => Look::taken(&source.stack).filter(|_| is_single),
     };
     let look = look.filter(|_| fits).ok_or(Unsuited);
     Some(look.map(|look| match is_kit {

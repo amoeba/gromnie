@@ -370,6 +370,8 @@ impl Own {
                 .as_ref()
                 .map(|it| it.to_string())
                 .or_else(|| definition.description.clone().filter(|_| !is_renamed)),
+            // The class's short description stays. In the captures of tailoring, the name and the
+            // long description are the only texts that change.
             plural: definition.plural.clone().filter(|_| !is_renamed),
             ..definition.clone()
         })

@@ -197,9 +197,13 @@ async fn armor_gets_the_look_of_another_piece() {
     assert_eq!(shown(&now.object_desc).1, [(0x0444, 100, 8)]);
 
     // Everything else is as before.
-    let kept = before.split(";description=").next().unwrap();
+    let kept = before
+        .split(';')
+        .filter(|it| !it.starts_with("description="));
+    let kept: Vec<_> = kept.collect();
+    assert_eq!(kept.len(), 7, "{before}");
     let after = own(&test, chainmail).await;
-    for part in kept.split(';').chain(["name=Studded Leather Girth"]) {
+    for part in kept.into_iter().chain(["name=Studded Leather Girth"]) {
         assert!(after.split(';').any(|it| it == part), "{part}: {after}");
     }
     assert!(!after.contains("description"), "{after}");
@@ -327,6 +331,26 @@ async fn nothing_is_used_up_if_things_do_not_fit() {
     }
     assert_eq!(told(&sew(&mut ari, empty, chainmail).await), REFUSED);
     assert_eq!(test.has().await, before);
+}
+
+/// Only an operator could make several of one. A kit takes one of them.
+#[tokio::test]
+async fn nobody_loses_several_of_one() {
+    let several = |item: NewItem| NewItem { amount: 3, ..item };
+    for (look, armor) in [
+        (several(blue_look()), fine_chainmail()),
+        (blue_look(), several(fine_chainmail())),
+    ] {
+        let (test, mut ari, ids) = tailor(&[look, armor]).await;
+        let before = (test.has().await, own(&test, ids[1]).await);
+        assert_eq!(told(&sew(&mut ari, ids[0], ids[1]).await), REFUSED);
+        assert_eq!((test.has().await, own(&test, ids[1]).await), before);
+    }
+    let items = [NewItem::new(KIT, 1), several(fine_chainmail())];
+    let (test, mut ari, ids) = tailor(&items).await;
+    sew(&mut ari, ids[0], ids[1]).await;
+    let look = ids[1] + 1;
+    assert_eq!(test.has().await, [(ids[1], 2, 0), (look, 1, 0)]);
 }
 
 /// Someone can do a lot during the clap.
