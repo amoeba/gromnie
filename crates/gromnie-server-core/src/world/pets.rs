@@ -158,10 +158,12 @@ impl Presence {
             .is_some_and(|it| it.pets.kinds.contains_key(&class))
     }
 
-    /// Whether the character has a pet.
-    pub(crate) fn has_pet(&self) -> bool {
-        self.world()
-            .is_some_and(|it| it.pets.of(self.character).is_some())
+    /// Whether the character has a pet whose time isn't over.
+    pub(crate) fn has_pet(&self, now: f64) -> bool {
+        self.world().is_some_and(|it| {
+            let pet = it.pets.of(self.character).map(|id| &it.pets.all[&id]);
+            pet.is_some_and(|pet| !pet.is_over(now))
+        })
     }
 
     /// Have a pet of this class come in front of the character. `roll` is from 0 to 1, without 1,

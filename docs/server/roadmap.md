@@ -145,7 +145,7 @@ fit T. Pyreals are part of it now, and so are lockpicks, as there are locks to p
   Weapons (Light Crossbow, Spine Glaive, War Axe), armor and clothes (Studded Leather Girth, Chainmail
   Leggings and Breastplate, Steel Toed Boots, Cloth Gloves, Shoes, Doublet): done as well, and the plain Staff
   with the first PR of phase 7.
-- **Leaves out:** spells, gems on items, jewelry's use, summoning essences (they'd need pets), tableware.
+- **Leaves out:** spells, gems on items, jewelry's use, summoning essences (only vendors and new characters have them), tableware.
   Those corpses get fewer items, rather than something else instead.
 - **Decided on 2026-12-29:** ACE's formulas where they fit the captures, and otherwise the captured numbers. The value
   is our own fit, and marked as that. The number of items is the captured one. Each class is as likely as in

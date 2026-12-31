@@ -402,6 +402,17 @@ async fn the_golem_is_gone_after_40_to_46_seconds() {
     assert_eq!(heard(&scene.ari.pushed()), [Gone(scene.golem)]);
 }
 
+/// The server takes them away only a few times a second, and the essence may be used before that.
+#[tokio::test]
+async fn a_golem_whose_time_ran_out_is_replaced_at_once() {
+    let mut scene = Scene::at(0.0).await;
+    scene.test.server.wait(46);
+    let golem = summon(&mut scene.ari, scene.essence).await;
+    let new = Appears(golem, scene.test.ari);
+    assert_eq!(scene.seen_by_bo(), [Gone(scene.golem), new]);
+    assert_eq!(charges(&scene.test, scene.essence).await, Some(48));
+}
+
 /// Nobody saw it end, and nobody finds it later.
 #[tokio::test]
 async fn its_time_runs_out_when_nobody_is_near() {

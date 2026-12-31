@@ -139,7 +139,8 @@ impl Connection {
             start_cooldown(definition, character_id, enchantments, age)
         };
         let locks = self.lock_items(None).await.ok_or(failed.clone())?;
-        let has_pet = self.presence.as_ref().is_some_and(|it| it.has_pet());
+        let now = (self.now_fn)();
+        let has_pet = self.presence.as_ref().is_some_and(|it| it.has_pet(now));
         let is_empty = item.stack.uses().is_some_and(|(left, _)| left == 0);
         if has_pet || is_empty {
             // Both cost no charge, but it has to cool down.

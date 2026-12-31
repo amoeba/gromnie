@@ -732,7 +732,8 @@ pub trait Store: Send + Sync + 'static {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SpellRecord>, StoreError>> + Send + '_>>;
 
-    /// All monsters, in the order of their IDs.
+    /// All monsters, in the order of their IDs, and pets, which all have the ID 0, in the order of
+    /// their classes.
     fn monsters(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<MonsterRecord>, StoreError>> + Send + '_>>;
