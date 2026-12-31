@@ -543,8 +543,9 @@ buys most kinds of things. The numbers are from 1,474 captured sales.
   Four times, players sold a part of a stack, and the window showed odd amounts, such as all 28 Gold Scarabs after a
   sale of one. It isn't clear why, and here it's the part.
 - **Some things are gone instead.** That's so for what has `DestroyOnSell` in ACE World, trade notes among them: 488 of
-  490 weren't for sale after it in the captures. It's also so for attuned items, 6 of 6, and for what the vendor never runs out of.
-  Of 2,884 other things, 2,837 were for sale.
+  490 weren't for sale after it in the captures. It's also so for attuned items, 6 of 6, and for what's as good as new
+  if the vendor never runs out of it. Used ones are for sale next to the new ones: in the captures, a Mud Golem
+  Essence with 40 of 50 uses left, and a Gold Golem Essence with 33. Of 2,884 other things, 2,837 were for sale.
 - **Others who look at the window** only see it once they open it again or buy something: in the captures, they got
   no new window 616 times, and two cases aren't clear.
 - **Vendors clear all of it now and then.** That's a conclusion: every 300 seconds, everything that players sold is

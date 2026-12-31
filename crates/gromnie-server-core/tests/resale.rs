@@ -58,6 +58,7 @@ fn girth(value: u32) -> NewItem {
 }
 
 const COINS: u32 = 5_000;
+const HANDY_KIT: u32 = 628;
 const ADEPT_KIT: u32 = 629;
 const SOLD_OUT: &str = "You can't buy that.";
 
@@ -103,7 +104,12 @@ fn all(items: &[u32]) -> Vec<(u32, u32)> {
 /// Use one of Ari's kits this often.
 async fn use_kit(test: &Test, kit: u32, times: usize) {
     let store = &test.store.inner;
-    let known = by_class(store.item_definitions(&[ADEPT_KIT]).await.unwrap());
+    let known = by_class(
+        store
+            .item_definitions(&[ADEPT_KIT, HANDY_KIT])
+            .await
+            .unwrap(),
+    );
     for _ in 0..times {
         let items = store.list_items(test.ari).await.unwrap();
         let used = Inventory::new(items, &known).0.use_once(kit).unwrap();
@@ -251,6 +257,24 @@ async fn some_things_are_destroyed() {
     assert_eq!(stored(&test).await, 0);
     let left = test.store.inner.list_items(test.ari).await.unwrap();
     assert!(left.iter().all(|item| item.class == PYREAL), "{left:?}");
+}
+
+/// In the captures, two used golem essences were for sale next to the new ones that the vendor never
+/// runs out of.
+#[tokio::test]
+async fn used_things_are_sold_again_even_if_the_vendor_has_new_ones() {
+    let mut dealer = dealer();
+    dealer.shop.as_mut().unwrap().goods.push(HANDY_KIT);
+    let id = dealer.id;
+    let test = Test::with_npcs(vec![dealer]).await;
+    let kits = [(); 2].map(|()| NewItem::new(HANDY_KIT, 1));
+    let kits = test.fill(&kits).await;
+    use_kit(&test, kits[1], 2).await;
+    let mut ari = test.play().await;
+    ari.send(sell(&all(&kits))).await;
+    assert_eq!(has(&test, id, HANDY_KIT).await, [(kits[1], 1, Some(18))]);
+    let wares = look(&mut ari).await;
+    assert_eq!((wares.len(), wares[0].0), (1, kits[1]));
 }
 
 #[tokio::test]

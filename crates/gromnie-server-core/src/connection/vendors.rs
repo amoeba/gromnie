@@ -197,6 +197,7 @@ impl Connection {
             };
             if let Some(problem) = problem {
                 self.log(&problem);
+                // The items are still there, so the world still lets players examine them.
                 inventory.deal_with(id, goods, &Inventory::default());
                 return None;
             }

@@ -181,24 +181,28 @@ fn new_stacks(wanted: &[(Arc<Definition>, u32)]) -> Result<Vec<Stack>, NoDeal> {
     }
     let mut stacks = Vec::new();
     for (definition, amount) in wanted {
-        stacks.extend(split(definition, *amount, None));
+        let new = Stack {
+            definition: definition.clone(),
+            amount: 0,
+            uses: None,
+            own: None,
+        };
+        stacks.extend(split(&new, *amount));
     }
     Ok(stacks)
 }
 
-/// This many of it, in full stacks and what's left.
-fn split(definition: &Arc<Definition>, amount: u32, uses: Option<u16>) -> Vec<Stack> {
-    let max = per_stack(definition);
+/// This many that are like it, in full stacks and what's left.
+fn split(like: &Stack, amount: u32) -> Vec<Stack> {
+    let max = per_stack(&like.definition);
     let mut left = amount;
     let mut stacks = Vec::new();
     while left > 0 {
         let amount = u16::try_from(left).unwrap_or(max).min(max);
         left -= u32::from(amount);
         stacks.push(Stack {
-            definition: definition.clone(),
             amount,
-            uses,
-            own: None,
+            ..like.clone()
         });
     }
     stacks
@@ -237,19 +241,18 @@ impl Parted {
     /// Take this much of a ware that has as much. Whole items keep their IDs. If it takes several
     /// stacks or a part of one, the player gets new ones, and what's left of a stack keeps its ID,
     /// as when a player splits one. No capture shows either.
-    fn take(&mut self, ware: &Ware, amount: u32) {
+    ///
+    /// Also what doesn't stack can have a larger amount, if its definition changed.
+    fn take(&mut self, ware: &Ware, amount: u32) -> Result<(), NoDeal> {
         let is_all = |item: &&Item| u32::from(item.stack.amount) == amount;
         if let Some(item) = ware.items().find(is_all) {
             self.given.push(item.clone());
-            return;
+            return Ok(());
         }
-        let definition = &ware.shown.stack.definition;
-        if per_stack(definition) == 1 {
-            self.given
-                .extend(ware.items().take(amount as usize).cloned());
-            return;
-        }
+        let like = &ware.shown.stack;
+        let max = per_stack(&like.definition);
         let mut missing = amount;
+        let mut parts = 0;
         for item in ware.items() {
             let had = u32::from(item.stack.amount);
             let taken = missing.min(had);
@@ -257,15 +260,24 @@ impl Parted {
                 break;
             }
             missing -= taken;
+            if max == 1 && taken == had {
+                self.given.push(item.clone());
+                continue;
+            }
+            parts += taken;
             self.left.push(ChangedItem {
                 amount: had - taken,
                 theirs: true,
                 ..item.into()
             });
         }
-        let uses = ware.shown.stack.uses;
-        let new = split(definition, amount, uses);
-        self.given.extend(new.into_iter().map(new_item));
+        // Before making them, as in `new_stacks`
+        if parts.div_ceil(max.into()) > (MAX_PACK_ITEMS + MAX_SIDE_PACKS).into() {
+            return Err(NoDeal::NoRoom);
+        }
+        self.given
+            .extend(split(like, parts).into_iter().map(new_item));
+        Ok(())
     }
 }
 
@@ -326,7 +338,7 @@ impl Inventory {
             }
             let stack = &ware.shown.stack;
             charge(&stack.definition, stack.unit_value(), amount).ok_or(NoDeal::TooExpensive)?;
-            parted.take(ware, amount);
+            parted.take(ware, amount)?;
         }
         let goods: Vec<_> = wanted
             .iter()
@@ -942,6 +954,88 @@ mod tests {
         items.change(NEXT, purchase.deal.change()).unwrap().unwrap();
         let buyer = Inventory::new(items.list(NEXT), &known).0;
         assert_eq!((left(&buyer, 9499), left(&buyer, 9500)), (1, 0));
+    }
+
+    /// What a vendor has of a class that doesn't stack (anymore), and someone who can pay for it.
+    fn at_vendor(class: u32, stock: &[(u32, u32)], own: Option<Arc<str>>) -> Inventory {
+        let mut definitions = temporary();
+        let definition = definitions.iter_mut().find(|it| it.class == class);
+        definition.unwrap().max_stack = 1;
+        let known = by_class(definitions);
+        let record = |(id, amount): &(u32, u32)| ItemRecord {
+            id: *id,
+            class,
+            amount: *amount,
+            container: 0,
+            place: *id,
+            uses: None,
+            own: own.clone(),
+        };
+        let stock = Inventory::new(stock.iter().map(record).collect(), &known).0;
+        let buyer = with(&[(PYREAL, 25_000)]).list(OWNER);
+        let mut buyer = Inventory::new(buyer, &known).0;
+        buyer.deal_with(9, Vec::new(), &stock);
+        buyer
+    }
+
+    /// An item can have a larger amount than fits in one place, if its definition changed.
+    #[test]
+    fn nobody_gets_more_than_they_pay_for() {
+        for class in [APPLE, SACK] {
+            // The first one is shown, and goes last.
+            let buyer = at_vendor(class, &[(1, 5), (2, 2), (3, 1)], None);
+            let value = definition(class).value;
+            for (wanted, given, left) in [
+                (1, vec![(3, 1)], vec![(1, 7)]),
+                (2, vec![(2, 2)], vec![(1, 6)]),
+                (3, vec![(2, 2), (3, 1)], vec![(1, 5)]),
+                (4, vec![(2, 2), (3, 1), (0, 1)], vec![(1, 4)]),
+                (
+                    6,
+                    vec![(2, 2), (3, 1), (0, 1), (0, 1), (0, 1)],
+                    vec![(1, 2)],
+                ),
+                (8, vec![(2, 2), (3, 1), (1, 5)], vec![]),
+            ] {
+                let bought = buyer.buy_with(1.0, &[], &[(1, wanted)]).unwrap();
+                let got = bought.given.iter();
+                let got: Vec<_> = got.map(|it| (it.id, it.stack.amount)).collect();
+                assert_eq!(got, given, "{wanted} of {class}");
+                let paid = 25_000 - u32::from(bought.taken[0].stack.amount);
+                assert_eq!(paid, value * wanted);
+                let wares = buyer.wares_after(bought.deal.change(), &[101, 102, 103]);
+                let wares: Vec<_> = wares.iter().map(|it| (it.shown.id, it.amount())).collect();
+                assert_eq!(wares, left, "{wanted} of {class}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_keeps_what_its_item_has_of_its_own() {
+        let own = Own::new(Values {
+            value: Some(7),
+            ..Values::default()
+        });
+        let text = own.unwrap().text().clone();
+        let buyer = at_vendor(APPLE, &[(1, 5)], Some(text.clone()));
+        let bought = buyer.buy_with(1.0, &[], &[(1, 2)]).unwrap();
+        assert_eq!(bought.given.len(), 2);
+        for item in &bought.given {
+            assert_eq!(item.stack.own_text(), Some(text.clone()));
+        }
+        assert_eq!(bought.taken[0].stack.amount, 25_000 - 14);
+    }
+
+    #[test]
+    fn a_large_amount_that_doesnt_stack_has_no_room() {
+        let own = Own::new(Values {
+            value: Some(1),
+            ..Values::default()
+        });
+        let text = own.unwrap().text().clone();
+        let buyer = at_vendor(APPLE, &[(1, 60_000)], Some(text));
+        let bought = buyer.buy_with(1.0, &[], &[(1, 25_000)]);
+        assert_eq!(bought, Err(NoDeal::NoRoom));
     }
 
     /// A spell can use up several tapers.

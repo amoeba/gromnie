@@ -537,7 +537,8 @@ whoever buys it, who gets no item. So far, that only works if the spell's `effec
 
 Vendors sell what players sold to them. That's in `items` in the `gromnie-shard` database, with the ID of the NPC as
 the `owner`. It's gone after a restart, or when the vendor clears it. An item is destroyed instead if its
-`destroyed_on_sale` in `item_definitions` is 1, if it's attuned, or if the vendor has it in `vendor_goods`.
+`destroyed_on_sale` in `item_definitions` is 1, if it's attuned, or if it's as good as new and the vendor
+has its class in `vendor_goods`.
 
 `npc_emotes` says what an NPC does, by its class, when it gets an item that it wants
 or when a player uses it. Each row is one `step` of that, `delay` seconds after the
