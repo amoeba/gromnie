@@ -36,6 +36,7 @@
 //! say three more lines and give a gem.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::sync::Arc;
 
 use asheron_rs::enums::{
@@ -341,12 +342,38 @@ pub(crate) struct Reactions {
     pub(crate) examines: Vec<Wanted>,
     /// When it's used.
     pub(crate) used: Option<Reaction>,
-    /// The sets that are left out.
-    pub(crate) unusable: Vec<Key>,
+    pub(crate) unusable: Vec<Unusable>,
 }
 
 /// What a set of emotes is for: its category, item and quest.
 pub(crate) type Key = (u32, u32, String);
+
+/// A set that's left out.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Unusable {
+    pub(crate) set: Key,
+    /// The first row that's wrong, there or in a set that this one leads to. `None` if the whole set
+    /// has no use.
+    pub(crate) row: Option<Row>,
+}
+
+/// Where a row is in `npc_emotes`, for the same NPC: its set and its step.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Row(pub(crate) Key, pub(crate) u32);
+
+impl fmt::Display for Unusable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (category, item, quest) = &self.set;
+        write!(f, "category {category}, item {item}, quest {quest:?}")?;
+        if let Some(Row((category, item, quest), step)) = &self.row {
+            write!(
+                f,
+                ": bad row: category {category}, item {item}, quest {quest:?}, step {step}"
+            )?;
+        }
+        Ok(())
+    }
+}
 
 /// How long all of these take.
 pub(crate) fn duration(steps: &[Step]) -> f64 {
@@ -368,6 +395,10 @@ fn quest_name(text: &str) -> &str {
 }
 
 impl EmoteRecord {
+    fn row(&self) -> Row {
+        Row((self.category, self.item, self.quest.clone()), self.step)
+    }
+
     /// The quest that it names, if there's one.
     fn quest(&self) -> Option<Quest> {
         Some(Quest {
@@ -505,26 +536,31 @@ impl Default for Welcome {
 }
 
 impl Welcome {
-    /// What's in these emotes, or `None` if one of them is something else, or if the chances make no
+    /// What's in these emotes, or the first of them that's something else, or whose chance makes no
     /// sense.
-    pub(crate) fn new(emotes: &[EmoteRecord]) -> Option<Self> {
+    pub(crate) fn new(emotes: &[EmoteRecord]) -> Result<Self, Row> {
         let mut greets = None;
         let mut gestures = Vec::new();
+        let mut sum = 0.0;
         for emote in emotes {
             let is_plain = emote.item == 0 && emote.quest.is_empty();
             if !is_plain || !(0.0..=1.0).contains(&emote.percent) {
-                return None;
+                return Err(emote.row());
             }
             if emote.action != EmoteType::TurnToTargetEmoteType as u32 {
-                gestures.push((emote.percent, emote.gesture()?));
+                let gesture = emote.gesture().ok_or_else(|| emote.row())?;
+                gestures.push((emote.percent, gesture));
+                sum += emote.percent;
+                // The sum is rounded.
+                if sum > 1.0 + 1e-9 {
+                    return Err(emote.row());
+                }
             } else if greets.replace(emote.percent).is_some() {
-                return None;
+                return Err(emote.row());
             }
         }
-        let sum: f64 = gestures.iter().map(|(chance, _)| chance).sum();
         let greets = greets.unwrap_or(1.0);
-        // The sum is rounded.
-        (sum <= 1.0 + 1e-9).then_some(Self { greets, gestures })
+        Ok(Self { greets, gestures })
     }
 
     /// Whether it turns to the player and says its greeting. `roll` is from 0 to 1, without 1.
@@ -565,30 +601,25 @@ struct Sets<'a> {
 }
 
 impl Sets<'_> {
-    /// What this set does, with those that it leads to. `None` if the server can't do
-    /// all of it: players could get only a part of a reward, or one without a stamp.
-    fn reaction(&mut self, key: Key, mut room: Room) -> Option<Reaction> {
+    /// What this set does, with those that it leads to. If the server can't do all of it,
+    /// that's an error with the first row that's wrong: players could get only a part of a reward,
+    /// or one without a stamp.
+    fn reaction(&mut self, key: Key, mut room: Room) -> Result<Reaction, Row> {
         let Some(mut set) = self.sets.get(&key).cloned() else {
             // As in ACE, nothing happens then.
-            return Some(Reaction::default());
+            return Ok(Reaction::default());
         };
         self.found.insert(key);
         set.sort_by_key(|emote| emote.step);
         let test = set.pop_if(|last| last.answers().is_some());
-        let steps = set
-            .iter()
-            .map(|emote| emote.step(self.definitions, self.contracts));
-        let steps = steps.collect::<Option<Vec<_>>>()?;
-        let count = |is_one: fn(&Action) -> bool| {
-            let steps = steps.iter();
-            steps.filter(|step| is_one(&step.action)).count()
-        };
-        let contracts = count(|action| matches!(action, Action::Contract(_)));
-        room.steps = room.steps.checked_sub(steps.len())?;
-        for step in &steps {
+        let mut steps = Vec::new();
+        for emote in &set {
+            let step = emote.step(self.definitions, self.contracts);
+            let step = step.ok_or_else(|| emote.row())?;
+            room.steps = room.steps.checked_sub(1).ok_or_else(|| emote.row())?;
             if let Some(quest) = step.action.stamps() {
                 if room.stamped.len() >= MAX_STAMPS || room.stamped.contains(&quest.name) {
-                    return None;
+                    return Err(emote.row());
                 }
                 room.stamped.push(quest.name.clone());
             }
@@ -599,22 +630,27 @@ impl Sets<'_> {
                 Action::Experience(_) | Action::LevelExperience { .. } => {
                     room.changed_stats.push(Stat::Level);
                 }
+                // TODO: Only one for now, which is all that the store can change at once.
+                Action::Contract(_) => {
+                    let left = room.contracts.checked_sub(1);
+                    room.contracts = left.ok_or_else(|| emote.row())?;
+                }
                 _ => {}
             }
+            steps.push(step);
         }
-        // TODO: Only one for now, which is all that the store can change at once.
-        room.contracts = room.contracts.checked_sub(contracts)?;
         let Some(test) = test else {
-            return Some(Reaction { steps, test: None });
+            return Ok(Reaction { steps, test: None });
         };
-        room.tests = room.tests.checked_sub(1)?;
+        let bad = || test.row();
+        room.tests = room.tests.checked_sub(1).ok_or_else(bad)?;
         let question = test.question(self.definitions);
-        let question = question.filter(|_| test.delay == 0.0)?;
+        let question = question.filter(|_| test.delay == 0.0).ok_or_else(bad)?;
         match question {
             // All before a question is stored in one go with what comes after it, so the server
             // would count what the player had before.
-            Question::Owns(class, _) if room.changed.contains(&class) => return None,
-            Question::Is(stat, ..) if room.changed_stats.contains(&stat) => return None,
+            Question::Owns(class, _) if room.changed.contains(&class) => return Err(bad()),
+            Question::Is(stat, ..) if room.changed_stats.contains(&stat) => return Err(bad()),
             // By the time that the player answers, it's stored.
             Question::Wants(_) => {
                 room.changed.clear();
@@ -622,13 +658,13 @@ impl Sets<'_> {
             }
             _ => {}
         }
-        let [yes, no] = test.answers()?;
+        let [yes, no] = test.answers().ok_or_else(bad)?;
         let mut follow = |category: EmoteCategory| {
             self.reaction((category as u32, 0, test.text.clone()), room.clone())
         };
         let (yes, no) = (follow(yes)?, follow(no)?);
         let test = Test { question, yes, no };
-        Some(Reaction {
+        Ok(Reaction {
             steps,
             test: Some(Arc::new(test)),
         })
@@ -677,8 +713,8 @@ pub(crate) fn reactions(
             continue;
         }
         match sets.reaction(key.clone(), room.clone()) {
-            Some(reaction) if *category == used => all.used = Some(reaction),
-            Some(reaction) => {
+            Ok(reaction) if *category == used => all.used = Some(reaction),
+            Ok(reaction) => {
                 let items = match *category == given {
                     true => &mut all.wants,
                     false => &mut all.examines,
@@ -688,10 +724,14 @@ pub(crate) fn reactions(
                     reaction,
                 });
             }
-            None => all.unusable.push(key.clone()),
+            Err(row) => all.unusable.push(Unusable {
+                set: key.clone(),
+                row: Some(row),
+            }),
         }
     }
     let lost = keys.into_iter().filter(|key| !sets.found.contains(key));
+    let lost = lost.map(|set| Unusable { set, row: None });
     all.unusable.extend(lost);
     all
 }
@@ -1858,7 +1898,7 @@ mod tests {
         ] {
             assert_eq!(welcome.gesture(roll), expected, "{roll}");
         }
-        assert_eq!(Welcome::new(&[]), Some(Welcome::default()));
+        assert_eq!(Welcome::new(&[]), Ok(Welcome::default()));
         assert_eq!(Welcome::default().gesture(0.0), None);
     }
 
@@ -1875,7 +1915,8 @@ mod tests {
         let chances = [0.05, 0.55, 0.3, 0.1];
         assert!(chances.iter().sum::<f64>() > 1.0);
         assert_eq!(with(chances).unwrap().gesture(0.999), Some(Command::Nod));
-        assert_eq!(with([0.05, 0.55, 0.3, 0.1001]), None);
+        let last = vendor().pop().unwrap();
+        assert_eq!(with([0.05, 0.55, 0.3, 0.1001]), Err(last.row()));
     }
 
     #[test]
@@ -1907,12 +1948,15 @@ mod tests {
         for (i, change) in changes.into_iter().enumerate() {
             let mut emotes = vendor();
             change(&mut emotes[1]);
-            assert_eq!(Welcome::new(&emotes), None, "change {i}");
+            // With too much for the others, it's the first of these that goes over 1.
+            let bad = if i == 1 { 4 } else { 1 };
+            let bad = Err(emotes[bad].row());
+            assert_eq!(Welcome::new(&emotes), bad, "change {i}");
         }
         for percent in [1.1, -0.1, f64::NAN] {
             let mut emotes = vendor();
             emotes[0].percent = percent;
-            assert_eq!(Welcome::new(&emotes), None, "{percent}");
+            assert_eq!(Welcome::new(&emotes), Err(emotes[0].row()), "{percent}");
         }
     }
 
@@ -1947,7 +1991,8 @@ mod tests {
         }
         let heard = EmoteCategory::HearChatEmoteCategory as u32;
         let all = axe(|emotes| emotes[1].category = heard);
-        let lost = (heard, 5027, String::new());
+        let set = (heard, 5027, String::new());
+        let lost = Unusable { set, row: None };
         assert_eq!((all.wants.len(), all.unusable), (1, vec![lost]));
     }
 
@@ -2022,8 +2067,36 @@ mod tests {
         for (i, change) in changes.into_iter().enumerate() {
             let all = used(change);
             assert_eq!(all.used, None, "change {i}");
-            assert!(!all.unusable.is_empty(), "change {i}");
+            // Those that aren't for using him have no use at all.
+            let has_row = !matches!(i, 2 | 3);
+            let is_named = all.unusable.iter().any(|it| it.row.is_some());
+            assert_eq!(is_named, has_row, "change {i}: {:?}", all.unusable);
         }
+    }
+
+    /// Operators read this in the log.
+    #[test]
+    fn the_row_that_is_wrong_is_named() {
+        let given = EmoteCategory::GiveEmoteCategory as u32;
+        let set = (given, 5027, String::new());
+        let row = |step| Some(Row(set.clone(), step));
+        let of = |change: fn(&mut Vec<EmoteRecord>)| axe(change).unusable.remove(0);
+        let wrong = of(|emotes| emotes[2].delay = -1.0);
+        assert_eq!((&wrong.set, &wrong.row), (&set, &row(2)));
+        assert_eq!(
+            wrong.to_string(),
+            "category 6, item 5027, quest \"\": bad row: category 6, item 5027, quest \"\", step 2"
+        );
+        // Of 5 and 20 more, the first that's too much
+        let long = of(|emotes| {
+            for step in 5..25 {
+                let last = emotes[1].clone();
+                emotes.push(EmoteRecord { step, ..last });
+            }
+        });
+        assert_eq!(long.row, row(20));
+        let lost = Unusable { set, row: None };
+        assert_eq!(lost.to_string(), "category 6, item 5027, quest \"\"");
     }
 
     #[test]
@@ -2252,7 +2325,12 @@ mod tests {
         for change in [take(TRADE_NOTE, 2), gift(TRADE_NOTE, 2)] {
             let count = ask_for("Has3", TRADE_NOTE, 3);
             let same = after(vec![change.clone()], count.clone());
-            assert_eq!((same.examines, same.unusable), (vec![], vec![key.clone()]));
+            // It's the question that comes too early.
+            let unusable = Unusable {
+                set: key.clone(),
+                row: Some(Row(key.clone(), 2)),
+            };
+            assert_eq!((same.examines, same.unusable), (vec![], vec![unusable]));
             // Other items don't matter.
             let other = after(vec![change.clone()], ask_for("Has3", WOOD_HEART, 3));
             assert_eq!((other.examines.len(), other.unusable), (1, vec![]));

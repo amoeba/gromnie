@@ -18,7 +18,7 @@ use crate::fixtures::Fixture;
 use crate::items::Stack;
 use crate::items::definitions::by_class;
 use crate::movement::{Position, Snapshot};
-use crate::npc_emotes::{MAX_DURATION, QUESTION_SECONDS, Welcome, reactions};
+use crate::npc_emotes::{MAX_DURATION, QUESTION_SECONDS, Unusable, Welcome, reactions};
 use crate::npcs::Npc;
 use crate::portals::Portal;
 use crate::store::{Store, StoreError};
@@ -237,8 +237,13 @@ impl World {
                     let category = EmoteCategory::VendorEmoteCategory as u32;
                     let welcome = emotes.extract_if(.., |emote| emote.category == category);
                     match Welcome::new(&welcome.collect::<Vec<_>>()) {
-                        Some(welcome) => npc.welcome = welcome,
-                        None => lost_welcome = Some((category, 0, String::new())),
+                        Ok(welcome) => npc.welcome = welcome,
+                        Err(row) => {
+                            lost_welcome = Some(Unusable {
+                                set: (category, 0, String::new()),
+                                row: Some(row),
+                            });
+                        }
                     }
                 }
                 let mut all = reactions(emotes, &definitions, contracts);
@@ -254,11 +259,13 @@ impl World {
                     let wants = all.wants.iter().map(|wanted| (give, wanted.item));
                     let examines = all.examines.iter().map(|it| (refuse, it.item));
                     let sets = wants.chain(examines).chain(all.used.map(|_| (used, 0)));
-                    let sets = sets.map(|(category, item)| (category, item, String::new()));
+                    let sets = sets.map(|(category, item)| Unusable {
+                        set: (category, item, String::new()),
+                        row: None,
+                    });
                     all.unusable.extend(sets);
                 }
-                for (category, item, quest) in all.unusable {
-                    let what = format!("category {category}, item {item}, quest {quest:?}");
+                for what in all.unusable {
                     problems.push(format!("UNUSABLE_EMOTES of 0x{id:08X}: {what}"));
                 }
                 npcs.insert(id, Arc::new(npc));
