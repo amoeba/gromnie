@@ -374,3 +374,36 @@ async fn a_fight_ends_when_the_owner_leaves() {
         assert!(all.contains(&calm), "{all:?}");
     }
 }
+
+/// As for monsters: clients only take a course that's newer than what they know about someone.
+#[tokio::test]
+async fn whoever_comes_into_sight_sees_where_a_golem_runs() {
+    let monster = drudge(16.0, 0.0);
+    let mut hunt = Hunt::with(vec![monster.clone()]).await;
+    let golem = hunt.golem;
+    while !hunt
+        .pass(0.2)
+        .iter()
+        .any(|it| it.1 == Runs(golem, monster.id))
+    {}
+    hunt.pass(0.8);
+    let bo = hunt.test.server.add("bo", "Bo").await;
+    let received = hunt.test.server.log_in("bo").await.enter(bo).await;
+    let is_golem = |it: &Received| {
+        it.0 == CREATE_OBJECT && read::<ItemCreateObject>(&it.1).object_id.0 == golem
+    };
+    let at = received.iter().position(is_golem).unwrap();
+    let created: ItemCreateObject = read(&received[at].1);
+    let physics = created.physics_description;
+    let north = physics.position.unwrap().frame.origin.y - SPAWN[1];
+    assert!((AHEAD + 1.0..15.0).contains(&north), "{north}");
+    let runs = received[at..]
+        .iter()
+        .find(|it| seen(std::slice::from_ref(it)) == [Runs(golem, monster.id)]);
+    let runs: MovementSetObjectMovement = read(&runs.unwrap().1);
+    let before = physics.object_movement_sequence;
+    let MovementData::Type6(run) = runs.movement_data else {
+        panic!("{runs:?}");
+    };
+    assert_eq!(run.object_movement_sequence, before.wrapping_add(1));
+}

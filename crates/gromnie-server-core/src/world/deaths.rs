@@ -75,7 +75,7 @@ impl Harm {
         if damage > 0 {
             let part = self.0.entry(by).or_default();
             part.damage += f64::from(damage);
-            part.pet = pet;
+            part.pet = part.pet.take().or(pet);
         }
     }
 
@@ -793,6 +793,24 @@ mod tests {
         );
         let may_loot = |player| state.corpses.may_loot(2.0, player, corpse).is_ok();
         assert_eq!([1, 2, 3].map(may_loot), [false, true, false]);
+    }
+
+    /// Something of a pet can still hit after it's gone, and then nobody knows its owner anymore.
+    #[test]
+    fn a_pet_stays_the_one_of_its_owner() {
+        let mut harm = Harm::default();
+        let pet = PetOf {
+            owner: 1,
+            name: "Golem".into(),
+        };
+        harm.add_for(9, Some(pet), 10);
+        harm.add_for(9, None, 10);
+        assert_eq!(harm.split(1000), [(1, 1000)]);
+        let killer = Killer {
+            player: 1,
+            pet: Some("Golem".into()),
+        };
+        assert_eq!(harm.most(), Some(killer));
     }
 
     #[test]

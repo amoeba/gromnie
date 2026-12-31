@@ -333,7 +333,7 @@ pub(crate) enum Sighting {
     MonsterAppeared(Arc<Monster>, chases::Bearing),
     CorpseAppeared(Arc<corpses::Corpse>),
     PortalAppeared(Arc<Portal>),
-    /// The second is its owner.
+    /// The last one is its owner.
     PetAppeared(Arc<Monster>, chases::Bearing, u32),
     FixtureAppeared(Arc<Fixture>, Door, homes::Tenancy, hooks::Hung),
     /// Something else hangs on this hook now, or nothing.

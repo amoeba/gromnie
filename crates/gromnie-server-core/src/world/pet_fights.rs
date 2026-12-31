@@ -72,14 +72,22 @@ impl Trail {
 
     /// Where to go from `here` to get back to `home`, in a straight line.
     fn way_back(&mut self, here: &Position, home: Position) -> Position {
-        while let Some(leg) = self.legs.last() {
-            if here.distance(&leg.from) >= ROUNDING {
-                return leg.from;
+        while let Some(Leg { from, ground }) = self.legs.last() {
+            if !is_above(here, from) {
+                // On a floor, it's as high as that.
+                let floor = ground.floor.as_ref();
+                return floor.map_or(*from, |floor| floor.put(*from));
             }
             self.legs.pop();
         }
-        home
+        if is_above(here, &home) { *here } else { home }
     }
+}
+
+/// Whether one place is right above the other, or the same.
+fn is_above(one: &Position, other: &Position) -> bool {
+    let [x, y, _] = one.offset_to(other);
+    x.hypot(y) < ROUNDING
 }
 
 impl Living {
@@ -170,7 +178,7 @@ mod tests {
     use super::super::foes::Stage;
     use super::super::pets::tests::{enter, placed, summon, world};
     use super::*;
-    use crate::monsters::{MonsterRecord, temporary};
+    use crate::monsters::{MonsterRecord, TileRecord, temporary};
     use crate::stamps::Stamp;
 
     /// It has 42 health and gives 1,000 experience.
@@ -462,6 +470,7 @@ mod tests {
         assert!(state.foes().any(|it| it.id == pet));
         state.leave_pet_behind(1);
         assert_eq!(may(&state), [false; 2]);
+        assert!(!state.foes().any(|it| it.id == pet));
         drop(state);
         let pet = summon(&world, &players[1]);
         let mut state = world.lock();
@@ -520,5 +529,55 @@ mod tests {
         player.look(10.0);
         assert!(!player.seen_gestures.contains_key(&pet));
         assert!(player.seen_gestures.contains_key(&id));
+    }
+
+    /// The floors of monsters can be a bit lower or higher than where players stand. The middle one in
+    /// the Cave of Alabree is 1.5 cm lower.
+    #[tokio::test]
+    async fn a_pet_comes_home_on_a_floor_at_another_height() {
+        for height in [0.015, -0.015, 1.0] {
+            let tile = TileRecord {
+                cell: 0x0107_0100,
+                west: -8.0,
+                south: -8.0,
+                east: 8.0,
+                north: 8.0,
+            };
+            let drudge = MonsterRecord {
+                cell: tile.cell,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                home_radius: 0.0,
+                floor: 1,
+                tiles: vec![tile],
+                health: 1,
+                melee_defense: 0,
+                attacks: Vec::new(),
+                ..drudge(0.0)
+            };
+            let id = drudge.id;
+            let world = world(vec![drudge]).await;
+            let player = enter(&world, 1);
+            let place = Position::new(0x0107_0100, [3.0, -6.0, height], [1.0, 0.0, 0.0, 0.0]);
+            let mut state = world.lock();
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.body.teleport(0.0, place.unwrap());
+            session.body.finish_loading();
+            drop(state);
+            let pet = summon(&world, &player);
+            let home = world.lock().place_of(pet).unwrap();
+            let mut farthest: f64 = 0.0;
+            for step in 1..150 {
+                world.expire(f64::from(step) / 5.0);
+                farthest = farthest.max(home.distance(&world.lock().place_of(pet).unwrap()));
+            }
+            let state = world.lock();
+            assert!(farthest > 1.5 && !state.monsters.is_alive(id), "{farthest}");
+            let pet = state.monsters.get(pet).unwrap();
+            let [x, y, _] = home.offset_to(&pet.monster.position);
+            assert!(x.hypot(y) < 0.1);
+            assert!(!pet.is_roused && pet.stage.is_none(), "{height}");
+        }
     }
 }

@@ -307,7 +307,8 @@ impl State {
     pub(super) fn foes(&self) -> impl Iterator<Item = Whereabouts> {
         let players = self.sessions.iter();
         let players = players.map(|(id, it)| Whereabouts::of_player(*id, &it.body));
-        let pets = self.monsters.pets().filter(|(_, it, _)| it.is_alive());
+        let pets = self.monsters.pets();
+        let pets = pets.filter(|(_, it, bond)| it.is_alive() && !bond.is_leaving);
         players.chain(pets.map(|(_, it, _)| Whereabouts::of_creature(&it.monster)))
     }
 
