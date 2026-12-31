@@ -28,6 +28,10 @@ use super::monsters::{Living, Monsters};
 impl Living {
     /// Whether it's close enough to hear this one, of its own kind, and has nothing else to do.
     fn hears(&self, caller: &Self) -> bool {
+        // Pets fight for their owners, whatever they are.
+        if self.bond.is_some() || caller.bond.is_some() {
+            return false;
+        }
         let (monster, caller) = (&self.monster, &caller.monster);
         let here = &monster.position;
         monster.id != caller.id

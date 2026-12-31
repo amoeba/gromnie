@@ -996,7 +996,6 @@ impl World {
             seen_monsters_held: BTreeMap::new(),
             seen_corpses: BTreeMap::new(),
             seen_gateways: BTreeMap::new(),
-            seen_pets: BTreeMap::new(),
             contents: None,
             seen_gestures: BTreeMap::new(),
             seen_portals: BTreeMap::new(),
@@ -1228,7 +1227,7 @@ pub(crate) struct Presence {
     seen_items: BTreeMap<u32, ground::Seen>,
     /// The NPCs that the client was told about, by their IDs.
     seen_npcs: BTreeMap<u32, Shown>,
-    /// The same for monsters.
+    /// The same for monsters and pets.
     seen_monsters: BTreeMap<u32, Shown>,
     /// What the client was told that those hold.
     seen_monsters_held: BTreeMap<u32, holding::SeenHeld>,
@@ -1236,8 +1235,6 @@ pub(crate) struct Presence {
     seen_corpses: BTreeMap<u32, Shown>,
     /// The same for summoned portals.
     seen_gateways: BTreeMap<u32, Shown>,
-    /// The same for pets.
-    seen_pets: BTreeMap<u32, Shown>,
     /// What's in the container that the player looks into.
     contents: Option<containers::Contents>,
     /// How many swings and gestures of each monster the client was told about, since the player
@@ -1756,15 +1753,14 @@ impl Presence {
                 .look(&viewer, &state.poses, &mut self.seen_npcs),
         );
         let held = &mut self.seen_monsters_held;
-        let monsters = state.monsters.look(&viewer, &mut self.seen_monsters, held);
+        // After the players, as pets leave with their owners.
+        let vanishes = |id| self.seen.get(&id).is_some_and(|it| it.gone_at.is_some());
+        let seen = &mut self.seen_monsters;
+        let monsters = state.monsters.look(&viewer, seen, held, vanishes);
         sightings.extend(monsters);
         sightings.extend(state.corpses.look(&viewer, &mut self.seen_corpses));
         sightings.extend(self.world.portals.look(&viewer, &mut self.seen_portals));
         sightings.extend(state.gateways.look(&viewer, &mut self.seen_gateways));
-        // After the players, as pets leave with their owners.
-        let vanishes = |id| self.seen.get(&id).is_some_and(|it| it.gone_at.is_some());
-        let pets = &mut self.seen_pets;
-        sightings.extend(state.pets.look(&viewer, pets, vanishes));
         let fixtures = &self.world.fixtures;
         sightings.extend(fixtures.look(&viewer, &state, &mut self.seen_fixtures, &mut self.pace));
         sightings

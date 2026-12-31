@@ -317,6 +317,8 @@ impl Presence {
         let monster = state
             .monsters
             .in_sight(&here, &self.seen_monsters, cast.target);
+        // For spells, pets are as good as not there. They aren't for anyone but monsters.
+        let monster = monster.filter(|(it, _)| !state.monsters.is_pet(it.id));
         let monster = monster.map(|(it, _)| (it.position, it.name.clone()));
         let player = self.player_in_sight(state, &here, cast.target);
         let player = player.map(|it| (*it.body.position(), it.avatar.name.clone()));

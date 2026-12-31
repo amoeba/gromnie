@@ -1015,7 +1015,12 @@ impl State {
     /// Whether `by` may attack `target` now, or why not. Every kind of attack asks this
     /// when it starts and again when it hits. It isn't about how far away the target is,
     /// or whether the attacker knows about it.
+    ///
+    /// Nobody can attack a pet, and they attack nobody. TODO: Pets and monsters can in retail.
     pub(super) fn may_attack(&self, by: u32, target: u32) -> Result<(), Refusal> {
+        if self.monsters.is_pet(by) || self.monsters.is_pet(target) {
+            return Err(Refusal::Impossible);
+        }
         let attacker = self.sessions.get(&by);
         let player = self.sessions.get(&target);
         let is_ready = match attacker {

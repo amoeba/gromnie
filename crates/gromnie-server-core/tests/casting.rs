@@ -777,6 +777,39 @@ fn cast_untargeted(spell: u32) -> Vec<u8> {
     action(GameAction::MagicCastUntargetedSpell, &[spell])
 }
 
+/// The captures don't show anyone who tried, and in ACE nobody can either.
+#[tokio::test]
+async fn nobody_can_cast_spells_on_a_pet() {
+    const ESSENCE: u32 = 48886;
+    let mut stats = wizard();
+    let summoning = skills::info(SkillId::Summoning as u32).unwrap();
+    let price = summoning.training_cost;
+    stats.train_skill(summoning, price, 1).unwrap();
+    let store = MemoryStore::new().with_monsters(gromnie_server_core::monsters::pets());
+    let items: Vec<_> = COMPONENTS.into_iter().chain([(ESSENCE, 1)]).collect();
+    let mut mage = Mage::with(stats, lossless(store), &items).await;
+    mage.send(change_mode(CombatMode::MAGIC)).await;
+    let items = mage.test.store.inner.list_items(mage.me).await.unwrap();
+    let essence = items.iter().find(|it| it.class == ESSENCE).unwrap().id;
+    let used = action(GameAction::InventoryUseEvent, &[essence]);
+    let received = mage.ari.send(used).await;
+    let mut created = received.iter().filter(|it| it.0 == CREATE_OBJECT);
+    let golem: ItemCreateObject = read(&created.next().unwrap().1);
+    assert_eq!(golem.weenie_description.name, "Ari's Golem");
+    let nothing = [Done(WeenieError::TargetNotAcquired)];
+    for spell in [
+        HARM_OTHER,
+        DRAIN_HEALTH,
+        IMPERIL,
+        FLAME_BOLT,
+        HEAL_OTHER,
+        HEAL_SELF,
+    ] {
+        let told = mage.cast(spell, golem.object_id.0).await;
+        assert_eq!(told, nothing, "{spell}");
+    }
+}
+
 /// The number in a text between these two parts.
 fn number(text: &str, before: &str, after: &str) -> u32 {
     let rest = text.strip_prefix(before);
