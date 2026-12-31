@@ -1440,7 +1440,8 @@ and gives it to others later:
 - **Looks:** full stones glow in the pack, and the client knows by that whether to ask. Examining a stone
   shows both numbers, how much mana it has, and what it's for: that text is another one when it's full.
 - **Stacks:** the stone takes the mana of one, such as a Holtburg Portal Gem, which has 50, and the rest stay. That's
-  as in ACE. The captures only show a single portal gem that somebody drained, for 7 points with a Minor stone.
+  as in ACE. The captures only show a single Facility Hub Portal Gem that somebody drained. It has 70, and a Minor
+  stone got 7.
 - An item without mana, or one that's part of a trade, stays as it is, and so does the stone.
 - Full stones keep their mana when they're dropped, given away, traded, sold or left in a corpse.
 

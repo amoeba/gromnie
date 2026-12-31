@@ -274,6 +274,8 @@ something out. These are only the ones that players could notice most.
   [Mana stones](mechanics.md#mana-stones).
 - What a mana stone did to an item that somebody wore, which is from ACE, and to one with too little
   mana to give it any: [Mana stones](mechanics.md#mana-stones).
+- Whether a mana stone took one of a stack, as in ACE and here:
+  [Mana stones](mechanics.md#mana-stones).
 - Most rules of `/permit` beyond the client's help and texts are from ACE:
   [In](mechanics.md#in) *Corpses of players*.
 - Which attribute a bow or thrown weapon uses, and how much it counts, is from ACE:
