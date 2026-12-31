@@ -201,7 +201,7 @@ mod tests {
         let mut clock = Clock::default();
         clock.advance(1_000_000.0);
         clock.advance(1_000_010.0);
-        clock.advance(10.0); // Set back
+        clock.advance(10.0);
         assert_eq!(clock.take(), 10);
         clock.advance(20.0);
         for now in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -209,7 +209,7 @@ mod tests {
         }
         clock.advance(25.0);
         assert_eq!(clock.take(), 15);
-        clock.advance(1e300); // Set forward
+        clock.advance(1e300);
         assert_eq!(clock.take(), MAX_STEP as u32);
         clock.advance(-1e300);
         assert_eq!(clock.take(), 0);

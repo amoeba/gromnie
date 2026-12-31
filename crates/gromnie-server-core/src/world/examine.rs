@@ -414,7 +414,7 @@ mod tests {
         examiner.look(0.0);
         deceive(&target, 10_000);
         assert_eq!(success(&mut examiner, 100.0, 2), Some(false));
-        deceive(&target, 0); // Now it's bound to work
+        deceive(&target, 0);
         assert_eq!(success(&mut examiner, 104.9, 2), Some(false));
         assert_eq!(success(&mut examiner, 105.0, 2), Some(true));
         deceive(&target, 10_000);
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(success(&mut examiner, 0.0, 2), Some(false));
         target.disclose(|disclosure| disclosure.deceives = false);
         assert_eq!(success(&mut examiner, 1.0, 2), Some(true));
-        deceive(&target, 0); // Now it's bound to work
+        deceive(&target, 0);
         assert_eq!(success(&mut examiner, 2.0, 2), Some(true));
     }
 
