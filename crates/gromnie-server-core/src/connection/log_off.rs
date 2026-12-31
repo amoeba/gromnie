@@ -152,6 +152,7 @@ impl Connection {
         self.backlog = None;
         self.waiting = None;
         self.crafting = None;
+        self.altering = None;
         self.meal = None;
         self.healing = None;
         self.reaching = None;
@@ -180,6 +181,7 @@ impl Connection {
         self.keep_hands();
         // Nothing has been used up yet.
         self.crafting = None;
+        self.altering = None;
         self.meal = None;
         self.healing = None;
         self.reaching = None;

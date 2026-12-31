@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::Connection;
 use super::allegiance::parse_action;
+use super::alterations;
 use super::crafting;
 use super::friends::APPEAR_OFFLINE;
 use super::guests::Order;
@@ -783,6 +784,12 @@ impl Connection {
             if let Some(answer) = crafting::parse_answer(action.action_opcode, &action.action_data)
             {
                 outputs.extend(self.handle_craft_answer(&answer).await);
+                return;
+            }
+            if let Some(answer) =
+                alterations::parse_answer(action.action_opcode, &action.action_data)
+            {
+                outputs.extend(self.handle_alteration_answer(&answer).await);
                 return;
             }
             if let Some(answer) = hand_ins::parse_answer(action.action_opcode, &action.action_data)

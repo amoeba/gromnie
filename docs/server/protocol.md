@@ -105,7 +105,11 @@ items and Examining players. For services, they also use `MovementSetObjectMovem
 and `CommunicationWeenieErrorWithString` if an NPC doesn't take something.
 NPCs that ask with yes or no use `CharacterConfirmationRequest`, `CharacterConfirmationResponse` and `CharacterConfirmationDone`. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
-`ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Basic crafting also uses
+`ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Changing skills and attributes uses `InventoryUseEvent`,
+`CharacterConfirmationRequest` and `CharacterConfirmationResponse` with the types `AlterSkill` and `AlterAttribute`,
+`CharacterConfirmationDone` and `CommunicationTextboxString` if nobody answers, `QualitiesPrivateUpdateSkill`,
+`QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateInt`, `QualitiesPrivateUpdateInt64`, `CommunicationWeenieErrorWithString`,
+`ItemUseDone`, and the messages of Basic crafting and Carrying items. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
 `CommunicationWeenieError`, and the messages of Carrying items. Its option to see the
 chance first uses the same messages as the one to accept gifts, and

@@ -204,6 +204,8 @@ pub struct FlakyStore {
     pub use_skill: Mutex<Option<u32>>,
     /// How likely mana stones break, if it isn't as in retail
     pub break_chance: Mutex<Option<f64>>,
+    /// What's different about the definitions of items
+    pub other_definitions: Mutex<Option<fn(&mut Definition)>>,
     /// Whether the definitions of mana stones don't say how much they take and how likely they break
     pub vague_mana_stones: AtomicBool,
     /// Only for handing items to NPCs.
@@ -602,12 +604,16 @@ impl Store for FlakyStore {
         let other_skill = *self.use_skill.lock().unwrap();
         let break_chance = *self.break_chance.lock().unwrap();
         let missing = self.missing_definitions.lock().unwrap().clone();
+        let change = *self.other_definitions.lock().unwrap();
         let found = self.unless_failing(self.inner.item_definitions(classes));
         Box::pin(async move {
             let mut found = found.await?;
             found.retain(|definition| !missing.contains(&definition.class));
             if self.without_quests.load(Ordering::Relaxed) {
                 found.iter_mut().for_each(|it| it.quest_wait = None);
+            }
+            if let Some(change) = change {
+                found.iter_mut().for_each(change);
             }
             if let Some(skill) = other_skill {
                 let skills = found.iter_mut().filter_map(|it| it.use_skill.as_mut());

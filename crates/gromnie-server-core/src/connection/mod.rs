@@ -14,6 +14,7 @@ mod acknowledgments;
 mod admission;
 mod allegiance;
 mod altars;
+mod alterations;
 mod barber;
 mod bolts;
 mod books;
@@ -153,6 +154,8 @@ pub struct Connection {
     waiting: Option<books::Waiting>,
     /// While the character claps, or the player is asked whether to go on.
     crafting: Option<crafting::Crafting>,
+    /// The question whether to change a skill or attributes, until it's answered.
+    altering: Option<alterations::Altering>,
     /// The character was here when its house was lost, and may not know yet.
     may_have_lost_house: bool,
     /// The scroll that the character reads.
@@ -214,6 +217,7 @@ impl Connection {
             logging_off: None,
             waiting: None,
             crafting: None,
+            altering: None,
             may_have_lost_house: false,
             reading: None,
             casting: None,

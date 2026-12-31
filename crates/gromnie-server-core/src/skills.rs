@@ -42,6 +42,10 @@ const SPECIALIZED: u32 = 3;
 
 const OLTHOI_SOLDIER: u32 = 12;
 
+/// How many credits specialized skills can take together, training included. No capture shows
+/// anyone reach that. This is what ACE has (`VerifyRequirements` in `SkillAlterationDevice.cs`).
+const MOST_SPECIALIZED: u32 = 70;
+
 // The numbers of some skills.
 pub(crate) const ASSESS_PERSON: u32 = 19;
 pub(crate) const DECEPTION: u32 = 20;
@@ -388,6 +392,26 @@ pub enum TrainError {
     NotEnoughCredits,
 }
 
+/// Why a skill can't be specialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpecializeError {
+    /// Only an augmentation could do that.
+    Impossible,
+    /// It's untrained, or specialized already.
+    NotTrained,
+    NotEnoughCredits,
+    /// Too many credits are in specialized skills already.
+    TooManySpecialized,
+}
+
+/// Why a skill can't be lowered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LowerError {
+    AlreadyUntrained,
+    /// Everyone has it.
+    Free,
+}
+
 /// Why no experience can go into a skill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RaiseError {
@@ -444,6 +468,22 @@ impl Skills {
         };
         self.0.iter().filter_map(cost).sum()
     }
+
+    /// How many of those are in specialized skills.
+    fn credits_specialized(&self) -> u32 {
+        let specialized = self.0.iter();
+        let specialized = specialized.filter(|(_, it)| it.advancement == Advancement::Specialized);
+        let cost = specialized.filter_map(|(id, _)| info(*id)?.specialization_cost);
+        cost.sum()
+    }
+}
+
+impl SkillInfo {
+    /// How many more credits it takes to specialize it once it's trained. `None` if nobody can.
+    pub(crate) fn upgrade_cost(&self) -> Option<u32> {
+        let whole = self.specialization_cost?;
+        Some(whole.saturating_sub(self.training_cost))
+    }
 }
 
 impl CharacterStats {
@@ -476,6 +516,50 @@ impl CharacterStats {
         };
         self.skills.0.insert(skill.id, trained);
         Ok(())
+    }
+
+    /// Specialize a skill that's trained. What was put into it stays there.
+    pub(crate) fn specialize_skill(
+        &mut self,
+        skill: &SkillInfo,
+        heritage: u32,
+    ) -> Result<(), SpecializeError> {
+        let whole = skill.specialization_cost;
+        let more = skill.upgrade_cost();
+        let (whole, more) = whole.zip(more).ok_or(SpecializeError::Impossible)?;
+        let credits = self.available_skill_credits(heritage);
+        let specialized = self.skills.credits_specialized();
+        let stat = self.skills.0.get_mut(&skill.id);
+        let stat = stat.filter(|it| it.advancement == Advancement::Trained);
+        let stat = stat.ok_or(SpecializeError::NotTrained)?;
+        if more > credits {
+            return Err(SpecializeError::NotEnoughCredits);
+        }
+        if specialized + whole > MOST_SPECIALIZED {
+            return Err(SpecializeError::TooManySpecialized);
+        }
+        stat.advancement = Advancement::Specialized;
+        Ok(())
+    }
+
+    /// Make a specialized skill trained, or a trained one untrained. All experience in it can be
+    /// spent again. Returns how much that is.
+    ///
+    /// TODO: Free skills, which would stay trained: see `docs/server/left-out.md`.
+    pub(crate) fn lower_skill(&mut self, skill: &SkillInfo) -> Result<u32, LowerError> {
+        let stat = self.skills.0.get_mut(&skill.id);
+        let stat = stat.ok_or(LowerError::AlreadyUntrained)?;
+        let is_trained = stat.advancement == Advancement::Trained;
+        if is_trained && skill.training_cost == 0 {
+            return Err(LowerError::Free);
+        }
+        let experience = std::mem::take(&mut stat.experience_spent);
+        stat.advancement = Advancement::Trained;
+        if is_trained {
+            self.skills.0.remove(&skill.id);
+        }
+        self.available_experience = self.available_experience.saturating_add(experience.into());
+        Ok(experience)
     }
 
     /// Put experience into a skill, all of it or none. Returns how many ranks
@@ -684,6 +768,123 @@ mod tests {
             [Trained, Specialized].map(|a| ranks(a, u32::MAX)),
             [208, 226]
         );
+    }
+
+    /// Someone at this level who has these skills besides the free ones.
+    fn with(level: u32, chosen: &[(SkillId, Advancement)]) -> CharacterStats {
+        let mut stats = CharacterStats::new();
+        stats.level = level;
+        for (id, advancement) in chosen {
+            let stat = SkillStat {
+                advancement: *advancement,
+                experience_spent: 1000,
+                last_use: None,
+            };
+            stats.skills.0.insert(id.clone() as u32, stat);
+        }
+        stats
+    }
+
+    const SUMMONING: u32 = SkillId::Summoning as u32;
+
+    #[test]
+    fn specializing_costs_what_is_missing() {
+        let costs = [SUMMONING, 14, 34, 18].map(|id| info(id).unwrap().upgrade_cost());
+        // Summoning, Arcane Lore, War Magic and Item Tinkering
+        assert_eq!(costs, [Some(4), Some(2), Some(12), None]);
+    }
+
+    #[test]
+    fn a_skill_can_be_specialized_and_lowered_without_losing_anything() {
+        let summoning = info(SUMMONING).unwrap();
+        let mut stats = with(1, &[(SkillId::Summoning, Advancement::Trained)]);
+        stats.available_experience = 50;
+        let credits = |stats: &CharacterStats| stats.available_skill_credits(1);
+        assert_eq!(credits(&stats), 44);
+        for _ in 0..3 {
+            assert_eq!(stats.specialize_skill(summoning, 1), Ok(()));
+            assert_eq!(credits(&stats), 40);
+            let left = stats.available_experience;
+            let spent = stats.skills.get(SUMMONING).unwrap().experience_spent;
+            assert_eq!(left + u64::from(spent), 1050);
+            assert_eq!(stats.lower_skill(summoning), Ok(spent));
+            assert_eq!(credits(&stats), 44);
+            assert_eq!(stats.available_experience, 1050);
+            assert_eq!(stats.lower_skill(summoning), Ok(0));
+            assert_eq!((credits(&stats), stats.available_experience), (52, 1050));
+            assert_eq!(stats.skills.get(SUMMONING), None);
+            let price = summoning.training_cost;
+            stats.train_skill(summoning, price, 1).unwrap();
+            stats.raise_skill(summoning, 1000).unwrap();
+        }
+    }
+
+    #[test]
+    fn some_skills_can_not_be_specialized() {
+        use Advancement::{Specialized, Trained};
+        use SpecializeError::*;
+        let check = |stats: &CharacterStats, id: SkillId, expected| {
+            let mut after = stats.clone();
+            let result = after.specialize_skill(info(id as u32).unwrap(), 1);
+            assert_eq!(result, expected);
+            assert_eq!(after == *stats, result.is_err());
+        };
+        let none = with(1, &[]);
+        check(&none, SkillId::Summoning, Err(NotTrained));
+        let done = with(1, &[(SkillId::Summoning, Specialized)]);
+        check(&done, SkillId::Summoning, Err(NotTrained));
+        let tinker = with(1, &[(SkillId::ItemTinkering, Trained)]);
+        check(&tinker, SkillId::ItemTinkering, Err(Impossible));
+        // 8 of 52 are for Summoning, and 40 or 42 for others.
+        let nearly = [
+            (SkillId::WarMagic, Specialized),
+            (SkillId::Healing, Specialized),
+            (SkillId::Summoning, Trained),
+            (SkillId::DirtyFighting, Trained),
+        ];
+        check(&with(1, &nearly[..3]), SkillId::Summoning, Ok(()));
+        check(&with(1, &nearly), SkillId::Summoning, Ok(()));
+        let poor = [&nearly[..], &[(SkillId::Shield, Trained)]].concat();
+        check(&with(1, &poor), SkillId::Summoning, Err(NotEnoughCredits));
+        check(&with(2, &poor), SkillId::Summoning, Err(NotEnoughCredits));
+        check(&with(3, &poor), SkillId::Summoning, Ok(()));
+    }
+
+    #[test]
+    fn at_most_70_credits_can_be_in_specialized_skills() {
+        use Advancement::{Specialized, Trained};
+        // 58 with training. Trained skills don't count.
+        let mut chosen = vec![
+            (SkillId::WarMagic, Specialized),
+            (SkillId::VoidMagic, Specialized),
+            (SkillId::ArcaneLore, Specialized),
+            (SkillId::LifeMagic, Trained),
+            (SkillId::Summoning, Trained),
+        ];
+        let summoning = info(SUMMONING).unwrap();
+        let mut stats = with(275, &chosen);
+        assert_eq!(stats.specialize_skill(summoning, 1), Ok(()));
+        assert_eq!(stats.skills.credits_specialized(), 70);
+        chosen.push((SkillId::Loyalty, Specialized));
+        let mut stats = with(275, &chosen);
+        let result = stats.specialize_skill(summoning, 1);
+        assert_eq!(result, Err(SpecializeError::TooManySpecialized));
+    }
+
+    #[test]
+    fn untrained_and_free_skills_can_not_be_lowered() {
+        let mut stats = with(1, &[(SkillId::Run, Advancement::Trained)]);
+        let before = stats.clone();
+        let summoning = info(SUMMONING).unwrap();
+        let result = stats.lower_skill(summoning);
+        assert_eq!(result, Err(LowerError::AlreadyUntrained));
+        let run = info(RUN).unwrap();
+        assert_eq!(stats.lower_skill(run), Err(LowerError::Free));
+        assert_eq!(stats, before);
+        // But it can go back to trained.
+        let mut stats = with(1, &[(SkillId::Run, Advancement::Specialized)]);
+        assert_eq!(stats.lower_skill(run), Ok(1000));
+        assert!(stats.skills.get(RUN).is_some());
     }
 
     #[test]

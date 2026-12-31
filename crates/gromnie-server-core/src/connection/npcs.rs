@@ -303,6 +303,9 @@ impl Connection {
         if let Some(outputs) = self.use_gem(id).await? {
             return Ok(Some(outputs));
         }
+        if let Some(outputs) = self.use_altering_gem(id).await? {
+            return Ok(Some(outputs));
+        }
         if let Some(outputs) = self.use_scroll(id).await? {
             return Ok(Some(outputs));
         }

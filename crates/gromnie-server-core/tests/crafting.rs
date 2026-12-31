@@ -506,7 +506,7 @@ async fn recipes_that_cannot_be_read_are_read_later() {
 
 #[tokio::test]
 async fn recipes_that_make_no_sense_are_left_out() {
-    let [dough, bread, pie] = recipes::temporary();
+    let [dough, bread, pie, ..] = recipes::temporary();
     let bad = RecipeRecord {
         result: 1, // Unknown
         ..dough
