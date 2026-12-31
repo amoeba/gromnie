@@ -949,6 +949,59 @@ mod tests {
         assert!(most < Some(10), "{most:?}");
     }
 
+    /// With strength 155, it does 2.1 times what its fist does, and twice that if it's critical.
+    /// The player has no armor, and resists nothing.
+    #[tokio::test]
+    async fn how_hard_a_monster_hits() {
+        let world = world(|monster| {
+            monster.attacks.truncate(1);
+            monster.attacks[0].damage = 10.0;
+            monster.attacks[0].variance = 0.0;
+            monster.strength = 155;
+            monster.melee_attack = 100_000;
+        });
+        let world = world.await;
+        let mut player = play(&world, 0.0, 1);
+        {
+            let mut state = world.lock();
+            let details = &mut state.sessions.get_mut(&1).unwrap().details;
+            details.stats.vitals[0].innate = 1_000_000;
+            details.stats.vitals[0].current = 1_000_000;
+            details.traits = Traits::of(&details.stats);
+        }
+        let seen = pass(&world, &mut player, 0.0, 600.0, 0.2);
+        let hits = seen.iter().filter_map(|it| match it {
+            Fight::Hurt {
+                damage,
+                is_critical,
+                ..
+            } => Some((*damage, *is_critical)),
+            _ => None,
+        });
+        let hits: std::collections::BTreeSet<_> = hits.collect();
+        assert_eq!(hits, [(21, false), (42, true)].into());
+    }
+
+    #[tokio::test]
+    async fn a_swing_does_nothing_to_someone_who_got_away() {
+        let world = world(|_| {}).await;
+        let mut player = play(&world, 0.0, 1);
+        let mut now = 0.0;
+        while targets(&pass(&world, &mut player, now, now + 0.1, 0.05)).is_empty() {
+            now += 0.1;
+            assert!(now < 10.0);
+        }
+        let mut state = world.lock();
+        let session = state.sessions.get_mut(&1).unwrap();
+        let away = session.body.position().ahead(20.0, 0.0);
+        session.body.teleport(now, away);
+        session.body.finish_loading();
+        drop(state);
+        let seen = pass(&world, &mut player, now + 0.1, now + 10.0, 0.1);
+        let is_attack = |it: &Fight| matches!(it, Fight::Hurt { .. } | Fight::Evaded(_));
+        assert!(!seen.iter().any(is_attack), "{seen:?}");
+    }
+
     #[tokio::test]
     async fn a_weakening_curse_makes_hits_of_monsters_weaker() {
         let world = world(|monster| monster.melee_attack = 100_000).await;

@@ -99,8 +99,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::appearance::CharacterSetup;
+    use crate::experience::CharacterStats;
+    use crate::fellowship::Fellow;
     use crate::monsters::temporary;
-    use crate::store::MemoryStore;
+    use crate::store::{MemoryStore, Played};
     use crate::world::World;
 
     #[tokio::test]
@@ -129,6 +132,49 @@ mod tests {
         assert!(backs_off_from(0.4) > 1.0);
         // From someone between it and its home, it doesn't.
         assert_eq!(backs_off_from(-0.4), 0.0);
+    }
+
+    /// Whoever runs away at the start of a swing has the monster next to them for a second.
+    #[tokio::test]
+    async fn a_monster_stays_next_to_its_target() {
+        let [mut drudge, ..] = temporary();
+        let id = drudge.id;
+        let start = Position::HOLTBURG;
+        drudge.idles.clear();
+        drudge.cell = start.cell;
+        [drudge.x, drudge.y, drudge.z] = start.origin;
+        let store = MemoryStore::new().with_monsters(vec![drudge]);
+        let world = Arc::new(World::new());
+        world.load_npcs(&store).await.unwrap();
+        world.load_monsters(&store).await.unwrap();
+        let stats = CharacterStats::new();
+        let fellow = Fellow::new(1, "Ari", &stats);
+        let setup = CharacterSetup::default();
+        let player = world.enter(0.0, fellow, setup, String::new(), stats, Played::default());
+        player.finish_loading(0.0);
+        let mut state = world.lock();
+        let put = |state: &mut State, now: f64, meters: f64| {
+            let session = state.sessions.get_mut(&1).unwrap();
+            session.body.teleport(now, start.ahead(meters, 0.0));
+            session.body.finish_loading();
+        };
+        let distance = |state: &State| {
+            let here = state.monsters.get(id).unwrap().monster.position;
+            here.distance(state.sessions[&1].body.position())
+        };
+        put(&mut state, 0.0, 1.0);
+        state.monsters.get_mut(id).unwrap().cling = Some(Cling::to(1, 0.0));
+        let radius = state.monsters.get(id).unwrap().monster.legs.radius;
+        let next_to_them = 0.3 + radius + 0.6788;
+        for (now, meters) in [(0.2, 1.0), (0.5, 4.0), (0.9, 2.0)] {
+            put(&mut state, now, meters);
+            state.cling(id, now);
+            assert!((distance(&state) - next_to_them).abs() < 0.001, "{now}");
+        }
+        state.cling(id, 1.1);
+        put(&mut state, 1.2, 9.0);
+        state.cling(id, 1.3);
+        assert!(distance(&state) > next_to_them + 1.0);
     }
 
     /// Next to a wall, it stands as far away from that as it's wide.

@@ -121,7 +121,11 @@ async fn summoner(essences: usize) -> (Test, Vec<u32>) {
 }
 
 async fn summoner_in(store: MemoryStore, essences: usize) -> (Test, Vec<u32>) {
-    let store = store.with_monsters(monsters::pets());
+    summoner_only(store.with_monsters(monsters::pets()), essences).await
+}
+
+/// The same, with the monsters and pets of this store.
+async fn summoner_only(store: MemoryStore, essences: usize) -> (Test, Vec<u32>) {
     let test = Test::with_store(store).await;
     learn(&test, test.ari, 50).await;
     let mut ids = Vec::new();
@@ -386,6 +390,49 @@ async fn nobody_can_attack_or_use_the_golem() {
         assert!(begun.is_empty());
     }
     let info = appraise(&mut scene.bo, golem).await;
+    assert_eq!(info.creature_profile.unwrap().health, 135);
+}
+
+/// For now, monsters don't fight it, and it doesn't fight them.
+#[tokio::test]
+async fn a_golem_stands_untouched_beside_a_fight() {
+    let [mut drudge, ..] = monsters::temporary();
+    drudge.idles.clear();
+    let id = drudge.id;
+    let drudge = MonsterRecord {
+        cell: SPAWN_CELL,
+        x: SPAWN[0],
+        y: SPAWN[1] + 2.0,
+        z: SPAWN[2],
+        ..drudge
+    };
+    let mut records = monsters::pets();
+    records.push(drudge);
+    let store = MemoryStore::new().with_monsters(records);
+    let (test, essences) = summoner_only(store, 1).await;
+    let mut ari = test.play().await;
+    loaded(&mut ari).await;
+    let golem = summon(&mut ari, essences[0]).await;
+    let hurt = GameEvent::CombatHandleDefenderNotificationEvent as u32;
+    let evaded = GameEvent::CombatHandleEvasionDefenderNotificationEvent as u32;
+    let [mut attacks, mut moves] = [0; 2];
+    for _ in 0..100 {
+        test.server.wait_millis(200);
+        test.server.world.expire(test.server.now());
+        for (opcode, payload) in ari.pushed() {
+            let first = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().unwrap());
+            if opcode == GAME_EVENT {
+                attacks += u32::from([hurt, evaded].contains(&first(8)));
+            } else if payload.len() >= 4 {
+                moves += u32::from(first(0) == id);
+                assert_ne!(first(0), golem, "{opcode:04X}");
+                let has_golem = payload.windows(4).any(|it| it == golem.to_le_bytes());
+                assert!(!has_golem, "{opcode:04X}");
+            }
+        }
+    }
+    assert!(attacks > 2 && moves > 2, "{attacks} {moves}");
+    let info = appraise(&mut ari, golem).await;
     assert_eq!(info.creature_profile.unwrap().health, 135);
 }
 
