@@ -354,3 +354,64 @@ async fn the_mana_is_still_there_after_logging_off() {
     assert_eq!(mana_of(&mut ari, ids[0]).await, 100);
     assert_eq!(test.has().await, [(ids[0], 1, 0)]);
 }
+
+/// Someone's connection can end at any time. Either all of it happened then, or nothing.
+#[tokio::test]
+async fn leaving_in_the_middle_loses_and_doubles_nothing() {
+    for (full, before, after) in [
+        (false, [None, Some(400)], [Some(100), None]),
+        (true, [Some(50), Some(400)], [None, Some(450)]),
+    ] {
+        let mut seen = Vec::new();
+        for uses in 0.. {
+            let stone = match full {
+                true => with_mana(LESSER, 50),
+                false => NewItem::new(LESSER, 1),
+            };
+            let (test, mut ari, ids) = ari(&[stone, with_mana(HELM, 400)], 0.0).await;
+            let using = async { ari.send(use_on(ids[0], ids[1])).await };
+            let Ok(waiting) = test.store.pause_after(uses, using) else {
+                break;
+            };
+            drop(waiting);
+            drop(ari);
+            let mut ari = test.play().await;
+            let mut now = [None, None];
+            for (id, now) in ids.iter().zip(&mut now) {
+                let own = stored(&test, *id).await.flatten();
+                *now = own.map(|own| own.strip_prefix("mana=").unwrap().parse().unwrap());
+            }
+            assert!(now == before || now == after, "{now:?} after {uses} uses");
+            seen.push(now);
+            // The stone is there either way, and nothing holds it up.
+            let shown = mana_of(&mut ari, ids[0]).await;
+            assert_eq!(shown, now[0].unwrap_or(0));
+            let left = test.has().await.len();
+            assert_eq!(left, if now == after && !full { 1 } else { 2 });
+            let used = tell(&mut ari, use_on(ids[0], ids[1])).await;
+            assert!(used.contains(&DONE), "{used:?}");
+        }
+        assert!(seen.contains(&before) && seen.contains(&after), "{seen:?}");
+    }
+}
+
+/// The same character enters again while the old connection still uses the stone.
+#[tokio::test]
+async fn two_uses_at_once_take_the_mana_once() {
+    for uses in 0.. {
+        let (test, mut old, ids) = ari(&[NewItem::new(LESSER, 1), with_mana(HELM, 400)], 0.0).await;
+        let first = async { old.send(use_on(ids[0], ids[1])).await };
+        let Ok(first) = test.store.pause_after(uses, first) else {
+            assert!(uses > 0);
+            break;
+        };
+        let second = async {
+            let mut new = test.play().await;
+            new.send(use_on(ids[0], ids[1])).await
+        };
+        interrupt(first, second).await;
+        assert_eq!(test.has().await, [(ids[0], 1, 0)], "after {uses} uses");
+        let own = stored(&test, ids[0]).await;
+        assert_eq!(own, Some(Some("mana=100".into())), "after {uses} uses");
+    }
+}
