@@ -206,6 +206,8 @@ pub struct FlakyStore {
     pub failing_counts: AtomicBool,
     /// Whether moves are made, but nobody hears about it.
     pub lost_moves: AtomicBool,
+    /// The same for deals.
+    pub lost_deals: AtomicBool,
     /// The same for buying and abandoning houses, and for removing characters.
     pub lost_houses: AtomicBool,
     /// Only for inscriptions.
@@ -686,6 +688,9 @@ impl Store for FlakyStore {
             }
             let moved = self.unless_failing(self.inner.make_deal(id, deal)).await?;
             self.unless_stuck().await;
+            if self.lost_deals.load(Ordering::Relaxed) {
+                return Err(StoreError::new("connection lost"));
+            }
             Ok(moved)
         })
     }

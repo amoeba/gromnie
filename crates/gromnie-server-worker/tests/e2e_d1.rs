@@ -2437,6 +2437,82 @@ async fn worker_d1_makes_deals_with_vendors() {
     let _ = std::fs::remove_dir_all(&persist);
 }
 
+/// What a vendor resells can be many items that the window shows as one. In the captures, that was up
+/// to 233 healing kits.
+#[tokio::test]
+#[ignore = "needs a built worker, see the README"]
+async fn worker_d1_moves_many_items_in_one_deal() {
+    require_worker();
+
+    const PIE: u32 = 4709;
+    const KIT: u32 = 629;
+    const LEFTOVERS: u32 = 300;
+    const PIES: u32 = 45;
+    const KITS: u32 = 240;
+    const BOUGHT: u32 = 60;
+    let (udp, http) = (free_udp_port(), free_http_port());
+    let persist = std::env::temp_dir().join(format!(
+        "gromnie-worker-e2e-state-{}-resale",
+        std::process::id()
+    ));
+    let mut worker = WorkerGuard::new("resale", udp, http, &persist, "resale");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let (player, _, owner) = enter(udp, "ari", "Ari").await;
+    let file = shard_file(&persist).expect("a shard database");
+    wait_for_placed_items(&file).await;
+    drop(player);
+    drop(worker);
+    let shard = rusqlite::Connection::open(&file).unwrap();
+    let [vendor, ..] = npcs::temporary();
+    // Returns the ID of the first.
+    let add = |class: u32, count: u32, owner: u32| -> u32 {
+        let sql = "WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1) INSERT INTO items (class, amount, owner, place) SELECT ?1, 1, ?3, i FROM n";
+        shard.execute(sql, [class, count, owner]).unwrap();
+        let sql = "SELECT MIN(id) FROM items WHERE class = ?1 AND owner = ?2";
+        shard
+            .query_row(sql, [class, owner], |row| row.get(0))
+            .unwrap()
+    };
+    let count = |class: u32, owner: u32| -> u32 {
+        let sql = "SELECT COUNT(*) FROM items WHERE class = ?1 AND owner = ?2";
+        shard
+            .query_row(sql, [class, owner], |row| row.get(0))
+            .unwrap()
+    };
+    let wait_for = async |class, owner, expected| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count(class, owner) != expected {
+            assert!(Instant::now() < deadline, "{}", count(class, owner));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    add(KIT, LEFTOVERS, vendor.id);
+    let sql = "UPDATE items SET amount = 25000 WHERE class = 273 AND owner = ?1";
+    assert_eq!(shard.execute(sql, [owner]), Ok(1));
+    let pies = add(PIE, PIES, owner);
+    let mut worker = WorkerGuard::new("resale", udp, http, &persist, "resale");
+    assert!(worker.wait_ready(Duration::from_secs(120)), "not ready");
+    let client = SkillClient::connect_as(udp, "ari");
+    client.enter_as("ari", owner);
+
+    // What's left from before the restart is gone.
+    let sell = GameAction::VendorSell as u32;
+    let sold = (pies..pies + PIES).flat_map(|pie| [1, pie]);
+    let request: Vec<u32> = [0, sell, vendor.id, PIES].into_iter().chain(sold).collect();
+    client.send(0xF7B1, &words(&request));
+    wait_for(PIE, vendor.id, PIES).await;
+    assert_eq!((count(PIE, owner), count(KIT, vendor.id)), (0, 0));
+
+    let kits = add(KIT, KITS, vendor.id);
+    let buy = GameAction::VendorBuy as u32;
+    let request = [0, buy, vendor.id, 1, BOUGHT, kits, 0];
+    client.send(0xF7B1, &words(&request));
+    wait_for(KIT, owner, BOUGHT).await;
+    assert_eq!(count(KIT, vendor.id), KITS - BOUGHT);
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&persist);
+}
+
 /// Food is used up and restores something at once.
 #[tokio::test]
 #[ignore = "needs a built worker, see the README"]

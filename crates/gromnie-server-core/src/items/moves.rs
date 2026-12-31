@@ -15,6 +15,7 @@ use super::deals::PYREAL;
 use super::enchanted::Time;
 use super::losses::Losses;
 use super::own::Own;
+use super::stock::{Ware, wares};
 use super::{
     Definition, ELSEWHERE, Item, ItemRecord, MAX_PACK_ITEMS, MAX_SIDE_PACKS, NewItem, ON_GROUND,
     Spot, Stack, WORN, grouped, hand, is_for_one_hand, needs_same_hand,
@@ -226,6 +227,17 @@ pub(crate) struct Lost {
     pub(crate) message: String,
 }
 
+/// The vendor that a character deals with.
+#[derive(Clone, Debug)]
+pub(super) struct Dealer {
+    /// The classes of what it never runs out of.
+    pub(super) goods: Vec<u32>,
+    /// What players sold to it, by place.
+    pub(super) stock: Vec<Item>,
+    /// Where the next thing goes that a player sells to it.
+    pub(super) next_place: u32,
+}
+
 /// What a character carries.
 #[derive(Clone, Debug, Default)]
 pub struct Inventory {
@@ -238,6 +250,8 @@ pub struct Inventory {
     from: Option<Recipient>,
     /// How much fits into that, if something can be put there.
     room: Option<Capacity>,
+    /// Who sells what the character sold, if someone does.
+    pub(super) dealer: Option<Dealer>,
     /// The packs that nothing new can go into.
     closed: Vec<u32>,
     /// What can't be spent.
@@ -282,6 +296,7 @@ impl Inventory {
             spot: None,
             from: None,
             room: None,
+            dealer: None,
             closed: Vec::new(),
             kept: Vec::new(),
             stamp: None,
@@ -354,6 +369,45 @@ impl Inventory {
             id,
             before: contents.records.clone(),
         });
+    }
+
+    /// Deal with a vendor, who never runs out of the classes `goods`, and also has the `stock` that
+    /// players sold to it.
+    pub(crate) fn deal_with(&mut self, vendor: u32, goods: Vec<u32>, stock: &Self) {
+        // Also what nobody sees now
+        let last = stock.records.iter().map(|record| record.place).max();
+        self.dealer = Some(Dealer {
+            goods,
+            stock: stock.contents(0).cloned().collect(),
+            next_place: last.map_or(0, |last| last.saturating_add(1)),
+        });
+        self.from = Some(Recipient {
+            id: vendor,
+            before: stock.records.clone(),
+        });
+    }
+
+    /// What players sold to the vendor, as its window shows it.
+    pub(crate) fn wares(&self) -> Vec<Ware> {
+        let dealer = self.dealer.iter();
+        wares(dealer.flat_map(|dealer| &dealer.stock))
+    }
+
+    /// The same, after a deal. `new_ids` are the IDs of the items that are new, in their order.
+    pub(crate) fn wares_after(&self, planned: &Move, new_ids: &[u32]) -> Vec<Ware> {
+        let Some(dealer) = &self.dealer else {
+            return Vec::new();
+        };
+        let is_same = |item: &&Item| planned.changed.iter().all(|new| new.id != Some(item.id));
+        let mut stock: Vec<Item> = dealer.stock.iter().filter(is_same).cloned().collect();
+        stock.extend(self.changed(planned, new_ids, &dealer.stock, true));
+        stock.sort_by_key(|item| (item.place, item.id));
+        wares(&stock)
+    }
+
+    /// Everything that's stored for the character, also if it doesn't make sense.
+    pub(crate) fn records(&self) -> &[ItemRecord] {
+        &self.records
     }
 
     /// Stamp the character if this happens, such as when they take the item of a quest off the

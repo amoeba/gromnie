@@ -97,6 +97,7 @@ pub(crate) mod services;
 pub(crate) mod shots;
 pub(crate) mod shown_items;
 mod staff;
+mod stocks;
 mod suicides;
 pub(crate) mod trades;
 mod view;
@@ -405,6 +406,7 @@ struct State {
     doors: fixtures::Doors,
     lock_spells: locks::LockSpells,
     chests: chests::Chests,
+    stocks: stocks::Stocks,
     hooks: hooks::Hooks,
     altars: altars::Altars,
     homes: homes::Homes,
@@ -612,6 +614,7 @@ impl Default for World {
                 doors: fixtures::Doors::default(),
                 lock_spells: locks::LockSpells::default(),
                 chests: chests::Chests::default(),
+                stocks: stocks::Stocks::default(),
                 hooks: hooks::Hooks::default(),
                 altars: altars::Altars::default(),
                 homes: homes::Homes::default(),

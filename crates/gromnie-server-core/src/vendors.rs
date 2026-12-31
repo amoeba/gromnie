@@ -2,7 +2,8 @@
 //!
 //! An NPC whose class has a row in `npc_vendors` is a vendor, and `vendor_goods`
 //! has what it sells. Both are in the world database, and the server reads them
-//! with the NPCs, once. Vendors never run out of anything.
+//! with the NPCs, once. Vendors never run out of these. What players sell to them is in
+//! `items::stock`.
 //!
 //! What players pay and get is in `items::deals`.
 

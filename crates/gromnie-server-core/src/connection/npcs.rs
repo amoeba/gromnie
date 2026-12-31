@@ -334,8 +334,8 @@ impl Connection {
         match used {
             None | Some(Used::Nothing | Used::TooFar | Used::Portal(_) | Used::Fixture(_)) => {}
             Some(Used::Npc(npc)) => {
-                if let Some(shop) = &npc.shop {
-                    outputs.extend(self.build_shop(npc.id, shop));
+                if npc.shop.is_some() {
+                    outputs.extend(self.open_shop(&npc).await);
                     return self.greet(&npc, outputs).await;
                 }
                 if !npc.greeting.trim().is_empty() {

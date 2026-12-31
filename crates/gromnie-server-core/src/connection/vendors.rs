@@ -21,12 +21,14 @@ use super::kills::RETRY_AFTER;
 use crate::items::deals::{Exchange, NoDeal, PYREAL, Unsold};
 use crate::items::definitions::by_class;
 use crate::items::moves::Inventory;
+use crate::items::stock::Ware;
 use crate::items::store::Moved;
-use crate::items::{Definition, Item, Stack};
+use crate::items::{Definition, Item, Move, Stack, is_item_id};
 use crate::npcs::Npc;
 use crate::protocol;
 use crate::spells::{SpellEffect, SpellRecord};
 use crate::vendors::{Good, Shop};
+use crate::world::character_locks::CharacterLocks;
 use crate::world::{Presence, Used};
 
 const CANNOT_BUY: &str = "You can't buy that.";
@@ -79,6 +81,23 @@ fn wanted(items: &Items) -> Option<Vec<(u32, u32)>> {
 /// all goods. The upper 8 bits also say that a `PublicWeenieDesc` follows.
 const UNLIMITED: i32 = -1;
 
+/// The most of one thing that the window can show, as retail sent amounts in 24 bits. All of
+/// them set is `UNLIMITED`.
+const MOST: u32 = 0x00FF_FFFE;
+
+/// Something that a player sold. It's shown as it is, so with the value of all in its stack, and next
+/// to it how many there are in all. In the captures, that was 40, 20 in a stack, for Mana Tonics that
+/// were sold as two stacks.
+fn resold_profile(ware: &Ware, vendor: u32) -> ItemProfile {
+    let amount = ware.amount().min(MOST);
+    ItemProfile::TypeNeg1(ItemProfileTypeNeg1 {
+        // The upper 8 bits are those of `UNLIMITED`.
+        packed_amount: (amount | !0x00FF_FFFF) as i32,
+        object_id: ObjectId(ware.shown.id),
+        weenie_description: describe(&ware.shown, Place::In(vendor), 0).weenie_description,
+    })
+}
+
 fn profile(good: &Good, vendor: u32) -> ItemProfile {
     // One of it, as the client works out what more of them cost.
     let one = Item {
@@ -99,12 +118,11 @@ fn profile(good: &Good, vendor: u32) -> ItemProfile {
     })
 }
 
-fn describe_shop(vendor: u32, shop: &Shop) -> VendorVendorInfo {
-    let goods: Vec<_> = shop
-        .goods
-        .iter()
-        .map(|good| profile(good, vendor))
-        .collect();
+/// Its own wares come first, as in 1,286 of 1,290 captured windows.
+fn describe_shop(vendor: u32, shop: &Shop, resold: &[Ware]) -> VendorVendorInfo {
+    let goods = shop.goods.iter().map(|good| profile(good, vendor));
+    let resold = resold.iter().map(|ware| resold_profile(ware, vendor));
+    let goods: Vec<_> = goods.chain(resold).collect();
     VendorVendorInfo {
         object_id: ObjectId(vendor),
         profile: VendorProfile {
@@ -128,11 +146,66 @@ fn describe_shop(vendor: u32, shop: &Shop) -> VendorVendorInfo {
 }
 
 impl Connection {
-    /// Open the window with what a vendor sells.
-    pub(super) fn build_shop(&mut self, vendor: u32, shop: &Shop) -> Vec<Vec<u8>> {
+    /// Show the window with what a vendor sells, also what players sold to it. In the captures,
+    /// others who had the window open got no new one: 616 times, and 2 aren't clear.
+    fn build_shop(&mut self, vendor: u32, shop: &Shop, resold: &[Ware]) -> Vec<Vec<u8>> {
         let (character_id, _) = self.actor_identity();
-        let payload = protocol::encode_message(&describe_shop(vendor, shop));
+        let payload = protocol::encode_message(&describe_shop(vendor, shop, resold));
         self.build_ordered_game_event(character_id, GameEvent::VendorVendorInfo as u32, &payload)
+    }
+
+    /// Open the window of a vendor. If the store fails, it only has the vendor's own wares.
+    pub(super) async fn open_shop(&mut self, vendor: &Npc) -> Vec<Vec<u8>> {
+        let Some(shop) = &vendor.shop else {
+            return Vec::new();
+        };
+        let mut dealing = Inventory::default();
+        if let Some(locks) = self.lock_items(Some(vendor.id)).await {
+            self.visit(&locks, vendor, &mut dealing).await;
+        }
+        self.build_shop(vendor.id, shop, &dealing.wares())
+    }
+
+    /// Have the inventory `deal_with` this vendor, who clears what players sold it first, if it's
+    /// time. The locks are those of the player and the vendor, from `lock_items`: nobody else buys,
+    /// sells or clears anything there meanwhile. Returns nothing if the store fails.
+    async fn visit(
+        &self,
+        _locks: &CharacterLocks,
+        vendor: &Npc,
+        inventory: &mut Inventory,
+    ) -> Option<()> {
+        let id = vendor.id;
+        let goods = &vendor.shop.as_ref()?.goods;
+        let goods: Vec<u32> = goods.iter().map(|good| good.definition.class).collect();
+        let now = (self.now_fn)();
+        let own = goods.len();
+        // The store always knows, also if an answer got lost.
+        let stock = self.load_items(id).await?;
+        inventory.deal_with(id, goods.clone(), &stock);
+        let wares = inventory.wares();
+        if !self.world.clears_stock(now, id, own, wares.len()) {
+            self.world.has_stock(now, id, wares);
+            return Some(());
+        }
+        if !stock.records().is_empty() {
+            let planned = Move::fill(stock.records().to_vec(), &[]);
+            let problem = match self.store.move_items(id, &planned).await {
+                Ok(Some(_)) => None,
+                Ok(None) => Some(format!("OUTDATED_STOCK of 0x{id:08X}")),
+                Err(err) => Some(format!("STORE_ERROR move_items(0x{id:08X}): {err}")),
+            };
+            if let Some(problem) = problem {
+                self.log(&problem);
+                inventory.deal_with(id, goods, &Inventory::default());
+                return None;
+            }
+            let count = stock.records().len();
+            self.log(&format!("STOCK of 0x{id:08X} cleared: {count} items"));
+        }
+        inventory.deal_with(id, goods, &Inventory::default());
+        self.world.has_stock(now, id, Vec::new());
+        Some(())
     }
 
     /// Buy something from a vendor, or sell something. The client doesn't let the
@@ -196,16 +269,24 @@ impl Connection {
     }
 
     async fn buy(&mut self, vendor: u32, items: &Items) -> Result<Vec<Vec<u8>>, Refused> {
+        self.vendor(vendor)?;
+        let locks = self.lock_items(Some(vendor)).await;
+        let locks = locks.ok_or(Refused::Impossible)?;
+        // They can have left while they waited.
         let npc = self.vendor(vendor)?;
         // They can die before it's stored.
         let customer = self.presence.as_ref().and_then(|it| it.customer());
         let shop = npc.shop.as_ref().ok_or(Refused::Impossible)?;
-        let wanted = wanted(items).ok_or(Refused::Impossible)?.into_iter();
-        let wanted = wanted.map(|(id, amount)| {
-            let good = shop.goods.iter().find(|good| good.id == id)?;
-            Some((good.definition.clone(), amount))
-        });
-        let wanted: Vec<_> = wanted.collect::<Option<_>>().ok_or(Refused::Impossible)?;
+        let mut resold = Vec::new();
+        let mut wanted_goods = Vec::new();
+        for (id, amount) in wanted(items).ok_or(Refused::Impossible)? {
+            match shop.goods.iter().find(|good| good.id == id) {
+                Some(good) => wanted_goods.push((good.definition.clone(), amount)),
+                None if is_item_id(id) => resold.push((id, amount)),
+                None => return Err(Refused::Impossible),
+            }
+        }
+        let wanted = wanted_goods;
 
         let (character_id, _) = self.actor_identity();
         let inventory = self.load_items(character_id).await;
@@ -213,14 +294,25 @@ impl Connection {
         // Someone else may be about to get those.
         let ids = inventory.items().iter().map(|item| item.id);
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
-        let mut purchase = match inventory.buy(shop.sell_rate, &wanted) {
+        let visited = self.visit(&locks, &npc, &mut inventory).await;
+        visited.ok_or(Refused::Impossible)?;
+        let mut purchase = match inventory.buy_with(shop.sell_rate, &wanted, &resold) {
             Ok(purchase) => purchase,
             Err(NoDeal::NoRoom) => {
                 // Retail's, in the only such capture. The player had carried more before, so it
                 // was about room there. It named nobody whom it's about, unlike for sales.
                 let reasons = ["You are too encumbered to purchase that!"];
                 let mut outputs = self.build_reasons(&reasons);
-                outputs.extend(self.build_shop(vendor, shop));
+                outputs.extend(self.build_shop(vendor, shop, &inventory.wares()));
+                outputs.extend(self.build_use_done(WeenieError::None));
+                return Ok(outputs);
+            }
+            Err(NoDeal::SoldOut) => {
+                // Someone else was faster, or the vendor cleared it, since the player saw the window.
+                // No capture shows this. ACE leaves such things out without a word. This text and
+                // the new window are our own.
+                let mut outputs = self.build_reasons(&[CANNOT_BUY]);
+                outputs.extend(self.build_shop(vendor, shop, &inventory.wares()));
                 outputs.extend(self.build_use_done(WeenieError::None));
                 return Ok(outputs);
             }
@@ -241,15 +333,15 @@ impl Connection {
         let services: Vec<_> = services.filter(|it| it.is_service()).cloned().collect();
         let services = self.services(&services).await;
         let services = services.ok_or(Refused::Impossible)?;
-        let stored = self.store_deal(vendor, &inventory, &mut purchase).await;
-        let (mut outputs, old) = stored?;
+        let stored = self.store_deal(&locks, vendor, &inventory, &mut purchase);
+        let (mut outputs, old, wares) = stored.await?;
 
         let (burden, coins) = (self.flow.load.burden(), self.flow.load.coins());
         outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         if purchase.given.is_empty() {
             // Only services. This is retail's order for those. They don't change the burden. If
             // others gave the player something meanwhile, `store_deal` told that.
-            outputs.extend(self.build_shop(vendor, shop));
+            outputs.extend(self.build_shop(vendor, shop, &wares));
             outputs.extend(self.build_use_done(WeenieError::None));
             outputs.extend(self.build_taken(&purchase.taken));
             self.order(&npc, customer, services);
@@ -262,7 +354,7 @@ impl Connection {
         }
         outputs.extend(self.build_given(&inventory, &purchase));
         // Retail did this too. It empties the client's list of what to buy.
-        outputs.extend(self.build_shop(vendor, shop));
+        outputs.extend(self.build_shop(vendor, shop, &wares));
         outputs.extend(self.build_use_done(WeenieError::None));
         self.order(&npc, customer, services);
         Ok(outputs)
@@ -345,6 +437,10 @@ impl Connection {
     }
 
     async fn sell(&mut self, vendor: u32, items: &Items) -> Result<Vec<Vec<u8>>, Refused> {
+        self.vendor(vendor)?;
+        let locks = self.lock_items(Some(vendor)).await;
+        let locks = locks.ok_or(Refused::Impossible)?;
+        // They can have left while they waited.
         let npc = self.vendor(vendor)?;
         let shop = npc.shop.as_ref().ok_or(Refused::Impossible)?;
         let wanted = wanted(items).ok_or(Refused::Impossible)?;
@@ -362,6 +458,8 @@ impl Connection {
         let mut inventory = inventory.ok_or(Refused::Impossible)?;
         let ids = inventory.items().iter().map(|item| item.id);
         inventory.keep(ids.filter(|id| self.is_traded(*id)).collect());
+        let visited = self.visit(&locks, &npc, &mut inventory).await;
+        visited.ok_or(Refused::Impossible)?;
         let sale = inventory.sell(&shop.terms(), &wanted, &coins);
         let mut reasons: Vec<_> = sale.unsold.into_iter().map(describe_unsold).collect();
         let mut sale = match sale.exchange {
@@ -374,8 +472,8 @@ impl Connection {
             Err(_) if !reasons.is_empty() => return Err(Refused::Because(reasons)),
             Err(_) => return Err(Refused::Impossible),
         };
-        let stored = self.store_deal(vendor, &inventory, &mut sale).await;
-        let (stored, old) = stored?;
+        let stored = self.store_deal(&locks, vendor, &inventory, &mut sale);
+        let (stored, old, wares) = stored.await?;
         // Retail sent these before anything else, also when the rest was sold: 20 of 20.
         let mut outputs = self.build_reasons(&reasons);
         outputs.extend(stored);
@@ -397,22 +495,22 @@ impl Connection {
         outputs.extend(self.build_sound(Sound::PickUpItem));
         outputs.extend(self.build_item_total(PropertyInt::CoinValue, coins));
         outputs.extend(self.build_given(&inventory, &sale));
-        outputs.extend(self.build_shop(vendor, shop));
+        outputs.extend(self.build_shop(vendor, shop, &wares));
         outputs.extend(self.build_use_done(WeenieError::None));
         Ok(outputs)
     }
 
     /// Store a deal, and give the new items their IDs. Returns what the client is
-    /// told first, and its totals until the deal. Those after it are in
-    /// `flow.load`.
+    /// told first, its totals until the deal, and what the vendor has of players then. The
+    /// totals after it are in `flow.load`. The locks are the same as for `visit`.
     async fn store_deal(
         &mut self,
+        _locks: &CharacterLocks,
         vendor: u32,
         inventory: &Inventory,
         exchange: &mut Exchange,
-    ) -> Result<(Vec<Vec<u8>>, Load), Refused> {
+    ) -> Result<(Vec<Vec<u8>>, Load, Vec<Ware>), Refused> {
         let (character_id, _) = self.actor_identity();
-        let _locks = self.lock_items(None).await.ok_or(Refused::Impossible)?;
         let moved = match self.store.make_deal(character_id, &exchange.deal).await {
             Ok(Some(moved)) => moved,
             Ok(None) => {
@@ -424,7 +522,10 @@ impl Connection {
                 return Err(Refused::Impossible);
             }
         };
-        Ok(self.settle_exchange("Deal", vendor, inventory, exchange, moved))
+        let wares = inventory.wares_after(exchange.deal.change(), &moved.new_ids);
+        self.world.change_stock(vendor, wares.clone());
+        let (outputs, old) = self.settle_exchange("Deal", vendor, inventory, exchange, moved);
+        Ok((outputs, old, wares))
     }
 
     /// The rest of `store_deal`, after `exchange` was stored: `what` it was, for
@@ -441,7 +542,9 @@ impl Connection {
         // The new totals count what others gave the player until now.
         let received = self.presence.as_mut().map(Presence::take_deliveries);
         let after = exchange.after(inventory, &moved.new_ids);
-        for (item, id) in exchange.given.iter_mut().zip(moved.new_ids) {
+        // What the vendor had already has its ID.
+        let new = exchange.given.iter_mut().filter(|item| item.id == 0);
+        for (item, id) in new.zip(moved.new_ids) {
             item.id = id;
         }
         let sum = |items: &[Item]| -> Vec<_> {

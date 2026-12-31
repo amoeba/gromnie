@@ -106,12 +106,14 @@ async fn refused_purchases_say_why() {
         (vec![(APPLES, 0)], FAILED),
         // It isn't for sale here, or it isn't from a vendor at all.
         (vec![(SACKS + 1, 1)], FAILED),
-        (vec![(APPLES, 1), (test.has().await[0].0, 1)], FAILED),
         // This says that a description follows.
         (vec![(APPLES, 0xFF00_0001)], FAILED),
     ] {
         assert_eq!(refused(&test, &mut ari, buy(&wanted)).await, reason);
     }
+    // That could have been from a player, but the vendor doesn't have it.
+    let own = test.has().await[0].0;
+    is_sold_out(&test, &mut ari, buy(&[(APPLES, 1), (own, 1)])).await;
     let short = game_action(GameAction::VendorBuy as u32, &words(&[vendor().id, 9, 1]));
     assert_eq!(refused(&test, &mut ari, short).await, FAILED);
 

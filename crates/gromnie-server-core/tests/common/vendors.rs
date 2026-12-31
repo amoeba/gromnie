@@ -115,11 +115,24 @@ pub async fn refused(test: &Test, player: &mut Player, message: Vec<u8>) -> Stri
 pub async fn has_no_room(test: &Test, player: &mut Player, message: Vec<u8>) {
     let before = test.has().await;
     let received = player.send(message).await;
+    shows_again(&received, "You are too encumbered to purchase that!");
+    assert_eq!(test.has().await, before);
+}
+
+/// Try to buy something that the vendor doesn't have anymore.
+pub async fn is_sold_out(test: &Test, player: &mut Player, message: Vec<u8>) -> Vec<Received> {
+    let before = test.has().await;
+    let received = player.send(message).await;
+    shows_again(&received, "You can't buy that.");
+    assert_eq!(test.has().await, before);
+    received
+}
+
+/// The player reads this, and gets a new window.
+pub fn shows_again(received: &[Received], reason: &str) {
     let kinds: Vec<u32> = received.iter().map(event).collect();
     assert_eq!(kinds, [REASON, SHOP, USED]);
-    let reasons = texts(&received);
-    assert_eq!(reasons, ["You are too encumbered to purchase that!"]);
-    assert_eq!(test.has().await, before);
+    assert_eq!(texts(received), [reason]);
 }
 
 /// The same as `refused`, if it fails with this ID.
