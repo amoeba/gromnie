@@ -17,6 +17,7 @@ gromnie-server-storage = { path = "../gromnie-server-storage" }
 # Its own certificates, as the server can run where there are none.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "sync", "time", "rt"] }
+chrono.workspace = true
 clap.workspace = true
 rand = "0.8"
 tracing.workspace = true

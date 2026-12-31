@@ -228,6 +228,39 @@ async fn stamps_go_with_their_character() {
     }
 }
 
+/// The operator can do it while a server uses the same databases.
+#[tokio::test]
+async fn the_operator_resets_stamps() {
+    let dir = TempDir::new("reset");
+    let (store, operator) = (dir.open(), dir.open());
+    let (ari, bo) = (add(&store, "Ari").await, add(&store, "Bo").await);
+    for quest in ["B", "A", "C"] {
+        for id in [ari, bo] {
+            store.count_kill(id, quest, 9, true, NOON).await.unwrap();
+        }
+    }
+    let before = store.stamp(ari, "B").await.unwrap();
+    let quests = async |id| {
+        let quests = store.tracked(id).await.unwrap().quests;
+        quests.into_iter().map(|it| it.0).collect::<Vec<_>>()
+    };
+    assert_eq!(operator.reset_stamps(ari, Some("b")).unwrap(), [""; 0]);
+    assert_eq!(operator.reset_stamps(ari, Some("B")).unwrap(), ["B"]);
+    assert_eq!(quests(ari).await, ["A", "C"]);
+
+    // A server that read the old stamp just before can't bring it back.
+    let axe = place(&store).await;
+    let late = take(&store, ari, axe, StampChange::new("B", before, NOON)).await;
+    assert_eq!(store.move_items(ari, &late).await.unwrap(), None);
+    let kill = store.count_kill(ari, "B", 9, false, NOON).await.unwrap();
+    assert_eq!(kill, None);
+
+    assert_eq!(operator.reset_stamps(ari, None).unwrap(), ["A", "C"]);
+    assert_eq!(operator.reset_stamps(ari, None).unwrap(), [""; 0]);
+    assert_eq!(quests(ari).await, [""; 0]);
+    assert_eq!(quests(bo).await, ["A", "B", "C"]);
+}
+
 #[tokio::test]
 async fn stamps_survive_a_restart() {
     let dir = TempDir::new("restart");

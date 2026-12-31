@@ -276,6 +276,15 @@ pub(crate) fn erase(prefix: Option<&str>, [first, second]: [&str; 2], condition:
     )
 }
 
+/// Erases stamps of the character ?1, for the operator: the one for the quest ?2, or all if
+/// that's null. Returns the quests.
+pub fn reset(prefix: Option<&str>) -> String {
+    let stamps = stamps(prefix);
+    format!(
+        "DELETE FROM {stamps} WHERE character_id = ?1 AND (?2 IS NULL OR quest = ?2) RETURNING quest"
+    )
+}
+
 /// Statements that have to run in one transaction, in this order, for a move that
 /// comes with a stamp. The first stamps the character, if everything is still as
 /// it was before. The others are those of `items::store::move_items`, which only do

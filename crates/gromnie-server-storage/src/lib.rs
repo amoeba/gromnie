@@ -415,6 +415,22 @@ impl SqliteStore {
         })
     }
 
+    /// Erase the character's stamp for `quest`, or all of theirs, for the operator. Returns
+    /// the quests, in order.
+    pub fn reset_stamps(
+        &self,
+        character_id: u32,
+        quest: Option<&str>,
+    ) -> Result<Vec<String>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&stamps::reset(SHARD)).map_err(err)?;
+        let quests = stmt.query_map((character_id, quest), |row| row.get(0));
+        let quests = quests.map_err(err)?.collect::<Result<Vec<_>, _>>();
+        let mut quests = quests.map_err(err)?;
+        quests.sort();
+        Ok(quests)
+    }
+
     /// The definition of the item called `name`, in any case, or of the class that it says.
     pub fn find_definition(&self, name: &str) -> Result<Option<Definition>, StoreError> {
         let conn = self.lock()?;
