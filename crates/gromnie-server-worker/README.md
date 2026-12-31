@@ -177,6 +177,7 @@ Food, potions and ingredients:
 Tools, money and what holds other items:
 
 - Adept Healing Kit (629)
+- Armor Tailoring Kit (41956) (from Ianto, without any use yet)
 - Excellent Lockpick (514)
 - High-Stakes Gambling Token (44717) (from Monty the Munificent, without any use)
 - Handy Healing Kit (628)
@@ -201,7 +202,7 @@ Tools, money and what holds other items:
 - Trade Note (100,000) (2627)
 - Trade Note (150,000) (20628)
 - Trade Note (200,000) (20629)
-- Trade Note (250,000) (20630), also for Monty the Munificent
+- Trade Note (250,000) (20630), also for Monty the Munificent and Ianto
 - Ust (20646) for salvaging
 
 Books and letters:
@@ -530,6 +531,8 @@ An NPC is a vendor if its class has a row in `npc_vendors`. What it sells is in
 `vendor_goods`, by the class of the item. `buy_rate` is how much of an item's value
 the vendor pays, and can't be more than 1. `sell_rate` is how much players pay, and
 can't be less than 1. So nobody can make money by selling what they just bought.
+`currency` is the class of what players pay with, such as 20630 for Trade Notes (250,000), or 0 for pyreals. Each one
+counts as 1, whatever its value. For what it buys, the vendor pays in pyreals all the same.
 Trade notes, whose `kind` is 262144, ignore both, and `max_value`: every vendor sells them for 1.15 times
 their value, and those that buy that `kind` pay all of it.
 If the item's `kind` in `item_definitions` is 1048576, with no other bit set, it's a service: the vendor casts its `spell` on

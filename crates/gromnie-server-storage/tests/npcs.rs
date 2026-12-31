@@ -93,8 +93,8 @@ async fn the_operator_decides_what_vendors_sell() {
              UPDATE vendor_goods SET place = 30, temporary = 0 WHERE item = 166;
              UPDATE vendor_goods SET place = 31, temporary = 0 WHERE item = 258;
              INSERT INTO vendor_goods (vendor, item, place) VALUES ({}, 273, 0);
-             INSERT INTO npc_vendors (class, kinds, min_value, max_value, buy_rate, sell_rate)
-                 VALUES ({}, 32, 1, 2, 0, 1);",
+             INSERT INTO npc_vendors (class, kinds, min_value, max_value, buy_rate, sell_rate, currency)
+                 VALUES ({}, 32, 1, 2, 0, 1, 20630);",
             first.class, first.class, second.class
         ))
         .unwrap();
@@ -119,6 +119,7 @@ async fn the_operator_decides_what_vendors_sell() {
         max_value: 2,
         buy_rate: 0.0,
         sell_rate: 1.0,
+        currency: 20630,
         goods: vec![],
     };
     assert_eq!(shops.collect::<Vec<_>>(), [changed, empty]);

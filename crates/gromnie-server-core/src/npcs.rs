@@ -179,7 +179,11 @@ pub(crate) fn is_readable(text: &str) -> bool {
 ///
 /// Jeeves is in Hotel Swank, and everything about him is from ACE World, as no capture shows him. The
 /// client's data has another number for his room, see `fixtures`.
-pub fn temporary() -> [NpcRecord; 29] {
+///
+/// Ianto is in a building in Holtburg. All about him is from the captures, where he appeared 1,169 times,
+/// apart from his class, which is that of ACE World. He looked this way 488 times, and three others the
+/// rest.
+pub fn temporary() -> [NpcRecord; 30] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -707,6 +711,26 @@ pub fn temporary() -> [NpcRecord; 29] {
         shop: Some(vendors::jeeves()),
         emotes: npc_emotes::jeeves(),
     };
+    let ianto = NpcRecord {
+        id: 0x7A9B_407D,
+        class: 42428,
+        name: "Ianto".into(),
+        template: "Master Tailor".into(),
+        heritage: 1, // Aluvian
+        gender: 1,
+        level: 270,
+        health: 495,
+        greeting: "Welcome. We master tailors have arrived to cure all your fashion ills.".into(),
+        cell: 0xA9B4_012A,
+        x: 60.0283,
+        y: 137.915,
+        z: 66.005,
+        qw: -0.528909,
+        qz: -0.848678,
+        looks: npc_looks::ianto(),
+        shop: Some(vendors::ianto()),
+        emotes: vec![],
+    };
     [
         greeter,
         flinrala,
@@ -737,6 +761,7 @@ pub fn temporary() -> [NpcRecord; 29] {
         rylanan,
         bandit,
         monty,
+        ianto,
     ]
 }
 

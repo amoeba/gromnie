@@ -196,7 +196,9 @@ impl World {
         let load = async {
             let records = store.npcs().await?;
             let shops = records.iter().filter_map(|npc| npc.shop.as_ref());
-            let mut classes: Vec<u32> = shops.flat_map(|shop| shop.goods.clone()).collect();
+            let classes = shops.flat_map(|shop| shop.goods.iter().chain([&shop.currency]));
+            // 0 is pyreals there.
+            let mut classes: Vec<u32> = classes.copied().filter(|class| *class != 0).collect();
             let emotes = records.iter().flat_map(|npc| &npc.emotes);
             classes.extend(emotes.flat_map(|emote| [emote.item, emote.gift]));
             classes.sort_unstable();
@@ -661,6 +663,7 @@ mod tests {
             max_value: 100,
             buy_rate: 1.0,
             sell_rate: 1.0,
+            currency: None,
             goods: Vec::new(),
         });
         Arc::new(vendor)

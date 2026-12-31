@@ -310,14 +310,17 @@ impl Inventory {
     ///
     /// TODO: undecided: ACE uses the other packs when the main one is full.
     pub fn buy(&self, rate: f32, wanted: &[(Arc<Definition>, u32)]) -> Result<Exchange, NoDeal> {
-        self.buy_with(rate, wanted, &[])
+        self.buy_with(PYREAL, rate, wanted, &[])
     }
 
     /// The same, and this much of each of these things that players sold to the vendor, by the IDs
     /// that its window shows. It's all or nothing: no capture shows what retail did if something
     /// was gone.
+    ///
+    /// It's paid with things of the class `currency`, each of which counts as one, whatever its value.
     pub fn buy_with(
         &self,
+        currency: u32,
         rate: f32,
         wanted: &[(Arc<Definition>, u32)],
         resold: &[(u32, u32)],
@@ -362,7 +365,9 @@ impl Inventory {
             .collect();
         let new = new_stacks(&goods)?.into_iter().map(new_item);
         let given = new.chain(parted.given).collect();
-        self.exchange_items(self.pay(total)?, given, parted.left)
+        let paid = self.take_class(currency, total, |_| true)?;
+        self.has_nothing_in(&paid)?;
+        self.exchange_items(paid, given, parted.left)
     }
 
     /// Sell this many of each of these items, by their IDs, for `coins`.
@@ -513,11 +518,7 @@ impl Inventory {
                 }
             }
         }
-        // Also what nobody sees now
-        let is_gone = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
-        if self.records.iter().any(|it| is_gone(it.container)) {
-            return Err(NoDeal::NotEmpty);
-        }
+        self.has_nothing_in(&taken)?;
         self.exchange_stacks(taken, gifts.to_vec())
     }
 
@@ -751,11 +752,7 @@ impl Inventory {
             }
             taken.extend(self.take_class(*class, *amount, |id| offered.contains(&id))?);
         }
-        // Also what nobody sees now
-        let is_used_up = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
-        if self.records.iter().any(|it| is_used_up(it.container)) {
-            return Err(NoDeal::NotEmpty);
-        }
+        self.has_nothing_in(&taken)?;
         self.exchange(taken, &[])
     }
 
@@ -810,10 +807,14 @@ impl Inventory {
         Ok((self.spend(offered, &[(class, amount)])?, amount))
     }
 
-    /// Take this many coins, first from the main pack. Returns what's left of
-    /// those stacks.
-    fn pay(&self, price: u32) -> Result<Vec<Item>, NoDeal> {
-        self.take_class(PYREAL, price, |_| true)
+    /// It's `NotEmpty` if one of these is a pack that would be gone with something in it, also if
+    /// that's something that nobody sees now.
+    fn has_nothing_in(&self, taken: &[Item]) -> Result<(), NoDeal> {
+        let is_gone = |id| taken.iter().any(|it| it.id == id && it.stack.amount == 0);
+        match self.records.iter().any(|it| is_gone(it.container)) {
+            true => Err(NoDeal::NotEmpty),
+            false => Ok(()),
+        }
     }
 
     /// The items of a class that the player can pay with, if their IDs may be used.
@@ -965,7 +966,7 @@ mod tests {
         assert_eq!((left(&vendor, 70_799), left(&vendor, 70_800)), (1, 0));
 
         let buyer = of(&items, NEXT, 9000, 70_300.0);
-        let purchase = buyer.buy_with(1.0, &[], &[(id, 1)]).unwrap();
+        let purchase = buyer.buy_with(PYREAL, 1.0, &[], &[(id, 1)]).unwrap();
         items.change(NEXT, purchase.deal.change()).unwrap().unwrap();
         let buyer = Inventory::new(items.list(NEXT), &known).0;
         assert_eq!((left(&buyer, 9499), left(&buyer, 9500)), (1, 0));
@@ -1012,7 +1013,7 @@ mod tests {
                 ),
                 (8, vec![(2, 2), (3, 1), (1, 5)], vec![]),
             ] {
-                let bought = buyer.buy_with(1.0, &[], &[(1, wanted)]).unwrap();
+                let bought = buyer.buy_with(PYREAL, 1.0, &[], &[(1, wanted)]).unwrap();
                 let got = bought.given.iter();
                 let got: Vec<_> = got.map(|it| (it.id, it.stack.amount)).collect();
                 assert_eq!(got, given, "{wanted} of {class}");
@@ -1033,7 +1034,7 @@ mod tests {
         });
         let text = own.unwrap().text().clone();
         let buyer = at_vendor(APPLE, &[(1, 5)], Some(text.clone()));
-        let bought = buyer.buy_with(1.0, &[], &[(1, 2)]).unwrap();
+        let bought = buyer.buy_with(PYREAL, 1.0, &[], &[(1, 2)]).unwrap();
         assert_eq!(bought.given.len(), 2);
         for item in &bought.given {
             assert_eq!(item.stack.own_text(), Some(text.clone()));
@@ -1049,7 +1050,7 @@ mod tests {
         });
         let text = own.unwrap().text().clone();
         let buyer = at_vendor(APPLE, &[(1, 60_000)], Some(text));
-        let bought = buyer.buy_with(1.0, &[], &[(1, 25_000)]);
+        let bought = buyer.buy_with(PYREAL, 1.0, &[], &[(1, 25_000)]);
         assert_eq!(bought, Err(NoDeal::NoRoom));
     }
 
@@ -1358,6 +1359,25 @@ mod tests {
         ] {
             assert_eq!(payout(value, amount, rate), got, "{value} {amount} {rate}");
         }
+    }
+
+    /// Whatever it's worth, each piece of the currency counts as one.
+    #[test]
+    fn other_things_than_pyreals_can_pay() {
+        const NOTE: u32 = 20630;
+        let mut items = with(&[(PYREAL, 25_000), (NOTE, 2)]);
+        let buy = |items: &Items, currency, amount| {
+            has(items).buy_with(currency, 1.5, &[(definition(APPLE), amount)], &[])
+        };
+        // An apple of 7 costs 11, and two cost 21.
+        assert_eq!(buy(&items, NOTE, 1), Err(NoDeal::TooExpensive));
+        items.give(OWNER, stack(NOTE, 9)).unwrap();
+        let bought = buy(&items, NOTE, 1).unwrap();
+        let paid = bought.taken.iter().map(|it| it.stack.class());
+        assert!(paid.eq(bought.taken.iter().map(|_| NOTE)));
+        assert!(bought.taken.iter().all(|it| it.stack.amount == 0));
+        assert_eq!(buy(&items, NOTE, 2), Err(NoDeal::TooExpensive));
+        assert!(buy(&items, PYREAL, 2).is_ok());
     }
 
     /// Notes have rates of their own, whatever those of the vendor are.

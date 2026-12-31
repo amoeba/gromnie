@@ -957,6 +957,59 @@ pub(crate) fn novedion() -> LooksRecord {
     }
 }
 
+/// Ianto, as he looked all 1,169 times in the captures.
+pub(crate) fn ianto() -> LooksRecord {
+    looks(
+        &[
+            (0, 24, 0x02B8),
+            (24, 8, 0x2014),
+            (32, 8, 0x02BC),
+            (174, 66, 0x16B8),
+        ],
+        &[
+            (0, 0x0BB0, 0x224A),
+            (0, 0x0CBE, 0x224F),
+            (1, 0x03D8, 0x2249),
+            (2, 0x03DA, 0x2249),
+            (3, 0x0CC0, 0x2249),
+            (4, 0x03DC, 0x2249),
+            (5, 0x03D8, 0x2249),
+            (6, 0x03DA, 0x2249),
+            (7, 0x0CC0, 0x2249),
+            (8, 0x03DC, 0x2249),
+            (9, 0x03D4, 0x224C),
+            (9, 0x03D5, 0x224B),
+            (10, 0x02CC, 0x224D),
+            (11, 0x02C4, 0x224E),
+            (13, 0x02CC, 0x224D),
+            (14, 0x02C4, 0x224E),
+            (16, 0x0098, 0x11FD),
+            (16, 0x024C, 0x114F),
+            (16, 0x025C, 0x11CD),
+            (16, 0x02F5, 0x1182),
+        ],
+        &[
+            (0, 0x004E),
+            (1, 0x1218),
+            (2, 0x11FF),
+            (3, 0x004C),
+            (4, 0x004B),
+            (5, 0x1217),
+            (6, 0x1200),
+            (7, 0x0050),
+            (8, 0x0052),
+            (9, 0x0054),
+            (10, 0x122B),
+            (11, 0x11FE),
+            (12, 0x0058),
+            (13, 0x122C),
+            (14, 0x11FD),
+            (15, 0x005B),
+            (16, 0x47F8),
+        ],
+    )
+}
+
 /// Sir Rylanan's clothes were the same in all captures. The skin, hair, eyes and face were random
 /// each time he appeared, and these are the ones that came most often. It's the same for the next one.
 pub(crate) fn rylanan() -> LooksRecord {
@@ -1224,6 +1277,10 @@ mod tests {
             (
                 novedion(),
                 "11010808C610CA10000000E81BE91B00EF1BF01B02E21BE41B05E21BE41B07EB1BEC1B07DE1BDF1B09E21BE41B0CE21BE41B00232102FE2005FE2007FB200925210C252113EC0114EC010000",
+            ),
+            (
+                ianto(),
+                "110414117E00B802001814201808BC022008B816AE42109800FD11104C024F1110F5028211105C02CD1100B00B4A2200BE0C4F2202DA03492206DA03492203C00C492207C00C492204DC03492208DC03492205D803492201D803492209D5034B2209D4034C220ACC024D220BC4024E220DCC024D220EC4024E220C58000F5B00100080F847004E0002FF11060012034C00075000044B000852000517120118120954000A2B120BFE110D2C120EFD110000",
             ),
         ];
         for (looks, captured) in captured {
