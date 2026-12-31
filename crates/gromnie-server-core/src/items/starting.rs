@@ -2,6 +2,7 @@
 
 use asheron_rs::enums::{HeritageGroup, SkillId};
 
+use super::definitions::MUD_GOLEM_ESSENCE;
 use super::{NewItem, PATHWARDEN_TOKEN};
 use crate::salvage::UST;
 use crate::skills::{Advancement, Skills};
@@ -67,7 +68,7 @@ const FLOUR: u32 = 4761;
 /// TODO: What the server doesn't support yet:
 /// - the Calling Stone, which was only for someone in the Training Academy
 /// - Asheron's Benediction, which a few had instead of Blackmoor's Favor
-/// - what Fletching, Alchemy and Summoning came with
+/// - what Fletching and Alchemy came with
 /// - the tools for the armor of Gearknights
 /// - what Olthoi spit with: Salivatory Goo and Saliva Invigorators
 ///
@@ -114,6 +115,9 @@ pub(crate) fn starting(heritage: u32, skills: &Skills) -> Vec<NewItem> {
     }
     if has(SkillId::Cooking) {
         items.extend([NewItem::new(FLOUR, 6), NewItem::new(WATER, 6)]);
+    }
+    if has(SkillId::Summoning) {
+        items.push(one(MUD_GOLEM_ESSENCE));
     }
     items
 }

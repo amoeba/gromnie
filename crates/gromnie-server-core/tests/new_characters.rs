@@ -226,6 +226,12 @@ async fn some_other_skills_come_with_an_item_too() {
             &[(SkillId::Cooking as u32, TRAINED)],
             vec![(4746, 6), (4761, 6)],
         ),
+        // The Mud Golem Essence: only two captures show someone with this skill
+        (&[(SkillId::Summoning as u32, TRAINED)], vec![(48886, 1)]),
+        (
+            &[(SkillId::Summoning as u32, SPECIALIZED)],
+            vec![(48886, 1)],
+        ),
     ] {
         for heritage in [HeritageGroup::Aluvian, HeritageGroup::Undead] {
             assert_eq!(extra(heritage, skills).await, expected);

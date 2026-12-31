@@ -183,6 +183,7 @@ Tools, money and what holds other items:
 - Handy Healing Kit (628)
 - Lesser Mana Stone (2434)
 - Minor Mana Stone (27331)
+- Mud Golem Essence (48886) (from Asenala, and for new characters with Summoning)
 - Plain Lockpick (513)
 - Pyreal (273)
 - Reliable Lockpick (545)

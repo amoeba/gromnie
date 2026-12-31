@@ -456,11 +456,14 @@ impl Stack {
     ///
     /// Healing kits in the captures lost value with each use, in proportion: that's so
     /// for all but 7 of 316 used ones. A Handy Healing Kit, worth 10, still had 9 after
-    /// one of its 20 uses. The value of a bag of salvage is what went into it.
+    /// one of its 20 uses. The value of a bag of salvage is what went into it. Essences
+    /// kept theirs, whatever was left of their charges: 3,258 of 3,258 used ones of 540
+    /// essences.
     pub(crate) fn unit_value(&self) -> u32 {
         let value = self.definition.value;
         let used = self.uses().filter(|(left, max)| left < max);
-        let Some((left, max)) = used.filter(|_| self.salvaged_items().is_none()) else {
+        let is_worth_less = self.salvaged_items().is_none() && self.definition.pet.is_none();
+        let Some((left, max)) = used.filter(|_| is_worth_less) else {
             return value;
         };
         // It's less than `value`.

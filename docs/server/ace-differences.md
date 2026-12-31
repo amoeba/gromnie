@@ -209,6 +209,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | Pathwarden Thorolf, when he's used | Doesn't turn to the player: 26 of 26 uses. He does when he gets something | Turns first | #707 |
 | Alcott, when a newcomer uses him | Doesn't turn to the player: 25 of 25 uses. He did for all 7 who came back | Turns first, for everyone | #707 |
 | How often Ianto greets whoever uses him | 15 of 15 times | 80% of the time | #733 |
+| Asenala in Holtburg | Greets players, 18 times with "Wish to learn the ways of the geomancer do you?", has lines for when they buy, sell and leave, and stands facing qw -0.99664, qz -0.08186 | No greeting, no lines, and another direction | #736 |
 | What Ianto says when a player bought something | "I could tell you how it works, I know everything! And it says how right on the package.", 11 times after 13 purchases. We leave it out, as we do for all vendors | Also "Thank you for your business. Please return soon.", which never came in the captures | #733 |
 | How often a Small Shadow Child leaves a Dark Speck | 7 of 45 corpses, on 2 servers | 1 of 100 | #555 |
 | What the Pathwarden Robe is made of | Hits on it sounded like metal: 370 of 370, on 4 servers | Cloth | #516 |

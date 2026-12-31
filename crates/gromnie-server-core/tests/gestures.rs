@@ -352,6 +352,7 @@ async fn vendors_neither_turn_nor_speak_one_time_in_five() {
         (RENALD, 15..=70, 60..=140),
         ("Archmage Cindrue", 15..=70, 60..=140),
         ("Scrivener of War Magic", 15..=70, 60..=140),
+        ("Asenala", 15..=70, 60..=140),
         ("Jeeves", 15..=70, 5..=60),
         ("Novedion the Gem Seller", 0..=0, 0..=0),
         ("Scrivener of Void Magic", 0..=0, 0..=0),

@@ -183,7 +183,11 @@ pub(crate) fn is_readable(text: &str) -> bool {
 /// Ianto is in a building in Holtburg. All about him is from the captures, where he appeared 1,169 times,
 /// apart from his class, which is that of ACE World. He stood facing this way 488 times, and three others
 /// the rest.
-pub fn temporary() -> [NpcRecord; 30] {
+///
+/// Asenala is in Archmage Cindrue's building. All about her is from the captures, where she appeared
+/// 1,349 times, apart from her class, which is that of ACE World. She stood facing this way 831
+/// times, and had turned to a player the others.
+pub fn temporary() -> [NpcRecord; 31] {
     let greeter = NpcRecord {
         id: 0x7EDE_E000,
         class: 1_000_001,
@@ -731,6 +735,27 @@ pub fn temporary() -> [NpcRecord; 30] {
         shop: Some(vendors::ianto()),
         emotes: vec![],
     };
+    let asenala = NpcRecord {
+        id: 0x7A9B_4086,
+        class: 49518,
+        name: "Asenala".into(),
+        template: "Geomancer".into(),
+        // Neither was in the captures, see `looks` for her body.
+        heritage: 0,
+        gender: 0,
+        level: 7,
+        health: 80,
+        greeting: "Wish to learn the ways of the geomancer do you?".into(),
+        cell: 0xA9B4_011B,
+        x: 155.743,
+        y: 129.897,
+        z: 69.00575,
+        qw: -0.99664,
+        qz: -0.08186,
+        looks: npc_looks::asenala(),
+        shop: Some(vendors::asenala()),
+        emotes: npc_emotes::vendor(),
+    };
     [
         greeter,
         flinrala,
@@ -762,6 +787,7 @@ pub fn temporary() -> [NpcRecord; 30] {
         bandit,
         monty,
         ianto,
+        asenala,
     ]
 }
 
