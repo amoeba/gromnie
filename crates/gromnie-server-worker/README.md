@@ -506,7 +506,7 @@ only you can give, is `material=22;workmanship=100;items=10`. A bag without `own
 
 Monsters rarely leave anything of steel or pine, so this is how to get something for trying Salvaging and
 Tinkering on the native server: a girth of steel, an axe of pine, and a full bag of each material. The bags
-have an average workmanship of 8. New characters already have an Ust.
+have an average workmanship of 8. All new characters but Olthoi already have an Ust.
 
 ```bash
 gromnie-server give-item "Their Character" "chainmail girth" --values "value=2030;armor=130;material=64;workmanship=3"

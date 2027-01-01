@@ -1925,12 +1925,14 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
         };
         monster.drops.iter().map(row)
     });
-    let drops = table(
-        &table_name(prefix, "monster_drops"),
-        &DROP_COLUMNS,
-        2,
-        &drops.collect::<Vec<_>>(),
-    );
+    let of_drops = table_name(prefix, "monster_drops");
+    // Those that the server no longer comes with go, but never the operator's.
+    let known_drops = monsters.iter().flat_map(|monster| {
+        let key = |drop: &DropRecord| format!("({}, {})", monster.class, drop.item);
+        monster.drops.iter().map(key)
+    });
+    let known_drops = known_drops.collect::<Vec<_>>().join(", ");
+    let drops = table(&of_drops, &DROP_COLUMNS, 2, &drops.collect::<Vec<_>>());
     let idles = monsters.iter().flat_map(|monster| {
         monster.idles.iter().map(|idle| {
             let numbers = [idle.heading, idle.x, idle.y];
@@ -1990,7 +1992,7 @@ pub(crate) fn schema(prefix: Option<&str>) -> String {
     );
     let treasure = treasure::schema(prefix);
     format!(
-        "{definitions} {placements} {attacks} {parts} {spells} {textures} {models} {drops} {idles} {holds} {floors} {quests} {treasure}"
+        "{definitions} {placements} {attacks} {parts} {spells} {textures} {models} {drops} {idles} {holds} {floors} {quests} {treasure} DELETE FROM {of_drops} WHERE temporary = 1 AND (class, item) NOT IN (VALUES {known_drops});"
     )
 }
 
