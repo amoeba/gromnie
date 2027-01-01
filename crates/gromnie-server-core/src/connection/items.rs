@@ -690,7 +690,11 @@ impl Connection {
         if is_on || goes_on {
             // What the character earned until now is for the cloak that it wears now, if any.
             outputs.extend(self.collect_experience().await);
-            if self.presence.as_ref().is_some_and(|it| it.has_earned()) {
+            if self
+                .presence
+                .as_ref()
+                .is_some_and(|it| it.has_earned_for_cloak())
+            {
                 outputs.extend(self.build_item_refusal(id, WeenieError::ActionCancelled));
                 return outputs;
             }

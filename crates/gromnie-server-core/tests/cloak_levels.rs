@@ -342,7 +342,7 @@ async fn a_cloak_reaches_a_level_through_a_kill() {
     assert_eq!(seen, on_ari());
 }
 
-/// In the captures, clients were told once if it reached several levels.
+/// As in ACE, clients are told once then.
 #[tokio::test]
 async fn a_cloak_can_reach_several_levels_at_once() {
     let (test, _) = world(3_500_000_000).await;
@@ -591,6 +591,9 @@ async fn a_level_comes_with_the_experience_that_reaches_it() {
         enter(&mut ari).await;
         ari.send(wear(ids[0], CLOAK_SLOT)).await;
         ari.send(give(npc.id, ids[1], 1)).await;
+        // Something else changes meanwhile, which also reads the cloak again.
+        let dagger = test.give(DAGGER, 1).await;
+        ari.send(wear(dagger, HAND)).await;
         let told = heard(&pass(&test, &mut ari, 1).await);
         assert!(!told.contains(&rises_to(1)), "{level}: {told:?}");
         let told = heard(&pass(&test, &mut ari, 2).await);
@@ -620,4 +623,28 @@ async fn a_level_comes_later_if_its_spell_cannot_be_read() {
         Shows(test.ari, SKILL_UP, 1.0),
     ];
     assert_eq!(told, expected);
+}
+
+/// The experience for it is stored already, so nothing can go to the wrong cloak.
+#[tokio::test]
+async fn players_change_their_cloak_while_a_quest_cannot_count_a_kill() {
+    let mut mukkir = mukkir(1000);
+    for quest in &mut mukkir.quests {
+        // Each kill counts for everyone.
+        quest.silent = 1;
+    }
+    assert!(!mukkir.quests.is_empty());
+    let store = MemoryStore::new().with_monsters(vec![mukkir]);
+    let test = Test::with_store(store).await;
+    let stats = veteran();
+    test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+    let cloak = test.fill(&[cloak(1, 0)]).await[0];
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    ari.send(wear(cloak, CLOAK_SLOT)).await;
+    test.store.failing_counts.store(true, Ordering::Relaxed);
+    strike(&test, &mut ari, false).await;
+    let told = tell(&mut ari, take_off(&test, cloak)).await;
+    assert!(told.contains(&Told::Contains(cloak, test.ari, 0)));
+    assert_eq!(experience(&mut ari, cloak).await, 1000);
 }

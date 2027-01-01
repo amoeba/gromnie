@@ -37,21 +37,19 @@ pub(crate) struct Risen {
 }
 
 impl Session {
-    /// The character has these items now. If it still wears the same cloak, its player may not know
-    /// yet that this has reached a level.
+    /// The character has these items now. If it still wears the same cloak, that stays as it was when
+    /// it was put on, as its player may not know yet about all that it gained since.
     pub(super) fn hold_cloak(&mut self, items: &[Item]) {
         let mut worn = items.iter().filter(|item| item.worn_in().is_some());
         let cloak = worn.find(|item| Cloak::of(&item.stack).is_some());
         let before = self.cloak.take();
         self.cloak = cloak.map(|item| {
-            let mut cloak = WornCloak {
-                item: item.clone(),
-                told: 0,
-            };
-            cloak.told = match before.filter(|it| it.id() == item.id) {
-                Some(before) => before.told,
-                None => level(&cloak.grown(self.details.stats.item_experience)),
-            };
+            if let Some(same) = before.filter(|it| it.id() == item.id) {
+                return same;
+            }
+            let item = item.clone();
+            let mut cloak = WornCloak { item, told: 0 };
+            cloak.told = level(&cloak.grown(self.details.stats.item_experience));
             cloak
         });
     }
@@ -66,6 +64,13 @@ impl Presence {
             .and_then(|it| it.sessions.get(&self.character));
         let cloak = session.and_then(|it| it.cloak.as_ref());
         cloak.is_some_and(|it| it.id() == id)
+    }
+
+    /// Whether the character has earned something that counts for a cloak and isn't stored yet.
+    pub(crate) fn has_earned_for_cloak(&self) -> bool {
+        let state = self.world();
+        let earned = state.as_ref().and_then(|it| it.earned.get(&self.character));
+        earned.is_some_and(|it| it.counts_for_cloak())
     }
 
     /// The character's cloak, if it has reached a level since the player last heard of that. They
