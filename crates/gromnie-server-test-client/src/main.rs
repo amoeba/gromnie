@@ -5,15 +5,19 @@
 //! instead serializes typed protocol messages, sends the core's packet framing,
 //! and reads replies with asheron-rs readers.
 //!
-//! Environment variables: `SERVER`, `ACCOUNT`, `PASSWORD`, `CHARACTER`,
-//! `CREATE` (the name of a character to create first), `CHAT`, `EMOTE`, `SOUL_EMOTE`, `TELEPORT`, `AFK`, and `AFK_MESSAGE`.
+//! Environment variables: `SERVER`, `ACCOUNT`, `PASSWORD`, `TICKET` (a signed
+//! login ticket; when set, it is sent with the GlsTicket auth type instead of
+//! `PASSWORD`), `LOGIN_ONLY=1` (stop after the character roster, without
+//! entering the world), `CHARACTER`, `CREATE` (the name of a character to
+//! create first), `CHAT`, `EMOTE`, `SOUL_EMOTE`, `TELEPORT`, `AFK`, and
+//! `AFK_MESSAGE`.
 
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use asheron_rs::enums::PacketHeaderFlags;
+use asheron_rs::enums::{NetAuthType, PacketHeaderFlags};
 use asheron_rs::gameactions::{
     CharacterLoginCompleteNotification, CharacterTeleToLifestone, CharacterTeleToMarketplace,
     CharacterTeleToPKArena, CharacterTeleToPKLArena, CommunicationEmote,
@@ -73,27 +77,17 @@ impl UdpClient {
         })
     }
 
-    async fn send_login(&mut self, account: &str, password: &str) -> Result<(), String> {
-        // The prototype server accepts the ACE login header: regular AC strings
-        // plus a String32L password and the timestamp field used by ACE. Every
-        // field is written through asheron-rs; core supplies packet framing.
-        let mut payload = Vec::new();
-        {
-            let mut cursor = Cursor::new(&mut payload);
-            write_string(&mut cursor, "1802").map_err(write_error)?;
-            write_u32(&mut cursor, 0).map_err(write_error)?;
-            write_u32(&mut cursor, 2).map_err(write_error)?; // AdminAccountOverride
-            write_u32(&mut cursor, 0).map_err(write_error)?;
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|err| err.to_string())?
-                .as_secs() as i32;
-            write_i32(&mut cursor, timestamp).map_err(write_error)?;
-            write_string(&mut cursor, &account.to_lowercase()).map_err(write_error)?;
-            write_string(&mut cursor, "").map_err(write_error)?;
-            asheron_rs::writers::write_string32l(&mut cursor, password, false)
-                .map_err(write_error)?;
-        }
+    async fn send_login(
+        &mut self,
+        account: &str,
+        auth_type: NetAuthType,
+        secret: &str,
+    ) -> Result<(), String> {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| err.to_string())?
+            .as_secs() as i32;
+        let payload = login_request_payload(account, auth_type, secret, timestamp)?;
 
         let packet = build_c2s_packet(
             0,
@@ -237,6 +231,29 @@ fn write_error(error: Box<dyn std::error::Error>) -> String {
     error.to_string()
 }
 
+/// The body of a LoginRequest (everything after the packet header): regular AC
+/// strings plus the ACE timestamp field and a String32L secret, which is a
+/// password or a login ticket depending on `auth_type`. Every field is written
+/// through asheron-rs; core supplies packet framing.
+fn login_request_payload(
+    account: &str,
+    auth_type: NetAuthType,
+    secret: &str,
+    timestamp: i32,
+) -> Result<Vec<u8>, String> {
+    let mut payload = Vec::new();
+    let mut cursor = Cursor::new(&mut payload);
+    write_string(&mut cursor, "1802").map_err(write_error)?;
+    write_u32(&mut cursor, 0).map_err(write_error)?;
+    asheron_rs::writers::ACWritable::write(&auth_type, &mut cursor).map_err(write_error)?;
+    write_u32(&mut cursor, 0).map_err(write_error)?;
+    write_i32(&mut cursor, timestamp).map_err(write_error)?;
+    write_string(&mut cursor, &account.to_lowercase()).map_err(write_error)?;
+    write_string(&mut cursor, "").map_err(write_error)?;
+    asheron_rs::writers::write_string32l(&mut cursor, secret, false).map_err(write_error)?;
+    Ok(payload)
+}
+
 fn ace_character_creation(account: &str, name: &str) -> Result<Vec<u8>, String> {
     // ACE's CharGenResult predates protocol.xml: heritage/gender and style
     // fields are u32, and the inner account string is omitted. asheron-rs has
@@ -322,6 +339,15 @@ async fn run() -> Result<(), String> {
     let server = std::env::var("SERVER").unwrap_or_else(|_| "127.0.0.1:9000".to_string());
     let account = std::env::var("ACCOUNT").unwrap_or_else(|_| "testuser".to_string());
     let password = std::env::var("PASSWORD").unwrap_or_else(|_| "testpass".to_string());
+    let ticket = std::env::var("TICKET")
+        .ok()
+        .filter(|ticket| !ticket.is_empty());
+    let login_only = std::env::var("LOGIN_ONLY").is_ok_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
     let character = std::env::var("CHARACTER").unwrap_or_else(|_| "Hero".to_string());
     let create_name = std::env::var("CREATE").ok();
     let chat_text = std::env::var("CHAT").ok();
@@ -335,8 +361,12 @@ async fn run() -> Result<(), String> {
     let mut client = UdpClient::connect(&server)
         .await
         .map_err(|err| format!("connect: {err}"))?;
+    let (auth_type, secret) = match &ticket {
+        Some(ticket) => (NetAuthType::GlsTicket, ticket.as_str()),
+        None => (NetAuthType::AccountPassword, password.as_str()),
+    };
     client
-        .send_login(&account, &password)
+        .send_login(&account, auth_type, secret)
         .await
         .map_err(|err| format!("login request: {err}"))?;
 
@@ -365,6 +395,10 @@ async fn run() -> Result<(), String> {
                 println!("Logged in — characters on account {account:?}:");
                 for character in &characters {
                     println!("  - {} (ID: {})", character.name, character_id(character));
+                }
+                if login_only {
+                    println!("SUCCESS: logged in");
+                    return Ok(());
                 }
                 if let Some(name) = &create_name
                     && !sent_creation
@@ -607,6 +641,40 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gromnie_server_core::protocol::{ParsedLoginRequest, Secret};
+
+    fn login_packet(auth_type: NetAuthType, secret: &str) -> Vec<u8> {
+        let payload =
+            login_request_payload("Account", auth_type, secret, 1234).expect("build payload");
+        build_c2s_packet(
+            0,
+            PacketHeaderFlags::LOGIN_REQUEST,
+            0,
+            0,
+            payload.len() as u16,
+            0,
+            &payload,
+        )
+    }
+
+    #[test]
+    fn ticket_login_request_uses_gls_ticket_auth_type() {
+        let ticket = "AgFzZXJ2ZXIBticket-value";
+        let packet = login_packet(NetAuthType::GlsTicket, ticket);
+        let login = ParsedLoginRequest::parse(&packet).expect("login request parses");
+        assert_eq!(login.login_type, NetAuthType::GlsTicket as u32);
+        assert_eq!(login.timestamp, 1234);
+        assert_eq!(login.account, "account");
+        assert!(matches!(&login.secret, Some(Secret::Ticket(value)) if value == ticket));
+    }
+
+    #[test]
+    fn password_login_request_uses_account_password_auth_type() {
+        let packet = login_packet(NetAuthType::AccountPassword, "testpass");
+        let login = ParsedLoginRequest::parse(&packet).expect("login request parses");
+        assert_eq!(login.login_type, NetAuthType::AccountPassword as u32);
+        assert!(matches!(&login.secret, Some(Secret::Password(value)) if value == "testpass"));
+    }
 
     fn spawn_position_pack() -> Vec<u8> {
         let mut out = Vec::new();
