@@ -211,10 +211,13 @@ impl Earned {
         own.fold(0, u64::saturating_add)
     }
 
-    /// Whether a cloak gains any of it: see `crate::cloaks`.
-    pub(super) fn counts_for_cloak(&self) -> bool {
-        let mut events = self.0.iter();
-        events.any(|event| matches!(event, Event::Experience(_)))
+    /// How much of it a cloak gains: see `crate::cloaks`.
+    pub(super) fn for_cloak(&self) -> u64 {
+        let earned = self.0.iter().map(|event| match event {
+            Event::Experience(experience) => *experience,
+            _ => 0,
+        });
+        earned.fold(0, u64::saturating_add)
     }
 
     pub(super) fn die(&mut self, is_weaker: bool, respite_until: Option<u32>) {

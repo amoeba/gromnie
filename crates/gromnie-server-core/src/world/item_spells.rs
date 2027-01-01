@@ -78,13 +78,6 @@ impl World {
         self.lock().sessions.get(&character)?.details.age(now)
     }
 
-    /// What a character in the world has earned that counts for its cloak.
-    pub(crate) fn earned_by(&self, character: u32) -> Option<u64> {
-        let state = self.lock();
-        let session = state.sessions.get(&character)?;
-        Some(session.details.stats.item_experience)
-    }
-
     /// The spells of items that work on a character. None if it isn't in the world.
     pub(crate) fn worn_spells(&self, character: u32) -> Vec<Enchantment> {
         let state = self.lock();

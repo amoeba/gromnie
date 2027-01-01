@@ -1,6 +1,6 @@
 //! The cloaks that players wear, which gain what these earn: see `crate::cloaks`.
 
-use super::{Presence, Session};
+use super::{Presence, Session, World};
 use crate::cloaks::Cloak;
 use crate::items::{Item, Stack};
 
@@ -55,24 +55,21 @@ impl Session {
     }
 }
 
+impl World {
+    /// How much this character has earned that counts for its cloak, also if that isn't stored yet:
+    /// then it's sure to be later, and the cloak can be elsewhere by then. `stored` is what its stats
+    /// have, and `None` stands for those of a character in the world.
+    pub(crate) fn earned_by(&self, character: u32, stored: Option<u64>) -> Option<u64> {
+        let state = self.lock();
+        let session = state.sessions.get(&character);
+        let known = session.map(|it| it.details.stats.item_experience);
+        let new = state.earned.get(&character);
+        let new = new.map_or(0, |it| it.for_cloak());
+        Some(stored.or(known)?.saturating_add(new))
+    }
+}
+
 impl Presence {
-    /// Whether this is the cloak that the character wears.
-    pub(crate) fn wears_cloak(&self, id: u32) -> bool {
-        let state = self.world();
-        let session = state
-            .as_ref()
-            .and_then(|it| it.sessions.get(&self.character));
-        let cloak = session.and_then(|it| it.cloak.as_ref());
-        cloak.is_some_and(|it| it.id() == id)
-    }
-
-    /// Whether the character has earned something that counts for a cloak and isn't stored yet.
-    pub(crate) fn has_earned_for_cloak(&self) -> bool {
-        let state = self.world();
-        let earned = state.as_ref().and_then(|it| it.earned.get(&self.character));
-        earned.is_some_and(|it| it.counts_for_cloak())
-    }
-
     /// The character's cloak, if it has reached a level since the player last heard of that. They
     /// don't know yet about the last `untold` experience that they earned.
     pub(crate) fn risen_cloak(&self, untold: u64) -> Option<Risen> {

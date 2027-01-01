@@ -183,6 +183,15 @@ impl Talk {
         experience.sum()
     }
 
+    /// The player puts a cloak on, which gains nothing for what the NPC gave before.
+    pub(super) fn forget_cloak(&mut self) {
+        for line in &mut self.lines {
+            if let News::Experience(_, earned) = &mut line.news {
+                *earned = 0;
+            }
+        }
+    }
+
     /// The IDs of what the NPC gives later, which the player got already, but can have lost
     /// since.
     pub(super) fn untold_gifts(&self) -> impl Iterator<Item = u32> {

@@ -522,7 +522,7 @@ impl Connection {
         if let Some(age) = self.world.age_of(character_id, now) {
             inventory.count_down(age, now);
         }
-        if let Some(earned) = self.world.earned_by(character_id) {
+        if let Some(earned) = self.world.earned_by(character_id, None) {
             inventory.grow_cloak(earned);
         }
         for record in wrong {
@@ -684,34 +684,18 @@ impl Connection {
         if request.changes().any(|id| self.is_traded(id)) {
             return self.build_item_refusal(id, WeenieError::TradeItemBeingTraded);
         }
-        let mut outputs = Vec::new();
-        let is_on = self.presence.as_ref().is_some_and(|it| it.wears_cloak(id));
-        let goes_on = matches!(&request, Request::Wear(wear) if wear.slot.contains(cloaks::SLOT));
-        if is_on || goes_on {
-            // What the character earned until now is for the cloak that it wears now, if any.
-            outputs.extend(self.collect_experience().await);
-            if self
-                .presence
-                .as_ref()
-                .is_some_and(|it| it.has_earned_for_cloak())
-            {
-                outputs.extend(self.build_item_refusal(id, WeenieError::ActionCancelled));
-                return outputs;
-            }
-        }
         let left = self.hooks_left();
         match self.move_items(character_id, request).await {
-            Ok(moved) => {
-                outputs.extend(moved);
+            Ok(mut outputs) => {
                 if left.is_some() {
                     // How the hook looks now
                     outputs.extend(self.drain_mailbox());
                     outputs.extend(self.build_hook_limit(left).await);
                 }
+                outputs
             }
-            Err(reason) => outputs.extend(self.build_item_refusal(id, reason)),
+            Err(reason) => self.build_item_refusal(id, reason),
         }
-        outputs
     }
 
     /// Returns what the client is told, which is what retail servers sent, or
@@ -900,6 +884,10 @@ impl Connection {
                 if from_ground {
                     outputs.extend(self.build_item_taken(id));
                 }
+                if put_on.is_some() && wear.slot.contains(cloaks::SLOT) {
+                    // What an NPC gave before counts already.
+                    self.flow.talks.iter_mut().for_each(Talk::forget_cloak);
+                }
                 let mut effects = Effects::default();
                 if let Some((PutOn { works, .. }, spells)) = put_on {
                     match works {
@@ -1014,7 +1002,7 @@ impl Connection {
         let Some(item) = item else {
             return Ok(None);
         };
-        let earned = self.world.earned_by(character_id);
+        let earned = self.world.earned_by(character_id, None);
         if let Some(stack) = earned.and_then(|earned| item.stack.begin_to_grow(earned)) {
             let spells = self.spells_to_begin(id, &stack).await?;
             let works = Ok(());

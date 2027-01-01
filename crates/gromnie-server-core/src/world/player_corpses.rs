@@ -56,7 +56,10 @@ impl World {
         if let Some(age) = death.age {
             inventory.count_down(age, now);
         }
-        inventory.grow_cloak(stats.map_or(0, |stats| stats.item_experience));
+        let earned = stats.map_or(0, |stats| stats.item_experience);
+        if let Some(earned) = self.earned_by(id, Some(earned)) {
+            inventory.grow_cloak(earned);
+        }
         let losses = losses(level, death.looter.is_some(), inventory.items(), roll);
         if losses.is_empty() {
             return Ok(None);

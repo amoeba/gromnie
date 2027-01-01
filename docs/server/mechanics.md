@@ -1990,9 +1990,8 @@ Without values, a cloak has a highest level of 1 and no experience. That's also 
 
 **What's stored:** a kill takes no more writes with a cloak than without. The character's stats count all experience for kills and
 quests (`item_experience`), and a worn cloak has the count from when someone put it on (`since_experience`). The difference is
-what it gained, and it's added when the cloak comes off, also at death. So nothing is lost or counted twice if the character leaves or dies. If a kill
-isn't stored yet when the player puts a cloak on or takes it off, it's stored first, and if the store fails just then, the cloak stays where it is. Only
-if the cloak leaves in another way in that moment, such as as a gift, the character gets that kill's experience and the cloak doesn't.
+what it gained, and it's added when the cloak comes off, also at death. So nothing is lost or counted twice if the character leaves or dies, or the cloak changes hands. That's also so for a kill that isn't
+stored yet in that moment: it counts for the cloak that was worn then.
 
 A cloak that someone has worn since before this was added gains nothing until they take it off and put it on again.
 

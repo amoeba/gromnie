@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     AttackHeight, ChatFragmentType, CombatMode, EnchantmentTypeFlags, EquipmentSet, GameAction,
-    GameEvent, PropertyInt64, S2CMessage, SkillId, WeenieError,
+    GameEvent, PropertyInt64, S2CMessage, SkillId,
 };
 use asheron_rs::gameevents::{
     LoginPlayerDescription, MagicDispelEnchantment, MagicUpdateEnchantment,
@@ -540,31 +540,29 @@ async fn a_level_comes_later_if_the_store_fails() {
     assert_eq!(experience(&mut ari, cloak).await, BILLION);
 }
 
-/// Otherwise, a cloak could get what its wearer earned before.
 #[tokio::test]
-async fn nobody_changes_their_cloak_while_a_kill_cannot_be_stored() {
+async fn a_kill_counts_for_the_right_cloak_if_it_cannot_be_stored() {
     let (test, _) = world(1000).await;
-    let cloak = test.fill(&[cloak(1, 0)]).await[0];
+    let items = [cloak(1, 0), cloak(1, 0)];
+    let [first, second] = test.fill(&items).await[..] else {
+        panic!("two cloaks");
+    };
     let mut ari = test.play().await;
     enter(&mut ari).await;
     test.store.failing_stats.store(true, Ordering::Relaxed);
-    strike(&test, &mut ari, false).await;
-    let refused = [Told::Refused(cloak, WeenieError::ActionCancelled)];
-    assert_eq!(tell(&mut ari, wear(cloak, CLOAK_SLOT)).await, refused);
-    test.store.failing_stats.store(false, Ordering::Relaxed);
-    pass(&test, &mut ari, 6).await;
-    ari.send(wear(cloak, CLOAK_SLOT)).await;
-    assert_ne!(stored(&test, test.ari, cloak).await.place, 0);
-    assert_eq!(experience(&mut ari, cloak).await, 0);
-
-    test.store.failing_stats.store(true, Ordering::Relaxed);
     slay(&test, &mut ari).await;
-    let told = tell(&mut ari, take_off(&test, cloak)).await;
-    assert_eq!(told, refused);
+    ari.send(wear(first, CLOAK_SLOT)).await;
+    slay(&test, &mut ari).await;
+    ari.send(take_off(&test, first)).await;
+    ari.send(wear(second, CLOAK_SLOT)).await;
     test.store.failing_stats.store(false, Ordering::Relaxed);
     pass(&test, &mut ari, 6).await;
-    ari.send(take_off(&test, cloak)).await;
-    assert_eq!(experience(&mut ari, cloak).await, 1000);
+    let stats = test.store.inner.get_stats(test.ari).await.unwrap();
+    assert_eq!(stats.unwrap().item_experience, 2000);
+    assert_eq!(experience(&mut ari, first).await, 1000);
+    assert_eq!(experience(&mut ari, second).await, 0);
+    slay(&test, &mut ari).await;
+    assert_eq!(experience(&mut ari, second).await, 1000);
 }
 
 /// An NPC gives something twice. The cloak reaches its level with the second one.
@@ -625,26 +623,48 @@ async fn a_level_comes_later_if_its_spell_cannot_be_read() {
     assert_eq!(told, expected);
 }
 
-/// The experience for it is stored already, so nothing can go to the wrong cloak.
+/// What an NPC gave before doesn't count for the cloak, also if the player doesn't know about it
+/// yet.
 #[tokio::test]
-async fn players_change_their_cloak_while_a_quest_cannot_count_a_kill() {
-    let mut mukkir = mukkir(1000);
-    for quest in &mut mukkir.quests {
-        // Each kill counts for everyone.
-        quest.silent = 1;
-    }
-    assert!(!mukkir.quests.is_empty());
-    let store = MemoryStore::new().with_monsters(vec![mukkir]);
+async fn a_reward_from_before_does_not_delay_a_level() {
+    let mut npc = wanting(APPLE, 1000);
+    npc.emotes[1].delay = 30.0;
+    let store = MemoryStore::new()
+        .with_npcs(vec![npc.clone()])
+        .with_monsters(vec![mukkir(1000)]);
     let test = Test::with_store(store).await;
     let stats = veteran();
     test.store.inner.save_stats(test.ari, &stats).await.unwrap();
-    let cloak = test.fill(&[cloak(1, 0)]).await[0];
+    let items = [cloak(1, BILLION - 1000), NewItem::new(APPLE, 1)];
+    let ids = test.fill(&items).await;
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    ari.send(give(npc.id, ids[1], 1)).await;
+    ari.send(wear(ids[0], CLOAK_SLOT)).await;
+    let told = heard(&strike(&test, &mut ari, false).await);
+    assert!(!told.contains(&Text("You've earned 1,000 experience.".into())));
+    assert!(told.contains(&rises_to(1)), "{told:?}");
+    assert!(told.contains(&Begins(SPELLS[0])), "{told:?}");
+}
+
+/// The character dies before the store works again. The corpse has the cloak with all of it.
+#[tokio::test]
+async fn a_lost_cloak_has_what_is_not_stored_yet() {
+    let (test, _) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, 5)]).await[0];
     let mut ari = test.play().await;
     enter(&mut ari).await;
     ari.send(wear(cloak, CLOAK_SLOT)).await;
-    test.store.failing_counts.store(true, Ordering::Relaxed);
+    test.store.failing_stats.store(true, Ordering::Relaxed);
     strike(&test, &mut ari, false).await;
-    let told = tell(&mut ari, take_off(&test, cloak)).await;
-    assert!(told.contains(&Told::Contains(cloak, test.ari, 0)));
-    assert_eq!(experience(&mut ari, cloak).await, 1000);
+    ari.send(action(GameAction::CharacterSuicide, &[])).await;
+    for _ in 0..60 {
+        pass(&test, &mut ari, 1).await;
+        if !test.store.inner.corpses().await.unwrap().is_empty() {
+            break;
+        }
+    }
+    let corpse = test.store.inner.corpses().await.unwrap()[0].id;
+    let own = stored(&test, corpse, cloak).await.own.unwrap();
+    assert_eq!(&*own, "max_level=1;item_experience=1005");
 }
