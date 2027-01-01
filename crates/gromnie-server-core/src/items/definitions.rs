@@ -3001,7 +3001,6 @@ pub(crate) fn temporary() -> Vec<Definition> {
             )
         },
     ];
-    #[rustfmt::skip]
     // As in the captures, apart from the clothing files and the value, which was another for each:
     // those are from ACE World. What makes each one different is in `cloaks`.
     let cloak = |class, name: &str, icon, clothing_id| Definition {
@@ -3016,11 +3015,18 @@ pub(crate) fn temporary() -> Vec<Definition> {
             0,
             [0.8, 0.8, 1.0, 0.2, 0.2, 0.1, 0.2],
             ArmorType::None,
-            wearable(class, name, ItemType::CLOTHING, cloaks::SLOT, icon, 0x0200_1B2A),
+            wearable(
+                class,
+                name,
+                ItemType::CLOTHING,
+                cloaks::SLOT,
+                icon,
+                0x0200_1B2A,
+            ),
         )
     };
-    let rest = || {
-        vec![
+    #[rustfmt::skip]
+    let rest = || vec![
         cloak(PLAIN_CLOAK, "Cloak", 0x7090, 0x1000_07E7),
         cloak(CHEVRON_CLOAK, "Chevron Cloak", 0x709D, 0x1000_07EC),
         Definition {
@@ -4644,8 +4650,7 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 trophy(ACADEMY_STAMP, "Academy Stamp", 0x26DB, 0x0200_09BA, None, 100, 10),
             )
         },
-    ]
-    };
+    ];
     let mut all = first();
     all.extend(rest());
     for definition in &mut all {

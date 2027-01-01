@@ -205,10 +205,9 @@ async fn players_can_hide_their_cloaks() {
         parts
     };
     let [without, cloaked] = [sorted(without.into()), sorted(cloaked.into())];
-    let shown_now = |parts| sorted(parts);
     let put_on = test.change(wear(cloak, CLOAK_SLOT)).await.0;
-    assert_eq!(shown_now(put_on), cloaked);
-    assert_eq!(shown_now(test.change(show_cloak(false)).await.0), without);
+    assert_eq!(sorted(put_on), cloaked);
+    assert_eq!(sorted(test.change(show_cloak(false)).await.0), without);
     test.keep(show_cloak(false)).await;
     // The helmet has its own option.
     let bare = test.change(show_helm(false)).await.0;
@@ -218,7 +217,7 @@ async fn players_can_hide_their_cloaks() {
     test.change(show_helm(true)).await;
     test.keep(show_cloak_with_all(true)).await;
     let hidden = test.change(show_cloak_with_all(false)).await.0;
-    assert_eq!(shown_now(hidden), without);
+    assert_eq!(sorted(hidden), without);
 
     // It's still hidden after coming back, for everyone, and for those who come later.
     test.player.log_off().await;
@@ -237,7 +236,7 @@ async fn players_can_hide_their_cloaks() {
     assert_eq!(look(&received, me).0, own);
     test.player.pushed();
     test.watcher.pushed();
-    assert_eq!(shown_now(test.change(show_cloak(true)).await.0), cloaked);
+    assert_eq!(sorted(test.change(show_cloak(true)).await.0), cloaked);
 }
 
 /// However it leaves the player, and wherever it comes from.
