@@ -1940,8 +1940,9 @@ What's left out, with what we know about the trainers, is in [`left-out.md`](lef
 
 ### Cloaks
 
-The maintainer approved cloaks on 2026-12-31, with these two examples. They come in four steps, and this is the first:
-players can wear, see, hide and examine them. What they do comes next, so only the operator can hand them out.
+The maintainer approved cloaks on 2026-12-31, with these two examples. They come in three steps, and this is the first:
+players can wear, see, hide and examine them. What they do comes next. Until then, only the operator can hand them out.
+With the last step, a vendor in Holtburg will sell both, as a stand-in until [monsters leave them](#cloaks-as-loot-later).
 
 | Cloak | Class | Effect | Set |
 |---|---|---|---|
@@ -1976,6 +1977,51 @@ gromnie-server give-item "Their Character" "chevron cloak" --values "value=4508;
 Without values, a cloak has a highest level of 1 and no experience.
 
 What's left out is in [`left-out.md`](left-out.md#items-and-mana).
+
+#### Cloaks as loot, later
+
+Monsters and chests leave no cloaks yet. The maintainer put that off on 2026-12-31 and wants it later: it's
+[phase 9](roadmap.md#9-cloaks) of the roadmap. This is what we know for it.
+
+- **The rolls are there already:** 1% of [magic items](#magic-items) are a cloak (`CLOAKS` in `treasure.rs`), with all treasure types that we have.
+  Such a roll leaves nothing. The 1% is ACE's, and we didn't check it against the captures.
+- **Where they were:** 1,820 cloaks in corpses of 298 kinds of monsters. 1,711 of them were examined, and all numbers below are
+  about those.
+- **Highest level by tier:** the tier is that of the monster's name in ACE World. Left out are 56 that nobody examined, and 470
+  whose monster's name has several tiers there, or none. The last column is what ACE has (`CloakChance.cs`). It fits roughly, but tier 2 had more
+  of level 2 than ACE's, and the 5 better ones in tier 1 don't fit at all: perhaps some names have another tier than in retail.
+
+| Tier | Level 1 | 2 | 3 | 4 | 5 | ACE, from level 1 on |
+|---|---|---|---|---|---|---|
+| 1 | 99 | 4 | 1 | | | 100% |
+| 2 | 43 | 9 | | | | 99%, 1% |
+| 3 | 28 | 25 | 4 | | | 44%, 55%, 1% |
+| 4 | 124 | 182 | 9 | | | 44%, 55%, 1% |
+| 5 | 17 | 100 | 121 | 2 | | 4%, 40%, 55%, 1% |
+| 6 | 18 | 141 | 232 | 1 | | 4%, 30%, 65%, 1% |
+| 7 | 15 | 46 | 61 | 2 | 1 | 0%, 45%, 50%, 4%, 1% |
+| 8 | | 2 | 7 | | | 0%, 45%, 50%, 4%, 1% |
+
+- **Effect by highest level:** ACE gives all of them the same chance at every level, which is wrong. No cloak of highest level 1 or 2 had a ring.
+
+| Highest level | Cloaks | Less damage | Cloaked in Skill | Shroud against magic | Melee | Missiles | One of eight rings |
+|---|---|---|---|---|---|---|---|
+| 1 | 419 | 169 | 122 | 55 | 41 | 32 | 0 |
+| 2 | 686 | 249 | 254 | 72 | 48 | 63 | 0 |
+| 3 | 589 | 148 | 151 | 43 | 56 | 29 | 162 |
+| 4 | 14 | 0 | 0 | 5 | 1 | 3 | 5 |
+| 5 | 3 | 0 | 0 | 1 | 0 | 0 | 2 |
+
+- **Sets:** 35, with 19 to 82 cloaks each. Melee Defense had 37. ACE gives each the same chance.
+- **Looks:** the eleven classes were about as common as each other: 254 to 320 of each, counting all cloaks that anyone saw. They're
+  Cloak (44840), Chevron Cloak (44849 to 44852), Bordered Cloak (44853), Halved Cloak (44854 and 44855), Trimmed
+  Cloak (44856) and Quartered Cloak (44857 and 44858).
+- **Experience:** 418 of 419 with highest level 1 had 750,000,000, and the other one more. 1,289 of the other 1,292 had none.
+- **The rest, for highest level 1:** materials 4 to 8 (118, 75, 39, 81 and 106 cloaks), workmanship 1 to 10, mostly 3 to 8, and
+  a value from 38 to 5,627, half of them from 91 to 734. We have no formula for the value yet.
+- **To decide then:** what a roll for a Shroud of Darkness or a ring leaves, as the server has neither spell. For
+  [magic items](#magic-items) with a missing spell, it's nothing, so that the others are as likely as in retail.
+- **The vendor** stops selling cloaks then.
 
 ## In, but not built yet
 

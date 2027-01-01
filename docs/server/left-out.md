@@ -70,11 +70,12 @@ in italics.
 | The same | Item sets, ratings and epic cantrips of tiers 7 and 8 | For levels 150 and 180. The old treasure table lacks them | [Left out](roadmap.md#what-these-phases-leave-out) |
 | Twelve classes of plain items | Retail's other classes. A roll for one leaves nothing | The plan was about a dozen classes, not hundreds | [Plain items](mechanics.md#plain-items): a definition and value fit for each |
 | Magic items of five classes, spells of levels I to III | More classes, the missing spells, cantrips | A roll with a missing spell leaves nothing, so each new spell helps | [Magic items](mechanics.md#magic-items) |
-| Weapons, armor, clothing and scrolls | Jewelry, gems, tableware, pet devices, cloaks, spirit items, gems set on items | Not recorded | [Phase 4](roadmap.md#4-random-plain-items-tier-1) |
+| Weapons, armor, clothing and scrolls | Jewelry, gems, tableware, pet devices, spirit items, gems set on items | Not recorded | [Phase 4](roadmap.md#4-random-plain-items-tier-1) |
+| Cloaks, only from the operator, and later from a vendor | Monsters and chests that leave cloaks | Put off by the maintainer on 2026-12-31, and wanted later. The vendor is the stand-in | The rolls are there: 1% of magic items, and they leave nothing. It takes the highest level by tier, the effect, set and look of each, what a roll for a Shroud or a ring leaves, and no cloaks at the vendor anymore. All numbers are in [Cloaks as loot, later](mechanics.md#cloaks-as-loot-later), and the plan is [phase 9](roadmap.md#9-cloaks) |
 | Some food, potions and Lead Peas | Ten foods and potions, Coalesced Mana, other peas, splitting peas | Ten: no definitions yet. Coalesced Mana: no source says what it did. Peas: not recorded | [Random treasure](mechanics.md#random-treasure) |
 | Trophies that monsters leave | What they're for. The Muddy Towel and the Whole Chicken | Uses: nobody wants them yet. Those two: the server can't describe their colors | [In](mechanics.md#in) *Corpses of monsters*, [phase 1](roadmap.md#1-drops-with-a-chance) |
 | Corpses of normal monsters | Treasure from big monsters, rare items and their corpses | Later | [In](mechanics.md#in) *Corpses of monsters* |
-| Loot from monsters and chests | Aetheria, cloaks, society armor, Olthoi slag, casinos, treasure "quality" | Own mechanics, or nobody knows what quality did | [What these phases leave out](roadmap.md#what-these-phases-leave-out) |
+| Loot from monsters and chests | Aetheria, society armor, Olthoi slag, casinos, treasure "quality" | Own mechanics, or nobody knows what quality did | [What these phases leave out](roadmap.md#what-these-phases-leave-out) |
 
 ## Crafting and tinkering
 
