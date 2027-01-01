@@ -40,6 +40,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | What tailored armor has from the other piece | Its look, name and icon, and whether it takes dye. Its own material and size stay | Also the material and the size | `Entity/Tailoring.cs`, `UpdateCommonProps` | #734 |
 | What examining tailored armor says about it | Nothing: the description was emptied in 15 of 15 cases, and that of the thing in between was empty for all 10 that were examined | A new text that ACE makes for it | `Entity/Tailoring.cs`, `SetCommonProperties` | #734 |
 | Tailoring armor that was made with Sandstone | "The target is retained!", 2 of 2 times. Nothing here can be made that way | "You must use Sandstone Salvage to remove the retained property before tailoring." | `Entity/Tailoring.cs`, `VerifyUseRequirements` | #734 |
+| Effects of cloaks that monsters leave | It depends on the cloak's highest level: none of 1,105 of level 1 or 2 had a ring, and 162 of 589 of level 3 did. Less damage and Cloaked in Skill were the most common, with 566 and 527 of 1,711. We don't leave any cloaks yet | Each of 13 effects has the same chance at every level | `Factories/Tables/CloakChance.cs`, `RollProcSpell` | #755 |
 
 ## Fighting, resting and dying
 
