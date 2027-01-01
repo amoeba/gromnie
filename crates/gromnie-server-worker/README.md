@@ -231,7 +231,7 @@ Weapons and what they shoot:
 - Training Atlatl (12746)
 - Training Shortbow (12741)
 - Training Spadone (41512)
-- War Axe (31769) (Drudge Skulkers leave it, and other monsters can)
+- War Axe (31769) (monsters can leave it)
 
 The 21 training weapons for one hand:
 
@@ -260,7 +260,7 @@ The 21 training weapons for one hand:
 Armor and clothes:
 
 - Chainmail Breastplate (414) (monsters can leave it)
-- Chainmail Girth (415) (Drudge Skulkers leave it, and other monsters can)
+- Chainmail Girth (415) (monsters can leave it)
 - Chainmail Leggings (80) (monsters can leave it)
 - Cloth Gloves (121) (monsters can leave them)
 - Greater Celdon Shadow Girth (14838) (needs a skill, an attribute or a level)
@@ -503,6 +503,17 @@ units, up to 100: `value=1681;material=64;workmanship=6;items=1` with 5 `uses` i
 "Salvage (5)". The full bags from Pathwarden Thorolf are only called "Salvage", and have no `uses`. Granite (33620)
 is `material=67;workmanship=50;items=10`, and steel (33621) has 64 as its `material`. The one of fire opal (29575), which
 only you can give, is `material=22;workmanship=100;items=10`. A bag without `own_values` can't be combined with others, or used on anything.
+
+Monsters rarely leave anything of steel or pine, so this is how to get something for trying Salvaging and
+Tinkering on the native server: a girth of steel, an axe of pine, and a full bag of each material. The bags
+have an average workmanship of 8. New characters already have an Ust.
+
+```bash
+gromnie-server give-item "Their Character" "chainmail girth" --values "value=2030;armor=130;material=64;workmanship=3"
+gromnie-server give-item "Their Character" "war axe" --values "value=583;burden=700;damage=16;melee_defense=2;attack=4;material=76;workmanship=5"
+gromnie-server give-item "Their Character" "salvaged steel" --values "value=5000;material=64;workmanship=80;items=10"
+gromnie-server give-item "Their Character" "salvaged pine" --values "value=5000;material=76;workmanship=80;items=10"
+```
 
 Tinkered items also have `tinkers`, which is how often that was done, and `tinkerer`, the
 name of whoever did it last: `armor=150;workmanship=3;tinkers=1;tinkerer=Ari`. If that was with granite,

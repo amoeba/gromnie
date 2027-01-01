@@ -3,8 +3,7 @@
 //! They're in the world database, as two tables like those of NPCs: `monster_definitions` and
 //! `monster_placements`. How they attack is in a third one, `monster_attacks`, what protects
 //! each part of their bodies in `monster_parts`, which spells they cast in `monster_spells`,
-//! the trophies and other fixed items in their corpses in `monster_drops`, and the random
-//! treasure there in `treasure_types`, `treasure_chances` and `treasure_items` (see
+//! the trophies in their corpses in `monster_drops`, and the random treasure there in `treasure_types`, `treasure_chances` and `treasure_items` (see
 //! `treasure`), what they hold in `monster_holds`, which textures and body parts they have
 //! instead of their setup's in `monster_textures` and `monster_models`, what they do while
 //! they're calm in `monster_idles`, and which quests count how many of them someone killed in
@@ -24,7 +23,7 @@ mod mukkirs;
 mod pets;
 mod sludge_lord;
 
-use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType, MaterialType};
+use asheron_rs::enums::{AttackHeight, Command, DamageType, EmoteType};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::FRAC_1_SQRT_2;
@@ -34,10 +33,10 @@ use crate::bows::{TRAINING_ARROW, YUMI};
 use crate::combat::{Damage, NETHER, Swing};
 use crate::items::NewItem;
 use crate::items::definitions::{
-    ACADEMY_STAMP, CHAINMAIL_GIRTH, CHICKEN, DARK_SPECK, DRUDGE_CHARM, Definition, MUD_GOLEM_HEART,
-    PEPPERMINT_STICK, PYREAL_MOTE, TAN_RAT_TAIL, WAR_AXE, json_object,
+    ACADEMY_STAMP, CHICKEN, DARK_SPECK, DRUDGE_CHARM, Definition, MUD_GOLEM_HEART,
+    PEPPERMINT_STICK, PYREAL_MOTE, TAN_RAT_TAIL, json_object,
 };
-use crate::items::own::{Own, Values};
+use crate::items::own::Own;
 use crate::movement::{Position, run_rate};
 use crate::name;
 pub use crate::npc_looks::PartRecord as ModelRecord;
@@ -912,9 +911,8 @@ impl MonsterRecord {
 /// mundane things are part of the random treasure, see `treasure`. The treasure types are ACE
 /// World's too, unless there's a note. Of 307 corpses of Drudge Skulkers in the captures, 29 had a
 /// Peppermint Stick, 7 a Drudge Charm and 6 an Academy Stamp, which fits ACE World. 300
-/// had one to three items with workmanship. TODO: Here, all have the same two of those, as
-/// there are no random ones yet. Only one corpse of a Tan Rat was opened, and had two such
-/// items, so its treasure type isn't confirmed.
+/// had one to three items with workmanship, which are random treasure too. Only one corpse
+/// of a Tan Rat was opened, and had two such items, so its treasure type isn't confirmed.
 ///
 /// The Mud Golem lives about 1.8 km west-southwest of there, where retail captures show
 /// one. The trees and rocks around it are 13.8 m away or more, and up to 12 m away, the
@@ -1000,28 +998,6 @@ pub fn temporary() -> [MonsterRecord; 6] {
         kind: DamageType::PIERCING.bits(),
         ..fist(command, height, height, 0.2, 1.833)
     };
-    let always = |item, values| DropRecord {
-        own_values: Own::new(values).map_or(String::new(), |own| own.text().to_string()),
-        ..DropRecord::trophy(item, 1.0)
-    };
-    // Retail rolled what each had. These were in the corpses of two others.
-    let girth = Values {
-        value: Some(2030),
-        armor: Some(130),
-        material: Some(MaterialType::Steel as u32),
-        workmanship: Some(3),
-        ..Values::default()
-    };
-    let axe = Values {
-        value: Some(583),
-        burden: Some(700),
-        damage: Some(16),
-        melee_defense: Some(2),
-        attack: Some(4),
-        material: Some(MaterialType::Pine as u32),
-        workmanship: Some(5),
-        ..Values::default()
-    };
     let gesture = |command: Command, chance| IdleRecord {
         kind: EmoteType::MotionEmoteType as u32,
         chance,
@@ -1078,11 +1054,9 @@ pub fn temporary() -> [MonsterRecord; 6] {
         ],
         spells: Vec::new(),
         drops: vec![
-            always(CHAINMAIL_GIRTH, girth),
             DropRecord::trophy(DRUDGE_CHARM, 0.02),
             DropRecord::trophy(PEPPERMINT_STICK, 0.1),
             DropRecord::trophy(ACADEMY_STAMP, 0.03),
-            always(WAR_AXE, axe),
         ],
         treasure: 453,
         mundane: treasure::mundane(453),
@@ -2130,7 +2104,7 @@ mod tests {
     use std::iter::repeat;
 
     use super::*;
-    use crate::items::definitions::{self, LITTLE_GREEN_SEEDS, MORE_GREEN_SEEDS};
+    use crate::items::definitions::{self, CHAINMAIL_GIRTH, LITTLE_GREEN_SEEDS, MORE_GREEN_SEEDS};
 
     #[test]
     fn players_read_how_many_are_left_as_in_retail() {
@@ -2352,9 +2326,13 @@ mod tests {
 
     #[test]
     fn clients_are_not_told_about_monsters_that_would_confuse_them() {
-        let [drudge, _, good, _, child, _] = temporary();
+        let [_, _, good, _, child, _] = temporary();
+        let drop = DropRecord {
+            own_values: "armor=130;workmanship=3".into(),
+            ..DropRecord::trophy(CHAINMAIL_GIRTH, 1.0)
+        };
         let good = MonsterRecord {
-            drops: drudge.drops,
+            drops: vec![drop],
             holds: child.holds,
             ..good
         };
@@ -2519,18 +2497,12 @@ mod tests {
             let (left, _) = monster.leaves(|| roll);
             left.iter().map(|item| item.class).collect::<Vec<_>>()
         };
-        let always = [CHAINMAIL_GIRTH, WAR_AXE];
-        let skulker = |roll| {
-            let mut left = classes("Drudge Skulker", roll);
-            left.retain(|class| !always.contains(class));
-            left
-        };
+        let skulker = |roll| classes("Drudge Skulker", roll);
         let rare = [DRUDGE_CHARM, PEPPERMINT_STICK, ACADEMY_STAMP];
         assert_eq!(skulker(0.019), rare);
         assert_eq!(skulker(0.021), [PEPPERMINT_STICK, ACADEMY_STAMP]);
         assert_eq!(skulker(0.031), [PEPPERMINT_STICK]);
         assert_eq!(skulker(0.101), [0; 0]);
-        assert_eq!(classes("Drudge Skulker", 0.999), always);
 
         // Each class, and how likely it is.
         let golem = [(PYREAL_MOTE, 0.005), (MUD_GOLEM_HEART, 0.05)];
@@ -2608,8 +2580,6 @@ mod tests {
                 .flat_map(|it| steps().map(move |k| (*it, k)))
             {
                 let trophies = std::iter::repeat_n(0.9999, monster.drops.len());
-                let always = monster.drops.iter().filter(|it| it.chance == 1.0).count();
-                let trophies = trophies.chain(std::iter::repeat_n(0.0, always));
                 let thing = [kind, 0.0, 0.0];
                 let rolls = trophies.chain([amount]).chain(thing).chain(thing);
                 let mut rolls = rolls.chain(repeat(0.0));

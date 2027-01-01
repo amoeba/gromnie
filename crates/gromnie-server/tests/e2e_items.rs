@@ -108,12 +108,41 @@ async fn a_player_gets_what_the_operator_gave_them() {
     assert!(worked, "{said}");
     let readme = include_str!("../../gromnie-server-worker/README.md");
     assert!(readme.contains(values));
+    // What someone needs to try Salvaging and Tinkering, as in the README too
+    for (item, values) in [
+        (
+            "chainmail girth",
+            "value=2030;armor=130;material=64;workmanship=3",
+        ),
+        (
+            "war axe",
+            "value=583;burden=700;damage=16;melee_defense=2;attack=4;material=76;workmanship=5",
+        ),
+        (
+            "salvaged steel",
+            "value=5000;material=64;workmanship=80;items=10",
+        ),
+        (
+            "salvaged pine",
+            "value=5000;material=76;workmanship=80;items=10",
+        ),
+    ] {
+        let (worked, said) = give(&server, &["Ari", item, "--values", values]);
+        assert!(worked, "{said}");
+        let command = format!(
+            "gromnie-server give-item \"Their Character\" \"{item}\" --values \"{values}\""
+        );
+        assert!(readme.contains(&command), "{command}");
+    }
 
     let client = log_in(&server).await;
-    let items = enter(&client, "Ari", FIRST_ITEMS.len() + 8).await;
+    let items = enter(&client, "Ari", FIRST_ITEMS.len() + 12).await;
     let mut expected = FIRST_ITEMS.to_vec();
     expected.extend([("Sack", 1); 6]);
     expected.extend([("Apple", 12), ("Staff", 1)]);
+    // Bags of salvage that are full
+    expected.extend([("Chainmail Girth", 1), ("War Axe", 1)]);
+    expected.extend([("Salvage (100)", 1); 2]);
     let expected = expected.into_iter();
     let expected: Vec<_> = expected
         .map(|(name, amount)| (name.to_string(), amount))

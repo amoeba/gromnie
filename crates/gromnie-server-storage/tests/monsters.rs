@@ -273,7 +273,8 @@ async fn the_operator_can_change_what_monsters_leave() {
     let world = dir.world();
     world
         .execute_batch(&format!(
-            "UPDATE monster_drops SET most = 9, chance = 0.25, own_values = '', temporary = 0 WHERE class = {0} AND item = 415;
+            "UPDATE monster_drops SET most = 9, chance = 0.25, temporary = 0 WHERE class = {0} AND item = 3669;
+             UPDATE monster_drops SET own_values = 'value=3', temporary = 0 WHERE class = {0} AND item = 13222;
              INSERT INTO monster_drops (class, item, least, most, chance, own_values) VALUES ({0}, 258, 2, 2, 0.5, ''), ({1}, 314, 1, 1, 1.0, 'damage=5');",
             first.class, second.class
         ))
@@ -288,7 +289,7 @@ async fn the_operator_can_change_what_monsters_leave() {
     };
     first.drops[0].most = 9;
     first.drops[0].chance = 0.25;
-    first.drops[0].own_values.clear();
+    first.drops[1].own_values = "value=3".into();
     let mut apples = drop(258, 2);
     apples.chance = 0.5;
     first.drops.insert(0, apples);
