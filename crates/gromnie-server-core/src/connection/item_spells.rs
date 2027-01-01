@@ -12,6 +12,7 @@ use asheron_rs::gameevents::{MagicDispelEnchantment, MagicUpdateEnchantment};
 use super::Connection;
 use super::enchantments::{layered, to_client};
 use super::waking::time_left;
+use crate::cloaks::Cloak;
 use crate::enchantments::Enchantment;
 use crate::experience::CharacterStats;
 use crate::items::moves::Inventory;
@@ -134,8 +135,16 @@ impl Connection {
         item: u32,
         stack: &Stack,
     ) -> Result<Option<ItemSpells>, StoreError> {
-        let (Some(mana), Some((_, max_mana))) = (stack.mana_in_use(), stack.mana()) else {
-            return Ok(None);
+        let (mana, max_mana, spells) = if let Some(cloak) = Cloak::of(stack) {
+            let Some(spell) = cloak.spell() else {
+                return Ok(None);
+            };
+            (None, 0, vec![spell])
+        } else {
+            let (Some(mana), Some((_, max_mana))) = (stack.mana_in_use(), stack.mana()) else {
+                return Ok(None);
+            };
+            (Some(mana), max_mana, stack.definition.spells())
         };
         let mut found = ItemSpells {
             name: stack.definition.name.clone(),
@@ -145,7 +154,7 @@ impl Connection {
             max_mana,
             knows_low: false,
         };
-        for id in stack.definition.spells() {
+        for id in spells {
             let Some(spell) = self.world.spell(&*self.store, id).await? else {
                 continue;
             };
@@ -159,18 +168,21 @@ impl Connection {
         Ok(Some(found))
     }
 
-    /// The items whose spells work for a character that comes back with these on. That uses
-    /// no mana, and Arcane Lore doesn't matter anymore, as in ACE.
+    /// The items whose spells work for a character that comes back with these on, and that has
+    /// earned this much, as `CharacterStats::item_experience`. That uses no mana, and Arcane Lore
+    /// doesn't matter anymore, as in ACE.
     pub(super) async fn working_items(
         &self,
         items: &Inventory,
         age: u32,
+        earned: u64,
     ) -> Vec<(u32, ItemSpells)> {
         let mut items = items.clone();
         items.count_down(age, (self.now_fn)());
+        items.grow_cloak(earned);
         let mut working = Vec::new();
         for item in items.items().iter().filter(|item| item.worn_in().is_some()) {
-            if item.stack.mana().is_none_or(|(mana, _)| mana == 0) {
+            if item.stack.mana().is_some_and(|(mana, _)| mana == 0) {
                 continue;
             }
             match self.item_spells(item.id, &item.stack).await {

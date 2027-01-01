@@ -31,12 +31,13 @@ use super::errands::Task;
 use super::hand_ins::Talk;
 use super::hooks::{check_hook, hook_type};
 use super::item_spells::{Effects, PutOn};
+use crate::cloaks;
 use crate::experience::CharacterStats;
 use crate::items::moves::{Inventory, Position, Refusal};
 use crate::items::placements::PlacedQuest;
 use crate::items::store::Moved;
 use crate::items::{
-    ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Own, Spot, WORN, carried, definitions, hand,
+    ELSEWHERE, Item, Move, NOCKED, ON_GROUND, Own, Spot, Stack, WORN, carried, definitions, hand,
 };
 use crate::looks::clothing::worn_clothes;
 use crate::movement::{self, INSTANCE_SEQUENCE};
@@ -521,6 +522,9 @@ impl Connection {
         if let Some(age) = self.world.age_of(character_id, now) {
             inventory.count_down(age, now);
         }
+        if let Some(earned) = self.world.earned_by(character_id) {
+            inventory.grow_cloak(earned);
+        }
         for record in wrong {
             self.log(&format!("UNKNOWN_ITEM of {character_id}: {record:?}"));
         }
@@ -654,13 +658,22 @@ impl Connection {
         self.log(&format!(
             "Item move of {name} ({character_id}): {request:?}"
         ));
+        let mut outputs = Vec::new();
+        let is_on = self.presence.as_ref().is_some_and(|it| it.wears_cloak(id));
+        let goes_on = matches!(&request, Request::Wear(wear) if wear.slot.contains(cloaks::SLOT));
+        if is_on || goes_on {
+            // What the character earned until now is for the cloak that it wears now, if any.
+            outputs.extend(self.collect_experience().await);
+        }
         // Changes to what the character has don't stop it from going somewhere.
         let presence = self.presence.as_ref();
         let goal = Goal::PickUp(id);
         if presence.is_some_and(|presence| presence.progress_to(goal).is_some()) {
-            return self.go_and_do(Task::Move(request)).await;
+            outputs.extend(self.go_and_do(Task::Move(request)).await);
+        } else {
+            outputs.extend(self.do_item_move(request).await);
         }
-        self.do_item_move(request).await
+        outputs
     }
 
     /// The same, once the character is near enough. It has to reach for hooks first, or get
@@ -981,8 +994,8 @@ impl Connection {
         outputs
     }
 
-    /// What becomes of an item with spells when the character puts it on. `None` if it has none,
-    /// or if it's on already.
+    /// What becomes of a cloak, or of an item with spells, when the character puts it on. `None` for
+    /// anything else, or if it's on already.
     async fn put_on(
         &self,
         character_id: u32,
@@ -991,9 +1004,18 @@ impl Connection {
     ) -> Result<Option<(PutOn, Option<ItemSpells>)>, WeenieError> {
         let mut items = inventory.items().iter();
         let item = items.find(|item| item.id == id && item.worn_in().is_none());
-        let Some(item) = item.filter(|item| item.stack.mana().is_some()) else {
+        let Some(item) = item else {
             return Ok(None);
         };
+        let earned = self.world.earned_by(character_id);
+        if let Some(stack) = earned.and_then(|earned| item.stack.begin_to_grow(earned)) {
+            let spells = self.spells_to_begin(id, &stack).await?;
+            let works = Ok(());
+            return Ok(Some((PutOn { stack, works }, spells)));
+        }
+        if item.stack.mana().is_none() {
+            return Ok(None);
+        }
         let stats = self.load_stats(character_id).await?;
         let age = self
             .presence
@@ -1003,11 +1025,19 @@ impl Connection {
         let Some(put_on) = PutOn::new(&item.stack, &stats, age) else {
             return Ok(None);
         };
-        let spells = self.item_spells(id, &put_on.stack).await.map_err(|err| {
+        let spells = self.spells_to_begin(id, &put_on.stack).await?;
+        Ok(Some((put_on, spells)))
+    }
+
+    async fn spells_to_begin(
+        &self,
+        id: u32,
+        stack: &Stack,
+    ) -> Result<Option<ItemSpells>, WeenieError> {
+        self.item_spells(id, stack).await.map_err(|err| {
             self.log(&format!("STORE_ERROR spells: {err}"));
             WeenieError::ActionCancelled
-        })?;
-        Ok(Some((put_on, spells)))
+        })
     }
 
     /// The stamp for doing `quest` now, or how many seconds that isn't possible yet.

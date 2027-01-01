@@ -105,8 +105,9 @@ items and Examining players. For services, they also use `MovementSetObjectMovem
 and `CommunicationWeenieErrorWithString` if an NPC doesn't take something.
 NPCs that ask with yes or no use `CharacterConfirmationRequest`, `CharacterConfirmationResponse` and `CharacterConfirmationDone`. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
-`ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Cloaks use the same, and `ItemAppraise` and
-`ItemSetAppraiseInfo`. Changing skills and attributes uses `InventoryUseEvent`,
+`ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Cloaks use the same, `ItemAppraise` and
+`ItemSetAppraiseInfo`, and `CommunicationTextboxString`, `MagicUpdateEnchantment`, `MagicDispelEnchantment` and
+`EffectsPlayScriptType` for their levels and the spells of their sets. Changing skills and attributes uses `InventoryUseEvent`,
 `CharacterConfirmationRequest` and `CharacterConfirmationResponse` with the types `AlterSkill` and `AlterAttribute`,
 `CharacterConfirmationDone` and `CommunicationTextboxString` if nobody answers, `QualitiesPrivateUpdateSkill`,
 `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateInt`, `QualitiesPrivateUpdateInt64`, `CommunicationWeenieErrorWithString`,

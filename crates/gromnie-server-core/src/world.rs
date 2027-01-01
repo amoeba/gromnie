@@ -53,6 +53,7 @@ mod charges;
 pub(crate) mod chases;
 mod chests;
 mod clinging;
+mod cloaks;
 pub(crate) mod containers;
 mod contracts;
 pub(crate) mod corpses;
@@ -105,6 +106,7 @@ pub(crate) mod trades;
 mod view;
 pub(crate) mod waits;
 
+pub(crate) use cloaks::Risen;
 pub(crate) use examine::Examined;
 pub(crate) use fixtures::{Door, DoorUse};
 pub(crate) use friends::Friend;
@@ -560,6 +562,8 @@ struct Session {
     armor: BTreeMap<u32, Armor>,
     /// Those of the items that it wears whose spells work, by the ID of the item.
     item_spells: BTreeMap<u32, ItemSpells>,
+    /// The cloak that it wears.
+    cloak: Option<cloaks::WornCloak>,
     /// The spells that someone cast on its items, by the ID of the item.
     enchanted: BTreeMap<u32, item_spells::OnItem>,
     /// Its player knows which of these ran out until then, as how long it has been played.
@@ -956,6 +960,7 @@ impl World {
                 held: Vec::new(),
                 armor: BTreeMap::new(),
                 item_spells: BTreeMap::new(),
+                cloak: None,
                 enchanted: BTreeMap::new(),
                 heard_until: age,
                 vestments: BTreeSet::new(),

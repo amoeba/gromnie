@@ -59,7 +59,9 @@ impl Connection {
         self.show_stats(&stats);
         drop(locks);
         self.pass_up(id, earned.own_experience()).await;
-        let mut outputs = self.settle_gain(&stats, before, gained);
+        let (mut outputs, spells) = self.raise_cloak().await;
+        outputs.extend(self.settle_gain(&stats, before, gained));
+        outputs.extend(self.begin_risen(spells).await);
         if let Some(purge) = purge {
             outputs.extend(self.build_purge(purge));
         }

@@ -663,13 +663,13 @@ impl Spellbook {
 /// examples for blasts and volleys, which begin at level III. Flame Bolt, Focus Self and
 /// Imperil Other are the examples for all higher levels, and Aura of Blood Drinker Self at levels II
 /// to IV for spells on weapons. No scroll teaches Imperil Other at level VIII, see
-/// `items::definitions`. The dispels are at levels VII and VIII, except for the three at the end of
-/// the list that only vendors cast. The ties and recalls have no level in their names, but take
+/// `items::definitions`. The dispels are at levels VII and VIII, except for the three
+/// that only vendors cast. The ties and recalls have no level in their names, but take
 /// what those of level III take. Those that summon portals at levels I, II and III take what others
-/// of levels IV, V and VI take.
+/// of levels IV, V and VI take. The five weaves at the end are those of cloaks.
 /// The names are from the retail client's `client_portal.dat` (iteration 2072,
 /// file 0x0E00000E).
-pub fn temporary() -> [SpellRecord; 117] {
+pub fn temporary() -> [SpellRecord; 122] {
     use SkillAdvancementClass::{Specialized, Trained};
     use SkillId::{
         CreatureEnchantment as Creature, ItemEnchantment as Item, LifeMagic as Life,
@@ -809,6 +809,11 @@ pub fn temporary() -> [SpellRecord; 117] {
         (1847, "Evaporate All Magic Other", Life, Trained),
         (1853, "Extinguish All Magic Other", Life, Trained),
         (1859, "Cleanse All Magic Other", Life, Trained),
+        (5693, "Weave of Invulnerability I", Creature, Trained),
+        (5694, "Weave of Invulnerability II", Creature, Trained),
+        (5695, "Weave of Invulnerability III", Creature, Trained),
+        (5696, "Weave of Invulnerability IV", Creature, Trained),
+        (5697, "Weave of the Invulnerability V", Creature, Trained),
     ]
     .map(|(id, name, skill, training)| {
         place += 1;
@@ -1374,6 +1379,25 @@ fn castable(spell: SpellRecord) -> SpellRecord {
             points: 0.04,
             ..spell
         },
+        // Only cloaks have these five, one for each level: see `cloaks`. What they do is from the
+        // captured enchantments. All of their effects were as strong as at level VI.
+        5693..=5697 => {
+            let level = u32::from(spell.id - 5692);
+            SpellRecord {
+                scarab: 6,
+                script: SKILL_UP_YELLOW,
+                power: 2 * level,
+                category: SpellCategory::CloakSkillRaising as u16,
+                stat: (EnchantmentTypeFlags::SKILL
+                    | EnchantmentTypeFlags::SINGLE_STAT
+                    | EnchantmentTypeFlags::ADDITIVE
+                    | EnchantmentTypeFlags::BENEFICIAL)
+                    .bits(),
+                stat_key: SkillId::MeleeDefense as u32,
+                points: 2.0 * level as f32,
+                ..spell
+            }
+        }
         // Only gems cast these two. They have no gesture, so no player can.
         2393 => SpellRecord {
             effect: EnchantSelf as u32,

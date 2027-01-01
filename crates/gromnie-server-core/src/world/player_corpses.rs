@@ -44,7 +44,8 @@ impl World {
         let Some(death) = self.take_death(id) else {
             return Ok(None);
         };
-        let level = store.get_stats(id).await?.map_or(1, |stats| stats.level);
+        let stats = store.get_stats(id).await?;
+        let level = stats.as_ref().map_or(1, |stats| stats.level);
         let records = store.list_items(id).await?;
         let mut classes: Vec<u32> = records.iter().map(|record| record.class).collect();
         classes.sort_unstable();
@@ -55,6 +56,7 @@ impl World {
         if let Some(age) = death.age {
             inventory.count_down(age, now);
         }
+        inventory.grow_cloak(stats.map_or(0, |stats| stats.item_experience));
         let losses = losses(level, death.looter.is_some(), inventory.items(), roll);
         if losses.is_empty() {
             return Ok(None);

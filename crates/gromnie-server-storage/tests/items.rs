@@ -1622,6 +1622,7 @@ async fn players_with_full_packs_can_trade() {
         mana_time: max,
         max_level: Some(5),
         item_experience: Some(31_000_000_000),
+        since_experience: Some(u64::MAX),
         // As many as armor can have as loot: Impenetrability and seven banes
         own_spells: Some(vec![u16::MAX; 8]),
         description: Some("Chainmail Girth of Bludgeoning Protection".into()),

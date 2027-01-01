@@ -212,6 +212,7 @@ thin, or it's from reading only, put it under [Less certain](#less-certain).
 | A pet whose owner teleports or logs off | Others see both vanish in the same moment, 22 times. Only pets whose time ran out during the owner's effect went before, 9 times | Nothing takes it away when its owner teleports, so it stays until its time is over | `WorldObjects/Pet.cs`; `WorldObjects/Player_Location.cs`, `Teleport` | #737 |
 | A pet that has nobody to fight | It walks back to where it appeared, and stands there at peace: 45 messages of golems | It stays where it is | `WorldObjects/CombatPet.cs`, `Sleep` | #740 |
 | Where a pet appears | 3.0 m straight ahead of its owner, whatever its size: 2.94 to 3.03 m for 98% of 723 uses | As far as the radii of both and 2 m | `WorldObjects/Pet.cs`, `Init` | #737 |
+| A cloak gains experience | Nothing tells the client: it finds out when the player examines the cloak | The client is told the cloak's new experience each time, with a `QualitiesPrivateUpdateInt64`, which is about the character | `WorldObjects/Player_Xp.cs`, `GrantItemXP` | #757 |
 
 ## ACE World
 

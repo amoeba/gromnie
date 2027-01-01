@@ -468,6 +468,8 @@ For the native server, `give-item` takes that after `--values`.
 Cloaks can have a `max_level` from 1 to 5, which also decides which level someone needs to wear it, and
 `item_experience`: at most as much as that level takes, which is 1, 3, 7, 15 or 31 billion. `max_level=3;item_experience=1000000000`
 is one of level 1 that can get to level 3.
+While someone wears a cloak, it also has `since_experience`, which is the `item_experience` in the character's stats from when it had
+that much. Don't write that by hand, and have the character take the cloak off before you change its experience.
 `since` is how many seconds the character had been played when it had that much. Only items that
 someone wears have that, while their spells use mana, so to change the mana of such an item, have
 the character take it off first.

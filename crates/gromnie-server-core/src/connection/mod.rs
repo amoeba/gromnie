@@ -24,6 +24,7 @@ mod character_deletion;
 mod character_info;
 mod charter;
 mod chests;
+mod cloaks;
 mod combat;
 mod containers;
 mod contracts;
@@ -1028,7 +1029,8 @@ impl Connection {
                             self.flow.phase = Phase::AwaitEnterWorldRequest;
                             return outputs;
                         };
-                        let working = self.working_items(&items, age).await;
+                        let earned = stats.item_experience;
+                        let working = self.working_items(&items, age, earned).await;
                         // Those of an older session, which can still be in the world.
                         stats.enchantments.set_worn(Vec::new());
                         for (_, spells) in &working {

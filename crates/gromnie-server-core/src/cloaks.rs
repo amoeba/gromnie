@@ -2,10 +2,19 @@
 //! makes a skill better, and an effect that sometimes helps when their wearer is hit.
 //!
 //! Unless a comment says otherwise, it's from retail captures of January 2017: 2,666 cloaks that
-//! someone examined.
+//! someone examined, 263 times again after the wearer had earned something.
 //!
-//! TODO: So far, players only see all of this. Cloaks gain no experience yet, and neither the set
-//! nor the effect does anything.
+//! A cloak gains all experience that its wearer gets for kills, also those of fellows, and for
+//! quests, but none for using skills. That goes on when the wearer is at the highest level, and ends
+//! when the cloak is at its own. Three more things don't count, which is from ACE (`GrantXP` in
+//! `Player_Xp.cs`): what vassals earn, what an operator gives, and shares of what fellows get for
+//! using skills.
+//!
+//! What its wearer earns isn't added to it each time, which would be one more thing to store for
+//! each kill. Instead, `CharacterStats::item_experience` counts that, and a worn cloak knows what the
+//! count was when someone put it on.
+//!
+//! TODO: The effect doesn't do anything yet.
 
 use asheron_rs::enums::{CoverageMask, EquipMask, EquipmentSet};
 
@@ -84,6 +93,22 @@ impl SkillSet {
             Self::MeleeDefense => EquipmentSet::CloakMeleeDefense as i32,
         }
     }
+
+    /// The spells that make the skill better, one for each level.
+    fn spells(self) -> [u16; MAX_LEVEL as usize] {
+        match self {
+            Self::MeleeDefense => [5693, 5694, 5695, 5696, 5697],
+        }
+    }
+}
+
+/// The set that this spell belongs to, which clients are told with it.
+pub(crate) fn set_of(spell: u16) -> EquipmentSet {
+    if SkillSet::MeleeDefense.spells().contains(&spell) {
+        EquipmentSet::CloakMeleeDefense
+    } else {
+        EquipmentSet::None
+    }
 }
 
 impl Cloak {
@@ -101,6 +126,23 @@ impl Cloak {
             set: SkillSet::MeleeDefense,
             effect,
         })
+    }
+
+    pub(crate) fn level(&self) -> u32 {
+        let reached = |level: &u32| experience_for(*level) <= self.experience;
+        (1..=self.max_level).take_while(reached).count() as u32
+    }
+
+    /// The spell of its set that works now. In the captures, cloaks below level 1 had none.
+    pub(crate) fn spell(&self) -> Option<u16> {
+        let index = self.level().checked_sub(1)?;
+        self.set.spells().get(index as usize).copied()
+    }
+
+    /// How much experience it has once it got this much more.
+    pub(crate) fn after(&self, gained: u64) -> u64 {
+        let experience = self.experience.saturating_add(gained);
+        experience.min(experience_for(self.max_level))
     }
 }
 
@@ -143,6 +185,30 @@ mod tests {
     fn each_level_takes_twice_as_much_as_the_one_before() {
         let billions = [1, 2, 3, 4, 5].map(|level| experience_for(level) / 1_000_000_000);
         assert_eq!(billions, [1, 3, 7, 15, 31]);
+    }
+
+    #[test]
+    fn a_cloak_has_the_level_and_the_spell_that_its_experience_reaches() {
+        let cloak = |max_level, experience| Cloak {
+            max_level,
+            experience,
+            set: SkillSet::MeleeDefense,
+            effect: Effect::LessDamage,
+        };
+        for (experience, level, spell) in [
+            (0, 0, None),
+            (999_999_999, 0, None),
+            (1_000_000_000, 1, Some(5693)),
+            (2_999_999_999, 1, Some(5693)),
+            (3_000_000_000, 2, Some(5694)),
+            (31_000_000_000, 5, Some(5697)),
+        ] {
+            let cloak = cloak(5, experience);
+            assert_eq!((cloak.level(), cloak.spell()), (level, spell));
+        }
+        assert_eq!(cloak(2, 2_999_999_999).after(5), 3_000_000_000);
+        assert_eq!(cloak(2, 5).after(5), 10);
+        assert_eq!(cloak(2, 5).after(u64::MAX), 3_000_000_000);
     }
 
     /// The captures have all five.

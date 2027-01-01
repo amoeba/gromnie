@@ -325,6 +325,17 @@ impl Inventory {
         }
     }
 
+    /// The character has earned this much, as `CharacterStats::item_experience`. Have the cloak that it
+    /// wears show the experience that it got from that.
+    pub(crate) fn grow_cloak(&mut self, earned: u64) {
+        let worn = self.items.iter_mut().filter(|it| it.container == WORN);
+        for item in worn {
+            if let Some(grown) = item.stack.grown(earned) {
+                item.stack = grown;
+            }
+        }
+    }
+
     /// Don't pay with any of these.
     pub(crate) fn keep(&mut self, items: Vec<u32>) {
         self.kept = items;
@@ -622,13 +633,14 @@ impl Inventory {
     }
 
     pub(super) fn plan(&self, changed: Vec<ChangedItem>) -> Move {
-        // Only what the character wears uses up mana, and the time of the spells that someone
-        // cast on an item only depends on the character while it has the item.
+        // Only what the character wears uses up mana or gains experience, and the time of the
+        // spells that someone cast on an item only depends on the character while it has the item.
         let counted = |item: ChangedItem| ChangedItem {
             own: item.own.as_ref().and_then(|own| {
                 Own::change(own, |values| {
                     if item.container != WORN || item.theirs {
                         values.since = None;
+                        values.since_experience = None;
                     }
                     let Some(time) = self.time else {
                         return;

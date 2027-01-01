@@ -149,7 +149,10 @@ pub(crate) struct Earned(Vec<Event>);
 
 #[derive(Clone, Debug, PartialEq)]
 enum Event {
+    /// For kills, its own and those of fellows.
     Experience(u64),
+    /// Its share of what a fellow earned by using a skill, which doesn't count for its cloak.
+    Practice(u64),
     /// It got this much experience from its vassals.
     Received(u64),
     /// It died, which ends its spells.
@@ -183,6 +186,14 @@ impl Earned {
         }
     }
 
+    fn learn(&mut self, experience: u64) {
+        if let Some(Event::Practice(before)) = self.0.last_mut() {
+            *before = before.saturating_add(experience);
+        } else {
+            self.0.push(Event::Practice(experience));
+        }
+    }
+
     pub(super) fn receive(&mut self, experience: u64) {
         if let Some(Event::Received(before)) = self.0.last_mut() {
             *before = before.saturating_add(experience);
@@ -194,7 +205,7 @@ impl Earned {
     /// How much experience the character earned itself, or shared with fellows.
     pub(crate) fn own_experience(&self) -> u64 {
         let own = self.0.iter().map(|event| match event {
-            Event::Experience(experience) => *experience,
+            Event::Experience(experience) | Event::Practice(experience) => *experience,
             _ => 0,
         });
         own.fold(0, u64::saturating_add)
@@ -243,6 +254,9 @@ impl Earned {
         for event in &self.0 {
             match event {
                 Event::Experience(experience) => {
+                    stats.earn_experience(*experience);
+                }
+                Event::Practice(experience) => {
                     stats.gain_experience(*experience);
                 }
                 Event::Received(experience) => {
@@ -294,7 +308,7 @@ impl Event {
                 stats.respite_until = respite_until.or(stats.respite_until);
             }
             Self::Kill(at) => stats.killed_at = Some(*at),
-            Self::Experience(_) | Self::Received(_) | Self::Slain(_) => {}
+            Self::Experience(_) | Self::Practice(_) | Self::Received(_) | Self::Slain(_) => {}
         }
     }
 }
@@ -422,16 +436,16 @@ impl State {
         }
     }
 
-    /// A player earned this much experience with a monster. Their fellows get some of it, if
-    /// they share that and are near enough. `with_earner` is whether this is also for the
-    /// player, or only for the others.
-    fn share_out(&mut self, earner: u32, experience: u64, with_earner: bool) {
+    /// A player earned this much experience. Their fellows get some of it, if they share that and
+    /// are near enough. If `is_kill`, it's for a monster, and the player gets their own share too.
+    /// Otherwise, it's for using a skill, and only for the others.
+    fn share_out(&mut self, earner: u32, experience: u64, is_kill: bool) {
         let Some(session) = self.sessions.get(&earner) else {
             return;
         };
         let here = *session.body.position();
         for (fellow, share) in self.fellowships.shares(earner) {
-            if fellow == earner && !with_earner {
+            if fellow == earner && !is_kill {
                 continue;
             }
             let Some(session) = self.sessions.get_mut(&fellow) else {
@@ -441,7 +455,11 @@ impl State {
             let experience = (experience as f64 * share).round() as u64;
             if experience > 0 {
                 session.tell_about_players();
-                self.earned.entry(fellow).or_default().gain(experience);
+                let earned = self.earned.entry(fellow).or_default();
+                match is_kill {
+                    true => earned.gain(experience),
+                    false => earned.learn(experience),
+                }
             }
         }
     }
@@ -563,7 +581,7 @@ impl Presence {
         own.map_or(1.0, |it| it.1)
     }
 
-    /// Give its fellows their shares of this experience, as with that for monsters.
+    /// Give its fellows their shares of this experience for using a skill.
     pub(crate) fn share_with_fellows(&self, experience: u64) {
         if let Some(mut state) = self.world() {
             state.share_out(self.character, experience, false);

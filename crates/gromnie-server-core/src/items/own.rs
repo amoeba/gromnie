@@ -73,6 +73,9 @@ pub struct Values {
     /// has.
     pub max_level: Option<u32>,
     pub item_experience: Option<u64>,
+    /// How much its owner had earned, as `CharacterStats::item_experience`, when it had that much.
+    /// Only a cloak that someone wears has this: then it gains what they earn.
+    pub since_experience: Option<u64>,
     /// How many seconds its spells take to use up a point of mana, at least 1. That's the rate that
     /// players see. As in retail, `mana` only counts it every 5 seconds, so 24 is really 25.
     pub mana_time: Option<u32>,
@@ -97,6 +100,7 @@ const IMBUER: &str = "imbuer";
 const SHADE: &str = "shade";
 const TINKERED_VARIANCE: &str = "tinkered_variance";
 const ITEM_EXPERIENCE: &str = "item_experience";
+const SINCE_EXPERIENCE: &str = "since_experience";
 const OWN_SPELLS: &str = "own_spells";
 const DESCRIPTION: &str = "description";
 const NAME: &str = "name";
@@ -187,9 +191,13 @@ impl Values {
                 }
                 continue;
             }
-            if name == ITEM_EXPERIENCE {
-                let experience = number.parse().ok()?;
-                if values.item_experience.replace(experience).is_some() {
+            let experience = match name {
+                ITEM_EXPERIENCE => Some(&mut values.item_experience),
+                SINCE_EXPERIENCE => Some(&mut values.since_experience),
+                _ => None,
+            };
+            if let Some(experience) = experience {
+                if experience.replace(number.parse().ok()?).is_some() {
                     return None;
                 }
                 continue;
@@ -240,6 +248,9 @@ impl Values {
         }
         if let Some(experience) = self.item_experience {
             there.push(format!("{ITEM_EXPERIENCE}={experience}"));
+        }
+        if let Some(since) = self.since_experience {
+            there.push(format!("{SINCE_EXPERIENCE}={since}"));
         }
         if let Some(spells) = &self.own_spells {
             there.push(format!("{OWN_SPELLS}={}", numbers(spells)));
@@ -309,6 +320,7 @@ impl Own {
     pub(super) fn lasting(text: &Arc<str>) -> Option<Arc<str>> {
         Self::change(text, |values| {
             values.since = None;
+            values.since_experience = None;
             values.spells = None;
         })
     }
@@ -447,6 +459,22 @@ mod tests {
         assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
     }
 
+    #[test]
+    fn a_worn_cloak_has_what_its_wearer_had_earned() {
+        let values = Values {
+            max_level: Some(5),
+            item_experience: Some(10),
+            since_experience: Some(5_000_000_000),
+            ..Values::default()
+        };
+        let own = Own::new(values.clone()).unwrap();
+        let text = "max_level=5;item_experience=10;since_experience=5000000000";
+        assert_eq!(&**own.text(), text);
+        assert_eq!(Own::parse(own.text()).unwrap().values(), &values);
+        let lasting = Own::lasting(own.text());
+        assert_eq!(lasting.as_deref(), Some("max_level=5;item_experience=10"));
+    }
+
     /// What's behind its icon isn't stored.
     #[test]
     fn an_imbue_shows_behind_the_icon() {
@@ -580,6 +608,8 @@ mod tests {
             "name=Girth;name=Girth",
             "shade=1.1",
             "shade=0;shade=1",
+            "since_experience=-1",
+            "since_experience=1;since_experience=1",
             "tinkered_variance=1.1",
             "tinkered_variance=0;tinkered_variance=1",
             "spells=",

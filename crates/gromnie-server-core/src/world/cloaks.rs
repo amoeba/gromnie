@@ -1,0 +1,98 @@
+//! The cloaks that players wear, which gain what these earn: see `crate::cloaks`.
+
+use super::{Presence, Session};
+use crate::cloaks::Cloak;
+use crate::items::{Item, Stack};
+
+/// The cloak that someone wears.
+#[derive(Clone, Debug)]
+pub(super) struct WornCloak {
+    item: Item,
+    /// The level that its player knows about.
+    told: u32,
+}
+
+fn level(stack: &Stack) -> u32 {
+    Cloak::of(stack).map_or(0, |cloak| cloak.level())
+}
+
+impl WornCloak {
+    pub(super) fn id(&self) -> u32 {
+        self.item.id
+    }
+
+    /// As it is once its wearer has earned this much.
+    fn grown(&self, earned: u64) -> Stack {
+        let stack = &self.item.stack;
+        stack.grown(earned).unwrap_or_else(|| stack.clone())
+    }
+}
+
+/// A cloak that has reached a level, which its player doesn't know yet.
+#[derive(Clone, Debug)]
+pub(crate) struct Risen {
+    pub(crate) id: u32,
+    pub(crate) stack: Stack,
+    pub(crate) level: u32,
+}
+
+impl Session {
+    /// The character has these items now. If it still wears the same cloak, its player may not know
+    /// yet that this has reached a level.
+    pub(super) fn hold_cloak(&mut self, items: &[Item]) {
+        let mut worn = items.iter().filter(|item| item.worn_in().is_some());
+        let cloak = worn.find(|item| Cloak::of(&item.stack).is_some());
+        let before = self.cloak.take();
+        self.cloak = cloak.map(|item| {
+            let mut cloak = WornCloak {
+                item: item.clone(),
+                told: 0,
+            };
+            cloak.told = match before.filter(|it| it.id() == item.id) {
+                Some(before) => before.told,
+                None => level(&cloak.grown(self.details.stats.item_experience)),
+            };
+            cloak
+        });
+    }
+}
+
+impl Presence {
+    /// Whether this is the cloak that the character wears.
+    pub(crate) fn wears_cloak(&self, id: u32) -> bool {
+        let state = self.world();
+        let session = state
+            .as_ref()
+            .and_then(|it| it.sessions.get(&self.character));
+        let cloak = session.and_then(|it| it.cloak.as_ref());
+        cloak.is_some_and(|it| it.id() == id)
+    }
+
+    /// The character's cloak, if it has reached a level since the player last heard of that.
+    pub(crate) fn risen_cloak(&self) -> Option<Risen> {
+        let state = self.world()?;
+        let session = state.sessions.get(&self.character)?;
+        let cloak = session.cloak.as_ref()?;
+        let stack = cloak.grown(session.details.stats.item_experience);
+        let level = level(&stack);
+        (level > cloak.told).then(|| Risen {
+            id: cloak.id(),
+            stack,
+            level,
+        })
+    }
+
+    /// The player hears of it now. The spell that the cloak had before doesn't work anymore, and
+    /// `end_worn_spells` ends it.
+    pub(crate) fn tell_of_cloak(&self, risen: &Risen) {
+        let mut state = self.world();
+        let sessions = state.as_mut().map(|state| &mut state.sessions);
+        let Some(session) = sessions.and_then(|it| it.get_mut(&self.character)) else {
+            return;
+        };
+        if let Some(cloak) = session.cloak.as_mut().filter(|it| it.id() == risen.id) {
+            cloak.told = risen.level;
+            session.item_spells.remove(&risen.id);
+        }
+    }
+}

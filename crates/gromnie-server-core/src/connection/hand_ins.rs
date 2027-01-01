@@ -699,7 +699,7 @@ impl Connection {
             Err(_) => return Err(failed()),
         };
         let mut stats = old_stats.clone();
-        stats.gain_experience(experience(&steps));
+        stats.earn_experience(experience(&steps));
         for step in &steps {
             match &step.action {
                 Action::Title(title) => _ = stats.titles.earn(*title),
@@ -859,11 +859,13 @@ impl Connection {
             // The player can have spent or used up some of it since.
             let (character_id, _) = self.actor_identity();
             let mut current = None;
+            let (mut outputs, mut spells) = (Vec::new(), None);
             let next = self.flow.talks[index].lines.front();
             match next.map(|line| line.news.clone()) {
                 Some(News::Experience(_)) => {
                     let stats = self.store.get_stats(character_id).await;
                     current = stats.ok().flatten();
+                    (outputs, spells) = self.raise_cloak().await;
                 }
                 Some(News::Gift(label, Some(item))) => {
                     let inventory = self.load_items(character_id).await;
@@ -875,7 +877,8 @@ impl Connection {
                 }
                 _ => {}
             }
-            let outputs = self.say_next(index, current);
+            outputs.extend(self.say_next(index, current));
+            outputs.extend(self.begin_risen(spells).await);
             if !outputs.is_empty() {
                 return outputs;
             }

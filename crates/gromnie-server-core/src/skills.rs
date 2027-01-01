@@ -722,7 +722,9 @@ mod tests {
     use asheron_rs::enums::SkillId;
 
     use super::*;
+    use crate::enchantments::Enchantment;
     use crate::experience::MAX_LEVEL;
+    use crate::spells::temporary;
 
     #[test]
     fn tables_are_in_order() {
@@ -952,6 +954,18 @@ mod tests {
         // A fifth of both, and half of Coordination
         assert_eq!(stats.missile_defense(), 18);
         assert_eq!(stats.missile_weapons(), 20);
+        // The cloaks' set makes them better at it: this is what monsters have to hit.
+        for spell in temporary()
+            .iter()
+            .filter(|it| (5693..=5697).contains(&it.id))
+        {
+            stats
+                .enchantments
+                .set_worn(vec![Enchantment::worn(spell, 1)]);
+            let level = u32::from(spell.id) - 5692;
+            assert_eq!(stats.melee_defense(), 30 + 2 * level);
+            assert_eq!(stats.missile_defense(), 18);
+        }
     }
 
     #[test]

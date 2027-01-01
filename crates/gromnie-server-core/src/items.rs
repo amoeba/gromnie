@@ -41,6 +41,7 @@ pub use own::Own;
 use own::Values;
 
 use crate::bows::Launcher;
+use crate::cloaks::Cloak;
 use crate::combat::{USUAL_BLOW, crippling_blow};
 use crate::enchantments::WeaponAura;
 use crate::experience::CharacterStats;
@@ -479,8 +480,32 @@ impl Stack {
         self.with_mana(left, Some(since))
     }
 
-    /// Whether this is still what `before` was, apart from the mana that its spells used and
-    /// the spells that someone cast on it.
+    /// The same cloak as someone puts it on who has earned this much so far, as
+    /// `CharacterStats::item_experience`. `None` if it isn't one.
+    pub(crate) fn begin_to_grow(&self, earned: u64) -> Option<Self> {
+        let cloak = Cloak::of(self)?;
+        self.with_experience(cloak.experience, earned)
+    }
+
+    /// The same cloak with the experience that it has once its wearer has earned this much. `None`
+    /// if nobody wears it.
+    pub(crate) fn grown(&self, earned: u64) -> Option<Self> {
+        let cloak = Cloak::of(self)?;
+        let since = self.own.as_ref()?.values().since_experience?;
+        self.with_experience(cloak.after(earned.saturating_sub(since)), earned)
+    }
+
+    fn with_experience(&self, experience: u64, since: u64) -> Option<Self> {
+        let own = self.own.as_ref().map(|own| own.values().clone());
+        self.with_values(Values {
+            item_experience: Some(experience),
+            since_experience: Some(since),
+            ..own.unwrap_or_default()
+        })
+    }
+
+    /// Whether this is still what `before` was, apart from the mana that its spells used, the
+    /// experience that it gained, and the spells that someone cast on it.
     pub(crate) fn is_still(&self, before: &Self) -> bool {
         let without = |stack: &Self| stack.with_enchanted(None);
         let (Some(now), Some(before)) = (without(self), without(before)) else {
@@ -492,6 +517,9 @@ impl Stack {
     fn is_as(&self, before: &Self) -> bool {
         let since = self.mana_in_use().map(|mana| mana.points_and_since().1);
         let counted = since.and_then(|since| before.counted(since));
+        let own = self.own.as_ref().map(Own::values);
+        let earned = own.and_then(|own| own.since_experience);
+        let counted = counted.or_else(|| before.grown(earned?));
         self == counted.as_ref().unwrap_or(before)
     }
 
@@ -748,6 +776,27 @@ mod tests {
         assert_eq!(blows(&stats), before);
         let plain = Stack::new((*known[&31769]).clone(), 1).unwrap();
         assert_eq!(plain.blow(&stats, LIGHT_WEAPONS), 1.0);
+    }
+
+    #[test]
+    fn a_worn_cloak_gains_what_its_wearer_earns() {
+        let known = definitions::by_class(temporary());
+        let new = Stack::new((*known[&definitions::PLAIN_CLOAK]).clone(), 1).unwrap();
+        assert_eq!(new.grown(70), None, "nobody wears it");
+        let text = |stack: &Stack| stack.own_text().unwrap().to_string();
+        let worn = new.begin_to_grow(50).unwrap();
+        assert_eq!(text(&worn), "item_experience=0;since_experience=50");
+        let later = worn.grown(70).unwrap();
+        assert_eq!(text(&later), "item_experience=20;since_experience=70");
+        // It doesn't matter how often that's counted.
+        let latest = worn.grown(1_000).unwrap();
+        assert_eq!(later.grown(1_000).unwrap(), latest);
+        assert!(latest.is_still(&worn));
+        assert!(!new.is_still(&worn));
+        let full = worn.grown(u64::MAX).unwrap();
+        assert_eq!(Cloak::of(&full).unwrap().experience, 1_000_000_000);
+        let apple = Stack::new((*known[&258]).clone(), 1).unwrap();
+        assert_eq!(apple.begin_to_grow(50), None);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use asheron_rs::types::{
 use super::Connection;
 use super::kills::RETRY_AFTER;
 use super::waking::time_left;
+use crate::cloaks;
 use crate::enchantments::{Change, Enchantment, Enchantments, Standing};
 use crate::experience::CharacterStats;
 use crate::spells::SpellRecord;
@@ -317,7 +318,7 @@ pub(super) fn to_client(enchantment: &Enchantment, age: u32) -> EnchantmentData 
             key,
             value: points,
         },
-        equipment_set: Some(EquipmentSet::None),
+        equipment_set: Some(cloaks::set_of(enchantment.spell)),
     }
 }
 
