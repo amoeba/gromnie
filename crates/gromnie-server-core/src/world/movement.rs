@@ -253,15 +253,16 @@ impl Presence {
         Some(body)
     }
 
-    /// Everyone near reads this about the item that the character tinkered.
-    pub(crate) fn tell_of_tinkering(&self, text: &str) {
+    /// Everyone near hears of what the character did. Its own client is told by its connection, in
+    /// order with the rest.
+    pub(crate) fn tell_near(&self, news: &News) {
         let Some(state) = self.world() else { return };
         let Some(own) = state.sessions.get(&self.character) else {
             return;
         };
         for (id, session) in &state.sessions {
             if *id != self.character && session.is_near(own) {
-                session.chat(News::Tinkered(text.into()));
+                session.chat(news.clone());
             }
         }
     }

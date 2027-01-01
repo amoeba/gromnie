@@ -1,7 +1,6 @@
 //! What a character can do now, with its enchantments and what it lost by dying, and
 //! the spells on monsters. Those on locks are in `locks`. `connection::enchantments` stores the former.
 
-use super::deaths::Earned;
 use super::examine::roll;
 use super::fights::Fight;
 use super::monsters::Living;
@@ -75,15 +74,15 @@ impl State {
         id: u32,
         change: impl FnOnce(&mut CharacterStats),
     ) {
-        let has_died = self.earned.get(&id).is_some_and(Earned::has_died);
+        let earned = self.earned.get(&id);
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
         let details = &mut session.details;
         change(&mut details.stats);
-        if has_died {
+        if let Some(earned) = earned {
             // The store doesn't know yet.
-            details.stats.enchantments.purge();
+            earned.purge(&mut details.stats);
         }
         let traits = Traits::of(&details.stats);
         let before = details.traits.vitals;

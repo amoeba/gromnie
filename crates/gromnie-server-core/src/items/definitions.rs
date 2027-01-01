@@ -33,6 +33,7 @@ use super::{
     STORAGE_KEY, TASTY_PUDDING, TRADE_NOTE, WOOD_HEART, grouped,
 };
 use crate::alterations;
+use crate::augmentations::{BURDEN_LIMIT, DEATH_SPELL_LOSS};
 use crate::bows::{
     THROWING_DAGGER, TRAINING_ARROW, TRAINING_ATLATL, TRAINING_CROSSBOW, TRAINING_DART,
     TRAINING_QUARREL, TRAINING_SHORTBOW, YUMI, is_thrown,
@@ -161,6 +162,10 @@ pub struct Definition {
     /// `AttributeId`: from which attribute it moves points, and to which.
     pub lowers_attribute: Option<u32>,
     pub raises_attribute: Option<u32>,
+    /// Which augmentation it gives whoever uses it: see `augmentations`. asheron-rs has no names for
+    /// this. And how much of their experience it costs.
+    pub augmentation: Option<u32>,
+    pub augmentation_cost: Option<u32>,
     /// The class of the pet that using it summons, if it's an essence.
     pub pet: Option<u32>,
     /// The class of the portal that using it opens a way to, if it's a gem with a spell that
@@ -270,7 +275,7 @@ pub(crate) struct Weapon {
 }
 
 /// The columns, apart from `temporary`, and what each accepts.
-const COLUMNS: [(&str, Column); 93] = [
+const COLUMNS: [(&str, Column); 95] = [
     ("class", Column::Class),
     ("name", Column::Text),
     ("plural", Column::OptionalText),
@@ -320,6 +325,8 @@ const COLUMNS: [(&str, Column); 93] = [
     ("altered_skill", Column::OptionalNumber),
     ("lowers_attribute", Column::OptionalNumber),
     ("raises_attribute", Column::OptionalNumber),
+    ("augmentation", Column::OptionalNumber),
+    ("augmentation_cost", Column::OptionalNumber),
     ("pet", Column::OptionalNumber),
     ("portal", Column::OptionalNumber),
     ("healing_bonus", Column::OptionalNumber),
@@ -625,6 +632,8 @@ impl Definition {
             number(self.altered_skill),
             number(self.lowers_attribute),
             number(self.raises_attribute),
+            number(self.augmentation),
+            number(self.augmentation_cost),
             number(self.pet),
             number(self.portal),
             number(self.healing_bonus),
@@ -780,6 +789,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
         altered_skill: None,
         lowers_attribute: None,
         raises_attribute: None,
+        augmentation: None,
+        augmentation_cost: None,
         pet: None,
         portal: None,
         healing_bonus: None,
@@ -1389,6 +1400,16 @@ pub(crate) fn temporary() -> Vec<Definition> {
     };
     let raising_gem = |class, name, icon, text| altering(class, name, 0x0200_0E48, 8, icon, text);
     let lowering_gem = |class, name, icon, text| altering(class, name, 0x0200_0E47, 14, icon, text);
+    // All of it is from the captures, apart from `augmentation`, which clients aren't told.
+    let augmenting = |class, name: &str, augmentation, cost, text: &str| Definition {
+        usable: Some(Usable::SOURCE_CONTAINED.bits()),
+        attuned: Some(AttunedStatus::Attuned as u8),
+        bonded: Some(BondedStatus::Bonded as u8),
+        use_text: Some(text.into()),
+        augmentation: Some(augmentation),
+        augmentation_cost: Some(cost),
+        ..trophy(class, name, 0x5A8A, 0x0200_0179, None, 0, 50)
+    };
     // Nobody ever has one: whoever buys it gets the spell. The captures had them in 1,035 windows of
     // vendors. Only the setup is from ACE World.
     let service = |class, name: &str, value, spell| Definition {
@@ -4188,6 +4209,20 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 "Use this gem to transfer up to 10 points of your Strength into your Coordination. ",
             )
         },
+        augmenting(
+            29268,
+            "Might of the Seventh Mule",
+            BURDEN_LIMIT,
+            1_000_000_000,
+            "Using this gem will give you 20% more burden-carrying capacity for each gem used.  You can augment yourself five times in this way, but you will need a new gem for each augmentation.",
+        ),
+        augmenting(
+            29271,
+            "Enduring Enchantment",
+            DEATH_SPELL_LOSS,
+            4_000_000_000,
+            "After using this gem, spells that were cast on you prior to death will remain in effect when you resurrect at your Lifestone. Spells will still expire on death if you are killed in a PK battle. Spells will remain if you are killed in PKLite. This augmentation cannot be repeated.",
+        ),
         magic_gem(9426, "Armor Diamond", 0x13CD, 61, 2393, "A gem of armor."),
         magic_gem(9432, "Sharp Topaz", 0x13CE, 83, 2400, "A gem of slashing protection."),
         service(8180, "Evaporate All Magic Other", 1000, 1847),

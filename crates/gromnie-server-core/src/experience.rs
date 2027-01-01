@@ -32,6 +32,7 @@ use asheron_rs::enums::{CurVitalId, HeritageGroup};
 use serde::{Deserialize, Serialize};
 
 use crate::allegiance;
+use crate::augmentations::{Augmentation, Augmentations};
 use crate::enchantments::Enchantments;
 use crate::examine::Disclosure;
 use crate::looks::Looks;
@@ -367,6 +368,9 @@ pub struct CharacterStats {
     /// characters don't have it.
     #[serde(default)]
     pub summoning_mastery: u32,
+    /// What it bought with its experience. Older characters have none.
+    #[serde(default, skip_serializing_if = "Augmentations::is_none")]
+    pub augmentations: Augmentations,
     /// What the player chose at creation. Older characters don't have it.
     #[serde(default)]
     pub looks: Option<Looks>,
@@ -453,6 +457,13 @@ impl CharacterStats {
         stats.gain_experience(amount);
         *self = stats;
         Ok(())
+    }
+
+    /// Take all augmentations away, for an operator. The experience for them is gone. Returns what the
+    /// character had.
+    pub fn reset_augmentations(&mut self) -> Vec<(Augmentation, u32)> {
+        let had = std::mem::take(&mut self.augmentations);
+        had.all().collect()
     }
 
     /// The same for experience from vassals, which doesn't reduce the vitae: see

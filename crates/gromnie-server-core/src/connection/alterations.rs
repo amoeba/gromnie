@@ -1,7 +1,8 @@
-//! Using a gem that changes a skill or attributes. The player is asked first.
+//! Using a gem that changes a skill or attributes, or gives an augmentation. The player is asked
+//! first.
 //!
-//! All of this is what retail servers sent in January 2017 for the 112 such questions in the
-//! captures, unless a comment says otherwise. The rules are in `crate::alterations`.
+//! All of this is what retail servers sent in January 2017 for the 112 questions about skills
+//! and attributes and the 57 about augmentations in the captures, unless a comment says otherwise. The rules are in `crate::alterations`.
 
 use std::time::Duration;
 
@@ -13,13 +14,15 @@ use asheron_rs::gameevents::{CharacterConfirmationDone, CharacterConfirmationReq
 
 use super::Connection;
 use super::contracts::UsedUp;
+use super::examine::int;
 use super::items::parse;
 use super::waking::time_left;
 use crate::alterations::{Alteration, Refusal, is_specialized};
+use crate::augmentations::Augmentation;
 use crate::experience::CharacterStats;
 use crate::items::is_item_id;
 use crate::protocol;
-use crate::world::Presence;
+use crate::world::{News, Presence};
 
 /// How long someone has to answer, in seconds. After that, it's a no.
 ///
@@ -27,6 +30,10 @@ use crate::world::Presence;
 /// was longer than 13.55 seconds, which one player took. This is ACE's (`confirmationTimeout` in
 /// `ConfirmationManager.cs`), as the maintainer decided on 2026-12-31.
 const ANSWER_SECONDS: f64 = 30.0;
+
+/// ACE's `PlayScript.AugmentationUseOther`, for both augmentations that there are. asheron-rs has no
+/// names for these.
+const AUGMENTED: i32 = 0x9F;
 
 /// A question that the player has to answer.
 #[derive(Debug)]
@@ -50,6 +57,7 @@ impl Altering {
     fn failure(&self) -> WeenieError {
         match self.kind {
             ConfirmationType::AlterAttribute => WeenieError::YouHaveFailedToAlterAttributes,
+            ConfirmationType::Augmentation => WeenieError::YouFailedToCompleteAugmentation,
             _ => WeenieError::YouFailToAlterSkill,
         }
     }
@@ -64,6 +72,7 @@ pub(super) fn parse_answer(opcode: u32, data: &[u8]) -> Option<CharacterConfirma
     let kinds = [
         ConfirmationType::AlterSkill,
         ConfirmationType::AlterAttribute,
+        ConfirmationType::Augmentation,
     ];
     kinds.contains(&answer.type_).then_some(answer)
 }
@@ -109,7 +118,7 @@ impl Connection {
     fn ask_to_alter(
         &mut self,
         gem: u32,
-        alteration: Alteration,
+        alteration: Alteration<'_>,
         stats: &CharacterStats,
     ) -> Vec<Vec<u8>> {
         self.last_question = self.last_question.wrapping_add(1);
@@ -118,6 +127,7 @@ impl Connection {
             kind: match alteration {
                 Alteration::Move { .. } => ConfirmationType::AlterAttribute,
                 Alteration::Specialize(_) | Alteration::Lower(_) => ConfirmationType::AlterSkill,
+                Alteration::Augment { .. } => ConfirmationType::Augmentation,
             },
             number: self.last_question,
             question: alteration.question(stats),
@@ -214,10 +224,10 @@ impl Connection {
         Some(self.build_altered(alteration, [&before, &stats], used))
     }
 
-    /// The order is that of all 108 captured changes.
+    /// The order is that of all 108 captured changes of skills and attributes.
     fn build_altered(
         &mut self,
-        alteration: Alteration,
+        alteration: Alteration<'_>,
         [before, stats]: [&CharacterStats; 2],
         mut used: UsedUp,
     ) -> Vec<Vec<u8>> {
@@ -252,6 +262,12 @@ impl Connection {
                 // The client has a text for this. ACE sends an event of its own for that.
                 (None, WeenieError::YouHaveSucceededTransferringAttributes)
             }
+            Alteration::Augment {
+                augmentation, name, ..
+            } => {
+                outputs.extend(self.build_augmented(augmentation, name, stats, &used));
+                return outputs;
+            }
         };
         outputs.extend(self.build_new_burden(&used));
         if let Some((done, name)) = text {
@@ -259,6 +275,37 @@ impl Connection {
         }
         outputs.extend(self.build_use_done(reason));
         outputs.extend(self.build_used_up(&used.items));
+        outputs
+    }
+
+    /// Everyone near sees it too. The order is that of 56 of the 57 captured ones. ACE also says how
+    /// much the character can carry now, which retail never did.
+    fn build_augmented(
+        &mut self,
+        augmentation: Augmentation,
+        name: &str,
+        stats: &CharacterStats,
+        used: &UsedUp,
+    ) -> Vec<Vec<u8>> {
+        let (character_id, own_name) = self.actor_identity();
+        let count = int(stats.augmentations.count(augmentation));
+        let mut outputs = self.build_item_total(augmentation.property(), count);
+        outputs.extend(self.build_private_update_int64(
+            PropertyInt64::AvailableExperience,
+            stats.available_experience as i64,
+        ));
+        let done = WeenieErrorWithString::YouSuccededAcquiringAugmentation;
+        outputs.extend(self.build_error_about(done, name));
+        outputs.extend(self.build_use_done(WeenieError::None));
+        outputs.extend(self.build_new_burden(used));
+        outputs.extend(self.build_script(character_id, AUGMENTED, 1.0));
+        let text = format!("{own_name} has acquired the {name} augmentation!");
+        outputs.extend(self.build_textbox_string(&text));
+        outputs.extend(self.build_used_up(&used.items));
+        if let Some(presence) = &self.presence {
+            presence.show_effect(AUGMENTED, 1.0);
+            presence.tell_near(&News::Augmented(text));
+        }
         outputs
     }
 
@@ -275,6 +322,7 @@ impl Connection {
                 outputs.extend(self.build_use_done(WeenieError::None));
                 outputs
             }
+            Refusal::Because(error) => self.build_cast_error(error),
             Refusal::Impossible => self.build_use_done(WeenieError::YouFailToAlterSkill),
         }
     }
@@ -286,7 +334,7 @@ impl Connection {
     /// already before the question: see `docs/server/ace-differences.md`.
     fn build_worn_refusal(
         &mut self,
-        alteration: Alteration,
+        alteration: Alteration<'_>,
         stats: &CharacterStats,
     ) -> Vec<Vec<u8>> {
         match alteration {
@@ -300,6 +348,10 @@ impl Connection {
                 let error = WeenieErrorWithString::CannotLowerSkillWhileWieldingItem;
                 self.build_alteration_refusal(Refusal::About(error, skill.name.into()))
             }
+            // No requirement has to do with these.
+            Alteration::Augment { .. } => {
+                self.build_use_done(WeenieError::YouFailedToCompleteAugmentation)
+            }
         }
     }
 }
@@ -311,7 +363,14 @@ mod tests {
     #[test]
     fn answers_are_told_apart_by_their_kind() {
         let opcode = protocol::GAME_ACTION_CONFIRMATION_RESPONSE;
-        for (kind, is_one) in [(1, false), (2, true), (3, true), (5, false), (7, false)] {
+        for (kind, is_one) in [
+            (1, false),
+            (2, true),
+            (3, true),
+            (5, false),
+            (6, true),
+            (7, false),
+        ] {
             let data: Vec<u8> = [kind, 26_u32, 1].map(u32::to_le_bytes).concat();
             let answer = parse_answer(opcode, &data);
             assert_eq!(answer.is_some(), is_one, "{kind}");
@@ -325,12 +384,14 @@ mod tests {
     fn values_have_the_numbers_of_the_captures() {
         assert_eq!(ConfirmationType::AlterSkill as u32, 2);
         assert_eq!(ConfirmationType::AlterAttribute as u32, 3);
+        assert_eq!(ConfirmationType::Augmentation as u32, 6);
         let cannot = WeenieError::CannotTransferAttributesWhileWieldingItem;
         assert_eq!(cannot as u32, 0x4E0);
         let done = WeenieError::YouHaveSucceededTransferringAttributes;
         assert_eq!(done as u32, 0x4E1);
-        // No capture has these two, whose numbers are also ACE's.
+        // No capture has these three, whose numbers are also ACE's.
         assert_eq!(WeenieError::YouFailToAlterSkill as u32, 0x4D0);
         assert_eq!(WeenieError::YouHaveFailedToAlterAttributes as u32, 0x4DD);
+        assert_eq!(WeenieError::YouFailedToCompleteAugmentation as u32, 0x556);
     }
 }

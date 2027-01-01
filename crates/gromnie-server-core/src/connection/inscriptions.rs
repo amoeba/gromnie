@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use asheron_rs::enums::{
     ArmorHighlightMask, GameEvent, ItemType, MaterialType, ObjectDescriptionFlag, PropertyBool,
-    PropertyFloat, PropertyInt, PropertyString, ResistHighlightMask, SkillId, WeaponHighlightMask,
+    PropertyFloat, PropertyInt, PropertyInt64, PropertyString, ResistHighlightMask, SkillId,
+    WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{ItemQueryItemManaResponse, ItemSetAppraiseInfo};
@@ -13,7 +14,7 @@ use asheron_rs::types::{ArmorProfile, LayeredSpellId, ObjectId, PackableList, We
 use super::Connection;
 use super::examine::{
     ARMOR_HIGHLIGHT, ARMOR_PROFILE, RESIST_HIGHLIGHT, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE,
-    int, properties, with_floats, with_more_bools,
+    int, properties, with_floats, with_int64, with_more_bools,
 };
 use super::item_spells::WatchedMana;
 use super::items::parse;
@@ -113,6 +114,8 @@ pub(super) struct ItemSheet {
     pub(super) unlimited_use: Option<u8>,
     /// The skill that someone needs to use it, and how much of it.
     pub(super) use_skill: Option<(u32, u32)>,
+    /// How much experience it takes, if it gives an augmentation.
+    pub(super) augmentation_cost: Option<u32>,
     /// 1 if a pot of dye works on it, which stays like that after dyeing it.
     pub(super) dyeable: Option<u8>,
     /// Those that it casts while someone wears it.
@@ -471,6 +474,9 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let bools = bools.into_iter();
     let bools = bools.filter_map(|(key, value)| Some((key, value? != 0)));
     info = with_more_bools(info, bools.collect());
+    if let Some(cost) = sheet.augmentation_cost {
+        info = with_int64(info, PropertyInt64::AugmentationCost, cost.into());
+    }
     // In the captures, the one that a wand casts when it's used came first.
     let magic = sheet.magic.into_iter().flat_map(|magic| magic.spells);
     let spells = sheet.spell.into_iter().chain(magic);
@@ -659,6 +665,7 @@ impl Connection {
             cooldown: stack.definition.cooldown(),
             unlimited_use: stack.definition.unlimited_use,
             use_skill: stack.definition.use_skill(),
+            augmentation_cost: stack.definition.augmentation_cost,
             dyeable: shows_dyeable(stack.class()).then_some(1),
             magic: Magic::of(stack),
             stone: Stone::of(stack),

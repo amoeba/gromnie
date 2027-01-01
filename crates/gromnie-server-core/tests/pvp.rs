@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use asheron_rs::enums::{
     AttackHeight, CharacterErrorType, CharacterOptions2, ChatFragmentType, CombatMode, Command,
-    CurVitalId, EquipMask, GameAction, GameEvent, ObjectDescriptionFlag, PropertyInt, S2CMessage,
-    Sound, WeenieError, WeenieErrorWithString,
+    CurVitalId, EnchantmentTypeFlags, EquipMask, GameAction, GameEvent, ObjectDescriptionFlag,
+    PropertyInt, S2CMessage, Sound, WeenieError, WeenieErrorWithString,
 };
 use asheron_rs::gameevents::{
     CombatHandleAttackDoneEvent, CombatHandleAttackerNotificationEvent,
@@ -35,6 +35,7 @@ use common::examining::{appraise, event};
 use common::items::{BUCKLER, PYREAL, put, read, special, stand_at, wear};
 use common::looks::object;
 use common::*;
+use gromnie_server_core::augmentations::Augmentation;
 use gromnie_server_core::experience::CharacterStats;
 use gromnie_server_core::items::own::Values;
 use gromnie_server_core::items::{GiveItem, Move, Stack};
@@ -603,6 +604,68 @@ async fn killers_lose_nothing_to_each_other() {
     let stats = store.get_stats(bo_id).await.unwrap().unwrap();
     assert_eq!(stats.enchantments.vitae(), 0);
     assert_eq!(stats.deaths, Default::default());
+}
+
+/// What someone with Enduring Enchantment has after a player killed them: how many good and bad
+/// spells, and which of the events and texts about that they got.
+async fn left_after(
+    store: &MemoryStore,
+    server: &Server,
+    [winner, loser]: [&mut Player; 2],
+    loser_id: u32,
+) -> ([usize; 2], Vec<&'static str>) {
+    // Someone casts both on them.
+    let mut stats = store.get_stats(loser_id).await.unwrap().unwrap();
+    assert!(stats.augmentations.add(Augmentation::LastingSpells));
+    let spell = |number: u16, kind: EnchantmentTypeFlags| {
+        serde_json::json!({
+            "spell": number, "category": number, "power": 1, "caster": 1, "duration": 9000,
+            "until": 9000, "change": { "kind": kind.bits(), "key": 0, "points": 0.0 },
+        })
+    };
+    let good = EnchantmentTypeFlags::BENEFICIAL;
+    let all = [spell(18, good), spell(25, EnchantmentTypeFlags::empty())];
+    let all = serde_json::json!({ "spells": all });
+    stats.enchantments = serde_json::from_value(all).unwrap();
+    store.save_stats(loser_id, &stats).await.unwrap();
+
+    defeat(server, winner, loser, loser_id).await;
+    let [_, mut told] = pass(server, 2, [&mut *winner, &mut *loser]);
+    told.extend(loser.woken().await);
+    let stats = store.get_stats(loser_id).await.unwrap().unwrap();
+    let spells = serde_json::to_value(&stats.enchantments).unwrap();
+    let spells = spells["spells"].as_array().unwrap().clone();
+    let count = |number: u16| spells.iter().filter(|it| it["spell"] == number).count();
+    let mut heard = Vec::new();
+    for (event, name) in [
+        (GameEvent::MagicPurgeEnchantments, "all"),
+        (GameEvent::MagicPurgeBadEnchantments, "bad"),
+    ] {
+        heard.extend(events(&told, event as u32).iter().map(|_| name));
+    }
+    let texts = told.iter().filter(|(opcode, _)| *opcode == TEXT);
+    let mut texts = texts.map(|(_, payload)| read::<CommunicationTextboxString>(payload).text);
+    if texts.any(|it| it.starts_with("Your augmentation prevents the tides of death")) {
+        heard.push("text");
+    }
+    ([count(18), count(25)], heard)
+}
+
+/// In the captures, all 30 whom Player Killers Lite killed kept them, and all 21 lost them whom a
+/// Player Killer did. The gem says the same.
+#[tokio::test]
+async fn enduring_enchantment_only_works_against_killers_who_are_lite() {
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = rivals(&server).await;
+    let left = left_after(&store, &server, [&mut ari, &mut bo], bo_id).await;
+    assert_eq!(left, ([1, 0], vec!["bad", "text"]));
+
+    let store = MemoryStore::new();
+    let server = Server::with_store(Arc::new(store.clone()));
+    let (mut ari, _, mut bo, bo_id) = enemies(&store, &server).await;
+    let left = left_after(&store, &server, [&mut ari, &mut bo], bo_id).await;
+    assert_eq!(left, ([0, 0], vec!["all"]));
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asheron_rs::enums::GameEvent;
-use asheron_rs::gameevents::MagicPurgeEnchantments;
+use asheron_rs::gameevents::{MagicPurgeBadEnchantments, MagicPurgeEnchantments};
 
 use super::Connection;
 use super::hand_ins::Talk;
@@ -13,10 +13,14 @@ use super::waking::time_left;
 use crate::experience::CharacterStats;
 use crate::monsters::KillQuest;
 use crate::stamps::Stamp;
-use crate::world::deaths::Earned;
+use crate::world::deaths::{Earned, Purge};
 
 /// How long to wait after the store failed, in seconds.
 pub(super) const RETRY_AFTER: f64 = 5.0;
+
+/// What someone with Enduring Enchantment reads when they died.
+const SPELLS_STAY: &str =
+    "Your augmentation prevents the tides of death from ripping away your current enchantments!";
 
 impl Connection {
     /// How long until there's something to store that happened in fights: experience, a kill
@@ -43,10 +47,10 @@ impl Connection {
         let mut earned = self.world.take_earned(id);
         let change = |stats: &mut CharacterStats| {
             let before = (stats.granted_level(), stats.total_experience);
-            let is_purged = earned.apply(stats);
-            (before.0, stats.total_experience - before.1, is_purged)
+            let purge = earned.apply(stats);
+            (before.0, stats.total_experience - before.1, purge)
         };
-        let Some((stats, (before, gained, is_purged))) = self.update_stats(id, change).await else {
+        let Some((stats, (before, gained, purge))) = self.update_stats(id, change).await else {
             self.world.return_earned(id, earned);
             self.earning_waits_until = (self.now_fn)() + RETRY_AFTER;
             return Vec::new();
@@ -56,9 +60,8 @@ impl Connection {
         drop(locks);
         self.pass_up(id, earned.own_experience()).await;
         let mut outputs = self.settle_gain(&stats, before, gained);
-        if is_purged {
-            let content = MagicPurgeEnchantments {};
-            outputs.extend(self.build_event(GameEvent::MagicPurgeEnchantments, &content));
+        if let Some(purge) = purge {
+            outputs.extend(self.build_purge(purge));
         }
         // Retail told players about these after the experience, too.
         let slain = earned.take_slain();
@@ -84,6 +87,28 @@ impl Connection {
                     outputs.extend(self.build_textbox_string(&text));
                 }
             }
+        }
+        outputs
+    }
+
+    /// The client ends the spells by itself then. In the captures, it wasn't told if there was nothing
+    /// to end, but always read that the good ones stay. That's from 162 deaths of characters with
+    /// Enduring Enchantment: 129 had spells to end and were told, and 32 had none and weren't. One was
+    /// told although we found none.
+    fn build_purge(&mut self, purge: Purge) -> Vec<Vec<u8>> {
+        let mut outputs = match (purge.has_ended, purge.keeps_good) {
+            (true, true) => {
+                let content = MagicPurgeBadEnchantments {};
+                self.build_event(GameEvent::MagicPurgeBadEnchantments, &content)
+            }
+            (true, false) => {
+                let content = MagicPurgeEnchantments {};
+                self.build_event(GameEvent::MagicPurgeEnchantments, &content)
+            }
+            (false, _) => Vec::new(),
+        };
+        if purge.keeps_good {
+            outputs.extend(self.build_textbox_string(SPELLS_STAY));
         }
         outputs
     }

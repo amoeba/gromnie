@@ -662,12 +662,15 @@ impl Enchantments {
         all.filter_map(|it| it.until).min()
     }
 
-    /// The character dies, which ends all spells that would have ended some time, but
+    /// The character dies, which ends all spells that would have ended some time, or only those that
+    /// do it no good if it `keeps_good` ones. It
     /// leaves the vitae, the spells of items and the cooldowns. Retail's client did the same by itself, and
     /// in the captures, those of items weren't sent again until someone put these on again.
     /// Returns whether it ended any.
-    pub(crate) fn purge(&mut self) -> bool {
-        let ended = self.spells.extract_if(.., |it| it.until.is_some());
+    pub(crate) fn purge(&mut self, keeps_good: bool) -> bool {
+        let ends =
+            |it: &mut Enchantment| it.until.is_some() && !(keeps_good && it.change.is_beneficial());
+        let ended = self.spells.extract_if(.., ends);
         ended.count() > 0
     }
 
@@ -1057,7 +1060,7 @@ mod tests {
         let (_, standing) = enchantments.wear(worn(5, 5, ROBE));
         assert_eq!(standing, Standing::SurpassedBy(30));
 
-        assert!(enchantments.purge());
+        assert!(enchantments.purge(false));
         assert_eq!(
             enchantments.attribute(FOCUS, 100),
             120,
@@ -1150,7 +1153,7 @@ mod tests {
         });
         assert_eq!(enchantments.next_end(), None);
         assert!(enchantments.expire(u32::MAX).is_empty());
-        assert!(!enchantments.purge());
+        assert!(!enchantments.purge(false));
         assert_eq!(enchantments.attribute(4, 100), 110);
     }
 
@@ -1331,7 +1334,7 @@ mod tests {
         assert_eq!(ends(&enchantments), [Some(130.0), Some(160.0), None]);
         // It isn't a spell.
         assert_eq!(enchantments.spells().count(), 0);
-        assert!(!enchantments.purge());
+        assert!(!enchantments.purge(false));
         enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 109.25));
         assert_eq!(ends(&enchantments), [Some(139.25), Some(160.0), None]);
         assert_eq!(enchantments.next_end(), Some(140));
@@ -1344,12 +1347,36 @@ mod tests {
     }
 
     #[test]
+    fn dying_can_leave_good_spells() {
+        let good = cast(&invulnerability(), 1, 0);
+        let bad = |spell, until| {
+            let mut bad = cast(&focus(spell, 10), 1, 0);
+            bad.change.kind &= !EnchantmentTypeFlags::BENEFICIAL.bits();
+            Enchantment { until, ..bad }
+        };
+        let endless = bad(11, None);
+        let mut enchantments = Enchantments::default();
+        for spell in [&good, &bad(10, Some(1800)), &endless] {
+            enchantments.add(spell.clone());
+        }
+        enchantments.cool_down(Enchantment::cooldown(3, 30, 1, 100.0));
+        assert!(enchantments.purge(true));
+        let left: Vec<_> = enchantments.spells().map(|it| it.spell).collect();
+        assert_eq!(left, [good.spell, endless.spell]);
+        assert_eq!(enchantments.cooldowns().len(), 1);
+        assert!(!enchantments.purge(true), "there's nothing bad left");
+        assert!(enchantments.purge(false));
+        let left: Vec<_> = enchantments.spells().map(|it| it.spell).collect();
+        assert_eq!(left, [endless.spell]);
+    }
+
+    #[test]
     fn dying_ends_spells_but_not_vitae() {
         let mut enchantments = Enchantments::default();
         enchantments.set_vitae(5);
-        assert!(!enchantments.purge());
+        assert!(!enchantments.purge(false));
         enchantments.add(cast(&invulnerability(), 1, 0));
-        assert!(enchantments.purge());
+        assert!(enchantments.purge(false));
         assert_eq!(
             (enchantments.spells().count(), enchantments.vitae()),
             (0, 5)

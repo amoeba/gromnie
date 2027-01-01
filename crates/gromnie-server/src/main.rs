@@ -29,7 +29,7 @@ use gromnie_server_core::looks;
 use gromnie_server_core::moderation::Role;
 use gromnie_server_core::rooms;
 use gromnie_server_core::stamps::Stamp;
-use gromnie_server_core::store::{CharacterKey, Store};
+use gromnie_server_core::store::{CharacterKey, Store, StoreError};
 use gromnie_server_core::tickets::{Logins, MAX_SECONDS, Ticket, TicketChecker, TicketKey};
 use gromnie_server_storage::{SqliteStore, look_tables_as_sql, rooms_as_sql};
 use tracing_subscriber::EnvFilter;
@@ -177,6 +177,19 @@ enum Command {
         /// the 1000 that everyone gets for entering the world the first time
         #[arg(value_parser = clap::value_parser!(u64).range(1..))]
         amount: u64,
+    },
+    /// Take all augmentations away from a character, and exit. The server can be running.
+    ///
+    /// They can buy them again then, with new gems and new experience: what they paid is gone. With
+    /// `give-experience` and `give-item`, you can give them both. If they carry more than they can
+    /// without Might of the Seventh Mule, they keep it, but can't pick up anything until they have
+    /// less.
+    ///
+    /// It's stored at once. If they're in the world, have them leave and enter it again: until then,
+    /// their client still shows the augmentations.
+    ResetAugmentations {
+        /// The character's name, in any case
+        character: String,
     },
     /// List the stamps of a character, and exit. The server can be running.
     ///
@@ -409,50 +422,92 @@ fn give_item(
 /// How often to try if the server changes the character at the same time.
 const ATTEMPTS: usize = 5;
 
-/// Returns what to tell the operator.
-async fn give_experience(character: &str, amount: u64) -> Result<String, String> {
-    let failed = |err| format!("couldn't give the experience: {err}");
+/// What an operator's command did to a character.
+struct Changed<T> {
+    before: Option<CharacterStats>,
+    after: CharacterStats,
+    /// What `change` returned.
+    outcome: T,
+}
+
+/// Change a character, also while the server runs. If that changes it at the same time, `change` does
+/// it again to what's there then. If it returns an error, nothing changed, and that's why.
+async fn change_character<T>(
+    character: &str,
+    failed: impl Fn(StoreError) -> String,
+    change: impl Fn(&mut CharacterStats) -> Result<T, String>,
+) -> Result<Changed<T>, String> {
     let store = open_store(false)?;
     let found = store.find_character(CharacterKey::Name(character)).await;
-    let Some(found) = found.map_err(failed)? else {
+    let Some(found) = found.map_err(&failed)? else {
         return Err(format!("there's no character {character:?}"));
     };
     for _ in 0..ATTEMPTS {
-        let old = store.get_stats(found.id).await.map_err(failed)?;
-        let mut stats = old.clone().unwrap_or_else(CharacterStats::new);
-        match stats.give_experience(amount) {
-            Ok(()) => {}
-            Err(0) => {
-                return Err(format!(
-                    "nothing changed: {character:?} has all the experience that there is until the highest level"
-                ));
-            }
-            Err(left) => {
-                return Err(format!(
-                    "nothing changed: {character:?} can only get {} more, which is all until the highest level",
-                    grouped(left)
-                ));
-            }
-        }
-        let replaced = store.replace_stats(found.id, old.as_ref(), &stats).await;
-        if replaced.map_err(failed)? {
-            // They got that too if they never entered the world.
-            let welcome = match old.is_none_or(|old| old.total_experience == 0) {
-                true => format!(
-                    ", and the {} for entering the world the first time",
-                    grouped(WELCOME_EXPERIENCE)
-                ),
-                false => String::new(),
-            };
-            return Ok(format!(
-                "{character:?} has {} more experience{welcome}, and is level {} now. If they're in the world, have them leave and enter the world again",
-                grouped(amount),
-                stats.level
-            ));
+        let before = store.get_stats(found.id).await.map_err(&failed)?;
+        let mut after = before.clone().unwrap_or_else(CharacterStats::new);
+        let outcome = change(&mut after).map_err(|why| format!("nothing changed: {why}"))?;
+        let replaced = store.replace_stats(found.id, before.as_ref(), &after).await;
+        if replaced.map_err(&failed)? {
+            return Ok(Changed {
+                before,
+                after,
+                outcome,
+            });
         }
     }
     Err(format!(
         "nothing changed: the server changed {character:?} each time. Try again"
+    ))
+}
+
+/// Returns what to tell the operator.
+async fn give_experience(character: &str, amount: u64) -> Result<String, String> {
+    let failed = |err| format!("couldn't give the experience: {err}");
+    let give = |stats: &mut CharacterStats| {
+        stats.give_experience(amount).map_err(|left| match left {
+            0 => format!(
+                "{character:?} has all the experience that there is until the highest level"
+            ),
+            left => format!(
+                "{character:?} can only get {} more, which is all until the highest level",
+                grouped(left)
+            ),
+        })
+    };
+    let changed = change_character(character, failed, give).await?;
+    // They got that too if they never entered the world.
+    let is_new = |old: CharacterStats| old.total_experience == 0;
+    let welcome = match changed.before.is_none_or(is_new) {
+        true => format!(
+            ", and the {} for entering the world the first time",
+            grouped(WELCOME_EXPERIENCE)
+        ),
+        false => String::new(),
+    };
+    Ok(format!(
+        "{character:?} has {} more experience{welcome}, and is level {} now. If they're in the world, have them leave and enter the world again",
+        grouped(amount),
+        changed.after.level
+    ))
+}
+
+/// Returns what to tell the operator.
+async fn reset_augmentations(character: &str) -> Result<String, String> {
+    let failed = |err| format!("couldn't reset the augmentations: {err}");
+    let reset = |stats: &mut CharacterStats| {
+        let had = stats.reset_augmentations();
+        match had.is_empty() {
+            true => Err(format!("{character:?} has no augmentations")),
+            false => Ok(had),
+        }
+    };
+    let had = change_character(character, failed, reset).await?.outcome;
+    let had = had
+        .iter()
+        .map(|(it, count)| format!("{count} of {}", it.name()));
+    Ok(format!(
+        "{character:?} had {}, and has none now. They don't get the experience for them back. If they're in the world, have them leave and enter the world again",
+        had.collect::<Vec<_>>().join(" and ")
     ))
 }
 
@@ -614,6 +669,7 @@ async fn run(command: Command) -> Result<String, String> {
             values,
         } => give_item(&character, &item, amount, values),
         Command::GiveExperience { character, amount } => give_experience(&character, amount).await,
+        Command::ResetAugmentations { character } => reset_augmentations(&character).await,
         Command::ListStamps { character } => list_stamps(&character).await,
         // Without a stamp, there has to be `--all`.
         Command::ResetStamp {

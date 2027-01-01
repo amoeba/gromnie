@@ -400,7 +400,9 @@ Gems:
 
 Gems that change a character, which only you can give:
 
+- Enduring Enchantment (29271), which keeps the character's good spells when it dies, for 4,000,000,000 experience
 - Gem of Lowering Strength (22942) and Gem of Raising Coordination (22943), which make the next one together
+- Might of the Seventh Mule (29268), which lets the character carry more, for 1,000,000,000 experience, up to five times
 - Strength To Coordination Gem (23070), which moves 10 points from one attribute to the other
 - Summoning Gem of Enlightenment (49484), which specializes the skill
 - Summoning Gem of Forgetfulness (49481), which makes it trained if it's specialized, or untrained if it's trained
@@ -483,7 +485,10 @@ experience. Such a spell has to be in `spells`. Players only see the others so f
 
 For a gem that changes a skill, `alteration` is 1 to specialize it or 2 to lower it by one step, and `altered_skill` is
 the number of the skill (`SkillId`). For one that moves points between attributes, `lowers_attribute` and `raises_attribute` are the
-numbers of these (`AttributeId`). A gem with only one of them does nothing by itself. Both kinds ask the player first.
+numbers of these (`AttributeId`). A gem with only one of them does nothing by itself.
+For one that gives an augmentation, `augmentation` is 13 for Might of the Seventh Mule or 15 for
+Enduring Enchantment, as in ACE's `AugmentationType`, and `augmentation_cost` is how much experience it takes.
+All of these ask the player first.
 
 `requirements` is what someone needs to wear or hold the item: up to four groups of three
 numbers, with spaces between them all. The first is the kind (`WieldRequirement`), the second
@@ -905,14 +910,26 @@ wrangler d1 execute gromnie-shard --remote --command \
 ```
 
 It says how much waits now. If it says nothing, then nothing changed: there's no such character, or
-the amount isn't a whole number from 1 on,
-or it would be more than 4,294,967,295, which is all that can wait at once. For more, have the player enter
-the world in between.
+the amount isn't a whole number from 1 on, or it would be more than 4,294,967,295, which is all that can
+wait at once. For more, have the player enter the world in between.
 
 It goes the way of what vassals earn while someone is away, because SQL can't work out levels. So the
 player reads that it came from their vassals, it doesn't help them to recover from their deaths, and
 what's more than the highest level takes is lost. For the native server, it's
 `gromnie-server give-experience "Their Character" 1000000000`, which has none of these limits.
+
+## Taking augmentations away
+
+This takes all [augmentations](../../docs/server/mechanics.md#augmentations) away from a character, so that it can
+buy them again:
+
+```bash
+wrangler d1 execute gromnie-shard --remote --command \
+  "UPDATE character_stats SET stats = json_remove(stats, '$.augmentations') WHERE character_id = (SELECT id FROM characters WHERE name = 'Their Character' COLLATE NOCASE ORDER BY id LIMIT 1) AND json_extract(stats, '$.augmentations') IS NOT NULL"
+```
+
+They don't get the experience for them back. If they're in the world, have them leave and enter it again. For the
+native server, it's `gromnie-server reset-augmentations "Their Character"`.
 
 ## Getting monsters back sooner
 

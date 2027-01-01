@@ -1,14 +1,16 @@
-//! Changing what a player chose for their character: gems that specialize or lower a skill, or
-//! that move points from one attribute to another.
+//! Changing a character with a gem: some specialize or lower a skill, some move points from one
+//! attribute to another, and some take experience for an augmentation.
 //!
 //! This is only the rules. `connection::alterations` asks the player first. The texts are from
 //! retail captures of January 2017.
 
-use asheron_rs::enums::WeenieErrorWithString;
+use asheron_rs::enums::{WeenieError, WeenieErrorWithString};
 
+use crate::augmentations::Augmentation;
 use crate::connection::Connection;
 use crate::experience::CharacterStats;
 use crate::items::definitions::Definition;
+use crate::items::grouped;
 use crate::skills::{self, Advancement, LowerError, SkillInfo, SpecializeError};
 
 /// What `Definition::alteration` is, from ACE's `SkillAlterationType`
@@ -26,7 +28,7 @@ const MOST: u32 = 100;
 
 /// What a gem changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Alteration {
+pub(crate) enum Alteration<'a> {
     Specialize(&'static SkillInfo),
     Lower(&'static SkillInfo),
     /// Move points between these places in `CharacterStats::attributes`.
@@ -34,11 +36,25 @@ pub(crate) enum Alteration {
         from: usize,
         to: usize,
     },
+    /// Give this for this much of the experience that's left.
+    Augment {
+        augmentation: Augmentation,
+        cost: u32,
+        /// What the gem is called.
+        name: &'a str,
+    },
 }
 
 impl Definition {
     /// What using it changes. `None` if it's nothing, or if that makes no sense.
-    pub(crate) fn alteration(&self) -> Option<Alteration> {
+    pub(crate) fn alteration(&self) -> Option<Alteration<'_>> {
+        if let Some((number, cost)) = self.augmentation.zip(self.augmentation_cost) {
+            return Some(Alteration::Augment {
+                augmentation: Augmentation::from_number(number)?,
+                cost,
+                name: &self.name,
+            });
+        }
         if let Some((kind, skill)) = self.alteration.zip(self.altered_skill) {
             let skill = skills::info(skill)?;
             return match kind {
@@ -53,7 +69,7 @@ impl Definition {
     }
 }
 
-impl Alteration {
+impl Alteration<'_> {
     /// What the player is asked. It always says 10 points, also in ACE where it can be fewer.
     pub(crate) fn question(self, stats: &CharacterStats) -> String {
         let does = match self {
@@ -74,6 +90,12 @@ impl Alteration {
             Self::Move { from, to } => {
                 let [from, to] = [from, to].map(Connection::attribute_name);
                 format!("transfer {POINTS} points from your {from} to your {to}.")
+            }
+            Self::Augment { cost, name, .. } => {
+                let cost = grouped(cost.into());
+                format!(
+                    "augment your character with {name} and will cost {cost} available experience."
+                )
             }
         };
         format!("This action will {does}")
@@ -106,6 +128,9 @@ impl Alteration {
                 }
             },
             Self::Move { from, to } => move_points(stats, from, to),
+            Self::Augment {
+                augmentation, cost, ..
+            } => augment(stats, augmentation, cost),
         }
     }
 }
@@ -145,11 +170,31 @@ fn move_points(stats: &mut CharacterStats, from: usize, to: usize) -> Result<(),
     Ok(())
 }
 
+/// Nobody in the captures was refused, so both reasons and their order are from ACE
+/// (`VerifyRequirements` in `AugmentationDevice.cs`).
+fn augment(
+    stats: &mut CharacterStats,
+    augmentation: Augmentation,
+    cost: u32,
+) -> Result<(), Refusal> {
+    let left = stats.available_experience.checked_sub(cost.into());
+    let left = left.ok_or(Refusal::Because(
+        WeenieError::AugmentationNotEnoughExperience,
+    ))?;
+    if !stats.augmentations.add(augmentation) {
+        return Err(Refusal::Because(WeenieError::AugmentationUsedTooManyTimes));
+    }
+    stats.available_experience = left;
+    Ok(())
+}
+
 /// Why nothing changes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Refusal {
     /// The client has a text for this, and what it's about.
     About(WeenieErrorWithString, String),
+    /// The same, but about nothing else.
+    Because(WeenieError),
     /// Nobody could do that with this skill.
     Impossible,
 }
@@ -159,10 +204,11 @@ mod tests {
     use super::*;
     use crate::items::definitions::temporary;
 
-    fn gem(change: impl Fn(&mut Definition)) -> Option<Alteration> {
+    fn gem(change: impl Fn(&mut Definition)) -> Option<Alteration<'static>> {
         let mut definition = temporary().remove(0);
         change(&mut definition);
-        definition.alteration()
+        // Tests are over soon.
+        Box::leak(Box::new(definition)).alteration()
     }
 
     fn summoning() -> &'static SkillInfo {
@@ -192,6 +238,26 @@ mod tests {
             [None; 3]
         );
         assert_eq!(gem(|it| it.lowers_attribute = Some(1)), None);
+        let augmenting = |number, cost| {
+            gem(|it| {
+                it.name = "Mine".into();
+                (it.augmentation, it.augmentation_cost) = (number, cost);
+            })
+        };
+        let expected = |augmentation| {
+            Some(Alteration::Augment {
+                augmentation,
+                cost: 7,
+                name: "Mine",
+            })
+        };
+        let carrying = expected(Augmentation::Carrying);
+        assert_eq!(augmenting(Some(13), Some(7)), carrying);
+        let lasting = expected(Augmentation::LastingSpells);
+        assert_eq!(augmenting(Some(15), Some(7)), lasting);
+        // ACE has others too. Without a cost, it refuses.
+        let others = [(Some(14), Some(7)), (Some(13), None), (None, Some(7))];
+        assert_eq!(others.map(|(a, b)| augmenting(a, b)), [None; 3]);
     }
 
     #[test]
@@ -220,6 +286,15 @@ mod tests {
         assert_eq!(
             Alteration::Move { from: 0, to: 3 }.question(&stats),
             "This action will transfer 10 points from your Strength to your Coordination."
+        );
+        let augment = Alteration::Augment {
+            augmentation: Augmentation::Carrying,
+            cost: 1_000_000_000,
+            name: "Might of the Seventh Mule",
+        };
+        assert_eq!(
+            augment.question(&stats),
+            "This action will augment your character with Might of the Seventh Mule and will cost 1,000,000,000 available experience."
         );
     }
 
@@ -317,6 +392,37 @@ mod tests {
         assert_eq!(result, Err(Refusal::Impossible));
     }
 
+    /// In ACE, the experience comes first.
+    #[test]
+    fn an_augmentation_is_refused_without_experience_or_room() {
+        let which = Augmentation::LastingSpells;
+        let buy = |stats: &mut CharacterStats| {
+            let augment = Alteration::Augment {
+                augmentation: which,
+                cost: 10,
+                name: "",
+            };
+            augment.apply(stats, 1)
+        };
+        let mut stats = CharacterStats::new();
+        (stats.total_experience, stats.available_experience) = (50, 19);
+        assert_eq!(buy(&mut stats), Ok(()));
+        assert_eq!(stats.augmentations.count(which), 1);
+        assert_eq!(
+            (stats.total_experience, stats.available_experience),
+            (50, 9)
+        );
+        let before = stats.clone();
+        let too_little = Refusal::Because(WeenieError::AugmentationNotEnoughExperience);
+        assert_eq!(buy(&mut stats), Err(too_little));
+        assert_eq!(stats, before);
+        stats.available_experience = 10;
+        let before = stats.clone();
+        let too_many = Refusal::Because(WeenieError::AugmentationUsedTooManyTimes);
+        assert_eq!(buy(&mut stats), Err(too_many));
+        assert_eq!(stats, before);
+    }
+
     #[test]
     fn values_have_the_numbers_of_the_captures() {
         use WeenieErrorWithString as Error;
@@ -325,6 +431,7 @@ mod tests {
         assert_eq!(Error::YouHaveSucceededSpecializingSkill as u32, 0x4D6);
         assert_eq!(Error::YouHaveSucceededUnspecializingSkill as u32, 0x4D7);
         assert_eq!(Error::YouHaveSucceededUntrainingSkill as u32, 0x4D8);
+        assert_eq!(Error::YouSuccededAcquiringAugmentation as u32, 0x55B);
     }
 
     /// No capture has these.
@@ -336,5 +443,7 @@ mod tests {
         assert_eq!(Error::TooManyCreditsInSpecializedSkills as u32, 0x4DA);
         assert_eq!(Error::AttributeTransferFromTooLow as u32, 0x4DE);
         assert_eq!(Error::AttributeTransferToTooHigh as u32, 0x4DF);
+        assert_eq!(WeenieError::AugmentationUsedTooManyTimes as u32, 0x557);
+        assert_eq!(WeenieError::AugmentationNotEnoughExperience as u32, 0x559);
     }
 }

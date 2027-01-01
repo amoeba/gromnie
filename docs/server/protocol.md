@@ -109,7 +109,9 @@ and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
 `CharacterConfirmationRequest` and `CharacterConfirmationResponse` with the types `AlterSkill` and `AlterAttribute`,
 `CharacterConfirmationDone` and `CommunicationTextboxString` if nobody answers, `QualitiesPrivateUpdateSkill`,
 `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateInt`, `QualitiesPrivateUpdateInt64`, `CommunicationWeenieErrorWithString`,
-`ItemUseDone`, and the messages of Basic crafting and Carrying items. Basic crafting also uses
+`ItemUseDone`, and the messages of Basic crafting and Carrying items. Augmentations use the same
+with the type `Augmentation`, but not those about skills and attributes, and also `CommunicationWeenieError`,
+`EffectsPlayScriptType` and `LoginPlayerDescription`, and `MagicPurgeBadEnchantments` at death. Basic crafting also uses
 `ItemUseDone`, `CommunicationTransientString`, `MovementSetObjectMovement`,
 `CommunicationWeenieError`, and the messages of Carrying items. Its option to see the
 chance first uses the same messages as the one to accept gifts, and
@@ -179,6 +181,7 @@ also uses `CommunicationHearSpeech` and `CommunicationWeenieError`.
 | Spellbook, spell bars and scrolls | Event | `MagicUpdateSpell` |
 | Casting spells | Action | `MagicCastTargetedSpell`, `MagicCastUntargetedSpell` |
 | Casting spells | Event | `MagicUpdateEnchantment`, `MagicRemoveEnchantment`, `MagicPurgeEnchantments`, `MagicDispelMultipleEnchantments` (for spells that dispel others, also a single one) |
+| Augmentations | Event | `MagicPurgeBadEnchantments` |
 | Wearing and holding items | Action | `InventoryGetAndWieldItem` |
 | Wearing and holding items | S2C | `QualitiesUpdateInt`, `ItemParentEvent` |
 | Wearing and holding items | Event | `ItemWearItem` |
@@ -297,7 +300,7 @@ didn't happen, `CharacterServerSaysAttemptFailed`, or for a trade only the error
 | Admin and moderation | Event | `AdminQueryPluginList`, `AdminQueryPlugin`, `AdminQueryPluginResponse2` |
 | Combat | Action | `InventoryStackableSplitToWield` (for ammunition and thrown weapons) |
 | Spellcasting | Action | `MagicRemoveSpell`, `CharacterSetDesiredComponentLevel` |
-| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments`, `MagicPurgeBadEnchantments` |
+| Spellcasting | Event | `MagicRemoveSpell`, `MagicUpdateMultipleEnchantments`, `MagicRemoveMultipleEnchantments` |
 
 ## Undecided
 
