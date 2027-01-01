@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{CharacterOptions2, EquipMask, GameAction, ItemType, Sound, WeenieError};
+use asheron_rs::types::ObjDesc;
 use common::items::{
     APPLE, CAP, CLOAK_SLOT, DAGGER, PANTS, PLAIN_CLOAK, SHIRT, Told, action, drop_item, give, put,
     shirt, tell, told, wear,
 };
 use common::looks::{
-    BACK, CAP_MODEL, CHEST, CHOICE, CLOAK_MODEL, COWL, Choice, DRESSED, HEAD, LEG, NAKED,
-    OBJ_DESC_EVENT, SHIRT_MODEL, changed, create, look, server, shown, tables,
+    BACK, CAP_MODEL, CHEST, CHOICE, CLOAK_MODEL, COWL, Choice, DRESSED, EMPTY, HEAD, LEG, NAKED,
+    OBJ_DESC_EVENT, SHIRT_MODEL, all_parts, changed, create, look, server, shown, tables,
 };
 use common::trading::{accept, offer, open};
 use common::vendors::{sell, vendor};
@@ -65,13 +66,24 @@ impl Dressing {
         self.store.give("Bones", class, 1).await
     }
 
-    /// Do something that changes the look. Returns the new parts, which everyone
-    /// has to see, and the number of the change.
-    async fn change(&mut self, message: Vec<u8>) -> (Vec<(u8, u32)>, u16) {
+    /// Do something that changes the look. Returns the new one, which everyone has to
+    /// see, and the number of the change.
+    async fn change_look(&mut self, message: Vec<u8>) -> (ObjDesc, u16) {
         let own = changed(&self.player.send(message).await);
         assert_eq!(own.0, self.id);
         assert_eq!(changed(&self.watcher.pushed()), own);
-        (shown(&own.1).0, own.2)
+        (own.1, own.2)
+    }
+
+    /// The same, but it returns only the parts that have something in them.
+    async fn change(&mut self, message: Vec<u8>) -> (Vec<(u8, u32)>, u16) {
+        let (look, number) = self.change_look(message).await;
+        (shown(&look).0, number)
+    }
+
+    /// The same with all parts, in their order.
+    async fn all_parts(&mut self, message: Vec<u8>) -> Vec<(u8, u32)> {
+        sorted(&self.change_look(message).await.0)
     }
 
     /// The same for something that doesn't.
@@ -80,6 +92,12 @@ impl Dressing {
         received.extend(self.watcher.pushed());
         assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
     }
+}
+
+fn sorted(look: &ObjDesc) -> Vec<(u8, u32)> {
+    let mut parts = all_parts(look);
+    parts.sort();
+    parts
 }
 
 #[tokio::test]
@@ -198,16 +216,17 @@ async fn players_can_hide_their_cloaks() {
 
     let cloak = test.give(PLAIN_CLOAK).await;
     let hat = (HEAD, 0x801);
-    let without = [(CHEST, 0x802), hat, (LEG, 0x804)];
-    let cloaked = [(BACK, CLOAK_MODEL), without[0], hat, without[2]];
-    let sorted = |mut parts: Vec<(u8, u32)>| {
-        parts.sort();
-        parts
-    };
-    let [without, cloaked] = [sorted(without.into()), sorted(cloaked.into())];
-    let put_on = test.change(wear(cloak, CLOAK_SLOT)).await.0;
-    assert_eq!(sorted(put_on), cloaked);
-    assert_eq!(sorted(test.change(show_cloak(false)).await.0), without);
+    // Clients keep the model of a part until they hear of another one.
+    let mut without = vec![(CHEST, 0x802), hat, (LEG, 0x804)];
+    without.extend([29, 30, 31, 32, 33].map(|part| (part, EMPTY)));
+    without.sort();
+    let mut cloaked = without.clone();
+    *cloaked.iter_mut().find(|(part, _)| *part == BACK).unwrap() = (BACK, CLOAK_MODEL);
+    let put_on = wear(cloak, CLOAK_SLOT);
+    assert_eq!(test.all_parts(put_on.clone()).await, cloaked);
+    assert_eq!(test.all_parts(put(cloak, me, 0)).await, without);
+    assert_eq!(test.all_parts(put_on).await, cloaked);
+    assert_eq!(test.all_parts(show_cloak(false)).await, without);
     test.keep(show_cloak(false)).await;
     // The helmet has its own option.
     let bare = test.change(show_helm(false)).await.0;
@@ -216,8 +235,7 @@ async fn players_can_hide_their_cloaks() {
     assert!(!hatless.contains(&hat) && hatless.contains(&(BACK, CLOAK_MODEL)));
     test.change(show_helm(true)).await;
     test.keep(show_cloak_with_all(true)).await;
-    let hidden = test.change(show_cloak_with_all(false)).await.0;
-    assert_eq!(sorted(hidden), without);
+    assert_eq!(test.all_parts(show_cloak_with_all(false)).await, without);
 
     // It's still hidden after coming back, for everyone, and for those who come later.
     test.player.log_off().await;
@@ -225,7 +243,7 @@ async fn players_can_hide_their_cloaks() {
     test.watcher.pushed();
     let mut player = test.server.log_in("Bones").await;
     let (own, _) = look(&player.enter(me).await, me);
-    assert_eq!(sorted(shown(&own).0), without);
+    assert_eq!(sorted(&own), without);
     assert_eq!(look(&test.watcher.pushed(), me).0, own);
     player.pushed();
     test.player = player;
@@ -236,7 +254,7 @@ async fn players_can_hide_their_cloaks() {
     assert_eq!(look(&received, me).0, own);
     test.player.pushed();
     test.watcher.pushed();
-    assert_eq!(sorted(test.change(show_cloak(true)).await.0), cloaked);
+    assert_eq!(test.all_parts(show_cloak(true)).await, cloaked);
 }
 
 /// However it leaves the player, and wherever it comes from.

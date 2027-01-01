@@ -4,6 +4,7 @@
 //! aren't part of this project. Without them, nobody's choices are shown.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use asheron_rs::dat::{self, CharGenLooks, ClothingTable, GearCG, PaletteSet, SexCG};
 use asheron_rs::enums::{EquipMask, HeritageGroup};
@@ -36,6 +37,12 @@ const OBJECT_DESCRIPTION: u8 = 0x11;
 const SKIN_COLORS: (u8, u8) = (0, 24);
 const HAIR_COLORS: (u8, u8) = (24, 8);
 const EYE_COLORS: (u8, u8) = (32, 8);
+
+/// The parts of a body that a cloak covers, and the model without anything in it that they have
+/// otherwise. In the client's file, all bodies have it there, except for those of Olthoi, which
+/// don't have all of these parts.
+const CLOAK_PARTS: RangeInclusive<u8> = 29..=33;
+const EMPTY: u32 = 0x0100_01EC;
 
 /// What one gender of a heritage can choose from. Choices are places in these
 /// lists. All IDs are whole, with their type.
@@ -218,6 +225,14 @@ impl LookTable {
         let hair_colors = pick(&self.hair_colors, looks.hair_color)?;
 
         let mut description = Description::default();
+        if !is_olthoi(setup.heritage_group) {
+            // Clients keep the model of a part until they hear of another one, so a cloak that
+            // comes off would stay. Retail also named these parts in every look.
+            description.change(&Changes {
+                parts: CLOAK_PARTS.map(|part| (part, EMPTY)).collect(),
+                ..Changes::default()
+            });
+        }
         description.change(&self.body);
         description.change(&hair.changes);
         // Clothes don't know all the bodies that come with hair.
@@ -395,12 +410,13 @@ pub fn from_data_file(
 /// These get no clothes, though the file has some for them. For Gear Knights,
 /// ACE's `PlayerFactory.Create` refers to packet captures.
 fn has_clothes(heritage: u32) -> bool {
-    let naked = [
-        HeritageGroup::Gearknight,
-        HeritageGroup::Olthoi,
-        HeritageGroup::OlthoiAcid,
-    ];
-    !naked.map(|group| group as u32).contains(&heritage)
+    heritage != HeritageGroup::Gearknight as u32 && !is_olthoi(heritage)
+}
+
+fn is_olthoi(heritage: u32) -> bool {
+    [HeritageGroup::Olthoi, HeritageGroup::OlthoiAcid]
+        .map(|group| group as u32)
+        .contains(&heritage)
 }
 
 #[cfg(test)]

@@ -179,6 +179,8 @@ pub const SHIRT_MODEL: u32 = 0x902;
 /// The part of the body that starts the cloak, and the model that it has in these tables.
 pub const BACK: u8 = 29;
 pub const CLOAK_MODEL: u32 = 0x903;
+/// The model without anything in it, which the cloak's parts have on those who don't show one.
+pub const EMPTY: u32 = 0x1EC;
 
 /// Replaces a part, and a texture on it. It has two shades of each color. The icon has the
 /// number of the first, but starts with 0x06.
@@ -295,15 +297,15 @@ pub fn is_plain((look, setup): &(ObjDesc, u32)) -> bool {
 }
 
 /// The parts of a look with their models, its palettes with where they go, and
-/// its textures, all as sent.
+/// its textures, all as sent, but without the parts that have nothing in them.
 pub type Shown = (Vec<(u8, u32)>, Vec<(u32, u8, u8)>, Vec<(u8, u32, u32)>);
 
 pub fn shown(look: &ObjDesc) -> Shown {
-    let parts = look.ap_changes.iter();
+    let parts = all_parts(look).into_iter();
     let palettes = look.subpalettes.iter();
     let textures = look.tm_changes.iter();
     (
-        parts.map(|p| (p.part_index, p.part_id.0)).collect(),
+        parts.filter(|(_, model)| *model != EMPTY).collect(),
         palettes
             .map(|p| (p.palette.0, p.offset, p.num_colors))
             .collect(),
@@ -311,6 +313,12 @@ pub fn shown(look: &ObjDesc) -> Shown {
             .map(|t| (t.part_index, t.old_tex_id.0, t.new_tex_id.0))
             .collect(),
     )
+}
+
+/// The parts of a look with their models, as sent.
+pub fn all_parts(look: &ObjDesc) -> Vec<(u8, u32)> {
+    let parts = look.ap_changes.iter();
+    parts.map(|p| (p.part_index, p.part_id.0)).collect()
 }
 
 /// Whose look changed and how, and the number of the change.
