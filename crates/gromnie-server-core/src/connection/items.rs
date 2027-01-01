@@ -522,6 +522,8 @@ impl Connection {
         if let Some(age) = self.world.age_of(character_id, now) {
             inventory.count_down(age, now);
         }
+        // If this is for a change, that takes effect now: what the character earns until it's stored
+        // comes after it.
         if let Some(earned) = self.world.earned_by(character_id, None) {
             inventory.grow_cloak(earned);
         }

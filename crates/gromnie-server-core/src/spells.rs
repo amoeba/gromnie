@@ -813,6 +813,7 @@ pub fn temporary() -> [SpellRecord; 122] {
         (5694, "Weave of Invulnerability II", Creature, Trained),
         (5695, "Weave of Invulnerability III", Creature, Trained),
         (5696, "Weave of Invulnerability IV", Creature, Trained),
+        // That is its name, as in the captures too, 20 of 20 times.
         (5697, "Weave of the Invulnerability V", Creature, Trained),
     ]
     .map(|(id, name, skill, training)| {
