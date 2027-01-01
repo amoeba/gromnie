@@ -1,7 +1,8 @@
 //! Cloaks, which someone wears over everything else. They have levels of their own, a set that
 //! makes a skill better, and an effect that sometimes helps when their wearer is hit.
 //!
-//! All of it is from retail captures of January 2017: 2,666 cloaks that someone examined.
+//! Unless a comment says otherwise, it's from retail captures of January 2017: 2,666 cloaks that
+//! someone examined.
 //!
 //! TODO: So far, players only see all of this. Cloaks gain no experience yet, and neither the set
 //! nor the effect does anything.
