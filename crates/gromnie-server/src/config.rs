@@ -26,7 +26,7 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listing {
-    /// Such as https://ac.treestats.net.
+    /// Such as https://zefir.treestats.net.
     pub url: String,
     /// What players call the server.
     pub name: String,

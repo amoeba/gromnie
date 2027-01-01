@@ -6,12 +6,12 @@ use serde_json::Value;
 
 use crate::{CheckError, Key, PublicKey, check_signed, sign};
 
-const TYPE: &str = "net.treestats.ac.registration";
+const TYPE: &str = "net.treestats.zefir.registration";
 const VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registration {
-    /// The site that it's for, such as https://ac.treestats.net. It doesn't count elsewhere.
+    /// The site that it's for, such as https://zefir.treestats.net. It doesn't count elsewhere.
     pub site: String,
     /// What players call the server.
     pub name: String,

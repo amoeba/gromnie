@@ -13,12 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The type of the record, which is also the name of its collection.
-pub const COLLECTION: &str = "net.treestats.ac.character";
-const SIGNATURE_TYPE: &str = "net.treestats.ac.signature";
+pub const COLLECTION: &str = "net.treestats.zefir.character";
+const SIGNATURE_TYPE: &str = "net.treestats.zefir.signature";
 const VERSION: u32 = 1;
 
 /// Where a server's DID document has the key that signs its records.
-pub const KEY_ID: &str = "ac";
+pub const KEY_ID: &str = "zefir";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
