@@ -23,8 +23,8 @@ Carrying items also uses `LoginPlayerDescription`, `MovementPositionEvent`,
 `CommunicationTextboxString`, `CommunicationWeenieErrorWithString` and `EffectsSoundEvent`, which are
 listed under World entry, Seeing players, System messages and Teleport and training effects. The options to accept
 gifts, to ignore or accept all invitations to fellowships, to share loot in them, and to ignore trade requests, use `CharacterPlayerOptionChangedEvent` and
-`CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do the option to show
-the helmet, which also uses `ItemObjDescEvent`, charging at what the player attacks, and options that only matter to the client, which
+`CharacterCharacterOptionsEvent`, which are listed under Chat channels. So do the options to show
+the helmet and the cloak, which also use `ItemObjDescEvent`, charging at what the player attacks, and options that only matter to the client, which
 are only stored: see `options.rs`. Player trade
 also uses the messages about items, and `CommunicationWeenieError`. NPCs also use
 `ItemCreateObject` and `ItemDeleteObject`, `CommunicationHearDirectSpeech` from
@@ -105,7 +105,8 @@ items and Examining players. For services, they also use `MovementSetObjectMovem
 and `CommunicationWeenieErrorWithString` if an NPC doesn't take something.
 NPCs that ask with yes or no use `CharacterConfirmationRequest`, `CharacterConfirmationResponse` and `CharacterConfirmationDone`. Wearing
 and holding items also uses `LoginPlayerDescription`, `ItemCreateObject` and
-`ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Changing skills and attributes uses `InventoryUseEvent`,
+`ItemObjDescEvent`, `EffectsSoundEvent`, and the messages of Carrying items. Cloaks use the same, and `ItemAppraise` and
+`ItemSetAppraiseInfo`. Changing skills and attributes uses `InventoryUseEvent`,
 `CharacterConfirmationRequest` and `CharacterConfirmationResponse` with the types `AlterSkill` and `AlterAttribute`,
 `CharacterConfirmationDone` and `CommunicationTextboxString` if nobody answers, `QualitiesPrivateUpdateSkill`,
 `QualitiesPrivateUpdateAttribute`, `QualitiesPrivateUpdateInt`, `QualitiesPrivateUpdateInt64`, `CommunicationWeenieErrorWithString`,

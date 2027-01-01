@@ -19,7 +19,9 @@ use super::world_entry::{
 use crate::experience::CharacterStats;
 use crate::items::starting::starting;
 use crate::name::format_character_name;
-use crate::options::{ACCEPT_ALL_INVITATIONS, CHARGE, ClientOptions, SHARE_LOOT, SHOW_HELM};
+use crate::options::{
+    ACCEPT_ALL_INVITATIONS, CHARGE, ClientOptions, SHARE_LOOT, SHOW_CLOAK, SHOW_HELM,
+};
 use crate::protocol;
 use crate::protocol::GAME_ACTION_ABANDON_CONTRACT;
 use crate::protocol::GAME_ACTION_ABUSE_LOG_REQUEST;
@@ -404,7 +406,8 @@ impl Connection {
             })
             .await;
             return match option {
-                SHOW_HELM => self.show_helm(on),
+                SHOW_HELM => self.show_covers(Some(on), None),
+                SHOW_CLOAK => self.show_covers(None, Some(on)),
                 ACCEPT_ALL_INVITATIONS => {
                     self.accept_all_invitations(on);
                     Vec::new()
@@ -472,7 +475,7 @@ impl Connection {
         self.accept_all_invitations(kept.accepts_all_invitations());
         self.offer_loot(kept.shares_loot());
         self.charge(kept.charges());
-        let mut outputs = self.show_helm(kept.shows_helm());
+        let mut outputs = self.show_covers(Some(kept.shows_helm()), Some(kept.shows_cloak()));
         self.mute_channels(|muted| {
             let channels = OPEN_CHANNELS.iter().map(|(channel, _)| *channel);
             *muted = channels

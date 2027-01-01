@@ -1,5 +1,5 @@
-//! The options that only matter to a player's client, and those to show the helmet, to charge at
-//! what the player attacks, and to accept all invitations to fellowships and share loot in them.
+//! The options that only matter to a player's client, and those to show the helmet and the cloak, to
+//! charge at what the player attacks, and to accept all invitations to fellowships and share loot in them.
 //! The server keeps them and sends them back when the character enters the world. The others that
 //! change what the server does are stored with what they're about.
 
@@ -17,11 +17,13 @@ pub(crate) const SHARE_LOOT: u32 = 0x11;
 pub(crate) const CHARGE: u32 = 0x19;
 /// The number of the option to show the helmet.
 pub(crate) const SHOW_HELM: u32 = 0x2F;
+/// The number of the option to show the cloak.
+pub(crate) const SHOW_CLOAK: u32 = 0x32;
 
 /// The options kept here, with the numbers that clients use to change a single one. Those
 /// are from ACE's `CharacterOption`.
 ///
-/// TODO: Some do something in ACE: showing the cloak, and showing the ranks to others.
+/// TODO: Showing the ranks to others does something in ACE.
 const KEPT: [(u32, First, Second); 33] = [
     first(0x04, First::DISABLE_MOST_WEATHER_EFFECTS),
     second(0x05, Second::PERSISTENT_AT_DAY),
@@ -54,7 +56,7 @@ const KEPT: [(u32, First, Second); 33] = [
     second(SHOW_HELM, Second::SHOW_HELM),
     second(0x30, Second::DISABLE_DISTANCE_FOG),
     second(0x31, Second::USE_MOUSE_TURNING),
-    second(0x32, Second::SHOW_CLOAK),
+    second(SHOW_CLOAK, Second::SHOW_CLOAK),
     second(0x33, Second::LOCK_UI),
 ];
 
@@ -107,6 +109,11 @@ impl ClientOptions {
     /// Whether the player's helmet is part of their look.
     pub(crate) fn shows_helm(self) -> bool {
         self.sets().1.contains(Second::SHOW_HELM)
+    }
+
+    /// The same for the cloak.
+    pub(crate) fn shows_cloak(self) -> bool {
+        self.sets().1.contains(Second::SHOW_CLOAK)
     }
 
     /// Whether the player joins a fellowship without being asked when someone invites them.

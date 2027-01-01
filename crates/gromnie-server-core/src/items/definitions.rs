@@ -17,6 +17,8 @@ use asheron_rs::enums::{
 };
 use serde::Deserialize;
 
+use crate::cloaks;
+
 use super::starting::{
     ACIDIC_INFUSION, BLACKMOORS_FAVOR, HEALING_TISSUE, LETTER_FROM_ALUVIA, LETTER_FROM_GHARUN,
     LETTER_FROM_THE_SHO, LETTER_FROM_VIAMONT, LETTER_TO_A_GEARKNIGHT, LETTER_TO_A_SHADOW,
@@ -446,9 +448,9 @@ impl Definition {
     }
 
     /// Whether spells for armor work on it: it's armor, a shield or clothes. In the captures, they
-    /// worked on shirts too.
+    /// worked on shirts too. Cloaks resist them all, see `cloaks::RESISTS_ALL`.
     pub(crate) fn is_vestment(&self) -> bool {
-        self.kind & (ItemType::ARMOR | ItemType::CLOTHING).bits() != 0
+        self.kind & (ItemType::ARMOR | ItemType::CLOTHING).bits() != 0 && !self.is_cloak()
     }
 
     /// Whether spells for weapons work on it. As in ACE, they don't work on arrows
@@ -712,6 +714,9 @@ pub(crate) const STRENGTH_TO_COORDINATION: u32 = 23070;
 /// What summons a Mud Golem, and the class of that.
 pub(crate) const MUD_GOLEM_ESSENCE: u32 = 48886;
 pub const MUD_GOLEM_PET: u32 = 48887;
+/// Cloaks, see `cloaks`.
+pub(crate) const PLAIN_CLOAK: u32 = 44840;
+pub(crate) const CHEVRON_CLOAK: u32 = 44850;
 /// The trophies that Drudge Skulkers leave, see `monsters`.
 pub(crate) const DRUDGE_CHARM: u32 = 3669;
 pub(crate) const PEPPERMINT_STICK: u32 = 13222;
@@ -2997,7 +3002,27 @@ pub(crate) fn temporary() -> Vec<Definition> {
         },
     ];
     #[rustfmt::skip]
-    let rest = || vec![
+    // As in the captures, apart from the clothing files and the value, which was another for each:
+    // those are from ACE World. What makes each one different is in `cloaks`.
+    let cloak = |class, name: &str, icon, clothing_id| Definition {
+        icon_overlay: Some(cloaks::icon_overlay(cloaks::USUAL_MAX_LEVEL)),
+        icon_effects: Some(IconHighlight::MAGICAL.bits()),
+        value: 35,
+        burden: 75,
+        requirements: Some(cloaks::requirements(cloaks::USUAL_MAX_LEVEL)),
+        coverage: Some(cloaks::COVERAGE.bits()),
+        clothing_id: Some(clothing_id),
+        ..protecting(
+            0,
+            [0.8, 0.8, 1.0, 0.2, 0.2, 0.1, 0.2],
+            ArmorType::None,
+            wearable(class, name, ItemType::CLOTHING, cloaks::SLOT, icon, 0x0200_1B2A),
+        )
+    };
+    let rest = || {
+        vec![
+        cloak(PLAIN_CLOAK, "Cloak", 0x7090, 0x1000_07E7),
+        cloak(CHEVRON_CLOAK, "Chevron Cloak", 0x709D, 0x1000_07EC),
         Definition {
             value: 10,
             burden: 4,
@@ -4619,7 +4644,8 @@ pub(crate) fn temporary() -> Vec<Definition> {
                 trophy(ACADEMY_STAMP, "Academy Stamp", 0x26DB, 0x0200_09BA, None, 100, 10),
             )
         },
-    ];
+    ]
+    };
     let mut all = first();
     all.extend(rest());
     for definition in &mut all {

@@ -465,6 +465,9 @@ wands that come with the server, only the Staff has one. `description` is the te
 Staff of Frost is the Staff (2547) with
 `value=1398;melee_defense=4;mana_conversion=1;spell=28;spellcraft=103;difficulty=103;max_mana=521;mana_time=40;own_spells=1477 558 3254;description=Staff of Frost`.
 For the native server, `give-item` takes that after `--values`.
+Cloaks can have a `max_level` from 1 to 5, which also decides which level someone needs to wear it, and
+`item_experience`: at most as much as that level takes, which is 1, 3, 7, 15 or 31 billion. `max_level=3;item_experience=1000000000`
+is one of level 1 that can get to level 3.
 `since` is how many seconds the character had been played when it had that much. Only items that
 someone wears have that, while their spells use mana, so to change the mana of such an item, have
 the character take it off first.

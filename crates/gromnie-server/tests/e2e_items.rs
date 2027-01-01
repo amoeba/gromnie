@@ -108,6 +108,11 @@ async fn a_player_gets_what_the_operator_gave_them() {
     assert!(worked, "{said}");
     let readme = include_str!("../../gromnie-server-worker/README.md");
     assert!(readme.contains(values));
+    let values = "value=4508;material=5;workmanship=9;max_level=3;item_experience=1000000000";
+    let (worked, said) = give(&server, &["Ari", "chevron cloak", "--values", values]);
+    assert!(worked, "{said}");
+    let mechanics = include_str!("../../../docs/server/mechanics.md");
+    assert!(mechanics.contains(&format!("\"chevron cloak\" --values \"{values}\"")));
     // What someone needs to try Salvaging and Tinkering, as in the README too
     for (item, values) in [
         (
@@ -136,10 +141,10 @@ async fn a_player_gets_what_the_operator_gave_them() {
     }
 
     let client = log_in(&server).await;
-    let items = enter(&client, "Ari", FIRST_ITEMS.len() + 12).await;
+    let items = enter(&client, "Ari", FIRST_ITEMS.len() + 13).await;
     let mut expected = FIRST_ITEMS.to_vec();
     expected.extend([("Sack", 1); 6]);
-    expected.extend([("Apple", 12), ("Staff", 1)]);
+    expected.extend([("Apple", 12), ("Staff", 1), ("Chevron Cloak", 1)]);
     // Bags of salvage that are full
     expected.extend([("Chainmail Girth", 1), ("War Axe", 1)]);
     expected.extend([("Salvage (100)", 1); 2]);

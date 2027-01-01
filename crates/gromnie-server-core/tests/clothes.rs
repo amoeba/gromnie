@@ -9,11 +9,12 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{CharacterOptions2, EquipMask, GameAction, ItemType, Sound, WeenieError};
 use common::items::{
-    APPLE, CAP, DAGGER, PANTS, SHIRT, Told, action, drop_item, give, put, shirt, tell, told, wear,
+    APPLE, CAP, CLOAK_SLOT, DAGGER, PANTS, PLAIN_CLOAK, SHIRT, Told, action, drop_item, give, put,
+    shirt, tell, told, wear,
 };
 use common::looks::{
-    CAP_MODEL, CHEST, CHOICE, COWL, Choice, DRESSED, HEAD, LEG, NAKED, OBJ_DESC_EVENT, SHIRT_MODEL,
-    changed, create, look, server, shown, tables,
+    BACK, CAP_MODEL, CHEST, CHOICE, CLOAK_MODEL, COWL, Choice, DRESSED, HEAD, LEG, NAKED,
+    OBJ_DESC_EVENT, SHIRT_MODEL, changed, create, look, server, shown, tables,
 };
 use common::trading::{accept, offer, open};
 use common::vendors::{sell, vendor};
@@ -136,7 +137,7 @@ async fn players_can_hide_their_helmets() {
     let mut test = Dressing::new(DRESSED).await;
     let me = test.id;
     let loaded = GameAction::CharacterLoginCompleteNotification;
-    test.player.send(action(loaded, &[])).await;
+    test.player.send(action(loaded.clone(), &[])).await;
     test.watcher.pushed();
     let cap = test.give(CAP).await;
     let [chest, leg] = [(CHEST, 0x802), (LEG, 0x804)];
@@ -164,6 +165,79 @@ async fn players_can_hide_their_helmets() {
     player.pushed();
     test.player = player;
     assert_eq!(test.change(show_helm(true)).await.0, capped);
+}
+
+/// The option to show the cloak, `ShowYourCloak` in ACE's `CharacterOption`.
+fn show_cloak(on: bool) -> Vec<u8> {
+    let kind = GameAction::CharacterPlayerOptionChangedEvent;
+    action(kind, &[0x32, on.into()])
+}
+
+/// The same as part of all options at once.
+fn show_cloak_with_all(on: bool) -> Vec<u8> {
+    let mut second = CharacterOptions2::from_bits_retain(0x0294_8700);
+    second.set(CharacterOptions2::SHOW_CLOAK, on);
+    let data = [0x40, 0x50C4_A54A, 0, second.bits()];
+    action(GameAction::CharacterCharacterOptionsEvent, &data)
+}
+
+#[tokio::test]
+async fn players_can_hide_their_cloaks() {
+    let mut test = Dressing::new(DRESSED).await;
+    let me = test.id;
+    test.player.log_off().await;
+    test.server.wait(60);
+    let store = &test.store.inner;
+    let mut stats = store.get_stats(me).await.unwrap().unwrap();
+    stats.level = 30;
+    store.save_stats(me, &stats).await.unwrap();
+    test.player = test.server.enter("Bones", me).await;
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    test.player.send(action(loaded.clone(), &[])).await;
+    test.watcher.pushed();
+
+    let cloak = test.give(PLAIN_CLOAK).await;
+    let hat = (HEAD, 0x801);
+    let without = [(CHEST, 0x802), hat, (LEG, 0x804)];
+    let cloaked = [(BACK, CLOAK_MODEL), without[0], hat, without[2]];
+    let sorted = |mut parts: Vec<(u8, u32)>| {
+        parts.sort();
+        parts
+    };
+    let [without, cloaked] = [sorted(without.into()), sorted(cloaked.into())];
+    let shown_now = |parts| sorted(parts);
+    let put_on = test.change(wear(cloak, CLOAK_SLOT)).await.0;
+    assert_eq!(shown_now(put_on), cloaked);
+    assert_eq!(shown_now(test.change(show_cloak(false)).await.0), without);
+    test.keep(show_cloak(false)).await;
+    // The helmet has its own option.
+    let bare = test.change(show_helm(false)).await.0;
+    assert!(!bare.contains(&hat) && !bare.contains(&(BACK, CLOAK_MODEL)));
+    let hatless = test.change(show_cloak(true)).await.0;
+    assert!(!hatless.contains(&hat) && hatless.contains(&(BACK, CLOAK_MODEL)));
+    test.change(show_helm(true)).await;
+    test.keep(show_cloak_with_all(true)).await;
+    let hidden = test.change(show_cloak_with_all(false)).await.0;
+    assert_eq!(shown_now(hidden), without);
+
+    // It's still hidden after coming back, for everyone, and for those who come later.
+    test.player.log_off().await;
+    test.server.wait(60);
+    test.watcher.pushed();
+    let mut player = test.server.log_in("Bones").await;
+    let (own, _) = look(&player.enter(me).await, me);
+    assert_eq!(sorted(shown(&own).0), without);
+    assert_eq!(look(&test.watcher.pushed(), me).0, own);
+    player.pushed();
+    test.player = player;
+    let late = test.server.add("late", "Late").await;
+    let mut late_player = test.server.log_in("late").await;
+    let mut received = late_player.enter(late).await;
+    received.extend(late_player.send(action(loaded.clone(), &[])).await);
+    assert_eq!(look(&received, me).0, own);
+    test.player.pushed();
+    test.watcher.pushed();
+    assert_eq!(shown_now(test.change(show_cloak(true)).await.0), cloaked);
 }
 
 /// However it leaves the player, and wherever it comes from.

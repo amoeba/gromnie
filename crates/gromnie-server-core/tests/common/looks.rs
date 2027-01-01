@@ -176,6 +176,10 @@ pub const SHOES_LOOK: u32 = 0x1000_001F;
 pub const CAP_MODEL: u32 = 0x901;
 pub const SHIRT_MODEL: u32 = 0x902;
 
+/// The part of the body that starts the cloak, and the model that it has in these tables.
+pub const BACK: u8 = 29;
+pub const CLOAK_MODEL: u32 = 0x903;
+
 /// Replaces a part, and a texture on it. It has two shades of each color. The icon has the
 /// number of the first, but starts with 0x06.
 pub fn garment(setup_id: u32, part: u8, model: u32, range: (u8, u8)) -> Clothing {
@@ -232,6 +236,10 @@ pub fn tables() -> Tables {
             (
                 0x1000_0001,
                 garment(UNDEAD_SETUP, CHEST, 0x0100_0902, (40, 24)),
+            ),
+            (
+                0x1000_07E7,
+                garment(UNDEAD_SETUP, BACK, 0x0100_0903, (96, 8)),
             ),
         ]
         .into(),

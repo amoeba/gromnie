@@ -25,6 +25,7 @@ impl Connection {
         let clothes = worn_clothes(items);
         self.flow.wardrobe = Wardrobe::default();
         self.flow.wardrobe.hides_helm = !stats.client_options.shows_helm();
+        self.flow.wardrobe.hides_cloak = !stats.client_options.shows_cloak();
         let table = match &looks {
             Some(_) => {
                 let table = self.load_look_table(setup).await?;
@@ -130,14 +131,21 @@ impl Connection {
         }
     }
 
-    /// Show or hide the helmet, for everyone near. Returns what the client is told. In the
-    /// captures from four servers, clients were told their look all 45 times they changed
-    /// this.
-    pub(super) fn show_helm(&mut self, on: bool) -> Vec<Vec<u8>> {
-        if self.flow.wardrobe.hides_helm != on {
+    /// Show or hide the helmet and the cloak, for everyone near. `None` leaves one as it is.
+    /// Returns what the client is told. In the captures from four servers, clients were told their
+    /// look all 45 times they changed the first. For the second, it was 48 of 50 times on all
+    /// nine: of the other two, one was while entering the world.
+    pub(super) fn show_covers(&mut self, helm: Option<bool>, cloak: Option<bool>) -> Vec<Vec<u8>> {
+        let wardrobe = &mut self.flow.wardrobe;
+        let before = (wardrobe.hides_helm, wardrobe.hides_cloak);
+        let hides = (
+            helm.map_or(before.0, |on| !on),
+            cloak.map_or(before.1, |on| !on),
+        );
+        if hides == before {
             return Vec::new();
         }
-        self.flow.wardrobe.hides_helm = !on;
+        (wardrobe.hides_helm, wardrobe.hides_cloak) = hides;
         self.show_look()
     }
 
