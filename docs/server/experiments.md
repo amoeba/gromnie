@@ -13,9 +13,10 @@ uses. The server could then publish signed records of their characters to the pl
 data server (PDS), where armory sites and other servers can read them. They'd also outlast the
 game server.
 
-**The names can still change.** That's hosts such as `ac.treestats.net`, record types such as
-`net.treestats.ac.character`, and server identities. Only the domain `treestats.net` is certain.
-[#672](https://github.com/amoeba/gromnie/issues/672) lists them, and what changing each one takes.
+**The names are Zefir's now.** The service is called Zefir, so its host is `zefir.treestats.net`,
+record types such as `net.treestats.zefir.character` start with `net.treestats.zefir.`, and server
+identities use that host. [#672](https://github.com/amoeba/gromnie/issues/672) tracked the old
+placeholder names, and what changing each one took.
 
 Decided by the maintainer on 2026-12-28:
 
@@ -25,7 +26,7 @@ Decided by the maintainer on 2026-12-28:
   they last played. They can make each one private or not publish it.
 - The server stores the permanent identifier (DID), not the handle, which can change.
 - Each server has its own signing key, made when the server is set up.
-- Record types are named under `ac.treestats.net`, so they start with `net.treestats.ac.`.
+- Record types are named under `zefir.treestats.net`, so they start with `net.treestats.zefir.`.
 - Characters are copied at first. Moving them for real can come later, so nothing should
   rule it out.
 - Linked players log in with a login ticket, which the retail client can send in place of a
@@ -39,10 +40,10 @@ Decided by the maintainer on 2026-12-28:
 | Prototype | A program outside the server signs in and writes one signed profile. A second one finds and checks it. It also shows if an OAuth crate works in a Worker | Done: [both work](#prototype). OAuth crates were only compiled for a Worker, not run in one |
 | Tickets in the server | gromnie-server takes [signed tickets](#signed-tickets), if the operator turns them on | Done. The maintainer brought optional linking into scope on 2026-12-28 |
 | Accounts linked to DIDs | Tickets say who someone is, and the server knows [whose accounts are whose](#signed-tickets). It can also do without passwords | Done |
-| Sign-in service | [Web sign-in](#sign-in-service) for many servers, and a ticket for whoever signed in | A basic one runs at `ac.treestats.net` |
+| Sign-in service | [Web sign-in](#sign-in-service) for many servers, and a ticket for whoever signed in | It runs at `zefir.treestats.net` |
 | Public sheets | The server signs a [basic sheet](#character-sheets), and the service publishes and shows it | Done, for everyone who allows it. The maintainer brought it into scope on 2026-12-29 |
 | Control over sheets | Signing in on the website, and choosing what's public, private or not published | Done |
-| Listing servers | Anyone can [list their server](../../experiments/sign-in#servers), and none can pass for another. `gromnie-server setup` does it | Done, as decided by the maintainer on 2026-12-29 |
+| Listing servers | Anyone can [list their server](https://github.com/amoeba/zefir#servers), and none can pass for another. `gromnie-server setup` does it | Done, as decided by the maintainer on 2026-12-29 |
 | Overview | Which servers there are, how many accounts and public characters they have, and lists of those | Done |
 | Copies | Carrying a name, looks and titles to another server | Needs a decision on scope |
 | Transfers | Moving a character with its items between servers that trust each other | Needs a decision on scope, and a second operator |
@@ -69,7 +70,7 @@ way, through alembic's library. With it, the real client sent the ticket unchang
 
 #### Signed tickets
 
-gromnie-server only takes tickets if a site [lists it](../../experiments/sign-in#servers), or if the
+gromnie-server only takes tickets if a site [lists it](https://github.com/amoeba/zefir#servers), or if the
 operator gives it a public key. Whatever has the private
 key says who someone is, by their DID. Which accounts that lets them into is up to the server,
 which keeps its own list and doesn't ask anybody.
@@ -107,7 +108,7 @@ gromnie-server make-ticket --key ticket.key --server localhost --did DID --creat
 
 ### Sign-in service
 
-[`experiments/sign-in`](../../experiments/sign-in) runs at <https://ac.treestats.net>. Decided by
+[`Zefir`](https://github.com/amoeba/zefir) runs at <https://zefir.treestats.net>. Decided by
 the maintainer on 2026-12-28: one service for many servers, and alembic's CLI as the launcher for
 now.
 
@@ -134,14 +135,14 @@ Missing before real players use it:
 Decided by the maintainer on 2026-12-29. When a character of a linked account leaves the world, and
 every 15 minutes before that if its sheet changed (every 4 hours if not), the server signs a sheet
 and sends it to the sign-in service, if that lists the server. The service writes it to the
-player's account if they allowed it, and [shows the public ones](../../experiments/sign-in#character-sheets).
+player's account if they allowed it, and [shows the public ones](https://github.com/amoeba/zefir#character-sheets).
 
 - **What's in it:** name, server, level, heritage, gender, title, attributes, vitals and trained
   skills, all without enchantments, the character's ID on its server, and when the server signed it.
 - **What isn't:** the name of the account, where the character is, what it carries, and its allegiance.
 - **What it still gives away:** all of a player's characters are in one repository, next to their
   handle. The time of the record is about when they last played.
-- **The record** has the type `net.treestats.ac.character`, version 2, and is made in
+- **The record** has the type `net.treestats.zefir.character`, version 2, and is made in
   [`gromnie-server-sheets`](../../crates/gromnie-server-sheets/src/lib.rs). The service hosts the
   servers' DID documents, as game servers have no website.
 - **Titles:** the server only knows the names of those that new characters get, so sheets leave out
@@ -160,9 +161,9 @@ service hides it and deletes its record. That needs a new world to be a new shar
 
 ### Server identity
 
-A server that registers with [`gromnie-server setup`](../../experiments/sign-in#servers) gets a DID on our site,
-`did:web:ac.treestats.net:servers:RANDOM`. That's a web address in another form: the document with
-the server's public key is at `https://ac.treestats.net/servers/RANDOM/did.json`. It's an IRI that
+A server that registers with [`gromnie-server setup`](https://github.com/amoeba/zefir#servers) gets a DID on our site,
+`did:web:zefir.treestats.net:servers:RANDOM`. That's a web address in another form: the document with
+the server's public key is at `https://zefir.treestats.net/servers/RANDOM/did.json`. It's an IRI that
 anyone can look up, and the server needs no website of its own. But it only works as long as the
 site does, and whoever runs the site could put another key there.
 
@@ -187,7 +188,7 @@ with the consent page in a real browser:
   So transfers need more than a signature.
 - **The consent page is vague.** It says "Repository: Publish changes", without the type of
   record, and shows the address of the client instead of its name. The sign-in service now
-  has [a text of its own](../../experiments/sign-in#the-text-on-the-permission-screen) there.
+  has [a text of its own](https://github.com/amoeba/zefir#the-text-on-the-permission-screen) there.
 
 The prototype uses `atproto-oauth`, which only supports web services that keep a key of their
 own, and doesn't compile for a Worker (0.15.0). `atrium-oauth` (0.3.0), `jacquard-oauth`

@@ -16,7 +16,7 @@ use tokio::net::UdpSocket;
 use crate::config::{Config, Listing};
 use crate::{KEY_FILE, now_secs, publisher, write_key};
 
-const SITE: &str = "https://ac.treestats.net";
+const SITE: &str = "https://zefir.treestats.net";
 const PORT: u16 = 9000;
 /// The site first asks the server if it's there, for up to 10 seconds.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -51,7 +51,7 @@ pub struct SetupArgs {
     /// then deletes the records of those characters
     #[arg(long, value_name = "YES_OR_NO", value_parser = BoolishValueParser::new())]
     in_memory: Option<bool>,
-    /// The site that lists the server [https://ac.treestats.net]
+    /// The site that lists the server [https://zefir.treestats.net]
     #[arg(long, value_name = "URL")]
     site: Option<String>,
 }
@@ -142,7 +142,7 @@ fn parse_address(address: &str, port: u16) -> Result<(String, u16), String> {
 
 fn parse_url(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("That's no site. It's like https://ac.treestats.net.".into());
+        return Err("That's no site. It's like https://zefir.treestats.net.".into());
     }
     Ok(url.trim_end_matches('/').to_owned())
 }

@@ -144,7 +144,7 @@ async fn publish(
         PutRecordResponse::Error(error) => bail!("couldn't publish: {error:?}"),
     }
 
-    let other = "net.treestats.ac.other";
+    let other = "net.treestats.zefir.other";
     match put(other, json!({"$type": other})).await? {
         PutRecordResponse::Error(error) if error.error.as_deref() == Some("ScopeMissingError") => {
             println!("The PDS refused another type of record, as it should");

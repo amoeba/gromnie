@@ -15,7 +15,7 @@ cargo run --bin publish -- HANDLE 42
 cargo run --bin check -- HANDLE
 ```
 
-`publish` asks for permission to write `net.treestats.ac.character` records and nothing else.
+`publish` asks for permission to write `net.treestats.zefir.character` records and nothing else.
 
 ## The server that it stands in for
 

@@ -23,12 +23,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The type of the record, which is also the name of its collection.
-pub const COLLECTION: &str = "net.treestats.ac.character";
-const SIGNATURE_TYPE: &str = "net.treestats.ac.signature";
+pub const COLLECTION: &str = "net.treestats.zefir.character";
+const SIGNATURE_TYPE: &str = "net.treestats.zefir.signature";
 /// 1 was the prototype's.
 const VERSION: u32 = 2;
 /// Where a server's DID document has the key that signs its records.
-pub const KEY_ID: &str = "ac";
+pub const KEY_ID: &str = "zefir";
 /// Where a site takes sheets.
 pub const PATH: &str = "/characters";
 /// Where it takes reports.
