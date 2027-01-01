@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use asheron_rs::enums::{
-    ArmorHighlightMask, GameEvent, ItemType, MaterialType, ObjectDescriptionFlag, PropertyBool,
-    PropertyFloat, PropertyInt, PropertyInt64, PropertyString, ResistHighlightMask, SkillId,
-    WeaponHighlightMask,
+    ArmorHighlightMask, GameEvent, ItemType, ItemXpStyle, MaterialType, ObjectDescriptionFlag,
+    PropertyBool, PropertyDataId, PropertyFloat, PropertyInt, PropertyInt64, PropertyString,
+    ResistHighlightMask, SkillId, WeaponHighlightMask,
 };
 use asheron_rs::gameactions::WritingSetInscription;
 use asheron_rs::gameevents::{ItemQueryItemManaResponse, ItemSetAppraiseInfo};
@@ -14,12 +14,13 @@ use asheron_rs::types::{ArmorProfile, LayeredSpellId, ObjectId, PackableList, We
 use super::Connection;
 use super::examine::{
     ARMOR_HIGHLIGHT, ARMOR_PROFILE, RESIST_HIGHLIGHT, SPELL_BOOK, WEAPON_HIGHLIGHT, WEAPON_PROFILE,
-    int, properties, with_floats, with_int64, with_more_bools,
+    int, properties, with_data_id, with_floats, with_int64s, with_more_bools,
 };
 use super::item_spells::WatchedMana;
 use super::items::parse;
 use super::spells::layered;
 use crate::armor::{self, Armor};
+use crate::cloaks::{self, Cloak};
 use crate::dyes::shows_dyeable;
 use crate::enchantments::{Enchantments, WeaponAura};
 use crate::healing::Kit;
@@ -116,13 +117,15 @@ pub(super) struct ItemSheet {
     pub(super) use_skill: Option<(u32, u32)>,
     /// How much experience it takes, if it gives an augmentation.
     pub(super) augmentation_cost: Option<u32>,
-    /// 1 if a pot of dye works on it, which stays like that after dyeing it.
+    /// 1 if a pot of dye works on it, which stays like that after dyeing it, and 0 if the client
+    /// is told that none does.
     pub(super) dyeable: Option<u8>,
     /// Those that it casts while someone wears it.
     pub(super) magic: Option<Magic>,
     pub(super) stone: Option<Stone>,
     /// The spells that work on the item itself now: its own, and those that someone cast on it.
     pub(super) working: Enchantments,
+    pub(super) cloak: Option<Cloak>,
     /// How it protects whoever wears it.
     pub(super) armor: Option<Armor>,
     pub(super) weapon: Option<WeaponSheet>,
@@ -401,6 +404,18 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     if let Some(imbue) = sheet.imbue {
         ints.push((PropertyInt::ImbuedEffect, int(imbue)));
     }
+    if let Some(cloak) = &sheet.cloak {
+        ints.extend([
+            (PropertyInt::ResistMagic, cloaks::RESISTS_ALL),
+            (PropertyInt::EquipmentSetId, cloak.set.number()),
+            (PropertyInt::ItemMaxLevel, int(cloak.max_level)),
+            (
+                PropertyInt::ItemXpStyle,
+                ItemXpStyle::ScalesWithLevel as i32,
+            ),
+            (PropertyInt::CloakWeaveProc, cloak.effect.number()),
+        ]);
+    }
     if let Some(material) = sheet.material {
         ints.push((PropertyInt::MaterialType, material as i32));
     }
@@ -474,12 +489,21 @@ pub(super) fn describe(target: u32, sheet: ItemSheet) -> ItemSetAppraiseInfo {
     let bools = bools.into_iter();
     let bools = bools.filter_map(|(key, value)| Some((key, value? != 0)));
     info = with_more_bools(info, bools.collect());
-    if let Some(cost) = sheet.augmentation_cost {
-        info = with_int64(info, PropertyInt64::AugmentationCost, cost.into());
+    let cost = sheet.augmentation_cost;
+    let cost = cost.map(|cost| (PropertyInt64::AugmentationCost, cost.into()));
+    let mut int64s = Vec::from_iter(cost);
+    if let Some(cloak) = &sheet.cloak {
+        int64s.push((PropertyInt64::ItemTotalXp, cloak.experience as i64));
+        int64s.push((PropertyInt64::ItemBaseXp, cloaks::FIRST_LEVEL as i64));
+    }
+    info = with_int64s(info, int64s);
+    let effect = sheet.cloak.and_then(|cloak| cloak.effect.spell());
+    if let Some(spell) = effect {
+        info = with_data_id(info, PropertyDataId::ProcSpell, spell.into());
     }
     // In the captures, the one that a wand casts when it's used came first.
     let magic = sheet.magic.into_iter().flat_map(|magic| magic.spells);
-    let spells = sheet.spell.into_iter().chain(magic);
+    let spells = sheet.spell.into_iter().chain(effect).chain(magic);
     // Those that work on the item now come again, or for the first time if someone cast them.
     // Not the auras of whoever holds it: in the captures, none of 24,315 weapons and wands with
     // changed numbers listed one.
@@ -645,6 +669,7 @@ impl Connection {
             .map(|_| String::new());
         let description = stack.definition.description.clone();
         let description = description.or(tailored).or(name);
+        let cloak = Cloak::of(stack);
         ItemSheet {
             value: stack.value(),
             burden: stack.burden(),
@@ -666,7 +691,12 @@ impl Connection {
             unlimited_use: stack.definition.unlimited_use,
             use_skill: stack.definition.use_skill(),
             augmentation_cost: stack.definition.augmentation_cost,
-            dyeable: shows_dyeable(stack.class()).then_some(1),
+            dyeable: match cloak {
+                // Retail said so about all of them.
+                Some(_) => Some(0),
+                None => shows_dyeable(stack.class()).then_some(1),
+            },
+            cloak,
             magic: Magic::of(stack),
             stone: Stone::of(stack),
             working,

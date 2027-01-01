@@ -9,6 +9,7 @@ use asheron_rs::enums::{IconHighlight, ImbuedEffectType, ItemType, MaterialType,
 
 use super::Definition;
 use super::enchanted::Enchanted;
+use crate::cloaks;
 
 /// These values are its own. The first eight, those of its look and those of its magic replace
 /// those of its definition.
@@ -68,6 +69,10 @@ pub struct Values {
     pub magic_skill_level: Option<u32>,
     /// How much mana a new one has.
     pub max_mana: Option<u32>,
+    /// The next two are for cloaks: the highest level that it can have, and how much experience it
+    /// has.
+    pub max_level: Option<u32>,
+    pub item_experience: Option<u64>,
     /// How many seconds its spells take to use up a point of mana, at least 1. That's the rate that
     /// players see. As in retail, `mana` only counts it every 5 seconds, so 24 is really 25.
     pub mana_time: Option<u32>,
@@ -91,6 +96,7 @@ const TINKERER: &str = "tinkerer";
 const IMBUER: &str = "imbuer";
 const SHADE: &str = "shade";
 const TINKERED_VARIANCE: &str = "tinkered_variance";
+const ITEM_EXPERIENCE: &str = "item_experience";
 const OWN_SPELLS: &str = "own_spells";
 const DESCRIPTION: &str = "description";
 const NAME: &str = "name";
@@ -120,7 +126,7 @@ fn numbers(spells: &[u16]) -> String {
 
 impl Values {
     /// Each number with the name that it has in the text.
-    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 29] {
+    fn named(&mut self) -> [(&'static str, &mut Option<u32>); 30] {
         [
             ("value", &mut self.value),
             ("burden", &mut self.burden),
@@ -150,6 +156,7 @@ impl Values {
             ("magic_skill", &mut self.magic_skill),
             ("magic_skill_level", &mut self.magic_skill_level),
             ("max_mana", &mut self.max_mana),
+            ("max_level", &mut self.max_level),
             ("mana_time", &mut self.mana_time),
         ]
     }
@@ -176,6 +183,13 @@ impl Values {
                 let spells = number.split(' ').map(|it| it.parse().ok());
                 let spells = spells.collect::<Option<_>>()?;
                 if values.own_spells.replace(spells).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            if name == ITEM_EXPERIENCE {
+                let experience = number.parse().ok()?;
+                if values.item_experience.replace(experience).is_some() {
                     return None;
                 }
                 continue;
@@ -209,6 +223,7 @@ impl Values {
         let is_spell = |spell| u16::try_from(spell).is_ok();
         let fits = values.spell.is_none_or(is_spell)
             && values.mana_time != Some(0)
+            && cloaks::is_possible(values.max_level, values.item_experience)
             && values.imbue.is_none_or(|it| it == CRIPPLING_BLOW);
         fits.then_some(values)
     }
@@ -222,6 +237,9 @@ impl Values {
         }
         if let Some(variance) = self.tinkered_variance {
             there.push(format!("{TINKERED_VARIANCE}={variance}"));
+        }
+        if let Some(experience) = self.item_experience {
+            there.push(format!("{ITEM_EXPERIENCE}={experience}"));
         }
         if let Some(spells) = &self.own_spells {
             there.push(format!("{OWN_SPELLS}={}", numbers(spells)));
@@ -316,6 +334,7 @@ impl Own {
         let spells = own.own_spells.as_deref().map(numbers);
         // The class's plural and description are about something else then.
         let is_renamed = own.name.is_some();
+        let max_level = own.max_level.filter(|_| definition.is_cloak());
         let units = uses.or(definition.max_uses).unwrap_or_default();
         (definition.max_stack == 1).then(|| Definition {
             name: match own.items {
@@ -349,6 +368,12 @@ impl Own {
                 true => Some(CRIPPLING_BLOW_UNDERLAY),
                 false => definition.icon_underlay,
             },
+            icon_overlay: max_level
+                .map(cloaks::icon_overlay)
+                .or(definition.icon_overlay),
+            requirements: max_level
+                .map(cloaks::requirements)
+                .or_else(|| definition.requirements.clone()),
             mana_conversion: hundredths(own.mana_conversion).or(definition.mana_conversion),
             usable: spell.map(|_| ON_CREATURES).or(definition.usable),
             icon_effects: glow

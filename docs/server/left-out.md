@@ -44,7 +44,10 @@ in italics.
 | The Great Mana Charge | The seven other mana charges | Nothing here leaves or sells them | A row each, and something that leaves or sells them: [Mana stones](mechanics.md#mana-stones) |
 | The same stones | Refusing to drain items that are Retained | Nothing here is Retained | A flag in the item's definition, and a check: [Mana stones](mechanics.md#mana-stones) |
 | The same stones | Aetheria, Adjanite, Aligned, Enchanted and Unstable Mana Stones | Nobody has looked into what they do | [Mana stones](mechanics.md#mana-stones) |
-| Temporary data for the items that are needed, one color and one armor layer each | More items and starting items, jewelry, colors of single items, layered armor, hiding a cloak | Temporary data. No jewelry data, no layered armor or cloaks yet | [In](mechanics.md#in) *Carrying items*, *Wearing and holding items* |
+| Temporary data for the items that are needed, one color and one armor layer each | More items and starting items, jewelry, colors of single items, layered armor | Temporary data. No jewelry data, no layered armor yet | [In](mechanics.md#in) *Carrying items*, *Wearing and holding items* |
+| Two cloaks that players can wear, hide and examine | What they do: gaining experience and levels, the skill of their set, and both effects | Approved, and comes next | [Cloaks](mechanics.md#cloaks) |
+| The same two: Cloak and Chevron Cloak, both with the set for Melee Defense | Nine more common classes (44849, and 44851 to 44858), 37 more sets, the three Shrouds of Darkness and the rings as effects, and each class with any effect and set | One or two examples. The Shrouds and rings also need spells with many projectiles at once, which we don't have | A row for each class, and values of each item for its set and effect: [Cloaks](mechanics.md#cloaks) |
+| The same two | The 258 of 2,666 captured cloaks that need level 180: 251 have a rating, and 7 don't | We have no ratings, and don't know why the 7 need that level | Ratings in fights: [Cloaks](mechanics.md#cloaks) |
 | Items with values of their own | Own protections, gems and wield requirements | Not recorded | [Where we are](roadmap.md#where-we-are) |
 | Level, skill and attribute requirements for four items | Trained or specialized skills, vitals, attributes with spells, creature kinds, heritage, owner, allegiance rank | Not recorded | [Item requirements](mechanics.md#item-requirements) |
 | The same | Requirements for using items, such as some gems | Approved, not built yet | [In, but not built yet](mechanics.md#in-but-not-built-yet) |
@@ -67,11 +70,12 @@ in italics.
 | The same | Item sets, ratings and epic cantrips of tiers 7 and 8 | For levels 150 and 180. The old treasure table lacks them | [Left out](roadmap.md#what-these-phases-leave-out) |
 | Twelve classes of plain items | Retail's other classes. A roll for one leaves nothing | The plan was about a dozen classes, not hundreds | [Plain items](mechanics.md#plain-items): a definition and value fit for each |
 | Magic items of five classes, spells of levels I to III | More classes, the missing spells, cantrips | A roll with a missing spell leaves nothing, so each new spell helps | [Magic items](mechanics.md#magic-items) |
-| Weapons, armor, clothing and scrolls | Jewelry, gems, tableware, pet devices, cloaks, spirit items, gems set on items | Not recorded | [Phase 4](roadmap.md#4-random-plain-items-tier-1) |
+| Weapons, armor, clothing and scrolls | Jewelry, gems, tableware, pet devices, spirit items, gems set on items | Not recorded | [Phase 4](roadmap.md#4-random-plain-items-tier-1) |
+| Cloaks, only from the operator, and later from a vendor | Monsters and chests that leave cloaks | Put off by the maintainer on 2026-12-31, and wanted later. The vendor is the stand-in | The rolls are there: 1% of magic items, and they leave nothing. It takes the highest level by tier, the effect, set and look of each, what a roll for a Shroud or a ring leaves, and no cloaks at the vendor anymore. All numbers are in [Cloaks as loot, later](mechanics.md#cloaks-as-loot-later), and the plan is [phase 9](roadmap.md#9-cloaks) |
 | Some food, potions and Lead Peas | Ten foods and potions, Coalesced Mana, other peas, splitting peas | Ten: no definitions yet. Coalesced Mana: no source says what it did. Peas: not recorded | [Random treasure](mechanics.md#random-treasure) |
 | Trophies that monsters leave | What they're for. The Muddy Towel and the Whole Chicken | Uses: nobody wants them yet. Those two: the server can't describe their colors | [In](mechanics.md#in) *Corpses of monsters*, [phase 1](roadmap.md#1-drops-with-a-chance) |
 | Corpses of normal monsters | Treasure from big monsters, rare items and their corpses | Later | [In](mechanics.md#in) *Corpses of monsters* |
-| Loot from monsters and chests | Aetheria, cloaks, society armor, Olthoi slag, casinos, treasure "quality" | Own mechanics, or nobody knows what quality did | [What these phases leave out](roadmap.md#what-these-phases-leave-out) |
+| Loot from monsters and chests | Aetheria, society armor, Olthoi slag, casinos, treasure "quality" | Own mechanics, or nobody knows what quality did | [What these phases leave out](roadmap.md#what-these-phases-leave-out) |
 
 ## Crafting and tinkering
 

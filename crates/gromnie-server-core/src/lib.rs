@@ -84,6 +84,7 @@ mod bows;
 mod charter;
 pub mod chests;
 pub mod client_packets;
+mod cloaks;
 mod combat;
 mod components;
 mod connection;

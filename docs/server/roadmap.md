@@ -97,6 +97,7 @@ mostly because random loot is for later, or because they touch something else th
 | 6 | Picking locks: done (#579) | Medium, 1 PR | | |
 | 7 | Magic items: done with five classes, and with mana stones | Large, 4 to 5 PRs | 4, more spells | Decided |
 | 8 | A higher tier | Medium, 2 PRs | 4, a stronger monster | Yes |
+| 9 | Cloaks | Small, 1 PR | 7, [cloaks](mechanics.md#cloaks) that work | Wanted, but put off on 2026-12-31 |
 
 #### 1. Drops with a chance
 
@@ -202,6 +203,18 @@ World's number, which fits 833 uses in the captures.
 - **To decide:** which monster? That belongs to Monsters. *Recommended: wait until there's one of
   level 40 or more.*
 
+#### 9. Cloaks
+
+- **Players notice:** now and then, a monster or a chest leaves a cloak.
+- **Evidence:** 1,711 examined cloaks from corpses (C): highest levels by tier, effects, sets and looks. How often there's a cloak at
+  all is from ACE (A). All numbers are in [Cloaks as loot, later](mechanics.md#cloaks-as-loot-later).
+- **Data:** the rolls are there already, as 1% of magic items, and leave nothing. Cloaks also need values of their own for their set
+  and effect, if more than the two examples come.
+- **Changes:** the vendor in Holtburg, who sells cloaks until then, stops doing so.
+- **Decided on 2026-12-31:** not yet, but it's wanted. What's missing is also in [`left-out.md`](left-out.md#loot).
+- **To decide:** what a roll for a Shroud of Darkness or a ring leaves, as the server has neither. *Recommended: nothing, as
+  for other missing spells.*
+
 ### What it costs the database
 
 Contents are only stored when somebody opens a corpse. By the code, not measured, that's 12 to 20
@@ -215,7 +228,7 @@ which was too long for D1 once before. That's one more reason for a dozen classe
 | --- | --- |
 | Rare items | One in 2,500 kills of monsters above one's level (A, W), and about 290 items, many with effects of their own. Hardly anyone here would ever see one |
 | Tiers 7 and 8, with item sets, ratings and epic cantrips | For levels 150 and 180. T doesn't have them, so all numbers would be ACE's |
-| Aetheria, cloaks, and summoning essences as loot | Each is a mechanic of its own. Loot is only where they came from. Players get their essences from vendors, or start with one |
+| Aetheria, and summoning essences as loot | Each is a mechanic of its own. Loot is only where they came from. Players get their essences from vendors, or start with one |
 | Armor of societies, slag for Olthoi players, casinos | They need societies, more play for Olthoi, or gambling |
 | "Quality" of a treasure type | Nobody knows exactly what it did |
 | Loot lying around | Retail took it away itself (W) |

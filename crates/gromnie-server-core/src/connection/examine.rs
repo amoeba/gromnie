@@ -6,10 +6,10 @@ use std::hash::Hash;
 
 use asheron_rs::enums::{
     CharacterOptions1, CharacterOptions2, ChatFragmentType, CreatureType, GameEvent, HeritageGroup,
-    PropertyBool, PropertyFloat, PropertyInt, PropertyInt64, PropertyString,
+    PropertyBool, PropertyDataId, PropertyFloat, PropertyInt, PropertyInt64, PropertyString,
 };
 use asheron_rs::gameevents::ItemSetAppraiseInfo;
-use asheron_rs::types::{CreatureAppraisalProfile, ObjectId, PackableHashTable};
+use asheron_rs::types::{CreatureAppraisalProfile, DataId, ObjectId, PackableHashTable};
 
 use super::Connection;
 use super::corpses;
@@ -35,6 +35,7 @@ const INT_PROPERTIES: u32 = 0x0001;
 const BOOL_PROPERTIES: u32 = 0x0002;
 const FLOAT_PROPERTIES: u32 = 0x0004;
 const STRING_PROPERTIES: u32 = 0x0008;
+const DATA_ID_PROPERTIES: u32 = 0x1000;
 const INT64_PROPERTIES: u32 = 0x2000;
 pub(super) const SPELL_BOOK: u32 = 0x0010;
 pub(super) const WEAPON_PROFILE: u32 = 0x0020;
@@ -58,6 +59,7 @@ const INT64_BUCKETS: u16 = 8;
 const BOOL_BUCKETS: u16 = 8;
 const FLOAT_BUCKETS: u16 = 8;
 const STRING_BUCKETS: u16 = 8;
+const DATA_ID_BUCKETS: u16 = 8;
 
 // The numbers of the options, from ACE's CharacterOption.
 const DECEIVE: u32 = 0x09;
@@ -177,15 +179,30 @@ pub(super) fn with_floats(
     }
 }
 
-/// The same with this number too, if there are none of that size yet.
-pub(super) fn with_int64(
+/// The same with these numbers too, if there are any, and none of that size yet.
+pub(super) fn with_int64s(
     answer: ItemSetAppraiseInfo,
-    key: PropertyInt64,
-    value: i64,
+    numbers: Vec<(PropertyInt64, i64)>,
 ) -> ItemSetAppraiseInfo {
+    if numbers.is_empty() {
+        return answer;
+    }
     ItemSetAppraiseInfo {
         flags: answer.flags | INT64_PROPERTIES,
-        int64_properties: Some(table(INT64_BUCKETS, [(key, value)])),
+        int64_properties: Some(table(INT64_BUCKETS, numbers)),
+        ..answer
+    }
+}
+
+/// The same with the ID of something in the client's data files.
+pub(super) fn with_data_id(
+    answer: ItemSetAppraiseInfo,
+    key: PropertyDataId,
+    id: u32,
+) -> ItemSetAppraiseInfo {
+    ItemSetAppraiseInfo {
+        flags: answer.flags | DATA_ID_PROPERTIES,
+        data_id_properties: Some(table(DATA_ID_BUCKETS, [(key, DataId(id))])),
         ..answer
     }
 }

@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use asheron_rs::enums::CharacterErrorType;
+use asheron_rs::enums::{CharacterErrorType, HeritageGroup};
 use asheron_rs::types::{AnimPartChange, DataId, ObjDesc, Subpalette, TextureMapChange};
 use common::looks::*;
 use common::*;
@@ -38,11 +38,18 @@ async fn players_look_the_way_they_chose_to_themselves_and_others() {
         old_tex_id: DataId(old),
         new_tex_id: DataId(new),
     };
+    // Nobody wears a cloak, so its parts have nothing in them.
+    let no_cloak = [29, 30, 31, 32, 33].map(|part| (part, EMPTY));
+    let parts = no_cloak.into_iter().chain([(HEAD, 0x401)]);
+    let parts = parts.map(|(part_index, model)| AnimPartChange {
+        part_index,
+        part_id: DataId(model),
+    });
     let expected = ObjDesc {
         version: 0x11,
         palette_count: 3,
         texture_count: 4,
-        model_count: 1,
+        model_count: 6,
         palette: Some(DataId(0x7E)),
         subpalettes: vec![
             palette(0x101, 0, 24),
@@ -55,10 +62,7 @@ async fn players_look_the_way_they_chose_to_themselves_and_others() {
             texture(0x30, 0x600),
             texture(0x40, 0x701),
         ],
-        ap_changes: vec![AnimPartChange {
-            part_index: HEAD,
-            part_id: DataId(0x401),
-        }],
+        ap_changes: parts.collect(),
     };
     assert_eq!(look(&received, id), (expected.clone(), SKELETON_SETUP));
     assert_eq!(look(&watcher.pushed(), id), (expected, SKELETON_SETUP));
@@ -180,10 +184,22 @@ async fn a_body_can_have_other_parts_than_its_setup() {
     store.inner.set_look_tables(tables).unwrap();
     let (look, _) = own_look(&server, "Bones", CHOICE).await;
     // The hair comes with another head.
-    let parts = look.ap_changes.iter();
-    let parts: Vec<_> = parts.map(|p| (p.part_index, p.part_id.0)).collect();
-    assert_eq!(parts, [(9, 0x901), (HEAD, 0x401)]);
+    assert_eq!(shown(&look).0, [(9, 0x901), (HEAD, 0x401)]);
     assert_eq!(look.tm_changes[0].new_tex_id, DataId(0x51));
+}
+
+/// Their bodies don't have all the parts that a cloak covers.
+#[tokio::test]
+async fn looks_of_olthoi_name_no_parts_for_cloaks() {
+    let (server, store) = server();
+    let heritage = HeritageGroup::Olthoi as u32;
+    let looks = [((heritage, MALE), table())].into();
+    let clothing = Default::default();
+    let tables = Tables { looks, clothing };
+    store.inner.set_look_tables(tables).unwrap();
+    let olthoi = Choice { heritage, ..CHOICE };
+    let (look, _) = own_look(&server, "Olthoi", olthoi).await;
+    assert_eq!(all_parts(&look), [(HEAD, 0x401)]);
 }
 
 #[tokio::test]

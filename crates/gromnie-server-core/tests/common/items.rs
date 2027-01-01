@@ -75,6 +75,11 @@ pub const TRINKET: u32 = 41513;
 /// `TrinketOne` in ACE's `EquipMask`. asheron-rs has no name for it.
 pub const TRINKET_SLOT: EquipMask = EquipMask::from_bits_retain(0x0400_0000);
 
+/// Cloak, whose look has no pattern. asheron-rs has no name for the slot either: it's `Cloak` in
+/// ACE's `EquipMask`.
+pub const PLAIN_CLOAK: u32 = 44840;
+pub const CLOAK_SLOT: EquipMask = EquipMask::from_bits_retain(0x0800_0000);
+
 pub const COOKING: u32 = SkillId::Cooking as u32;
 
 /// One with these values of its own.

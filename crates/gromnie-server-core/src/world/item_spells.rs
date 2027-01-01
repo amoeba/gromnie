@@ -171,8 +171,9 @@ impl Presence {
         }
     }
 
-    /// How many pieces of armor and clothes someone wears, and shields. `None` if they aren't a
-    /// player in the world.
+    /// How many pieces of armor and clothes someone wears, and shields, for what a spell on all of
+    /// them costs. Cloaks don't count, as no spell works on them: it's the same in ACE
+    /// (`CalculateManaUsage` in `Creature_Magic.cs`). `None` if they aren't a player in the world.
     pub(crate) fn pieces_worn_by(&self, player: u32) -> Option<u32> {
         let state = self.world()?;
         Some(state.sessions.get(&player)?.vestments.len() as u32)

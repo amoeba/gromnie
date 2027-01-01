@@ -21,6 +21,8 @@ pub(crate) struct Wardrobe {
     pub(crate) clothes: Vec<Worn>,
     /// The player doesn't want anyone to see what's on the character's head.
     pub(crate) hides_helm: bool,
+    /// The same for its cloak.
+    pub(crate) hides_cloak: bool,
     /// The clothing that was loaded, by ID. It's `None` if the operator didn't import
     /// it. There's never more than there are kinds of items.
     clothing: BTreeMap<u32, Option<Clothing>>,
@@ -50,6 +52,7 @@ impl Wardrobe {
         let worn = self.clothes.iter().copied();
         let worn: Vec<_> = worn
             .filter(|worn| !(self.hides_helm && worn.is_helm()))
+            .filter(|worn| !(self.hides_cloak && worn.is_cloak()))
             .filter_map(|worn| Some((worn, self.clothing.get(&worn.clothing_id)?.as_ref()?)))
             .collect();
         table.look(looks, setup, &worn).map(Arc::new)

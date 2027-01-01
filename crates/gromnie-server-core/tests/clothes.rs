@@ -8,12 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{CharacterOptions2, EquipMask, GameAction, ItemType, Sound, WeenieError};
+use asheron_rs::types::ObjDesc;
 use common::items::{
-    APPLE, CAP, DAGGER, PANTS, SHIRT, Told, action, drop_item, give, put, shirt, tell, told, wear,
+    APPLE, CAP, CLOAK_SLOT, DAGGER, PANTS, PLAIN_CLOAK, SHIRT, Told, action, drop_item, give, put,
+    shirt, tell, told, wear,
 };
 use common::looks::{
-    CAP_MODEL, CHEST, CHOICE, COWL, Choice, DRESSED, HEAD, LEG, NAKED, OBJ_DESC_EVENT, SHIRT_MODEL,
-    changed, create, look, server, shown, tables,
+    BACK, CAP_MODEL, CHEST, CHOICE, CLOAK_MODEL, COWL, Choice, DRESSED, EMPTY, HEAD, LEG, NAKED,
+    OBJ_DESC_EVENT, SHIRT_MODEL, all_parts, changed, create, look, server, shown, tables,
 };
 use common::trading::{accept, offer, open};
 use common::vendors::{sell, vendor};
@@ -64,13 +66,24 @@ impl Dressing {
         self.store.give("Bones", class, 1).await
     }
 
-    /// Do something that changes the look. Returns the new parts, which everyone
-    /// has to see, and the number of the change.
-    async fn change(&mut self, message: Vec<u8>) -> (Vec<(u8, u32)>, u16) {
+    /// Do something that changes the look. Returns the new one, which everyone has to
+    /// see, and the number of the change.
+    async fn change_look(&mut self, message: Vec<u8>) -> (ObjDesc, u16) {
         let own = changed(&self.player.send(message).await);
         assert_eq!(own.0, self.id);
         assert_eq!(changed(&self.watcher.pushed()), own);
-        (shown(&own.1).0, own.2)
+        (own.1, own.2)
+    }
+
+    /// The same, but it returns only the parts that have something in them.
+    async fn change(&mut self, message: Vec<u8>) -> (Vec<(u8, u32)>, u16) {
+        let (look, number) = self.change_look(message).await;
+        (shown(&look).0, number)
+    }
+
+    /// The same with all parts, in their order.
+    async fn all_parts(&mut self, message: Vec<u8>) -> Vec<(u8, u32)> {
+        sorted(&self.change_look(message).await.0)
     }
 
     /// The same for something that doesn't.
@@ -79,6 +92,12 @@ impl Dressing {
         received.extend(self.watcher.pushed());
         assert!(!opcodes(&received).contains(&OBJ_DESC_EVENT));
     }
+}
+
+fn sorted(look: &ObjDesc) -> Vec<(u8, u32)> {
+    let mut parts = all_parts(look);
+    parts.sort();
+    parts
 }
 
 #[tokio::test]
@@ -136,7 +155,7 @@ async fn players_can_hide_their_helmets() {
     let mut test = Dressing::new(DRESSED).await;
     let me = test.id;
     let loaded = GameAction::CharacterLoginCompleteNotification;
-    test.player.send(action(loaded, &[])).await;
+    test.player.send(action(loaded.clone(), &[])).await;
     test.watcher.pushed();
     let cap = test.give(CAP).await;
     let [chest, leg] = [(CHEST, 0x802), (LEG, 0x804)];
@@ -164,6 +183,78 @@ async fn players_can_hide_their_helmets() {
     player.pushed();
     test.player = player;
     assert_eq!(test.change(show_helm(true)).await.0, capped);
+}
+
+/// The option to show the cloak, `ShowYourCloak` in ACE's `CharacterOption`.
+fn show_cloak(on: bool) -> Vec<u8> {
+    let kind = GameAction::CharacterPlayerOptionChangedEvent;
+    action(kind, &[0x32, on.into()])
+}
+
+/// The same as part of all options at once.
+fn show_cloak_with_all(on: bool) -> Vec<u8> {
+    let mut second = CharacterOptions2::from_bits_retain(0x0294_8700);
+    second.set(CharacterOptions2::SHOW_CLOAK, on);
+    let data = [0x40, 0x50C4_A54A, 0, second.bits()];
+    action(GameAction::CharacterCharacterOptionsEvent, &data)
+}
+
+#[tokio::test]
+async fn players_can_hide_their_cloaks() {
+    let mut test = Dressing::new(DRESSED).await;
+    let me = test.id;
+    test.player.log_off().await;
+    test.server.wait(60);
+    let store = &test.store.inner;
+    let mut stats = store.get_stats(me).await.unwrap().unwrap();
+    stats.level = 30;
+    store.save_stats(me, &stats).await.unwrap();
+    test.player = test.server.enter("Bones", me).await;
+    let loaded = GameAction::CharacterLoginCompleteNotification;
+    test.player.send(action(loaded.clone(), &[])).await;
+    test.watcher.pushed();
+
+    let cloak = test.give(PLAIN_CLOAK).await;
+    let hat = (HEAD, 0x801);
+    // Clients keep the model of a part until they hear of another one.
+    let mut without = vec![(CHEST, 0x802), hat, (LEG, 0x804)];
+    without.extend([29, 30, 31, 32, 33].map(|part| (part, EMPTY)));
+    without.sort();
+    let mut cloaked = without.clone();
+    *cloaked.iter_mut().find(|(part, _)| *part == BACK).unwrap() = (BACK, CLOAK_MODEL);
+    let put_on = wear(cloak, CLOAK_SLOT);
+    assert_eq!(test.all_parts(put_on.clone()).await, cloaked);
+    assert_eq!(test.all_parts(put(cloak, me, 0)).await, without);
+    assert_eq!(test.all_parts(put_on).await, cloaked);
+    assert_eq!(test.all_parts(show_cloak(false)).await, without);
+    test.keep(show_cloak(false)).await;
+    // The helmet has its own option.
+    let bare = test.change(show_helm(false)).await.0;
+    assert!(!bare.contains(&hat) && !bare.contains(&(BACK, CLOAK_MODEL)));
+    let hatless = test.change(show_cloak(true)).await.0;
+    assert!(!hatless.contains(&hat) && hatless.contains(&(BACK, CLOAK_MODEL)));
+    test.change(show_helm(true)).await;
+    test.keep(show_cloak_with_all(true)).await;
+    assert_eq!(test.all_parts(show_cloak_with_all(false)).await, without);
+
+    // It's still hidden after coming back, for everyone, and for those who come later.
+    test.player.log_off().await;
+    test.server.wait(60);
+    test.watcher.pushed();
+    let mut player = test.server.log_in("Bones").await;
+    let (own, _) = look(&player.enter(me).await, me);
+    assert_eq!(sorted(&own), without);
+    assert_eq!(look(&test.watcher.pushed(), me).0, own);
+    player.pushed();
+    test.player = player;
+    let late = test.server.add("late", "Late").await;
+    let mut late_player = test.server.log_in("late").await;
+    let mut received = late_player.enter(late).await;
+    received.extend(late_player.send(action(loaded.clone(), &[])).await);
+    assert_eq!(look(&received, me).0, own);
+    test.player.pushed();
+    test.watcher.pushed();
+    assert_eq!(test.all_parts(show_cloak(true)).await, cloaked);
 }
 
 /// However it leaves the player, and wherever it comes from.

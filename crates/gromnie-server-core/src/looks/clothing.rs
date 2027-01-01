@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Hue;
 use super::tables::{Changes, Description};
+use crate::cloaks;
 use crate::items::Item;
 use crate::items::definitions::Definition;
 
@@ -77,6 +78,10 @@ impl Worn {
     /// don't count, as in ACE (`Creature.CalculateObjDesc`).
     pub(crate) fn is_helm(&self) -> bool {
         self.coverage == CoverageMask::HEAD
+    }
+
+    pub(crate) fn is_cloak(&self) -> bool {
+        self.coverage == cloaks::COVERAGE
     }
 }
 
