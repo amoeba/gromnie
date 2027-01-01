@@ -68,12 +68,14 @@ impl Presence {
         cloak.is_some_and(|it| it.id() == id)
     }
 
-    /// The character's cloak, if it has reached a level since the player last heard of that.
-    pub(crate) fn risen_cloak(&self) -> Option<Risen> {
+    /// The character's cloak, if it has reached a level since the player last heard of that. They
+    /// don't know yet about the last `untold` experience that they earned.
+    pub(crate) fn risen_cloak(&self, untold: u64) -> Option<Risen> {
         let state = self.world()?;
         let session = state.sessions.get(&self.character)?;
         let cloak = session.cloak.as_ref()?;
-        let stack = cloak.grown(session.details.stats.item_experience);
+        let earned = session.details.stats.item_experience;
+        let stack = cloak.grown(earned.saturating_sub(untold));
         let level = level(&stack);
         (level > cloak.told).then(|| Risen {
             id: cloak.id(),

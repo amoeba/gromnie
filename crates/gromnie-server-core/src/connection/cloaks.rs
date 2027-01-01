@@ -3,7 +3,12 @@
 //! The messages and their order are from 34 cloaks in retail captures of January 2017. None told
 //! clients that a cloak had more experience: they only see that when they examine it.
 
+use std::time::Duration;
+
 use super::Connection;
+use super::hand_ins::Talk;
+use super::kills::RETRY_AFTER;
+use super::waking::time_left;
 use crate::world::{ItemSpells, Risen};
 
 /// `AetheriaLevelUp` in ACE's `PlayScript`, and how strong it was every time.
@@ -15,9 +20,14 @@ pub(super) struct NewSpells(u32, ItemSpells);
 impl Connection {
     /// If the character's cloak has reached a level, tell the player, and end the spell that it had
     /// before. In the captures, the character's own experience came next, and then what
-    /// `begin_risen` does with the new spell.
-    pub(super) async fn raise_cloak(&mut self) -> (Vec<Vec<u8>>, Option<NewSpells>) {
-        let risen = self.presence.as_ref().and_then(|it| it.risen_cloak());
+    /// `begin_risen` does with the new spell. `telling` is how much experience an NPC gives that
+    /// the player hears of next.
+    pub(super) async fn raise_cloak(&mut self, telling: u64) -> (Vec<Vec<u8>>, Option<NewSpells>) {
+        self.raising_waits_until = None;
+        let untold: u64 = self.flow.talks.iter().map(Talk::untold_for_cloak).sum();
+        let untold = untold.saturating_sub(telling);
+        let presence = self.presence.as_ref();
+        let risen = presence.and_then(|it| it.risen_cloak(untold));
         let Some(risen) = risen else {
             return (Vec::new(), None);
         };
@@ -25,8 +35,9 @@ impl Connection {
         let spells = match self.item_spells(*id, stack).await {
             Ok(spells) => spells.map(|spells| NewSpells(*id, spells)),
             Err(err) => {
-                // The old one goes on until the character earns something again.
+                // The old one goes on until then.
                 self.log(&format!("STORE_ERROR spells: {err}"));
+                self.raising_waits_until = Some((self.now_fn)() + RETRY_AFTER);
                 return (Vec::new(), None);
             }
         };
@@ -38,6 +49,21 @@ impl Connection {
         let mut outputs = self.build_textbox_string(&text);
         outputs.extend(self.end_worn_spells());
         (outputs, spells)
+    }
+
+    /// How long until this tries again to tell the player about a level, if it couldn't read the
+    /// new spell.
+    pub(super) fn raises_cloak_in(&self, now: f64) -> Option<Duration> {
+        Some(time_left(self.raising_waits_until?, now, RETRY_AFTER))
+    }
+
+    pub(super) async fn raise_cloak_late(&mut self) -> Vec<Vec<u8>> {
+        if self.raises_cloak_in((self.now_fn)()) != Some(Duration::ZERO) {
+            return Vec::new();
+        }
+        let (mut outputs, spells) = self.raise_cloak(0).await;
+        outputs.extend(self.begin_risen(spells).await);
+        outputs
     }
 
     /// The new spell works from now on, which everyone near can see.

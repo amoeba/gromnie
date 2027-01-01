@@ -69,8 +69,8 @@ enum News {
     Tell(String),
     Text(String),
     PopUp(String),
-    /// What the player really got. It's less at the highest level.
-    Experience(u32),
+    /// What the player really got, which is less at the highest level, and what their cloak gained.
+    Experience(u32, u32),
     /// What the NPC gave, as in "500 Pyreals", and where that is, if the player still
     /// has it.
     Gift(String, Option<Box<Item>>),
@@ -167,7 +167,17 @@ impl Talk {
     pub(super) fn untold(&self) -> u64 {
         let news = self.lines.iter().map(|line| &line.news);
         let experience = news.map(|news| match news {
-            News::Experience(amount) => u64::from(*amount),
+            News::Experience(amount, _) => u64::from(*amount),
+            _ => 0,
+        });
+        experience.sum()
+    }
+
+    /// The same for what a cloak gains.
+    pub(super) fn untold_for_cloak(&self) -> u64 {
+        let news = self.lines.iter().map(|line| &line.news);
+        let experience = news.map(|news| match news {
+            News::Experience(_, earned) => u64::from(*earned),
             _ => 0,
         });
         experience.sum()
@@ -239,7 +249,7 @@ fn lines(
                 let before = stats.total_experience;
                 stats.gain_experience(amount.into());
                 let earned = stats.total_experience - before;
-                News::Experience(u32::try_from(earned).unwrap_or(amount))
+                News::Experience(u32::try_from(earned).unwrap_or(amount), amount)
             }
             Action::Give(stack) => match gifts.next().flatten() {
                 Some(item) => News::Gift(stack.label(), Some(item.into())),
@@ -862,10 +872,10 @@ impl Connection {
             let (mut outputs, mut spells) = (Vec::new(), None);
             let next = self.flow.talks[index].lines.front();
             match next.map(|line| line.news.clone()) {
-                Some(News::Experience(_)) => {
+                Some(News::Experience(_, earned)) => {
                     let stats = self.store.get_stats(character_id).await;
                     current = stats.ok().flatten();
-                    (outputs, spells) = self.raise_cloak().await;
+                    (outputs, spells) = self.raise_cloak(earned.into()).await;
                 }
                 Some(News::Gift(label, Some(item))) => {
                     let inventory = self.load_items(character_id).await;
@@ -927,7 +937,7 @@ impl Connection {
                 let event = GameEvent::CommunicationPopUpString as u32;
                 self.build_ordered_game_event(character_id, event, &payload)
             }
-            Some(News::Experience(amount)) => {
+            Some(News::Experience(amount, _)) => {
                 // What comes later is stored already, but it's not told yet.
                 let untold = self.flow.talks.iter().map(Talk::untold).sum();
                 let stats = current.without_experience(untold, granted);

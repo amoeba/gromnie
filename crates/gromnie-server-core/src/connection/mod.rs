@@ -187,6 +187,8 @@ pub struct Connection {
     turning: Option<killers::Turning>,
     /// When to try again to store experience from fights, after that failed.
     earning_waits_until: f64,
+    /// When to try again to tell the player that their cloak reached a level.
+    raising_waits_until: Option<f64>,
     /// The account's place among those that are logged in.
     login: Option<Login>,
     /// Whether the last datagram was from the client for sure.
@@ -235,6 +237,7 @@ impl Connection {
             recalling: None,
             turning: None,
             earning_waits_until: 0.0,
+            raising_waits_until: None,
             login: None,
             trusts_sender: false,
         }

@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use asheron_rs::enums::{
     AttackHeight, ChatFragmentType, CombatMode, EnchantmentTypeFlags, EquipmentSet, GameAction,
-    GameEvent, PropertyInt64, S2CMessage, SkillId,
+    GameEvent, PropertyInt64, S2CMessage, SkillId, WeenieError,
 };
 use asheron_rs::gameevents::{
     LoginPlayerDescription, MagicDispelEnchantment, MagicUpdateEnchantment,
@@ -538,4 +538,86 @@ async fn a_level_comes_later_if_the_store_fails() {
     assert!(told.contains(&rises_to(1)), "{told:?}");
     assert!(told.contains(&Begins(SPELLS[0])), "{told:?}");
     assert_eq!(experience(&mut ari, cloak).await, BILLION);
+}
+
+/// Otherwise, a cloak could get what its wearer earned before.
+#[tokio::test]
+async fn nobody_changes_their_cloak_while_a_kill_cannot_be_stored() {
+    let (test, _) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, 0)]).await[0];
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    test.store.failing_stats.store(true, Ordering::Relaxed);
+    strike(&test, &mut ari, false).await;
+    let refused = [Told::Refused(cloak, WeenieError::ActionCancelled)];
+    assert_eq!(tell(&mut ari, wear(cloak, CLOAK_SLOT)).await, refused);
+    test.store.failing_stats.store(false, Ordering::Relaxed);
+    pass(&test, &mut ari, 6).await;
+    ari.send(wear(cloak, CLOAK_SLOT)).await;
+    assert_ne!(stored(&test, test.ari, cloak).await.place, 0);
+    assert_eq!(experience(&mut ari, cloak).await, 0);
+
+    test.store.failing_stats.store(true, Ordering::Relaxed);
+    slay(&test, &mut ari).await;
+    let told = tell(&mut ari, take_off(&test, cloak)).await;
+    assert_eq!(told, refused);
+    test.store.failing_stats.store(false, Ordering::Relaxed);
+    pass(&test, &mut ari, 6).await;
+    ari.send(take_off(&test, cloak)).await;
+    assert_eq!(experience(&mut ari, cloak).await, 1000);
+}
+
+/// An NPC gives something twice. The cloak reaches its level with the second one.
+#[tokio::test]
+async fn a_level_comes_with_the_experience_that_reaches_it() {
+    let mut npc = wanting(APPLE, 1000);
+    let mut second = npc.emotes[1].clone();
+    second.step = 3;
+    second.delay = 2.0;
+    npc.emotes.push(second);
+    for level in [200, MAX_LEVEL] {
+        let store = MemoryStore::new().with_npcs(vec![npc.clone()]);
+        let test = Test::with_store(store).await;
+        let mut stats = veteran();
+        stats.level = level;
+        if level == MAX_LEVEL {
+            stats.total_experience = 191_226_310_247;
+        }
+        test.store.inner.save_stats(test.ari, &stats).await.unwrap();
+        let ids = test
+            .fill(&[cloak(1, BILLION - 1500), NewItem::new(APPLE, 1)])
+            .await;
+        let mut ari = test.play().await;
+        enter(&mut ari).await;
+        ari.send(wear(ids[0], CLOAK_SLOT)).await;
+        ari.send(give(npc.id, ids[1], 1)).await;
+        let told = heard(&pass(&test, &mut ari, 1).await);
+        assert!(!told.contains(&rises_to(1)), "{level}: {told:?}");
+        let told = heard(&pass(&test, &mut ari, 2).await);
+        assert!(told.contains(&rises_to(1)), "{level}: {told:?}");
+        assert!(told.contains(&Begins(SPELLS[0])), "{level}: {told:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_level_comes_later_if_its_spell_cannot_be_read() {
+    let (test, npc) = world(1000).await;
+    let cloak = test.fill(&[cloak(1, BILLION - 1000)]).await[0];
+    test.store.failing_spells.store(true, Ordering::Relaxed);
+    let mut ari = test.play().await;
+    enter(&mut ari).await;
+    ari.send(wear(cloak, CLOAK_SLOT)).await;
+    let told = heard(&earn(&test, &mut ari, &npc).await);
+    assert!(told.contains(&Total), "{told:?}");
+    assert!(!told.contains(&rises_to(1)), "{told:?}");
+    test.store.failing_spells.store(false, Ordering::Relaxed);
+    let told = heard(&pass(&test, &mut ari, 6).await);
+    let expected = [
+        rises_to(1),
+        Begins(SPELLS[0]),
+        cast("I"),
+        Shows(test.ari, LEVEL_UP, 1.0),
+        Shows(test.ari, SKILL_UP, 1.0),
+    ];
+    assert_eq!(told, expected);
 }

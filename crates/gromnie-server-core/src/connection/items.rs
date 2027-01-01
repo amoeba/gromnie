@@ -658,22 +658,13 @@ impl Connection {
         self.log(&format!(
             "Item move of {name} ({character_id}): {request:?}"
         ));
-        let mut outputs = Vec::new();
-        let is_on = self.presence.as_ref().is_some_and(|it| it.wears_cloak(id));
-        let goes_on = matches!(&request, Request::Wear(wear) if wear.slot.contains(cloaks::SLOT));
-        if is_on || goes_on {
-            // What the character earned until now is for the cloak that it wears now, if any.
-            outputs.extend(self.collect_experience().await);
-        }
         // Changes to what the character has don't stop it from going somewhere.
         let presence = self.presence.as_ref();
         let goal = Goal::PickUp(id);
         if presence.is_some_and(|presence| presence.progress_to(goal).is_some()) {
-            outputs.extend(self.go_and_do(Task::Move(request)).await);
-        } else {
-            outputs.extend(self.do_item_move(request).await);
+            return self.go_and_do(Task::Move(request)).await;
         }
-        outputs
+        self.do_item_move(request).await
     }
 
     /// The same, once the character is near enough. It has to reach for hooks first, or get
@@ -693,18 +684,30 @@ impl Connection {
         if request.changes().any(|id| self.is_traded(id)) {
             return self.build_item_refusal(id, WeenieError::TradeItemBeingTraded);
         }
+        let mut outputs = Vec::new();
+        let is_on = self.presence.as_ref().is_some_and(|it| it.wears_cloak(id));
+        let goes_on = matches!(&request, Request::Wear(wear) if wear.slot.contains(cloaks::SLOT));
+        if is_on || goes_on {
+            // What the character earned until now is for the cloak that it wears now, if any.
+            outputs.extend(self.collect_experience().await);
+            if self.presence.as_ref().is_some_and(|it| it.has_earned()) {
+                outputs.extend(self.build_item_refusal(id, WeenieError::ActionCancelled));
+                return outputs;
+            }
+        }
         let left = self.hooks_left();
         match self.move_items(character_id, request).await {
-            Ok(mut outputs) => {
+            Ok(moved) => {
+                outputs.extend(moved);
                 if left.is_some() {
                     // How the hook looks now
                     outputs.extend(self.drain_mailbox());
                     outputs.extend(self.build_hook_limit(left).await);
                 }
-                outputs
             }
-            Err(reason) => self.build_item_refusal(id, reason),
+            Err(reason) => outputs.extend(self.build_item_refusal(id, reason)),
         }
+        outputs
     }
 
     /// Returns what the client is told, which is what retail servers sent, or

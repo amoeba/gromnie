@@ -3045,7 +3045,7 @@ async fn worker_d1_gives_cloaks_experience() {
         .unwrap();
     drop(world);
     let shard = rusqlite::Connection::open(shard_file(&persist).unwrap()).unwrap();
-    let sql = "UPDATE character_stats SET stats = json_set(stats, '$.level', 30)";
+    let sql = "UPDATE character_stats SET stats = json_set(stats, '$.level', 60)";
     assert_eq!(shard.execute(sql, []), Ok(1));
     let sql = "INSERT INTO items (class, amount, owner, own_values) VALUES (44840, 1, ?1, 'max_level=2;item_experience=999999500') RETURNING id";
     let cloak: u32 = shard.query_row(sql, [FIRST_ID], |row| row.get(0)).unwrap();
